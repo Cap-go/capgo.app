@@ -13,24 +13,24 @@ const { execute, query, getPgClient, getPgExecutor, closeClient, trackPosthogEve
   closeClient: vi.fn(),
   trackPosthogEvent: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   backgroundTask: (_c: unknown, p: Promise<unknown>) => p,
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient,
   closeClient,
   getPgExecutor,
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-const { AI_ONBOARDING_API_KEY_NAME, markAiOnboardingAgentConnected, markHostedMcpConnected } = await import('../supabase/functions/_backend/utils/ai_onboarding_agent.ts')
-const { cloudlogErr } = await import('../supabase/functions/_backend/utils/logging.ts')
+const { AI_ONBOARDING_API_KEY_NAME, markAiOnboardingAgentConnected, markHostedMcpConnected } = await import('../backend/functions/_backend/utils/ai_onboarding_agent.ts')
+const { cloudlogErr } = await import('../backend/functions/_backend/utils/logging.ts')
 
 function context(auth: Record<string, unknown> | undefined) {
   const values: Record<string, unknown> = { auth, requestId: 'req' }

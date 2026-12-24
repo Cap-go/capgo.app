@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { selectReplicaAccess } from '../supabase/functions/_backend/public/replication.ts'
+import { selectReplicaAccess } from '../backend/functions/_backend/public/replication.ts'
 
 describe('/replication replica source', () => {
   it('reads the EU replica binding when the Worker has it', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readOrgNativeBuildQueuePriority } from '../supabase/functions/_backend/public/build/queue_priority.ts'
+import { readOrgNativeBuildQueuePriority } from '../backend/functions/_backend/public/build/queue_priority.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function makePgClient(row: {

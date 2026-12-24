@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { syncUserPreferenceTags } from '../supabase/functions/_backend/utils/user_preferences.ts'
+import { syncUserPreferenceTags } from '../backend/functions/_backend/utils/user_preferences.ts'
 
 const syncBentoSubscriberTagsMock = vi.hoisted(() => vi.fn(async () => true))
 const updateBentoFieldsMock = vi.hoisted(() => vi.fn(async () => true))
 const SUPPRESSION_TAG = 'onboarding:first_org_recovery_suppressed'
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
   updateBentoFields: updateBentoFieldsMock,
 }))

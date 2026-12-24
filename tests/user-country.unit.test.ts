@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
-import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
+import type { ConsoleQueryRequest } from '../backend/functions/_backend/private/console_query_sql.ts'
 import { describe, expect, it } from 'vitest'
-import { getRequestCountry } from '../supabase/functions/_backend/utils/request_country.ts'
-import { defaultUserCountry } from '../supabase/functions/_backend/utils/user_country.ts'
+import { getRequestCountry } from '../backend/functions/_backend/utils/request_country.ts'
+import { defaultUserCountry } from '../backend/functions/_backend/utils/user_country.ts'
 
 function context(country?: unknown, header?: string) {
   return { req: { raw: { cf: { country } }, header: () => header } } as unknown as Context

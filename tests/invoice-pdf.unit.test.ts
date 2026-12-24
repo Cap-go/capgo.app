@@ -3,7 +3,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import pdfMake from 'pdfmake/build/pdfmake'
 import { describe, expect, it } from 'vitest'
 import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../src/services/invoicePdf'
-import { buildInvoiceDocument } from '../supabase/functions/_backend/utils/invoice_document'
+import { buildInvoiceDocument } from '../backend/functions/_backend/utils/invoice_document'
 import { exampleAccount, exampleInvoice, exampleLines, exampleRate, invoiceScenario, invoiceScenarios } from './fixtures/invoices/example'
 
 const assets = Object.fromEntries(invoiceAssetFiles.map(name => [name, btoa(Array.from(readFileSync(`public/invoice/${name}`), byte => String.fromCharCode(byte)).join(''))]))

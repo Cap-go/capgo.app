@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isCaptchaFailedError } from '../supabase/functions/_backend/utils/accountProvisioning.ts'
-import { GotrueAdminError } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
-import { gotrueAuth } from '../supabase/functions/_backend/utils/gotrue_auth.ts'
+import { isCaptchaFailedError } from '../backend/functions/_backend/utils/accountProvisioning.ts'
+import { GotrueAdminError } from '../backend/functions/_backend/utils/gotrue_admin.ts'
+import { gotrueAuth } from '../backend/functions/_backend/utils/gotrue_auth.ts'
 
 // Every environment, the local stack included, reaches GoTrue through the GOTRUE binding.
 const ENV: Record<string, string> = { SUPABASE_URL: 'http://127.0.0.1:54321/', ENV_NAME: 'capgo_api-local', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }
@@ -13,12 +13,12 @@ const fetchMock = vi.fn()
 const globalFetch = vi.fn()
 const { getClientIPMock } = vi.hoisted(() => ({ getClientIPMock: vi.fn(() => '203.0.113.10') }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   getEnv: (_c: unknown, key: string) => ENV[key] ?? '',
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   getClientIP: getClientIPMock,
 }))
 

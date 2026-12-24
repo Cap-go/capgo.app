@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isOrgPlanStillValid } from '../supabase/functions/_backend/utils/notification_plan_check.ts'
+import { isOrgPlanStillValid } from '../backend/functions/_backend/utils/notification_plan_check.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn(error => error),

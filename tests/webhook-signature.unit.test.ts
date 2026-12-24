@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { generateStandardWebhookSignature, generateWebhookSignature } from '../supabase/functions/_backend/utils/webhook.ts'
+import { generateStandardWebhookSignature, generateWebhookSignature } from '../backend/functions/_backend/utils/webhook.ts'
 
 const testSecret = `whsec_${Buffer.from('12345678901234567890123456789012').toString('base64')}`
 const otherSecret = `whsec_${Buffer.from('abcdefabcdefabcdefabcdefabcdef12').toString('base64')}`

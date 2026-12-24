@@ -73,9 +73,9 @@ describe('required initial onboarding name', () => {
   it('tracks welcome before names and then the goal', () => {
     expect(initialProfileOnboardingSteps(onboarding, true)).toEqual(['welcome', 'name', 'intent', 'app_name', 'app_icon', 'organization', 'setup'])
   })
-  it('shares the name, goal and app step order with combined onboarding flags', () => {
+  it('ignores legacy experiment flags when computing the profile onboarding step order', () => {
     expect(initialProfileOnboardingSteps({ abtests: { webnativeapp_development_environment: { branch: 'C' }, new_channel: { branch: 'A' } } }, true))
-      .toEqual(['welcome', 'name', 'intent', 'publish_app_question', 'app_name', 'app_icon', 'organization', 'channel', 'setup'])
+      .toEqual(['welcome', 'name', 'intent', 'app_name', 'app_icon', 'organization', 'setup'])
   })
   it('consumes the handoff once so a refresh starts a new telemetry run', () => {
     const identity = { attemptId: 'attempt', runId: 'run' }

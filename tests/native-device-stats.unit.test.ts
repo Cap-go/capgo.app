@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nativeUsageTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
+import { nativeUsageTestUtils } from '../backend/functions/_backend/public/statistics/index.ts'
 import {
   calculateSummaryEvolutionPercent,
   normalizeNativeActiveDevicesSummary,

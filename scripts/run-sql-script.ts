@@ -1,6 +1,6 @@
 import { parse } from 'libpg-query'
-import type { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 // Keep migration files out of the single-statement runtime API. PostgreSQL's
 // parser provides UTF-8 byte offsets, including for dollar-quoted functions.

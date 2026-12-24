@@ -1,8 +1,8 @@
 import type { MessageBatch } from '@cloudflare/workers-types'
-import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflare.ts'
-import type { NativeNotificationQueueMessage } from '../../supabase/functions/_backend/utils/nativeNotifications.ts'
-import { processNativeNotificationQueueBatch } from '../../supabase/functions/_backend/utils/nativeNotificationSender.ts'
-import { processPostHogQueueBatch } from '../../supabase/functions/_backend/utils/posthog_queue.ts'
+import type { Bindings } from '../../backend/functions/_backend/utils/cloudflare.ts'
+import type { NativeNotificationQueueMessage } from '../../backend/functions/_backend/utils/nativeNotifications.ts'
+import { processNativeNotificationQueueBatch } from '../../backend/functions/_backend/utils/nativeNotificationSender.ts'
+import { processPostHogQueueBatch } from '../../backend/functions/_backend/utils/posthog_queue.ts'
 
 export async function processApiQueueBatch(batch: MessageBatch<unknown>, env: Bindings) {
   const environment = env.ENV_NAME?.replace(/^capgo_api-/, '')

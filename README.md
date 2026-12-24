@@ -144,16 +144,16 @@ handlers locally and in production.
 
 If you're self-hosting, the key pieces live in a few top-level directories:
 
-- `supabase/` - Database, auth and storage
-  - `supabase/functions/_backend/` - Backend implementation served by the
+- `backend/` - Database, auth and storage
+  - `backend/functions/_backend/` - Backend implementation served by the
     Cloudflare Workers. The folder name is historical.
     - `public/` - Public API routes used by customers and apps
     - `private/` - Internal API routes for the console and ops tooling
     - `plugin_runtime/` - Plugin endpoints (updates, stats, channel_self, etc.)
     - `triggers/` - Database triggers, queue consumers and CRON handlers
-  - `supabase/migrations/` - Database schema and RLS policies
-  - `supabase/seed.sql` - Local seed data for tests/dev
-- `supabase/schemas/prod.sql` - Production schema dump (reference only)
+  - `backend/migrations/` - Database schema and RLS policies
+  - `backend/seed.sql` - Local seed data for tests/dev
+- `backend/schemas/prod.sql` - Production schema dump (reference only)
 - `cloudflare_workers/` - **Required** Cloudflare Workers: `api/`, `plugin/`,
   `files/` (entry points and `cloudflare.config.ts` deploy config)
   - `cloudflare_workers/snippet/` - Geo routing for replicas ([automatic deployment of all snippets](docs/snippets-deployment.md))
@@ -177,7 +177,7 @@ branding; see
 
 Quick self-hosting path:
 
-1. `supabase/` provides the database, auth and storage.
+1. `backend/` provides the database, auth and storage.
 2. `cloudflare_workers/` (API, plugin, files) serves every endpoint. Locally,
    `bun backend` runs them with wrangler.
 3. `src/` is the web console you point to your API worker (`API_DOMAIN`).
@@ -192,18 +192,18 @@ The Docker Compose stack in `selfhost/` runs all of this; see
 
 The backend is split by responsibility to keep routes clear and access scoped:
 
-- `supabase/functions/_backend/public/` - **Public API** exposed to customers.
+- `backend/functions/_backend/public/` - **Public API** exposed to customers.
   This is the documented API on the website for customers that want to interact
   with Capgo programmatically (apps, channels, bundles, devices, etc.).
-- `supabase/functions/_backend/private/` - **Private API** used internally.
+- `backend/functions/_backend/private/` - **Private API** used internally.
   The console (web UI) uses this heavily for admin/ops workflows. It is not
   publicly accessible. Some UI flows still use the public API where appropriate.
-- `supabase/functions/_backend/plugin_runtime/` - **Plugin API** used by the
+- `backend/functions/_backend/plugin_runtime/` - **Plugin API** used by the
   `@capgo/capacitor-updater` plugin running inside apps:
   - `plugins/updates` - device update checks and bundle download flow
   - `plugins/stats` - upload usage stats from devices
   - `plugins/channel_self` - allow a device to opt into a channel (QA/debug)
-- `supabase/functions/_backend/triggers/` - **Triggers & CRON** for automated
+- `backend/functions/_backend/triggers/` - **Triggers & CRON** for automated
   backend jobs (queue consumers, scheduled tasks, DB-triggered flows).
 
 When self-hosting, you generally expose `public` + `plugin_runtime` (via the
@@ -212,17 +212,17 @@ should stay internal and locked down. `triggers` runs automatically.
 
 ## Production schema (prod.sql)
 
-`supabase/schemas/prod.sql` is a schema dump of the production database. It is
+`backend/schemas/prod.sql` is a schema dump of the production database. It is
 generated via `bun run schemas` (`pg_dump` 18 in Docker, same filters as
 `supabase db dump`; it reads `TYPES_DB_URL`, or the local `bun run db:up`
 database when unset) and is meant for reference/diffing, not as a source of truth. All actual schema changes live in
-`supabase/migrations/`.
+`backend/migrations/`.
 
 ## Documentation
 
 https://github.com/Cap-go/capacitor-updater/wiki/Capgo-Sandbox-App
 
-- [Changing Supabase](supabase/migration_guide.md)
+- [Changing Supabase](backend/migration_guide.md)
 
 ## Plugins
 
@@ -293,7 +293,7 @@ Tests are split by backend (API/plugin), CLI, database SQL, and frontend:
 
 - `tests/` - Backend Vitest tests (API + plugin + CLI)
 - `playwright/e2e/` - Frontend Playwright tests
-- `supabase/tests/` - SQL tests for functions, RLS, and DB logic
+- `backend/tests/` - SQL tests for functions, RLS, and DB logic
 
 Backend test groups (Vitest):
 
@@ -323,7 +323,7 @@ bun test:local
 bun test:all:local
 bun test:cli:local
 
-# Database pgTAP tests (supabase/tests) and SQL-only integration tests
+# Database pgTAP tests (backend/tests) and SQL-only integration tests
 bun run db:test
 bun run test:db
 
@@ -339,12 +339,12 @@ bun run backend:workers
 Notes:
 
 - Tests run in parallel across files. If a test mutates shared data, add
-  dedicated seed data in `supabase/seed.sql`.
+  dedicated seed data in `backend/seed.sql`.
 - The repository is a Bun workspace monorepo. The Capgo app lives at the root
   and the CLI lives in `cli/`.
 - Capgo's Vitest CLI coverage now resolves the local `cli/` workspace by
   default, so monorepo changes are exercised together.
-- SQL tests in `supabase/tests/` are run by `bun run db:test` (pgTAP over psql).
+- SQL tests in `backend/tests/` are run by `bun run db:test` (pgTAP over psql).
 - Start the local stack first (`bun run db:up -- --auth && bun run db:provision`,
   worktree-isolated).
 
@@ -427,7 +427,7 @@ bun run db:provision
 
 This starts, per git worktree, Postgres 18 with pg_cron (like production) and our
 GoTrue (`cloudflare_workers/gotrue`) behind a gateway at `<SUPABASE_URL>/auth/v1`, then
-applies the migrations and `supabase/seed.sql`. `bun run db:env` prints the URLs and
+applies the migrations and `backend/seed.sql`. `bun run db:env` prints the URLs and
 keys for the current worktree; `bun run db:with-env -- <command>` runs a command with
 them. `bun run reset` starts again from a fresh seeded database, and `bun run db:down`
 stops the containers and deletes their data.
@@ -482,7 +482,7 @@ bun run reset
 To deploy the supabase instance in self-hosted, use the
 [Supabase official guide](https://supabase.com/docs/guides/self-hosting).
 Supabase only hosts the database, auth and storage: apply the migrations with
-`supabase db push` and deploy the Cloudflare Workers below.
+`bunx supabase db push` (copying `backend/{config.toml,migrations,templates}` into a temporary `--workdir/supabase` directory, as shown below, because Supabase CLI v3 rejects symlinked `config.toml` `content_path` targets outside `--workdir`) and deploy the Cloudflare Workers below.
 
 ### Deploy Supabase cloud
 
@@ -492,7 +492,20 @@ $25/month.
 Link the project to the cloud with the following command:
 
 ```bash
-supabase link
+(
+  set -e
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' EXIT
+  mkdir -p "$workdir/supabase"
+  cp "$PWD/backend/config.toml" "$workdir/supabase/"
+  cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
+  bunx supabase link --workdir "$workdir"
+  test -f "$workdir/supabase/.temp/project-ref"
+  rm -rf "$PWD/backend/.temp"
+  mkdir -p "$PWD/backend/.temp"
+  cp -R "$workdir/supabase/.temp/." "$PWD/backend/.temp/"
+  echo "Linked project: $(cat "$PWD/backend/.temp/project-ref")"
+)
 ```
 
 https://supabase.com/docs/reference/cli/supabase-link
@@ -500,15 +513,37 @@ https://supabase.com/docs/reference/cli/supabase-link
 Then you need to push the migrations to the cloud with the following command:
 
 ```bash
-supabase db push --linked
+(
+  set -e
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' EXIT
+  mkdir -p "$workdir/supabase"
+  cp "$PWD/backend/config.toml" "$workdir/supabase/"
+  cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
+  if [ -d "$PWD/backend/.temp" ]; then
+    cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
+  fi
+  bunx supabase db push --workdir "$workdir" --linked
+)
 ```
 
 https://supabase.com/docs/reference/cli/supabase-migration-up
 
-And seed the DB with demo data:
+And, if you declare storage buckets in `backend/config.toml`, seed them on the linked project (pass `--remote` instead of `--linked` with Supabase CLI v3):
 
 ```bash
-supabase seed buckets
+(
+  set -e
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' EXIT
+  mkdir -p "$workdir/supabase"
+  cp "$PWD/backend/config.toml" "$workdir/supabase/"
+  cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
+  if [ -d "$PWD/backend/.temp" ]; then
+    cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
+  fi
+  bunx supabase seed buckets --workdir "$workdir" --linked
+)
 ```
 
 https://supabase.com/docs/reference/cli/supabase-seed-buckets
@@ -521,7 +556,7 @@ Every endpoint runs on three workers configured in
 `bun scripts/cloudflare.ts deploy <worker> <mode>` (set `CLOUDFLARE_API_TOKEN`,
 or run `bunx cf auth login` first), and upload its secrets with
 `bunx wrangler secret bulk <env file> --name <worker name>` (the same values as
-`supabase/functions/.env`, plus `CLOUDFLARE_FUNCTION_URL` and
+`backend/functions/.env`, plus `CLOUDFLARE_FUNCTION_URL` and
 `FILES_PUBLIC_URL`). Add `--dry-run` to check a deploy without uploading it.
 Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 `BENTO_SECRET_KEY`, `BENTO_SITE_UUID` in the API worker secrets).

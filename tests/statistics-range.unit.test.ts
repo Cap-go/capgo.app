@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { listTools } from '../supabase/functions/_backend/mcp/protocol.ts'
-import { MCP_TOOLS_BY_NAME } from '../supabase/functions/_backend/mcp/tools.ts'
-import { isStatisticsRangeTooLarge, MAX_STATISTICS_RANGE_DAYS, statisticsRangeDays } from '../supabase/functions/_backend/utils/statistics_range.ts'
+import { listTools } from '../backend/functions/_backend/mcp/protocol.ts'
+import { MCP_TOOLS_BY_NAME } from '../backend/functions/_backend/mcp/tools.ts'
+import { isStatisticsRangeTooLarge, MAX_STATISTICS_RANGE_DAYS, statisticsRangeDays } from '../backend/functions/_backend/utils/statistics_range.ts'
 
 const STATS_TOOLS = [
   'capgo_get_app_statistics',

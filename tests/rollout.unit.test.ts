@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import * as pluginRuntimeRollout from '../supabase/functions/_backend/plugin_runtime/utils/rollout.ts'
-import { __rolloutAutoPauseTestUtils__ } from '../supabase/functions/_backend/triggers/cron_rollout_auto_pause.ts'
-import { evaluateAutoPausePolicy, getRolloutBucketBps, resolveRolloutDecision, stableHash32 } from '../supabase/functions/_backend/utils/rollout.ts'
+import * as pluginRuntimeRollout from '../backend/functions/_backend/plugin_runtime/utils/rollout.ts'
+import { __rolloutAutoPauseTestUtils__ } from '../backend/functions/_backend/triggers/cron_rollout_auto_pause.ts'
+import { evaluateAutoPausePolicy, getRolloutBucketBps, resolveRolloutDecision, stableHash32 } from '../backend/functions/_backend/utils/rollout.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const baseDecision = {

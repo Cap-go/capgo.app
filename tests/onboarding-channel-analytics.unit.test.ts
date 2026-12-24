@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { OnboardingChannelEvent, OnboardingChannelEventProperties } from '../src/utils/onboardingChannelAnalytics'
 import { createOnboardingChannelAnimationTracker, withOnboardingChannelOrigin } from '../src/utils/onboardingChannelAnalytics'
-import { createOnboardingProgressTracker, NEW_CHANNEL_ANALYTICS_VERSION } from '../src/utils/onboardingProgressAnalytics'
+import { createOnboardingProgressTracker, ONBOARDING_ANALYTICS_VERSION } from '../src/utils/onboardingProgressAnalytics'
 
 function createTracker() {
   let now = 1_000
@@ -44,7 +44,7 @@ describe('onboarding channel animation analytics', () => {
       resumed: true,
       onboardingAttemptId: '00000000-0000-4000-8000-000000000001',
       onboardingRunId: 'ir_00000000-0000-4000-8000-000000000002',
-      onboardingVersion: () => NEW_CHANNEL_ANALYTICS_VERSION,
+      onboardingVersion: () => ONBOARDING_ANALYTICS_VERSION,
       apiHost: 'https://supabase.capgo.test',
     })
     progress.viewStep('channel')
@@ -81,7 +81,7 @@ describe('onboarding channel animation analytics', () => {
       'onboarding_channel_create_succeeded',
     ])
     for (const [, , properties] of channelCaptures) {
-      expect(properties).toMatchObject({ onboarding_version: NEW_CHANNEL_ANALYTICS_VERSION, resumed: true, step: 'channel' })
+      expect(properties).toMatchObject({ onboarding_version: ONBOARDING_ANALYTICS_VERSION, resumed: true, step: 'channel' })
       expect(properties).not.toHaveProperty('channel_name')
     }
   })

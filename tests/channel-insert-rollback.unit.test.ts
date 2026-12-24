@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ChannelAlreadyExistsError } from '../supabase/functions/_backend/utils/channel_insert.ts'
+import { ChannelAlreadyExistsError } from '../backend/functions/_backend/utils/channel_insert.ts'
 
 const { events, query } = vi.hoisted(() => ({ events: [] as string[], query: vi.fn() }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()),
   authPrincipal: () => ({ role: 'authenticated' }),
   // Mirrors withPgTransaction: COMMIT when the callback resolves, ROLLBACK when it throws.
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => {
@@ -20,7 +20,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal =
   },
 }))
 
-const { updateOrCreateChannel } = await import('../supabase/functions/_backend/utils/supabase.ts')
+const { updateOrCreateChannel } = await import('../backend/functions/_backend/utils/supabase.ts')
 
 function context() {
   return { get: vi.fn((key: string) => key === 'auth' ? { authType: 'apikey', userId: 'user-test' } : 'request-id') } as never

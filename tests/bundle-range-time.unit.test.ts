@@ -1,10 +1,10 @@
 import type { Context } from 'hono'
 import { expect, it, vi } from 'vitest'
-import { s3 } from '../supabase/functions/_backend/utils/s3.ts'
+import { s3 } from '../backend/functions/_backend/utils/s3.ts'
 
 const statObject = vi.hoisted(() => vi.fn())
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'storage.example' }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'storage.example' }))
 vi.mock('@bradenmacdonald/s3-lite-client', () => ({
   S3Client: class {
     statObject = statObject

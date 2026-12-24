@@ -20,20 +20,20 @@ const mocks = vi.hoisted(() => ({
   sendEventToTracking: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({
   readStatsVersion: mocks.readStatsVersion,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare_rollout_stats.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/cloudflare_rollout_stats.ts')>(),
+vi.mock('../backend/functions/_backend/utils/cloudflare_rollout_stats.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/cloudflare_rollout_stats.ts')>(),
   readRolloutVersionTotalsCF: mocks.readRolloutVersionTotalsCF,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: mocks.sendEventToTracking,
 }))
 
-const { __rolloutAutoPauseTestUtils__ } = await import('../supabase/functions/_backend/triggers/cron_rollout_auto_pause.ts')
+const { __rolloutAutoPauseTestUtils__ } = await import('../backend/functions/_backend/triggers/cron_rollout_auto_pause.ts')
 
 const NOW = new Date('2026-11-17T12:00:00.000Z')
 

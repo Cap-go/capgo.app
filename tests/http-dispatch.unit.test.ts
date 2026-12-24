@@ -1,4 +1,4 @@
-import type { HttpDispatchRow } from '../supabase/functions/_backend/utils/http_dispatch.ts'
+import type { HttpDispatchRow } from '../backend/functions/_backend/utils/http_dispatch.ts'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
 import {
@@ -9,14 +9,14 @@ import {
   isAllowedDispatchUrl,
   selfTriggerUrl,
   splitQueueDoRows,
-} from '../supabase/functions/_backend/utils/http_dispatch.ts'
+} from '../backend/functions/_backend/utils/http_dispatch.ts'
 
 const { queryMock, closeClientMock } = vi.hoisted(() => ({
   queryMock: vi.fn(),
   closeClientMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({ query: queryMock })),
   closeClient: closeClientMock,
 }))
@@ -438,7 +438,7 @@ describe('QueueDispatcher queue Durable Object routing', () => {
 
 describe('http_dispatch claim route', () => {
   it('requires the API secret and returns the claimed rows', async () => {
-    const { app } = await import('../supabase/functions/_backend/triggers/http_dispatch.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/http_dispatch.ts')
     // Hono reads process.env in Node, so the bindings argument is not enough.
     vi.stubEnv('API_SECRET', 'secret')
     const env = { API_SECRET: 'secret' }

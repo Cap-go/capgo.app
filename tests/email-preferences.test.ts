@@ -1,4 +1,4 @@
-import type { EmailPreferences } from '../supabase/functions/_backend/utils/org_email_notifications.ts'
+import type { EmailPreferences } from '../backend/functions/_backend/utils/org_email_notifications.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { APP_NAME, BASE_URL, getSupabaseClient, ORG_ID_EMAIL_PREFS, resetAndSeedAppData, resetAppData, STRIPE_CUSTOMER_ID_EMAIL_PREFS, USER_EMAIL_EMAIL_PREFS, USER_ID_EMAIL_PREFS, warmEdgeEndpoint } from './test-utils.ts'

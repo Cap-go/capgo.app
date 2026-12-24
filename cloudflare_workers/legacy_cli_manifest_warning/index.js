@@ -77,7 +77,7 @@ function authRelayTarget(url) {
 // CLIs older than 8.90.1 call PostgREST with supabase-js on this host: those calls run
 // on the API (/private/legacy_cli/rest) through the console query compiler. Every
 // other /rest/v1 call gets a PostgREST-shaped 403.
-// Same lists as supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts.
+// Same lists as backend/functions/_backend/utils/legacy_cli_rest_allowlist.ts.
 const REST_PREFIX = '/rest/v1/'
 const LEGACY_REST_TABLES = new Set([
   'app_versions',

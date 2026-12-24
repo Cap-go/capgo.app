@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app as devicesApp } from '../supabase/functions/_backend/private/devices.ts'
-import { app as statsApp } from '../supabase/functions/_backend/private/stats.ts'
-import { MAX_ANALYTICS_ENGINE_INDEX_BYTES } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
-import { MAX_DEVICE_ID_FILTER } from '../supabase/functions/_backend/utils/privateAnalyticsValidation.ts'
+import { app as devicesApp } from '../backend/functions/_backend/private/devices.ts'
+import { app as statsApp } from '../backend/functions/_backend/private/stats.ts'
+import { MAX_ANALYTICS_ENGINE_INDEX_BYTES } from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { MAX_DEVICE_ID_FILTER } from '../backend/functions/_backend/utils/privateAnalyticsValidation.ts'
 
 const checkPermissionMock = vi.fn()
 const countDevicesMock = vi.fn()
@@ -10,17 +10,17 @@ const readDevicesMock = vi.fn()
 const readStatsMock = vi.fn()
 const readStatsInsightsMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (_c: unknown, next: () => Promise<void>) => {
     await next()
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => checkPermissionMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({
   countDevices: (...args: unknown[]) => countDevicesMock(...args),
   readDevices: (...args: unknown[]) => readDevicesMock(...args),
   readStats: (...args: unknown[]) => readStatsMock(...args),

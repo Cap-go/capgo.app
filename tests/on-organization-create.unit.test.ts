@@ -31,55 +31,55 @@ const {
   pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: Record<string, unknown>[], rowCount?: number }> => ({ rows: [] })),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_org.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_org.ts', () => ({
   createStripeCustomer: createStripeCustomerMock,
   finalizePendingStripeCustomer: finalizePendingStripeCustomerMock,
   isPendingStripeCustomerId: (customerId: string | null | undefined) => Boolean(customerId?.startsWith('pending_')),
   resolveTrialPlanNameForCustomer: resolveTrialPlanNameForCustomerMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', () => ({
   gotrueAdmin: gotrueAdminMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQueryMock(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/utils.ts')
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/utils.ts')
   return {
     ...actual,
     backgroundTask: backgroundTaskMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/org_onboarding_intent.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_onboarding_intent.ts', () => ({
   parseOrgOnboardingIntent: () => 'ota',
   buildOnboardingIntentBentoEventData: () => ({ org_id: 'org' }),
   syncOrgOnboardingIntentForOrg: syncOrgOnboardingIntentForOrgMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: sendEventToTrackingMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   groupIdentifyPosthog: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/signup_attribution.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/signup_attribution.ts', () => ({
   resolveSignupAttributionForUser: resolveSignupAttributionForUserMock,
   resolveSignupAttributionForOrg: resolveSignupAttributionForOrgMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
@@ -139,7 +139,7 @@ describe('on_organization_create stripe bootstrap', () => {
 
   it('tags standard trial creators with the trial plan in Bento', async () => {
     mockOrgReload(`pending_${ORG_ID}`)
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',
@@ -158,7 +158,7 @@ describe('on_organization_create stripe bootstrap', () => {
   it('leaves current trial and card tags intact when provisioning follows activation', async () => {
     creatorMetadata.value = { offer: 'trial_card' }
     mockOrgReload('cus_active', true)
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
     const response = await app.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -173,7 +173,7 @@ describe('on_organization_create stripe bootstrap', () => {
   it('tags direct-offer creators offer=direct without any trial tag', async () => {
     creatorMetadata.value = { offer: 'direct' }
     mockOrgReload(`pending_${ORG_ID}`)
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',
@@ -195,7 +195,7 @@ describe('on_organization_create stripe bootstrap', () => {
   it('skips trial tags when the direct-offer lookup fails', async () => {
     creatorMetadata.value = new Error('auth unavailable')
     mockOrgReload(`pending_${ORG_ID}`)
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',
@@ -221,7 +221,7 @@ describe('on_organization_create stripe bootstrap', () => {
       first_touch_type: 'plugin',
     })
     mockOrgReload('cus_already_linked')
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',
@@ -260,7 +260,7 @@ describe('on_organization_create stripe bootstrap', () => {
 
   it('retains business time and deduplication identity on delayed queue retries', async () => {
     mockOrgReload('cus_already_linked')
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
     /** Replays the same committed insert payload to exercise delayed delivery. */
     const request = () => app.request('http://localhost/', {
       method: 'POST',
@@ -278,7 +278,7 @@ describe('on_organization_create stripe bootstrap', () => {
   })
 
   it('does not emit a creation event for a non-insert queue payload', async () => {
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
     const response = await app.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -289,7 +289,7 @@ describe('on_organization_create stripe bootstrap', () => {
   })
 
   it('never replaces a missing database timestamp with delivery time', async () => {
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
     const response = await app.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -301,7 +301,7 @@ describe('on_organization_create stripe bootstrap', () => {
 
   it('does not create a Stripe customer when reload finds a real customer_id, and preserves trial-plan Bento tagging', async () => {
     mockOrgReload('cus_already_linked')
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',
@@ -326,7 +326,7 @@ describe('on_organization_create stripe bootstrap', () => {
 
   it('finalizes a pending customer_id from the reloaded org row', async () => {
     mockOrgReload(`pending_${ORG_ID}`)
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',
@@ -351,7 +351,7 @@ describe('on_organization_create stripe bootstrap', () => {
     syncOrgOnboardingIntentForOrgMock.mockReturnValue(onboardingPromise)
     backgroundTaskMock.mockImplementation(async () => null)
     mockOrgReload(`pending_${ORG_ID}`)
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',
@@ -372,7 +372,7 @@ describe('on_organization_create stripe bootstrap', () => {
   it('keeps the trigger successful when onboarding sync fails', async () => {
     syncOrgOnboardingIntentForOrgMock.mockRejectedValue(new Error('bento down'))
     mockOrgReload(`pending_${ORG_ID}`)
-    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_organization_create.ts')
 
     const response = await app.request('http://localhost/', {
       method: 'POST',

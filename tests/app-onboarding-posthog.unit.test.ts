@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildAppOnboardingStepPosthogEvent } from '../supabase/functions/_backend/utils/app_onboarding_posthog.ts'
+import { buildAppOnboardingStepPosthogEvent } from '../backend/functions/_backend/utils/app_onboarding_posthog.ts'
 
 describe('app onboarding step PostHog event', () => {
   it.concurrent('links the committed history entry to its user and organization', () => {

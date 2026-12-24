@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setAppStatus } from '../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts'
-import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_FILL_HEADER } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
-import { setUpdateReadCache } from '../supabase/functions/_backend/plugin_runtime/utils/updateReadCache.ts'
-import { updatesCacheTags } from '../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
+import { setAppStatus } from '../backend/functions/_backend/plugin_runtime/utils/appStatus.ts'
+import { markPluginStateServed } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_FILL_HEADER } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { setUpdateReadCache } from '../backend/functions/_backend/plugin_runtime/utils/updateReadCache.ts'
+import { updatesCacheTags } from '../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
 
 const APP_ID = 'com.example.canaryisolation'
 const answer = { ownerOrg: '00000000-0000-4000-8000-000000000010', allowDeviceCustomId: true, versionName: '1.0.0', keyId: null, planValidUntil: null }

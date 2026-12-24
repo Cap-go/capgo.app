@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { syncBillingProfile } from '../supabase/functions/_backend/utils/stripe_billing_profile_sync'
+import { syncBillingProfile } from '../backend/functions/_backend/utils/stripe_billing_profile_sync'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 const mocks = vi.hoisted(() => ({ query: vi.fn(), retrieve: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ servicePrincipal: { kind: 'service' }, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mocks.query)) }))
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({ servicePrincipal: { kind: 'service' }, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mocks.query)) }))
 const ctx = { customerId: 'cus_example', billingAccount: 'us', stripe: { subscriptions: { list: async () => ({ data: [] }) }, customers: { retrieve: mocks.retrieve } } } as any
 beforeEach(() => {
   vi.resetAllMocks()

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { pickSavedOutput, savedOutputsForJobs } from '../supabase/functions/_backend/public/build/outputs.ts'
+import { pickSavedOutput, savedOutputsForJobs } from '../backend/functions/_backend/public/build/outputs.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(
     async (_sql, params) => {
       const raw = params?.[2]
@@ -15,7 +15,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
     },
   )),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'https://builder.example' }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'https://builder.example' }))
 
 describe('saved native build output', () => {
   const expiresAt = Date.parse('2099-01-01T00:00:00.000Z')

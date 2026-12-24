@@ -10,13 +10,13 @@ const { connectMock, mailerSendMock, closeMock, env } = vi.hoisted(() => ({
 
 vi.mock('worker-mailer', () => ({ WorkerMailer: { connect: connectMock } }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async () => ({
-  ...await vi.importActual('../supabase/functions/_backend/utils/logging.ts'),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async () => ({
+  ...await vi.importActual('../backend/functions/_backend/utils/logging.ts'),
   cloudlog: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
-  ...await vi.importActual('../supabase/functions/_backend/utils/utils.ts'),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => ({
+  ...await vi.importActual('../backend/functions/_backend/utils/utils.ts'),
   getEnv: (_c: unknown, key: string) => env[key] ?? '',
 }))
 

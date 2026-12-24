@@ -5,13 +5,13 @@
       "path": "./"
     },
     {
-      "name": "supabase-functions",
-      "path": "supabase/functions"
+      "name": "backend-functions",
+      "path": "backend/functions"
     }
   ],
   "settings": {
     "files.exclude": {
-      "supabase/functions/": true
+      "backend/functions/": true
     }
   }
 }

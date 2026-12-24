@@ -1,16 +1,16 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { HTTPException } from 'hono/http-exception'
 
 const checkPermissionMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => checkPermissionMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
-  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/utils.ts')>('../supabase/functions/_backend/utils/utils.ts')
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => {
+  const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/utils.ts')>('../backend/functions/_backend/utils/utils.ts')
   return {
     ...actual,
     getEnv: (_c: unknown, key: string) => {
@@ -22,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
   }
 })
 
-const { aiBumpLevel } = await import('../supabase/functions/_backend/public/bundle/ai_bump_level.ts')
+const { aiBumpLevel } = await import('../backend/functions/_backend/public/bundle/ai_bump_level.ts')
 
 const apikey = {
   key: 'test-apikey',

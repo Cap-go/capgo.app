@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from 'hono'
-import type { MiddlewareKeyVariables } from '../../supabase/functions/_backend/utils/hono.ts'
-import { getEnv } from '../../supabase/functions/_backend/utils/utils.ts'
+import type { MiddlewareKeyVariables } from '../../backend/functions/_backend/utils/hono.ts'
+import { getEnv } from '../../backend/functions/_backend/utils/utils.ts'
 
 const CHINA_API_HOST = 'api.capgo.com.cn'
 const DEFAULT_BUILDER_ORIGIN = 'https://api.capgo.app'

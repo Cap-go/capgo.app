@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addBackfillRunTags, buildCheckpointResumeFilter, getBackfillProgressScopeKey, resolveCutoverIso } from '../scripts/backfill_credit_usage_posthog_events.ts'
-import { buildCreditUsagePosthogEventInput } from '../supabase/functions/_backend/utils/credit_usage_posthog.ts'
+import { buildCreditUsagePosthogEventInput } from '../backend/functions/_backend/utils/credit_usage_posthog.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
@@ -11,7 +11,7 @@ const {
   trackPosthogEventMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
   parseBody: async (c: { req: { json: () => Promise<unknown> } }) => await c.req.json(),
@@ -22,15 +22,15 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   trackPosthogEvent: trackPosthogEventMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgClient: vi.fn(async () => mockPgClient(pgQueryMock)),
 }))
@@ -71,7 +71,7 @@ function post(body: unknown) {
   }))
 }
 
-const { app } = await import('../supabase/functions/_backend/triggers/credit_usage_posthog.ts')
+const { app } = await import('../backend/functions/_backend/triggers/credit_usage_posthog.ts')
 
 beforeEach(() => {
   trackPosthogEventMock.mockResolvedValue(true)

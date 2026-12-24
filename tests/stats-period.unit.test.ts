@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parsePeriodDays } from '../src/utils/periodDays.ts'
-import { generateUtcDateLabels, getRollingStatsPeriod } from '../supabase/functions/_backend/utils/statsPeriod.ts'
+import { generateUtcDateLabels, getRollingStatsPeriod } from '../backend/functions/_backend/utils/statsPeriod.ts'
 
 describe('rolling stats period', () => {
   it.concurrent('uses last 24 hours and two UTC day labels for 1 day', () => {

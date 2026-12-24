@@ -36,7 +36,7 @@
         "src/layouts/**/*.vue!",
         "src/pages/**/*.vue!",
         "cloudflare_workers/**/*.{ts,js}!",
-        "supabase/functions/**/*.ts!",
+        "backend/functions/**/*.ts!",
         "aliproxy/index.js!",
         "scripts/**/*.{ts,js,mjs,cjs}!",
         "benches/**/*.ts!",
@@ -55,7 +55,7 @@
       "project": [
         "src/**/*.{ts,vue}!",
         "cloudflare_workers/**/*.{ts,js}!",
-        "supabase/functions/**/*.ts!",
+        "backend/functions/**/*.ts!",
         "aliproxy/**/*.js!",
         "scripts/**/*.{ts,js,mjs,cjs}!",
         "benches/**/*.ts!",

@@ -32,13 +32,13 @@ const mocks = vi.hoisted(() => {
 
 const reyloClient = mockPgClient((sql) => mocks.queryFn(sql))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => reyloClient),
   closeClient: vi.fn(),
   withPgTransaction: mocks.withPgTransaction,
 }))
 
-const { __queueConsumerTestUtils__: utils } = await import('../supabase/functions/_backend/triggers/queue_consumer.ts')
+const { __queueConsumerTestUtils__: utils } = await import('../backend/functions/_backend/triggers/queue_consumer.ts')
 
 const context = { get: (key: string) => key === 'requestId' ? 'req-pgmq-tx' : undefined } as any
 

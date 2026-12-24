@@ -13,7 +13,7 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
 }))
@@ -26,7 +26,7 @@ function createContext(requestId = 'req-1') {
 
 describe('file_read_cache deleted lookup', () => {
   it('uses a 2 second deleted lookup timeout budget', async () => {
-    const { fileReadCacheTestUtils } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { fileReadCacheTestUtils } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     expect(fileReadCacheTestUtils.DELETED_LOOKUP_TIMEOUT_MS).toBe(2000)
   })
 
@@ -42,7 +42,7 @@ describe('file_read_cache deleted lookup', () => {
   })
 
   it('creates a fresh pg client per request, not a module-level pool', async () => {
-    const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
     const contextA = createContext('req-a')
     const contextB = createContext('req-b')
@@ -56,7 +56,7 @@ describe('file_read_cache deleted lookup', () => {
   })
 
   it('closes the pg client after the lookup finishes', async () => {
-    const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const context = createContext()
     const client = mockPgClient(queryMock)
 
@@ -69,7 +69,7 @@ describe('file_read_cache deleted lookup', () => {
   })
 
   it('runs a single standalone cacheable primary SELECT at most once per request context', async () => {
-    const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const context = createContext()
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
 
@@ -87,7 +87,7 @@ describe('file_read_cache deleted lookup', () => {
   })
 
   it('fails open on query error without issuing transaction statements', async () => {
-    const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     queryMock.mockRejectedValueOnce(new Error('query failed'))
 
     await expect(isAttachmentVersionDeleted(createContext(), 'orgs/test-org/apps/test-app/bundle.zip')).resolves.toBe(false)
@@ -98,7 +98,7 @@ describe('file_read_cache deleted lookup', () => {
   })
 
   it('uses an uncached bounded transaction for R2 restore verification and rolls back + fails closed on error', async () => {
-    const { isAttachmentVersionDeletedForRestore } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeletedForRestore } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
 
     await expect(isAttachmentVersionDeletedForRestore(createContext('req-live'), fileId)).resolves.toBe(false)
@@ -118,7 +118,7 @@ describe('file_read_cache deleted lookup', () => {
   })
 
   it('re-checks the deleted marker on every call within the same request', async () => {
-    const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
     let markerPresent = false
     globalThis.caches = {
@@ -138,7 +138,7 @@ describe('file_read_cache deleted lookup', () => {
   it('fails open when client acquisition exceeds the timeout budget', async () => {
     vi.useFakeTimers()
     try {
-      const { fileReadCacheTestUtils, isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+      const { fileReadCacheTestUtils, isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
       const context = createContext()
       const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
       const lateClient = mockPgClient(queryMock)
@@ -165,7 +165,7 @@ describe('file_read_cache deleted lookup', () => {
   it('fails open when the lookup exceeds the timeout budget', async () => {
     vi.useFakeTimers()
     try {
-      const { fileReadCacheTestUtils, isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+      const { fileReadCacheTestUtils, isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
       const context = createContext()
       const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
 

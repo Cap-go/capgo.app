@@ -1,13 +1,13 @@
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
 import { describe, expect, it } from 'vitest'
-import { updateDeliveryStatsTestUtils } from '../supabase/functions/_backend/private/update_delivery_stats.ts'
+import { updateDeliveryStatsTestUtils } from '../backend/functions/_backend/private/update_delivery_stats.ts'
 import {
   hasAnalyticsEngineLiveValidationConfig,
   lintAnalyticsEngineSql,
   validateAnalyticsEngineSqlLive,
-} from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { buildUpdateDeliveryTimingEventsCFQuery, MAX_ANALYTICS_QUERY_LIMIT } from '../supabase/functions/_backend/utils/cloudflare.ts'
+} from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import { buildUpdateDeliveryTimingEventsCFQuery, MAX_ANALYTICS_QUERY_LIMIT } from '../backend/functions/_backend/utils/cloudflare.ts'
 
 dayjs.extend(utc)
 

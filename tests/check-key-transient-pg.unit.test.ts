@@ -25,23 +25,23 @@ const {
   waitAuthPgRetryJitterMock: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   capturePosthogException: capturePosthogExceptionMock,
   trackPosthogEvent: vi.fn(async () => undefined),
   trackPosthogEventBatch: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: vi.fn(),
   checkoutPgClient: vi.fn(),
   closeClient: closeClientMock,
@@ -50,18 +50,18 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_auth_retry.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_auth_retry.ts', () => ({
   waitAuthPgRetryJitter: waitAuthPgRetryJitterMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   isIPRateLimited: vi.fn(async () => ({ limited: false })),
   recordFailedAuth: recordFailedAuthMock,
 }))
 
-const { checkKey, checkKeyById } = await import('../supabase/functions/_backend/utils/supabase.ts')
-const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
-const { createMcpApp } = await import('../supabase/functions/_backend/mcp/index.ts')
+const { checkKey, checkKeyById } = await import('../backend/functions/_backend/utils/supabase.ts')
+const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
+const { createMcpApp } = await import('../backend/functions/_backend/mcp/index.ts')
 
 const sampleApiKeyRow = {
   id: 42,

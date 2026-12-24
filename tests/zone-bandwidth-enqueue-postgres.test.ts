@@ -1,4 +1,4 @@
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { getPostgresClient } from './test-utils.ts'

@@ -6,9 +6,9 @@ const stats = vi.hoisted(() => ({
   readStatsVersion: vi.fn(async () => []),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => stats)
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => stats)
 
-const { readCycleUsage } = await import('../supabase/functions/_backend/triggers/cron_stat_app.ts')
+const { readCycleUsage } = await import('../backend/functions/_backend/triggers/cron_stat_app.ts')
 
 describe('cron_stat_app bandwidth source', () => {
   const c = { env: {} } as any

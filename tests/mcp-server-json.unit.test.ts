@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { MCP_SERVER_INFO } from '../supabase/functions/_backend/mcp/metadata.ts'
-import { version as backendVersion } from '../supabase/functions/_backend/utils/version.ts'
+import { MCP_SERVER_INFO } from '../backend/functions/_backend/mcp/metadata.ts'
+import { version as backendVersion } from '../backend/functions/_backend/utils/version.ts'
 
 interface ServerJson {
   $schema: string

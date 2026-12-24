@@ -31,13 +31,13 @@ const mocks = vi.hoisted(() => {
 const reyloClient = mockPgClient((sql) => mocks.queryFn(sql))
 mocks.getPgClient.mockImplementation(async () => reyloClient)
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   withPgTransaction: mocks.withPgTransaction,
 }))
 
-const { enqueueUpdatesEdgeCachePurge, nudgeUpdatesCachePurgeDrain } = await import('../supabase/functions/_backend/triggers/updates_cache_purge.ts')
+const { enqueueUpdatesEdgeCachePurge, nudgeUpdatesCachePurgeDrain } = await import('../backend/functions/_backend/triggers/updates_cache_purge.ts')
 
 function makeContext() {
   return {

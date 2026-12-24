@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { pluginReadClientSkipsEnd, wrapPluginReadOnlyClientForRequestSignal } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { pluginReadClientSkipsEnd, wrapPluginReadOnlyClientForRequestSignal } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
 
 describe('plugin read replica pg client', () => {
   it('rejects in flight read queries when request.signal aborts', async () => {

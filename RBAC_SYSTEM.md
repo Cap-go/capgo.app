@@ -63,6 +63,6 @@ The old API-key mode system, minimum-right helper family, org-level RBAC switch,
 and org membership rights columns are deleted from the current schema and must
 stay deleted.
 
-The regression tests in `supabase/tests/26_test_rls_policies.sql` and
+The regression tests in `backend/tests/26_test_rls_policies.sql` and
 `tests/security-definer-execute-hardening.test.ts` assert the exact final-state
 object list.

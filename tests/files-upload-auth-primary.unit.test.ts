@@ -15,25 +15,25 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: () => Promise.resolve(),
   sendDiscordAlert: () => Promise.resolve(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => Promise.resolve(),
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_files.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_files.ts', () => ({
   getAppPlanStatePg: vi.fn(),
   withFreshPgRetry: vi.fn(),
   getUserIdFromApikey: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   setAPIKeyRateLimitHeaders: vi.fn(),
   setFailedAuthRateLimitPolicyHeader: vi.fn(),
   isAPIKeyRateLimited: isAPIKeyRateLimitedMock,
@@ -42,7 +42,7 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
   recordFailedAuth: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPg: vi.fn(async () => true),
 }))
 
@@ -66,7 +66,7 @@ describe('files upload auth', () => {
   })
 
   it('checks upload API keys against the primary database before reading upload metadata', async () => {
-    const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
+    const { app: files } = await import('../backend/functions/_backend/files/files.ts')
 
     const response = await files.fetch(
       new Request('http://localhost/upload/attachments', {
@@ -85,7 +85,7 @@ describe('files upload auth', () => {
   })
 
   it('uses the upload API-key rate-limit scope for upload creation', async () => {
-    const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
+    const { app: files } = await import('../backend/functions/_backend/files/files.ts')
 
     const response = await files.fetch(
       new Request('http://localhost/upload/attachments', {

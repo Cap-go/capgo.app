@@ -1,8 +1,8 @@
 import { Hono } from 'hono/tiny'
 import { describe, expect, it } from 'vitest'
-import { createHono as createPluginHono } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
-import { convertQueryToBody } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_parser.ts'
-import { createHono } from '../supabase/functions/_backend/utils/hono.ts'
+import { createHono as createPluginHono } from '../backend/functions/_backend/plugin_runtime/utils/hono.ts'
+import { convertQueryToBody } from '../backend/functions/_backend/plugin_runtime/utils/plugin_parser.ts'
+import { createHono } from '../backend/functions/_backend/utils/hono.ts'
 
 describe('hono v5 routing compatibility', () => {
   it('matches mounted sub-app routes with and without trailing slash in backend createHono', async () => {

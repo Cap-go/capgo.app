@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { mockGetEnv } = vi.hoisted(() => ({ mockGetEnv: vi.fn() }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return { ...actual, getEnv: mockGetEnv }
 })
 
-const { chinaApiOriginForRequest, getPublicApiUrl, isChinaApiHostname } = await import('../supabase/functions/_backend/utils/publicApiUrl.ts')
-const { manifestUploadPublicUrl } = await import('../supabase/functions/_backend/private/request_manifest_upload.ts')
+const { chinaApiOriginForRequest, getPublicApiUrl, isChinaApiHostname } = await import('../backend/functions/_backend/utils/publicApiUrl.ts')
+const { manifestUploadPublicUrl } = await import('../backend/functions/_backend/private/request_manifest_upload.ts')
 
 function fakeContext(url: string) {
   return { req: { url } } as any

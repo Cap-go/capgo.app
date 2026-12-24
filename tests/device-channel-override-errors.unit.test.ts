@@ -25,20 +25,20 @@ const {
   withRlsContextMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/channelSelfStore.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/channelSelfStore.ts', () => ({
   syncLegacyChannelSelfOverrideDeleteForDevice: syncLegacyChannelSelfOverrideDeleteForDeviceMock,
   syncLegacyChannelSelfOverrideForDevice: syncLegacyChannelSelfOverrideForDeviceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   capturePosthogException: capturePosthogExceptionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
   serializeError: (error: unknown) => ({
@@ -49,25 +49,25 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: checkPermissionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: withRlsContextMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: backgroundTaskMock,
@@ -134,8 +134,8 @@ describe('device channel override error handling', () => {
     ['whitespace-only device_id', '   '],
     ['device_id containing NUL byte', 'device\u0000id'],
   ])('rejects %s with 400 invalid_device_id', async (_label, deviceId) => {
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown
@@ -154,8 +154,8 @@ describe('device channel override error handling', () => {
   })
 
   it('rejects channel names containing NUL bytes with 400 invalid_channel', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown
@@ -176,8 +176,8 @@ describe('device channel override error handling', () => {
     updateOrCreateChannelDeviceMock.mockResolvedValue({
       error: Object.assign(new Error('violates foreign key constraint'), { code: '23503' }),
     })
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown
@@ -197,8 +197,8 @@ describe('device channel override error handling', () => {
   it('returns 503 upstream_unavailable without 500 alerts when POST /device hits a transient DB error', async () => {
     const transientError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
     updateOrCreateChannelDeviceMock.mockResolvedValue({ error: transientError })
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown
@@ -223,8 +223,8 @@ describe('device channel override error handling', () => {
   it('returns 503 upstream_unavailable when channel lookup in POST /device hits a transient DB error', async () => {
     const transientError = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
     withRlsContextMock.mockRejectedValueOnce(transientError)
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown
@@ -248,8 +248,8 @@ describe('device channel override error handling', () => {
       detail: 'internal detail',
     })
     updateOrCreateChannelDeviceMock.mockResolvedValue({ error: internalError })
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown
@@ -271,8 +271,8 @@ describe('device channel override error handling', () => {
   })
 
   it('propagates transient DB errors as 503 and maps 23503 to 404 in private channel_device writes', async () => {
-    const { setChannelDeviceOverride } = await import('../supabase/functions/_backend/private/channel_device.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { setChannelDeviceOverride } = await import('../backend/functions/_backend/private/channel_device.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     // Case 1: transient DB error during upsert -> 503, no 500 alert
     const transientError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
@@ -324,7 +324,7 @@ describe('device channel override error handling', () => {
     ))
     withRlsContextMock.mockImplementation(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(queryMock)))
 
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
     const c = createContext()
     const rawDeviceId = '\tA1B2C3D4-1111-4111-8111-ABCDEF123456\t'
     const normalized = 'a1b2c3d4-1111-4111-8111-abcdef123456'
@@ -363,8 +363,8 @@ describe('device channel override error handling', () => {
   it('rejects POST /device with 403 when the atomic upsert reports a remaining unmanageable legacy row', async () => {
     updateOrCreateChannelDeviceMock.mockResolvedValueOnce({ error: null, hasLegacyConflict: true })
 
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown
@@ -389,7 +389,7 @@ describe('device channel override error handling', () => {
     const queryMock = vi.fn(async (_sql: string, _values?: readonly unknown[]) => ({ rowCount: 1, rows: [] }))
     withRlsContextMock.mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(queryMock)))
 
-    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
+    const { deleteOverride } = await import('../backend/functions/_backend/public/device/delete.ts')
     const c = createContext()
     const rawDeviceId = '  A1B2C3D4-1111-4111-8111-ABCDEF123456  '
     const trimmed = 'A1B2C3D4-1111-4111-8111-ABCDEF123456'
@@ -425,8 +425,8 @@ describe('device channel override error handling', () => {
     ['whitespace-only device_id', '   '],
     ['device_id containing NUL byte', 'device\u0000id'],
   ])('rejects %s in DELETE /device with 400 invalid_device_id', async (_label, deviceId) => {
-    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { deleteOverride } = await import('../backend/functions/_backend/public/device/delete.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const c = createContext()
 
     let thrown: unknown

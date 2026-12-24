@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildChannelInsertOrExistingSql, ChannelAlreadyExistsError, resolveChannelInsert } from '../supabase/functions/_backend/utils/channel_insert.ts'
+import { buildChannelInsertOrExistingSql, ChannelAlreadyExistsError, resolveChannelInsert } from '../backend/functions/_backend/utils/channel_insert.ts'
 
 const channel = { id: '42', version: 5, rollout_version: null, public: false, paused_at: null }
 

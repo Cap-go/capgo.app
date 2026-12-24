@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { buildReyloRuntime, checkConsoleRpcs, checkGeneratedModule, checkSharedBaseGuardrails, checkSqlModuleCoverage, compactGeneratedModule, countReyloDefineCalls, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
-import { listChannelsByApp } from '../supabase/functions/_backend/plugin_runtime/queries.generated.ts'
-import { count, limit, offset, orderBy, sql, where } from '../supabase/functions/_backend/utils/reylo_clauses.ts'
-import { sharedExtendProfiles } from '../supabase/functions/_backend/utils/shared_queries/extend_profiles.ts'
-import { findUserByEmail, getAppOwnerOrg, getOrgCustomerId, getPlanByName, getUserEmailById } from '../supabase/functions/_backend/utils/shared_queries/lookups.ts'
+import { listChannelsByApp } from '../backend/functions/_backend/plugin_runtime/queries.generated.ts'
+import { count, limit, offset, orderBy, sql, where } from '../backend/functions/_backend/utils/reylo_clauses.ts'
+import { sharedExtendProfiles } from '../backend/functions/_backend/utils/shared_queries/extend_profiles.ts'
+import { findUserByEmail, getAppOwnerOrg, getOrgCustomerId, getPlanByName, getUserEmailById } from '../backend/functions/_backend/utils/shared_queries/lookups.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 describe('Reylo query verification', () => {
@@ -18,20 +18,20 @@ describe('Reylo query verification', () => {
   it('excludes non-Postgres D1, Analytics Engine, and Durable Object SQLite modules', () => {
     expect(isNonPostgresSqlModule('cloudflare_workers/plugin/plugin_state_region_do.ts')).toBe(true)
     expect(isNonPostgresSqlModule('cloudflare_workers/translation/index.ts')).toBe(true)
-    expect(isNonPostgresSqlModule('supabase/functions/_backend/utils/cloudflare.ts')).toBe(true)
-    expect(isNonPostgresSqlModule('supabase/functions/_backend/utils/nativeNotifications.ts')).toBe(true)
+    expect(isNonPostgresSqlModule('backend/functions/_backend/utils/cloudflare.ts')).toBe(true)
+    expect(isNonPostgresSqlModule('backend/functions/_backend/utils/nativeNotifications.ts')).toBe(true)
     expect(isNonPostgresSqlModule('cloudflare_workers/plugin/index.ts')).toBe(false)
-    expect(isNonPostgresSqlModule('supabase/functions/_backend/plugin_runtime/utils/pg.ts')).toBe(false)
+    expect(isNonPostgresSqlModule('backend/functions/_backend/plugin_runtime/utils/pg.ts')).toBe(false)
   })
 
   it('verifies every .sql file belongs to a registered native Reylo module', () => {
     expect(() => checkSqlModuleCoverage([
-      'supabase/functions/_backend/files/queries/find_ready_bundle_by_path.sql',
+      'backend/functions/_backend/files/queries/find_ready_bundle_by_path.sql',
       'cloudflare_workers/api/queries/select_org_invitation.sql',
     ], QUERY_MODULES)).not.toThrow()
     expect(() => checkSqlModuleCoverage([
-      'supabase/functions/_backend/orphan/unregistered.sql',
-    ], QUERY_MODULES)).toThrow('supabase/functions/_backend/orphan/unregistered.sql')
+      'backend/functions/_backend/orphan/unregistered.sql',
+    ], QUERY_MODULES)).toThrow('backend/functions/_backend/orphan/unregistered.sql')
   })
 
   it('runs query modules concurrently up to the limit and keeps results in module order', async () => {
@@ -308,7 +308,7 @@ describe('Reylo clause runtime', () => {
     // `reylo/module` + clauses only: the root `reylo` entry (analyzer, ~1.6 MB) must never be pulled in.
     expect(runtime.length).toBeLessThan(300_000)
     expect(runtime.replace(/^(?:\/\/[^\n]*\n)+/, '')).not.toContain('@reylosql/engine')
-    const module = await import('../supabase/functions/_backend/utils/reylo_module.generated.js')
+    const module = await import('../backend/functions/_backend/utils/reylo_module.generated.js')
     for (const name of ['where', 'orderBy', 'limit', 'offset', 'count', 'sql'] as const)
       expect(typeof module[name], name).toBe('function')
   })
@@ -345,7 +345,7 @@ describe('Reylo clause runtime', () => {
 })
 
 describe('shared query bases', () => {
-  const dir = 'supabase/functions/_backend/utils/shared_queries/'
+  const dir = 'backend/functions/_backend/utils/shared_queries/'
 
   it('accepts bare bases, wrappers and writes', () => {
     expect(() => checkSharedBaseGuardrails([
@@ -353,7 +353,7 @@ describe('shared query bases', () => {
       { file: dir + 'tenancy/app_versions_ref.sql', sql: 'SELECT id, name, manifest_count -- never manifest itself\nFROM public.app_versions' },
       { file: dir + 'billing/delete_stripe_info_by_customer_id.sql', sql: 'DELETE FROM public.stripe_info\nWHERE customer_id = :customerId' },
       { file: dir + 'ops/lock_rbac_org.sql', sql: 'SELECT public.lock_rbac_orgs(:orgId::uuid)' },
-      { file: 'supabase/functions/_backend/utils/queries/x_ref.sql', sql: 'SELECT * FROM public.apps WHERE app_id = :appId LIMIT 1 FOR UPDATE' },
+      { file: 'backend/functions/_backend/utils/queries/x_ref.sql', sql: 'SELECT * FROM public.apps WHERE app_id = :appId LIMIT 1 FOR UPDATE' },
     ])).not.toThrow()
   })
 
@@ -407,14 +407,14 @@ describe('shared query bases', () => {
     const base = readFileSync(dir + 'tenancy/app_versions_ref.sql', 'utf8')
     expect(base).not.toMatch(/\bnative_packages\b/)
     expect(base).not.toMatch(/\bmanifest\b/)
-    const generated = readFileSync('supabase/functions/_backend/utils/shared_queries/tenancy.generated.ts', 'utf8')
+    const generated = readFileSync('backend/functions/_backend/utils/shared_queries/tenancy.generated.ts', 'utf8')
     const refStart = generated.indexOf('export const appVersionsRef')
     expect(refStart).toBeGreaterThan(-1)
     const refEnd = generated.indexOf('\nexport const ', refStart + 1)
     const ref = generated.slice(refStart, refEnd === -1 ? undefined : refEnd)
     expect(ref).not.toMatch(/\bnative_packages\b/)
     expect(ref).not.toMatch(/\bmanifest\b/)
-    const deviceGet = readFileSync('supabase/functions/_backend/public/device/get.ts', 'utf8')
+    const deviceGet = readFileSync('backend/functions/_backend/public/device/get.ts', 'utf8')
     expect(deviceGet).toMatch(/appVersionsRef\.extend\(\s*where`\$\{appVersionsRef\.\$app_id\} = \$\{body\.app_id\}`,\s*where`\$\{appVersionsRef\.\$name\} = ANY\(/s)
     expect(deviceGet).toMatch(/appVersionsRef\.extend\(\s*where`\$\{appVersionsRef\.\$app_id\} = \$\{body\.app_id\}`,\s*where`\$\{appVersionsRef\.\$id\} = ANY\(/s)
     expect(deviceGet).not.toMatch(/\bnative_packages\b/)

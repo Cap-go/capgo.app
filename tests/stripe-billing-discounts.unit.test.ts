@@ -1,10 +1,10 @@
 import type { Context } from 'hono'
-import type { InAppBillingContext } from '../supabase/functions/_backend/utils/stripe_in_app'
+import type { InAppBillingContext } from '../backend/functions/_backend/utils/stripe_in_app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ lookupActiveSubscriptionId: mocks.lookup }))
-const { getBillingDiscounts } = await import('../supabase/functions/_backend/utils/stripe_billing_discounts')
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({ lookupActiveSubscriptionId: mocks.lookup }))
+const { getBillingDiscounts } = await import('../backend/functions/_backend/utils/stripe_billing_discounts')
 const discount = {
   id: 'di_example', end: null, source: { coupon: { name: 'Example offer', percent_off: 20, amount_off: null } },
   promotion_code: { id: 'promo_example', code: 'EXAMPLE20' },

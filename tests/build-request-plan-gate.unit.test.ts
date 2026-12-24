@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { requestBuild } from '../supabase/functions/_backend/public/build/request.ts'
+import { requestBuild } from '../backend/functions/_backend/public/build/request.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
@@ -22,29 +22,29 @@ const {
   mockGetPlansUpgradeUrl: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return { ...actual, withRlsContext: mockWithRlsContext }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   return { ...actual, getPgClient: mockGetPgClient, closeClient: vi.fn() }
 })
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: mockCheckPermission,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: mockGetEnv,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: mockSendEventToTracking,
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/concurrency.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/concurrency.ts', () => ({
   assertNativeBuildConcurrencyAvailable: mockAssertNativeBuildConcurrencyAvailable,
   getPlansUpgradeUrl: mockGetPlansUpgradeUrl,
 }))

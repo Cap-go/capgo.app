@@ -13,17 +13,17 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: () => Promise.resolve(),
   sendDiscordAlert: () => Promise.resolve(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getAppOwnerPostgres: vi.fn(),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
@@ -31,7 +31,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/files/retry.ts', () => ({
+vi.mock('../backend/functions/_backend/files/retry.ts', () => ({
   DEFAULT_RETRY_PARAMS: {},
   RetryBucket: class RetryBucketMock {
     head() {
@@ -65,9 +65,9 @@ function createCache(entries: Map<string, Response> = new Map()) {
 }
 
 async function createFilesApp() {
-  const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
-  const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
-  const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+  const { app: files } = await import('../backend/functions/_backend/files/files.ts')
+  const { createAllCatch, createHono } = await import('../backend/functions/_backend/utils/hono.ts')
+  const { version } = await import('../backend/functions/_backend/utils/version.ts')
 
   const appGlobal = createHono('files', version)
   appGlobal.route('/', files)
@@ -116,7 +116,7 @@ describe('deleted bundle cache', () => {
     queryMock.mockRejectedValue(new Error('hyperdrive blip'))
 
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
-    const { buildFileReadCacheRequest } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { buildFileReadCacheRequest } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const cache = createCache()
     await cache.put(
       buildFileReadCacheRequest(new Request(`http://localhost/read/attachments/${fileId}`)),
@@ -142,7 +142,7 @@ describe('deleted bundle cache', () => {
   it('treats lookup errors as not deleted', async () => {
     queryMock.mockRejectedValue(new Error('hyperdrive blip'))
 
-    const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const context = { get: () => 'test-request-id' } as any
 
     await expect(isAttachmentVersionDeleted(context, 'orgs/test-org/apps/test-app/bundle.zip')).resolves.toBe(false)
@@ -152,7 +152,7 @@ describe('deleted bundle cache', () => {
   it('never reuses a deleted-lookup pg pool across requests', async () => {
     // Workers hang a request that awaits a socket opened by another request,
     // so the pool must stay scoped to one request context.
-    const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const firstRequest = { get: () => 'request-1' } as any
     const secondRequest = { get: () => 'request-2' } as any
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
@@ -167,7 +167,7 @@ describe('deleted bundle cache', () => {
   })
 
   it('does not serve or restore a cached file when a deleted marker is present', async () => {
-    const { buildDeletedFileMarkerRequest } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { buildDeletedFileMarkerRequest } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const cache = createCache(new Map([
       ['/read/attachments/orgs/test-org/apps/test-app/bundle.zip', new Response('cached deleted bytes', {
         headers: { 'content-type': 'application/zip' },
@@ -193,7 +193,7 @@ describe('deleted bundle cache', () => {
     const cache = createCache()
     globalThis.caches = { default: cache } as any
 
-    const { buildDeletedFileMarkerRequest, buildFileReadCacheRequest, purgeFileReadCache } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { buildDeletedFileMarkerRequest, buildFileReadCacheRequest, purgeFileReadCache } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const fileId = 'orgs/org-1/apps/com.cleanup.test/1.0.0.zip'
     const checksum = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     const readRequest = buildFileReadCacheRequest(new Request(`https://api.capgo.app/files/read/attachments/${fileId}`))
@@ -217,7 +217,7 @@ describe('deleted bundle cache', () => {
   })
 
   it('treats deleted and deleted_at as deleted versions', async () => {
-    const { isVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const { isVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
 
     expect(isVersionDeleted({ deleted: true, deleted_at: null })).toBe(true)
     expect(isVersionDeleted({ deleted: false, deleted_at: '2026-08-16T00:00:00Z' })).toBe(true)

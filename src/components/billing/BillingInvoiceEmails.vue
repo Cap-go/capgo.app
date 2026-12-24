@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { checkPermissions } from '~/services/permissions'
 import { getInvoiceEmailPreferences, updateInvoiceEmailPreferences } from '~/services/stripe'
-import { invoiceEmailPreferencesSchema } from '../../../supabase/functions/shared/invoice-email'
+import { invoiceEmailPreferencesSchema } from '../../../backend/functions/shared/invoice-email'
 
 const props = defineProps<{ orgId: string }>()
 const emit = defineEmits<{ denied: [] }>()

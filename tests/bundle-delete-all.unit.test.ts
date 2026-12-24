@@ -64,7 +64,7 @@ const poolQueryMock = vi.fn(async (text: string) => {
 })
 const pool = mockPgClient(poolQueryMock)
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => pool),
   closeClient: vi.fn(async () => {}),
   checkoutPgClient: vi.fn(async () => makeTx()),
@@ -76,7 +76,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 }))
 
 const withRlsContext = vi.fn()
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: vi.fn(() => ({ kind: 'apikey' })),
   setRequestApikeyHeader: vi.fn(async (client: { query: (text: string) => Promise<unknown> }) => {
     await client.query('SET request.headers')
@@ -84,12 +84,12 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   withRlsContext: (...args: unknown[]) => withRlsContext(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: vi.fn(async () => true),
 }))
 
-const { BUNDLE_DELETE_BATCH_SIZE } = await import('../supabase/functions/_backend/utils/bundle_soft_delete.ts')
-const { deleteBundle } = await import('../supabase/functions/_backend/public/bundle/delete.ts')
+const { BUNDLE_DELETE_BATCH_SIZE } = await import('../backend/functions/_backend/utils/bundle_soft_delete.ts')
+const { deleteBundle } = await import('../backend/functions/_backend/public/bundle/delete.ts')
 
 const APP_ID = 'com.example.deleteall'
 

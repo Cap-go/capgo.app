@@ -1,7 +1,7 @@
-import { escapeLiteral } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { escapeLiteral } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it } from 'vitest'
-import { catalogFromPayload, consoleRoleSetupSql } from '../supabase/functions/_backend/private/console_query_run.ts'
-import { transactionBeginSql, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'
+import { catalogFromPayload, consoleRoleSetupSql } from '../backend/functions/_backend/private/console_query_run.ts'
+import { transactionBeginSql, withPgTransaction } from '../backend/functions/_backend/utils/pg.ts'
 
 const userId = '11111111-1111-4111-8111-111111111111'
 

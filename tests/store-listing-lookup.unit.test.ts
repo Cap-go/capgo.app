@@ -1,18 +1,18 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { findStoreListingsByAppId, normalizeAppleTrackUrl, saveStoreListings } from '../supabase/functions/_backend/public/app/store_listing_lookup.ts'
+import { findStoreListingsByAppId, normalizeAppleTrackUrl, saveStoreListings } from '../backend/functions/_backend/public/app/store_listing_lookup.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   canUpdate: vi.fn(async () => true),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(mocks.query),
   closeClient: vi.fn(),
   logPgError: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.canUpdate }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.canUpdate }))
 
 function createSaveContext() {
   return {

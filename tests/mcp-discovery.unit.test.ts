@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
-import { MCP_SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS } from '../supabase/functions/_backend/mcp/metadata.ts'
-import { handleJsonRpcMessage } from '../supabase/functions/_backend/mcp/protocol.ts'
+import { MCP_SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS } from '../backend/functions/_backend/mcp/metadata.ts'
+import { handleJsonRpcMessage } from '../backend/functions/_backend/mcp/protocol.ts'
 
 const env = { MCP_OAUTH_API_ORIGIN: 'https://api.capgo.app', MCP_OAUTH_ISSUER: 'https://capgo.app' }
 const endpoint = `${env.MCP_OAUTH_API_ORIGIN}/mcp`

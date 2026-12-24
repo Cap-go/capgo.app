@@ -1,22 +1,22 @@
-import { readServingPolicy } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
+import { readServingPolicy } from '../../backend/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
 import type { ExecutionContext, Message, MessageBatch } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { timingSafeEqual } from 'hono/utils/buffer'
-import type { SnippetEdgeStatsEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import { app as channel_self } from '../../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts'
-import { app as stats } from '../../supabase/functions/_backend/plugin_runtime/plugins/stats.ts'
-import { app as updates } from '../../supabase/functions/_backend/plugin_runtime/plugins/updates.ts'
-import { app as cache_purge_local } from '../../supabase/functions/_backend/plugin_runtime/private/cache_purge_local.ts'
-import { app as latency } from '../../supabase/functions/_backend/plugin_runtime/private/latency.ts'
-import { app as plugin_state_prewarm } from '../../supabase/functions/_backend/plugin_runtime/private/plugin_state_prewarm.ts'
-import { app as ok } from '../../supabase/functions/_backend/plugin_runtime/public/ok.ts'
-import { buildAlertFingerprint, getAlertEnvironment } from '../../supabase/functions/_backend/plugin_runtime/utils/alert_webhook.ts'
-import { sendDiscordAlert } from '../../supabase/functions/_backend/plugin_runtime/utils/discord.ts'
-import { BRES, createAllCatch, createHono, quickError, useCors } from '../../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
-import { cloudlog, cloudlogErr } from '../../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
-import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
-import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { pluginSkipsSupabaseStatsFallback } from '../../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
+import type { SnippetEdgeStatsEnv } from '../../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { app as channel_self } from '../../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts'
+import { app as stats } from '../../backend/functions/_backend/plugin_runtime/plugins/stats.ts'
+import { app as updates } from '../../backend/functions/_backend/plugin_runtime/plugins/updates.ts'
+import { app as cache_purge_local } from '../../backend/functions/_backend/plugin_runtime/private/cache_purge_local.ts'
+import { app as latency } from '../../backend/functions/_backend/plugin_runtime/private/latency.ts'
+import { app as plugin_state_prewarm } from '../../backend/functions/_backend/plugin_runtime/private/plugin_state_prewarm.ts'
+import { app as ok } from '../../backend/functions/_backend/plugin_runtime/public/ok.ts'
+import { buildAlertFingerprint, getAlertEnvironment } from '../../backend/functions/_backend/plugin_runtime/utils/alert_webhook.ts'
+import { sendDiscordAlert } from '../../backend/functions/_backend/plugin_runtime/utils/discord.ts'
+import { BRES, createAllCatch, createHono, quickError, useCors } from '../../backend/functions/_backend/plugin_runtime/utils/hono.ts'
+import { cloudlog, cloudlogErr } from '../../backend/functions/_backend/plugin_runtime/utils/logging.ts'
+import { startPluginStateReadMetrics } from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
+import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { pluginSkipsSupabaseStatsFallback } from '../../backend/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
 import {
   consumeSnippetEdgeStatsMessage,
   getR2NotificationObjectKey,
@@ -28,20 +28,20 @@ import {
   SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY,
   SNIPPET_EDGE_STATS_CONSUME_PATH,
   snippetEdgeQueueMaxAttempts,
-} from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import { syncPrewarmedAppToRegionDo } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
-import type { PluginStateRegionPutDoc } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+} from '../../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { syncPrewarmedAppToRegionDo } from '../../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import type { PluginStateRegionPutDoc } from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 import {
   deletePluginStateRegionApp,
   deletePluginStateRegionDocs,
   isPluginStateRegionDoEnabled,
   PLUGIN_STATE_REGION_SYNC_PATH,
   putPluginStateRegionDocs,
-} from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
-import { getEnv, isValidAppId } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
-import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
+} from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import { getEnv, isValidAppId } from '../../backend/functions/_backend/plugin_runtime/utils/utils.ts'
+import { version } from '../../backend/functions/_backend/plugin_runtime/utils/version.ts'
 
-import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
+import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
 
 const functionName = 'plugin'
 const app = createHono(functionName, version)

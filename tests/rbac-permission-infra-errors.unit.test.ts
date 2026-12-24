@@ -13,12 +13,12 @@ const getPgExecutorMock = vi.fn((pgClient?: { clientId: number }) => {
 })
 const closeClientMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
@@ -26,11 +26,11 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 
 const waitAuthPgRetryJitterMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 
-vi.mock('../supabase/functions/_backend/utils/pg_auth_retry.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_auth_retry.ts', () => ({
   waitAuthPgRetryJitter: waitAuthPgRetryJitterMock,
 }))
 
-const { checkPermission, checkPermissionPg, checkPermissionPgFreshRetry } = await import('../supabase/functions/_backend/utils/rbac.ts')
+const { checkPermission, checkPermissionPg, checkPermissionPgFreshRetry } = await import('../backend/functions/_backend/utils/rbac.ts')
 
 function makeContext(auth: Record<string, unknown> | undefined = {
   userId: '00000000-0000-4000-8000-000000000001',

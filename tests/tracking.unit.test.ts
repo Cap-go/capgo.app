@@ -22,27 +22,27 @@ const {
   posthogDeliveryMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: backgroundTaskMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   trackPosthogEvent: posthogMock,
   deliverPosthogEvent: posthogDeliveryMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembers: notifToOrgMembersMock,
   sendNotifToOrgMembersOnceWithResult: notifToOrgMembersOnceWithResultMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgExecutor: vi.fn(() => pgDbMock),
   getPgClient: vi.fn(() => ({ ...pgClientMock, end: pgClientEndMock })),
   closeClient: (_c: unknown, client: { end: () => Promise<void> }) => client.end(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: cloudlogErrMock,
   serializeError: (error: unknown) => ({ message: error instanceof Error ? error.message : String(error) }),
 }))
@@ -79,7 +79,7 @@ afterEach(() => {
 describe('sendEventToTracking', () => {
   it.each(['quota_limited', 'permanent_failure', 'ambiguous', 'retryable'])('rejects %s despite a legacy successful HTTP response when delivery is required', async (outcome) => {
     posthogDeliveryMock.mockResolvedValue({ outcome, legacy_success: true })
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
     await expect(sendEventToTracking(createContext(), {
       channel: 'org-created',
       event: 'Org Created',
@@ -87,7 +87,7 @@ describe('sendEventToTracking', () => {
   })
 
   it('awaits confirmed delivery with immutable event properties and a bounded timeout', async () => {
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
     await sendEventToTracking(createContext(), {
       channel: 'org-created',
       event: 'Org Created',
@@ -107,7 +107,7 @@ describe('sendEventToTracking', () => {
 
   it('preserves Bento work when required PostHog delivery fails', async () => {
     posthogDeliveryMock.mockResolvedValue({ outcome: 'quota_limited', legacy_success: true })
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
     await expect(sendEventToTracking(createContext(), {
       channel: 'org-created',
       event: 'Org Created',
@@ -121,7 +121,7 @@ describe('sendEventToTracking', () => {
   })
 
   it('forwards the accepted canonical ID and frozen time to PostHog', async () => {
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
     await sendEventToTracking(createContext(), {
       channel: 'usage',
       event: 'Frozen Event',
@@ -138,7 +138,7 @@ describe('sendEventToTracking', () => {
 
   it('rejects a transient one-time Bento failure even after PostHog succeeds', async () => {
     notifToOrgMembersOnceWithResultMock.mockResolvedValue('failed')
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await expect(sendEventToTracking(createContext(), {
       channel: 'org-created',
@@ -153,7 +153,7 @@ describe('sendEventToTracking', () => {
 
   it.each(['sent', 'already_claimed', 'no_recipients', 'org_not_found'])('accepts the terminal one-time Bento result %s without retrying', async (result) => {
     notifToOrgMembersOnceWithResultMock.mockResolvedValue(result)
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await expect(sendEventToTracking(createContext(), {
       channel: 'org-created',
@@ -167,7 +167,7 @@ describe('sendEventToTracking', () => {
 
   it('preserves non-strict tracking when a one-time Bento notification fails', async () => {
     notifToOrgMembersOnceWithResultMock.mockResolvedValue('failed')
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await expect(sendEventToTracking(createContext(), {
       channel: 'org-created',
@@ -180,7 +180,7 @@ describe('sendEventToTracking', () => {
   })
 
   it('uses the authenticated API key ID instead of a caller-provided tag', async () => {
-    const { addAuthenticatedApiKeyIdToTrackingPayload } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { addAuthenticatedApiKeyIdToTrackingPayload } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     const payload = addAuthenticatedApiKeyIdToTrackingPayload({
       channel: 'usage',
@@ -193,7 +193,7 @@ describe('sendEventToTracking', () => {
   })
 
   it('does not allow callers without an API key to report an API key ID', async () => {
-    const { addAuthenticatedApiKeyIdToTrackingPayload } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { addAuthenticatedApiKeyIdToTrackingPayload } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     const payload = addAuthenticatedApiKeyIdToTrackingPayload({
       channel: 'usage',
@@ -207,7 +207,7 @@ describe('sendEventToTracking', () => {
   })
 
   it('runs PostHog and Bento in the background by default', async () => {
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await sendEventToTracking(createContext(), {
       bento: {
@@ -248,7 +248,7 @@ describe('sendEventToTracking', () => {
 
   it('can run inline and keeps Bento running when PostHog fails', async () => {
     posthogMock.mockRejectedValueOnce(new Error('posthog failed'))
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await sendEventToTracking(createContext(), {
       bento: {
@@ -278,7 +278,7 @@ describe('sendEventToTracking', () => {
     ['a Date', new Date('2026-08-18T08:15:30.000Z')],
     ['a numeric timestamp', Date.parse('2026-08-18T09:45:00.000Z')],
   ])('preserves %s when forwarding events to PostHog', async (_label, timestamp) => {
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await sendEventToTracking(createContext(), {
       channel: 'usage',
@@ -297,7 +297,7 @@ describe('sendEventToTracking', () => {
     ['positive infinity', Number.POSITIVE_INFINITY],
     ['an out-of-range timestamp', 8.64e15 + 1],
   ])('drops %s instead of failing strict tracking', async (_label, timestamp) => {
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await expect(sendEventToTracking(createContext(), {
       channel: 'usage',
@@ -311,7 +311,7 @@ describe('sendEventToTracking', () => {
   })
 
   it('ignores legacy presentation and notification fields instead of copying them into PostHog metadata', async () => {
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await sendEventToTracking(createContext(), {
       channel: 'usage',
@@ -334,7 +334,7 @@ describe('sendEventToTracking', () => {
   })
 
   it('can skip PostHog while preserving Bento delivery', async () => {
-    const { sendEventToTracking } = await import('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await import('../backend/functions/_backend/utils/tracking.ts')
 
     await sendEventToTracking(createContext(), {
       bento: {

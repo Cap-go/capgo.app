@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
@@ -21,12 +21,12 @@ const {
   pgClientQuery: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: () => true,
   syncBentoSubscriberTags: syncBillingBentoTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => {
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => {
   const makeClient = () => mockPgClient((sql, params) => pgClientQuery(sql, params ? [...params] : []))
   return {
     getPgExecutor: vi.fn(() => ({})),
@@ -39,53 +39,53 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: async (_c: unknown, promise: Promise<unknown>) => promise,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/org_email_notifications.ts')>(),
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/org_email_notifications.ts')>(),
   sendNotifToOrgMembers: notifToOrgMembersMock,
   sendNotifToOrgMembersOnceWithResult: notifToOrgMembersOnceWithResultMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   trackPosthogEvent: vi.fn(async () => true),
   deliverPosthogEvent: vi.fn(async () => ({ outcome: 'delivered', legacy_success: true })),
   groupIdentifyPosthog: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: vi.fn(),
   cloudlog: vi.fn(),
   serializeError: (error: unknown) => ({ message: error instanceof Error ? error.message : String(error) }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', async importOriginal => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/tracking.ts')>()
+vi.mock('../backend/functions/_backend/utils/tracking.ts', async importOriginal => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/tracking.ts')>()
   return {
     ...actual,
     sendEventToTracking: sendEventToTrackingMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
   purgeOnPremCacheForOrg: purgeOnPremCacheMock,
   purgePlanCacheForOrg: purgePlanCacheMock,
 }))
 
 const checkPlanStatusOnlyMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../supabase/functions/_backend/utils/plans.ts', async importOriginal => {
-  const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/plans.ts')>()
+vi.mock('../backend/functions/_backend/utils/plans.ts', async importOriginal => {
+  const mod = await importOriginal<typeof import('../backend/functions/_backend/utils/plans.ts')>()
   return {
     ...mod,
     checkPlanStatusOnly: checkPlanStatusOnlyMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async importOriginal => {
-  const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async importOriginal => {
+  const mod = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>()
   const soloPlan = {
     name: 'Solo',
     stripe_id: 'prod_solo',
@@ -106,8 +106,8 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async importOr
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal => {
-  const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/supabase.ts')>()
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async importOriginal => {
+  const mod = await importOriginal<typeof import('../backend/functions/_backend/utils/supabase.ts')>()
   return {
     ...mod,
     customerToSegmentOrg: vi.fn(async () => ({ segments: ['plan-solo'], deleteSegments: [] })),
@@ -415,7 +415,7 @@ describe('second created subscription event for the same org', () => {
   })
 
   it('delivers subscribe_created Bento at most once per org across a second created webhook', async () => {
-    const { sendEventToTracking } = await vi.importActual<typeof import('../supabase/functions/_backend/utils/tracking.ts')>('../supabase/functions/_backend/utils/tracking.ts')
+    const { sendEventToTracking } = await vi.importActual<typeof import('../backend/functions/_backend/utils/tracking.ts')>('../backend/functions/_backend/utils/tracking.ts')
     const metadata = { plan_name: 'Solo', plan_type: 'monthly' }
     const payload = {
       bento: stripeEventTestUtils.buildSubscriptionSubscribeBentoPayload(

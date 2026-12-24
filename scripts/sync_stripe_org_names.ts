@@ -13,8 +13,8 @@
  *   bun run stripe:sync-org-names --apply --concurrency=10
  *   bun run stripe:sync-org-names --apply --env-file=./internal/cloudflare/.env.preprod
  */
-import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
+import type * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
 import Stripe from 'stripe'
 import { connectScriptDb, getDatabaseUrl } from './script_db.ts'
 

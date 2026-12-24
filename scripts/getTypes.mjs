@@ -11,7 +11,7 @@ const execFile = util.promisify(execFileCb)
 // postgres-meta v1.1.0 with the PostgREST version set produces the same output.
 const PG_META_IMAGE = 'public.ecr.aws/supabase/postgres-meta:v1.1.0'
 const POSTGREST_VERSION = '14.15'
-// The CLI's default schemas: [api].schemas in supabase/config.toml.
+// The CLI's default schemas: [api].schemas in backend/config.toml.
 const TYPE_SCHEMAS = 'public,graphql_public'
 
 /**
@@ -89,7 +89,7 @@ export async function generateTypes(dependencies = {}) {
   else
     console.log('Type generated ✅')
 
-  await copy('src/types/database.types.ts', 'supabase/functions/_backend/utils/supabase.types.ts')
+  await copy('src/types/database.types.ts', 'backend/functions/_backend/utils/supabase.types.ts')
   console.log('Copy done ✅')
 }
 

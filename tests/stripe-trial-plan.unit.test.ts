@@ -20,7 +20,7 @@ import {
   startTrialWithCard,
   syncPendingTrialPlanScheduleWithTrialAt,
   syncTrialPlanScheduleForCustomer,
-} from '../supabase/functions/_backend/utils/stripe_trial_plan.ts'
+} from '../backend/functions/_backend/utils/stripe_trial_plan.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
@@ -42,15 +42,15 @@ const effects = vi.hoisted(() => ({
   tags: vi.fn(),
   event: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
   cloudlogErr: effects.logError,
 }))
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
   purgePlanCacheForApps: effects.plan,
   purgeOnPremCacheForApps: effects.onPrem,
 }))
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: effects.tags,
   trackBentoEvent: effects.event,
   sendClaimedBentoEvent: effects.event,
@@ -62,15 +62,15 @@ const stripeClientMock = vi.hoisted(() => ({
   stripe: null as Stripe | null,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>()
   return {
     ...original,
     getBillingAccountForCustomer: vi.fn(async () => billingAccountMock.account),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   findInvoiceForCharge: vi.fn(async (stripe: Stripe) => stripe.invoices.retrieve('in_1')),
   getStripe: vi.fn((_c: unknown, account: 'ee' | 'us') => {
     stripeClientMock.lastAccount = account
@@ -78,8 +78,8 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   const { mockPgClient: createMockPgClient } = await import('./support/reylo-mock-client.ts')
   const client = createMockPgClient(vi.fn(async (text: string) => {
     if (text.includes('pg_advisory'))
@@ -100,8 +100,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
 // When set, answers the direct-Postgres reads (as the rows of each statement).
 const adminRows = vi.hoisted(() => ({ transactions: [] as string[][], override: null as null | ((text: string, params?: readonly unknown[]) => unknown[]) }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   const { mockPgClient: createMockPgClient } = await import('./support/reylo-mock-client.ts')
   const normalizeAdminRows = (text: string, rawRows: unknown[]): Record<string, unknown>[] => {
     if (rawRows.length === 0) {
@@ -477,7 +477,7 @@ describe('pending schedule pagination', () => {
 
 describe('cancel trial plan', () => {
   it('waits for the recovery lock before inspecting or canceling a schedule', async () => {
-    const { checkoutPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { checkoutPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     const acquired = Promise.withResolvers<void>()
     const waiting = Promise.withResolvers<void>()
     const query = vi.fn(async (sql: string, params?: readonly unknown[]) => {
@@ -578,7 +578,7 @@ describe('schedulable trial plans', () => {
   })
 
   it('exposes Solo, Maker and Team for the plan picker', async () => {
-    const { SCHEDULABLE_TRIAL_PLAN_NAMES } = await import('../supabase/functions/_backend/utils/stripe_trial_plan.ts')
+    const { SCHEDULABLE_TRIAL_PLAN_NAMES } = await import('../backend/functions/_backend/utils/stripe_trial_plan.ts')
     expect([...SCHEDULABLE_TRIAL_PLAN_NAMES]).toEqual(['Solo', 'Maker', 'Team'])
   })
 })
@@ -954,7 +954,7 @@ describe('sync pending trial plan schedule with trial end', () => {
         return [{ customer_id: 'cus_1' }]
       return []
     }
-    const { releasePgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { releasePgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     const sync = syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
     await started.promise
     expect(releasePgClient).toHaveBeenCalledOnce()
@@ -1289,7 +1289,7 @@ describe('sync pending trial plan schedule with trial end', () => {
   })
 
   it.each(['charge.failed', 'payment_intent.payment_failed', 'invoice.payment_action_required', 'invoice.paid'])('gates %s before billing side effects', async (type) => {
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST }
     const invoice = { object: 'invoice', parent: { subscription_details: { subscription: 'sub_1', metadata } } }
     const { stripe, pay } = fakeInvoiceStripe(invoice as any, 'paid')
@@ -1394,7 +1394,7 @@ describe('sync pending trial plan schedule with trial end', () => {
         return retry ? [{ attempt_id: ATTEMPT_LOST }] : []
       return []
     }
-    const { reconcileOrphanTrial } = await import('../supabase/functions/_backend/utils/stripe_trial_plan.ts')
+    const { reconcileOrphanTrial } = await import('../backend/functions/_backend/utils/stripe_trial_plan.ts')
     await expect(reconcileOrphanTrial(context, stripe, { customer: 'cus_1', metadata })).rejects.toThrow('outage')
     expect(retry).toBe(true)
     expect(await syncTrialPlanScheduleForCustomer(context, 'cus_1')).toBe('no_schedule')
@@ -1497,7 +1497,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       .mockResolvedValue({ id: 'sub_1', customer: 'cus_1', metadata, status: status === 'active' ? 'canceled' : 'active' } as any)
     const cancel = status === 'active' ? cancelSchedule : cancelSubscription
     cancel.mockRejectedValueOnce(new Error('Stripe unavailable')).mockResolvedValue({})
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     stripeClientMock.stripe = stripe
     const webhook = (type: string) => stripeEventTestUtils.handleOrphanTrialEvent(
       { ...context, json: (body: unknown) => body } as any,
@@ -1706,7 +1706,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     adminRows.override = () => [row]
     const lookup = () => isOrgRequiringCardForTrial(cardTrialContext(), ctx, ORG_ID)
     const getUserById = vi.fn()
-    vi.spyOn(await import('../supabase/functions/_backend/utils/gotrue_admin.ts'), 'gotrueAdmin').mockReturnValue({ getUserById } as any)
+    vi.spyOn(await import('../backend/functions/_backend/utils/gotrue_admin.ts'), 'gotrueAdmin').mockReturnValue({ getUserById } as any)
     try {
       getUserById.mockResolvedValueOnce({ data: { user: { app_metadata: { offer: 'direct' } } } })
       await expect(lookup()).resolves.toBe(true)

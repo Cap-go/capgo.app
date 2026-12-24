@@ -1,7 +1,7 @@
 import forge from 'node-forge'
 import { exportPKCS8, generateKeyPair } from 'jose'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build_credentials_crypto.ts'
+import { sealBuildCredentials } from '../backend/functions/_backend/utils/build_credentials_crypto.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_1 = '11111111-1111-4111-8111-111111111111'
@@ -72,7 +72,7 @@ async function mockStoreWithVersion(_c: unknown, input: {
   }
 }
 
-vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/credentials.ts', () => ({
   loadStoredBuildCredentials: async () => {
     state.onLoad?.()
     return Object.keys(state.stored).length ? { ...state.stored } : null
@@ -162,22 +162,22 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/stored_credentials_access.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/stored_credentials_access.ts', () => ({
   ensureStoredCredentialsPermission: async () => {},
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/terminal.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/terminal.ts', () => ({
   requireSessionId: (id: string | undefined) => id ?? 'sess-1',
   resolveTerminalApp: async () => ({ appId: 'com.example.app', orgId: state.ownerOrg }),
   callTerminal: async () => ({ ok: true, status: 'pushed', commit: 'abc1234', output: '' }),
 }))
 
-const { createSignedLinkToken } = await import('../supabase/functions/_backend/utils/signed_link.ts')
-const { keystoreSha256FromStored, setupAndroidSigning } = await import('../supabase/functions/_backend/public/build/android_signing.ts')
-const { deleteCodeSync, getCodeSync, openCodeSyncToken, putCodeSync, terminalGitSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
-const { createInstallLink } = await import('../supabase/functions/_backend/public/build/install.ts')
-const { iosRegistrationCallback, iosRegistrationDone } = await import('../supabase/functions/_backend/public/build/ios_devices.ts')
-const { listRemoteIosApps, setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
+const { createSignedLinkToken } = await import('../backend/functions/_backend/utils/signed_link.ts')
+const { keystoreSha256FromStored, setupAndroidSigning } = await import('../backend/functions/_backend/public/build/android_signing.ts')
+const { deleteCodeSync, getCodeSync, openCodeSyncToken, putCodeSync, terminalGitSync } = await import('../backend/functions/_backend/public/build/code_sync.ts')
+const { createInstallLink } = await import('../backend/functions/_backend/public/build/install.ts')
+const { iosRegistrationCallback, iosRegistrationDone } = await import('../backend/functions/_backend/public/build/ios_devices.ts')
+const { listRemoteIosApps, setupIosSigning } = await import('../backend/functions/_backend/public/build/ios_signing.ts')
 
 const envMap: Record<string, string> = {
   BUILD_CREDENTIALS_ENCRYPTION_KEY: 'new-key-0123456789abcdef0123456789abcdef',
@@ -481,9 +481,9 @@ describe('iOS signing setup', () => {
   })
 
   it('never overwrites a newer two-device profile with an older one-device snapshot', async () => {
-    const { csrPem, privateKeyPem } = await (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).generateSigningKey()
+    const { csrPem, privateKeyPem } = await (await import('../backend/functions/_backend/public/build/apple_connect.ts')).generateSigningKey()
     const certContent = issueCertificate(csrPem)
-    const p12 = (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).createP12(certContent, privateKeyPem, 'pw')
+    const p12 = (await import('../backend/functions/_backend/public/build/apple_connect.ts')).createP12(certContent, privateKeyPem, 'pw')
     state.stored.BUILD_CERTIFICATE_BASE64 = p12
     state.stored.P12_PASSWORD = 'pw'
     state.stored.CAPGO_IOS_DISTRIBUTION = 'ad_hoc'
@@ -557,9 +557,9 @@ describe('iOS signing setup', () => {
   })
 
   it('rejects profile retry when the signing certificate was replaced mid-setup instead of saving a mismatched profile', async () => {
-    const { csrPem, privateKeyPem } = await (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).generateSigningKey()
+    const { csrPem, privateKeyPem } = await (await import('../backend/functions/_backend/public/build/apple_connect.ts')).generateSigningKey()
     const certContent = issueCertificate(csrPem)
-    const p12A = (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).createP12(certContent, privateKeyPem, 'pw-a')
+    const p12A = (await import('../backend/functions/_backend/public/build/apple_connect.ts')).createP12(certContent, privateKeyPem, 'pw-a')
     state.stored.BUILD_CERTIFICATE_BASE64 = p12A
     state.stored.P12_PASSWORD = 'pw-a'
 

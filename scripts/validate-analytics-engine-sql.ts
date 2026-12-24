@@ -3,7 +3,7 @@ import {
   lintAnalyticsEngineSql,
   prepareAnalyticsEngineSqlForLiveValidation,
   validateAnalyticsEngineSqlLive,
-} from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
+} from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import { collectAnalyticsEngineSqlFixtures } from '../tests/helpers/collectAnalyticsEngineSqlFixtures.ts'
 
 const accountId = process.env.CF_ACCOUNT_ANALYTICS_ID

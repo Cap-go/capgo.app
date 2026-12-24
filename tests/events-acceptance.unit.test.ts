@@ -21,7 +21,7 @@ const { state, sendTracking, cloudlog, checkPermission, broadcast, recordBento, 
   markAiAgent: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   parseBody: (c: Context) => c.req.json(),
   quickError: (status: number, error: string, message: string, moreInfo: Record<string, unknown> = {}) => {
@@ -30,38 +30,38 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   simpleError: () => { throw new HTTPException(400) },
   useCors: (_c: Context, next: () => Promise<void>) => next(),
 }))
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (c: Context, next: () => Promise<void>) => {
     c.set('requestId', 'request-id')
     c.set('auth', { userId: state.actorId, jwt: 'jwt-secret' })
     await next()
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog, cloudlogErr: cloudlog }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission }))
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog, cloudlogErr: cloudlog }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission }))
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: sendTracking,
   addAuthenticatedApiKeyIdToTrackingPayload: (payload: unknown) => payload,
 }))
 // Caller-scoped lookups: `from` receives the table each SQL statement reads and returns its rows.
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), closeClient: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), closeClient: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: () => ({ kind: 'jwt', userId: state.actorId }),
   withRlsTransaction: (_pg: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text: string) => ({
     rows: (await from(/FROM public\.(\w+)/.exec(text)?.[1])) ?? [],
   }))),
   queryJson: async (_client: unknown, text: string) => from(/FROM public\.(\w+)/.exec(text)?.[1]),
 }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/realtime_broadcast.ts', () => ({ broadcastCLIEvent: broadcast }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: (_c: Context, promise: Promise<unknown>) => promise }))
-vi.mock('../supabase/functions/_backend/utils/app_onboarding_login.ts', () => ({ markAppOnboardingLoginFromTracking: markLogin }))
-vi.mock('../supabase/functions/_backend/utils/ai_onboarding_agent.ts', () => ({ markAiOnboardingAgentConnected: markAiAgent }))
-vi.mock('../supabase/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({ markBuilderChecklistFromAnalytics: markChecklist }))
-vi.mock('../supabase/functions/_backend/utils/user_bento_events.ts', () => ({ recordUserBentoEvent: recordBento }))
-vi.mock('../supabase/functions/_backend/utils/onboarding_copy_tracking.ts', () => ({ buildAiInstructionsCopiedBentoEvent: () => undefined }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/realtime_broadcast.ts', () => ({ broadcastCLIEvent: broadcast }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ backgroundTask: (_c: Context, promise: Promise<unknown>) => promise }))
+vi.mock('../backend/functions/_backend/utils/app_onboarding_login.ts', () => ({ markAppOnboardingLoginFromTracking: markLogin }))
+vi.mock('../backend/functions/_backend/utils/ai_onboarding_agent.ts', () => ({ markAiOnboardingAgentConnected: markAiAgent }))
+vi.mock('../backend/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({ markBuilderChecklistFromAnalytics: markChecklist }))
+vi.mock('../backend/functions/_backend/utils/user_bento_events.ts', () => ({ recordUserBentoEvent: recordBento }))
+vi.mock('../backend/functions/_backend/utils/onboarding_copy_tracking.ts', () => ({ buildAiInstructionsCopiedBentoEvent: () => undefined }))
 
-const { app } = await import('../supabase/functions/_backend/private/events.ts')
+const { app } = await import('../backend/functions/_backend/private/events.ts')
 const acceptedAt = Date.parse('2026-10-06T10:00:00Z')
 const clientEventId = '031c6527-7d90-442d-9abd-17f442067e20'
 

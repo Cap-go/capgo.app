@@ -16,7 +16,7 @@ const {
   fetchMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
   serializeError: (error: unknown) => ({
@@ -27,7 +27,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   existInEnv: () => envState.configured,
   getEnv: (_c: unknown, key: string) => {
     if (key === 'POSTHOG_API_KEY')
@@ -73,7 +73,7 @@ afterEach(() => {
 
 describe('posthog helper', () => {
   it('keeps person property updates enabled for normal PostHog events', async () => {
-    const { trackPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { trackPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
 
     await trackPosthogEvent(createContext(), {
       event: 'Tracked Event',
@@ -91,7 +91,7 @@ describe('posthog helper', () => {
   })
 
   it('sends non-person API key context only with the event', async () => {
-    const { trackPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { trackPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
 
     await trackPosthogEvent(createContext(), {
       event: 'Tracked Event',
@@ -109,7 +109,7 @@ describe('posthog helper', () => {
   })
 
   it('can send historical events without updating person properties', async () => {
-    const { trackPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { trackPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
 
     await trackPosthogEvent(createContext(), {
       event: 'Historical Event',
@@ -130,7 +130,7 @@ describe('posthog helper', () => {
   })
 
   it('normalizes endpoint-shaped hosts for group identification', async () => {
-    const { groupIdentifyPosthog } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { groupIdentifyPosthog } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/s/'
 
     await groupIdentifyPosthog(createContext(), {
@@ -143,7 +143,7 @@ describe('posthog helper', () => {
   })
 
   it('identifies the replay person before sending the initial snapshot', async () => {
-    const { capturePosthogReplaySnapshot } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogReplaySnapshot } = await import('../backend/functions/_backend/utils/posthog.ts')
 
     await capturePosthogReplaySnapshot(createContext(), {
       currentUrl: 'capgo-cli://init',
@@ -189,7 +189,7 @@ describe('posthog helper', () => {
     'https://eu.i.posthog.com/i/v0/e',
     'https://eu.i.posthog.com/s/',
   ])('normalizes %s before identifying and recording', async (host) => {
-    const { capturePosthogReplaySnapshot } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogReplaySnapshot } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = host
 
     await capturePosthogReplaySnapshot(createContext(), {
@@ -212,7 +212,7 @@ describe('posthog helper', () => {
   })
 
   it('still records when the replay email is unavailable', async () => {
-    const { capturePosthogReplaySnapshot } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogReplaySnapshot } = await import('../backend/functions/_backend/utils/posthog.ts')
 
     await capturePosthogReplaySnapshot(createContext(), {
       currentUrl: 'capgo-cli://init',
@@ -231,7 +231,7 @@ describe('posthog helper', () => {
   })
 
   it('does not identify follow-up replay snapshots without a meta event', async () => {
-    const { capturePosthogReplaySnapshot } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogReplaySnapshot } = await import('../backend/functions/_backend/utils/posthog.ts')
 
     await capturePosthogReplaySnapshot(createContext(), {
       currentUrl: 'capgo-cli://init',
@@ -251,7 +251,7 @@ describe('posthog helper', () => {
   })
 
   it('uses one deterministic insert ID for meta events repeated after resize', async () => {
-    const { capturePosthogReplaySnapshot } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogReplaySnapshot } = await import('../backend/functions/_backend/utils/posthog.ts')
     const payload = {
       currentUrl: 'capgo-cli://init',
       distinctId: 'user-id',
@@ -283,7 +283,7 @@ describe('posthog helper', () => {
         init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
       }))
       .mockResolvedValueOnce({ ok: true, text: vi.fn().mockResolvedValue('') })
-    const { capturePosthogReplaySnapshot } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogReplaySnapshot } = await import('../backend/functions/_backend/utils/posthog.ts')
 
     const request = capturePosthogReplaySnapshot(createContext(), {
       currentUrl: 'capgo-cli://init',
@@ -307,7 +307,7 @@ describe('posthog helper', () => {
   })
 
   it('fails safely when replay identification receives an invalid PostHog host', async () => {
-    const { capturePosthogReplaySnapshot } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogReplaySnapshot } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = '://bad-host'
 
     await expect(capturePosthogReplaySnapshot(createContext(), {
@@ -327,7 +327,7 @@ describe('posthog helper', () => {
   })
 
   it('fails safely when event tracking receives an invalid PostHog host', async () => {
-    const { trackPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { trackPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = '://bad-host'
 
     await expect(trackPosthogEvent(createContext(), {
@@ -339,7 +339,7 @@ describe('posthog helper', () => {
   })
 
   it('fails safely when group identification receives an invalid PostHog host', async () => {
-    const { groupIdentifyPosthog } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { groupIdentifyPosthog } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = '://bad-host'
 
     await expect(groupIdentifyPosthog(createContext(), {
@@ -350,7 +350,7 @@ describe('posthog helper', () => {
   })
 
   it('uses the full exception endpoint host and only sends the request path for exceptions', async () => {
-    const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogException } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
 
     await capturePosthogException(createContext(), {
@@ -380,7 +380,7 @@ describe('posthog helper', () => {
   })
 
   it('strips the reference id from Cloudflare internal errors so the title stays stable', async () => {
-    const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogException } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
 
     await capturePosthogException(createContext(), {
@@ -395,7 +395,7 @@ describe('posthog helper', () => {
   })
 
   it('fingerprints pgSession errors by queried table', async () => {
-    const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogException } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
 
     await capturePosthogException(createContext(), {
@@ -420,8 +420,8 @@ describe('posthog helper', () => {
   })
 
   it('includes quickError Analytics Engine originalCause on http_exception PostHog events', async () => {
-    const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
-    const { CloudflareAnalyticsHttpError } = await import('../supabase/functions/_backend/utils/cloudflare.ts')
+    const { capturePosthogException } = await import('../backend/functions/_backend/utils/posthog.ts')
+    const { CloudflareAnalyticsHttpError } = await import('../backend/functions/_backend/utils/cloudflare.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
 
     const upstream = new CloudflareAnalyticsHttpError(503, 'upstream unavailable')
@@ -449,7 +449,7 @@ describe('posthog helper', () => {
   })
 
   it('includes the postgres cause message on pgSession exception events', async () => {
-    const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogException } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
 
     await capturePosthogException(createContext(), {
@@ -468,7 +468,7 @@ describe('posthog helper', () => {
   })
 
   it('logs and skips exception delivery when the configured PostHog host is invalid', async () => {
-    const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { capturePosthogException } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = '://bad-host'
 
     const sent = await capturePosthogException(createContext(), {
@@ -508,14 +508,14 @@ describe('postHog delivery outcomes', () => {
     [401, 'unauthorized', 'permanent_failure'],
     [200, 'malformed', 'ambiguous'],
   ])('classifies HTTP %s with %s as %s without changing the boolean contract', async (status, body, outcome) => {
-    const { deliverPosthogEvent, trackPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent, trackPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     fetchMock.mockImplementation(async () => new Response(body, { status }))
     expect(await deliverPosthogEvent(createContext(), payload)).toMatchObject({ outcome, http_status: status, legacy_success: status < 300, duration_ms: expect.any(Number) })
     expect(await trackPosthogEvent(createContext(), payload)).toBe(status < 300)
   })
 
   it('forwards deterministic UUID and insert ID with frozen event time', async () => {
-    const { deliverPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     await deliverPosthogEvent(createContext(), { ...payload, tags: { $insert_id: 'spoofed' } })
     const body = JSON.parse(fetchMock.mock.calls[0][1].body)
     expect(body.uuid).toBe(payload.event_id)
@@ -525,13 +525,13 @@ describe('postHog delivery outcomes', () => {
   })
 
   it('reports network failures as ambiguous rather than proving rejection', async () => {
-    const { deliverPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     fetchMock.mockRejectedValue(new TypeError('fetch failed: private-provider-context'))
     expect(await deliverPosthogEvent(createContext(), payload)).toMatchObject({ outcome: 'ambiguous', reason: 'network', http_status: null, legacy_success: false })
   })
 
   it('reports timeouts as ambiguous with no additional attempt', async () => {
-    const { deliverPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     vi.useFakeTimers()
     fetchMock.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
       init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
@@ -543,7 +543,7 @@ describe('postHog delivery outcomes', () => {
   })
 
   it('bounds successful response body inspection without changing legacy success', async () => {
-    const { deliverPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     vi.useFakeTimers()
     fetchMock.mockResolvedValue(new Response(new ReadableStream()))
     const request = deliverPosthogEvent(createContext(), payload)
@@ -552,20 +552,20 @@ describe('postHog delivery outcomes', () => {
   })
 
   it('bounds oversized provider bodies', async () => {
-    const { deliverPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     fetchMock.mockResolvedValue(new Response('x'.repeat(17 * 1024)))
     expect(await deliverPosthogEvent(createContext(), payload)).toMatchObject({ outcome: 'ambiguous', reason: 'invalid_response', legacy_success: true })
   })
 
   it('reports configuration failures as permanent without attempting delivery', async () => {
-    const { deliverPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     envState.configured = false
     expect(await deliverPosthogEvent(createContext(), payload)).toMatchObject({ outcome: 'permanent_failure', reason: 'not_configured' })
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('immediately logs quota limiting with only allowlisted structured fields', async () => {
-    const { deliverPosthogEvent } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { deliverPosthogEvent } = await import('../backend/functions/_backend/utils/posthog.ts')
     fetchMock.mockResolvedValue(new Response('{"quota_limited":["events"],"email":"provider-secret@example.com"}'))
     await deliverPosthogEvent(createContext(), {
       ...payload,

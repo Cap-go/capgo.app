@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
-import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
+import type { ConsoleQueryRequest } from '../backend/functions/_backend/private/console_query_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { CONSOLE_RPCS, CONSOLE_TABLES } from '../supabase/functions/_backend/utils/console_query_allowlist.ts'
+import { CONSOLE_RPCS, CONSOLE_TABLES } from '../backend/functions/_backend/utils/console_query_allowlist.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
@@ -21,12 +21,12 @@ const state = vi.hoisted(() => ({
   pgQueries: [] as string[],
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()),
   isStripeConfigured: () => state.stripe,
 }))
-vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
+vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/org_billing_gate.ts')>()),
   listUserOrgBillingRows: vi.fn(async () => state.userRows),
   throwOrgBillingRequired: state.throwOrg,
   withServicePg: vi.fn(async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(mockPgClient(async (sql: string, params?: readonly unknown[]) => {
@@ -50,7 +50,7 @@ vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async import
   }))),
 }))
 
-const { classifyConsoleQueryBilling, consoleQueryBillingDenial, CONSOLE_BILLING_ERROR_CODE } = await import('../supabase/functions/_backend/private/console_query_billing.ts')
+const { classifyConsoleQueryBilling, consoleQueryBillingDenial, CONSOLE_BILLING_ERROR_CODE } = await import('../backend/functions/_backend/private/console_query_billing.ts')
 
 function table(name: string, operations: Array<[string, ...unknown[]]>): ConsoleQueryRequest {
   return { kind: 'table', name, args: [], operations: operations.map(([method, ...args]) => ({ method, args })) }

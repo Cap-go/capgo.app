@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { pluginStateImmutableKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { collectPluginStateGarbage, createPluginStateSyncStore } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+import { pluginStateImmutableKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { collectPluginStateGarbage, createPluginStateSyncStore } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
 
 const KEY = 'ps1:v:com.test.publication:1.0.0'

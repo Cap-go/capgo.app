@@ -25,25 +25,25 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: () => Promise.resolve(),
   sendDiscordAlert: () => Promise.resolve(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => Promise.resolve(),
   getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_files.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_files.ts', () => ({
   getAppPlanStatePg: vi.fn(),
   withFreshPgRetry: vi.fn(),
   getUserIdFromApikey: getUserIdFromApikeyMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   setAPIKeyRateLimitHeaders: vi.fn(),
   setFailedAuthRateLimitPolicyHeader: vi.fn(),
   isAPIKeyRateLimited: vi.fn(async () => ({ limited: false })),
@@ -52,7 +52,7 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
   recordFailedAuth: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPg: vi.fn(async () => true),
   checkPermissionPgFreshRetry: checkPermissionPgFreshRetryMock,
 }))
@@ -69,7 +69,7 @@ describe('attachment key path validation', () => {
     `${attackerPrefix}/test-%zz 100%.zip`,
     `${attackerPrefix}/..foo/a.zip`,
   ])('accepts a normal app-scoped key: %s', async (key) => {
-    const { isSafeAttachmentKey, parseAppScopedAttachmentPath } = await import('../supabase/functions/_backend/files/util.ts')
+    const { isSafeAttachmentKey, parseAppScopedAttachmentPath } = await import('../backend/functions/_backend/files/util.ts')
     expect(isSafeAttachmentKey(key)).toBe(true)
     expect(parseAppScopedAttachmentPath(key)).toEqual({ kind: 'scoped', owner_org: 'attacker-org', app_id: 'com.attacker.app' })
   })
@@ -89,13 +89,13 @@ describe('attachment key path validation', () => {
     'orgs/../apps/com.attacker.app/1.0.0.zip',
     'orgs/attacker-org/apps/../1.0.0.zip',
   ])('rejects a key that can resolve outside its app scope: %s', async (key) => {
-    const { isSafeAttachmentKey, parseAppScopedAttachmentPath } = await import('../supabase/functions/_backend/files/util.ts')
+    const { isSafeAttachmentKey, parseAppScopedAttachmentPath } = await import('../backend/functions/_backend/files/util.ts')
     expect(isSafeAttachmentKey(key)).toBe(false)
     expect(parseAppScopedAttachmentPath(key)).toEqual({ kind: 'invalid_scoped' })
   })
 
   it.concurrent('round-trips safe keys through the upload location encoding', async () => {
-    const { decodeUploadLocationKey, encodeR2KeyForUploadLocation } = await import('../supabase/functions/_backend/files/util.ts')
+    const { decodeUploadLocationKey, encodeR2KeyForUploadLocation } = await import('../backend/functions/_backend/files/util.ts')
     const key = `${attackerPrefix}/test-%zz 100%.zip`
     const url = new URL(`http://localhost/files/upload/attachments/${encodeR2KeyForUploadLocation(key)}`)
     expect(decodeUploadLocationKey(url.pathname.slice('/files/upload/attachments/'.length))).toBe(key)
@@ -122,7 +122,7 @@ describe('attachment upload routes reject traversal keys before authorization', 
   })
 
   async function send(method: string, path: string, headers: Record<string, string> = {}) {
-    const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
+    const { app: files } = await import('../backend/functions/_backend/files/files.ts')
     const durableObject = { fetch: vi.fn(async () => new Response(null, { status: 204 })) }
     const response = await files.fetch(
       new Request(`http://localhost${path}`, {
@@ -191,8 +191,8 @@ describe('upload durable object binds the created key', () => {
   const otherKey = victimSuffix
 
   async function setup(storedKey?: string) {
-    const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY, TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { UploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY, TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const data = new Map<string, unknown>([
       [UPLOAD_INFO_KEY, { uploadLength: 4, ...(storedKey ? { r2Key: storedKey } : {}) }],
       [UPLOAD_OFFSET_KEY, 0],

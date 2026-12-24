@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { app, PLUGIN_REGIONS } from '../supabase/functions/_backend/public/plugin_regions.ts'
+import { app, PLUGIN_REGIONS } from '../backend/functions/_backend/public/plugin_regions.ts'
 
 const originalFetch = globalThis.fetch
 const originalApiSecret = process.env.API_SECRET

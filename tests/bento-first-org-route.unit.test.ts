@@ -14,21 +14,21 @@ const {
   syncBentoSubscriberTagsMock: vi.fn(async () => true),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento_first_org.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento_first_org.ts', () => ({
   syncBentoFirstOrgOnRoleBindingWrite: syncBentoFirstOrgOnRoleBindingWriteMock,
   syncBentoFirstOrgOnUserCreate: syncBentoFirstOrgOnUserCreateMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/bento.ts')
+vi.mock('../backend/functions/_backend/utils/bento.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/bento.ts')
   return {
     ...actual,
     syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/pg.ts')
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/pg.ts')
   return {
     ...actual,
     getPgClient: vi.fn(async () => mockPgClient(pgQueryMock)),

@@ -11,30 +11,30 @@ const getChannelSelfOverrideMock = vi.fn()
 
 const getAppStatusMock = vi.fn(async (): Promise<{ status: 'cloud' | 'onprem' | 'cancelled' | null, allow_device_custom_id: boolean, block_provider_infra_requests: boolean, cacheHit: boolean }> => ({ status: null, allow_device_custom_id: true, block_provider_infra_requests: false, cacheHit: false }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
   getAppStatus: getAppStatusMock,
   setAppStatus: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/channelSelfStore.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/channelSelfStore.ts', () => ({
   getChannelSelfOverride: getChannelSelfOverrideMock,
   isChannelSelfStoreEnabled: vi.fn(() => true),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
   getBundleUrl: vi.fn(),
   getManifestUrl: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/notifications.ts', () => ({
   sendNotifOrgCached: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembersCached: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
   getPgExecutor: vi.fn(() => ({})),
@@ -45,7 +45,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   setReplicationLagHeader: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsBandwidth: vi.fn(() => Promise.resolve()),
   createStatsMau: vi.fn(() => Promise.resolve()),
   createStatsVersion: vi.fn(() => Promise.resolve()),
@@ -79,7 +79,7 @@ describe('updates channel_self store override routing', () => {
   })
 
   it('queries KV-backed channel_self override only for old plugin versions', async () => {
-    const { updateWithPG } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { updateWithPG } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
     const app = new Hono()
     const buildBody = (pluginVersion: string) => ({
       app_id: 'com.test.app',
@@ -152,7 +152,7 @@ describe('updates channel_self store override routing', () => {
   })
 
   it('reuses cloud channel prefetch and skips requestInfosPostgres', async () => {
-    const { updateWithPG } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { updateWithPG } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
     getAppStatusMock.mockResolvedValue({
       status: 'cloud',
       allow_device_custom_id: true,

@@ -8,25 +8,25 @@ const mocks = vi.hoisted(() => ({
   query: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   apikeyHasOrgRightWithPolicy: (...args: unknown[]) => mocks.apikeyHasOrgRightWithPolicy(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) =>
     run(mockPgClient((text, values) => mocks.query(text, values))),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/storage.ts', () => ({
   createSignedImageUrl: (...args: unknown[]) => mocks.createSignedImageUrl(...args),
 }))
 
-const { get } = await import('../supabase/functions/_backend/public/organization/get.ts')
+const { get } = await import('../backend/functions/_backend/public/organization/get.ts')
 
 const orgRow = {
   id: '22222222-2222-4222-8222-222222222222',

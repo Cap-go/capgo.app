@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import type { AdminSecurityUpdatesTrackingResponse } from '../supabase/functions/_backend/utils/security_advisory_admin_tracking.ts'
+import type { AdminSecurityUpdatesTrackingResponse } from '../backend/functions/_backend/utils/security_advisory_admin_tracking.ts'
 import {
   fetchTestRequest,
   getAuthHeaders,

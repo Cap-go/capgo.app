@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildStatsInsightsFromRows } from '../supabase/functions/_backend/utils/stats.ts'
+import { buildStatsInsightsFromRows } from '../backend/functions/_backend/utils/stats.ts'
 
 describe('stats insights helpers', () => {
   it.concurrent('groups failure logs by action, day, version, and device', () => {

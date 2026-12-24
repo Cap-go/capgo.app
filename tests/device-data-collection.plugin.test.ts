@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { parseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
-import type { DeviceDataCollection } from '../supabase/functions/_backend/utils/deviceDataCollection.ts'
+import { parseSchema } from '../backend/functions/_backend/utils/schema_validation.ts'
+import type { DeviceDataCollection } from '../backend/functions/_backend/utils/deviceDataCollection.ts'
 import {
   drainUpdatesEdgeCachePurge,
   executeSQL,

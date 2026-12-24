@@ -3,17 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const { getEnvMock } = vi.hoisted(() => ({ getEnvMock: vi.fn() }))
 const defaultEnv = (_c: unknown, key: string) => key === 'BUILDER_URL' ? 'https://builder.test' : 'builder-key'
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: getEnvMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn((error: unknown) => String(error)),
 }))
 
-const { getBuildVariants, toBuildVariantsResponse } = await import('../supabase/functions/_backend/public/build/variants.ts')
+const { getBuildVariants, toBuildVariantsResponse } = await import('../backend/functions/_backend/public/build/variants.ts')
 
 const builderBody = {
   defaultXcodeMajor: '26',

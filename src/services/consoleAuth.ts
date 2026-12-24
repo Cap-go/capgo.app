@@ -1,4 +1,4 @@
-import type { AuthChangeEvent, Session, User } from '../../supabase/functions/_backend/utils/console_contract'
+import type { AuthChangeEvent, Session, User } from '../../backend/functions/_backend/utils/console_contract'
 
 /**
  * Console auth client. Speaks the GoTrue protocol to `/private/console/auth/*`
