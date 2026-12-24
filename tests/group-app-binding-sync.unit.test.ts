@@ -229,4 +229,11 @@ describe('suspendedAppEditLost', () => {
   ])('%s', (_name, suspendedRole, after, expected) => {
     expect(suspendedAppEditLost([{ ...grant, suspendedRole }], after)).toBe(expected)
   })
+
+  it.each([
+    ['role change', 'app_developer', [{ ...grant, stale: false, role_id: 'r-2', role_name: 'app_developer' }]],
+    ['removal', null, []],
+  ])('ignores a completed %s on a binding that is live again', (_name, suspendedRole, after) => {
+    expect(suspendedAppEditLost([{ ...grant, stale: false, suspendedRole }], after)).toBe(false)
+  })
 })

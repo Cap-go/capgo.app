@@ -815,6 +815,43 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     }
   })
 
+  it.each([
+    ['removal', '', undefined, 'delete b-app'],
+    ['role change', 'app_developer', 'app_developer', 'update b-app app_developer'],
+  ])('keeps a later unwritten edit after a completed %s on a recovered app', async (_name, role, saved, write) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      staleIds()
+      const server = await mountEditableGroup(['app-1', 'app-2'], [otherStale, { id: 'b-two', scope_type: 'app', app_id: 'app-2', role: 'app_reader' }])
+      await editAppRole(role)
+      staleIds('b-app')
+      await click('[data-test="refresh-table"]')
+      staleIds()
+      await click('[data-test="refresh-table"]')
+      expect(appRoleSelect()?.value).toBe(saved)
+
+      // Removals run last, so app-2 is written after app-1.
+      await click('#group-app-role-app-2 ~ button')
+      let attempts = 0
+      server.beforeWrite = async () => {
+        if (++attempts === 2)
+          throw new Error('Write refused')
+      }
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual([write])
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(messages['error-updating-group'])
+      expect(appRoleSelect()?.value).toBe(saved)
+      expect(document.getElementById('group-app-role-app-2')).toBeNull()
+
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual([write, 'delete b-two'])
+      expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(messages['group-updated'])
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
   it('does not insert an app role again after its stale binding is removed', async () => {
     staleIds()
     const server = await mountEditableGroup(['app-1'], [otherStale])

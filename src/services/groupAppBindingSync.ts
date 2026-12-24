@@ -106,12 +106,16 @@ export function hasSuspendedEdit(binding: Pick<GroupAppBindingState, 'role_name'
   return binding.suspendedRole !== undefined && binding.suspendedRole !== binding.role_name
 }
 
-/** A reload no longer holds the grant a suspended edit was made on, so the edit cannot be kept. */
+/**
+ * A reload no longer holds the grant a suspended edit was made on, so the edit cannot be kept.
+ * Only a stale binding suspends its edit. Once live again the edit is an ordinary pending
+ * selection that Save can write, so its new role or removal is not a lost edit.
+ */
 export function suspendedAppEditLost(
   before: readonly GroupAppBindingState[],
   after: readonly GroupAppBindingState[],
 ): boolean {
-  return before.some(binding => hasSuspendedEdit(binding) && !after.some(row => isSameAppGrant(row, binding)))
+  return before.some(binding => binding.stale && hasSuspendedEdit(binding) && !after.some(row => isSameAppGrant(row, binding)))
 }
 
 /**
