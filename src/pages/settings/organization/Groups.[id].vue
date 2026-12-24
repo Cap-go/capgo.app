@@ -547,6 +547,8 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
     catch (error) {
       stale = null
       console.error('Error loading stale group bindings:', error)
+      if (generation === undefined || generation === loadGeneration)
+        toast.error(t('error-fetching-role-bindings'))
     }
   }
   if (generation !== undefined && generation !== loadGeneration)
@@ -1166,9 +1168,7 @@ async function removeMemberFromGroup(userId: string) {
             :title="isCreateMode ? t('create-group') : group!.name"
           />
 
-          <p v-if="appBindingsUnresolved" role="alert" class="mb-8 rounded-md border border-amber-400 p-4">
-            {{ t('error-fetching-role-bindings') }}
-          </p>
+          <EmptyState v-if="appBindingsUnresolved" compact role="alert" :title="t('error-fetching-role-bindings')" data-test="group-bindings-error" />
           <section v-else-if="staleBindings.length" class="mb-8 rounded-md border border-amber-400 p-4">
             <h2 class="font-semibold">
               {{ t('stale-group-roles') }}

@@ -245,7 +245,8 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       await mountGroupWithBindings()
       expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('Group')
       expect(document.body.textContent).not.toContain(messages['stale-group-roles'])
-      expect(document.querySelector('[role="alert"]')?.textContent).toContain(messages['error-fetching-role-bindings'])
+      expect(document.querySelector('[data-test="group-bindings-error"][role="alert"]')?.textContent).toContain(messages['error-fetching-role-bindings'])
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(messages['error-fetching-role-bindings'])
       expect(document.querySelector('[id^="group-app-role-"]')).toBeNull()
       mocks.from.mockClear()
       document.querySelector<HTMLButtonElement>('button.d-btn-primary')!.click()
@@ -254,6 +255,29 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       expect(mocks.from).not.toHaveBeenCalledWith('role_bindings')
       expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
       expect(log).toHaveBeenCalledWith(expect.any(String), error)
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('does not report a failed stale lookup after the group changes', async () => {
+    let fail!: (error: Error) => void
+    mocks.invokeCapgoApi.mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = reject
+    }))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await mountGroupWithBindings()
+      expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(1)
+      route.params = { id: '22222222-2222-2222-2222-222222222222' }
+      await settle()
+      expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(2)
+      fail(new Error('Endpoint unavailable'))
+      await settle()
+      expect(log).toHaveBeenCalled()
+      expect(mocks.toastError).not.toHaveBeenCalled()
+      expect(document.querySelector('[data-test="group-bindings-error"]')).toBeNull()
     }
     finally {
       log.mockRestore()
