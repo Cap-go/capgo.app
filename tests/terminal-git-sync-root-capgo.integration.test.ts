@@ -713,8 +713,17 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
         expect(run('pull', ws, remote).ok).toBe(true)
       }
       writeFileSync(join(ws, 'file'), 'new ' + branch)
-      expect(run('push', ws, remote, branch, undefined, killScriptBefore(stop)).ok).toBe(false)
+      const interrupted = run('push', ws, remote, branch, undefined, killScriptBefore(stop))
+      expect(interrupted.ok).toBe(false)
       const marker = join(gitDir(ws), '.scope-pending-' + scopeKey(remote, branch))
+      const repaired = runRepair(ws).stdout
+      const published = step === 'after network'
+      if (published) {
+        const tip = runGit(['--git-dir', remote, 'rev-parse', branch]).trim()
+        expect(interrupted.output).toContain(`Pushing commit ${tip} to branch ${branch}.`)
+        expect(repaired).toContain(`GitHub may already have accepted commit ${tip} on branch ${branch} of ${remote}.`)
+      }
+      expect(repaired.includes('GitHub may already have accepted')).toBe(published || step === 'before network')
       expect(spawnSync('stat', ['-c', '%u', marker]).stdout.toString().trim()).toBe('0')
       expect(runRepair(ws).status).toBe(1)
       expectBlockedPush(ws, remote, branch)
@@ -723,6 +732,22 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
       expect(run('pull', ws, remote, branch).ok).toBe(false)
       expect(existsSync(marker)).toBe(true)
     }
+  })
+
+  it('names the published commit when recording an accepted push fails', () => {
+    const { remote, ws } = switchFixture('push-record-fails')
+    writeFileSync(join(ws, 'main.txt'), 'published')
+    const attach = '\nattach_scope_branch "$MIRROR_COMMIT"'
+    const pushed = run('push', ws, remote, 'main', undefined, inject('push', attach, `\nmkdir "$GIT_BASE/.switch-committed"${attach}`))
+    const tip = runGit(['--git-dir', remote, 'rev-parse', 'main']).trim()
+    expect(runGit(['--git-dir', remote, 'show', 'main:main.txt'])).toBe('published')
+    expect(pushed).toMatchObject({ ok: false, status: 'failed' })
+    expect(pushed.output).toContain(`GitHub may already have accepted commit ${tip} on branch main`)
+    expectBlockedPush(ws, remote)
+    // The fresh workspace from the instructions already has the published commit.
+    const fresh = workspaceDir('push-record-fresh-')
+    expect(run('pull', fresh, remote)).toMatchObject({ ok: true, commit: tip })
+    expect(readFileSync(join(fresh, 'main.txt'), 'utf8')).toBe('published')
   })
 
   it.each(['first checkout', 'active pull'])('blocks a push after interruption before publishing a %s', (step) => {
@@ -812,6 +837,8 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(run('push', ws, remote).ok).toBe(true)
     return { remote, seed, ws, journal: join(gitDir(ws), '.switch-in-progress'), target: join(gitDir(ws), 'scopes', scopeKey(remote, 'other')) }
   }
+
+  const readAsCapgo = (path: string) => execFileSync('runuser', ['-u', 'capgo', '--', 'cat', path], { encoding: 'utf8' })
 
   const afterTargetFiles = '\nPULLED_COMMIT=$(g_ws rev-parse --verify HEAD)'
   const beforeCheck = '\n  if ! prune_nul'
@@ -1381,8 +1408,12 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
 
   it('never prunes if publishing the switch journal fails', () => {
     const { remote, ws, journal } = switchFixture('journal-io')
-    mkdirSync(journal)
-    expect(run('pull', ws, remote, 'other').ok).toBe(false)
+    const publish = '\n  write_metadata .switch-in-progress "$PREV_KEY" "" '
+    const script = inject('pull', publish, `\n  mkdir "$GIT_BASE/.switch-in-progress" && echo JOURNAL_OBSTRUCTED${publish}`)
+    const stopped = run('pull', ws, remote, 'other', undefined, script)
+    expect(stopped.output).toContain('JOURNAL_OBSTRUCTED')
+    expect(stopped.ok).toBe(false)
+    expect(readdirSync(journal)).toEqual([])
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
     expect(existsSync(join(ws, 'other.txt'))).toBe(false)
   })
@@ -1418,7 +1449,55 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(runRepair(ws).status).toBe(1)
     expectBlockedPush(ws, remote)
     expect(existsSync(journal)).toBe(true)
-    expect(readFileSync(join(ws + '.capgo-prune', 'file'), 'utf8')).toBe('edited')
+    const held = join(ws + '.capgo-prune', 'file')
+    const blocked = run('pull', ws, remote)
+    expect(blocked.output).toContain('moved this file out of the project: main.txt')
+    expect(blocked.output).toContain(held)
+    expect(readAsCapgo(held)).toBe('edited')
+  })
+
+  it('leaves a late append readable when a new file already took its path', () => {
+    const { remote, ws } = switchFixture('prune-append-arrival')
+    chmodSync(join(ws, 'main.txt'), 0o600)
+    const prune = inject('pull', beforeCheck, '\n  exec 8>>main.txt' + beforeCheck)
+    const unlink = '    fs.unlinkSync(held);'
+    expect(prune.split(unlink)).toHaveLength(2)
+    const raced = prune.replace(unlink, '    fs.writeSync(8,"-late");fs.writeFileSync(base,"new arrival");\n' + unlink)
+    const held = join(ws + '.capgo-prune', 'file')
+    const stopped = run('pull', ws, remote, 'other', undefined, raced)
+    expect(stopped.ok).toBe(false)
+    expect(stopped.output).toContain(held)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('new arrival')
+    expect(readAsCapgo(held)).toBe('main-late')
+    expectBlockedPush(ws, remote)
+  })
+
+  it.each(['first checkout', 'cached checkout', 'merge'])('keeps a late save that matches the target when Git refuses to overwrite it (%s)', (mode) => {
+    const { remote, ws, seed, journal } = switchFixture('late-match-' + mode.replace(' ', '-'))
+    let file = 'other.txt'
+    let step = '\n  g_ws checkout -q --no-overwrite-ignore'
+    if (mode !== 'first checkout') {
+      expect(run('pull', ws, remote, 'other').ok).toBe(true)
+      expect(run('pull', ws, remote).ok).toBe(true)
+      step = '\n    g_ws checkout-index -a 2>/dev/null'
+    }
+    if (mode === 'merge') {
+      file = 'incoming.txt'
+      writeFileSync(join(seed, file), 'other')
+      expect(run('push', seed, remote, 'other').ok).toBe(true)
+      step = '\n  g_ws merge --no-edit'
+    }
+    const scope = activeScopeDir(ws)
+    const raced = inject('pull', step, `\n  printf other > ${file}; echo LATE_SAVE${step}`)
+    const stopped = run('pull', ws, remote, 'other', undefined, raced)
+    expect(stopped.output).toContain('LATE_SAVE')
+    expect(stopped.status).toBe('failed')
+    expect(stopped.output).toContain('  ' + file)
+    expect(readFileSync(join(ws, file), 'utf8')).toBe('other')
+    expect(existsSync(journal)).toBe(true)
+    expect(activeScopeDir(ws)).toBe(scope)
+    expectBlockedPush(ws, remote)
+    expectBlockedPush(ws, remote, 'other')
   })
 
   it('never replays a four-line switch journal using scope FETCH_HEAD without mirrors', () => {

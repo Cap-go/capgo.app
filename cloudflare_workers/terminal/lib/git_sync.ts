@@ -181,6 +181,7 @@ try{
 // symlink swap in the sandbox cannot escape the workspace when git runs as root.
 // The workspace parent is root-owned. Claim the file by rename before hashing it, then only
 // unlink the claimed inode. Keep its raw path for crash recovery and never replace a new arrival.
+// The holding directory is root-owned but readable: after an interruption it can hold the only copy of a late save.
 // Gitlinks (submodules) have no blob to compare: only an empty directory is ever removed. A switch keeps a
 // populated one if every target tree (argv 2 and up) has the same gitlink, otherwise it stops with that path.
 const PRUNE_NODE_CORE = String.raw`
@@ -308,6 +309,7 @@ function removeChecked(base,clean,raw){
     interrupted=true;
     const out=fs.openSync(held,"wx",Number(end.mode&0o777n));
     try{
+      fs.fchownSync(out,Number(end.uid),Number(end.gid));
       for(let left=Number(end.size);left>0;){
         const n=fs.readSync(fd,chunk,0,Math.min(chunk.length,left));
         if(!n)throw Error("File changed during prune");
@@ -327,7 +329,8 @@ function pending(){
   const hashes=fs.readFileSync(3,"latin1").split("\n").filter(Boolean);
   if(hashes.length!==entries.filter(e=>e.subarray(0,3).toString()==="100").length||hashes.some(h=>!/^[0-9a-f]{40}( [0-9a-f]{40})?$/.test(h)))throw Error("Invalid checkout hashes");
   let index=0;
-  fs.mkdirSync(holding,{mode:0o700});
+  fs.mkdirSync(holding);
+  fs.chmodSync(holding,0o755);
   for(const entry of entries){
     const tab=entry.indexOf(9);
     const [mode,type,oid]=entry.subarray(0,tab).toString().split(" ");
@@ -405,6 +408,8 @@ const PRUNE_NUL_HELPER = [
   '}',
   // Removes the files of an unfinished switch: target scope, previous scope, previous tree, then the recorded remote
   // and local target commits. Fails when a target file that the previous tree does not have is still in the workspace.
+  // Only prune CAPGO_CHECKED_OUT, the commit whose checkout or merge finished last. After a refused checkout, a file with the
+  // same bytes as the target can be a late save, so keep it and stop.
   'prune_switch_target() {',
   '  target_dir="$1"',
   '  target_paths="$GIT_BASE/.capgo-prune-targets-$$"',
@@ -413,11 +418,11 @@ const PRUNE_NUL_HELPER = [
   '  [ -n "$4" ] || return 1',
   // A finished merge of exactly the recorded commits can hold file contents that neither commit has.
   '  target_head=$(scope_ws "$target_dir" rev-list --parents -n 1 HEAD 2>/dev/null || true)',
-  '  if [ -n "$5" ] && [ "${target_head#* }" = "$5 $4" ]; then target_merged="${target_head%% *}"; fi',
+  '  if [ -n "$5" ] && [ "${target_head#* }" = "$5 $4" ]; then target_merged="${target_head%% *}"; CAPGO_CHECKED_OUT="$target_merged"; fi',
   '  : > "$target_paths" && : > "$target_keep" || return 1',
   '  for target_commit in "$4" "$5" "$target_merged"; do',
   '    [ -n "$target_commit" ] || continue',
-  '    prune_scope_checked_out "$target_dir" "$target_commit" || return 1',
+  '    [ "$target_commit" != "$CAPGO_CHECKED_OUT" ] || prune_scope_checked_out "$target_dir" "$target_commit" || return 1',
   '    scope_ws "$target_dir" ls-tree -r -z --name-only "$target_commit" 2>/dev/null >> "$target_paths" || return 1',
   '  done',
   '  if [ -n "$2" ]; then scope_ws "$2" ls-tree -r -z --name-only "$3" 2>/dev/null > "$target_keep" || return 1; fi',
@@ -612,6 +617,15 @@ const GIT_HELPERS = [
   'scope_key() { printf "%s\\n%s\\n" "$1" "$2" | (sha256sum 2>/dev/null || shasum -a 256) | awk \'{print $1}\'; }',
   'sync_interrupted() {',
   '  echo "Git sync was interrupted or the workspace metadata is inconsistent. Back up your local files, commits and any conflict resolution, then pull again in a fresh workspace and reapply your changes."',
+  '  if [ -f "$PWD.capgo-prune/file" ] || [ -L "$PWD.capgo-prune/file" ]; then',
+  '    printf "A branch switch moved this file out of the project: %s\\nBack up its current contents from %s\\n" "$(cat "$PWD.capgo-prune/path" 2>/dev/null)" "$PWD.capgo-prune/file"',
+  '  fi',
+  // A push records its commit, branch and repository right before the network step. An empty marker means nothing was sent.
+  '  for marker in "$GIT_BASE"/.scope-pending-*; do',
+  '    [ -s "$marker" ] || continue',
+  '    { read -r pushed_commit; read -r pushed_branch; read -r pushed_url; } < "$marker"',
+  '    echo "GitHub may already have accepted commit $pushed_commit on branch $pushed_branch of $pushed_url. Check that branch before you reapply changes. If it has this commit, the fresh pull already includes it and only later edits are missing."',
+  '  done',
   '  return 1',
   '}',
   // Never infer a branch, index or deletion list from an interrupted operation.
@@ -761,7 +775,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'GIT_MIRROR="$GIT_BASE/mirrors/$SCOPE_KEY"; export GIT_MIRROR',
     'NEW_SCOPE_DIR="$GIT_DIR"; NEW_GIT_MIRROR="$GIT_MIRROR"; SCOPE_PENDING="$GIT_BASE/.scope-pending-$SCOPE_KEY"',
     'CAPGO_BUNDLE=""; export CAPGO_BUNDLE',
-    'CAPGO_IGNORED=""; CAPGO_TARGETS=""; CAPGO_TARGETS_PART=""; CAPGO_DID_SWITCH=0',
+    'CAPGO_IGNORED=""; CAPGO_TARGETS=""; CAPGO_TARGETS_PART=""; CAPGO_DID_SWITCH=0; CAPGO_CHECKED_OUT=""',
     'store_git_auth',
     PRUNE_NUL_HELPER,
     'ensure_git_base_layout || exit 1',
@@ -879,6 +893,9 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'scope_to_mirror || { cleanup_created; exit 1; }',
       '[ -n "$MIRROR_COMMIT" ] || { echo "Missing prepared commit after scope-to-mirror."; cleanup_created; exit 1; }',
       '[ "$(g_net rev-parse --verify "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null)" = "$MIRROR_COMMIT" ] || { echo "Prepared commit does not match mirror tip."; cleanup_created; exit 1; }',
+      // GitHub can accept the push before this script records the result, so keep what was sent for the recovery message.
+      'write_metadata ".scope-pending-$SCOPE_KEY" "$MIRROR_COMMIT" "$CAPGO_GIT_BRANCH" "$CAPGO_GIT_REPOSITORY_URL" || { cleanup_created; exit 1; }',
+      'echo "Pushing commit $MIRROR_COMMIT to branch $CAPGO_GIT_BRANCH."',
       // When creating a new branch from an active workspace, require the remote ref to still be absent
       // (empty expected lease value) so a concurrent branch creation is rejected instead of overwritten.
       'if [ "$CREATED_FROM_PREV" = "1" ]; then',
@@ -992,15 +1009,19 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'if [ -z "$LOCAL_HEAD" ]; then',
     // A fresh sandbox: check out the branch without -f and with --no-overwrite-ignore so local files are never overwritten.
     '  g_ws checkout -q --no-overwrite-ignore -B "$CAPGO_GIT_BRANCH" "$PULL_HEAD" 2>&1 || { restore_prev; exit 1; }',
+    '  CAPGO_CHECKED_OUT="$PULL_HEAD"',
     'elif [ "$LOCAL_HEAD" != "$PULL_HEAD" ]; then',
-    '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then g_ws read-tree "$LOCAL_HEAD" && g_ws checkout-index -a || { restore_prev; exit 1; }; fi',
+    '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then g_ws read-tree "$LOCAL_HEAD" && g_ws checkout-index -a || { restore_prev; exit 1; }; CAPGO_CHECKED_OUT="$LOCAL_HEAD"; fi',
     // A normal conflict becomes active. An interrupted switch stays blocked.
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
     '  g_ws merge --no-edit --allow-unrelated-histories "$PULL_HEAD" 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active || exit 1; echo "Conflicted files:"; g_ws diff --name-only --diff-filter=U; capgo_sync_line "MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
+    // A fast-forward leaves exactly the remote tree. prune_switch_target recognizes a merge commit itself.
+    '  [ "$(g_ws rev-parse -q --verify HEAD 2>/dev/null)" != "$PULL_HEAD" ] || CAPGO_CHECKED_OUT="$PULL_HEAD"',
     'else',
     '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then',
     '    g_ws read-tree "$PULL_HEAD" 2>/dev/null || { restore_prev; exit 1; }',
     '    g_ws checkout-index -a 2>/dev/null || { restore_prev; exit 1; }',
+    '    CAPGO_CHECKED_OUT="$PULL_HEAD"',
     '  elif ! g_ws diff-files --quiet 2>/dev/null; then',
     '    g_ws update-index -q --refresh 2>/dev/null || { restore_prev; exit 1; }',
     '  fi',
