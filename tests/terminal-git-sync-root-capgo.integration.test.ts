@@ -428,8 +428,21 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readFileSync(join(ws, 'local.txt'), 'utf8')).toBe('local')
   })
 
-  it('pull reports a failed reattach, restores the previous branch and keeps the local commit', () => {
-    const remote = bareRemote('pull-reattach-fail')
+  /** Replaces one exact piece of the sync script so a test can inject a change at that point. */
+  function inject(action: 'push' | 'pull', target: string, replacement: string) {
+    const script = buildGitSyncScript(action)
+    expect(script.split(target)).toHaveLength(2)
+    return script.replace(target, () => replacement)
+  }
+
+  const updateSavedBranch = '\n  g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$1" "$attach_old"'
+  const switchHead = 'mv -f "$GIT_DIR/HEAD.lock" "$GIT_DIR/HEAD"'
+
+  it.each([
+    ['branch update', updateSavedBranch, '\n  false'],
+    ['HEAD switch', switchHead, 'false'],
+  ])('pull reports a failed %s, restores the previous branch and keeps the local commit', (step, target, replacement) => {
+    const remote = bareRemote(`pull-reattach-fail-${step.replace(' ', '-')}`)
     const ws = workspaceDir('pull-reattach-')
     writeFileSync(join(ws, 'base.txt'), 'v1')
     expect(run('push', ws, remote)).toMatchObject({ ok: true })
@@ -437,23 +450,109 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     writeFileSync(join(seedOther, 'other.txt'), 'other')
     expect(run('push', seedOther, remote, 'other')).toMatchObject({ ok: true })
     const scope = activeScopeDir(ws)
+    const saved = scopeGit(scope, ws, 'rev-parse', 'refs/heads/main')
     const local = commitAwayFromBranch(scope, ws, 'detached')
     expect(run('pull', ws, remote, 'other')).toMatchObject({ ok: true })
 
-    const script = buildGitSyncScript('pull')
-    const failing = script.replace('g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$1" &&', 'false &&')
-    expect(failing).not.toBe(script)
-    const failed = run('pull', ws, remote, 'main', undefined, failing)
+    const failed = run('pull', ws, remote, 'main', undefined, inject('pull', target, replacement))
     expect(failed.ok).toBe(false)
     expect(failed.output).toContain('Could not reattach')
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
     expect(existsSync(join(ws, 'local.txt'))).toBe(false)
     expect(existsSync(join(gitDir(ws), '.switch-in-progress'))).toBe(false)
     expect(readFileSync(join(scope, 'HEAD'), 'utf8').trim()).toBe(local)
+    expect(scopeGit(scope, ws, 'rev-parse', 'refs/heads/main')).toBe(saved)
+    expect(existsSync(join(scope, 'HEAD.lock'))).toBe(false)
 
     expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: local })
     expect(readFileSync(join(ws, 'local.txt'), 'utf8')).toBe('local')
     expectAttachedAndClean(scope, ws, local)
+  })
+
+  it('reattach keeps a saved branch that advances after the ancestry check', () => {
+    const remote = bareRemote('reattach-branch-race')
+    const ws = workspaceDir('reattach-branch-')
+    writeFileSync(join(ws, 'base.txt'), 'v1')
+    expect(run('push', ws, remote)).toMatchObject({ ok: true })
+    const scope = activeScopeDir(ws)
+    const local = commitAwayFromBranch(scope, ws, 'detached')
+    const advanced = scopeGit(scope, ws, 'commit-tree', '-p', 'refs/heads/main', '-m', 'advanced', 'HEAD^{tree}')
+    const failed = run('pull', ws, remote, 'main', undefined, inject('pull', updateSavedBranch, `\n  g_ws update-ref refs/heads/main ${advanced}; echo BRANCH_ADVANCED${updateSavedBranch}`))
+    expect(failed.output).toContain('BRANCH_ADVANCED')
+    expect(failed.output).toContain('Could not reattach')
+    expect(failed.ok).toBe(false)
+    expect(scopeGit(scope, ws, 'rev-parse', 'refs/heads/main')).toBe(advanced)
+    expect(readFileSync(join(scope, 'HEAD'), 'utf8').trim()).toBe(local)
+    expect(existsSync(join(scope, 'HEAD.lock'))).toBe(false)
+  })
+
+  it('reattach blocks other Git processes from moving HEAD until it is attached', () => {
+    const remote = bareRemote('reattach-head-race')
+    const ws = workspaceDir('reattach-head-')
+    writeFileSync(join(ws, 'base.txt'), 'v1')
+    const base = run('push', ws, remote)
+    expect(base.ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    const local = commitAwayFromBranch(scope, ws, 'detached')
+    const raced = inject('pull', updateSavedBranch, `\n  if g_ws update-ref --no-deref HEAD ${base.commit}; then echo HEAD_MOVED; else echo HEAD_LOCKED; fi${updateSavedBranch}`)
+    const pulled = run('pull', ws, remote, 'main', undefined, raced)
+    expect(pulled.output).toContain('HEAD_LOCKED')
+    expect(pulled).toMatchObject({ ok: true, commit: local })
+    expectAttachedAndClean(scope, ws, local)
+    expect(existsSync(join(scope, 'HEAD.lock'))).toBe(false)
+  })
+
+  it('reattach leaves a HEAD that moved before the check untouched', () => {
+    const remote = bareRemote('reattach-head-moved')
+    const ws = workspaceDir('reattach-moved-')
+    writeFileSync(join(ws, 'base.txt'), 'v1')
+    const base = run('push', ws, remote)
+    expect(base.ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    const local = commitAwayFromBranch(scope, ws, 'detached')
+    const newer = scopeGit(scope, ws, 'commit-tree', '-p', local, '-m', 'newer', 'HEAD^{tree}')
+    const attach = '\nattach_scope_branch "$PULLED_COMMIT"'
+    run('pull', ws, remote, 'main', undefined, inject('pull', attach, `\ng_ws update-ref --no-deref HEAD ${newer}${attach}`))
+    expect(readFileSync(join(scope, 'HEAD'), 'utf8').trim()).toBe(newer)
+    expect(scopeGit(scope, ws, 'rev-parse', 'refs/heads/main')).toBe(base.commit)
+  })
+
+  it('pull stops when HEAD is unborn and the saved branch has unpushed commits', () => {
+    const remote = bareRemote('pull-unborn')
+    const ws = workspaceDir('pull-unborn-')
+    writeFileSync(join(ws, 'base.txt'), 'v1')
+    expect(run('push', ws, remote)).toMatchObject({ ok: true })
+    const scope = activeScopeDir(ws)
+    writeFileSync(join(ws, 'saved.txt'), 'saved')
+    scopeGit(scope, ws, 'add', 'saved.txt')
+    scopeGit(scope, ws, 'commit', '-q', '-m', 'saved branch work')
+    const saved = scopeGit(scope, ws, 'rev-parse', 'HEAD')
+    scopeGit(scope, ws, 'symbolic-ref', 'HEAD', 'refs/heads/empty')
+    const blocked = run('pull', ws, remote)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.output).toContain('branch without commits')
+    expect(scopeGit(scope, ws, 'rev-parse', 'refs/heads/main')).toBe(saved)
+    scopeGit(scope, ws, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: saved })
+  })
+
+  it('pull does not switch away from a branch whose metadata is unavailable', () => {
+    const remote = bareRemote('switch-no-head')
+    const seed = workspaceDir('switch-no-head-seed-')
+    writeFileSync(join(seed, 'other.txt'), 'other')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const ws = workspaceDir('switch-no-head-')
+    writeFileSync(join(ws, 'main.txt'), 'main')
+    expect(run('push', ws, remote).ok).toBe(true)
+    writeFileSync(join(ws, 'main.txt'), 'edited')
+    rmSync(join(activeScopeDir(ws), 'HEAD'))
+    const blocked = run('pull', ws, remote, 'other')
+    expect(blocked.ok).toBe(false)
+    expect(blocked.output).toContain('Pull main first')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('edited')
+    expect(existsSync(join(ws, 'other.txt'))).toBe(false)
+    expect(run('pull', ws, remote).ok).toBe(true)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('edited')
   })
 
   it.each(['main', 'feature'])('rejects a HEAD switched after the commit on %s', (branch) => {
@@ -472,6 +571,128 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(result.output).toContain('HEAD changed')
     expect(result.ok).toBe(false)
     expect(runGit(['--git-dir', remote, 'for-each-ref', '--format=%(refname) %(objectname)']).trim()).toBe(`refs/heads/main ${original.commit}`)
+  })
+
+  it.each(['attached', 'detached', 'first push', 'merge'])('exports the commit it created when HEAD moves before the capture (%s)', (mode) => {
+    const remote = bareRemote(`head-before-capture-${mode.replace(' ', '-')}`)
+    const ws = workspaceDir('head-before-')
+    writeFileSync(join(ws, 'file'), 'original')
+    let published = ''
+    let moveHead = 'g_ws update-ref --no-deref HEAD HEAD^'
+    if (mode === 'first push') {
+      moveHead = 'g_ws update-ref HEAD "$(g_ws commit-tree -m moved "HEAD^{tree}")"'
+    }
+    else {
+      published = run('push', ws, remote).commit!
+      const scope = activeScopeDir(ws)
+      if (mode === 'detached')
+        scopeGit(scope, ws, 'checkout', '-q', '--detach')
+      if (mode === 'merge')
+        writeFileSync(join(scope, 'MERGE_HEAD'), `${scopeGit(scope, ws, 'commit-tree', '-m', 'side', 'HEAD^{tree}')}\n`)
+      writeFileSync(join(ws, 'file'), 'changed')
+    }
+    const message = 'subject [x 0123456789012345678901234567890123456789] end'
+    const capture = '\n  PREPARED_COMMIT=$(printf'
+    const raced = inject('push', capture, `\n  ${moveHead} || exit 1; echo MOVED_BEFORE_CAPTURE${capture}`)
+    const result = run('push', ws, remote, 'main', message, raced)
+    expect(result.output).toContain('MOVED_BEFORE_CAPTURE')
+    expect(result.output).toContain('HEAD changed')
+    expect(result.ok).toBe(false)
+    expect(runGit(['--git-dir', remote, 'for-each-ref', '--format=%(objectname)']).trim()).toBe(published)
+    const retried = run('push', ws, remote, 'main', message)
+    expect(retried.ok, retried.output).toBe(true)
+    expect(runGit(['--git-dir', remote, 'rev-parse', 'main']).trim()).toBe(retried.commit)
+  })
+
+  const killScriptBefore = (line: string) => inject('push', line, `\nkill -9 $$${line}`)
+  const failNetworkPush = () => buildGitSyncScript('push').replaceAll('push_out=$(g_net push', () => 'push_out=$(echo FORCED_PUSH_FAILURE; false')
+
+  it.each(['\ng_ws add -A ||', '\nensure_ws_repo ||'])('resumes a retained branch creation after a failed network push (first stop: %j)', (firstStop) => {
+    const remote = bareRemote(`resume-branch-${firstStop.includes('add') ? 'seeded' : 'unborn'}`)
+    const ws = workspaceDir('resume-branch-')
+    writeFileSync(join(ws, 'file'), 'main')
+    const base = run('push', ws, remote)
+    expect(base.ok).toBe(true)
+    const scope = join(gitDir(ws), 'scopes', scopeKey(remote, 'feature'))
+    const marker = join(gitDir(ws), `.scope-pending-${scopeKey(remote, 'feature')}`)
+    writeFileSync(join(ws, 'file'), 'feature')
+    // The scope has to exist already for the retry to keep it.
+    expect(run('push', ws, remote, 'feature', 'first', killScriptBefore(firstStop)).ok).toBe(false)
+    mkdirSync(scope, { recursive: true })
+    const failed = run('push', ws, remote, 'feature', 'feature work', failNetworkPush())
+    expect(failed.output).toContain('FORCED_PUSH_FAILURE')
+    const retained = scopeGit(scope, ws, 'rev-parse', 'HEAD')
+    expect(readFileSync(marker, 'utf8')).toContain(retained)
+    expect(spawnSync('stat', ['-c', '%u', marker]).stdout.toString().trim()).toBe('0')
+
+    writeFileSync(join(ws, 'later'), 'later')
+    const resumed = run('push', ws, remote, 'feature', 'later work')
+    expect(resumed.ok, resumed.output).toBe(true)
+    expect(runGit(['--git-dir', remote, 'rev-parse', 'feature^']).trim()).toBe(retained)
+    expect(runGit(['--git-dir', remote, 'rev-parse', 'feature^^']).trim()).toBe(base.commit)
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it('does not resume a retained branch creation from another workspace state or a changed scope', () => {
+    const remote = bareRemote('resume-refused')
+    const ws = workspaceDir('resume-refused-')
+    writeFileSync(join(ws, 'file'), 'main')
+    expect(run('push', ws, remote).ok).toBe(true)
+    writeFileSync(join(ws, 'file'), 'feature')
+    const beforePush = '\nif [ "$CREATED_FROM_PREV" = "1" ]; then\n  push_out'
+    expect(run('push', ws, remote, 'feature', 'feature work', killScriptBefore(beforePush)).ok).toBe(false)
+    const scope = join(gitDir(ws), 'scopes', scopeKey(remote, 'feature'))
+    const retained = scopeGit(scope, ws, 'rev-parse', 'HEAD')
+
+    // Publishing main moves the commit that the creation started from.
+    writeFileSync(join(ws, 'file'), 'main v2')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const stale = run('push', ws, remote, 'feature')
+    expect(stale.ok).toBe(false)
+    expect(stale.output).toContain('earlier snapshot')
+    expect(scopeGit(scope, ws, 'rev-parse', 'HEAD')).toBe(retained)
+
+    scopeGit(scope, ws, 'update-ref', 'HEAD', scopeGit(scope, ws, 'commit-tree', '-p', retained, '-m', 'own', 'HEAD^{tree}'))
+    const changed = run('push', ws, remote, 'feature')
+    expect(changed.ok).toBe(false)
+    expect(changed.output).toContain('local history')
+    expect(runGit(['--git-dir', remote, 'for-each-ref', '--format=%(refname)']).trim()).toBe('refs/heads/main')
+  })
+
+  it.each([
+    ['before the mirror update', '\nscope_to_mirror ||'],
+    ['before the network push', '\nif [ "$CREATED_FROM_PREV" = "1" ]; then\n  push_out'],
+  ])('resumes a push to another repository stopped %s only with the same files', (_label, stop) => {
+    const suffix = stop.includes('scope_to_mirror') ? 'mirror' : 'network'
+    const repoA = bareRemote(`snapshot-a-${suffix}`)
+    const repoB = bareRemote(`snapshot-b-${suffix}`)
+    const ws = workspaceDir('snapshot-')
+    writeFileSync(join(ws, 'file'), 'content')
+    expect(run('push', ws, repoA).ok).toBe(true)
+    expect(run('push', ws, repoB, 'main', 'first', killScriptBefore(stop)).ok).toBe(false)
+    const prepared = scopeGit(join(gitDir(ws), 'scopes', scopeKey(repoB, 'main')), ws, 'rev-parse', 'HEAD')
+
+    writeFileSync(join(ws, 'later'), 'edit for A')
+    const blocked = run('push', ws, repoB)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.output).toContain('earlier snapshot')
+    expect(runGit(['--git-dir', repoB, 'for-each-ref']).trim()).toBe('')
+
+    rmSync(join(ws, 'later'))
+    expect(run('push', ws, repoB)).toMatchObject({ ok: true, commit: prepared })
+    expect(runGit(['--git-dir', repoB, 'rev-parse', 'main']).trim()).toBe(prepared)
+  })
+
+  it('does not stage new files on a commit made before the retry state was recorded', () => {
+    const repoA = bareRemote('unrecorded-a')
+    const repoB = bareRemote('unrecorded-b')
+    const ws = workspaceDir('unrecorded-')
+    writeFileSync(join(ws, 'file'), 'content')
+    expect(run('push', ws, repoA).ok).toBe(true)
+    expect(run('push', ws, repoB, 'main', 'first', killScriptBefore('\nif [ -f "$SCOPE_PENDING" ]; then write_scope_pending')).ok).toBe(false)
+    writeFileSync(join(ws, 'later'), 'edit for A')
+    expect(run('push', ws, repoB).output).toContain('cached repository')
+    expect(runGit(['--git-dir', repoB, 'for-each-ref']).trim()).toBe('')
   })
 
   it('retries an unfinished first push but keeps the guard once the mirror has a commit', () => {
@@ -533,6 +754,39 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
     expect(existsSync(journal)).toBe(false)
+  })
+
+  it.each([5, 4])('restores pruned files after the previous index was replaced (journal lines: %i)', (lines) => {
+    const remote = bareRemote(`journal-index-${lines}`)
+    const seed = workspaceDir('journal-index-seed-')
+    writeFileSync(join(seed, 'other.txt'), 'other')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const ws = workspaceDir('journal-index-')
+    writeFileSync(join(ws, 'main.txt'), 'main')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    const tree = scopeGit(scope, ws, 'rev-parse', 'HEAD^{tree}')
+    const journal = join(gitDir(ws), '.switch-in-progress')
+    const checkout = '\n  g_ws checkout -q --no-overwrite-ignore'
+    expect(run('pull', ws, remote, 'other', undefined, inject('pull', checkout, `\n  scope_ws "$PREV_DIR" read-tree --empty; kill -9 $$${checkout}`)).ok).toBe(false)
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+    expect(scopeGit(scope, ws, 'ls-files')).toBe('')
+    const recorded = readFileSync(journal, 'utf8').split('\n')
+    expect(recorded[4]).toBe(tree)
+    writeFileSync(journal, `${recorded.slice(0, lines).join('\n')}\n`)
+
+    // An unavailable tree stops the recovery and keeps the journal.
+    const object = join(scope, 'objects', tree.slice(0, 2), tree.slice(2))
+    renameSync(object, join(root, 'saved-tree'))
+    expect(runRepair(ws).status).toBe(1)
+    expect(existsSync(journal)).toBe(true)
+    renameSync(join(root, 'saved-tree'), object)
+
+    const repaired = runRepair(ws)
+    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(existsSync(journal)).toBe(false)
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
   })
 
   it('never deletes cached state that a failed branch creation did not create', () => {

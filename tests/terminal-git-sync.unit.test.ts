@@ -90,7 +90,7 @@ describe('terminal git sync request', () => {
       if (action === 'push') {
         expect(script).toContain('g_net push')
         expect(script).toContain('g_ws add -A')
-        expect(script).toContain('g_ws commit')
+        expect(script).toContain('g_ws -c core.abbrev=40 commit')
       }
       else {
         expect(script).toContain('g_ws merge')

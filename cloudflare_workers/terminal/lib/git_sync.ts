@@ -161,7 +161,7 @@ const PRUNE_NUL_HELPER = [
   '  rm -f "$prune_all" "$prune_skip"',
   '}',
   'clear_scope_index_lock() {',
-  '  rm -f "$1/index.lock" 2>/dev/null',
+  '  rm -f "$1/index.lock" "$1/HEAD.lock" 2>/dev/null',
   '}',
   'prepare_scope_gitdir() {',
   '  scope_dir="$1"',
@@ -170,9 +170,13 @@ const PRUNE_NUL_HELPER = [
   '    scope_ws "$scope_dir" merge --abort 2>/dev/null || rm -f "$scope_dir/MERGE_HEAD"',
   '  fi',
   '}',
+  // $2 is the root-recorded tree whose files were pruned. The scope index is sandbox-writable, so rebuild it from that tree.
   'restore_scope_files() {',
   '  scope_dir="$1"',
+  '  restore_tree="$2"',
+  '  [ -n "$restore_tree" ] || return 1',
   '  prepare_scope_gitdir "$scope_dir" || return 1',
+  '  scope_ws "$scope_dir" read-tree "$restore_tree" 2>/dev/null || return 1',
   '  restore_list="$GIT_BASE/.capgo-restore-list-$$"',
   '  restore_z="$GIT_BASE/.capgo-restore-z-$$"',
   '  scope_ws "$scope_dir" update-index -q --refresh 2>/dev/null || { rm -f "$restore_list" "$restore_z"; return 1; }',
@@ -189,7 +193,7 @@ const PRUNE_NUL_HELPER = [
   '    rm -f "$restore_list"',
   '    scope_ws "$scope_dir" update-index -q --refresh 2>/dev/null || return 1',
   '  fi',
-  '  scope_ws "$scope_dir" diff-files --quiet 2>/dev/null',
+  '  scope_ws "$scope_dir" diff-files --quiet 2>/dev/null && scope_ws "$scope_dir" diff-index --quiet "$restore_tree" -- 2>/dev/null',
   '}',
 ].join('\n')
 
@@ -356,24 +360,35 @@ const GIT_HELPERS = [
   '  g_net update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$bundle_tip" || { rm -f "$CAPGO_BUNDLE"; return 1; }',
   '  MIRROR_COMMIT="$bundle_tip"',
   '  rm -f "$CAPGO_BUNDLE"',
-  // The mirror ref is now the durable evidence of an established cache.
-  '  rm -f "$SCOPE_PENDING" || return 1',
   '}',
   // Reattach a detached or switched HEAD to the saved branch at the given synced commit, only as a fast-forward.
   // When the saved branch has commits of its own, both refs stay untouched so neither side loses history.
+  // Holding Git's own HEAD.lock keeps other Git processes from moving HEAD between the check and the switch.
   'attach_scope_branch() {',
   '  [ "$(g_ws symbolic-ref -q HEAD 2>/dev/null)" != "refs/heads/$CAPGO_GIT_BRANCH" ] || return 0',
+  `  run_as_capgo 'set -C; : > "$GIT_DIR/HEAD.lock"' 2>/dev/null || return 1`,
+  '  HEAD_ATTACHED=0; attach_rc=0',
+  '  attach_locked_head "$1" || attach_rc=$?',
+  `  [ "$HEAD_ATTACHED" = "1" ] || run_as_capgo 'rm -f "$GIT_DIR/HEAD.lock"'`,
+  '  return "$attach_rc"',
+  '}',
+  'attach_locked_head() {',
   '  [ "$(g_ws rev-parse -q --verify HEAD 2>/dev/null)" = "$1" ] || return 0',
-  '  if g_ws show-ref --verify --quiet "refs/heads/$CAPGO_GIT_BRANCH"; then',
-  '    attach_rc=0',
-  '    g_ws merge-base --is-ancestor "refs/heads/$CAPGO_GIT_BRANCH" "$1" 2>/dev/null || attach_rc=$?',
-  '    if [ "$attach_rc" -eq 1 ]; then echo "The local branch $CAPGO_GIT_BRANCH has commits that are not in the current HEAD. Both were kept; merge the local branch to combine them."; return 0; fi',
-  '    [ "$attach_rc" -eq 0 ] || return 1',
+  '  attach_old=$(g_ws rev-parse -q --verify "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null || true)',
+  '  if [ -n "$attach_old" ]; then',
+  '    ancestor_rc=0',
+  '    g_ws merge-base --is-ancestor "$attach_old" "$1" 2>/dev/null || ancestor_rc=$?',
+  '    if [ "$ancestor_rc" -eq 1 ]; then echo "The local branch $CAPGO_GIT_BRANCH has commits that are not in the current HEAD. Both were kept; merge the local branch to combine them."; return 0; fi',
+  '    [ "$ancestor_rc" -eq 0 ] || return 1',
   '  fi',
-  '  g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$1" && g_ws symbolic-ref HEAD "refs/heads/$CAPGO_GIT_BRANCH"',
+  // The expected old value (empty means the ref must not exist) rejects a branch that moved after the ancestry check.
+  '  g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$1" "$attach_old" || return 1',
+  `  if printf "ref: refs/heads/%s\\n" "$CAPGO_GIT_BRANCH" | run_as_capgo 'cat > "$GIT_DIR/HEAD.lock" && mv -f "$GIT_DIR/HEAD.lock" "$GIT_DIR/HEAD"'; then HEAD_ATTACHED=1; return 0; fi`,
+  '  if [ -n "$attach_old" ]; then g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$attach_old" "$1"; else g_ws update-ref -d "refs/heads/$CAPGO_GIT_BRANCH" "$1"; fi',
+  '  return 1',
   '}',
   // Trust only root-owned evidence: the exact mirror ref (Git also finds packed refs) and the scopes entry.
-  // A scopes entry with a pending marker belongs to a first push that stopped before its commit reached the mirror.
+  // A scopes entry with a pending marker belongs to a first push that has not been published yet.
   'scope_is_new() {',
   '  if [ -d "$GIT_MIRROR" ] && g_net show-ref --verify --quiet "refs/heads/$CAPGO_GIT_BRANCH"; then return 1; fi',
   '  [ ! -d "$GIT_DIR" ] || [ -f "$SCOPE_PENDING" ]',
@@ -418,9 +433,15 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
   '  switch_target=$(sed -n "2p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
   '  switch_prev_url=$(sed -n "3p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
   '  switch_prev_branch=$(sed -n "4p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
+  '  switch_prev_tree=$(sed -n "5p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
   // Keep the journal and touch nothing if the recorded previous scope cannot be restored.
   '  if [ -n "$switch_prev" ] && [ ! -f "$GIT_BASE/scopes/$switch_prev/HEAD" ]; then',
   '    echo "A previous branch switch was interrupted and its previous workspace metadata is unavailable, so it could not be restored automatically."; exit 1',
+  '  fi',
+  '  if [ -n "$switch_prev" ]; then',
+  // Journals from older versions have no tree. A switch requires a clean workspace, so the pruned files matched HEAD.
+  '    [ -n "$switch_prev_tree" ] || switch_prev_tree=$(scope_ws "$GIT_BASE/scopes/$switch_prev" rev-parse -q --verify "HEAD^{tree}" 2>/dev/null || true)',
+  '    scope_ws "$GIT_BASE/scopes/$switch_prev" cat-file -e "$switch_prev_tree^{tree}" 2>/dev/null || { echo "A previous branch switch was interrupted and its recorded files are unavailable, so it could not be restored automatically."; exit 1; }',
   '  fi',
   '  if [ -n "$switch_target" ] && [ -d "$GIT_BASE/scopes/$switch_target" ]; then',
   '    prepare_scope_gitdir "$GIT_BASE/scopes/$switch_target" || { echo "Could not clear stale git metadata on the interrupted switch target."; exit 1; }',
@@ -428,7 +449,7 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
   '    repair_scope_ownership "$GIT_BASE/scopes/$switch_target" || exit 1',
   '  fi',
   '  if [ -n "$switch_prev" ]; then',
-  '    restore_scope_files "$GIT_BASE/scopes/$switch_prev" || { echo "A previous branch switch was interrupted and could not be restored automatically."; exit 1; }',
+  '    restore_scope_files "$GIT_BASE/scopes/$switch_prev" "$switch_prev_tree" || { echo "A previous branch switch was interrupted and could not be restored automatically."; exit 1; }',
   '    printf "%s" "$switch_prev" > "$GIT_BASE/.active-key"',
   '    [ -n "$switch_prev_url" ] && printf "%s" "$switch_prev_url" > "$GIT_BASE/.active-url"',
   '    [ -n "$switch_prev_branch" ] && printf "%s" "$switch_prev_branch" > "$GIT_BASE/.active-branch"',
@@ -486,7 +507,11 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  if [ -f "$PREV_DIR/HEAD" ]; then',
     '    if ! PREV_DIRTY=$(scope_ws "$PREV_DIR" status --porcelain 2>/dev/null); then echo "Could not read workspace git status."; exit 1; fi',
     ...(action === 'pull'
-      ? ['    if [ -n "$PREV_DIRTY" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi']
+      ? [
+          '    if [ -n "$PREV_DIRTY" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi',
+          '  else',
+          '    echo "The workspace metadata for branch $PREV_BRANCH is unavailable. Pull $PREV_BRANCH first before switching to $CAPGO_GIT_BRANCH."; exit 1',
+        ]
       : []),
     '  fi',
     'fi',
@@ -521,6 +546,27 @@ export function buildGitSyncScript(action: GitSyncAction): string {
   if (action === 'push') {
     return [
       ...common,
+      // Root-owned state of a first push that has not been published: "<commit or -> <seed scope key or -> <seed commit or ->".
+      'PENDING_COMMIT="-"; PENDING_KEY="-"; PENDING_SEED="-"; RESUME_COMMIT=""; RESUME_EXACT=0',
+      'if [ -s "$SCOPE_PENDING" ]; then read -r PENDING_COMMIT PENDING_KEY PENDING_SEED < "$SCOPE_PENDING" || exit 1; fi',
+      'write_scope_pending() {',
+      '  printf "%s %s %s\\n" "$1" "$PENDING_KEY" "$PENDING_SEED" > "$SCOPE_PENDING.tmp" && mv -f "$SCOPE_PENDING.tmp" "$SCOPE_PENDING"',
+      '}',
+      // The target either holds nothing of its own yet, or still holds exactly the recorded unpublished commit.
+      // Later workspace edits may join that commit only when the push still starts from the same branch and commit.
+      'scope_accepts_first_push() {',
+      '  scope_head=""',
+      '  if [ -f "$GIT_DIR/HEAD" ]; then scope_head=$(g_ws rev-parse -q --verify HEAD 2>/dev/null || true); fi',
+      '  if [ "$PENDING_COMMIT" = "-" ]; then',
+      '    scope_is_new && { [ -z "$scope_head" ] || [ "$scope_head" = "$PENDING_SEED" ]; }',
+      '    return',
+      '  fi',
+      '  [ "$scope_head" = "$PENDING_COMMIT" ] || return 1',
+      '  mirror_tip=$(g_net rev-parse -q --verify "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null || true)',
+      '  [ -z "$mirror_tip" ] || [ "$mirror_tip" = "$PENDING_COMMIT" ] || return 1',
+      '  RESUME_COMMIT="$PENDING_COMMIT"',
+      '  [ "$PENDING_KEY $PENDING_SEED" = "$PREV_KEY $(scope_ws "$PREV_DIR" rev-parse -q --verify HEAD 2>/dev/null)" ] || RESUME_EXACT=1',
+      '}',
       'CREATED_FROM_PREV=0',
       'if [ -n "$PREV_DIR" ] && [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ]; then',
       // Only allow creating a brand-new branch on the remote from the active workspace.
@@ -532,12 +578,12 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       '    echo "The workspace is currently on branch $PREV_BRANCH. Pull $CAPGO_GIT_BRANCH first before pushing to it."; exit 1',
       '  fi',
       // The scope HEAD is sandbox-writable, so its absence never proves that the target is new.
-      '  if ! scope_is_new || { [ -f "$GIT_DIR/HEAD" ] && g_ws rev-parse -q --verify HEAD >/dev/null 2>&1; }; then',
+      '  if ! scope_accepts_first_push; then',
       '    echo "The workspace is currently on branch $PREV_BRANCH and this session already has local history for $CAPGO_GIT_BRANCH. Choose a new branch name or restore $CAPGO_GIT_BRANCH on the remote first."; exit 1',
       '  fi',
       '  CREATED_FROM_PREV=1',
       'elif [ -n "$PREV_DIR" ]; then',
-      '  if ! scope_is_new; then',
+      '  if ! scope_accepts_first_push; then',
       '    echo "The workspace currently holds files from another repository. Pull $CAPGO_GIT_BRANCH first before pushing to this cached repository."; exit 1',
       '  fi',
       'fi',
@@ -547,15 +593,15 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'cleanup_created() {',
       '  if [ "$CREATED_FROM_PREV" = "1" ]; then',
       '    if [ "$OWN_SCOPE" = "1" ]; then rm -rf "$NEW_SCOPE_DIR" && rm -f "$SCOPE_PENDING"; fi',
-      // scope_is_new proved that an existing mirror had no such ref, so any ref there now is from this attempt.
+      // An existing mirror had no such ref, or only the recorded unpublished commit that the kept scope still holds.
       '    if [ "$OWN_MIRROR" = "1" ]; then rm -rf "$NEW_GIT_MIRROR"; else g_net update-ref -d "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null; fi',
       '  fi',
       '  cleanup_capgo_temps',
       '}',
-      'if scope_is_new; then : > "$SCOPE_PENDING" || exit 1; fi',
+      'if [ ! -f "$SCOPE_PENDING" ] && scope_is_new; then : > "$SCOPE_PENDING" || exit 1; fi',
       'ensure_mirror || { cleanup_created; exit 1; }',
       'ensure_ws_repo || { cleanup_created; exit 1; }',
-      'if [ "$CREATED_FROM_PREV" = "1" ]; then',
+      'if [ "$CREATED_FROM_PREV" = "1" ] && [ -z "$RESUME_COMMIT" ]; then',
       // Seed the new branch from the active branch's HEAD so it shares history instead of creating an orphan commit.
       '  SAVED_GIT_DIR="$GIT_DIR"',
       '  GIT_DIR="$PREV_DIR"',
@@ -563,6 +609,8 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       '  bundle_ws_to_capgo HEAD || { GIT_DIR="$SAVED_GIT_DIR"; export GIT_DIR; cleanup_created; exit 1; }',
       '  GIT_DIR="$SAVED_GIT_DIR"',
       '  export GIT_DIR',
+      '  PENDING_KEY="$PREV_KEY"; PENDING_SEED="$bundle_tip"',
+      '  write_scope_pending - || { cleanup_created; exit 1; }',
       '  g_ws bundle unbundle "$CAPGO_BUNDLE" >/dev/null 2>&1 || { cleanup_created; exit 1; }',
       '  g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$bundle_tip" 2>/dev/null || { cleanup_created; exit 1; }',
       '  g_ws symbolic-ref HEAD "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null || { cleanup_created; exit 1; }',
@@ -571,8 +619,20 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'fi',
       'sync_local_exclude || { cleanup_created; exit 1; }',
       'g_ws add -A || { cleanup_created; exit 1; }',
-      'if [ ! -f "$GIT_DIR/MERGE_HEAD" ] && g_ws diff --cached --quiet 2>/dev/null && g_ws rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g_ws commit -q -m "$CAPGO_GIT_MESSAGE" || { cleanup_created; exit 1; }; fi',
-      'PREPARED_COMMIT=$(g_ws rev-parse --verify HEAD) || { cleanup_created; exit 1; }',
+      'PREPARED_COMMIT=$(g_ws rev-parse -q --verify HEAD 2>/dev/null || true)',
+      'if [ "$RESUME_EXACT" = "1" ]; then',
+      '  if [ "$PREPARED_COMMIT" != "$RESUME_COMMIT" ] || ! g_ws diff --cached --quiet "$RESUME_COMMIT" 2>/dev/null; then',
+      '    echo "An unfinished first push to $CAPGO_GIT_BRANCH holds an earlier snapshot of the workspace. Restore those files and push again, or choose a new branch name."; exit 1',
+      '  fi',
+      'elif [ ! -f "$GIT_DIR/MERGE_HEAD" ] && [ -n "$PREPARED_COMMIT" ] && g_ws diff --cached --quiet "$PREPARED_COMMIT" 2>/dev/null; then',
+      '  echo "No changes to commit."',
+      'else',
+      // Take the new commit id from the summary of the commit command itself, because HEAD can move right after it.
+      '  COMMIT_OUT=$(g_ws -c core.abbrev=40 commit -m "$CAPGO_GIT_MESSAGE") || { printf "%s\\n" "$COMMIT_OUT"; cleanup_created; exit 1; }',
+      String.raw`  PREPARED_COMMIT=$(printf "%s\n" "$COMMIT_OUT" | LC_ALL=C sed -n '1s/^\[[^ ]* \(HEAD \)\{0,1\}\((root-commit) \)\{0,1\}\([0-9a-f]\{40\}\)\].*$/\3/p')`,
+      '  [ -n "$PREPARED_COMMIT" ] || { echo "Could not read the prepared commit."; cleanup_created; exit 1; }',
+      'fi',
+      'if [ -f "$SCOPE_PENDING" ]; then write_scope_pending "$PREPARED_COMMIT" || { cleanup_created; exit 1; }; fi',
       'scope_to_mirror || { cleanup_created; exit 1; }',
       '[ -n "$MIRROR_COMMIT" ] || { echo "Missing prepared commit after scope-to-mirror."; cleanup_created; exit 1; }',
       '[ "$(g_net rev-parse --verify "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null)" = "$MIRROR_COMMIT" ] || { echo "Prepared commit does not match mirror tip."; cleanup_created; exit 1; }',
@@ -583,6 +643,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'else',
       '  push_out=$(g_net push origin "$MIRROR_COMMIT:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then capgo_sync_line "PUSH_REJECTED"; fi; cleanup_created; exit 1; }',
       'fi',
+      'rm -f "$SCOPE_PENDING"',
       'attach_scope_branch "$MIRROR_COMMIT" || true',
       'mark_active',
       'printf "%s\\n" "$push_out"',
@@ -607,6 +668,10 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'LOCAL_HEAD=$(g_ws rev-parse -q --verify HEAD 2>/dev/null || true)',
     'mirror_to_scope || exit 1',
     `PULL_HEAD=$(g_net rev-parse --verify "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null) || { echo "Could not resolve the branch tip after sync."; exit 1; }`,
+    // An unborn HEAD on another branch must not let the checkout below move a saved branch that has its own commits.
+    'if [ -z "$LOCAL_HEAD" ] && g_ws show-ref --verify --quiet "refs/heads/$CAPGO_GIT_BRANCH" && ! g_ws merge-base --is-ancestor "refs/heads/$CAPGO_GIT_BRANCH" "$PULL_HEAD" 2>/dev/null; then',
+    '  echo "The local branch $CAPGO_GIT_BRANCH has commits that are not on the remote, but the workspace HEAD is on a branch without commits. Switch back to $CAPGO_GIT_BRANCH, then pull again."; exit 1',
+    'fi',
     // Never overwrite untracked ignored local files (including file/directory ancestor/descendant collisions
     // and filenames with quotes or non-UTF-8 bytes) by comparing raw NUL-delimited Git path lists.
     'CAPGO_IGNORED="$GIT_BASE/.capgo-ignored-$SCOPE_KEY"; CAPGO_TARGETS="$GIT_BASE/.capgo-target-files-$SCOPE_KEY"',
@@ -638,7 +703,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '      echo "Could not prune partial files from the branch switch.";',
     '      return',
     '    fi',
-    '    if restore_scope_files "$PREV_DIR"; then',
+    '    if restore_scope_files "$PREV_DIR" "$PREV_TREE"; then',
     '      printf "%s" "$PREV_KEY" > "$GIT_BASE/.active-key"',
     '      printf "%s" "$PREV_URL" > "$GIT_BASE/.active-url"',
     '      printf "%s" "$PREV_BRANCH" > "$GIT_BASE/.active-branch"',
@@ -650,11 +715,13 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '}',
     // Transitioning cleanly from a previously active scope: persist a switch journal first so even
     // a SIGKILL mid-switch can restore both the previous scope's files and active metadata.
-    'if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
-    '  CAPGO_DID_SWITCH=1',
-    '  printf "%s\\n%s\\n%s\\n%s\\n" "$PREV_KEY" "$SCOPE_KEY" "$PREV_URL" "$PREV_BRANCH" > "$GIT_BASE/.switch-in-progress"',
+    // The journal also records the tree that lists the pruned files, so recovery never depends on the scope index.
+    'if [ -n "$PREV_DIR" ]; then',
     '  prune_prev_list="$GIT_BASE/.capgo-prune-prev-$$"',
-    '  if ! scope_ws "$PREV_DIR" ls-files -z 2>/dev/null > "$prune_prev_list"; then rm -f "$prune_prev_list"; echo "Could not list files from the previous branch before switching."; exit 1; fi',
+    '  clear_scope_index_lock "$PREV_DIR"',
+    '  if ! PREV_TREE=$(scope_ws "$PREV_DIR" write-tree 2>/dev/null) || ! scope_ws "$PREV_DIR" ls-tree -r -z --name-only "$PREV_TREE" 2>/dev/null > "$prune_prev_list"; then rm -f "$prune_prev_list"; echo "Could not list files from the previous branch before switching."; exit 1; fi',
+    '  CAPGO_DID_SWITCH=1',
+    '  printf "%s\\n%s\\n%s\\n%s\\n%s\\n" "$PREV_KEY" "$SCOPE_KEY" "$PREV_URL" "$PREV_BRANCH" "$PREV_TREE" > "$GIT_BASE/.switch-in-progress"',
     '  if ! prune_nul < "$prune_prev_list" 2> "$GIT_BASE/.capgo-prune-err-$$"; then',
     '    prune_err="$GIT_BASE/.capgo-prune-err-$$"',
     '    rm -f "$prune_prev_list"',
@@ -674,7 +741,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // A fresh sandbox: check out the branch without -f and with --no-overwrite-ignore so local files are never overwritten.
     '  g_ws checkout -q --no-overwrite-ignore -B "$CAPGO_GIT_BRANCH" "$PULL_HEAD" 2>&1 || { restore_prev; exit 1; }',
     'elif [ "$LOCAL_HEAD" != "$PULL_HEAD" ]; then',
-    '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g_ws read-tree HEAD && g_ws checkout-index -a || { restore_prev; exit 1; }; fi',
+    '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then g_ws read-tree HEAD && g_ws checkout-index -a || { restore_prev; exit 1; }; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
     '  g_ws merge --no-edit --allow-unrelated-histories "$PULL_HEAD" 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g_ws diff --name-only --diff-filter=U; capgo_sync_line "MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
     'else',
