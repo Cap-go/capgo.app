@@ -275,20 +275,58 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Pro
   return { releases, truncated }
 }
 
+// Overlapping fetches share only a publication claim, never a request or promise.
+// Drop abandoned claims on subsequent misses if the Worker skipped finally.
+interface ReleaseClaim {
+  readers: number
+  claimed: boolean
+  expires: number
+}
+const releaseClaims = new Map<string, ReleaseClaim>()
+
+function joinReleaseRefresh(key: string) {
+  const now = Date.now()
+  for (const [id, claim] of releaseClaims) {
+    if (claim.expires <= now)
+      releaseClaims.delete(id)
+  }
+  const claim = releaseClaims.get(key) ?? { readers: 0, claimed: false, expires: now + RELEASES_TTL_SECONDS * 1000 }
+  claim.readers++
+  releaseClaims.set(key, claim)
+  return claim
+}
+
 /** Reuse public release notes across users and locations before making any quota-limited GitHub calls. */
 export async function getReleases(c: Context<MiddlewareKeyVariables>, source: ChangelogSource): Promise<ReleasesPayload> {
-  const { releases, truncated } = await cachedChangelog<ReleasesFetchResult>(c, {
-    path: RELEASES_CACHE_PATH,
-    params: { owner: source.owner ?? GITHUB_ORG, repo: source.repo, prefix: source.tagPrefix, package: source.packageName ?? '', monorepo: source.monorepo ? '1' : '0', directory: source.directory ?? '', v: '3' },
-    ttl: RELEASES_TTL_SECONDS,
-    staleTtl: RELEASES_STALE_TTL_SECONDS,
-    // Release notes are public and shared by every user and Cloudflare location.
-    persistent: true,
-    shouldCache: result => !result.fetchFailed,
-    shouldUseStaleOnError: error => !(error instanceof HTTPException) || error.status === 429 || error.status >= 500,
-    load: () => fetchReleasesFromGithub(c, source),
-  })
-  return { releases, truncated }
+  const params = { owner: source.owner ?? GITHUB_ORG, repo: source.repo, prefix: source.tagPrefix, package: source.packageName ?? '', monorepo: source.monorepo ? '1' : '0', directory: source.directory ?? '', v: '3' }
+  const key = JSON.stringify(params)
+  let claim: ReleaseClaim | undefined
+  try {
+    const { releases, truncated } = await cachedChangelog<ReleasesFetchResult>(c, {
+      path: RELEASES_CACHE_PATH,
+      params,
+      ttl: RELEASES_TTL_SECONDS,
+      staleTtl: RELEASES_STALE_TTL_SECONDS,
+      persistent: true,
+      shouldCache: (result) => {
+        if (result.fetchFailed || !claim || claim.claimed || releaseClaims.get(key) !== claim)
+          return false
+        // Claim both writes synchronously before yielding to KV or edge I/O.
+        claim.claimed = true
+        return true
+      },
+      shouldUseStaleOnError: error => !(error instanceof HTTPException) || error.status === 429 || error.status >= 500,
+      load: () => {
+        claim = joinReleaseRefresh(key)
+        return fetchReleasesFromGithub(c, source)
+      },
+    })
+    return { releases, truncated }
+  }
+  finally {
+    if (claim && --claim.readers === 0 && releaseClaims.get(key) === claim)
+      releaseClaims.delete(key)
+  }
 }
 
 const NPM_PAGE_SIZE = 250

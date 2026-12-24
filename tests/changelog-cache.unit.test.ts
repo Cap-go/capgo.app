@@ -426,6 +426,48 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the winning release refresh in edge and KV after a late success', async () => {
+    const started = Promise.withResolvers<void>()
+    const delayed = Promise.withResolvers<Response>()
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockImplementationOnce(() => {
+      started.resolve()
+      return delayed.promise
+    }).mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
+    const first = request()
+    const fresh = { releases: [{ version: '8.2.0' }] }
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      expect(await (await request()).json()).toMatchObject(fresh)
+    }
+    finally {
+      delayed.resolve(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+    }
+    await first
+    expect(await (await request()).json()).toMatchObject(fresh)
+    edge.clear()
+    expect(await (await request()).json()).toMatchObject(fresh)
+    expect(kv.put).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks the main key when a refresh lands during a backoff read', async () => {
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    await request()
+    clock.mockReturnValue(now + 901_000)
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
+    kv.get.mockImplementationOnce(async (key) => {
+      const stale = JSON.parse(shared.get(key)!.value)
+      shared.set(key, { value: JSON.stringify({ releases: [{ version: '8.2.0' }], truncated: false }), expires: Date.now() + 60000 })
+      return stale
+    })
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+  })
+
   it('uses the successful release refresh when an earlier request fails late', async () => {
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const started = Promise.withResolvers<void>()
