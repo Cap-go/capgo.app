@@ -196,6 +196,28 @@ describe('plugin catalog', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('uses the newer remote catalog for a displaced npm lookup', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return Response.json({ total: 1, objects: [entry] })
+    }).mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+    const delayed = request()
+    await started.promise
+    expect((await request()).status).toBe(200)
+    edge.clear()
+    kv.get.mockResolvedValueOnce({
+      __changelogCacheV: 1,
+      freshUntil: Date.now() + 6 * 3600000 + 1000,
+      value: [{ name: '@capgo/remote', repo: 'capacitor-remote' }],
+    })
+    expect(await (await request()).text()).toContain('capacitor-remote')
+    release.resolve()
+    expect(await (await delayed).text()).toContain('capacitor-remote')
+  })
+
   it.each(['catalog', 'digest'])('uses the winning catalog for a superseded %s request', async (route) => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -956,7 +978,8 @@ describe('shared changelog caching', () => {
     expect(kv.put).toHaveBeenCalledTimes(1)
   })
 
-  it('shares a terminal release error with an overlapping KV miss but lets later requests retry', async () => {
+  it.each([0, 2500])('shares a terminal release error across a %i ms overlapping miss and allows retries', async (delay) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
     const reading = Promise.withResolvers<void>()
@@ -978,6 +1001,7 @@ describe('shared changelog caching', () => {
     await reading.promise
     finish.resolve()
     expect((await publisher).status).toBe(404)
+    vi.setSystemTime(Date.now() + delay)
     resume.resolve()
     expect((await follower).status).toBe(404)
     expect(fetchMock).toHaveBeenCalledOnce()
@@ -1077,6 +1101,34 @@ describe('shared changelog caching', () => {
     }
     expect(await (await follower).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('prevents a displaced refresh from publishing stale backoff after a successor 404', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old').mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      throw new HTTPException(502)
+    }).mockRejectedValueOnce(new HTTPException(404))
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/displaced', params: {}, persistent: true, ttl: 60, staleTtl: 600,
+      refresh: { leaseMs: 1000, busy: () => 'busy' },
+      shouldUseStaleOnError: error => error instanceof HTTPException && error.status === 502,
+      load,
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    expect(await (await request()).json()).toBe('old')
+    vi.setSystemTime(Date.now() + 61_000)
+    const delayed = request()
+    await started.promise
+    vi.setSystemTime(Date.now() + 1500)
+    expect((await request()).status).toBe(404)
+    release.resolve()
+    expect((await delayed).status).toBe(502)
+    expect(await (await request()).json()).toBe('fresh')
   })
 
   it('shares stale releases while the backoff write crosses the original lease', async () => {
@@ -1551,6 +1603,13 @@ describe('public dependency sources', () => {
     expect(dependencySource({ name: '@capacitor/camera', version: '8.0.0', repository: { url: 'git+https://github.com/ionic-team/capacitor-camera.git' } })).toMatchObject({ owner: 'ionic-team', repo: 'capacitor-camera' })
     for (const url of ['https://github.com.evil.example/a/b', 'https://user:password@github.com/a/b', 'https://github.com/a/../../b', 'https://example.com/a/b'])
       expect(dependencySource({ name: 'test-plugin', version: '1.0.0', repository: url })).toBeNull()
+  })
+
+  it('coalesces overlapping dependency metadata misses', async () => {
+    const request = () => app.request('https://api.example.com/dependency?name=%40capacitor%2Fcamera')
+    const responses = await Promise.all(Array.from({ length: 5 }, request))
+    expect(responses.map(r => r.status)).toEqual([200, 200, 200, 200, 200])
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('caches npm lookups and never forwards the GitHub token to external repositories', async () => {

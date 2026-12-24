@@ -409,14 +409,12 @@ let catalogGeneration = 0
 let latestCatalog: { plugins: ChangelogPlugin[], expires: number } | undefined
 let publishingCatalog: { generation: number, plugins: ChangelogPlugin[], expires: number } | undefined
 
-// Coalesced callers share the array, so keep its deadline with the result
-// without retaining the request or changing the serialized catalog.
-const catalogDeadlines = new WeakMap<ChangelogPlugin[], number>()
-
 function preferCurrentCatalog(freshUntil: number, plugins: ChangelogPlugin[]) {
-  catalogDeadlines.set(plugins, freshUntil)
   if (latestCatalog && latestCatalog.expires >= freshUntil && latestCatalog.expires > Date.now())
     return latestCatalog.plugins
+  latestCatalog = { plugins, expires: freshUntil }
+  catalogGeneration++
+  publishingCatalog = undefined
 }
 
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
@@ -455,8 +453,7 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
       },
     })
     // A newer catalog can also win while a hit is being promoted to edge.
-    if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now()
-      && latestCatalog.expires >= (catalogDeadlines.get(result) ?? 0))
+    if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now())
       return latestCatalog.plugins
     return result
   }

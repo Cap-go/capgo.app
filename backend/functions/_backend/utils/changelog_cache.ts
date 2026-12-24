@@ -201,7 +201,7 @@ interface ChangelogCacheOptions<T> {
   /** Keep KV copies longer than `ttl` so a failed refresh can serve stale data. */
   staleTtl?: number
   persistent?: boolean
-  refresh?: { leaseMs: number, busy: () => T }
+  refresh?: { leaseMs: number, waitForResult?: boolean, busy: () => T }
   ownsPublication?: () => boolean
   /** Skip both cache writes for results obtained from a failed upstream request. */
   shouldCache?: (value: T) => boolean
@@ -302,29 +302,32 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
     })
   }
   catch (error) {
-    if (staleFallback !== null && (!options.shouldUseStaleOnError || options.shouldUseStaleOnError(error))) {
-      // The upstream lease may be nearly spent. Reserve the edge and KV
-      // read deadlines while checking whether another request recovered.
-      if (slot && refreshes.get(key.url) === slot)
-        slot.expires = Date.now() + WRITE_BUDGET_MS
-      const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
-      if (recovered !== null)
-        return recovered
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Serving stale changelog cache after upstream failure',
-        path: options.path,
-        error: serializeError(error),
-      })
-      if (slot && refreshes.get(key.url) === slot) {
-        slot.completed = { value: staleFallback }
-        slot.expires = Date.now() + WRITE_BUDGET_MS
-      }
-      const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
-      await publishEdge(c, cache, backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS)
-      return staleFallback
+    if (staleFallback === null || (options.shouldUseStaleOnError && !options.shouldUseStaleOnError(error)))
+      throw error
+    // The upstream lease may be nearly spent. Reserve the edge and KV
+    // read deadlines while checking whether another request recovered.
+    if (slot && refreshes.get(key.url) === slot)
+      slot.expires = Date.now() + WRITE_BUDGET_MS
+    const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
+    if (recovered !== null)
+      return recovered
+    // A replacement may already have rejected this repository. A displaced
+    // request cannot establish a backoff for later callers.
+    if (slot && refreshes.get(key.url) !== slot)
+      throw error
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'Serving stale changelog cache after upstream failure',
+      path: options.path,
+      error: serializeError(error),
+    })
+    if (slot) {
+      slot.completed = { value: staleFallback }
+      slot.expires = Date.now() + WRITE_BUDGET_MS
     }
-    throw error
+    const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
+    await publishEdge(c, cache, backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS)
+    return staleFallback
   }
   await storeChangelog(c, options, cache, key, kv, kvKey, value)
   return value
@@ -393,11 +396,18 @@ function completedResult<T>(outcome: NonNullable<RefreshSlot['completed']>): T {
   })
 }
 
+// A terminal failure belongs to callers that captured this slot, even if
+// their own reads ran past the write deadline. New callers cannot see it.
+function availableOutcome(slot: RefreshSlot | undefined) {
+  const result = slot?.completed
+  return result && ('failure' in result || slot.expires > Date.now()) ? result : undefined
+}
+
 async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number): Promise<T> {
   const { cache, key, kv, kvKey } = location
   pruneRefreshes(Date.now())
   let peer = refreshes.get(key.url)
-  const delays = options.staleTtl ? RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
+  const delays = options.staleTtl || options.refresh?.waitForResult ? RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
   for (const delay of delays) {
     if (!peer || peer.expires <= Date.now() || peer.completed)
       break
@@ -407,14 +417,16 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     if (!peer.completed)
       peer = refreshes.get(key.url)
   }
-  if (peer?.completed && peer.expires > Date.now())
-    return completedResult<T>(peer.completed)
+  const outcome = availableOutcome(peer)
+  if (outcome)
+    return completedResult<T>(outcome)
   if (peer && peer.expires > Date.now()) {
     const fresh = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
     // A terminal result can arrive during the cache reads. Only the publisher
     // can decide whether the upstream failure permits stale history.
-    if (peer.completed && peer.expires > Date.now())
-      return completedResult<T>(peer.completed)
+    const finalOutcome = availableOutcome(peer)
+    if (finalOutcome)
+      return completedResult<T>(finalOutcome)
     return fresh ?? options.refresh!.busy()
   }
   return publishRefresh(c, options, location, stale, observed)
@@ -481,6 +493,17 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   }
 }
 
+async function readFreshBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation) {
+  if (!options.backoffValue && (options.strictExpiry || !options.staleTtl))
+    return null
+  const { cache, key, kv, kvKey } = location
+  const retry = await readBackoff(c, options, cache, key, kv, kvKey)
+  if (retry === null)
+    return null
+  const current = await recheckMain(c, location, !!options.strictExpiry, retry)
+  return current?.value ?? null
+}
+
 /** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
 export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
@@ -508,15 +531,10 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       if (!options.strictExpiry)
         staleFallback = shared.stale
     }
-    if (options.backoffValue || (!options.strictExpiry && options.staleTtl)) {
-      const retry = await readBackoff(c, options, cache, key, kv, kvKey)
-      if (retry !== null) {
-        const current = await recheckMain(c, location, !!options.strictExpiry, retry)
-        if (current)
-          return current.value
-      }
-    }
-    if (overlapping?.completed && 'failure' in overlapping.completed && overlapping.expires > Date.now())
+    const fallback = await readFreshBackoff(c, options, location)
+    if (fallback !== null)
+      return fallback
+    if (overlapping?.completed && 'failure' in overlapping.completed)
       return completedResult<T>(overlapping.completed)
     if (options.refresh)
       return coordinatedLoad(c, options, location, staleFallback, observed)

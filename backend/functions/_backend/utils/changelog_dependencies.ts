@@ -46,6 +46,13 @@ export function getDependency(c: Context<MiddlewareKeyVariables>, name: unknown)
     path: '/private/changelog/dependency',
     params: { name, v: '1' },
     ttl: 60 * 60,
+    refresh: {
+      leaseMs: 12_000,
+      waitForResult: true,
+      busy: () => {
+        throw quickError(502, 'changelog_package_unavailable', 'Could not load this public npm package')
+      },
+    },
     load: async () => {
       const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}/latest`, { signal: AbortSignal.timeout(10_000) })
       if (!response.ok)
