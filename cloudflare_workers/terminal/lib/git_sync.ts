@@ -1013,20 +1013,34 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'OWN_MIRROR=0; [ -d "$GIT_MIRROR" ] || OWN_MIRROR=1',
       'PREPARED_COMMIT=""',
       // Removes the older snapshot commit $2 of this target from scope $1, and the loose objects that only it used.
-      // git prune lists the unreachable objects. Others among them can be the user's own work, so they stay.
+      // Git's own index.lock keeps a git add from reusing one of those objects before it is deleted. If the lock is taken,
+      // the snapshot stays until the next rejected push. Signals wait until the lock is released.
       'drop_unpublished() {',
+      '  drop_signal=0; trap "drop_signal=1" HUP INT TERM',
+      `  if run_as_capgo 'set -C; : > "$1/index.lock"' "$1" 2>/dev/null; then`,
+      '    drop_locked_unpublished "$1" "$2"',
+      `    run_as_capgo 'rm -f "$1/index.lock"' "$1"`,
+      '  fi',
+      '  trap - HUP INT TERM',
+      '  [ "$drop_signal" = "0" ] || exit 1',
+      '}',
+      'drop_locked_unpublished() {',
+      // git prune ignores the commits that an unfinished operation still needs, so keep the snapshot and its ref for now.
+      '  for state in CHERRY_PICK_HEAD REVERT_HEAD MERGE_HEAD REBASE_HEAD sequencer rebase-merge rebase-apply; do',
+      '    [ ! -e "$1/$state" ] || return 0',
+      '  done',
       '  snapshot_objects="$GIT_BASE/.capgo-prune-all-$$"',
       '  scope_ws "$1" --no-replace-objects rev-list --objects --no-object-names "$2" > "$snapshot_objects" 2>/dev/null || : > "$snapshot_objects"',
       '  scope_ws "$1" update-ref -d "refs/capgo/unpublished/$SCOPE_KEY/$2" "$2" || return 1',
-      // A running Git operation may be about to use an object that is still unreachable.
-      '  [ ! -e "$1/index.lock" ] || return 0',
+      // git prune lists the unreachable objects. Others among them can be the user's own work, so they stay.
       '  scope_ws "$1" prune -n --expire=now 2>/dev/null |',
       '    awk \'NR == FNR { old[$1]; next } $1 in old { print substr($1, 1, 2) "/" substr($1, 3) }\' "$snapshot_objects" - |',
       `    run_as_capgo 'cd "$1/objects" && xargs rm -f' "$1"`,
+      '  echo "Removed the older unpublished commit $2."',
       '}',
       // The files can change before a retry, so keep the commit of a failed first push to a new target as a ref of the
       // active scope. It is not on any branch, so later syncs ignore it. No credentials are involved in this local fetch.
-      // Each target keeps only its newest snapshot, so a successful push has no older ones left to remove.
+      // Each target keeps only its newest snapshot. Older ones that drop_unpublished had to skip go with the next rejected push.
       'keep_unpublished() {',
       '  [ "$OWN_SCOPE" = "1" ] && [ -f "$NEW_SCOPE_DIR/HEAD" ] || return 0',
       '  kept_commit="$PREPARED_COMMIT"',
@@ -1042,7 +1056,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       '  echo "The unpublished commit $kept_commit was kept as $kept_ref in $PREV_DIR."',
       '  for kept_dir in "$GIT_BASE/scopes"/*; do',
       '    for old_commit in $(scope_ws "$kept_dir" for-each-ref --format="%(objectname)" "refs/capgo/unpublished/$SCOPE_KEY" 2>/dev/null); do',
-      '      [ "$kept_dir/$old_commit" = "$PREV_DIR/$kept_commit" ] || drop_unpublished "$kept_dir" "$old_commit" || true',
+      '      [ "$kept_dir/$old_commit" = "$PREV_DIR/$kept_commit" ] || drop_unpublished "$kept_dir" "$old_commit"',
       '    done',
       '  done',
       '}',

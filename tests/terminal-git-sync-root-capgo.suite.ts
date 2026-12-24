@@ -2369,6 +2369,63 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expect(scopeGit(activeScopeDir(ws), ws, 'show', `${newest}:local.txt`)).toBe('on other')
   })
 
+  function rejectedCommit(ws: string, target: string, content: string, script?: string) {
+    writeFileSync(join(ws, 'main.txt'), content)
+    const rejected = run('push', ws, target, 'feature', undefined, script)
+    expect(rejected.output).toContain('WRITE_DENIED')
+    return { commit: /Pushing commit ([0-9a-f]{40})/.exec(rejected.output)![1], output: rejected.output }
+  }
+
+  it('never deletes a blob that a concurrent git add stages while an older commit is removed', () => {
+    const { remote, ws } = switchFixture('kept-staged')
+    const scope = activeScopeDir(ws)
+    denyPushes(remote)
+    const older = rejectedCommit(ws, remote, 'rejected').commit
+    // The unreachable objects are already listed when the add starts.
+    const removal = `\n    run_as_capgo 'cd "$1/objects" && xargs rm -f' "$1"`
+    const { output } = rejectedCommit(ws, remote, 'newer', inject('push', removal, `
+    { listed=$(cat); printf rejected > staged.txt; scope_ws "$1" add staged.txt 2>&1 | sed "s/^/ADD: /" >&2; printf "%s\\n" "$listed"; } |${removal}`))
+    expect(output).toMatch(/ADD: .*index\.lock/)
+    expect(output).toContain(`Removed the older unpublished commit ${older}.`)
+    expect(existsSync(join(scope, 'index.lock'))).toBe(false)
+    scopeGit(scope, ws, 'add', 'staged.txt')
+    expect(scopeGit(scope, ws, 'show', ':staged.txt')).toBe('rejected')
+  })
+
+  it.each(['cherry-pick', 'revert'])('keeps a rejected commit while its conflicted %s is unfinished', (command) => {
+    const { remote, ws } = switchFixture(`kept-${command}`)
+    const scope = activeScopeDir(ws)
+    const refs = () => scopeGit(scope, ws, 'for-each-ref', '--format=%(objectname)', 'refs/capgo/unpublished').split('\n').sort()
+    denyPushes(remote)
+    const older = rejectedCommit(ws, remote, 'rejected').commit
+    writeFileSync(join(ws, 'main.txt'), 'local')
+    scopeGit(scope, ws, 'commit', '-qam', 'local')
+    expect(() => scopeGit(scope, ws, command, older)).toThrow()
+    expect(existsSync(join(scope, command === 'revert' ? 'REVERT_HEAD' : 'CHERRY_PICK_HEAD'))).toBe(true)
+
+    const newer = rejectedCommit(ws, remote, 'resolved').commit
+    expect(refs()).toEqual([older, newer].sort())
+    scopeGit(scope, ws, 'gc', '-q', '--prune=now')
+    scopeGit(scope, ws, 'add', 'main.txt')
+    scopeGit(scope, ws, '-c', 'core.editor=true', command, '--continue')
+    expect(scopeGit(scope, ws, 'show', 'HEAD:main.txt')).toBe('resolved')
+
+    // The next rejected push restores the bound.
+    const newest = rejectedCommit(ws, remote, 'newest').commit
+    expect(refs()).toEqual([newest])
+  })
+
+  it('releases the index lock when a signal stops the removal of an older commit', () => {
+    const { remote, ws } = switchFixture('kept-signal')
+    denyPushes(remote)
+    rejectedCommit(ws, remote, 'rejected')
+    const step = '\n  scope_ws "$1" update-ref -d "refs/capgo/unpublished'
+    rejectedCommit(ws, remote, 'newer', inject('push', step, `\n  [ -e "$1/index.lock" ] && kill -TERM $$${step}`))
+    expect(existsSync(join(activeScopeDir(ws), 'index.lock'))).toBe(false)
+    expect(existsSync(join(gitDir(ws), '.scope-pending-' + scopeKey(remote, 'feature')))).toBe(true)
+    expectBlockedPush(ws, remote, 'feature')
+  })
+
   it('pushes to another repository after a first push that had nothing to commit', () => {
     const { ws } = switchFixture('cross-empty-a')
     const other = bareRemote('cross-empty-b')
@@ -2404,6 +2461,7 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
       writeFileSync(join(ws, 'main.txt'), 'newer')
     }
     expect(run('push', ws, other, 'main', undefined, killScriptBefore(stop)).ok).toBe(false)
+    expect(existsSync(join(activeScopeDir(ws), 'index.lock'))).toBe(step === 'while removing the older commit')
     writeFileSync(join(ws, 'later.txt'), 'later')
     expectBlockedPush(ws, other)
     expect(run('pull', ws, other).ok).toBe(false)
