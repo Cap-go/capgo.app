@@ -6,7 +6,9 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 if ! id capgo >/dev/null 2>&1; then
-  useradd -r -m -d /home/capgo -s /usr/sbin/nologin capgo
+  # Without -m: it copies /etc/skel, which is large on CI runner images.
+  useradd -r -d /home/capgo -s /usr/sbin/nologin capgo
+  install -d -o capgo -g capgo -m 700 /home/capgo
 fi
 if [ -n "${SUDO_USER:-}" ] && [ -n "${SUDO_UID:-}" ]; then
   SUDO_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
@@ -21,4 +23,5 @@ if [ -z "${CAPGO_PRUNE_NODE:-}" ]; then
   [ -n "$CAPGO_PRUNE_NODE" ] || CAPGO_PRUNE_NODE=/exec-daemon/node
   export CAPGO_PRUNE_NODE
 fi
-bun vitest run tests/terminal-git-sync-root-capgo.integration.test.ts
+# Four sibling files share the suite, one worker each.
+bun vitest run --maxWorkers=4 tests/terminal-git-sync-root-capgo-

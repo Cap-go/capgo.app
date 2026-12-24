@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it as test } from 'vitest'
 import { TERMINAL_WORKSPACE_ROOT } from '../cloudflare_workers/terminal/lib/constants.ts'
 import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, summarizeGitSync } from '../cloudflare_workers/terminal/lib/git_sync.ts'
 
@@ -27,7 +27,24 @@ const hasGit = spawnSync('git', ['--version']).status === 0
 const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
 const hasCapgoUser = spawnSync('id', ['-u', 'capgo']).status === 0
 
-describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync as root with capgo user', () => {
+const PARTS = 4
+let registered = 0
+
+// The sync calls block their worker, so tests/terminal-git-sync-root-capgo-<part>.integration.test.ts each run every
+// fourth test in a worker of their own. Every test, and every it.each case, belongs to exactly one part.
+export function terminalGitSyncSuite(part: number) {
+  const inPart = () => registered++ % PARTS === part - 1
+  const it = Object.assign((name: string, run: () => void) => {
+    if (inPart())
+      test(name, run)
+  }, {
+    each: ((cases: unknown[]) => (name: string, run: (...args: unknown[]) => void) => test.each(cases.filter(inPart))(name, run)) as typeof test.each,
+  })
+
+  defineSuite(it)
+}
+
+const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => void) => void)) => describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync as root with capgo user', () => {
   let root = ''
   beforeAll(() => {
     if (!process.env.CAPGO_PRUNE_NODE) {
@@ -41,7 +58,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   })
   function bareRemote(name: string) {
     const remote = join(root, `${name}.git`)
-    if (spawnSync('test', ['-e', remote]).status !== 0)
+    if (!existsSync(remote))
       runGit(['init', '-q', '--bare', '-b', 'main', remote])
     return remote
   }
@@ -50,15 +67,15 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
       rmSync(root, { recursive: true, force: true })
   })
 
-  const capgoIds = () => ({
+  const capgoIds = {
     uid: Number(spawnSync('id', ['-u', 'capgo']).stdout.toString().trim()),
     gid: Number(spawnSync('id', ['-g', 'capgo']).stdout.toString().trim()),
-  })
+  }
 
   /** Match production: capgo-owned workspace (mkdtemp is root-owned 0700). */
   function workspaceDir(prefix: string) {
     const ws = mkdtempSync(join(root, prefix))
-    const { uid, gid } = capgoIds()
+    const { uid, gid } = capgoIds
     chmodSync(ws, 0o755)
     chownSync(ws, uid, gid)
     return ws
@@ -1266,7 +1283,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     scopeGit(target, ws, 'add', 'mine')
     const unrelated = scopeGit(target, ws, 'commit-tree', '-m', 'unrelated', scopeGit(target, ws, 'write-tree'))
     writeFileSync(join(target, 'FETCH_HEAD'), `${unrelated}\t\tother\n`)
-    const { uid, gid } = capgoIds()
+    const { uid, gid } = capgoIds
     chownSync(target, uid, gid)
     chownSync(join(target, 'FETCH_HEAD'), uid, gid)
     writeFileSync(join(ws, 'other.txt'), 'other')
@@ -1314,7 +1331,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   /** Adds an uninitialized submodule to a pushed branch. */
   function pushGitlink(remote: string, ws: string, branch: string, path: string, oid = '1'.repeat(40)) {
     scopeGit(activeScopeDir(ws), ws, 'update-index', '--add', '--cacheinfo', `160000,${oid},${path}`)
-    const { uid, gid } = capgoIds()
+    const { uid, gid } = capgoIds
     spawnSync('sh', ['-c', `mkdir -p "$1" && chown -R ${uid}:${gid} "$1"`, 'sh', join(ws, path)])
     const pushed = run('push', ws, remote, branch)
     expect(pushed.ok, pushed.output).toBe(true)
@@ -1501,6 +1518,141 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(existsSync(journal)).toBe(true)
   })
 
+  /** An empty local folder dir that capgo cannot write to. */
+  function blockDir(ws: string) {
+    mkdirSync(join(ws, 'dir'))
+    chownSync(join(ws, 'dir'), capgoIds.uid, capgoIds.gid)
+    chmodSync(join(ws, 'dir'), 0o555)
+  }
+
+  it.each(['first checkout', 'switch'])('keeps the journal when a %s cannot write every file', (mode) => {
+    const name = `unwritable-${mode.replace(' ', '-')}`
+    const { remote, seed, ws } = switchFixture(name)
+    mkdirSync(join(seed, 'dir'))
+    writeFileSync(join(seed, 'dir/new'), 'new')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const local = mode === 'switch' ? ws : workspaceDir(`${name}-first-`)
+    blockDir(local)
+    const stopped = run('pull', local, remote, 'other')
+    expect(stopped.output).toContain('unable to')
+    expect(stopped.status).toBe('failed')
+    expect(stopped.output).toContain('These files do not match the pulled commit:\n  dir/new\n')
+    expect(stopped.output).toContain('pull again in a fresh workspace')
+    expect(existsSync(join(gitDir(local), '.switch-in-progress'))).toBe(true)
+    chmodSync(join(local, 'dir'), 0o755)
+    expectBlockedPush(local, remote, 'other')
+    expectBlockedPush(local, remote, 'feature')
+    expect(runGit(['--git-dir', remote, 'show', 'other:dir/new'])).toBe('new')
+  })
+
+  it('keeps the journal when a checked-out file is truncated', () => {
+    const { remote, journal, ws } = switchFixture('truncated-checkout')
+    const stopped = run('pull', ws, remote, 'other', undefined, inject('pull', afterTargetFiles, `\n: > shared.txt${afterTargetFiles}`))
+    expect(stopped.status).toBe('failed')
+    expect(stopped.output).toContain('do not match the pulled commit:\n  shared.txt\n')
+    expect(existsSync(journal)).toBe(true)
+    expectBlockedPush(ws, remote, 'other')
+  })
+
+  it('accepts first and cached checkouts of converted, executable, linked and submodule files', () => {
+    const { remote, seed, ws } = switchFixture('converted-checkout')
+    // Stored with CRLF before the rule existed, so Git itself reports this clean file as modified.
+    writeFileSync(join(seed, 'stored.bat'), 'a\r\nb\r\n')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    writeFileSync(join(seed, '.gitattributes'), '*.txt text eol=crlf\n*.auto text=auto\n*.id ident\n')
+    writeFileSync(join(seed, 'a.auto'), 'a\nb\n')
+    writeFileSync(join(seed, 'a.id'), '$Id$\n')
+    writeFileSync(join(seed, 'tool'), '#!/bin/sh\n', { mode: 0o755 })
+    symlinkSync('tool', join(seed, 'link'))
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    pushGitlink(remote, seed, 'other', 'module')
+    const rules = runGit(['--git-dir', remote, 'rev-parse', 'other']).trim()
+    const index = join(root, 'converted-index')
+    const env = { ...sanitizedGitEnv(), GIT_DIR: remote, GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: 'n', GIT_AUTHOR_EMAIL: 'n@example.com', GIT_COMMITTER_NAME: 'n', GIT_COMMITTER_EMAIL: 'n@example.com' }
+    const git = (args: string[], input = '') => execFileSync('git', args, { env, input, encoding: 'utf8' }).trim()
+    git(['read-tree', rules])
+    const attributes = git(['hash-object', '-w', '--stdin'], '*.txt text eol=crlf\n*.bat text eol=crlf\n*.auto text=auto\n*.id ident\n')
+    git(['update-index', '--cacheinfo', `100644,${attributes},.gitattributes`])
+    git(['update-ref', 'refs/heads/other', git(['commit-tree', git(['write-tree']), '-p', rules, '-m', 'rules'])])
+
+    const fresh = workspaceDir('converted-first-')
+    for (const local of [fresh, ws]) {
+      const pulled = run('pull', local, remote, 'other')
+      expect(pulled.ok, pulled.output).toBe(true)
+      expect(readFileSync(join(local, 'other.txt'), 'utf8')).toBe('other')
+      expect(readFileSync(join(local, 'shared.txt'), 'utf8')).toContain('1\r\n2\r\n')
+      expect(readFileSync(join(local, 'stored.bat'), 'utf8')).toBe('a\r\nb\r\n')
+      expect(readFileSync(join(local, 'a.id'), 'utf8')).toMatch(/^\$Id: [0-9a-f]{40} \$\n$/)
+      expect(existsSync(join(gitDir(local), '.switch-in-progress'))).toBe(false)
+    }
+  })
+
+  it('keeps the journal when a fast-forward stops after it removed a file', () => {
+    const { remote, seed, ws, journal } = switchFixture('partial-forward')
+    writeFileSync(join(ws, 'a-gone'), 'gone')
+    expect(run('push', ws, remote).ok).toBe(true)
+    expect(run('pull', seed, remote).ok).toBe(true)
+    rmSync(join(seed, 'a-gone'))
+    mkdirSync(join(seed, 'dir'))
+    writeFileSync(join(seed, 'dir/new'), 'new')
+    expect(run('push', seed, remote).ok).toBe(true)
+    blockDir(ws)
+    const stopped = run('pull', ws, remote)
+    expect(stopped.status).toBe('failed')
+    expect(stopped.output).toContain('The pull stopped after it changed the workspace.')
+    expect(stopped.output).toContain('pull again in a fresh workspace')
+    expect(stopped.output).not.toContain('is locked')
+    expect(existsSync(join(ws, 'a-gone'))).toBe(false)
+    expect(existsSync(journal)).toBe(true)
+    chmodSync(join(ws, 'dir'), 0o755)
+    expectBlockedEverywhere('partial-forward', remote, ws)
+  })
+
+  it.each([
+    ['dirty', false],
+    ['untracked', false],
+    ['staged', false],
+    ['dirty', true],
+    ['untracked', true],
+    ['staged', true],
+  ] as const)('stays usable after Git refuses to overwrite a %s file (local commit: %s)', (kind, diverged) => {
+    const name = `refused-${kind}-${diverged}`
+    const { remote, ws, journal } = remoteDeletionFixture(name)
+    const scope = activeScopeDir(ws)
+    if (diverged) {
+      writeFileSync(join(ws, 'local.txt'), 'local')
+      scopeGit(scope, ws, 'add', 'local.txt')
+      scopeGit(scope, ws, 'commit', '-q', '-m', 'local')
+    }
+    let file = 'main.txt'
+    if (kind === 'untracked') {
+      const editor = workspaceDir(`${name}-second-`)
+      expect(run('pull', editor, remote).ok).toBe(true)
+      file = 'incoming.txt'
+      writeFileSync(join(editor, file), 'remote')
+      expect(run('push', editor, remote).ok).toBe(true)
+    }
+    writeFileSync(join(ws, file), 'edited')
+    if (kind === 'staged')
+      scopeGit(scope, ws, 'add', file)
+    const status = scopeGit(scope, ws, 'status', '--porcelain')
+    const refused = run('pull', ws, remote)
+    expect(refused.status).toBe('failed')
+    expect(refused.output).toContain(file)
+    expect(refused.output).not.toContain('fresh workspace')
+    expect(existsSync(journal)).toBe(false)
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe(status)
+    expect(readFileSync(join(ws, file), 'utf8')).toBe('edited')
+    expect(readFileSync(join(ws, 'gone.txt'), 'utf8')).toBe('gone')
+    // The same pull works once the local change is out of the way.
+    if (kind === 'untracked')
+      rmSync(join(ws, file))
+    else
+      scopeGit(scope, ws, 'checkout', 'HEAD', '--', file)
+    const pulled = run('pull', ws, remote)
+    expect(pulled.ok, pulled.output).toBe(true)
+  })
+
   it('blocks a push to a new branch or repository while the active index is locked', () => {
     const { remote, ws } = switchFixture('push-prev-lock')
     const other = bareRemote('push-prev-lock-other')
@@ -1600,6 +1752,24 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readFileSync(join(ws, 'arrived.txt'), 'utf8')).toBe('arrived')
     expect(existsSync(journal)).toBe(true)
     expectBlockedPush(ws, remote, 'other')
+  })
+
+  it.each(['created', 'staged'])('does not activate the target with a nested repository %s during the switch', (mode) => {
+    const { remote, ws, journal } = switchFixture(`nested-${mode}`)
+    const scope = activeScopeDir(ws)
+    const stage = mode === 'staged' ? 'g_ws add sub; ' : ''
+    const create = `run_as_capgo 'unset GIT_DIR GIT_WORK_TREE; git init -q sub && git -C sub -c user.name=n -c user.email=n@example.com commit -q --allow-empty -m nested'`
+    const stopped = run('pull', ws, remote, 'other', undefined, inject('pull', afterTargetFiles, `\n${create}; ${stage}echo REPOSITORY_ARRIVED${afterTargetFiles}`))
+    expect(stopped.output).toContain('REPOSITORY_ARRIVED')
+    expect(stopped.ok).toBe(false)
+    expect(stopped.output).toMatch(/^ {2}sub\/?$/m)
+    // The previous branch is back, and the nested repository stays untouched.
+    expect(activeScopeDir(ws)).toBe(scope)
+    expect(existsSync(journal)).toBe(false)
+    expect(readdirSync(ws).sort()).toEqual(['main.txt', 'sub'])
+    expect(existsSync(join(ws, 'sub/.git/HEAD'))).toBe(true)
+    expect(run('push', ws, remote, 'other').ok).toBe(false)
+    expect(runGit(['--git-dir', remote, 'ls-tree', '--name-only', 'other'])).not.toContain('sub')
   })
 
   it('blocks the target if a new file arrives while its metadata is published', () => {

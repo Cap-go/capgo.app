@@ -363,7 +363,9 @@ const LEFTOVER_NODE = [
   'const at=p=>Buffer.from(p,"latin1");',
   // lstat follows parent symlinks. A path below one is a file of the link target, not a leftover.
   'const linked=p=>{for(let i=p.indexOf("/");i>0;i=p.indexOf("/",i+1))if(fs.lstatSync(at(p.slice(0,i))).isSymbolicLink())return true;return false};',
-  'const left=[...new Set(read(0))].filter(p=>{if(keep.has(p))return false;try{return !linked(p)&&!fs.lstatSync(at(p)).isDirectory()}catch(e){if(e.code==="ENOENT"||e.code==="ENOTDIR")return false;throw e}});',
+  // Git lists a nested repository as one directory entry. With "directories", such an entry counts too.
+  'const directories=process.argv[1]==="directories";',
+  'const left=[...new Set(read(0))].filter(p=>{if(keep.has(p))return false;try{return !linked(p)&&(!fs.lstatSync(at(p)).isDirectory()||directories)}catch(e){if(e.code==="ENOENT"||e.code==="ENOTDIR")return false;throw e}});',
   'if(left.length){console.log("These files changed during the switch and are still in the workspace:");for(const p of left)process.stdout.write(at("  "+p+"\\n"));process.exitCode=1}',
 ].join('')
 
@@ -380,16 +382,61 @@ for(const name of fs.readFileSync(0,"latin1").split("\0")){
 }
 `
 
+// Describes one workspace path as "mode oid" of its raw bytes, "160000" for a directory, or an error code.
+const WORKSPACE_ENTRY_NODE = String.raw`
+const fs=require("fs"),{createHash}=require("crypto");
+const list=fs.readFileSync(0,"latin1").split("\0").filter(Boolean).map(e=>[e.slice(0,e.indexOf("\t")).split(" "),e.slice(e.indexOf("\t")+1)]);
+const oid=b=>createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex");
+const fileMode=mode=>mode&0o100?"100755 ":"100644 ";
+function describe(name){
+  const path=Buffer.from(name,"latin1");
+  try{
+    const st=fs.lstatSync(path);
+    if(st.isDirectory())return "160000";
+    if(st.isSymbolicLink())return "120000 "+oid(fs.readlinkSync(path,{encoding:"buffer"}));
+    return st.isFile()?fileMode(st.mode)+oid(fs.readFileSync(path)):"other";
+  }catch(e){return e.code}
+}
+`
+
+// Compares the workspace with the ls-tree entries (stdin) and their checkout hashes (fd 3).
+const VERIFY_CHECKOUT_NODE = String.raw`${WORKSPACE_ENTRY_NODE}
+const hashes=fs.readFileSync(3,"latin1").split("\n");
+let index=0;
+const wrong=list.filter(([[mode,,blob],name])=>{
+  const expected=mode==="160000"?[mode]:mode==="120000"?[mode+" "+blob]:hashes[index++].split(" ").map(h=>fileMode(parseInt(mode,8))+h);
+  return !expected.includes(describe(name));
+});
+if(wrong.length){
+  console.log("These files do not match the pulled commit:");
+  for(const [,name] of wrong.slice(0,20))process.stdout.write(Buffer.from("  "+name+"\n","latin1"));
+  if(wrong.length>20)console.log("  and "+(wrong.length-20)+" more");
+  process.exitCode=1;
+}
+`
+
+// One hash over the index entries, the target tree (both stdin), the untracked names (fd 3) and the contents of all listed paths.
+const WORKSPACE_STATE_NODE = String.raw`${WORKSPACE_ENTRY_NODE}
+const state=createHash("sha1").update(fs.readFileSync(3));
+for(const [entry,name] of list)state.update(JSON.stringify([entry,name,describe(name)]));
+console.log(state.digest("hex"));
+`
+
 const PRUNE_NUL_HELPER = [
   'scope_ws() {',
   '  scope_dir="$1"',
   '  shift',
   '  ( export GIT_DIR="$scope_dir"; g_ws "$@" )',
   '}',
+  // Scope, recorded tree, ls-tree file. Writes the expected workspace hashes of its regular files to $hashes.
+  'checkout_hashes() {',
+  '  hashes="$GIT_BASE/.capgo-prune-hashes-$$"',
+  `  ( export GIT_DIR="$1"; run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${CHECKOUT_HASHES_NODE}' "$2" ) < "$3" > "$hashes"`,
+  '}',
   // Mode, scope, recorded tree, ls-tree file, then optional gitlink targets.
   'prune_nul() {',
-  '  prune_mode="$1"; prune_list="$4"; hashes="$GIT_BASE/.capgo-prune-hashes-$$"',
-  `  ( export GIT_DIR="$2"; run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${CHECKOUT_HASHES_NODE}' "$3" ) < "$prune_list" > "$hashes" || return 1`,
+  '  prune_mode="$1"; prune_list="$4"',
+  '  checkout_hashes "$2" "$3" "$prune_list" || return 1',
   '  shift 4; set -- "$prune_mode" "$@"',
   `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}' "$@" < "$prune_list" 3< "$hashes"`,
   '}',
@@ -400,7 +447,7 @@ const PRUNE_NUL_HELPER = [
   '  prune_nul rollback "$1" "$2" "$prune_all"',
   '}',
   'check_leftovers() {',
-  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${LEFTOVER_NODE}' < "$1" 3< "$2"`,
+  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${LEFTOVER_NODE}' "$3" < "$1" 3< "$2"`,
   '}',
   // Files of the previous tree ($1 scope, $2 tree) that are back in the workspace but not in the target index ($3 scope).
   'check_previous_leftovers() {',
@@ -423,9 +470,23 @@ const PRUNE_NUL_HELPER = [
   // Files that the previous branch ignored are in known_files and stay allowed. The commit or merge result holds all others.
   'check_arrivals() {',
   '  arrivals="$GIT_BASE/.capgo-prune-new-$$"',
-  '  untracked_files "$GIT_DIR" -z > "$arrivals" && check_leftovers "$arrivals" "$known_files" || return 1',
+  '  untracked_files "$GIT_DIR" -z > "$arrivals" && check_leftovers "$arrivals" "$known_files" directories || return 1',
   '  expected_tree=HEAD; [ ! -f "$GIT_DIR/MERGE_HEAD" ] || expected_tree=AUTO_MERGE',
-  '  g_ws diff-index --cached -z --name-only --diff-filter=A "$expected_tree" -- > "$arrivals" && check_leftovers "$arrivals" /dev/null',
+  '  g_ws diff-index --cached -z --name-only --diff-filter=A "$expected_tree" -- > "$arrivals" && check_leftovers "$arrivals" /dev/null directories',
+  '}',
+  // Git can exit 0 after it failed to write a file. Compare raw bytes with a fresh checkout of the commit ($1), so
+  // converted files pass and the sandbox-writable index is not trusted.
+  'verify_checkout() {',
+  '  checked_out="$GIT_BASE/.capgo-prune-all-$$"',
+  '  scope_ws "$GIT_DIR" --no-replace-objects ls-tree -r -z "$1" > "$checked_out" && checkout_hashes "$GIT_DIR" "$1" "$checked_out" || return 1',
+  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${VERIFY_CHECKOUT_NODE}' < "$checked_out" 3< "$hashes"`,
+  '}',
+  // Covers every path that a merge of commit $1 can touch. Contents, not timestamps: a refused merge can rewrite local
+  // edits with the same bytes.
+  'workspace_state() {',
+  '  state_paths="$GIT_BASE/.capgo-prune-all-$$"; state_untracked="$GIT_BASE/.capgo-prune-new-$$"',
+  '  scope_ws "$GIT_DIR" ls-files -s -z > "$state_paths" && scope_ws "$GIT_DIR" ls-tree -r -z "$1" >> "$state_paths" && untracked_files "$GIT_DIR" -z > "$state_untracked" || return 1',
+  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${WORKSPACE_STATE_NODE}' < "$state_paths" 3< "$state_untracked"`,
   '}',
   // Removes the files of an unfinished switch: target scope, previous scope, previous tree, then the recorded remote
   // and local target commits. Fails when a target file that the previous tree does not have is still in the workspace.
@@ -999,11 +1060,15 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  fi',
     '}',
     // An ordinary refusal (exit 1 or 2) can be rolled back. After a fatal error, a signal or with a lock left behind,
-    // files may be missing that a later push would record as deletions, so keep the marker.
+    // files may be missing that a later push would record as deletions, so keep the marker. A fast-forward can also
+    // stop with exit 1 after it changed files, so without a switch the workspace must be exactly as before.
     'stop_checkout() {',
-    '  if ! require_unlocked_scope "$GIT_DIR" || [ "$1" -ge 128 ]; then sync_interrupted; else restore_prev; fi',
+    '  if ! require_unlocked_scope "$GIT_DIR" || [ "$1" -ge 128 ]; then sync_interrupted',
+    '  elif [ -n "$STATE_BEFORE" ] && [ "$(workspace_state "$PULL_HEAD")" != "$STATE_BEFORE" ]; then echo "The pull stopped after it changed the workspace."; sync_interrupted',
+    '  else restore_prev; fi',
     '  exit 1',
     '}',
+    'STATE_BEFORE=""',
     // Keep a marker through all workspace mutations, including a first checkout and a same-branch merge.
     'if [ -n "$PREV_DIR" ]; then',
     '  prune_prev_list="$GIT_BASE/.capgo-prune-prev-$$"',
@@ -1039,6 +1104,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  CAPGO_DID_SWITCH=1',
     '  require_unlocked_scope "$GIT_DIR" || { restore_prev; exit 1; }',
     'else',
+    '  if [ "$LOCAL_HEAD" != "$PULL_HEAD" ]; then STATE_BEFORE=$(workspace_state "$PULL_HEAD") && [ -n "$STATE_BEFORE" ] || { echo "Could not read the workspace before the pull."; exit 1; }; fi',
     '  write_metadata .switch-in-progress "$SCOPE_KEY" || { journal_failed; exit 1; }',
     'fi',
     'if [ -z "$LOCAL_HEAD" ]; then',
@@ -1064,6 +1130,8 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // The merge above starts from the commit HEAD points to, even when HEAD is detached or on another local branch.
     // Move the saved branch only now that HEAD holds both the local commits and the remote tip.
     'PULLED_COMMIT=$(g_ws rev-parse --verify HEAD) || { restore_prev; exit 1; }',
+    // A pull on the active branch keeps local edits. A first checkout or a switch must leave exactly the pulled files.
+    'if [ -z "$LOCAL_HEAD" ] || [ "$CAPGO_DID_SWITCH" = "1" ]; then verify_checkout "$PULLED_COMMIT" || { sync_interrupted; exit 1; }; fi',
     'attach_scope_branch "$PULLED_COMMIT" || { restore_prev; echo "Could not reattach the workspace to $CAPGO_GIT_BRANCH. Local commits were kept."; exit 1; }',
     'mark_active || exit 1',
     'capgo_sync_line "COMMIT=$PULLED_COMMIT"',
