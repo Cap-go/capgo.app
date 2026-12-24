@@ -15306,6 +15306,41 @@ $$;
 ALTER FUNCTION "public"."guard_app_version_r2_path"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."guard_app_versions_created_at"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_request_role text := public.current_request_role();
+BEGIN
+  IF public.is_internal_request_role(v_request_role) THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    NEW.created_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+
+  IF NEW.created_at IS NULL AND OLD.created_at IS NOT NULL THEN
+    RAISE EXCEPTION 'APP_VERSION_CREATED_AT_CLIENT_WRITE_DENIED'
+      USING ERRCODE = '42501',
+        DETAIL = 'app_versions.created_at cannot be cleared by API clients.';
+  END IF;
+
+  NEW.created_at := OLD.created_at;
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."guard_app_versions_created_at"() OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."guard_app_versions_created_at"() IS 'For API clients, sets app_versions.created_at on insert and ignores client-supplied changes on update.';
+
+
+
 CREATE OR REPLACE FUNCTION "public"."guard_apps_ownership_history"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -36251,6 +36286,10 @@ CREATE OR REPLACE TRIGGER "guard_app_version_r2_path_trigger" BEFORE INSERT OR U
 
 
 
+CREATE OR REPLACE TRIGGER "guard_app_versions_created_at" BEFORE INSERT OR UPDATE ON "public"."app_versions" FOR EACH ROW EXECUTE FUNCTION "public"."guard_app_versions_created_at"();
+
+
+
 CREATE OR REPLACE TRIGGER "guard_apps_ownership_history" BEFORE INSERT OR UPDATE OF "created_at", "transfer_history" ON "public"."apps" FOR EACH ROW EXECUTE FUNCTION "public"."guard_apps_ownership_history"();
 
 
@@ -40627,6 +40666,11 @@ GRANT ALL ON FUNCTION "public"."groups_mark_inserting"() TO "service_role";
 
 REVOKE ALL ON FUNCTION "public"."guard_app_version_r2_path"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."guard_app_version_r2_path"() TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."guard_app_versions_created_at"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."guard_app_versions_created_at"() TO "service_role";
 
 
 
