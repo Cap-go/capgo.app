@@ -5,7 +5,7 @@ import type { AiBinding } from '../utils/workers_ai.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { CacheHelper } from '../utils/cache.ts'
-import { cachedChangelog } from '../utils/changelog_cache.ts'
+import { cachedChangelog, WRITE_BUDGET_MS } from '../utils/changelog_cache.ts'
 import { fetchAnonymousGithub, githubRetryAfterSeconds, isGithubRateLimited } from '../utils/changelog_github.ts'
 import { getDependency } from '../utils/changelog_dependencies.ts'
 import {
@@ -414,6 +414,7 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
       persistent: true,
       ttl: PLUGINS_TTL_SECONDS,
       strictExpiry: true,
+      ownsPublication: () => generation === catalogGeneration,
       shouldCache: () => generation !== 0 && generation === catalogGeneration,
       load: async () => {
         if (publishingCatalog && publishingCatalog.expires > Date.now())
@@ -424,8 +425,8 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
         // slower peer cannot claim it even after both writes have finished.
         if (observed === catalogGeneration) {
           generation = ++catalogGeneration
-          publishingCatalog = { generation, plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
-          latestCatalog = publishingCatalog
+          publishingCatalog = { generation, plugins, expires: Date.now() + WRITE_BUDGET_MS }
+          latestCatalog = { plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
           return plugins
         }
         // A superseded response must never authorize a repository lookup.

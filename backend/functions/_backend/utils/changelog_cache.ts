@@ -61,6 +61,47 @@ async function readSharedCache<T>(
   }
 }
 
+// A timeout stops waiting, but cannot cancel a dispatched put. Keep only
+// completed payloads here. Each request repairs its own late write using its
+// own binding, even when its deadline elapsed before the put settled.
+interface PendingWrites {
+  count: number
+  until: number
+  latest: { payload: unknown, expires: number }
+}
+const pendingWrites = new Map<string, PendingWrites>()
+
+async function orderedPut(id: string, payload: unknown, ttl: number, put: (data: unknown, seconds: number) => Promise<unknown>) {
+  const now = Date.now()
+  for (const [key, writes] of pendingWrites) {
+    if (writes.until <= now)
+      pendingWrites.delete(key)
+  }
+  const latest = { payload, expires: now + ttl * 1000 }
+  const writes = pendingWrites.get(id) ?? { count: 0, until: 0, latest }
+  writes.latest = latest
+  writes.until = now + 60_000
+  writes.count++
+  pendingWrites.set(id, writes)
+  try {
+    await put(payload, ttl)
+    let written = latest
+    // A repair may itself overlap another publication. Bound retries even
+    // under continuous churn or a misbehaving cache.
+    for (let attempt = 0; attempt < 2 && writes.latest !== written && pendingWrites.get(id) === writes; attempt++) {
+      written = writes.latest
+      const remaining = Math.floor((written.expires - Date.now()) / 1000)
+      if (remaining <= 0)
+        break
+      await put(written.payload, remaining)
+    }
+  }
+  finally {
+    if (--writes.count === 0 && pendingWrites.get(id) === writes)
+      pendingWrites.delete(id)
+  }
+}
+
 async function writeSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
   kv: ChangelogKv,
@@ -69,7 +110,8 @@ async function writeSharedCache<T>(
   expirationTtl: number,
 ) {
   try {
-    await withCacheDeadline(kv.put(kvKey, JSON.stringify(payload), { expirationTtl }), KV_TIMEOUT_MS)
+    await withCacheDeadline(orderedPut(kvKey, payload, expirationTtl, (data, seconds) =>
+      kv.put(kvKey, JSON.stringify(data), { expirationTtl: seconds })), KV_TIMEOUT_MS)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -152,8 +194,15 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   }
   if (kv)
     await writeSharedCache(c, kv, kvKey, payload, kvTtl)
-  if (!options.ownsPublication || options.ownsPublication())
-    await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
+  if (options.ownsPublication && !options.ownsPublication())
+    return
+  try {
+    await withCacheDeadline(orderedPut(key.url, options.strictExpiry ? payload : value, ttl, (data, seconds) =>
+      cache.putJson(key, data, seconds)), 1000)
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog edge cache write failed', error: serializeError(error) })
+  }
 }
 
 // A failed refresh must never write the success key, even if a concurrent
@@ -201,7 +250,7 @@ interface RefreshSlot {
 }
 const refreshes = new Map<string, RefreshSlot>()
 const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
-const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
+export const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
 
 async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, stale: T | null): Promise<T> {
   const now = Date.now()
@@ -218,6 +267,8 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     if (!peer || peer.expires <= Date.now() || peer.completed)
       break
     await new Promise(resolve => setTimeout(resolve, delay))
+    // The publisher can remove the slot while this timer sleeps. Keep the
+    // completed object we already hold even if the map no longer has it.
     if (!peer.completed)
       peer = refreshes.get(key.url)
   }
