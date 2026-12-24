@@ -68,7 +68,9 @@ fi
 
 install -m 755 "$bun_binary_path" "$HOME/.bun/bin/bun"
 ln -sf "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
-echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+if [ -n "${GITHUB_PATH:-}" ]; then
+  echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+fi
 export PATH="$HOME/.bun/bin:$PATH"
 
 bun --version
