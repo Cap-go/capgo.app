@@ -271,7 +271,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.querySelector<HTMLButtonElement>('[data-test="refresh-table"]')!.click()
     await settle()
     expect(document.querySelector('[data-test="remove-stale-app"]')).toBeNull()
-    expect((document.getElementById('group-app-role-app') as HTMLSelectElement)?.value).toBe('app_reader')
+    expect((document.getElementById('group-app-role-app') as HTMLSelectElement | null)?.value).toBe('app_reader')
   })
 
   it('suspends pending edits while stale and restores recovered roles on refresh', async () => {
