@@ -491,6 +491,7 @@ describe('shared changelog caching', () => {
   })
 
   it.each(['KV', 'edge'])('repairs a late %s write after publication ownership expires', async (layer) => {
+    vi.useFakeTimers()
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
@@ -526,14 +527,16 @@ describe('shared changelog caching', () => {
       .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
     const first = request()
     try {
-      await withCacheDeadline(started.promise, 1000)
-      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2001)
+      await started.promise
+      await vi.advanceTimersByTimeAsync(2001)
+      expect((await first).status).toBe(200)
+      edge.clear()
       expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
       expect(kv.put).toHaveBeenCalledTimes(2)
     }
     finally {
       release.resolve()
-      await first
+      await vi.advanceTimersByTimeAsync(1)
     }
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
     edge.clear()
@@ -588,6 +591,20 @@ describe('shared changelog caching', () => {
     edge.clear()
     expect(await (await request()).json()).toMatchObject(fresh)
     expect(kv.put).toHaveBeenCalledTimes(1)
+  })
+
+  it('shares the stale backoff with callers already waiting for a failed release refresh', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+      .mockImplementation(async () => Response.json({}, { status: 503 }))
+    await request()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 901_000)
+    const responses = await Promise.all(Array.from({ length: 4 }, request))
+    for (const response of responses)
+      expect(await response.json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
+    // Initial fill and one failed refresh with its single transient retry.
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('rechecks the main key when a refresh lands during a backoff read', async () => {

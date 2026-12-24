@@ -283,7 +283,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
   const slot: RefreshSlot = { expires: Date.now() + refresh.leaseMs }
   refreshes.set(key.url, slot)
   try {
-    return await loadChangelog(c, {
+    const result = await loadChangelog(c, {
       ...options,
       ownsPublication: () => refreshes.get(key.url) === slot,
       shouldCache: (value) => {
@@ -296,6 +296,13 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
         return true
       },
     }, cache, key, kv, kvKey, stale)
+    // Stale-on-error and concurrent recovery bypass storeChangelog. Give
+    // existing waiters the completed response before removing their slot.
+    if (!slot.completed && refreshes.get(key.url) === slot) {
+      slot.completed = { value: result }
+      slot.expires = Date.now() + WRITE_BUDGET_MS
+    }
+    return result
   }
   finally {
     if (refreshes.get(key.url) === slot)
