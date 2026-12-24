@@ -2,7 +2,7 @@
 import type { Ref } from 'vue'
 import type { Tab, TableColumn } from '~/components/comp_def'
 import type { SsoManagedAccess } from '~/services/ssoManaged'
-import { computedAsync } from '@vueuse/core'
+import { computedAsync, until } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -465,9 +465,17 @@ function setBindingStale(binding: RoleBinding, stale: boolean) {
     binding.suspendedRole = pendingAppBindings.value[binding.app_id] ?? null
     delete pendingAppBindings.value[binding.app_id]
   }
-  else if (binding.suspendedRole !== null) {
-    pendingAppBindings.value[binding.app_id] ??= binding.suspendedRole ?? binding.role_name
+  else {
+    if (binding.suspendedRole !== null)
+      pendingAppBindings.value[binding.app_id] ??= binding.suspendedRole ?? binding.role_name
+    if (hasSuspendedEdit(binding))
+      unsavedAppEdits.value = true
   }
+}
+
+// The suspended selection differs from the role the server holds.
+function hasSuspendedEdit(binding: RoleBinding) {
+  return binding.suspendedRole !== undefined && binding.suspendedRole !== binding.role_name
 }
 
 let staleRefreshSequence = 0
@@ -476,6 +484,9 @@ async function refreshStaleBindings() {
   const bindings = roleBindings.value
   try {
     const stale = await staleBindingIds(groupId.value)
+    // A running save works from a snapshot: an edit restored under it would be
+    // dropped by its reload. That reload replaces these bindings and this result.
+    await until(isSaving).toBe(false)
     if (sequence === staleRefreshSequence && bindings === roleBindings.value) {
       for (const binding of bindings)
         setBindingStale(binding, stale.has(binding.id))
@@ -859,6 +870,9 @@ async function saveGroup() {
   const orgRoleName = selectedOrgRole.value
   const pendingApps = { ...pendingAppBindings.value }
 
+  // Save never writes a suspended edit, even when its app is live again by the end.
+  const suspendedEditsSkipped = groupAppRows().some(binding => binding.stale && hasSuspendedEdit(binding))
+
   const canSyncApps = !appBindingsUnresolved.value
   if (bindingsStale.value) {
     isSaving.value = true
@@ -898,7 +912,7 @@ async function saveGroup() {
       displayStore.NavTitle = name
     }
     displayStore.setGroupName(target.id, name)
-    if (appEditsSkipped)
+    if (appEditsSkipped || suspendedEditsSkipped)
       toast.error(t('group-app-roles-not-saved'))
     else
       toast.success(t('group-updated'))
@@ -1039,6 +1053,7 @@ async function syncAppBindings(
   pending: Readonly<Record<string, string>>,
 ) {
   const snapshotOrgRole = snapshotOrgBinding?.role_name ?? ''
+  const snapshotStaleApps = groupAppRows().filter(binding => binding.stale)
   try {
     // Grants first, removals last, so a refused grant revokes nothing.
     await syncGroupAppBindingChanges(existing, pending, {
@@ -1074,6 +1089,7 @@ async function syncAppBindings(
         selectedOrgRole: orgRoleAtSave,
         refreshedOrgRole: groupOrgBinding.value?.role_name ?? '',
         snapshotApps: existing,
+        snapshotStaleApps,
         refreshedApps: groupAppBindings.value,
         pending,
       })
@@ -1148,8 +1164,6 @@ function keepSuspendedEdits(previous: readonly RoleBinding[]) {
     // The reset selected the server role; the suspended edit replaces it.
     delete pendingAppBindings.value[binding.app_id]
     setBindingStale(binding, false)
-    if (known.suspendedRole !== binding.role_name)
-      unsavedAppEdits.value = true
   }
 }
 
