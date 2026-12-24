@@ -9,10 +9,16 @@ if [[ ! -d "${BACKEND_DIR}/migrations" ]]; then
   exit 1
 fi
 
-# Supabase CLI v3 expects <workdir>/supabase/migrations; expose backend/ via a temp symlink.
+# Supabase CLI v3 expects <workdir>/supabase/migrations and rejects config.toml
+# content_path entries that resolve via symlink outside --workdir.
 SUPABASE_WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$SUPABASE_WORKDIR"' EXIT
-ln -s "$BACKEND_DIR" "${SUPABASE_WORKDIR}/supabase"
+mkdir -p "${SUPABASE_WORKDIR}/supabase"
+cp "${BACKEND_DIR}/config.toml" "${SUPABASE_WORKDIR}/supabase/config.toml"
+cp -R "${BACKEND_DIR}/migrations" "${SUPABASE_WORKDIR}/supabase/migrations"
+if [[ -d "${BACKEND_DIR}/templates" ]]; then
+  cp -R "${BACKEND_DIR}/templates" "${SUPABASE_WORKDIR}/supabase/templates"
+fi
 
 # Keep the default order check for every migration except the five that
 # landed after production had applied 20261117115240, and drop_pg_net, which
