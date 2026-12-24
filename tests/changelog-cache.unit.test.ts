@@ -134,6 +134,32 @@ describe('plugin catalog', () => {
     expect(await (await request()).text()).toContain('capacitor-example')
   })
 
+  it.each([-1000, 1000])('orders a delayed KV catalog by expiry after a local publication (%i ms)', async (offset) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    kv.get.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return {
+        __changelogCacheV: 1,
+        freshUntil: Date.now() + 6 * 3600000 + offset,
+        value: [{ name: '@capgo/remote', repo: 'capacitor-remote', description: '', version: '', date: '' }],
+      }
+    })
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+    const delayed = request()
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      expect(await (await request()).text()).toContain('capacitor-example')
+    }
+    finally {
+      release.resolve()
+    }
+    expect(await (await delayed).text()).toContain(offset > 0 ? 'capacitor-remote' : 'capacitor-example')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it('republishes the catalog after an abandoned write without rolling back either cache', async () => {
     vi.useFakeTimers()
     const started = Promise.withResolvers<void>()

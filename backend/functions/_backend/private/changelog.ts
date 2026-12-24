@@ -409,6 +409,16 @@ let catalogGeneration = 0
 let latestCatalog: { plugins: ChangelogPlugin[], expires: number } | undefined
 let publishingCatalog: { generation: number, plugins: ChangelogPlugin[], expires: number } | undefined
 
+// Coalesced callers share the array, so keep its deadline with the result
+// without retaining the request or changing the serialized catalog.
+const catalogDeadlines = new WeakMap<ChangelogPlugin[], number>()
+
+function preferCurrentCatalog(freshUntil: number, plugins: ChangelogPlugin[]) {
+  catalogDeadlines.set(plugins, freshUntil)
+  if (latestCatalog && latestCatalog.expires >= freshUntil && latestCatalog.expires > Date.now())
+    return latestCatalog.plugins
+}
+
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   let generation = 0
   const initialGeneration = catalogGeneration
@@ -422,9 +432,7 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
       strictExpiry: true,
       // Every catalog uses the same TTL, so its absolute expiry orders
       // snapshots even when a delayed write temporarily rolls back KV.
-      preferCurrent: freshUntil => latestCatalog && latestCatalog.expires >= freshUntil && latestCatalog.expires > Date.now()
-        ? latestCatalog.plugins
-        : undefined,
+      preferCurrent: preferCurrentCatalog,
       ownsPublication: () => generation === catalogGeneration,
       shouldCache: () => generation !== 0 && generation === catalogGeneration,
       load: async () => {
@@ -447,7 +455,8 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
       },
     })
     // A newer catalog can also win while a hit is being promoted to edge.
-    if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now())
+    if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now()
+      && latestCatalog.expires >= (catalogDeadlines.get(result) ?? 0))
       return latestCatalog.plugins
     return result
   }
