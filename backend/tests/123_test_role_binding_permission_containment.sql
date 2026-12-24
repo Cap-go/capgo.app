@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261221100000).
 BEGIN;
 
-SELECT plan(81);
+SELECT plan(87);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -33,7 +33,7 @@ SELECT
     NULL::uuid AS billing_role_id,
     NULL::uuid AS app_transfer_role_id;
 
-GRANT SELECT ON containment_ctx TO authenticated, anon;
+GRANT SELECT ON containment_ctx TO authenticated, anon, service_role;
 
 INSERT INTO public.orgs (id, created_by, name, management_email)
 SELECT org_id, super_admin_id, 'Role containment test org', 'role-containment-test@capgo.app'
@@ -1595,6 +1595,99 @@ SELECT lives_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
       SELECT group_id, member_id, super_admin_id FROM containment_ctx$$,
     'a group with a valid channel binding accepts a new member'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+-- Recheck a group grant even when only its expiry changes after a member joins.
+INSERT INTO
+    public.role_bindings (
+        principal_type, principal_id, role_id, scope_type, org_id, granted_by,
+        expires_at, is_direct
+    )
+SELECT
+    public.rbac_principal_group() AS principal_type,
+    group_id,
+    billing_role_id,
+    public.rbac_scope_org() AS scope_type,
+    org_id,
+    super_admin_id,
+    now() - interval '1 day' AS expires_at,
+    TRUE AS is_direct
+FROM containment_ctx;
+
+SELECT tests.authenticate_as('test_user');
+SELECT lives_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, org_admin_id, org_admin_id FROM containment_ctx$$,
+    'org_admin can join while the group billing role is expired'
+);
+SELECT throws_ok(
+    $$UPDATE public.role_bindings SET expires_at = now() + interval '1 day'
+      WHERE principal_type = public.rbac_principal_group()
+        AND principal_id = (SELECT group_id FROM containment_ctx)
+        AND role_id = (SELECT billing_role_id FROM containment_ctx)$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'org_admin cannot reactivate a group billing role by extending its expiry'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+DELETE FROM public.group_members
+WHERE
+    group_id = (SELECT group_id FROM containment_ctx)
+    AND user_id = (SELECT org_admin_id FROM containment_ctx);
+
+UPDATE public.role_bindings SET expires_at = NULL
+WHERE
+    principal_type = public.rbac_principal_group()
+    AND principal_id = (SELECT group_id FROM containment_ctx)
+    AND role_id = (SELECT billing_role_id FROM containment_ctx);
+
+-- The key has org_admin while its owner has org_super_admin. INSERT runs
+-- the membership trigger, whereas anon has no UPDATE policy to select rows.
+SELECT tests.clear_authentication();
+SELECT set_config(
+    'request.headers',
+    json_build_object(
+        'capgkey', (SELECT capgkey_value FROM containment_ctx)
+    )::text,
+    TRUE
+);
+SELECT throws_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'a direct group insert checks the API key rather than its owner'
+);
+SELECT is_empty(
+    $$UPDATE public.group_members
+      SET user_id = (SELECT org_admin_id FROM containment_ctx)
+      WHERE group_id = (SELECT group_id FROM containment_ctx)
+        AND user_id = (SELECT member_id FROM containment_ctx)
+      RETURNING user_id$$,
+    'an anonymous API key cannot retarget an existing membership'
+);
+SELECT set_config('request.headers', NULL, TRUE);
+
+SELECT tests.authenticate_as_service_role();
+SELECT results_eq(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx
+      RETURNING user_id$$,
+    $$SELECT org_admin_id FROM containment_ctx$$,
+    'service_role can directly insert a member without a caller binding'
+);
+SELECT results_eq(
+    $$UPDATE public.group_members
+      SET user_id = (SELECT super_admin_id FROM containment_ctx)
+      WHERE group_id = (SELECT group_id FROM containment_ctx)
+        AND user_id = (SELECT org_admin_id FROM containment_ctx)
+      RETURNING user_id$$,
+    $$SELECT super_admin_id FROM containment_ctx$$,
+    'service_role can directly retarget a membership without a caller binding'
 );
 SELECT tests.clear_authentication();
 RESET ROLE;
