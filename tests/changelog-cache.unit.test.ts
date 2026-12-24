@@ -569,6 +569,55 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
   })
 
+  it.each(['initial', 'repair'])('repairs a KV commit beyond the old %s timeout', async (phase) => {
+    vi.useFakeTimers()
+    const tasks: Promise<unknown>[] = []
+    vi.stubGlobal('EdgeRuntime', { waitUntil: (task: Promise<unknown>) => tasks.push(task) })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const store = kv.put.getMockImplementation()!
+    kv.put.mockImplementationOnce(async (...args) => {
+      started.resolve()
+      await release.promise
+      await store(...args)
+    })
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    const versions = phase === 'initial' ? ['8.1.0', '8.2.0'] : ['8.1.0', '8.2.0', '8.3.0']
+    for (const version of versions)
+      fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: `capgo-${version}`, body: notes }]))
+    const first = request()
+    await started.promise
+    await vi.advanceTimersByTimeAsync(2100)
+    expect((await first).status).toBe(200)
+    edge.clear()
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+    if (phase === 'initial') {
+      await vi.advanceTimersByTimeAsync(8000)
+      release.resolve()
+    }
+    else {
+      const finishRepair = Promise.withResolvers<void>()
+      kv.put.mockImplementationOnce(async (...args) => {
+        await finishRepair.promise
+        await store(...args)
+      })
+      release.resolve()
+      await vi.advanceTimersByTimeAsync(2200)
+      expect(kv.put).toHaveBeenCalledTimes(3)
+      edge.clear()
+      shared.clear()
+      expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.3.0' }] })
+      await vi.advanceTimersByTimeAsync(2000)
+      finishRepair.resolve()
+    }
+    await vi.advanceTimersByTimeAsync(1200)
+    await Promise.all(tasks)
+    edge.clear()
+    const version = phase === 'initial' ? '8.2.0' : '8.3.0'
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version }] })
+    expect(fetchMock).toHaveBeenCalledTimes(phase === 'initial' ? 2 : 3)
+  })
+
   it('retains the digest lease through a KV-only backoff promotion and main recheck', async () => {
     vi.useFakeTimers()
     const missed = Promise.withResolvers<void>()

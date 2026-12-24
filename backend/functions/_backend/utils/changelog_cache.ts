@@ -104,7 +104,7 @@ const pendingWrites = new Map<string, PendingWrites>()
 
 type CachePut = (data: unknown, seconds: number) => Promise<unknown>
 
-async function orderedPut(id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs: number, background: boolean) {
+async function orderedPut(id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs: number) {
   const now = Date.now()
   for (const [key, writes] of pendingWrites) {
     if (writes.until <= now)
@@ -117,10 +117,9 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
   writes.count++
   pendingWrites.set(id, writes)
   try {
-    // Give each repair its own deadline after pacing. An initial put that
-    // finishes just before ten seconds must not consume the repair budget.
-    const initial = put(payload, ttl)
-    await (background ? withCacheDeadline(initial, 10_000) : initial)
+    // A deadline cannot cancel a dispatched put. Keep tracking the actual
+    // settlement of every put for as long as the originating Worker runs.
+    await put(payload, ttl)
     let written = latest
     // A repair may itself overlap another publication. Bound retries even
     // under continuous churn or a misbehaving cache.
@@ -135,8 +134,7 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
       const remaining = Math.floor((written.expires - Date.now()) / 1000)
       if (remaining <= 0)
         break
-      const repair = put(written.payload, remaining)
-      await (background ? withCacheDeadline(repair, 3000) : repair)
+      await put(written.payload, remaining)
     }
   }
   finally {
@@ -146,15 +144,16 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
 }
 
 async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs = 0) {
-  const background = canRunInBackground(c)
-  const write = orderedPut(id, payload, ttl, put, repairDelayMs, background)
+  const write = orderedPut(id, payload, ttl, put, repairDelayMs)
   // Keep the repair on the originating request even if the foreground deadline
   // fires. Never transfer its promise or binding to a different request.
-  if (background) {
+  if (canRunInBackground(c)) {
     const repair = write.catch((error) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog publication did not finish', error: serializeError(error) })
     })
-    await backgroundTask(c, repair)
+    // The runtime owns the background lifetime. Bound only the caller’s wait.
+    await withCacheDeadline(Promise.all([backgroundTask(c, repair), write]), KV_TIMEOUT_MS)
+    return
   }
   await withCacheDeadline(write, KV_TIMEOUT_MS)
 }
