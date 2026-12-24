@@ -15,6 +15,8 @@
 -- that the new owner approved again is also removed and has to be granted again.
 -- transferred_at is taken before the transfer commits: the 5 minutes cover
 -- writes made in between. Without a valid date, every allow is removed.
+-- Clients can write created_at, so an allow dated in the future is removed too:
+-- its date does not show that it was granted after the transfer.
 DO $$
 DECLARE
   v_org_ids uuid[];
@@ -64,12 +66,15 @@ BEGIN
       )
       OR (
         overrides.is_allowed
-        AND overrides.created_at <= COALESCE(
-          CASE
-            WHEN pg_catalog.pg_input_is_valid(last_transfer.transferred_at, 'timestamptz')
-              THEN last_transfer.transferred_at::timestamptz + interval '5 minutes'
-          END,
-          'infinity'::timestamptz
+        AND (
+          overrides.created_at <= COALESCE(
+            CASE
+              WHEN pg_catalog.pg_input_is_valid(last_transfer.transferred_at, 'timestamptz')
+                THEN last_transfer.transferred_at::timestamptz + interval '5 minutes'
+            END,
+            'infinity'::timestamptz
+          )
+          OR overrides.created_at > pg_catalog.now()
         )
       )
     );

@@ -1,7 +1,7 @@
 -- Backfill migration pattern for apps with transfer_history.
 BEGIN;
 
-SELECT plan(21);
+SELECT plan(26);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('backfill_transfer_admin', 'backfill_transfer_admin@test.local');
@@ -177,6 +177,13 @@ VALUES
     1250502,
     'backfill-transfer-undated',
     'com.test.backfill.transfer.acl.undated',
+    '12500000-0000-4000-8000-000000000125',
+    tests.get_supabase_uid('backfill_transfer_admin')
+  ),
+  (
+    1250503,
+    'backfill-transfer-dates',
+    'com.test.backfill.transfer.acl',
     '12500000-0000-4000-8000-000000000125',
     tests.get_supabase_uid('backfill_transfer_admin')
   ),
@@ -417,6 +424,30 @@ FROM (
     (1250599, public.rbac_perm_channel_read_history(), true)
 ) AS fixture(channel_id, permission_key, is_allowed);
 
+-- Same principal, dates around the last transfer (2020-01-01) and in the future.
+INSERT INTO public.channel_permission_overrides (
+  principal_type,
+  principal_id,
+  channel_id,
+  permission_key,
+  is_allowed,
+  created_at
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('backfill_transfer_admin'),
+  1250503,
+  fixture.permission_key,
+  fixture.is_allowed,
+  fixture.created_at
+FROM (
+  VALUES
+    (public.rbac_perm_channel_read_history(), true, NOW() + interval '1 year'),
+    (public.rbac_perm_channel_promote_bundle(), true, '2020-01-01T00:04:00Z'::timestamptz),
+    (public.rbac_perm_channel_update_settings(), true, '2020-01-01T00:06:00Z'::timestamptz),
+    (public.rbac_perm_channel_rollback_bundle(), false, NOW() + interval '1 year')
+) AS fixture(permission_key, is_allowed, created_at);
+
 SELECT is(
   (
     SELECT count(*)::integer
@@ -473,6 +504,16 @@ SELECT is(
   'fixture has two overrides on the control app channel'
 );
 
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250503
+  ),
+  4,
+  'fixture has four overrides on the transferred app dates channel'
+);
+
 -- Same block as in 20261223170000 and 20261223190000.
 DO $$
 DECLARE
@@ -523,12 +564,15 @@ BEGIN
       )
       OR (
         overrides.is_allowed
-        AND overrides.created_at <= COALESCE(
-          CASE
-            WHEN pg_catalog.pg_input_is_valid(last_transfer.transferred_at, 'timestamptz')
-              THEN last_transfer.transferred_at::timestamptz + interval '5 minutes'
-          END,
-          'infinity'::timestamptz
+        AND (
+          overrides.created_at <= COALESCE(
+            CASE
+              WHEN pg_catalog.pg_input_is_valid(last_transfer.transferred_at, 'timestamptz')
+                THEN last_transfer.transferred_at::timestamptz + interval '5 minutes'
+            END,
+            'infinity'::timestamptz
+          )
+          OR overrides.created_at > pg_catalog.now()
         )
       )
     );
@@ -608,6 +652,54 @@ SELECT is(
   ),
   1,
   'backfill keeps a deny that predates the transfer for a principal in the owner org'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250503
+      AND permission_key = public.rbac_perm_channel_read_history()
+      AND is_allowed
+  ),
+  0,
+  'backfill removes an allow dated in the future for a principal in both orgs'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250503
+      AND permission_key = public.rbac_perm_channel_promote_bundle()
+      AND is_allowed
+  ),
+  0,
+  'backfill removes an allow created 4 minutes after the last transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250503
+      AND permission_key = public.rbac_perm_channel_update_settings()
+      AND is_allowed
+  ),
+  1,
+  'backfill keeps an allow created 6 minutes after the last transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250503
+      AND permission_key = public.rbac_perm_channel_rollback_bundle()
+      AND NOT is_allowed
+  ),
+  1,
+  'backfill keeps a deny dated in the future for a principal in the owner org'
 );
 
 SELECT is(
