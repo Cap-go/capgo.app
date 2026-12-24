@@ -492,6 +492,8 @@ describe('shared changelog caching', () => {
 
   it.each(['KV', 'edge'])('repairs a late %s write after publication ownership expires', async (layer) => {
     vi.useFakeTimers()
+    const waitUntil = vi.fn<(task: Promise<unknown>) => void>()
+    vi.stubGlobal('EdgeRuntime', { waitUntil })
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
@@ -530,13 +532,16 @@ describe('shared changelog caching', () => {
       await started.promise
       await vi.advanceTimersByTimeAsync(2001)
       expect((await first).status).toBe(200)
+      expect(waitUntil).toHaveBeenCalledTimes(2)
+      const pending = waitUntil.mock.calls[layer === 'KV' ? 0 : 1][0]
+      expect(await Promise.race([pending, Promise.resolve('pending')])).toBe('pending')
       edge.clear()
       expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
       expect(kv.put).toHaveBeenCalledTimes(2)
     }
     finally {
       release.resolve()
-      await vi.advanceTimersByTimeAsync(1)
+      await Promise.all(waitUntil.mock.calls.map(([task]) => task))
     }
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
     edge.clear()
@@ -605,6 +610,50 @@ describe('shared changelog caching', () => {
       expect(await response.json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
     // Initial fill and one failed refresh with its single transient retry.
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('shares stale releases while the backoff write crosses the original lease', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    const start = Date.now() + 901_000
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockImplementationOnce(async () => {
+        clock.mockReturnValue(start + 2900)
+        return Response.json({}, { status: 503 })
+      })
+      .mockResolvedValue(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
+    await request()
+    clock.mockReturnValue(start)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const open = globalThis.caches.open
+    vi.stubGlobal('caches', {
+      open: async () => {
+        const cache = await open('test')
+        const put = cache.put
+        cache.put = async (key, response) => {
+          if (String(key instanceof Request ? key.url : key).includes('__backoff')) {
+            started.resolve()
+            await release.promise
+          }
+          return put(key, response)
+        }
+        return cache
+      },
+    })
+    const first = request()
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      clock.mockReturnValue(start + 3100)
+      expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      release.resolve()
+      await first
+    }
   })
 
   it('rechecks the main key when a refresh lands during a backoff read', async () => {

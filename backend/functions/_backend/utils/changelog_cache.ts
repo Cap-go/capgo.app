@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import { CacheHelper, withCacheDeadline } from './cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
+import { backgroundTask, canRunInBackground } from './utils.ts'
 
 const KV_TIMEOUT_MS = 1000
 const pendingByRequest = new WeakMap<Context<MiddlewareKeyVariables>, Map<string, Promise<unknown>>>()
@@ -102,6 +103,18 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: (data:
   }
 }
 
+async function awaitPublication(c: Context<MiddlewareKeyVariables>, write: Promise<void>) {
+  // Keep the repair on the originating request even if the foreground deadline
+  // fires. Never transfer its promise or binding to a different request.
+  if (canRunInBackground(c)) {
+    const repair = withCacheDeadline(write, 10_000).catch((error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog publication did not finish', error: serializeError(error) })
+    })
+    await backgroundTask(c, repair)
+  }
+  await withCacheDeadline(write, KV_TIMEOUT_MS)
+}
+
 async function writeSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
   kv: ChangelogKv,
@@ -110,8 +123,8 @@ async function writeSharedCache<T>(
   expirationTtl: number,
 ) {
   try {
-    await withCacheDeadline(orderedPut(kvKey, payload, expirationTtl, (data, seconds) =>
-      kv.put(kvKey, JSON.stringify(data), { expirationTtl: seconds })), KV_TIMEOUT_MS)
+    await awaitPublication(c, orderedPut(kvKey, payload, expirationTtl, (data, seconds) =>
+      kv.put(kvKey, JSON.stringify(data), { expirationTtl: seconds })))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -197,8 +210,8 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   if (options.ownsPublication && !options.ownsPublication())
     return
   try {
-    await withCacheDeadline(orderedPut(key.url, options.strictExpiry ? payload : value, ttl, (data, seconds) =>
-      cache.putJson(key, data, seconds)), 1000)
+    await awaitPublication(c, orderedPut(key.url, options.strictExpiry ? payload : value, ttl, (data, seconds) =>
+      cache.putJson(key, data, seconds)))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog edge cache write failed', error: serializeError(error) })
@@ -216,13 +229,17 @@ async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: Chang
   return backoff.hit
 }
 
-async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, staleFallback: T | null): Promise<T> {
+async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, staleFallback: T | null, slot?: RefreshSlot): Promise<T> {
   let value: T
   try {
     value = await options.load()
   }
   catch (error) {
     if (staleFallback !== null && (!options.shouldUseStaleOnError || options.shouldUseStaleOnError(error))) {
+      // The upstream lease may be nearly spent. Reserve the edge and KV
+      // read deadlines while checking whether another request recovered.
+      if (slot && refreshes.get(key.url) === slot)
+        slot.expires = Date.now() + WRITE_BUDGET_MS
       const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
       if (recovered !== null)
         return recovered
@@ -232,6 +249,10 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
         path: options.path,
         error: serializeError(error),
       })
+      if (slot && refreshes.get(key.url) === slot) {
+        slot.completed = { value: staleFallback }
+        slot.expires = Date.now() + WRITE_BUDGET_MS
+      }
       const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
       await cache.putJson(backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
       return staleFallback
@@ -295,7 +316,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
         slot.expires = Date.now() + WRITE_BUDGET_MS
         return true
       },
-    }, cache, key, kv, kvKey, stale)
+    }, cache, key, kv, kvKey, stale, slot)
     // Stale-on-error and concurrent recovery bypass storeChangelog. Give
     // existing waiters the completed response before removing their slot.
     if (!slot.completed && refreshes.get(key.url) === slot) {
