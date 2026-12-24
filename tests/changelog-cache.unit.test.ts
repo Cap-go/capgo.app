@@ -569,7 +569,7 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
   })
 
-  it.each(['initial', 'repair'])('repairs a KV commit beyond the old %s timeout', async (phase) => {
+  it.each(['initial', 'repair', 'promotion', 'second repair'])('protects the newest release during a late KV write (%s)', async (phase) => {
     vi.useFakeTimers()
     const tasks: Promise<unknown>[] = []
     vi.stubGlobal('EdgeRuntime', { waitUntil: (task: Promise<unknown>) => tasks.push(task) })
@@ -582,7 +582,11 @@ describe('shared changelog caching', () => {
       await store(...args)
     })
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
-    const versions = phase === 'initial' ? ['8.1.0', '8.2.0'] : ['8.1.0', '8.2.0', '8.3.0']
+    const versions = ['8.1.0', '8.2.0']
+    if (phase === 'repair' || phase === 'second repair')
+      versions.push('8.3.0')
+    if (phase === 'second repair')
+      versions.push('8.4.0')
     for (const version of versions)
       fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: `capgo-${version}`, body: notes }]))
     const first = request()
@@ -591,7 +595,13 @@ describe('shared changelog caching', () => {
     expect((await first).status).toBe(200)
     edge.clear()
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
-    if (phase === 'initial') {
+    if (phase === 'promotion') {
+      release.resolve()
+      await vi.advanceTimersByTimeAsync(100)
+      edge.clear()
+      await request()
+    }
+    else if (phase === 'initial') {
       await vi.advanceTimersByTimeAsync(8000)
       release.resolve()
     }
@@ -608,14 +618,31 @@ describe('shared changelog caching', () => {
       shared.clear()
       expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.3.0' }] })
       await vi.advanceTimersByTimeAsync(2000)
+      const finishSecond = Promise.withResolvers<void>()
+      if (phase === 'second repair') {
+        kv.put.mockImplementationOnce(async (...args) => {
+          await finishSecond.promise
+          await store(...args)
+        })
+      }
       finishRepair.resolve()
+      if (phase === 'second repair') {
+        await vi.advanceTimersByTimeAsync(2200)
+        expect(kv.put).toHaveBeenCalledTimes(5)
+        edge.clear()
+        shared.clear()
+        expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.4.0' }] })
+        finishSecond.resolve()
+      }
     }
     await vi.advanceTimersByTimeAsync(1200)
     await Promise.all(tasks)
+    const version = versions.at(-1)
+    if (phase === 'promotion')
+      expect(await (await request()).json()).toMatchObject({ releases: [{ version }] })
     edge.clear()
-    const version = phase === 'initial' ? '8.2.0' : '8.3.0'
     expect(await (await request()).json()).toMatchObject({ releases: [{ version }] })
-    expect(fetchMock).toHaveBeenCalledTimes(phase === 'initial' ? 2 : 3)
+    expect(fetchMock).toHaveBeenCalledTimes(versions.length)
   })
 
   it('retains the digest lease through a KV-only backoff promotion and main recheck', async () => {

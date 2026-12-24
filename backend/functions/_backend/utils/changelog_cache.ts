@@ -31,10 +31,10 @@ function isCachedEnvelope<T>(value: unknown): value is CachedEnvelope<T> {
 
 // A shared read that overlaps a newer edge publication can serve its own
 // caller but must not promote the old snapshot. Skipping a promotion is safe.
-let edgePublications = 0
+let cachePublications = 0
 
 async function publishEdge(c: Context<MiddlewareKeyVariables>, cache: CacheHelper, key: Request, payload: unknown, ttl: number) {
-  edgePublications++
+  cachePublications++
   try {
     await awaitPublication(c, key.url, payload, ttl, (data, seconds) => cache.putJson(key, data, seconds))
   }
@@ -46,7 +46,7 @@ async function publishEdge(c: Context<MiddlewareKeyVariables>, cache: CacheHelpe
 // Capture before the first edge await, including the case where an older
 // miss returns after a newer publication has already left pendingWrites.
 function promotionVersion(key: Request) {
-  return pendingWrites.has(key.url) ? null : edgePublications
+  return pendingWrites.has(key.url) ? null : cachePublications
 }
 
 interface CacheLocation {
@@ -64,8 +64,12 @@ async function readSharedCache<T>(
   version: number | null,
 ): Promise<{ hit: T | null, stale: T | null }> {
   try {
+    // An older dispatched KV write can temporarily cover a newer value.
+    // Never extend that snapshot's lifetime on edge, even if the repair
+    // completes while the read is awaiting its response.
+    const canPromote = (pendingWrites.get(kvKey)?.until ?? 0) <= Date.now()
     const promote = async (value: unknown, ttl: number) => {
-      if (version === edgePublications)
+      if (canPromote && version === cachePublications)
         await publishEdge(c, cache, key, value, ttl)
     }
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
@@ -121,9 +125,10 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
     // settlement of every put for as long as the originating Worker runs.
     await put(payload, ttl)
     let written = latest
-    // A repair may itself overlap another publication. Bound retries even
-    // under continuous churn or a misbehaving cache.
-    for (let attempt = 0; attempt < 2 && writes.latest !== written && pendingWrites.get(id) === writes; attempt++) {
+    // Each pass requires a distinct newer publication. Never retry a failed
+    // put or rewrite the same generation. Stop when the registry expires or
+    // the Worker releases this request.
+    while (writes.latest !== written && pendingWrites.get(id) === writes && Date.now() < writes.until) {
       // Workers KV allows one write per key per second. Select the newest
       // payload after the delay so a newer publication can supersede this one.
       if (repairDelayMs)
@@ -166,6 +171,7 @@ async function writeSharedCache<T>(
   expirationTtl: number,
 ) {
   try {
+    cachePublications++
     await awaitPublication(c, kvKey, payload, expirationTtl, (data, seconds) =>
       kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100)
   }
