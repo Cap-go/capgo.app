@@ -118,6 +118,35 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('local-edit')
   })
 
+  it('preserves a staged deletion of the last file on an unchanged pull', () => {
+    const remote = bareRemote('staged-delete')
+    const ws = workspaceDir('staged-delete-')
+    writeFileSync(join(ws, 'only.txt'), 'tracked')
+    const pushed = run('push', ws, remote)
+    expect(pushed.ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    scopeGit(scope, ws, 'rm', 'only.txt')
+
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: pushed.commit })
+    expect(existsSync(join(ws, 'only.txt'))).toBe(false)
+    expect(scopeGit(scope, ws, 'diff', '--cached', '--name-status')).toBe('D\tonly.txt')
+  })
+
+  it('restores a missing index on an unchanged pull', () => {
+    const remote = bareRemote('missing-index')
+    const ws = workspaceDir('missing-index-')
+    writeFileSync(join(ws, 'only.txt'), 'tracked')
+    const pushed = run('push', ws, remote)
+    expect(pushed.ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    rmSync(join(scope, 'index'))
+    rmSync(join(ws, 'only.txt'))
+
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: pushed.commit })
+    expect(readFileSync(join(ws, 'only.txt'), 'utf8')).toBe('tracked')
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+  })
+
   it('pulls again immediately after push without requiring a new remote tip', () => {
     const remote = bareRemote('backtoback')
     const ws = workspaceDir('backtoback-')
@@ -842,6 +871,27 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   }
 
   const afterTargetFiles = '\nPULLED_COMMIT=$(g_ws rev-parse --verify HEAD)'
+
+  it('recovers a four-line switch journal from scope FETCH_HEAD without mirrors', () => {
+    const { remote, ws, journal, target } = switchFixture('legacy-switch')
+    rmSync(join(gitDir(ws), 'mirrors'), { recursive: true })
+    scopeGit(target, ws, 'init', '-q', '-b', 'other')
+    scopeGit(target, ws, 'fetch', '-q', '--no-tags', remote, '+refs/heads/other:refs/remotes/origin/other')
+    writeFileSync(journal, `${scopeKey(remote, 'main')}\n${scopeKey(remote, 'other')}\n${remote}\nmain\n`)
+    rmSync(join(ws, 'main.txt'))
+    // The old checkout wrote files but died before updating the unborn target HEAD.
+    scopeGit(target, ws, 'read-tree', 'FETCH_HEAD')
+    scopeGit(target, ws, 'checkout-index', 'other.txt')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
+
+    const repaired = runRepair(ws)
+    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
+    expect(existsSync(journal)).toBe(false)
+    expect(readdirSync(ws)).toEqual(['main.txt'])
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(scopeGit(target, ws, 'status', '--porcelain')).toBe('')
+  })
 
   it.each([['first checkout', 7], ['first checkout', 5], ['merge', 7]] as const)('removes the target files after the target index was replaced (%s, journal lines: %i)', (mode, lines) => {
     const { remote, seed, ws, journal, target } = switchFixture(`target-index-${mode.replace(' ', '-')}-${lines}`)

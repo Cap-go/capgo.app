@@ -498,9 +498,14 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
   '  fi',
   '  if [ -n "$switch_target" ] && { [ -n "$switch_target_pull" ] || [ -d "$GIT_BASE/scopes/$switch_target" ]; }; then',
   '    prepare_scope_gitdir "$GIT_BASE/scopes/$switch_target" || { echo "Could not clear stale git metadata on the interrupted switch target."; exit 1; }',
-  // Journals from older versions have no target commits. The root-owned mirror still holds the fetched tip.
+  // Older journals omit the target commits. Before mirrors, the scope itself received the fetch,
+  // so FETCH_HEAD identifies the target even if checkout never advanced HEAD.
   '    if [ -z "$switch_target_pull" ]; then',
-  '      switch_target_pull=$(GIT_MIRROR="$GIT_BASE/mirrors/$switch_target"; g_net rev-parse -q --verify HEAD 2>/dev/null || true)',
+  '      if [ -d "$GIT_BASE/mirrors/$switch_target" ]; then',
+  '        switch_target_pull=$(GIT_MIRROR="$GIT_BASE/mirrors/$switch_target"; g_net rev-parse -q --verify HEAD 2>/dev/null || true)',
+  '      else',
+  '        switch_target_pull=$(scope_ws "$GIT_BASE/scopes/$switch_target" rev-parse -q --verify "FETCH_HEAD^{commit}" 2>/dev/null || true)',
+  '      fi',
   '      switch_target_local=$(scope_ws "$GIT_BASE/scopes/$switch_target" rev-parse -q --verify HEAD 2>/dev/null || true)',
   '    fi',
   '    prune_switch_target "$GIT_BASE/scopes/$switch_target" "${switch_prev:+$GIT_BASE/scopes/$switch_prev}" "$switch_prev_tree" "$switch_target_pull" "$switch_target_local" || { echo "Could not prune files from the interrupted branch switch."; exit 1; }',
@@ -811,7 +816,8 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then',
     '    g_ws read-tree "$PULL_HEAD" 2>/dev/null || { restore_prev; exit 1; }',
     '    g_ws checkout-index -a 2>/dev/null || { restore_prev; exit 1; }',
-    '  elif [ -z "$(g_ws ls-files -z 2>/dev/null | head -c 1)" ]; then',
+    // An existing index with no entries can represent staged deletions of every tracked file.
+    '  elif [ ! -e "$GIT_DIR/index" ]; then',
     '    g_ws read-tree -m -u "$PULL_HEAD" 2>/dev/null || { restore_prev; exit 1; }',
     '  elif ! g_ws diff-files --quiet 2>/dev/null; then',
     '    g_ws update-index -q --refresh 2>/dev/null || { restore_prev; exit 1; }',
