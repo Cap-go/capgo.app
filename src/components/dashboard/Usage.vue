@@ -312,6 +312,13 @@ async function readRefreshProgress(generation: number) {
     && isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)
 }
 
+function stopPollingForRetry() {
+  // The clock also waits for the pending request to expire before retrying.
+  if (autoRefresh)
+    autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
+  stopRefreshPolling()
+}
+
 async function pollRefreshState() {
   const generation = refreshScopeGeneration
   touchRefreshStateClock()
@@ -332,18 +339,14 @@ async function pollRefreshState() {
 
     // A billing denial cannot be resolved by polling the same refresh every ten seconds.
     if (error instanceof Error && 'code' in error && error.code === 'CAPGO402') {
-      // The refresh clock also waits for the pending request to expire.
-      // Let it retry after that instead of keeping the accepted attempt locked.
-      if (autoRefresh)
-        autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
-      stopRefreshPolling()
+      stopPollingForRetry()
       return
     }
     console.error('Error polling chart refresh state:', error)
   }
 
   if (Date.now() - refreshPollStartedAt >= CHART_REFRESH_TIMEOUT_MS) {
-    stopRefreshPolling()
+    stopPollingForRetry()
     return
   }
 

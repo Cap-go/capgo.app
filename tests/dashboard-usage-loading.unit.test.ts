@@ -172,6 +172,34 @@ describe('independent global usage loading', () => {
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
   })
 
+  it('resumes automatic refresh after a network outage outlasts the poll timeout', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+      mocks.poll.mockRejectedValue(new TypeError('Failed to fetch'))
+      mountUsage()
+      await flush()
+      await vi.advanceTimersByTimeAsync(310_000)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      expect(mocks.poll).toHaveBeenCalledTimes(31)
+      const reloads = mocks.updateDashboard.mock.calls.length
+      mocks.poll.mockImplementation(async () => ({
+        stats_refresh_requested_at: new Date(Date.now() - 10_000).toISOString(),
+        stats_updated_at: new Date().toISOString(),
+      }))
+      await vi.advanceTimersByTimeAsync(50_000)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      expect(mocks.poll).toHaveBeenCalledTimes(32)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
   it('caps automatic refresh backoff and stops retrying after success', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
