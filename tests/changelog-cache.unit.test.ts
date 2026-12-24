@@ -1361,6 +1361,61 @@ describe('release fetch reliability', () => {
     expect(log).toHaveBeenCalled()
   })
 
+  it('preserves a terminal error arriving during the final follower cache read', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/terminal-recheck',
+      params: {},
+      persistent: true,
+      ttl: 60,
+      staleTtl: 120,
+      refresh: { leaseMs: 120_000, busy: () => 'busy' },
+      load: async () => {
+        started.resolve()
+        await finish.promise
+        throw new HTTPException(404, { cause: { error: 'changelog_not_found' } })
+      },
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    const publisher = request()
+    await started.promise
+    kv.get.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+      finish.resolve()
+      await publisher
+      return null
+    })
+    const follower = request()
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(2))
+    await vi.advanceTimersByTimeAsync(95_000)
+    expect((await follower).status).toBe(404)
+    expect((await publisher).status).toBe(404)
+  })
+
+  it('waits for a slow 404 before deciding whether followers may use stale releases', async () => {
+    vi.useFakeTimers()
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: '8.1.0', body: notes }]))
+    expect((await request()).status).toBe(200)
+    vi.setSystemTime(Date.now() + 901_000)
+    const started = Promise.withResolvers<void>()
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await new Promise(resolve => setTimeout(resolve, 5000))
+      return Response.json({ message: 'Not Found' }, { status: 404 })
+    })
+    const publisher = request()
+    await started.promise
+    const follower = request()
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(3))
+    await vi.advanceTimersByTimeAsync(7000)
+    expect((await publisher).status).toBe(404)
+    expect((await follower).status).toBe(404)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('does not serve stale cached releases when the repository returns 404 on refresh', async () => {
     const now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)

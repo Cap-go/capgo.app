@@ -365,10 +365,10 @@ const refreshes = new Map<string, RefreshSlot>()
 // This counter is only a hint to repeat reads, never a cache of request data.
 let completedRefreshes = 0
 const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
-// A cold release follower has no stale history or deterministic digest to
-// fall back to. Cover five pages, a retry, an auth fallback and markdown
+// Even with stale history, release followers must wait for the publisher to
+// classify errors. Cover five pages, a retry, an auth fallback and markdown
 // (ten seconds each), plus cache I/O. Stop early if ownership expires.
-const COLD_RELEASE_DELAYS_MS = [...REFRESH_DELAYS_MS, ...Array.from({ length: 55 }, () => 1600)]
+const RELEASE_DELAYS_MS = [...REFRESH_DELAYS_MS, ...Array.from({ length: 55 }, () => 1600)]
 export const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
 // Both keys can require edge and KV reads. A KV-only backoff can also
 // require an edge promotion before the main key is rechecked.
@@ -396,7 +396,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
   const { cache, key, kv, kvKey } = location
   pruneRefreshes(Date.now())
   let peer = refreshes.get(key.url)
-  const delays = options.staleTtl && stale === null ? COLD_RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
+  const delays = options.staleTtl ? RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
   for (const delay of delays) {
     if (!peer || peer.expires <= Date.now() || peer.completed)
       break
@@ -410,7 +410,11 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     return completedResult<T>(peer.completed)
   if (peer && peer.expires > Date.now()) {
     const fresh = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
-    return fresh ?? stale ?? options.refresh!.busy()
+    // A terminal result can arrive during the cache reads. Only the publisher
+    // can decide whether the upstream failure permits stale history.
+    if (peer.completed && peer.expires > Date.now())
+      return completedResult<T>(peer.completed)
+    return fresh ?? options.refresh!.busy()
   }
   return publishRefresh(c, options, location, stale, observed)
 }
