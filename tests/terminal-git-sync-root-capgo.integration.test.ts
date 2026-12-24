@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -209,6 +209,94 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(run('pull', ws, branchRemote, 'other')).toMatchObject({ ok: true, status: 'pulled' })
     expect(spawnSync('test', ['-e', join(ws, nonAscii)]).status).not.toBe(0)
     expect(spawnSync('test', ['-e', join(ws, 'other.txt')]).status).toBe(0)
+  })
+
+  it('rejects a workspace ref change between commit selection and bundle creation', () => {
+    const remote = bareRemote('changed-export')
+    const ws = workspaceDir('export-')
+    writeFileSync(join(ws, 'file'), 'original')
+    expect(run('push', ws, remote).ok).toBe(true)
+    writeFileSync(join(ws, 'file'), 'changed')
+    // Both commits must already be in the mirror so a missing object cannot mask the mismatch.
+    const original = run('push', ws, remote)
+    expect(original.ok).toBe(true)
+    const raced = buildGitSyncScript('push').replace(
+      'if g_ws bundle create',
+      'g_ws update-ref HEAD HEAD^ || exit 1; echo MOVED_BEFORE_EXPORT; if g_ws bundle create',
+    )
+    const result = run('push', ws, remote, 'main', 'changed', raced)
+    expect(result.output).toContain('MOVED_BEFORE_EXPORT')
+    expect(result.ok).toBe(false)
+    expect(runGit(['--git-dir', remote, 'rev-parse', 'main']).trim()).toBe(original.commit)
+  })
+
+  it.each(['main', 'feature'])('publishes the exported commit on %s even if both HEADs move before push', (branch) => {
+    const remote = bareRemote(`changed-head-${branch}`)
+    const ws = workspaceDir('publish-')
+    writeFileSync(join(ws, 'file'), 'original')
+    const original = run('push', ws, remote)
+    expect(original.ok).toBe(true)
+    writeFileSync(join(ws, 'file'), 'changed')
+    const raced = buildGitSyncScript('push').replaceAll(
+      'push_out=$(g_net push',
+      'g_ws update-ref HEAD HEAD^ && g_net update-ref --no-deref HEAD "$MIRROR_COMMIT^" || exit 1; echo MOVED_BEFORE_PUSH; push_out=$(g_net push',
+    )
+    const result = run('push', ws, remote, branch, 'changed', raced)
+    expect(result.output).toContain('MOVED_BEFORE_PUSH')
+    expect(result.ok).toBe(true)
+    expect(runGit(['--git-dir', remote, 'rev-parse', branch]).trim()).toBe(result.commit)
+    expect(runGit(['--git-dir', remote, 'rev-parse', `${branch}^`]).trim()).toBe(original.commit)
+    expect(runGit(['--git-dir', remote, 'show', `${branch}:file`])).toBe('changed')
+  })
+
+  it('seeds from the exported parent even if the previous scope moves after export', () => {
+    const remote = bareRemote('changed-seed')
+    const ws = workspaceDir('seed-')
+    writeFileSync(join(ws, 'file'), 'first')
+    expect(run('push', ws, remote).ok).toBe(true)
+    writeFileSync(join(ws, 'file'), 'second')
+    const parent = run('push', ws, remote)
+    expect(parent.ok).toBe(true)
+    writeFileSync(join(ws, 'file'), 'feature')
+    const raced = buildGitSyncScript('push').replace(
+      '\n  GIT_DIR="$SAVED_GIT_DIR"',
+      '\n  g_ws update-ref HEAD HEAD^ || exit 1; echo MOVED_AFTER_EXPORT\n  GIT_DIR="$SAVED_GIT_DIR"',
+    )
+    const result = run('push', ws, remote, 'feature', 'feature', raced)
+    expect(result.output).toContain('MOVED_AFTER_EXPORT')
+    expect(result.ok).toBe(true)
+    expect(runGit(['--git-dir', remote, 'rev-parse', 'feature^']).trim()).toBe(parent.commit)
+  })
+
+  it('requires a pull with hidden scope HEAD and packed mirror refs or a legacy scope', () => {
+    const repoA = bareRemote('cached-a')
+    const repoB = bareRemote('cached-b')
+    const ws = workspaceDir('cached-')
+    writeFileSync(join(ws, 'file'), 'A')
+    const original = run('push', ws, repoA)
+    expect(original.ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    const mirror = activeMirrorDir(ws)
+    runGit(['--git-dir', mirror, 'pack-refs', '--all', '--prune'])
+    expect(existsSync(join(mirror, 'refs/heads/main'))).toBe(false)
+    expect(run('pull', ws, repoB)).toMatchObject({ status: 'remote_empty' })
+    writeFileSync(join(ws, 'file'), 'B')
+    expect(run('push', ws, repoB).ok).toBe(true)
+    const expectBlocked = () => {
+      const result = run('push', ws, repoA)
+      expect(result.ok).toBe(false)
+      expect(result.output).toContain('cached repository')
+    }
+    rmSync(join(scope, 'HEAD'))
+    expectBlocked()
+    // Exercise each independent source of cache evidence, including a pre-mirror scope.
+    const savedScope = join(root, 'saved-scope')
+    renameSync(scope, savedScope)
+    expectBlocked()
+    renameSync(savedScope, scope)
+    rmSync(mirror, { recursive: true })
+    expectBlocked()
+    expect(runGit(['--git-dir', repoA, 'rev-parse', 'main']).trim()).toBe(original.commit)
   })
 
   it('does not delete the previous scope when seeding a new branch fails mid-bundle', () => {

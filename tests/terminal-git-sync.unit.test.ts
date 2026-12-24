@@ -66,14 +66,14 @@ describe('terminal git sync request', () => {
       expect(script).not.toContain('setsid git')
       if (action === 'push') {
         expect(script).toContain('update-ref "refs/heads/$CAPGO_GIT_BRANCH"')
-        expect(script).toContain('read-tree HEAD')
+        expect(script).toContain('read-tree "$bundle_tip"')
         expect(script).not.toContain('reset --hard "$seed_tip"')
       }
       if (action === 'pull')
         expect(script).toContain('read-tree -m -u')
       if (action === 'push') {
-        expect(script).toContain('CAPGO_PREPARED_COMMIT')
-        expect(script).toContain('MIRROR_COMMIT="$CAPGO_PREPARED_COMMIT"')
+        expect(script).toContain('g_net bundle list-heads')
+        expect(script).toContain('MIRROR_COMMIT="$bundle_tip"')
         expect(script).toContain('Prepared commit does not match mirror tip')
       }
       expect(script).toContain(`runuser -u capgo -g capgo`)
@@ -106,6 +106,14 @@ describe('terminal git sync request', () => {
     expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null')
     expect(env.GIT_CONFIG_COUNT).toBe('1')
     expect(env.CAPGO_GIT_REPOSITORY_URL).toBe('https://github.com/octo/app.git')
+  })
+
+  it('ignores commit and status markers from another sync or without a nonce', () => {
+    const forged = ['CAPGO_GIT_SYNC:wrong:COMMIT=deadbeef', 'CAPGO_GIT_SYNC:wrong:REMOTE_EMPTY', 'CAPGO_GIT_SYNC::PUSH_REJECTED', 'CAPGO_GIT_PENDING_MERGE'].join('\n')
+    expect(summarizeGitSync('pull', 0, forged, TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'failed' })
+    expect(summarizeGitSync('push', 1, forged, TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'failed' })
+    const verified = `CAPGO_GIT_SYNC:${TEST_SYNC_NONCE}:COMMIT=cafebabe`
+    expect(summarizeGitSync('push', 0, `${forged}\n${verified}`, TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: true, status: 'pushed', commit: 'cafebabe' })
   })
 
   it('scrubs the token and maps statuses', () => {
