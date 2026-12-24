@@ -107,6 +107,7 @@ const RECOVERY_ADVICE = 'Back up your local files, commits and any conflict reso
 // one line per file with the checkout hash, plus the hash of the current workspace bytes when they
 // differ but Git still converts them to the recorded blob (the same rule git status uses).
 // A workspace .gitattributes that the recorded tree does not have (untracked or ignored) applies too, as in Git.
+// An optional second tree names the commit that is checked out now: its .gitattributes files are not local rules.
 const CHECKOUT_HASHES_NODE = String.raw`
 const fs=require("fs"),{execFileSync}=require("child_process");
 const entries=fs.readFileSync(0,"latin1").split("\0").filter(e=>e.startsWith("100"));
@@ -126,8 +127,14 @@ function copy(path,name){
     return true;
   }catch{return false}
 }
-function copyLocalRules(){
-  const tracked=new Set(git(["ls-files","-z","--",":(glob)**/.gitattributes"]).split("\0"));
+// Leaves the last tree in the index.
+function readRules(trees){
+  return new Set(trees.flatMap(tree=>{
+    git(["read-tree",tree]);
+    return git(["ls-files","-z","--",":(glob)**/.gitattributes"]).split("\0");
+  }));
+}
+function copyLocalRules(tracked){
   const dirs=new Set([""]);
   for(const entry of entries){
     const path=entry.slice(entry.indexOf("\t")+1);
@@ -159,8 +166,7 @@ function accept(files){
   }
 }
 try{
-  git(["read-tree",process.argv[1]]);
-  copyLocalRules();
+  copyLocalRules(readRules([process.argv[2],process.argv[1]].filter(Boolean)));
   const autocrlf=git(["config","--default","false","--get","core.autocrlf"]).trim();
   for(let i=0;i<entries.length;i+=128){
     const batch=entries.slice(i,i+128);
@@ -465,16 +471,22 @@ const PRUNE_NUL_HELPER = [
   '  shift',
   '  ( export GIT_DIR="$scope_dir"; g_ws "$@" )',
   '}',
-  // Scope, recorded tree, ls-tree file. Writes the expected workspace hashes of its regular files to $hashes.
+  // Scope, recorded tree, ls-tree file, then optionally the commit that is checked out now.
+  // Writes the expected workspace hashes of its regular files to $hashes.
   'checkout_hashes() {',
   '  hashes="$GIT_BASE/.capgo-prune-hashes-$$"',
-  `  ( export GIT_DIR="$1"; run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${CHECKOUT_HASHES_NODE}' "$2" ) < "$3" > "$hashes"`,
+  `  ( export GIT_DIR="$1"; run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${CHECKOUT_HASHES_NODE}' "$2" "$4" ) < "$3" > "$hashes"`,
   '}',
   // Mode, scope, recorded tree, ls-tree file, then optional gitlink targets.
   'prune_nul() {',
   '  prune_mode="$1"; prune_list="$4"',
   '  checkout_hashes "$2" "$3" "$prune_list" || return 1',
   '  shift 4; set -- "$prune_mode" "$@"',
+  '  prune_hashed "$prune_list" "$@"',
+  '}',
+  // ls-tree file whose expected hashes are in $hashes, mode, then optional gitlink targets.
+  'prune_hashed() {',
+  '  prune_list="$1"; shift',
   `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}' "$@" < "$prune_list" 3< "$hashes"`,
   '}',
   // Compare with the recorded tree itself. Index flags and cached stat data cannot prove a file is unchanged.
@@ -526,17 +538,18 @@ const PRUNE_NUL_HELPER = [
   '}',
   // A merge from commit $1 to $2 does not rewrite a file whose blob is unchanged, even if other .gitattributes rules now
   // apply to it. Check such files out again. Any other file stays as it is for verify_checkout to report.
+  // The workspace already has the rules of $2. Those that $1 does not track never applied to the files of $1.
   'refresh_converted_files() {',
   `  if g_ws --no-replace-objects diff-tree -r --quiet "$1" "$2" -- ':(glob)**/.gitattributes'; then return 0; fi`,
   '  refresh_a="$GIT_BASE/.capgo-prune-all-$$"; refresh_b="$GIT_BASE/.capgo-prune-prev-$$"',
   '  refresh_shared="$GIT_BASE/.capgo-prune-targets-$$"; refresh_names="$GIT_BASE/.capgo-restore-z-$$"',
   '  g_ws --no-replace-objects ls-tree -r -z "$1" > "$refresh_a" && g_ws --no-replace-objects ls-tree -r -z "$2" > "$refresh_b" || return 1',
   `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${SHARED_FILES_NODE}' < "$refresh_b" 3< "$refresh_a" > "$refresh_shared" || return 1`,
-  '  checkout_hashes "$GIT_DIR" "$2" "$refresh_shared" && mv -f "$hashes" "$refresh_a" && checkout_hashes "$GIT_DIR" "$1" "$refresh_shared" || return 1',
+  '  checkout_hashes "$GIT_DIR" "$2" "$refresh_shared" && mv -f "$hashes" "$refresh_a" && checkout_hashes "$GIT_DIR" "$1" "$refresh_shared" "$2" || return 1',
   `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${STALE_CHECKOUT_NODE}' < "$refresh_shared" 3< "$refresh_a" 4< "$hashes" > "$refresh_b" 5> "$refresh_names" || return 1`,
   '  [ -s "$refresh_b" ] || return 0',
   // The prune compares the bytes again and keeps a late save, which checkout-index then does not overwrite.
-  '  prune_nul rollback "$GIT_DIR" "$1" "$refresh_b" || return 1',
+  '  checkout_hashes "$GIT_DIR" "$1" "$refresh_b" "$2" && prune_hashed "$refresh_b" rollback || return 1',
   '  g_ws checkout-index --ignore-skip-worktree-bits -u -z --stdin < "$refresh_names" || true',
   '}',
   // Covers every path that a merge of commit $1 can touch. Contents, not timestamps: a refused merge can rewrite local

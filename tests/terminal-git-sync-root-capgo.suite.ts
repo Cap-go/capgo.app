@@ -1739,6 +1739,50 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expectBlockedPush(ws, remote, 'other')
   })
 
+  /** Pulls the branch other, whose file has an unchanged blob under new rules, then goes back to main. Twice, to use the refreshed files. */
+  function expectRefreshed({ remote, ws, journal, target }: ReturnType<typeof switchFixture>, file: string, content: Buffer) {
+    expect(runGit(['--git-dir', remote, 'diff-tree', '-r', '--name-only', 'other^', 'other', '--', file])).toBe('')
+    for (let round = 0; round < 2; round++) {
+      const pulled = run('pull', ws, remote, 'other')
+      expect(pulled.ok, pulled.output).toBe(true)
+      expect(readFileSync(join(ws, file))).toEqual(content)
+      expect(existsSync(journal)).toBe(false)
+      expect(scopeGit(target, ws, 'status', '--porcelain')).toBe('')
+      const back = run('pull', ws, remote)
+      expect(back.ok, back.output).toBe(true)
+      expect(readdirSync(ws)).toEqual(['main.txt'])
+    }
+  }
+
+  it('pulls a cached branch that gained a nested .gitattributes file', () => {
+    const fixture = switchFixture('added-nested-rules')
+    const { remote, seed, ws } = fixture
+    writeFileSync(join(seed, '.gitattributes'), '*.bat text eol=crlf\n')
+    mkdirSync(join(seed, 'dir'))
+    writeFileSync(join(seed, 'dir/a.bat'), 'one\ntwo\n')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(readFileSync(join(ws, 'dir/a.bat'), 'utf8')).toBe('one\r\ntwo\r\n')
+    expect(run('pull', ws, remote).ok).toBe(true)
+    writeFileSync(join(seed, 'dir/.gitattributes'), '*.bat -text\n')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    expectRefreshed(fixture, 'dir/a.bat', Buffer.from('one\ntwo\n'))
+  })
+
+  it('pulls a cached branch that gained its first .gitattributes file with an encoding rule', () => {
+    const fixture = switchFixture('added-encoding-rule')
+    const { remote, seed, ws } = fixture
+    writeFileSync(join(seed, 'a.reg'), 'one\ntwo\n')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(run('pull', ws, remote).ok).toBe(true)
+    const encoded = Buffer.from('\uFEFFone\ntwo\n', 'utf16le')
+    writeFileSync(join(seed, '.gitattributes'), '*.reg text working-tree-encoding=UTF-16LE-BOM eol=lf\n')
+    writeFileSync(join(seed, 'a.reg'), encoded)
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    expectRefreshed(fixture, 'a.reg', encoded)
+  })
+
   it('keeps the journal when a fast-forward stops after it removed a file', () => {
     const { remote, seed, ws, journal } = switchFixture('partial-forward')
     writeFileSync(join(ws, 'a-gone'), 'gone')
