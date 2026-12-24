@@ -483,9 +483,11 @@ async function applyMappedAccessInTransaction(
     // role_bindings trigger takes this same lock, but only after the insert
     // has already selected the apps the org owns.
     await lockRbacOrg.run(client, { orgId })
-    // Drop bindings on mapped apps the user no longer matches, or whose role changed.
+    // Drop this org's bindings on mapped apps the user no longer matches, or whose
+    // role changed. A mapped app may have moved to another org: keep that org's bindings.
     await deleteStaleSsoMappedAppRoleBindings.run(client, {
       userId,
+      orgId,
       managedAppIds: access.managedAppIds,
       appRoles: access.appRoles,
     })
