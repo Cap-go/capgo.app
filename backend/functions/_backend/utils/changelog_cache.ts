@@ -210,7 +210,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       if (!options.strictExpiry)
         staleFallback = shared.stale
     }
-    if (options.backoffValue || staleFallback !== null) {
+    if (options.backoffValue || (!options.strictExpiry && options.staleTtl)) {
       const retry = await readBackoff(c, options, cache, key, kv, kvKey)
       if (retry !== null)
         return retry

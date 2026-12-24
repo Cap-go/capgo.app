@@ -637,7 +637,7 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
-  it('serves stale cached releases when a post-TTL refresh fails transiently or hits rate limit, then recovers after backoff', async () => {
+  it.each(['available', 'unavailable'])('serves stale releases with KV %s during edge backoff, then recovers after expiry', async (kvStatus) => {
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
@@ -659,6 +659,8 @@ describe('release fetch reliability', () => {
     expect(infoLog.mock.calls.flat()).toContain('Serving stale changelog cache after upstream failure')
 
     // Within the 60s stale-error edge backoff, GitHub is not hit again.
+    if (kvStatus === 'unavailable')
+      kv.get.mockRejectedValueOnce(new Error('KV unavailable'))
     clock.mockReturnValue(now + 930_000)
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
     expect(fetchMock).toHaveBeenCalledTimes(3)
