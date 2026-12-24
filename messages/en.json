@@ -2105,6 +2105,7 @@
   "error-syncing-app-bindings": "Group created but app role assignments failed",
   "error-update-channel": "Cannot update channel",
   "error-updating-group": "Error updating group",
+  "group-app-roles-not-saved": "Group updated, but the app role changes were not saved. Review the app roles, then save again.",
   "group-bindings-changed-refreshed": "This group's roles were changed by someone else. They have been refreshed: review them before saving again.",
   "group-bindings-refresh-failed": "This group's roles were changed by someone else and could not be reloaded. Select Save to reload them before making changes.",
   "error-updating-api-key": "Error updating API key",

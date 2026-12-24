@@ -61,6 +61,7 @@ vi.mock('~/services/console', () => ({
 
 vi.mock('~/services/capgoApi', () => ({
   getCapgoApiErrorCode: vi.fn().mockResolvedValue(null),
+  getCapgoApiErrorName: async (error: { apiError?: string } | null) => error?.apiError,
   invokeCapgoApi: mocks.invokeCapgoApi,
 }))
 
@@ -205,7 +206,10 @@ describe('groups detail page and rbac manager race and submit guards', () => {
   async function mountGroupWithBindings() {
     const stale = ['app', 'bundle', 'channel']
     const groupId = route.params.id
-    mocks.from.mockImplementation((table: string) => makeChain(async () => {
+    const writes: string[] = []
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ op }) => {
+      if (op !== 'select')
+        writes.push(`${op} ${table}`)
       if (table === 'groups')
         return { data: { id: groupId, org_id: 'org-1', name: 'Group' }, error: null }
       if (table === 'roles')
@@ -234,7 +238,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     app.mount('#app')
     await settle()
 
-    return { stale, groupId }
+    return { stale, groupId, writes }
   }
 
   it('keeps the group editable when the stale lookup fails', async () => {
@@ -242,23 +246,182 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       mocks.invokeCapgoApi.mockResolvedValueOnce({ data: null, error })
-      await mountGroupWithBindings()
+      const { writes } = await mountGroupWithBindings()
       expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('Group')
       expect(document.body.textContent).not.toContain(messages['stale-group-roles'])
       expect(document.querySelector('[data-test="group-bindings-error"][role="alert"]')?.textContent).toContain(messages['error-fetching-role-bindings'])
       expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(messages['error-fetching-role-bindings'])
       expect(document.querySelector('[id^="group-app-role-"]')).toBeNull()
-      mocks.from.mockClear()
+      writes.length = 0
       document.querySelector<HTMLButtonElement>('button.d-btn-primary')!.click()
       await settle()
-      expect(mocks.from).toHaveBeenCalledWith('groups')
-      expect(mocks.from).not.toHaveBeenCalledWith('role_bindings')
+      expect(writes).toEqual(['update groups'])
       expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
       expect(log).toHaveBeenCalledWith(expect.any(String), error)
     }
     finally {
       log.mockRestore()
     }
+  })
+
+  // A group with an organization role and one app role, backed by writable rows.
+  async function mountEditableGroup(ownedApps: string[]) {
+    const groupId = route.params.id
+    const server = {
+      ownedApps,
+      failAppWrites: false,
+      writes: [] as string[],
+      rows: [
+        { id: 'b-org', scope_type: 'org', app_id: null, role: 'org_member' },
+        { id: 'b-app', scope_type: 'app', app_id: 'app-1', role: 'app_reader' },
+      ] as { id: string, scope_type: string, app_id: string | null, role: string }[],
+    }
+    const roles = ['org_member', 'org_billing_admin', 'app_reader', 'app_developer']
+      .map(name => ({ id: name, name, scope_type: name.split('_')[0] }))
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters, op, payload }) => {
+      if (table === 'groups')
+        return { data: { id: groupId, org_id: 'org-1', name: 'Group' }, error: null }
+      if (table === 'roles')
+        return { data: roles, error: null }
+      if (table === 'apps')
+        return { data: server.ownedApps.map(id => ({ id, app_id: id, name: id })), error: null }
+      if (table !== 'role_bindings')
+        return { data: [], error: null }
+      if (op !== 'select') {
+        if (server.failAppWrites && filters.id === 'b-app')
+          return { data: null, error: new Error('Write refused') }
+        const row = server.rows.find(row => row.id === filters.id && row.role === filters.role_id)
+        if (!row)
+          return { data: [], error: null }
+        const roleId = (payload as { role_id: string } | undefined)?.role_id
+        server.writes.push(`${op} ${row.id} ${roleId ?? ''}`.trim())
+        if (op === 'delete')
+          server.rows = server.rows.filter(item => item !== row)
+        else
+          row.role = roleId!
+        return { data: [{ id: row.id }], error: null }
+      }
+      return {
+        data: server.rows.map(({ role, ...row }) => ({ ...row, principal_type: 'group', principal_id: groupId, role_id: role, roles: { name: role } })),
+        error: null,
+      }
+    }))
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+    return server
+  }
+
+  const lookupFailure = { data: null, error: new Error('Endpoint unavailable') }
+  const appRoleSelect = () => document.getElementById('group-app-role-app-1') as HTMLSelectElement | null
+  const checkedOrgRole = () => document.querySelector<HTMLInputElement>('input[name="org-role"]:checked')?.value
+
+  async function click(selector: string) {
+    document.querySelector<HTMLButtonElement>(selector)!.click()
+    await settle()
+  }
+
+  async function chooseOrgRole(name: string) {
+    const radio = document.querySelector<HTMLInputElement>(`input[name="org-role"][value="${name}"]`)!
+    radio.checked = true
+    radio.dispatchEvent(new Event('change'))
+    await nextTick()
+  }
+
+  describe('while the stale lookup is unavailable', () => {
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      mocks.invokeCapgoApi.mockResolvedValue(lookupFailure)
+    })
+    afterEach(() => {
+      vi.mocked(console.error).mockRestore()
+    })
+
+    it('still revokes a live app role of an app the organization owns', async () => {
+      const server = await mountEditableGroup(['app-1'])
+      expect(document.querySelector('[data-test="group-bindings-error"]')).toBeTruthy()
+      expect(appRoleSelect()?.value).toBe('app_reader')
+      await click('#group-app-role-app-1 ~ button')
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual(['delete b-app'])
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
+    })
+
+    it('writes the organization role again when it is changed back', async () => {
+      const server = await mountEditableGroup([])
+      expect(appRoleSelect()).toBeNull()
+      await chooseOrgRole('org_billing_admin')
+      await click('button.d-btn-primary')
+      await chooseOrgRole('org_member')
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual(['update b-org org_billing_admin', 'update b-org org_member'])
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(2)
+    })
+
+    it('reports app selections that Save skipped and keeps them through Retry', async () => {
+      mocks.invokeCapgoApi.mockResolvedValueOnce({ data: [], error: null })
+      const server = await mountEditableGroup(['app-1'])
+      const select = appRoleSelect()!
+      select.value = 'app_developer'
+      select.dispatchEvent(new Event('change'))
+      server.failAppWrites = true
+      server.ownedApps = []
+      await click('button.d-btn-primary')
+      expect(appRoleSelect()).toBeNull()
+
+      server.failAppWrites = false
+      mocks.toastError.mockClear()
+      await click('button.d-btn-primary')
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['group-app-roles-not-saved'])
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+      expect(server.writes).toEqual([])
+
+      mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+      await click('[data-test="group-bindings-error"] button')
+      expect(document.querySelector('[data-test="group-bindings-error"]')).toBeNull()
+      expect(appRoleSelect()?.value).toBe('app_developer')
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual(['update b-app app_developer'])
+    })
+
+    it('retries in the page without dropping an unsaved organization role', async () => {
+      const server = await mountEditableGroup([])
+      await chooseOrgRole('org_billing_admin')
+      await click('[data-test="group-bindings-error"] button')
+      expect(document.querySelector('[data-test="group-bindings-error"]')).toBeTruthy()
+      mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+      await click('[data-test="group-bindings-error"] button')
+      expect(document.querySelector('[data-test="group-bindings-error"]')).toBeNull()
+      expect(checkedOrgRole()).toBe('org_billing_admin')
+      expect(appRoleSelect()?.value).toBe('app_reader')
+      expect(server.writes).toEqual([])
+    })
+
+    it('resets the form when Retry finds an organization role changed by someone else', async () => {
+      const server = await mountEditableGroup([])
+      server.rows[0].role = 'org_billing_admin'
+      mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+      await click('[data-test="group-bindings-error"] button')
+      expect(checkedOrgRole()).toBe('org_billing_admin')
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+    })
+  })
+
+  it('reloads the bindings when the server says a binding is no longer stale', async () => {
+    const { stale } = await mountGroupWithBindings()
+    mocks.invokeCapgoApi
+      .mockResolvedValueOnce({ data: stale, error: null })
+      .mockResolvedValueOnce({ data: null, error: { apiError: 'role_binding_not_stale' } })
+      .mockResolvedValueOnce({ data: stale.filter(id => id !== 'app'), error: null })
+    await click('[data-test="remove-stale-app"]')
+    expect(document.querySelector('[data-test="remove-stale-app"]')).toBeNull()
+    expect(document.querySelector('[data-test="remove-stale-bundle"]')).toBeTruthy()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+    expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
   it('does not report a failed stale lookup after the group changes', async () => {
