@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isApikeyExpiryWidened } from '../supabase/functions/_backend/private/role_bindings.ts'
+import { isApikeyExpiryWidened } from '../backend/functions/_backend/private/role_bindings.ts'
 
 describe('isApikeyExpiryWidened', () => {
   const day = 24 * 3600 * 1000

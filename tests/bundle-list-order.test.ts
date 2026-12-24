@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { escapeLiteral, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { escapeLiteral, Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { sqlRestRequest } from './sql-rest-request'
 import {

@@ -52,8 +52,7 @@ describe('console never talks to Supabase', () => {
     // The generated database types carry the generator's own marker.
     for (const file of walk(join(root, 'src'), []).filter(file => !file.endsWith('database.types.ts'))) {
       for (const [index, line] of readFileSync(file, 'utf8').split('\n').entries()) {
-        // Shared backend modules live under supabase/functions; importing them is a repo path, not a dependency.
-        if (/supabase/i.test(line) && !/supabase\/functions\//.test(line))
+        if (/supabase/i.test(line))
           offenders.push(`${relative(root, file)}:${index + 1}`)
       }
     }

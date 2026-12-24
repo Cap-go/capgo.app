@@ -40,7 +40,6 @@ vi.mock('~/services/stripe', () => ({
   scheduleTrialPlan: vi.fn(),
   formatStripeAmount: () => '$14',
 }))
-vi.mock('~/utils/onboardingABTests', () => ({ hasGettingStartedMilestoneLockinTreatment: () => false }))
 vi.mock('~/components/billing/CardFormModal.vue', () => ({ default: { render: () => null } }))
 vi.mock('~/components/billing/TrialPlanPicker.vue', () => ({ default: { render: () => null } }))
 
@@ -108,6 +107,7 @@ describe('trial card prompt stacking', () => {
     await settle()
     expect(promptShown()).toBe(true)
     expect(mocks.pushEvent).toHaveBeenCalledWith('trial_card_prompt_shown', '', expect.objectContaining({ org_id: ORG }))
+    expect(mocks.pushEvent.mock.calls[0]?.[2]).not.toHaveProperty('ab_getting_started_lockin')
   })
 
   it('waits for another billing modal, and dismissing the prompt does not reopen it', async () => {

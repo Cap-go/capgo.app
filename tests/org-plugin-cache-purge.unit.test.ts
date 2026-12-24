@@ -8,15 +8,15 @@ const mocks = vi.hoisted(() => ({
   nudge: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn(error => error) }))
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({ listOrgAppIds: mocks.listOrgAppIds, isUpdatesCachePurgeEnabled: mocks.isEnabled }))
-vi.mock('../supabase/functions/_backend/triggers/updates_cache_purge.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn(error => error) }))
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({ listOrgAppIds: mocks.listOrgAppIds, isUpdatesCachePurgeEnabled: mocks.isEnabled }))
+vi.mock('../backend/functions/_backend/triggers/updates_cache_purge.ts', () => ({
   enqueueUpdatesEdgeCachePurge: mocks.enqueue,
   hasPurgeTarget: mocks.hasPurgeTarget,
   nudgeUpdatesCachePurgeDrain: mocks.nudge,
 }))
 
-const { purgeOrgPluginCaches } = await import('../supabase/functions/_backend/utils/org_plugin_cache_purge.ts')
+const { purgeOrgPluginCaches } = await import('../backend/functions/_backend/utils/org_plugin_cache_purge.ts')
 const c = { get: () => 'req-1' } as any
 
 describe('purgeOrgPluginCaches', () => {

@@ -1,8 +1,8 @@
 {
   "priorityPaths": [
-    "supabase/functions/_backend/",
+    "backend/functions/_backend/",
     "cloudflare_workers/",
-    "supabase/migrations/",
+    "backend/migrations/",
     "src/services/",
     "cli/src/"
   ]

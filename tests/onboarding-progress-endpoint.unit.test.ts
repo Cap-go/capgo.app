@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app, persistObservedProgress } from '../supabase/functions/_backend/private/onboarding_progress.ts'
-import { persistAppOnboarding } from '../supabase/functions/_backend/public/app/put.ts'
+import { app, persistObservedProgress } from '../backend/functions/_backend/private/onboarding_progress.ts'
+import { persistAppOnboarding } from '../backend/functions/_backend/public/app/put.ts'
 import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const DEFAULT_ORG = '00000000-0000-4000-8000-000000000010'
@@ -32,22 +32,22 @@ const mocks = vi.hoisted(() => ({
   queries: [] as any[],
   auth: { authType: 'jwt', userId: '11111111-1111-4111-8111-111111111111', jwt: 'fixture', apikey: null } as any,
 }))
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({ middlewareAuth: () => async (c: Context<MiddlewareKeyVariables>, next: () => Promise<void>) => {
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({ middlewareAuth: () => async (c: Context<MiddlewareKeyVariables>, next: () => Promise<void>) => {
   c.set('auth', mocks.auth)
   await next()
 } }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission, checkPermissionPg: mocks.permissionPg }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission, checkPermissionPg: mocks.permissionPg }))
 // Caller reads run through withRlsContext / withRlsTransaction; the fake client records the
 // SQL, values and principal, and answers by table like the PostgREST mock it replaces.
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(),
   withRlsTransaction: async (_pg: unknown, principal: unknown, run: (client: any) => unknown) => run(callerClient(principal)),
   withRlsContext: async (_c: unknown, principal: unknown, run: (client: any, pgSession: any) => unknown) => run(callerClient(principal), {}),
 }))
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({ readDevices: mocks.devices, readStats: mocks.logs }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: () => callerClient({ kind: 'service' }), getPgExecutor: () => ({ ...mockPgExecutor(async () => ({ rows: [] })), transaction: mocks.transaction }), closeClient: mocks.close }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: any, task: any) => await task }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({ readDevices: mocks.devices, readStats: mocks.logs }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: () => callerClient({ kind: 'service' }), getPgExecutor: () => ({ ...mockPgExecutor(async () => ({ rows: [] })), transaction: mocks.transaction }), closeClient: mocks.close }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../backend/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: any, task: any) => await task }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
 
 async function answer(table: string, sql: string): Promise<any[]> {
   if (table === 'orgs') {
@@ -263,7 +263,7 @@ describe('onboarding progress endpoint', () => {
     const provisioned = '2026-10-03T09:00:01Z'
     mocks.billing = { created_by: 'creator', created_at: '2026-10-01T09:00:00Z', has_usage_credits: false, stripe_info: { status: 'canceled', provisioned_at: provisioned, trial_at: trial, paid_at: null, canceled_at: trial, subscription_id: null } }
     const getUserById = vi.fn().mockResolvedValue({ data: { user: { app_metadata: confirmed ? { offer: 'direct' } : {} } } })
-    const admin = vi.spyOn(await import('../supabase/functions/_backend/utils/gotrue_admin.ts'), 'gotrueAdmin').mockReturnValue({ getUserById } as any)
+    const admin = vi.spyOn(await import('../backend/functions/_backend/utils/gotrue_admin.ts'), 'gotrueAdmin').mockReturnValue({ getUserById } as any)
     try {
       const { billing } = await (await request(4, false, undefined, true)).json() as any
       expect(billing.requiresCardForTrial).toBe(confirmed)

@@ -3,7 +3,7 @@ import {
   clearDataCanaryCacheForTests,
   evaluateAppVersionsCanary,
   evaluateSubscriptionHealth,
-} from '../supabase/functions/_backend/public/replication.ts'
+} from '../backend/functions/_backend/public/replication.ts'
 
 type Subscription = Parameters<typeof evaluateSubscriptionHealth>[0][number]
 

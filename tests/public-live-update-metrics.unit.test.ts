@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getPublicLiveUpdateMetricsCF } from '../supabase/functions/_backend/utils/public_live_update_metrics.ts'
+import { getPublicLiveUpdateMetricsCF } from '../backend/functions/_backend/utils/public_live_update_metrics.ts'
 
 interface AnalyticsColumn { name: string, type: string }
 

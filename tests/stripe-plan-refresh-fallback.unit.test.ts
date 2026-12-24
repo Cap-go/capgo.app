@@ -1,7 +1,7 @@
 import type Stripe from 'stripe'
-import type { StripeData } from '../supabase/functions/_backend/utils/stripe.ts'
+import type { StripeData } from '../backend/functions/_backend/utils/stripe.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
+import { extractDataEvent } from '../backend/functions/_backend/utils/stripe_event.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const CUSTOMER_ID = 'cus_created_or_updated_fallback'
@@ -66,16 +66,16 @@ const checkPlanStatusOnly = vi.hoisted(() => vi.fn())
 const queueCalls = vi.hoisted(() => [] as unknown[][])
 const pgClientQuery = vi.hoisted(() => vi.fn())
 
-vi.mock('../supabase/functions/_backend/utils/plans.ts', async (importOriginal) => {
-  const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/plans.ts')>()
+vi.mock('../backend/functions/_backend/utils/plans.ts', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../backend/functions/_backend/utils/plans.ts')>()
   return {
     ...mod,
     checkPlanStatusOnly,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
-  const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>()
   return {
     ...mod,
     queryPlanByProductId: vi.fn(async (_pg: unknown, productId: string) => {
@@ -88,35 +88,35 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importO
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   groupIdentifyPosthog: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
   purgeOnPremCacheForOrg: vi.fn().mockResolvedValue(undefined),
   purgePlanCacheForOrg: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: vi.fn(() => false),
   syncBentoSubscriberTags: vi.fn().mockResolvedValue(undefined),
   trackBentoEvent: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async (importOriginal) => {
-  const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/supabase.ts')>()
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../backend/functions/_backend/utils/supabase.ts')>()
   return {
     ...mod,
     customerToSegmentOrg: vi.fn(async () => ({ plan: 'team' })),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   const makeClient = () => mockPgClient((sql, params) => pgClientQuery(sql, params ? [...params] : []))
   const checkoutPgClient = vi.fn(async () => makeClient())
   return {
@@ -131,7 +131,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   }
 })
 
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
 
 const { createdOrUpdated, refreshPlanStatusAfterStripeSubscriptionChange, resolveActiveSubscriptionStatus } = stripeEventTestUtils
 

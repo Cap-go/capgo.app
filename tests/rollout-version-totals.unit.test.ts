@@ -1,11 +1,11 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readStatsVersionCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { readStatsVersionCF } from '../backend/functions/_backend/utils/cloudflare.ts'
 import {
   buildRolloutLegacyFailsCFQuery,
   buildRolloutVersionTotalsCFQuery,
   readRolloutVersionTotalsCF,
-} from '../supabase/functions/_backend/utils/cloudflare_rollout_stats.ts'
+} from '../backend/functions/_backend/utils/cloudflare_rollout_stats.ts'
 
 // Rollout auto-pause reads all channels of one app with one version_usage and
 // one app_log query. A small Analytics Engine stand-in over raw events checks

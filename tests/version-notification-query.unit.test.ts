@@ -4,12 +4,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), getPgClient: vi.fn(), closeClient: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
 }))
 
-const { shouldSkipVersionNotifications } = await import('../supabase/functions/_backend/utils/version_notifications.ts')
+const { shouldSkipVersionNotifications } = await import('../backend/functions/_backend/utils/version_notifications.ts')
 const context = {} as Context
 let database: Awaited<ReturnType<typeof createPgliteEngine>>
 const appId = 'com.example.notifications'

@@ -2,7 +2,7 @@ import { runSqlScript } from '../scripts/run-sql-script.ts'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { env } from 'node:process'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 // A disposable database isolates activation settings and queue leases from other files.

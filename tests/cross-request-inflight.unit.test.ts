@@ -1,10 +1,10 @@
-import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PgQueryOptions } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
-import { invalidIpInfo as pluginInvalidIpInfo } from '../supabase/functions/_backend/plugin_runtime/utils/invalids_ip.ts'
-import { setReplicationLagHeader as pluginSetReplicationLagHeader } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { invalidIpInfo } from '../supabase/functions/_backend/utils/invalids_ip.ts'
-import { setReplicationLagHeader } from '../supabase/functions/_backend/utils/pg.ts'
+import { invalidIpInfo as pluginInvalidIpInfo } from '../backend/functions/_backend/plugin_runtime/utils/invalids_ip.ts'
+import { setReplicationLagHeader as pluginSetReplicationLagHeader } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { invalidIpInfo } from '../backend/functions/_backend/utils/invalids_ip.ts'
+import { setReplicationLagHeader } from '../backend/functions/_backend/utils/pg.ts'
 
 vi.mock('hono/adapter', async importOriginal => ({
   ...await importOriginal<typeof import('hono/adapter')>(),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
-import { searchCapgoDocs } from '../supabase/functions/_backend/utils/docs_search.ts'
+import { MCP_TOOLS } from '../backend/functions/_backend/mcp/tools.ts'
+import { searchCapgoDocs } from '../backend/functions/_backend/utils/docs_search.ts'
 
 function fakeFetch(hits: unknown[] | unknown[][], status = 200) {
   const pages = Array.isArray(hits[0]) ? hits as unknown[][] : [hits]

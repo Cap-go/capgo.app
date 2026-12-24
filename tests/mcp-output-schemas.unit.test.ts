@@ -1,55 +1,55 @@
-import type { McpToolContext } from '../supabase/functions/_backend/mcp/tools.ts'
-import type { McpToolName } from '../supabase/functions/_backend/mcp/output_schemas.ts'
+import type { McpToolContext } from '../backend/functions/_backend/mcp/tools.ts'
+import type { McpToolName } from '../backend/functions/_backend/mcp/output_schemas.ts'
 import { Context } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { MCP_OUTPUT_SCHEMAS } from '../supabase/functions/_backend/mcp/output_schemas.ts'
+import { MCP_OUTPUT_SCHEMAS } from '../backend/functions/_backend/mcp/output_schemas.ts'
 import {
   handleJsonRpcMessage,
   listTools,
-} from '../supabase/functions/_backend/mcp/protocol.ts'
+} from '../backend/functions/_backend/mcp/protocol.ts'
 import {
   getSkill,
   listLibrarySkills,
   listSkills,
   readSkillResource,
-} from '../supabase/functions/_backend/mcp/skills.ts'
+} from '../backend/functions/_backend/mcp/skills.ts'
 import {
   MAX_RESULT_CHARS,
   MCP_TOOLS,
   MCP_TOOLS_BY_NAME,
-} from '../supabase/functions/_backend/mcp/tools.ts'
-import { MCP_EVENT_CATALOG } from '../supabase/functions/_backend/utils/mcp_events.ts'
-import { getBuildStatus } from '../supabase/functions/_backend/public/build/status.ts'
+} from '../backend/functions/_backend/mcp/tools.ts'
+import { MCP_EVENT_CATALOG } from '../backend/functions/_backend/utils/mcp_events.ts'
+import { getBuildStatus } from '../backend/functions/_backend/public/build/status.ts'
 
-vi.mock('../supabase/functions/_backend/mcp/mobile_app.ts', async original => ({
-  ...(await original<typeof import('../supabase/functions/_backend/mcp/mobile_app.ts')>()),
+vi.mock('../backend/functions/_backend/mcp/mobile_app.ts', async original => ({
+  ...(await original<typeof import('../backend/functions/_backend/mcp/mobile_app.ts')>()),
   latestCapacitorRelease: async () => ({ latest: '8.6.2', next: '9.0.0-rc.0', source: 'npm' }),
 }))
-vi.mock('../supabase/functions/_backend/utils/docs_search.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/docs_search.ts', () => ({
   DOCS_SEARCH_MAX_RESULTS: 20,
   searchCapgoDocs: async () => [docsPage],
 }))
-vi.mock('../supabase/functions/_backend/public/build/status.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/status.ts', () => ({
   getBuildStatus: vi.fn(async () =>
     Response.json(payloads.capgo_get_build_status),
   ),
 }))
 vi.mock(
-  '../supabase/functions/_backend/utils/mcp_events.ts',
+  '../backend/functions/_backend/utils/mcp_events.ts',
   async (original) => ({
     ...(await original<
-      typeof import('../supabase/functions/_backend/utils/mcp_events.ts')
+      typeof import('../backend/functions/_backend/utils/mcp_events.ts')
     >()),
     upsertMcpEventSubscription: async () => payloads.capgo_subscribe_events,
     unsubscribeMcpEvent: async () => true,
   }),
 )
 vi.mock(
-  '../supabase/functions/_backend/mcp/events_rpc.ts',
+  '../backend/functions/_backend/mcp/events_rpc.ts',
   async (original) => ({
     ...(await original<
-      typeof import('../supabase/functions/_backend/mcp/events_rpc.ts')
+      typeof import('../backend/functions/_backend/mcp/events_rpc.ts')
     >()),
     handleCapgoListEventSubscriptions: async () => [subscription],
   }),

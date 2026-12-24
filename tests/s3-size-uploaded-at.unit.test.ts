@@ -11,17 +11,17 @@ vi.mock('@bradenmacdonald/s3-lite-client', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => error,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_c: unknown, key: string) => key === 'S3_ENDPOINT' ? 'storage.example.com' : 'test',
 }))
 
-const { s3 } = await import('../supabase/functions/_backend/utils/s3.ts')
+const { s3 } = await import('../backend/functions/_backend/utils/s3.ts')
 
 const context = { get: vi.fn(() => undefined), req: { header: vi.fn(() => undefined), url: 'http://localhost/' } } as any
 

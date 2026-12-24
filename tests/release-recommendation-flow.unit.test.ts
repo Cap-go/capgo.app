@@ -6,15 +6,15 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const state = vi.hoisted(() => ({ db: null as PGlite | null }))
 const wrapPglite = () => mockPgClient(async (text, values) => state.db!.query(text, values ? [...values] : []))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
-vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requirePaidPlan: async () => {} }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => wrapPglite(), closeClient: () => {} }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
+vi.mock('../backend/functions/_backend/utils/plan-gating.ts', () => ({ requirePaidPlan: async () => {} }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => wrapPglite(), closeClient: () => {} }))
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: () => ({}),
   withRlsContext: async (_c: unknown, _p: unknown, fn: (db: unknown) => unknown) => fn(wrapPglite()),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   const validAppId = (s: string) => s.includes('.')
   return {
     ...actual,
@@ -22,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
     isValidAppId: validAppId,
   }
 })
-const { recommendRelease } = await import('../supabase/functions/_backend/public/bundle/recommend.ts')
+const { recommendRelease } = await import('../backend/functions/_backend/public/bundle/recommend.ts')
 
 it('runs a recommendation HTTP flow against PostgreSQL and accounts for valid and invalid AI responses', async () => {
   const db = new PGlite()

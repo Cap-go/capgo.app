@@ -17,6 +17,9 @@ android/google-play-key.json
 reylo/.cache
 
 # Supabase
+backend/.branches
+backend/.temp
+backend/functions/.env
 supabase/.branches
 supabase/.temp
 supabase/functions/.env
@@ -53,7 +56,7 @@ cloudflare_workers_deno/.denoflare
 .dev.vars
 .vars
 src/types/database.types.ts
-supabase/functions/_backend/utils/supabase.types.ts
+backend/functions/_backend/utils/supabase.types.ts
 # AI agent directories
 .sisyphus/
 .claude/

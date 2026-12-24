@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { renderInvoiceAttachment } from '../cloudflare_workers/api/email_templates/invoice_pdf'
-import { buildInvoiceDocument } from '../supabase/functions/_backend/utils/invoice_document'
+import { buildInvoiceDocument } from '../backend/functions/_backend/utils/invoice_document'
 import { exampleAccount, exampleInvoice, exampleLines } from './fixtures/invoices/example'
 
 afterEach(() => vi.unstubAllGlobals())

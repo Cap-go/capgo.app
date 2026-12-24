@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 import { Hono } from 'hono/tiny'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { deliverPendingUserBentoEvents, recordUserBentoEvent } from '../supabase/functions/_backend/utils/user_bento_events.ts'
+import { deliverPendingUserBentoEvents, recordUserBentoEvent } from '../backend/functions/_backend/utils/user_bento_events.ts'
 import { executeSQL, POSTGRES_URL, USER_PASSWORD_HASH } from './test-utils.ts'
 
 interface OnboardingRow {

@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { generateStandardWebhookSignature } from '../supabase/functions/_backend/utils/webhook.ts'
+import { generateStandardWebhookSignature } from '../backend/functions/_backend/utils/webhook.ts'
 import { BASE_URL, createDirectApiKeyWithBindings, getSupabaseClient, TEST_EMAIL, USER_ID } from './test-utils.ts'
 
 // Test data

@@ -124,7 +124,7 @@ describe('prod.sql dump', () => {
     expect(script).toContain('--schema-only')
     expect(script).toContain('--quote-all-identifier')
     expect(script).toContain('sed -E \'/^--/d\'')
-    expect(written).toEqual({ 'supabase/schemas/prod.sql': 'CREATE TABLE IF NOT EXISTS "public"."apps" ();\n' })
+    expect(written).toEqual({ 'backend/schemas/prod.sql': 'CREATE TABLE IF NOT EXISTS "public"."apps" ();\n' })
   })
 
   it.concurrent('moves a password query parameter to PGPASSWORD too', async () => {

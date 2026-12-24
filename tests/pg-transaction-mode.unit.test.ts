@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
-import type { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Client, Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { BEGIN_WRITE_TRANSACTION_SQL, getPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from '../supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'
+import { BEGIN_WRITE_TRANSACTION_SQL, getPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from '../backend/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'
 
 function readOnlyError(message = 'cannot execute INSERT in a read-only transaction') {
   return Object.assign(new Error(message), { code: '25006' })

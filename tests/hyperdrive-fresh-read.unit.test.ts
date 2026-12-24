@@ -1,14 +1,14 @@
-import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { bypassHyperdriveCache, freshQueryArgs, inFreshReads, withFreshReads } from '../supabase/functions/_backend/plugin_runtime/utils/hyperdriveFreshRead.ts'
-import { createLazyPgClient, getPgExecutor } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { getCachedAppOwner } from '../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
+import { bypassHyperdriveCache, freshQueryArgs, inFreshReads, withFreshReads } from '../backend/functions/_backend/plugin_runtime/utils/hyperdriveFreshRead.ts'
+import { createLazyPgClient, getPgExecutor } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { getCachedAppOwner } from '../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
 
 /** SQL text each query reached the driver with (pg is mocked below). */
 const sentQueries = vi.hoisted(() => [] as string[])
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg_client.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pg_client.ts')>()
   class FakePool {
     on() {}
     async connect() {}

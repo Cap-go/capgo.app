@@ -5,7 +5,7 @@ const { cloudlogMock } = vi.hoisted(() => ({
   cloudlogMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: vi.fn(),
   serializeError: vi.fn(error => error),
@@ -97,13 +97,13 @@ describe('plugin Supabase write policy', () => {
   })
 
   it.concurrent('fails closed instead of falling back from read replica to primary', async () => {
-    const { getPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
 
     await expect(getPgClient(createPluginPolicyContext(), true)).rejects.toThrow('Read replica is required for this endpoint')
   })
 
   it('skips direct Hyperdrive fallback in plugin policy contexts', async () => {
-    const { getDatabaseURL } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getDatabaseURL } = await import('../backend/functions/_backend/utils/pg.ts')
     const previousMainDbUrl = process.env.MAIN_SUPABASE_DB_URL
     process.env.MAIN_SUPABASE_DB_URL = 'postgres://main-pooler'
     const context = createPluginPolicyContext({
@@ -126,7 +126,7 @@ describe('plugin Supabase write policy', () => {
   })
 
   it.concurrent('keeps direct Hyperdrive fallback available outside plugin policy contexts', async () => {
-    const { getDatabaseURL } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getDatabaseURL } = await import('../backend/functions/_backend/utils/pg.ts')
     const context = createContext({}, {
       HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://direct-hyperdrive' },
       MAIN_SUPABASE_DB_URL: 'postgres://main-pooler',
@@ -137,7 +137,7 @@ describe('plugin Supabase write policy', () => {
   })
 
   it.concurrent('skips Supabase stats fallbacks when Cloudflare analytics bindings are absent', async () => {
-    const { createStatsBandwidth, createStatsDevices, createStatsLogs, createStatsLogsExternal, createStatsMau, createStatsVersion } = await import('../supabase/functions/_backend/utils/stats.ts')
+    const { createStatsBandwidth, createStatsDevices, createStatsLogs, createStatsLogsExternal, createStatsMau, createStatsVersion } = await import('../backend/functions/_backend/utils/stats.ts')
     const context = createPluginPolicyContext()
 
     await expect(createStatsMau(context, 'device-1', 'com.test.app', 'org-1', 'ios', '1.0.0')).resolves.toBeUndefined()
@@ -162,8 +162,8 @@ describe('plugin Supabase write policy', () => {
   })
 
   it.concurrent('skips notification table writes for plugin requests', async () => {
-    const { claimNotifOrgOnce, sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
-    const { sendNotifToOrgMembersOnce } = await import('../supabase/functions/_backend/utils/org_email_notifications.ts')
+    const { claimNotifOrgOnce, sendNotifOrgOnce } = await import('../backend/functions/_backend/utils/notifications.ts')
+    const { sendNotifToOrgMembersOnce } = await import('../backend/functions/_backend/utils/org_email_notifications.ts')
     const context = createPluginPolicyContext()
 
     await expect(claimNotifOrgOnce(context, 'org:missing_payment', 'org-1', 'uniq-1')).resolves.toBe(false)
@@ -173,7 +173,7 @@ describe('plugin Supabase write policy', () => {
 
   it.concurrent('blocks legacy channel_self PostgreSQL storage fallback in the Worker route', async () => {
     const { Hono } = await import('hono/tiny')
-    const { app: channelSelfApp } = await import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts')
+    const { app: channelSelfApp } = await import('../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts')
     const wrapper = new Hono()
     wrapper.use('*', async (c, next) => {
       ;(c as any).set('skipSupabaseStatsFallback', true)
@@ -208,7 +208,7 @@ describe('plugin Supabase write policy', () => {
   })
 
   it.concurrent('does not use channel_self KV or fall back to DB notifications when plugin queue KV is missing', async () => {
-    const { sendNotifOrgCached } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
     const channelSelfGet = vi.fn(async () => null)
     const channelSelfPut = vi.fn(async () => undefined)
     const context = createContext({ queuePluginNotifications: true }, { CHANNEL_SELF_STORE: { get: channelSelfGet, put: channelSelfPut } })
@@ -229,7 +229,7 @@ describe('plugin Supabase write policy', () => {
     const get = vi.fn(async (_key: string) => '{"queued":true}')
     const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
     const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifOrgCached } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
 
     await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
 
@@ -241,7 +241,7 @@ describe('plugin Supabase write policy', () => {
     const get = vi.fn(async (key: string) => key.startsWith('plugin:notif:throttle:v1:') ? 'throttled' : null)
     const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
     const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifOrgCached } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
 
     await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
 
@@ -253,7 +253,7 @@ describe('plugin Supabase write policy', () => {
     const get = vi.fn(async (_key: string) => null)
     const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
     const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifOrgCached } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
 
     await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
 
@@ -275,7 +275,7 @@ describe('plugin Supabase write policy', () => {
     const get = vi.fn(async (_key: string) => null)
     const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
     const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifToOrgMembersCached } = await import('../supabase/functions/_backend/utils/org_email_notifications.ts')
+    const { sendNotifToOrgMembersCached } = await import('../backend/functions/_backend/utils/org_email_notifications.ts')
 
     await expect(sendNotifToOrgMembersCached(context, 'device:channel_self_set_rejected', 'channel_self_rejected', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 0', {} as any)).resolves.toBe(false)
 
@@ -297,8 +297,8 @@ describe('plugin Supabase write policy', () => {
   it.concurrent('queues notifications from the slim plugin_runtime helpers and skips without DB access when disabled', async () => {
     const get = vi.fn(async (_key: string) => null)
     const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
-    const { sendNotifOrgCached } = await import('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts')
-    const { sendNotifToOrgMembersCached } = await import('../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts')
+    const { sendNotifOrgCached } = await import('../backend/functions/_backend/plugin_runtime/utils/notifications.ts')
+    const { sendNotifToOrgMembersCached } = await import('../backend/functions/_backend/plugin_runtime/utils/org_email_notifications.ts')
 
     const enabledContext = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
     await expect(sendNotifOrgCached(enabledContext, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app-plugin-org', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)

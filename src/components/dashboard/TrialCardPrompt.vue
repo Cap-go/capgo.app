@@ -37,11 +37,9 @@ import { checkPermissions } from '~/services/permissions'
 import { pushEvent } from '~/services/posthog'
 import { formatStripeAmount, getTrialPlan, scheduleTrialPlan } from '~/services/stripe'
 import { useDialogV2Store } from '~/stores/dialogv2'
-import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { isAuthFlowPath } from '~/utils/authFlowRoutes'
 import { readTrialCardDeepLink, TRIAL_CARD_PARAM } from '~/utils/billingDeepLinks'
-import { hasGettingStartedMilestoneLockinTreatment } from '~/utils/onboardingABTests'
 import {
   getReachedTrialCardMilestones,
   markTrialCardMilestonesHandled,
@@ -52,12 +50,10 @@ import {
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const main = useMainStore()
 const dialogStore = useDialogV2Store()
 const organizationStore = useOrganizationStore()
 const config = getLocalConfig()
 const hideExternalPurchaseFlows = isNativeAppStoreContext()
-const milestoneLockinTreatment = computed(() => hasGettingStartedMilestoneLockinTreatment(main.user))
 
 interface ActivePrompt {
   // Pinned when shown so switching organization while it is open cannot misattribute it.
@@ -91,18 +87,18 @@ const isTrial = computed(() => {
 })
 const reachedMilestones = computed(() => orgId.value
   ? getReachedTrialCardMilestones(organizationStore.getAppsByOrgId(orgId.value), {
-      includeBundleUpload: milestoneLockinTreatment.value,
+      includeBundleUpload: true,
     })
   : [])
 const isGettingStartedRoute = computed(() => /^\/app\/[^/]+\/getting-started\/?$/.test(route.path))
 // Onboarding pages run their own success flow, and sign-in or authorization pages (CLI login,
 // MCP connect) must stay uninterrupted; ask once the user lands on the dashboard (or right on
-// getting-started once a milestone is reached in the milestone-lockin treatment).
+// getting-started once a milestone is reached).
 const isOnboardingRoute = computed(() => isAuthFlowPath(route.path)
   || route.path === '/onboarding'
   || route.path.startsWith('/onboarding/')
   || /^\/app\/new\/?$/.test(route.path)
-  || (isGettingStartedRoute.value && !(milestoneLockinTreatment.value && reachedMilestones.value.length > 0)))
+  || (isGettingStartedRoute.value && reachedMilestones.value.length === 0))
 const pendingMilestone = computed(() => {
   if (!orgId.value || !isTrial.value || isOnboardingRoute.value)
     return null
@@ -156,7 +152,6 @@ function track(event: string) {
     milestone: prompt.value.milestone,
     trial_days_left: prompt.value.trialDaysLeft,
     plan: selectedPlanName.value,
-    ab_getting_started_lockin: milestoneLockinTreatment.value ? 'A' : 'B',
   })
 }
 

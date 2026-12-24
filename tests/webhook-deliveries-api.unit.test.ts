@@ -19,16 +19,16 @@ const {
   mockQueueWebhookDelivery: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/public/webhooks/index.ts', () => ({
+vi.mock('../backend/functions/_backend/public/webhooks/index.ts', () => ({
   checkWebhookPermissionV2: mockCheckWebhookPermissionV2,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: mockCloseClient,
   getPgClient: mockGetPgClient,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/webhook.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/webhook.ts', () => ({
   getDeliveryById: mockGetDeliveryById,
   getWebhookById: mockGetWebhookById,
   getWebhookLogUrlMetadata: (url: string) => ({ valid: true, length: url.length }),
@@ -36,7 +36,7 @@ vi.mock('../supabase/functions/_backend/utils/webhook.ts', () => ({
   queueWebhookDelivery: mockQueueWebhookDelivery,
 }))
 
-const { getDeliveries, retryDelivery } = await import('../supabase/functions/_backend/public/webhooks/deliveries.ts')
+const { getDeliveries, retryDelivery } = await import('../backend/functions/_backend/public/webhooks/deliveries.ts')
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
 const WEBHOOK_ID = '00000000-0000-4000-8000-000000000002'

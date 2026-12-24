@@ -18,12 +18,12 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: () => Promise.resolve(),
   sendDiscordAlert: () => Promise.resolve(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => Promise.resolve(),
   getAppOwnerPostgres: vi.fn(),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
@@ -31,16 +31,16 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_files.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_files.ts', () => ({
   getAppPlanStatePg: getAppPlanStatePgMock,
   withFreshPgRetry: vi.fn(),
   getUserIdFromApikey: vi.fn(),
 }))
 
 async function createFilesApp() {
-  const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
-  const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
-  const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+  const { app: files } = await import('../backend/functions/_backend/files/files.ts')
+  const { createAllCatch, createHono } = await import('../backend/functions/_backend/utils/hono.ts')
+  const { version } = await import('../backend/functions/_backend/utils/version.ts')
 
   const appGlobal = createHono('files', version)
   appGlobal.route('/', files)

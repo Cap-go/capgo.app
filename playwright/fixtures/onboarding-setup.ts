@@ -186,10 +186,6 @@ const channelEvents: Array<{ event: OnboardingChannelEvent, properties: Onboardi
 const preview = { state, cicdLedger, events, copyAiPlacements, channelEvents, cicdSetupCalls, gsap, sidebarApps: ref<OrganizationApp[]>([]), appId: ref(previewAppId), ownerOrgId, command: ref('npx @capgo/cli@latest i [API_KEY]'), hiding: ref(false), selectedOrgId: ref('') }
 const previewUserOnboarding = {
   profile_completed_at: '2026-09-25T00:00:00.000Z',
-  abtests: {
-    ...(params.get('channelTreatment') === '1' ? { new_channel: { assigned_at: '2026-09-25T00:00:00.000Z', branch: 'A' } } : {}),
-    ...(params.get('todoListTreatment') === '1' ? { ota_todo_list_v3: { assigned_at: '2026-09-25T00:00:00.000Z', branch: 'A' } } : {}),
-  },
   intent: assignment ? 'builder' : 'ota',
   status: params.get('checklistState') === 'completed' ? 'completed' : 'in_progress',
   step: 'setup',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nativeObserveStatsTestUtils } from '../supabase/functions/_backend/private/native_observe_stats.ts'
+import { nativeObserveStatsTestUtils } from '../backend/functions/_backend/private/native_observe_stats.ts'
 
 describe('native observe stats helpers', () => {
   it.concurrent('normalizes supported period presets', () => {

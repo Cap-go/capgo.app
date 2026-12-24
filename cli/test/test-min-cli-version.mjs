@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
-import { MIN_CLI_VERSION } from '../../supabase/functions/_backend/utils/cliMinVersion.ts'
+import { MIN_CLI_VERSION } from '../../backend/functions/_backend/utils/cliMinVersion.ts'
 import pack from '../package.json'
 import { assertMinCliVersion, formatMinCliVersionMessage, isCliVersionBelowMin } from '../src/api/min-cli-version.ts'
 import { CliUserError } from '../src/shared/cli-user-error.ts'

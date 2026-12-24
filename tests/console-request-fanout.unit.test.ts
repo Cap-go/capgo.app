@@ -3,9 +3,9 @@ import { DeviceCountCache, MAX_DEVICES_PAGE_OFFSET as CONSOLE_MAX_DEVICES_PAGE_O
 import { chunkChannelIds, groupPreviousDeploysByChannel } from '../src/services/bundleComparePrevious'
 import { organizationAccessKey, organizationBillingKey, organizationIdentityKey, organizationSecurityKey } from '../src/services/organizationWatchKeys'
 import { splitUpdateStatsAppIds, splitUpdateStatsWindow, toDailyVersionStat } from '../src/services/updateStats'
-import { buildReadDevicesCFQuery } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { devicesOffsetClause, MAX_DEVICES_PAGE_OFFSET } from '../supabase/functions/_backend/utils/devicesPageOffset.ts'
-import { devicesPageOffsetSchema } from '../supabase/functions/_backend/utils/privateAnalyticsValidation.ts'
+import { buildReadDevicesCFQuery } from '../backend/functions/_backend/utils/cloudflare.ts'
+import { devicesOffsetClause, MAX_DEVICES_PAGE_OFFSET } from '../backend/functions/_backend/utils/devicesPageOffset.ts'
+import { devicesPageOffsetSchema } from '../backend/functions/_backend/utils/privateAnalyticsValidation.ts'
 
 describe('device table page jumps', () => {
   const PAGE_SIZE = 10

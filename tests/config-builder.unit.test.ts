@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/private/config_builder.ts'
+import { app } from '../backend/functions/_backend/private/config_builder.ts'
 
 beforeEach(() => {
   // Establish a clean baseline so tests don't leak state from each other or

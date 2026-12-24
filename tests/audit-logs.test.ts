@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
+import { safeParseSchema } from '../backend/functions/_backend/utils/schema_validation.ts'
 
 import { BASE_URL, createDirectApiKeyWithBindings, executeSQL, fetchTestRequest, getAuthHeaders, getSupabaseClient, TEST_EMAIL, USER_ID } from './test-utils.ts'
 

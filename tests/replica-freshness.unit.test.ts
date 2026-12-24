@@ -1,9 +1,9 @@
-import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PgQueryOptions } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
-import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
-import { getDatabaseURL, getPgClient, getReadReplicaBinding, refreshReplicationLag } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { combineReplicaLagSeconds, edgeCacheTtlForReplicaLag, isReadReplicaSource, getFreshReplicationLagMemoryEntry, READ_REPLICA_FALLBACK_LAG_SECONDS, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, replicationLagCacheRequest, resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
+import { CacheHelper } from '../backend/functions/_backend/plugin_runtime/utils/cache.ts'
+import { getDatabaseURL, getPgClient, getReadReplicaBinding, refreshReplicationLag } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { combineReplicaLagSeconds, edgeCacheTtlForReplicaLag, isReadReplicaSource, getFreshReplicationLagMemoryEntry, READ_REPLICA_FALLBACK_LAG_SECONDS, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, replicationLagCacheRequest, resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../backend/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 
 function contextFrom(source: string | undefined) {
   return {

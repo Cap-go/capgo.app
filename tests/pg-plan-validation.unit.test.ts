@@ -1,7 +1,7 @@
-import { compileSql, sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql, sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it } from 'vitest'
 
-import { buildPlanValidationExpression } from '../supabase/functions/_backend/utils/pg.ts'
+import { buildPlanValidationExpression } from '../backend/functions/_backend/utils/pg.ts'
 
 
 describe('plan validation SQL', () => {

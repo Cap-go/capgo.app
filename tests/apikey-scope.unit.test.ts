@@ -6,7 +6,7 @@ const { checkPermissionMock, checkPermissionPgMock } = vi.hoisted(() => ({
   checkPermissionPgMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   quickError: (status: number, error: string, message: string): never => {
     const issue = new Error(message)
     Object.assign(issue, { status, cause: { error } })
@@ -18,12 +18,12 @@ const { getPgClientMock } = vi.hoisted(() => ({
   getPgClientMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: checkPermissionMock,
   checkPermissionPg: checkPermissionPgMock,
   checkPermissionsBatch: (c: unknown, checks: Array<{ permission: string, scope: unknown }>) =>
@@ -32,7 +32,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
     Promise.all(checks.map(check => checkPermissionPgMock(c, check.permission, check.scope, ...rest))),
 }))
 
-const { assertApiKeyManagerCanAssignBindings, assertApiKeyManagerCanRotateTarget, MAX_API_KEY_BINDINGS, sanitizeClientBindings } = await import('../supabase/functions/_backend/public/apikey/scope.ts')
+const { assertApiKeyManagerCanAssignBindings, assertApiKeyManagerCanRotateTarget, MAX_API_KEY_BINDINGS, sanitizeClientBindings } = await import('../backend/functions/_backend/public/apikey/scope.ts')
 
 const ORG_ID = '00000000-0000-4000-8000-000000000111'
 const auth = { authType: 'jwt', userId: '00000000-0000-4000-8000-000000000222' } as any

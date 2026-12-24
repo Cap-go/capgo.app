@@ -1,11 +1,11 @@
 import type { DurableObjectState } from '@cloudflare/workers-types'
-import type { QueueMessageDispatcher, QueueTriggerRequest } from '../../supabase/functions/_backend/triggers/queue_consumer.ts'
-import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflare.ts'
-import { runQueueBatch } from '../../supabase/functions/_backend/triggers/queue_consumer.ts'
-import { DoRequestScope } from '../../supabase/functions/_backend/utils/do_request_scope.ts'
-import { createAllCatch, createHono, simpleError } from '../../supabase/functions/_backend/utils/hono.ts'
-import { cloudlogErr, serializeError } from '../../supabase/functions/_backend/utils/logging.ts'
-import { version } from '../../supabase/functions/_backend/utils/version.ts'
+import type { QueueMessageDispatcher, QueueTriggerRequest } from '../../backend/functions/_backend/triggers/queue_consumer.ts'
+import type { Bindings } from '../../backend/functions/_backend/utils/cloudflare.ts'
+import { runQueueBatch } from '../../backend/functions/_backend/triggers/queue_consumer.ts'
+import { DoRequestScope } from '../../backend/functions/_backend/utils/do_request_scope.ts'
+import { createAllCatch, createHono, simpleError } from '../../backend/functions/_backend/utils/hono.ts'
+import { cloudlogErr, serializeError } from '../../backend/functions/_backend/utils/logging.ts'
+import { version } from '../../backend/functions/_backend/utils/version.ts'
 
 // WARNING: runaway billing. Read docs/durable-objects.md before changing this
 // file or any /triggers/* handler a queue runs (they run inside QueueMessage).

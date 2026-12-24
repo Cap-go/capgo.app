@@ -1,17 +1,17 @@
 import type { Context } from 'hono'
 import { env } from 'node:process'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { clearConsoleQueryCatalogCache, runConsoleQuery } from '../supabase/functions/_backend/private/console_query_run.ts'
+import { clearConsoleQueryCatalogCache, runConsoleQuery } from '../backend/functions/_backend/private/console_query_run.ts'
 
 const mocks = vi.hoisted(() => ({ getPgClient: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: mocks.getPgClient,
   // Keep the test's one-connection pool open to verify rollback and reuse.
   closeClient: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
 
 const connectionString = env.SUPABASE_DB_URL ?? env.DB_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 

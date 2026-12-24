@@ -3,7 +3,7 @@ import {
   fetchPublicUrl,
   getPublicHostnameValidationError,
   getPublicUrlSyntaxValidationError,
-} from '../supabase/functions/_backend/utils/publicUrl.ts'
+} from '../backend/functions/_backend/utils/publicUrl.ts'
 
 const messages = {
   invalidUrl: 'invalid',

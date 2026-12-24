@@ -12,21 +12,21 @@ const mocks = vi.hoisted(() => ({
   channelPrincipal: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
   checkPermissionPg: vi.fn(async () => true),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/appStatus.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/appStatus.ts', () => ({
   deleteAppStatus: (...args: unknown[]) => mocks.deleteAppStatus(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/demo.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/demo.ts', () => ({
   lockOnboardingApp: (...args: unknown[]) => mocks.lockOnboardingApp(...args),
   unlockOnboardingApp: (...args: unknown[]) => mocks.unlockOnboardingApp(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/storage.ts', () => ({
   createSignedImageUrl: (...args: unknown[]) => mocks.createSignedImageUrl(...args),
   getStorageAllowedOrigins: () => [],
   resolveWritableImageValue: () => undefined,
@@ -69,15 +69,15 @@ function createRlsClientMock(principal: unknown) {
   }))
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: vi.fn(async (_c: unknown, principal: unknown, run: (client: unknown, pgSession: unknown) => Promise<unknown>) => run(createRlsClientMock(principal), {})),
   }
 })
 
-const { put } = await import('../supabase/functions/_backend/public/app/put.ts')
+const { put } = await import('../backend/functions/_backend/public/app/put.ts')
 
 function createContext() {
   return {

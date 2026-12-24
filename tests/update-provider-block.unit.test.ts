@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AppInfos } from '../supabase/functions/_backend/plugin_runtime/utils/types.ts'
+import type { AppInfos } from '../backend/functions/_backend/plugin_runtime/utils/types.ts'
 
 const getAppStatusMock = vi.fn(async () => ({
   status: 'cloud' as const,
@@ -15,23 +15,23 @@ const getAppStatusMock = vi.fn(async () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
   getAppStatus: getAppStatusMock,
   setAppStatus: vi.fn(async () => {}),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingPolicy.ts', () => ({
   enforceServingPolicy: vi.fn(async () => {}),
   requestServingPolicy: vi.fn(() => null),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/updateReadCache.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/updateReadCache.ts', () => ({
   getUpdateReadCache: vi.fn(async () => null),
   setUpdateReadCache: vi.fn(async () => {}),
   canServeUpToDateFromCache: vi.fn(() => false),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginState.ts', () => ({
   startPluginStateRequest: vi.fn(async () => null),
   shouldUsePluginState: vi.fn(() => false),
   createPluginStateDatabase: vi.fn(),
@@ -40,7 +40,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts', ()
   abandonPluginStateRequest: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts', () => ({
   shouldUseUpdatesEdgeCache: vi.fn(() => false),
   getCachedDefaultChannel: vi.fn(),
   planValidUntilMs: vi.fn(() => null),
@@ -48,7 +48,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts
   parseEdgeShareBps: vi.fn(() => 0),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({ query: vi.fn() })),
   closeClient: vi.fn(async () => {}),
   getPgExecutor: vi.fn(() => ({})),
@@ -113,13 +113,13 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   refreshReplicationLag: vi.fn(async () => {}),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
   getBundleUrl: vi.fn(async () => 'https://cdn.capgo.test/bundles/1.0.2.zip'),
   getManifestUrl: vi.fn(() => []),
   servingDownloadGrant: vi.fn(async () => null),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsMau: vi.fn(async () => {}),
   createStatsVersion: vi.fn(async () => {}),
   createStatsBandwidth: vi.fn(async () => {}),
@@ -127,7 +127,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', (
   sendStatsAndDevice: vi.fn(async () => {}),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts', () => ({
   isUpdateEnumerationLimited: vi.fn(async () => ({ limited: false })),
   recordUpdateEnumerationMiss: vi.fn(async () => ({ limited: false })),
   updateEnumerationLimitedResponse: vi.fn(),
@@ -182,7 +182,7 @@ describe('/updates store reviewer blocking', () => {
   })
 
   it('blocks Apple iOS store binary (builtin) on US and international Apple networks', async () => {
-    const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { update } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
     for (const [ip, versionName] of [
       ['139.178.129.20', 'builtin'],
       ['17.64.126.20', '1.0.0'], // Cork / Ireland international App Review (normalized builtin)
@@ -199,9 +199,9 @@ describe('/updates store reviewer blocking', () => {
   })
 
   it('answers a blocked store review exactly like a genuinely up-to-date device, without recording stats', async () => {
-    const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
-    const { sendStatsAndDevice } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
-    const { getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { update } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
+    const { sendStatsAndDevice } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
 
     const upToDate = await update(buildContext('203.0.113.5', 64500), buildBody({ platform: 'ios', version_name: '1.0.2', version_build: '1.0.0' }))
     const upToDateBody = await upToDate.json()
@@ -225,7 +225,7 @@ describe('/updates store reviewer blocking', () => {
   })
 
   it('allows an Apple-network iOS device that is already running an OTA bundle', async () => {
-    const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { update } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
     const response = await update(buildContext('17.11.151.20', 714), buildBody({
       platform: 'ios',
       version_name: '1.0.1',
@@ -239,7 +239,7 @@ describe('/updates store reviewer blocking', () => {
   })
 
   it('allows Android devices on Apple networks and iOS devices on Google networks', async () => {
-    const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { update } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
     const androidOnApple = await update(buildContext('17.11.151.20', 714), buildBody({ platform: 'android' }))
     expect(await androidOnApple.json()).toMatchObject({ version: '1.0.2' })
 
@@ -248,7 +248,7 @@ describe('/updates store reviewer blocking', () => {
   })
 
   it('blocks Google Play Android store binary (builtin) while allowing VPN by Google, Google Fi VPN, GCP proxies, and already-updated devices', async () => {
-    const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { update } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
 
     const playReview = await update(buildContext('66.249.84.10', 15169), buildBody({ platform: 'android', version_name: '1.0.0', version_build: '1.0.0' }))
     expect(await playReview.json()).toEqual({

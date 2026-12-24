@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import type { DeltaPackFile } from '../supabase/functions/_backend/utils/bundle_zip.ts'
-import type { UploadSessionClaims } from '../supabase/functions/_backend/public/bundle/upload_session.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
+import type { DeltaPackFile } from '../backend/functions/_backend/utils/bundle_zip.ts'
+import type { UploadSessionClaims } from '../backend/functions/_backend/public/bundle/upload_session.ts'
 import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,12 +11,12 @@ const s3PutObjectMock = vi.fn()
 const s3RemoveObjectMock = vi.fn()
 const capabilitySignerMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/manifest_persist.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/manifest_persist.ts', () => ({
   persistVersionManifestEntries: persistEntriesMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/s3.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/s3.ts')>()
+vi.mock('../backend/functions/_backend/utils/s3.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/s3.ts')>()
   return {
     ...original,
     s3: {
@@ -28,8 +28,8 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', async (importOriginal) => 
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/manifest_upload_capability.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/manifest_upload_capability.ts')>()
+vi.mock('../backend/functions/_backend/utils/manifest_upload_capability.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/manifest_upload_capability.ts')>()
   return {
     ...original,
     createManifestUploadCapabilitySigner: (...args: Parameters<typeof original.createManifestUploadCapabilitySigner>) => {
@@ -39,9 +39,9 @@ vi.mock('../supabase/functions/_backend/utils/manifest_upload_capability.ts', as
   }
 })
 
-const { writeDeltaManifest, R2_DELTA_LIST_MIN_FILES, R2_DELTA_STORAGE_CONCURRENCY } = await import('../supabase/functions/_backend/public/bundle/upload_session.ts')
-const { bundleStorage, getDirectR2Bucket } = await import('../supabase/functions/_backend/utils/bundle_storage.ts')
-const { createManifestUploadResponse, resolveManifestUploadPaths, validateManifestUploadRequest } = await import('../supabase/functions/_backend/utils/manifest_upload.ts')
+const { writeDeltaManifest, R2_DELTA_LIST_MIN_FILES, R2_DELTA_STORAGE_CONCURRENCY } = await import('../backend/functions/_backend/public/bundle/upload_session.ts')
+const { bundleStorage, getDirectR2Bucket } = await import('../backend/functions/_backend/utils/bundle_storage.ts')
+const { createManifestUploadResponse, resolveManifestUploadPaths, validateManifestUploadRequest } = await import('../backend/functions/_backend/utils/manifest_upload.ts')
 
 const ORG_ID = '00000000-0000-0000-0000-000000000001'
 const APP_ID = 'com.example.delta'

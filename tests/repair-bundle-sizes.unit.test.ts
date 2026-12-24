@@ -1,4 +1,4 @@
-import type { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { configureRepairSession, recoverBundle, repairPage, storageEndpoint } from '../scripts/repair_bundle_sizes.ts'
 

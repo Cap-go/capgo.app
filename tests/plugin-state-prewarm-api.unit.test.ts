@@ -2,15 +2,15 @@ import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import process from 'node:process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { PREWARM_MAX_APPS } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarmLimits.ts'
-import { readPrewarmRequestBody, type PushedPluginStateApp } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePushPrewarm.ts'
-import { prewarm } from '../supabase/functions/_backend/public/app/prewarm.ts'
-import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
-import { checkPermission } from '../supabase/functions/_backend/utils/rbac.ts'
+import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { PREWARM_MAX_APPS } from '../backend/functions/_backend/plugin_runtime/utils/pluginStatePrewarmLimits.ts'
+import { readPrewarmRequestBody, type PushedPluginStateApp } from '../backend/functions/_backend/plugin_runtime/utils/pluginStatePushPrewarm.ts'
+import { prewarm } from '../backend/functions/_backend/public/app/prewarm.ts'
+import { PLUGIN_REGIONS } from '../backend/functions/_backend/utils/pluginRegionTargets.ts'
+import { prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../backend/functions/_backend/utils/pluginStatePrewarm.ts'
+import { checkPermission } from '../backend/functions/_backend/utils/rbac.ts'
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: vi.fn() }))
 
 const APP_ID = 'com.example.prewarm'
 // An inherited PLUGIN_REGION_TARGETS would replace the production region list.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { setReplicationLagHeader } from '../supabase/functions/_backend/utils/pg.ts'
+import { setReplicationLagHeader } from '../backend/functions/_backend/utils/pg.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function makeContext(databaseSource: string) {

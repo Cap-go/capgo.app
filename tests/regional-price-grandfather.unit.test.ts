@@ -1,8 +1,8 @@
 import { Hono } from 'hono/tiny'
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
-import { BANK_TRANSFER_METADATA_KEY } from '../supabase/functions/_backend/utils/transfer_invoice.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
+import { BANK_TRANSFER_METADATA_KEY } from '../backend/functions/_backend/utils/transfer_invoice.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => {
@@ -53,7 +53,7 @@ const mocks = vi.hoisted(() => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: vi.fn(),
   checkoutPgClient: vi.fn(),
   closeClient: mocks.closeClient,
@@ -63,50 +63,50 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: vi.fn(async (pg: unknown, fn: (tx: unknown) => Promise<unknown>) => fn(pg)),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   queryJson: mocks.pgQuery,
   servicePrincipal: { role: 'service_role' },
   withRlsContext: mocks.withRlsContext,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => (error instanceof Error ? { message: error.message, stack: error.stack } : { message: String(error) }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: vi.fn().mockResolvedValue(true),
   sendDiscordAlert: vi.fn().mockResolvedValue(true),
   sendDiscordMessage: vi.fn().mockResolvedValue(true),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({
   syncBillingProfile: mocks.syncBillingProfile,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/bento.ts')>(),
+vi.mock('../backend/functions/_backend/utils/bento.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/bento.ts')>(),
   sendBentoEvent: vi.fn().mockResolvedValue(undefined),
   syncBentoSubscriberTags: vi.fn().mockResolvedValue(undefined),
   upsertBentoSubscriber: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>(),
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>(),
   findPlanByProductId: mocks.findPlanByProductId,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_trial_plan.ts')>(),
+vi.mock('../backend/functions/_backend/utils/stripe_trial_plan.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_trial_plan.ts')>(),
   cancelTrialPlanScheduleForSubscription: mocks.cancelTrialPlanScheduleForSubscription,
   reconcileOrphanTrial: mocks.reconcileOrphanTrial,
   isTrialPlanSubscription: mocks.isTrialPlanSubscription,
   settleTrialPlanFirstInvoice: mocks.settleTrialPlanFirstInvoice,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>(),
+vi.mock('../backend/functions/_backend/utils/stripe.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/stripe.ts')>(),
   ensureCustomerMetadata: mocks.ensureCustomerMetadata,
   syncStripeCustomerCountry: mocks.syncStripeCustomerCountry,
   getStripe: vi.fn(() => ({
@@ -182,7 +182,7 @@ const SOLO_PLAN = {
 }
 
 async function postWebhook(event: Record<string, unknown>) {
-  const { createStripeEventApp } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+  const { createStripeEventApp } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
   const app = new Hono()
   app.onError(onError('stripe_event'))
   app.route('/', createStripeEventApp('ee'))
@@ -536,7 +536,7 @@ describe('regional price grandfathering on Stripe webhooks', () => {
 
 describe('shouldEnforceRegionalPriceForEvent', () => {
   it('does not treat org-level paid_at as proof of validation on a different subscription generation', async () => {
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     const sub = makeRegionalSub({ id: 'sub_fresh', metadata: {} })
     const enforce = stripeEventTestUtils.shouldEnforceRegionalPriceForEvent(
       {
@@ -555,7 +555,7 @@ describe('shouldEnforceRegionalPriceForEvent', () => {
   })
 
   it('skips enforcement when initial regional validation metadata is already set', async () => {
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     const sub = makeRegionalSub({ metadata: { capgo_regional_validated: '1' } })
     const enforce = stripeEventTestUtils.shouldEnforceRegionalPriceForEvent(
       {
@@ -588,7 +588,7 @@ describe('void latest_invoice recovery in getSubscriptionPaymentState', () => {
   })
 
   it('recovers to paid when an already-paid active card subscription has a void non-first latest_invoice matching the live sub', async () => {
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     mocks.invoicesRetrieve.mockResolvedValue({
       id: 'in_void_bad',
       status: 'void',
@@ -628,7 +628,7 @@ describe('void latest_invoice recovery in getSubscriptionPaymentState', () => {
   })
 
   it('does not recover when a void invoice was replaced by a newer live latest_invoice', async () => {
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     mocks.invoicesRetrieve.mockResolvedValue({
       id: 'in_void_replaced',
       status: 'void',
@@ -662,7 +662,7 @@ describe('void latest_invoice recovery in getSubscriptionPaymentState', () => {
   })
 
   it('does not recover a never-paid subscription whose void invoice has billing_reason subscription_update', async () => {
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     mocks.invoicesRetrieve.mockResolvedValue({
       id: 'in_void_never_paid',
       status: 'void',
@@ -692,7 +692,7 @@ describe('void latest_invoice recovery in getSubscriptionPaymentState', () => {
   })
 
   it('keeps void bank-transfer first invoice (subscription_update) as first_invoice_unpaid and pending upgrade as bank_transfer_due', async () => {
-    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const { stripeEventTestUtils } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
     mocks.invoicesRetrieve.mockResolvedValue({
       id: 'in_bt_void',
       status: 'void',

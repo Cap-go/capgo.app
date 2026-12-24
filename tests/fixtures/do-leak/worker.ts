@@ -13,9 +13,9 @@ import { leaksOf, openedCount, runAs, trackSubrequest } from './ledger.ts'
 import { connect as drizzleConnect } from 'drizzle-orm/postgres/client'
 import { createQueueMessage, QueueConsumer as RealQueueConsumer } from '../../../cloudflare_workers/api/queue_do.ts'
 import { QueueDispatcher as RealQueueDispatcher } from '../../../cloudflare_workers/api/queue_dispatcher.ts'
-import { createAllCatch, createHono } from '../../../supabase/functions/_backend/utils/hono.ts'
-import { closeClient, getPgClient } from '../../../supabase/functions/_backend/utils/pg.ts'
-import { backgroundTask } from '../../../supabase/functions/_backend/utils/utils.ts'
+import { createAllCatch, createHono } from '../../../backend/functions/_backend/utils/hono.ts'
+import { closeClient, getPgClient } from '../../../backend/functions/_backend/utils/pg.ts'
+import { backgroundTask } from '../../../backend/functions/_backend/utils/utils.ts'
 
 type Env = Record<string, unknown> & { FAKE_PG_URL: string }
 

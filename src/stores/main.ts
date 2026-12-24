@@ -22,7 +22,7 @@ import { reset } from '~/services/posthog'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { billableStorageBytes } from '~/services/storageUsage'
 import { setWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
-import { atCyclePace } from '../../supabase/functions/shared/plan-usage-pace'
+import { atCyclePace } from '../../backend/functions/shared/plan-usage-pace'
 import { createResettableDeferred } from '../utils/promise'
 
 interface TotalStats {

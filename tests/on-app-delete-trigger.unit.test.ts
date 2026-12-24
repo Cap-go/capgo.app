@@ -28,18 +28,18 @@ const deleteObjectsWithPrefix = vi.fn()
 const removeImageFolder = vi.fn()
 const cloudlogErr = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: (...args: unknown[]) => cloudlogErr(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   s3: {
     deleteObjectsWithPrefix: (...args: unknown[]) => deleteObjectsWithPrefix(...args),
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_storage.ts', () => ({
   removeImageFolder: (...args: unknown[]) => removeImageFolder(...args),
 }))
 
@@ -76,7 +76,7 @@ async function queryThroughMock(sql: string, params?: unknown[]) {
   return result
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient((sql, params) => queryThroughMock(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
   // Runs the body on the mocked client (tests see the same queries) and
@@ -87,8 +87,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   })),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
@@ -102,8 +102,8 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/utils.ts')
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/utils.ts')
   return {
     ...actual,
     backgroundTask: async (_c: unknown, task: Promise<unknown>) => {
@@ -113,7 +113,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
   }
 })
 
-const { app, MAX_STORAGE_CLEANUP_PASSES, STORAGE_CLEANUP_BUDGET_MS, STORAGE_CLEANUP_LEASE_SECONDS, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS } = await import('../supabase/functions/_backend/triggers/on_app_delete.ts')
+const { app, MAX_STORAGE_CLEANUP_PASSES, STORAGE_CLEANUP_BUDGET_MS, STORAGE_CLEANUP_LEASE_SECONDS, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS } = await import('../backend/functions/_backend/triggers/on_app_delete.ts')
 
 const record = {
   app_id: 'com.test.delete',

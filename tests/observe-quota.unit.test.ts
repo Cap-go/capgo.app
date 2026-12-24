@@ -5,15 +5,15 @@ const mocks = vi.hoisted(() => ({
   sendEventToTracking: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembers: mocks.sendNotifToOrgMembers,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: mocks.sendEventToTracking,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: vi.fn((_c: unknown, key: string) => key === 'WEBAPP_URL' ? 'https://console.capgo.app' : ''),
 }))
 
@@ -23,7 +23,7 @@ const {
   OBSERVE_QUOTA_ALERT_EVENTS,
   resolveObserveOverPlanEvent,
   resolveObservePlanAllowance,
-} = await import('../supabase/functions/_backend/utils/observe_quota.ts')
+} = await import('../backend/functions/_backend/utils/observe_quota.ts')
 
 function makeContext() {
   return { get: (key: string) => key === 'requestId' ? 'req-observe-quota' : undefined } as any

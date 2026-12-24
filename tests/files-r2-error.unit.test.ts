@@ -18,12 +18,12 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: () => Promise.resolve(),
   sendDiscordAlert: () => Promise.resolve(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getAppOwnerPostgres: vi.fn(),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
@@ -31,7 +31,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/files/retry.ts', () => ({
+vi.mock('../backend/functions/_backend/files/retry.ts', () => ({
   DEFAULT_RETRY_PARAMS: {},
   RetryBucket: class RetryBucketMock {
     constructor() { }
@@ -47,8 +47,8 @@ vi.mock('../supabase/functions/_backend/files/retry.ts', () => ({
 
 describe('files R2 error handling', () => {
   it('only signs a completed TUS upload after R2 confirms the object', async () => {
-    const { UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY } = await import('../supabase/functions/_backend/files/util.ts')
-    const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY } = await import('../backend/functions/_backend/files/util.ts')
+    const { UploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
     const storage = {
       get: vi.fn(async (key: string) => key === UPLOAD_OFFSET_KEY ? 5 : key === UPLOAD_INFO_KEY ? { uploadLength: 5 } : undefined),
       getAlarm: vi.fn(async () => null),
@@ -81,9 +81,9 @@ describe('files R2 error handling', () => {
       },
     } as any
 
-    const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
-    const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
-    const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+    const { app: files } = await import('../backend/functions/_backend/files/files.ts')
+    const { createAllCatch, createHono } = await import('../backend/functions/_backend/utils/hono.ts')
+    const { version } = await import('../backend/functions/_backend/utils/version.ts')
 
     const appGlobal = createHono('files', version)
     appGlobal.route('/', files)
@@ -129,9 +129,9 @@ describe('files R2 error handling', () => {
       },
     } as any
 
-    const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
-    const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
-    const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+    const { app: files } = await import('../backend/functions/_backend/files/files.ts')
+    const { createAllCatch, createHono } = await import('../backend/functions/_backend/utils/hono.ts')
+    const { version } = await import('../backend/functions/_backend/utils/version.ts')
 
     const appGlobal = createHono('files', version)
     appGlobal.route('/', files)
@@ -157,7 +157,7 @@ describe('files R2 error handling', () => {
   })
 
   it('should persist no-transform in file metadata written to R2', async () => {
-    const { buildFileHttpMetadata } = await import('../supabase/functions/_backend/files/util.ts')
+    const { buildFileHttpMetadata } = await import('../backend/functions/_backend/files/util.ts')
 
     expect(buildFileHttpMetadata('application/zip')).toEqual({
       cacheControl: 'no-transform',

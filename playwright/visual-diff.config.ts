@@ -119,9 +119,7 @@ async function prepareOrgWebhooksMcpScreenshot(
 }
 
 async function prepareProfileGoalScreenshot(page: Page, completed = false) {
-  const assignments = {}
   let profile: Record<string, unknown> | undefined
-  await page.route('**/private/onboarding_ab_tests', route => route.fulfill({ json: { assignments } }))
   await routeConsoleQuery(page, 'get_orgs_v7', route => route.fulfill(consoleQueryJson([])))
   await routeConsoleQuery(page, 'users', async (route, query) => {
     // Welcome persists a draft before opening About you. Keep those writes local
@@ -145,7 +143,6 @@ async function prepareProfileGoalScreenshot(page: Page, completed = false) {
       first_name: completed ? 'Example' : '',
       last_name: completed ? 'User' : '',
       onboarding: {
-        abtests: assignments,
         setup_mode: 'manual',
         version: 6,
         ...(completed ? { profile_completed_at: '2026-10-20T11:00:00.000Z', org_name: 'Example Company' } : {}),
@@ -153,7 +150,8 @@ async function prepareProfileGoalScreenshot(page: Page, completed = false) {
     }
     await route.fulfill(consoleQueryJson(consoleQueryRows(query, [profile])))
   })
-  await page.reload()
+  // The first load can redirect to an active getting-started flow from earlier routes, so open /onboarding/app again.
+  await page.goto('/onboarding/app')
   const welcome = page.locator('[data-test="onboarding-welcome-continue"]')
   const goal = page.locator('[data-test="onboarding-intent-ota"]')
   const name = page.locator('[data-test="onboarding-name-step"]')
@@ -192,7 +190,8 @@ async function prepareAiOnboardingScreenshot(page: Page, setupMode: 'ai' | 'invi
     const onboarding = { profile_completed_at: '2026-10-20T10:00:00.000Z', org_name: 'Example Company', ...(setupMode ? { setup_mode: setupMode } : {}) }
     await forwardConsoleQuery(route, (row: any) => ({ ...row, first_name: 'Example', last_name: 'User', onboarding }))
   })
-  await page.reload()
+  // The first load can redirect to an active getting-started flow from earlier routes, so open /onboarding/app again.
+  await page.goto('/onboarding/app')
   await page.locator(setupMode ? '[data-test="onboarding-ai-plan"]' : '[data-test="onboarding-setup-mode"]').waitFor()
   if (setupMode) {
     await page.locator('[data-test="onboarding-ai-plan-option"]').nth(1).click()
@@ -975,7 +974,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
           return route.fulfill(consoleQueryJson(consoleQueryRows(query, [])))
         await forwardConsoleQuery(route, (row: any) => ({ ...row, first_name: 'Example', last_name: 'User', onboarding: { profile_completed_at: '2026-10-20T10:00:00.000Z', org_name: 'Example Company', setup_mode: 'manual' } }))
       })
-      await page.reload()
+      // The first load can redirect to an active getting-started flow from earlier routes, so open /onboarding/app again.
+      await page.goto('/onboarding/app')
       // Base captures predate the required name step and still open on the legacy welcome canvas.
       const welcome = page.locator('[data-test="onboarding-welcome-continue"]')
       const otaIntent = page.locator('[data-test="onboarding-intent-ota"]')

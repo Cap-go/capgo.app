@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bundleInstallStatsTestUtils } from '../supabase/functions/_backend/private/bundle_install_stats.ts'
+import { bundleInstallStatsTestUtils } from '../backend/functions/_backend/private/bundle_install_stats.ts'
 
 describe('bundle install stats helpers', () => {
   it.concurrent('normalizes supported period days', () => {

@@ -1,7 +1,7 @@
 import type { LocalR2Bucket } from '../scripts/local-s3-r2.ts'
 import { describe, expect, it } from 'vitest'
 import { handleLocalS3 } from '../scripts/local-s3-r2.ts'
-import { buildDeleteObjectsBody, parseDeleteObjectsResult } from '../supabase/functions/_backend/utils/s3.ts'
+import { buildDeleteObjectsBody, parseDeleteObjectsResult } from '../backend/functions/_backend/utils/s3.ts'
 
 // Delta storage GC deletes each batch with one DeleteObjects request; the local
 // S3 front must answer it like R2 so local and CI stacks can run real GC passes.

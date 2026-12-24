@@ -16,16 +16,15 @@ const mocks = vi.hoisted(() => ({
   deliverWebhook: vi.fn(),
   updateDeliveryResult: vi.fn(async () => undefined),
   checkPermission: vi.fn(async () => true),
-  getOrCreateUserABTests: vi.fn(async () => undefined),
   cloudlogErr: vi.fn(),
   logPgError: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/public/webhooks/index.ts', () => ({
+vi.mock('../backend/functions/_backend/public/webhooks/index.ts', () => ({
   checkWebhookPermissionV2: mocks.checkWebhookPermissionV2,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/webhook.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/webhook.ts', () => ({
   WEBHOOK_EVENT_TYPES: ['bundle.uploaded', 'channel.updated'],
   isWebhookEventType: (value: string) => value === 'bundle.uploaded' || value === 'channel.updated',
   parseWebhookDeliveryVersion: (value: string) => value === 'legacy' || value === 'standard' ? value : null,
@@ -38,38 +37,34 @@ vi.mock('../supabase/functions/_backend/utils/webhook.ts', () => ({
   updateDeliveryResult: mocks.updateDeliveryResult,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   queryJsonOne: mocks.queryJsonOne,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: mocks.cloudlogErr,
   serializeError: (err: unknown) => String(err),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: mocks.checkPermission,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/ab_tests.ts', () => ({
-  getOrCreateUserABTests: mocks.getOrCreateUserABTests,
-}))
-
-vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/storage.ts', () => ({
   createSignedImageUrl: vi.fn(async () => null),
   getStorageAllowedOrigins: vi.fn(() => []),
   resolveWritableImageValue: vi.fn(() => null),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     canRunInBackground: vi.fn(() => false),
@@ -77,10 +72,10 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
   }
 })
 
-const { post: postWebhook } = await import('../supabase/functions/_backend/public/webhooks/post.ts')
-const { put: putWebhook } = await import('../supabase/functions/_backend/public/webhooks/put.ts')
-const { test: testWebhook } = await import('../supabase/functions/_backend/public/webhooks/test.ts')
-const { post: postApp } = await import('../supabase/functions/_backend/public/app/post.ts')
+const { post: postWebhook } = await import('../backend/functions/_backend/public/webhooks/post.ts')
+const { put: putWebhook } = await import('../backend/functions/_backend/public/webhooks/put.ts')
+const { test: testWebhook } = await import('../backend/functions/_backend/public/webhooks/test.ts')
+const { post: postApp } = await import('../backend/functions/_backend/public/app/post.ts')
 
 function makeContext(authOverrides: Record<string, unknown> = {}) {
   return {

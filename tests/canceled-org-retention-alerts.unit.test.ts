@@ -9,17 +9,17 @@ const {
   sendEventToTrackingMock: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   accessLog: vi.fn(),
   cloudlog: cloudlogMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: sendEventToTrackingMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
@@ -33,7 +33,7 @@ const ORG_PROTO = 'a0c1e2f3-1111-4aaa-8bbb-000000000104'
 const ORG_FALLBACK = 'a0c1e2f3-1111-4aaa-8bbb-000000000105'
 
 async function postRetentionAlert(body: unknown) {
-  const { app } = await import('../supabase/functions/_backend/triggers/canceled_org_retention_alerts.ts')
+  const { app } = await import('../backend/functions/_backend/triggers/canceled_org_retention_alerts.ts')
   return app.request('http://localhost/', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -9,16 +9,16 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(async () => ({ rows: [mocks.orgPolicy()] })),
   closeClient: () => {},
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async () => {
     const existing = mocks.existingVersion()
@@ -33,7 +33,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   },
 }))
 
-const { upsertBundle } = await import('../supabase/functions/_backend/public/bundle/upsert.ts')
+const { upsertBundle } = await import('../backend/functions/_backend/public/bundle/upsert.ts')
 
 function createContext() {
   return {

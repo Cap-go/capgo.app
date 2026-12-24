@@ -1,6 +1,6 @@
-import type { McpApiRequest, McpToolContext } from '../supabase/functions/_backend/mcp/tools.ts'
+import type { McpApiRequest, McpToolContext } from '../backend/functions/_backend/mcp/tools.ts'
 import { describe, expect, it } from 'vitest'
-import { handleJsonRpcMessage } from '../supabase/functions/_backend/mcp/protocol.ts'
+import { handleJsonRpcMessage } from '../backend/functions/_backend/mcp/protocol.ts'
 
 function context() {
   const calls: McpApiRequest[] = []

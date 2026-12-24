@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FILES_BANDWIDTH_NEVER_LOWER_THROUGH as CONFIG_NEVER_LOWER_THROUGH } from '../cloudflare_workers/shared/cloudflare-config.ts'
-import { parseAppScopedAttachmentPath } from '../supabase/functions/_backend/plugin_runtime/utils/attachmentPath.ts'
+import { parseAppScopedAttachmentPath } from '../backend/functions/_backend/plugin_runtime/utils/attachmentPath.ts'
 import {
   appDayTotals,
   appPathPatterns,
@@ -32,7 +32,7 @@ import {
   zoneBandwidthNeverLowerThrough,
   zoneKeepsDay,
   ZoneAnalyticsBudgetDepleted,
-} from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
+} from '../backend/functions/_backend/utils/zoneBandwidth.ts'
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
 const ZONE_B = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { applyChannelOverrides, findMissingVersionIds, parseDeviceListLimit } from '../supabase/functions/_backend/public/device/get.ts'
-import { MAX_QUERY_LIMIT } from '../supabase/functions/_backend/utils/privateAnalyticsValidation.ts'
+import { applyChannelOverrides, findMissingVersionIds, parseDeviceListLimit } from '../backend/functions/_backend/public/device/get.ts'
+import { MAX_QUERY_LIMIT } from '../backend/functions/_backend/utils/privateAnalyticsValidation.ts'
 
 describe('parseDeviceListLimit', () => {
   it.concurrent('defaults to the fetch limit and keeps in-range values', () => {

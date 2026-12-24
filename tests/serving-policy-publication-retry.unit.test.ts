@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createServingPolicyPublisher } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+import { createServingPolicyPublisher } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 
 const ALL = ['EU', 'NA', 'SA', 'OC', 'AS_INDIA', 'AS_JAPAN', 'HK', 'AF', 'ME']
 

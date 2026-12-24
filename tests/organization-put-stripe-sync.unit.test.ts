@@ -1,5 +1,5 @@
 import type { Mock } from 'vitest'
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
@@ -31,30 +31,30 @@ const {
   closeClientMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => checkPermissionMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   updateCustomerOrganizationName: (...args: unknown[]) => updateCustomerOrganizationNameMock(...args),
   getStripeCustomerName: (...args: unknown[]) => getStripeCustomerNameMock(...args),
   isDeterministicStripeCustomerUpdateError: (...args: unknown[]) => isDeterministicStripeCustomerUpdateErrorMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   supabaseClient: (...args: unknown[]) => supabaseClientMock(...args),
   supabaseApikey: (...args: unknown[]) => supabaseApikeyMock(...args),
   apikeyHasOrgRightWithPolicy: (...args: unknown[]) => apikeyHasOrgRightWithPolicyMock(...args),
   supabaseAdmin: (...args: unknown[]) => supabaseAdminMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   getPgClient: (...args: unknown[]) => getPgClientMock(...args),
   closeClient: (...args: unknown[]) => closeClientMock(...args),
 }))
 
-const { put } = await import('../supabase/functions/_backend/public/organization/put.ts')
+const { put } = await import('../backend/functions/_backend/public/organization/put.ts')
 type OrgRow = Database['public']['Tables']['orgs']['Row']
 
 function createContext(options?: {

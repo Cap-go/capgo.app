@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildQueuePriorityTestUtils } from '../cli/src/build/queue-priority.ts'
-import { nativeBuildQueuePriorityTestUtils } from '../supabase/functions/_backend/utils/native_build_queue_priority.ts'
+import { nativeBuildQueuePriorityTestUtils } from '../backend/functions/_backend/utils/native_build_queue_priority.ts'
 
 const {
   computeNativeBuildQueueAgingBonus,

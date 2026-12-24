@@ -1,4 +1,4 @@
-import type { PluginStateRegionDoc, PluginStateRegionPutDoc, PluginStateRegionPutResult } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import type { PluginStateRegionDoc, PluginStateRegionPutDoc, PluginStateRegionPutResult } from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 import { DurableObject } from 'cloudflare:workers'
 import {
   isRevisionAtLeast,
@@ -9,7 +9,7 @@ import {
   PLUGIN_STATE_REGION_DO_PRUNE_BATCH,
   PLUGIN_STATE_REGION_DO_TTL_MS,
   utf8ByteLength,
-} from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+} from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 
 // WARNING: runaway billing. Read docs/durable-objects.md before changing this file.
 // Pure synchronous SQLite + bounded in-memory LRU ONLY: ZERO timers, setTimeout,

@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const getUserByIdMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', () => ({
   gotrueAdmin: () => ({
     getUserById: getUserByIdMock,
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
 }))
 
@@ -20,7 +20,7 @@ describe('resolveSignupAttributionForOrg', () => {
 
   it('keeps org signup_plugin when creator lookup rejects', async () => {
     getUserByIdMock.mockRejectedValue(new Error('auth unavailable'))
-    const { resolveSignupAttributionForOrg } = await import('../supabase/functions/_backend/utils/signup_attribution.ts')
+    const { resolveSignupAttributionForOrg } = await import('../backend/functions/_backend/utils/signup_attribution.ts')
     const context = { get: () => undefined } as unknown as import('hono').Context
 
     const attribution = await resolveSignupAttributionForOrg(context, {
@@ -33,7 +33,7 @@ describe('resolveSignupAttributionForOrg', () => {
 
   it('drops unsafe org signup_plugin values', async () => {
     getUserByIdMock.mockResolvedValue({ data: { user: { user_metadata: {} } }, error: null })
-    const { resolveSignupAttributionForOrg } = await import('../supabase/functions/_backend/utils/signup_attribution.ts')
+    const { resolveSignupAttributionForOrg } = await import('../backend/functions/_backend/utils/signup_attribution.ts')
     const context = { get: () => undefined } as unknown as import('hono').Context
 
     const attribution = await resolveSignupAttributionForOrg(context, {
@@ -56,7 +56,7 @@ describe('resolveSignupAttributionForOrg', () => {
       },
       error: null,
     })
-    const { resolveSignupAttributionForOrg } = await import('../supabase/functions/_backend/utils/signup_attribution.ts')
+    const { resolveSignupAttributionForOrg } = await import('../backend/functions/_backend/utils/signup_attribution.ts')
     const context = { get: () => undefined } as unknown as import('hono').Context
 
     const attribution = await resolveSignupAttributionForOrg(context, {

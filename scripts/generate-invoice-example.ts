@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import pdfMake from 'pdfmake/build/pdfmake'
 import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../src/services/invoicePdf'
-import { buildInvoiceDocument } from '../supabase/functions/_backend/utils/invoice_document'
+import { buildInvoiceDocument } from '../backend/functions/_backend/utils/invoice_document'
 import { exampleAccount, exampleInvoice, exampleLines, exampleRate } from '../tests/fixtures/invoices/example'
 
 const assets = Object.fromEntries(invoiceAssetFiles.map(name => [name, readFileSync(`public/invoice/${name}`).toString('base64')]))

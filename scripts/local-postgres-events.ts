@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createConnection } from 'node:net'
 import { connect } from 'drizzle-orm/postgres/client'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 // Drizzle ignores NoticeResponse and NotificationResponse. These two local
 // fixtures need the messages in addition to the normal query results. Observe

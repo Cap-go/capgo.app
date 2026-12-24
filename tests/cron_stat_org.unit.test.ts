@@ -5,10 +5,10 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 const ORG_ID = '11111111-1111-4111-8111-111111111111'
 
 const mockedModules = [
-  '../supabase/functions/_backend/utils/hono.ts',
-  '../supabase/functions/_backend/utils/pg.ts',
-  '../supabase/functions/_backend/utils/plans.ts',
-  '../supabase/functions/_backend/utils/retry.ts',
+  '../backend/functions/_backend/utils/hono.ts',
+  '../backend/functions/_backend/utils/pg.ts',
+  '../backend/functions/_backend/utils/plans.ts',
+  '../backend/functions/_backend/utils/retry.ts',
 ]
 
 describe('cron_stat_org resilience', () => {
@@ -22,7 +22,7 @@ describe('cron_stat_org resilience', () => {
       fn: (tx: ReturnType<typeof mockPgClient>) => Promise<unknown>,
     ) => await fn(mockPgClient(vi.fn().mockResolvedValue({ rows: [{ mark_org_stats_refreshed: null }] }))))
 
-    vi.doMock('../supabase/functions/_backend/utils/hono.ts', () => ({
+    vi.doMock('../backend/functions/_backend/utils/hono.ts', () => ({
       BRES: { status: 'ok' },
       middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
       parseBody: async (c: { req: { json: () => Promise<unknown> } }) => await c.req.json(),
@@ -30,18 +30,18 @@ describe('cron_stat_org resilience', () => {
         throw new HTTPException(400, { message, cause: { error: errorCode, ...moreInfo } })
       },
     }))
-    vi.doMock('../supabase/functions/_backend/utils/pg.ts', () => ({
+    vi.doMock('../backend/functions/_backend/utils/pg.ts', () => ({
       closeClient: vi.fn(),
       getPgExecutor: vi.fn((client: { id: number }) => ({ client })),
       getPgClient: vi.fn(async () => ({ id: ++clientSeq })),
       withPgTransaction,
     }))
-    vi.doMock('../supabase/functions/_backend/utils/plans.ts', () => ({
+    vi.doMock('../backend/functions/_backend/utils/plans.ts', () => ({
       checkPlanStatusOnly,
     }))
-    vi.doMock('../supabase/functions/_backend/utils/retry.ts', async () => {
-      const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/retry.ts')>(
-        '../supabase/functions/_backend/utils/retry.ts',
+    vi.doMock('../backend/functions/_backend/utils/retry.ts', async () => {
+      const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/retry.ts')>(
+        '../backend/functions/_backend/utils/retry.ts',
       )
       return {
         ...actual,
@@ -60,7 +60,7 @@ describe('cron_stat_org resilience', () => {
     withPgTransactionImpl?: ReturnType<typeof vi.fn>,
   ) {
     setupCommonMocks(checkPlanStatusOnly, withPgTransactionImpl)
-    const { app: cronStatOrg } = await import('../supabase/functions/_backend/triggers/cron_stat_org.ts')
+    const { app: cronStatOrg } = await import('../backend/functions/_backend/triggers/cron_stat_org.ts')
     return cronStatOrg.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -86,7 +86,7 @@ describe('cron_stat_org resilience', () => {
     expect(await response.json()).toEqual({ status: 'ok' })
     expect(checkPlanStatusOnly).toHaveBeenCalledTimes(1)
 
-    const { closeClient, getPgClient, withPgTransaction } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient, getPgClient, withPgTransaction } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(getPgClient).toHaveBeenCalledTimes(1)
     expect(withPgTransaction).toHaveBeenCalledTimes(1)
     expect(closeClient).toHaveBeenCalledTimes(1)
@@ -107,7 +107,7 @@ describe('cron_stat_org resilience', () => {
     expect(await response.json()).toEqual({ status: 'ok' })
     expect(checkPlanStatusOnly).toHaveBeenCalledTimes(2)
 
-    const { closeClient, getPgClient, withPgTransaction } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient, getPgClient, withPgTransaction } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(getPgClient).toHaveBeenCalledTimes(2)
     const [originalClient, freshClient] = await Promise.all(
       vi.mocked(getPgClient).mock.results.map(result => result.value),
@@ -133,7 +133,7 @@ describe('cron_stat_org resilience', () => {
     expect(checkPlanStatusOnly).toHaveBeenCalledTimes(1)
     expect(withPgTransaction).toHaveBeenCalledTimes(2)
 
-    const { closeClient, getPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient, getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(getPgClient).toHaveBeenCalledTimes(2)
     expect(closeClient).toHaveBeenCalledTimes(2)
   })
@@ -145,10 +145,10 @@ describe('cron_stat_org resilience', () => {
       .mockResolvedValueOnce(undefined)
 
     setupCommonMocks(checkPlanStatusOnly)
-    const pgMod = await import('../supabase/functions/_backend/utils/pg.ts')
+    const pgMod = await import('../backend/functions/_backend/utils/pg.ts')
     vi.mocked(pgMod.getPgClient).mockImplementation(async () => sharedPool as any)
 
-    const { app: cronStatOrg } = await import('../supabase/functions/_backend/triggers/cron_stat_org.ts')
+    const { app: cronStatOrg } = await import('../backend/functions/_backend/triggers/cron_stat_org.ts')
     const response = await cronStatOrg.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -171,7 +171,7 @@ describe('cron_stat_org resilience', () => {
     expect(response.status).toBe(500)
     expect(checkPlanStatusOnly).toHaveBeenCalledTimes(1)
 
-    const { closeClient, getPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient, getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(getPgClient).toHaveBeenCalledTimes(1)
     expect(closeClient).toHaveBeenCalledTimes(1)
   })
@@ -185,7 +185,7 @@ describe('cron_stat_org resilience', () => {
     expect(response.status).toBe(500)
     expect(checkPlanStatusOnly).toHaveBeenCalledTimes(3)
 
-    const { closeClient, getPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient, getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(getPgClient).toHaveBeenCalledTimes(3)
     expect(closeClient).toHaveBeenCalledTimes(3)
   })

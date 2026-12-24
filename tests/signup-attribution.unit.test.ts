@@ -13,7 +13,7 @@ import {
   signupAttributionEventTags,
   signupAttributionToPostHogSetOnce,
   signupPluginFromRef,
-} from '../supabase/functions/shared/signup-attribution.ts'
+} from '../backend/functions/shared/signup-attribution.ts'
 
 describe('signup attribution parsing', () => {
   it('derives signup_plugin from plugin ref', () => {

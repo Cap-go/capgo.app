@@ -1,8 +1,8 @@
 import { lessThan, tryParse } from '@std/semver'
 import { getConsoleApiHost, useConsole } from '~/services/console'
-import { isBreakingChangeGatedByChannelStrategy } from '../../supabase/functions/_backend/utils/bundle_compatibility_recovery'
+import { isBreakingChangeGatedByChannelStrategy } from '../../backend/functions/_backend/utils/bundle_compatibility_recovery'
 
-// Mirrors supabase/functions/_backend/private/channel_impact.ts.
+// Mirrors backend/functions/_backend/private/channel_impact.ts.
 export type ChannelImpactPlatform = 'ios' | 'android' | 'electron' | 'unknown'
 export type ChannelImpactStrategy = 'major' | 'minor' | 'patch' | 'version_number' | 'none'
 export type ChannelImpactOutcome

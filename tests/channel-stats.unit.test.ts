@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { channelStatsTestUtils } from '../supabase/functions/_backend/private/channel_stats.ts'
+import { channelStatsTestUtils } from '../backend/functions/_backend/private/channel_stats.ts'
 
 describe('channel stats helpers', () => {
   it('generateDateLabels builds an inclusive range', () => {

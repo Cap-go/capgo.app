@@ -1,6 +1,6 @@
 import { Hono } from 'hono/tiny'
 import { describe, expect, it } from 'vitest'
-import { app as buildApp } from '../supabase/functions/_backend/public/build/index.ts'
+import { app as buildApp } from '../backend/functions/_backend/public/build/index.ts'
 
 const buildRoutes = new Hono().basePath('/build').route('/', buildApp)
 const TUS = { 'Tus-Resumable': '1.0.0' }

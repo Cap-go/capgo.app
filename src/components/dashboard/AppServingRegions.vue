@@ -3,7 +3,7 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { parseServingRegionsStatus } from '~/utils/servingRegionsStatus'
-import { compareServingRegions, parseServingPolicy, SERVING_REGIONS } from '../../../supabase/functions/_backend/plugin_runtime/utils/servingRegions'
+import { compareServingRegions, parseServingPolicy, SERVING_REGIONS } from '../../../backend/functions/_backend/plugin_runtime/utils/servingRegions'
 
 const props = defineProps<{ disabled: boolean, appId: string, savedRegions: string[], savedMode: string }>()
 const regions = defineModel<string[]>('regions', { required: true })

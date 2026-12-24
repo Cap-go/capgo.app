@@ -1,7 +1,7 @@
 import { Hono } from 'hono/tiny'
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock, cloudlogErrMock, sendDiscordAlert500Mock } = vi.hoisted(() => {
@@ -14,7 +14,7 @@ const { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock, cloud
   return { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock, cloudlogErrMock, sendDiscordAlert500Mock }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: vi.fn(),
   checkoutPgClient: vi.fn(),
   closeClient: closeClientMock,
@@ -24,19 +24,19 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   queryJson: pgQueryMock,
   servicePrincipal: { role: 'service_role' },
   withRlsContext: withRlsContextMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: cloudlogErrMock,
   serializeError: (error: unknown) => (error instanceof Error ? { message: error.message, stack: error.stack } : { message: String(error) }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
@@ -44,7 +44,7 @@ const EE_WEBHOOK_SECRET = 'whsec_test_ee_webhook_secret_123'
 const US_WEBHOOK_SECRET = 'whsec_test_us_webhook_secret_456'
 
 async function makeWebhookApp(account: 'ee' | 'us') {
-  const { createStripeEventApp } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+  const { createStripeEventApp } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
   const root = new Hono()
   root.onError(onError(account === 'us' ? 'stripe_event_us' : 'stripe_event'))
   root.route('/', createStripeEventApp(account))

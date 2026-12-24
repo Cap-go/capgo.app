@@ -1,4 +1,4 @@
-import type { AppOnboardingPatch } from '../supabase/functions/_backend/utils/appOnboarding.ts'
+import type { AppOnboardingPatch } from '../backend/functions/_backend/utils/appOnboarding.ts'
 import { describe, expect, it } from 'vitest'
 import { INIT_ONBOARDING_STEP_IDS } from '../cli/src/init/onboarding-steps'
 import messages from '../messages/en.json'
@@ -21,7 +21,7 @@ import {
   parseAppOnboarding,
   parseAppOnboardingPatch,
   pickAppOnboardingSource,
-} from '../supabase/functions/_backend/utils/appOnboarding.ts'
+} from '../backend/functions/_backend/utils/appOnboarding.ts'
 
 describe('app onboarding merge', () => {
   it.concurrent.each([3, 4])('resets a trusted v%s step without retaining completion metadata or recording history', (version) => {

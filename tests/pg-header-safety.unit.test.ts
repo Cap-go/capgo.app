@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getDatabaseURL } from '../supabase/functions/_backend/utils/pg.ts'
+import { getDatabaseURL } from '../backend/functions/_backend/utils/pg.ts'
 
 async function consumedResponse() {
   const res = new Response('ok')

@@ -1,11 +1,11 @@
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 /**
  * Default API keys provisioned by createApiKey() must never hold more rights
  * than their owner in any organization or app.
  */
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { CREATE_DEFAULT_API_KEYS_SQL } from '../supabase/functions/_backend/utils/default_apikeys.ts'
+import { CREATE_DEFAULT_API_KEYS_SQL } from '../backend/functions/_backend/utils/default_apikeys.ts'
 import { ORG_ID, ORG_ID_2, POSTGRES_URL, USER_ID, USER_ID_2 } from './test-utils'
 
 // Seed: ORG_ID owns com.demo.app; USER_ID_2 is org_super_admin of ORG_ID_2

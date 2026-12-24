@@ -5,7 +5,7 @@ import {
   calculateStorageHourlyRowsFromLifetimes,
   VERSION_STORAGE_LIFETIMES_SQL,
   versionStorageLifetimesFromRows,
-} from '../supabase/functions/_backend/triggers/cron_stat_app.ts'
+} from '../backend/functions/_backend/triggers/cron_stat_app.ts'
 import { executeSQL } from './test-utils.ts'
 
 // cron_stat_app used to select every version_meta row of an app and fold them

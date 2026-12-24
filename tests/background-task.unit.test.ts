@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { backgroundTask, canRunInBackground, WAIT_FOR_COMPLETION_HEADER } from '../supabase/functions/_backend/utils/utils.ts'
+import { backgroundTask, canRunInBackground, WAIT_FOR_COMPLETION_HEADER } from '../backend/functions/_backend/utils/utils.ts'
 
 const runtimeKey = vi.hoisted(() => ({ value: 'node' }))
 

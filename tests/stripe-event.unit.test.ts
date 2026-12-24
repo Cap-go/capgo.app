@@ -1,10 +1,10 @@
 import type Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
-import { orgEmailNotificationTestUtils } from '../supabase/functions/_backend/utils/org_email_notifications.ts'
-import { buildExtraMauTiers, getExtraMau, isExtraMauPrice, isSubscriptionInvoice, normalizeStripeCountryCode, toOpenSubscriptionInvoiceSummary } from '../supabase/functions/_backend/utils/stripe.ts'
-import { extractDataEvent, getStripeCustomerEmailFromEvent, normalizeBillingEmail } from '../supabase/functions/_backend/utils/stripe_event.ts'
-import { stripeAmountToMajorUnits } from '../supabase/functions/shared/stripe-amount.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
+import { orgEmailNotificationTestUtils } from '../backend/functions/_backend/utils/org_email_notifications.ts'
+import { buildExtraMauTiers, getExtraMau, isExtraMauPrice, isSubscriptionInvoice, normalizeStripeCountryCode, toOpenSubscriptionInvoiceSummary } from '../backend/functions/_backend/utils/stripe.ts'
+import { extractDataEvent, getStripeCustomerEmailFromEvent, normalizeBillingEmail } from '../backend/functions/_backend/utils/stripe_event.ts'
+import { stripeAmountToMajorUnits } from '../backend/functions/shared/stripe-amount.ts'
 
 const mockContext = {
   get: () => 'test-request-id',

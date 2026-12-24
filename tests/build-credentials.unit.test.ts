@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { unwrapSavedCredentialsFile } from '../supabase/functions/_backend/public/build/credentials.ts'
+import { unwrapSavedCredentialsFile } from '../backend/functions/_backend/public/build/credentials.ts'
 import {
   buildCredentialsKeyVersion,
   createBuildCredentialsUploadToken,
@@ -7,7 +7,7 @@ import {
   openBuildCredentials,
   sealBuildCredentials,
   verifyBuildCredentialsUploadToken,
-} from '../supabase/functions/_backend/utils/build_credentials_crypto.ts'
+} from '../backend/functions/_backend/utils/build_credentials_crypto.ts'
 import {
   assertAllowedCredentialKey,
   assertStorableCredentialKeys,
@@ -19,8 +19,8 @@ import {
   isStoredReservedEnvKey,
   readMobileprovisionExpiry,
   summarizeCredentials,
-} from '../supabase/functions/_backend/utils/build_credentials_validation.ts'
-import { isSecretBodyRoute, redactSensitiveUrl } from '../supabase/functions/_backend/utils/sensitive_url.ts'
+} from '../backend/functions/_backend/utils/build_credentials_validation.ts'
+import { isSecretBodyRoute, redactSensitiveUrl } from '../backend/functions/_backend/utils/sensitive_url.ts'
 
 const SECRET = 'test-build-credentials-secret-0123456789abcdef'
 const OTHER_SECRET = 'other-build-credentials-secret-0123456789abcdef'
