@@ -39,6 +39,7 @@ export async function selectOrgInvitation(client: PgQueryClient, invitationId: s
     return undefined
   return {
     ...row,
+    org_name: row.org_name.trim() || 'Unnamed team',
     org_user_id: row.org_user_id === null ? null : String(row.org_user_id),
     email: row.email ?? '',
     is_pending: Boolean(row.is_pending),
