@@ -956,6 +956,35 @@ describe('shared changelog caching', () => {
     expect(kv.put).toHaveBeenCalledTimes(1)
   })
 
+  it('shares a terminal release error with an overlapping KV miss but lets later requests retry', async () => {
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await finish.promise
+      return Response.json({}, { status: 404 })
+    }).mockResolvedValueOnce(Response.json([{ tag_name: '8.2.0', body: notes }]))
+    const publisher = request()
+    await started.promise
+    kv.get.mockImplementationOnce(async () => {
+      reading.resolve()
+      await resume.promise
+      return null
+    })
+    const follower = request()
+    await reading.promise
+    finish.resolve()
+    expect((await publisher).status).toBe(404)
+    resume.resolve()
+    expect((await follower).status).toBe(404)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect((await request()).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it.each([404, 429])('shares a cold GitHub %i with current waiters only', async (status) => {
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const started = Promise.withResolvers<void>()

@@ -485,6 +485,9 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   const cache = new CacheHelper(c)
   const key = cache.buildRequest(options.path, options.params)
   const run = async () => {
+    // A publisher can finish and remove its slot during the initial cache
+    // reads. Keep only the slot observed by this caller, never its promise.
+    const overlapping = options.refresh ? refreshes.get(key.url) : undefined
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
@@ -512,6 +515,8 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
           return current.value
       }
     }
+    if (overlapping?.completed && 'failure' in overlapping.completed && overlapping.expires > Date.now())
+      return completedResult<T>(overlapping.completed)
     if (options.refresh)
       return coordinatedLoad(c, options, location, staleFallback, observed)
     return loadChangelog(c, options, location, staleFallback)
