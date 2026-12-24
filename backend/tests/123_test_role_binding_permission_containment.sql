@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261221100000).
 BEGIN;
 
-SELECT plan(90);
+SELECT plan(97);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -1590,14 +1590,62 @@ SELECT
         'the refused key invitation wrote no membership and no binding'
     );
 
+-- This second channel is covered only by the app_developer binding.
+INSERT INTO public.channels (app_id, name, owner_org, created_by)
+SELECT public_app_id, 'other', org_id, super_admin_id FROM containment_ctx;
+
+INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+SELECT public.rbac_principal_user(), ctx.org_admin_id, ch.id, 'channel.promote_bundle', false
+FROM containment_ctx AS ctx
+JOIN public.channels AS ch ON ch.app_id = ctx.public_app_id AND ch.name = 'other';
+
+SELECT tests.authenticate_as('test_user');
+SELECT ok(
+    public.rbac_check_permission_request('channel.promote_bundle', org_id, public_app_id, NULL)
+    AND NOT public.rbac_check_permission_request('channel.promote_bundle', org_id, public_app_id, ch.id),
+    'the caller can promote at app scope but not on the second channel'
+)
+FROM containment_ctx AS ctx
+JOIN public.channels AS ch ON ch.app_id = ctx.public_app_id AND ch.name = 'other';
+SELECT throws_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, member_id, org_admin_id FROM containment_ctx$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'an app role cannot grant a permission denied on a single channel'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+-- The same denial applies to a key independently of its owner.
+INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+SELECT public.rbac_principal_apikey(), k.rbac_id, ch.id, 'channel.promote_bundle', false
+FROM containment_ctx AS ctx
+JOIN public.channels AS ch ON ch.app_id = ctx.public_app_id AND ch.name = 'other'
+CROSS JOIN LATERAL public.find_apikey_by_value(ctx.capgkey_value) AS k;
+
+SELECT tests.clear_authentication();
+SELECT set_config('request.headers', json_build_object('capgkey', (SELECT capgkey_value FROM containment_ctx))::text, true);
+SELECT throws_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, member_id, super_admin_id FROM containment_ctx$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'an app role respects the channel denial on the key'
+);
+SELECT set_config('request.headers', NULL, true);
+
 SELECT tests.authenticate_as('test_admin');
 SELECT lives_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
       SELECT group_id, member_id, super_admin_id FROM containment_ctx$$,
-    'a group with a valid channel binding accepts a new member'
+    'the key owner can still add a member with a valid channel binding'
 );
 SELECT tests.clear_authentication();
 RESET ROLE;
+
+DELETE FROM public.channel_permission_overrides
+WHERE channel_id = (SELECT id FROM public.channels WHERE app_id = (SELECT public_app_id FROM containment_ctx) AND name = 'other');
 
 -- Recheck a group grant even when only its expiry changes after a member joins.
 INSERT INTO
@@ -1644,6 +1692,25 @@ WHERE
     principal_type = public.rbac_principal_group()
     AND principal_id = (SELECT group_id FROM containment_ctx)
     AND role_id = (SELECT billing_role_id FROM containment_ctx);
+
+SELECT tests.authenticate_as('test_user');
+SELECT throws_ok(
+    $$UPDATE public.group_members
+      SET user_id = (SELECT org_admin_id FROM containment_ctx)
+      WHERE group_id = (SELECT group_id FROM containment_ctx)
+        AND user_id = (SELECT member_id FROM containment_ctx)$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'an authenticated org admin cannot retarget a billing group membership'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+SELECT results_eq(
+    $$SELECT user_id, added_by FROM public.group_members
+      WHERE group_id = (SELECT group_id FROM containment_ctx)$$,
+    $$SELECT member_id, super_admin_id FROM containment_ctx$$,
+    'retargeting left the original member and grantor unchanged'
+);
 
 -- The key has org_admin while its owner has org_super_admin. INSERT runs
 -- the membership trigger, whereas anon has no UPDATE policy to select rows.
@@ -1790,6 +1857,35 @@ SELECT
         $$VALUES ('c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'::uuid)$$,
         'the refused move left the membership in its original group'
     );
+
+-- Transfer an app without moving the old group's app binding.
+DELETE FROM public.role_bindings
+WHERE principal_id = (SELECT group_id FROM containment_ctx)
+    AND channel_id = (SELECT channel_rbac_id FROM containment_ctx);
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT 'd30fe3bf-204b-42da-aee6-edc5fe040b59', super_admin_id, 'Transfer destination', 'transfer@example.com'
+FROM containment_ctx;
+
+SELECT tests.authenticate_as('test_admin');
+SELECT public.transfer_app(public_app_id, 'd30fe3bf-204b-42da-aee6-edc5fe040b59') FROM containment_ctx;
+SELECT ok(
+    EXISTS (
+        SELECT 1 FROM public.role_bindings AS rb
+        JOIN containment_ctx AS ctx ON rb.principal_id = ctx.group_id AND rb.org_id = ctx.org_id
+        WHERE rb.app_id = ctx.app_uuid AND rb.scope_type = public.rbac_scope_app()
+    ),
+    'the old group still has the transferred app binding'
+);
+SELECT throws_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'an unresolved app binding denies a new group grant even for the super admin'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
 
 SELECT * FROM finish();
 

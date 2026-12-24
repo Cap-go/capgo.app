@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { sqlRestRequest } from './sql-rest-request'
 import {
   createDirectApiKeyWithBindings,
+  executeSQL,
   getAuthHeaders,
   getAuthHeadersForCredentials,
   getEndpointUrl,
@@ -417,6 +418,33 @@ describe('/private/groups member permission containment', () => {
       throw error
   })
 
+  it('checks a channel denial under an app role only for the affected caller', async () => {
+    const appId = `com.test.group.${containmentFixtureId}`
+    const scopedGroup = randomUUID()
+    await executeSQL(`INSERT INTO public.apps (app_id, name, icon_url, owner_org)
+      VALUES ($1, 'Group app', '', $2)`, [appId, containmentOrgId])
+    await executeSQL(`INSERT INTO public.groups (id, org_id, name, created_by)
+      VALUES ($1, $2, 'App developers', $3)`, [scopedGroup, containmentOrgId, USER_ID])
+    await executeSQL(`INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, is_direct)
+      SELECT 'group', $1, roles.id, 'app', apps.owner_org, apps.id, $2, true
+      FROM public.apps JOIN public.roles ON roles.name = 'app_developer'
+      WHERE apps.app_id = $3`, [scopedGroup, USER_ID, appId])
+    await executeSQL(`WITH channel AS (
+      INSERT INTO public.channels (app_id, name, owner_org, created_by)
+      VALUES ($1, 'group-test', $2, $3) RETURNING id
+    )
+    INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+    SELECT 'user', $4, id, 'channel.promote_bundle', false FROM channel`, [appId, containmentOrgId, USER_ID, USER_ID_2])
+
+    const addMember = (headers: Record<string, string>) => fetch(getEndpointUrl(`/private/groups/${scopedGroup}/members`), {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: USER_ID }),
+    })
+    await expectPermissionContainment(await addMember(memberAuthHeaders))
+    expect((await addMember(adminAuthHeaders)).status).toBe(200)
+  })
+
   it('blocks org_admin from joining a billing-admin group or adding someone else to it', async () => {
     const headers = { ...memberAuthHeaders, 'Content-Type': 'application/json' }
 
@@ -518,6 +546,7 @@ describe('/private/groups member permission containment', () => {
     })
 
     expect(response.ok).toBe(false)
+    expect(await response.json()).toMatchObject({ code: '42501', message: containmentPermissionError })
   })
 
   it('allows idempotent private API re-add when the user is already in the group', async () => {
@@ -541,6 +570,13 @@ describe('/private/groups member permission containment', () => {
   })
 
   it('denies PostgREST group_members update when user_id changes and caller lacks group permissions', async () => {
+    const { error: seedError } = await getSupabaseClient().from('group_members').upsert({
+      group_id: containmentBillingGroupId,
+      user_id: USER_ID,
+      added_by: USER_ID,
+    }, { onConflict: 'group_id,user_id', ignoreDuplicates: true })
+    expect(seedError).toBeNull()
+
     const response = await sqlRestRequest(
       `group_members?group_id=eq.${containmentBillingGroupId}&user_id=eq.${USER_ID}`,
       {
@@ -555,5 +591,12 @@ describe('/private/groups member permission containment', () => {
     )
 
     expect(response.ok).toBe(false)
+    expect(await response.json()).toMatchObject({ code: '42501', message: containmentPermissionError })
+
+    const { data, error } = await getSupabaseClient().from('group_members')
+      .select('user_id, added_by')
+      .eq('group_id', containmentBillingGroupId)
+    expect(error).toBeNull()
+    expect(data).toEqual([{ user_id: USER_ID, added_by: USER_ID }])
   })
 })

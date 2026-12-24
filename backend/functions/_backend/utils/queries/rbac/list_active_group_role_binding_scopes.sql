@@ -3,7 +3,12 @@ SELECT
   role_bindings.org_id,
   role_bindings.scope_type,
   apps.app_id AS public_app_id,
-  channels.id AS legacy_channel_id
+  channels.id AS legacy_channel_id,
+  role_bindings.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+    AND public.group_role_has_channel_denial(
+      role_bindings.role_id, role_bindings.org_id, role_bindings.app_id,
+      :callerUserId::uuid, :callerApikey::nullable(text)
+    ) AS has_channel_denial
 FROM public.role_bindings
 LEFT JOIN public.apps
   ON apps.id = role_bindings.app_id

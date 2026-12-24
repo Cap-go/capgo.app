@@ -805,8 +805,10 @@ export async function callerHoldsAllGroupRolePermissions(
   orgId: string,
   callerApikey: string | null = null,
 ): Promise<boolean> {
-  const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId, orgId })
+  const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId, orgId, callerUserId, callerApikey })
   for (const binding of bindings) {
+    if (binding.has_channel_denial || (binding.scope_type === 'app' && binding.public_app_id == null))
+      return false
     if (binding.scope_type === 'channel' && (binding.public_app_id == null || binding.legacy_channel_id == null))
       return false
 

@@ -13,15 +13,19 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
 
 const { callerHoldsAllGroupRolePermissions, callerHoldsAllRolePermissions } = await import('../backend/functions/_backend/utils/rbac.ts')
 
-it('denies group membership instead of checking an unresolved channel at app scope', async () => {
+it.each([
+  { scope: 'channel', appId: 'com.example.app' },
+  { scope: 'app', appId: null },
+])('denies group membership when the $scope binding cannot be resolved', async ({ scope, appId }) => {
   const orgId = '00000000-0000-4000-8000-000000000333'
   const execute = vi.fn().mockResolvedValueOnce({
     rows: [{
       role_id: '00000000-0000-4000-8000-000000000444',
       org_id: orgId,
-      scope_type: 'channel',
-      public_app_id: 'com.example.app',
+      scope_type: scope,
+      public_app_id: appId,
       legacy_channel_id: null,
+      has_channel_denial: false,
     }],
   })
 
