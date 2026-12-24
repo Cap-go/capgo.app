@@ -493,13 +493,18 @@ Link the project to the cloud with the following command:
 
 ```bash
 (
+  set -e
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
   mkdir -p "$workdir/supabase"
   cp "$PWD/backend/config.toml" "$workdir/supabase/"
   cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
   bunx supabase link --workdir "$workdir"
-  cp -R "$workdir/supabase/.temp" "$PWD/backend/.temp"
+  test -f "$workdir/supabase/.temp/project-ref"
+  rm -rf "$PWD/backend/.temp"
+  mkdir -p "$PWD/backend/.temp"
+  cp -R "$workdir/supabase/.temp/." "$PWD/backend/.temp/"
+  echo "Linked project: $(cat "$PWD/backend/.temp/project-ref")"
 )
 ```
 
@@ -509,12 +514,15 @@ Then you need to push the migrations to the cloud with the following command:
 
 ```bash
 (
+  set -e
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
   mkdir -p "$workdir/supabase"
   cp "$PWD/backend/config.toml" "$workdir/supabase/"
   cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
-  [ -d "$PWD/backend/.temp" ] && cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
+  if [ -d "$PWD/backend/.temp" ]; then
+    cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
+  fi
   bunx supabase db push --workdir "$workdir" --linked
 )
 ```
@@ -525,12 +533,15 @@ And seed the DB with demo data:
 
 ```bash
 (
+  set -e
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
   mkdir -p "$workdir/supabase"
   cp "$PWD/backend/config.toml" "$workdir/supabase/"
   cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
-  [ -d "$PWD/backend/.temp" ] && cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
+  if [ -d "$PWD/backend/.temp" ]; then
+    cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
+  fi
   bunx supabase seed buckets --workdir "$workdir"
 )
 ```
