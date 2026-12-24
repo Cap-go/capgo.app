@@ -359,14 +359,18 @@ const GIT_HELPERS = [
   // The mirror ref is now the durable evidence of an established cache.
   '  rm -f "$SCOPE_PENDING" || return 1',
   '}',
-  // Reattach a detached or switched HEAD to the published branch, only as a fast-forward, so the next pull starts there.
+  // Reattach a detached or switched HEAD to the saved branch at the given synced commit, only as a fast-forward.
+  // When the saved branch has commits of its own, both refs stay untouched so neither side loses history.
   'attach_scope_branch() {',
   '  [ "$(g_ws symbolic-ref -q HEAD 2>/dev/null)" != "refs/heads/$CAPGO_GIT_BRANCH" ] || return 0',
-  '  [ "$(g_ws rev-parse -q --verify HEAD 2>/dev/null)" = "$MIRROR_COMMIT" ] || return 0',
+  '  [ "$(g_ws rev-parse -q --verify HEAD 2>/dev/null)" = "$1" ] || return 0',
   '  if g_ws show-ref --verify --quiet "refs/heads/$CAPGO_GIT_BRANCH"; then',
-  '    g_ws merge-base --is-ancestor "refs/heads/$CAPGO_GIT_BRANCH" "$MIRROR_COMMIT" 2>/dev/null || return 0',
+  '    attach_rc=0',
+  '    g_ws merge-base --is-ancestor "refs/heads/$CAPGO_GIT_BRANCH" "$1" 2>/dev/null || attach_rc=$?',
+  '    if [ "$attach_rc" -eq 1 ]; then echo "The local branch $CAPGO_GIT_BRANCH has commits that are not in the current HEAD. Both were kept; merge the local branch to combine them."; return 0; fi',
+  '    [ "$attach_rc" -eq 0 ] || return 1',
   '  fi',
-  '  g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$MIRROR_COMMIT" && g_ws symbolic-ref HEAD "refs/heads/$CAPGO_GIT_BRANCH"',
+  '  g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$1" && g_ws symbolic-ref HEAD "refs/heads/$CAPGO_GIT_BRANCH"',
   '}',
   // Trust only root-owned evidence: the exact mirror ref (Git also finds packed refs) and the scopes entry.
   // A scopes entry with a pending marker belongs to a first push that stopped before its commit reached the mirror.
@@ -579,7 +583,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'else',
       '  push_out=$(g_net push origin "$MIRROR_COMMIT:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then capgo_sync_line "PUSH_REJECTED"; fi; cleanup_created; exit 1; }',
       'fi',
-      'attach_scope_branch || true',
+      'attach_scope_branch "$MIRROR_COMMIT" || true',
       'mark_active',
       'printf "%s\\n" "$push_out"',
       'capgo_sync_line "COMMIT=$MIRROR_COMMIT"',
@@ -603,7 +607,6 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'LOCAL_HEAD=$(g_ws rev-parse -q --verify HEAD 2>/dev/null || true)',
     'mirror_to_scope || exit 1',
     `PULL_HEAD=$(g_net rev-parse --verify "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null) || { echo "Could not resolve the branch tip after sync."; exit 1; }`,
-    'if [ -n "$LOCAL_HEAD" ]; then g_ws symbolic-ref HEAD "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null || true; fi',
     // Never overwrite untracked ignored local files (including file/directory ancestor/descendant collisions
     // and filenames with quotes or non-UTF-8 bytes) by comparing raw NUL-delimited Git path lists.
     'CAPGO_IGNORED="$GIT_BASE/.capgo-ignored-$SCOPE_KEY"; CAPGO_TARGETS="$GIT_BASE/.capgo-target-files-$SCOPE_KEY"',
@@ -684,8 +687,12 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '    g_ws update-index -q --refresh 2>/dev/null || { restore_prev; exit 1; }',
     '  fi',
     'fi',
+    // The merge above starts from the commit HEAD points to, even when HEAD is detached or on another local branch.
+    // Move the saved branch only now that HEAD holds both the local commits and the remote tip.
+    'PULLED_COMMIT=$(g_ws rev-parse --verify HEAD) || { restore_prev; exit 1; }',
+    'attach_scope_branch "$PULLED_COMMIT" || { restore_prev; echo "Could not reattach the workspace to $CAPGO_GIT_BRANCH. Local commits were kept."; exit 1; }',
     'mark_active',
-    'capgo_sync_line "COMMIT=$(g_ws rev-parse HEAD)"',
+    'capgo_sync_line "COMMIT=$PULLED_COMMIT"',
   ].join('\n')
 }
 

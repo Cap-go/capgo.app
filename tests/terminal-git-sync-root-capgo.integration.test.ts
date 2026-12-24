@@ -324,6 +324,138 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: result.commit })
   })
 
+  const scopeGit = (scope: string, ws: string, ...args: string[]) =>
+    runGit(['--git-dir', scope, '--work-tree', ws, '-c', 'user.name=Local', '-c', 'user.email=local@example.com', ...args]).trim()
+
+  /** Commits local.txt on a detached HEAD or on another local branch; the saved branch ref does not move. */
+  function commitAwayFromBranch(scope: string, ws: string, mode: string) {
+    scopeGit(scope, ws, 'checkout', '-q', ...(mode === 'detached' ? ['--detach'] : ['-b', 'local']))
+    writeFileSync(join(ws, 'local.txt'), 'local')
+    scopeGit(scope, ws, 'add', 'local.txt')
+    scopeGit(scope, ws, 'commit', '-q', '-m', 'local work')
+    return scopeGit(scope, ws, 'rev-parse', 'HEAD')
+  }
+
+  function expectAttachedAndClean(scope: string, ws: string, commit: string | undefined) {
+    expect(readFileSync(join(scope, 'HEAD'), 'utf8').trim()).toBe('ref: refs/heads/main')
+    expect(scopeGit(scope, ws, 'rev-parse', 'refs/heads/main')).toBe(commit)
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+  }
+
+  const pullHeadCases = ['detached', 'switched'].flatMap(mode => [false, true].flatMap(switchBranch => [false, true].map(remoteMoved => ({ mode, switchBranch, remoteMoved }))))
+
+  it.each(pullHeadCases)('pull keeps a local commit on a $mode HEAD (switch branch: $switchBranch, remote moved: $remoteMoved)', ({ mode, switchBranch, remoteMoved }) => {
+    const remote = bareRemote(`pull-head-${mode}-${switchBranch}-${remoteMoved}`)
+    const seed = workspaceDir('pull-head-seed-')
+    writeFileSync(join(seed, 'base.txt'), 'v1')
+    expect(run('push', seed, remote)).toMatchObject({ ok: true })
+    const seedOther = workspaceDir('pull-head-other-')
+    writeFileSync(join(seedOther, 'other.txt'), 'other')
+    expect(run('push', seedOther, remote, 'other')).toMatchObject({ ok: true })
+    const ws = workspaceDir('pull-head-')
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true })
+    const scope = activeScopeDir(ws)
+    const local = commitAwayFromBranch(scope, ws, mode)
+    if (switchBranch) {
+      expect(run('pull', ws, remote, 'other')).toMatchObject({ ok: true })
+      expect(existsSync(join(ws, 'local.txt'))).toBe(false)
+    }
+    if (remoteMoved) {
+      writeFileSync(join(seed, 'base.txt'), 'v2')
+      expect(run('push', seed, remote)).toMatchObject({ ok: true })
+    }
+    const remoteTip = runGit(['--git-dir', remote, 'rev-parse', 'main']).trim()
+
+    const pulled = run('pull', ws, remote)
+    expect(pulled.ok, pulled.output).toBe(true)
+    expect(readFileSync(join(ws, 'local.txt'), 'utf8')).toBe('local')
+    expect(readFileSync(join(ws, 'base.txt'), 'utf8')).toBe(remoteMoved ? 'v2' : 'v1')
+    expect(existsSync(join(ws, 'other.txt'))).toBe(false)
+    if (!remoteMoved)
+      expect(pulled.commit).toBe(local)
+    expectAttachedAndClean(scope, ws, pulled.commit)
+    // merge-base --is-ancestor throws when the commit is not an ancestor.
+    scopeGit(scope, ws, 'merge-base', '--is-ancestor', local, 'HEAD')
+    scopeGit(scope, ws, 'merge-base', '--is-ancestor', remoteTip, 'HEAD')
+
+    const pushed = run('push', ws, remote)
+    expect(pushed).toMatchObject({ ok: true, commit: pulled.commit })
+    runGit(['--git-dir', remote, 'merge-base', '--is-ancestor', local, 'main'])
+  })
+
+  it.each([false, true])('pull reports the remote tip when a detached HEAD already equals it (switch branch: %s)', (switchBranch) => {
+    const remote = bareRemote(`pull-tip-${switchBranch}`)
+    const seed = workspaceDir('pull-tip-seed-')
+    writeFileSync(join(seed, 'base.txt'), 'v1')
+    expect(run('push', seed, remote)).toMatchObject({ ok: true })
+    const seedOther = workspaceDir('pull-tip-other-')
+    writeFileSync(join(seedOther, 'other.txt'), 'other')
+    expect(run('push', seedOther, remote, 'other')).toMatchObject({ ok: true })
+    const ws = workspaceDir('pull-tip-')
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true })
+    const scope = activeScopeDir(ws)
+    const local = commitAwayFromBranch(scope, ws, 'detached')
+    runGit(['--git-dir', scope, 'push', '-q', remote, `${local}:refs/heads/main`])
+    if (switchBranch)
+      expect(run('pull', ws, remote, 'other')).toMatchObject({ ok: true })
+
+    const pulled = run('pull', ws, remote)
+    expect(pulled.ok, pulled.output).toBe(true)
+    expect(pulled.commit).toBe(local)
+    expect(readFileSync(join(ws, 'local.txt'), 'utf8')).toBe('local')
+    expectAttachedAndClean(scope, ws, local)
+  })
+
+  it('pull keeps both sides when the saved branch has its own local commit', () => {
+    const remote = bareRemote('pull-both')
+    const ws = workspaceDir('pull-both-')
+    writeFileSync(join(ws, 'base.txt'), 'v1')
+    const base = run('push', ws, remote)
+    expect(base.ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    writeFileSync(join(ws, 'saved.txt'), 'saved')
+    scopeGit(scope, ws, 'add', 'saved.txt')
+    scopeGit(scope, ws, 'commit', '-q', '-m', 'saved branch work')
+    const saved = scopeGit(scope, ws, 'rev-parse', 'HEAD')
+    scopeGit(scope, ws, 'checkout', '-q', '--detach', base.commit!)
+    const local = commitAwayFromBranch(scope, ws, 'detached')
+
+    const pulled = run('pull', ws, remote)
+    expect(pulled).toMatchObject({ ok: true, commit: local })
+    expect(pulled.output).toContain('Both were kept')
+    expect(scopeGit(scope, ws, 'rev-parse', 'HEAD')).toBe(local)
+    expect(scopeGit(scope, ws, 'rev-parse', 'refs/heads/main')).toBe(saved)
+    expect(readFileSync(join(ws, 'local.txt'), 'utf8')).toBe('local')
+  })
+
+  it('pull reports a failed reattach, restores the previous branch and keeps the local commit', () => {
+    const remote = bareRemote('pull-reattach-fail')
+    const ws = workspaceDir('pull-reattach-')
+    writeFileSync(join(ws, 'base.txt'), 'v1')
+    expect(run('push', ws, remote)).toMatchObject({ ok: true })
+    const seedOther = workspaceDir('pull-reattach-other-')
+    writeFileSync(join(seedOther, 'other.txt'), 'other')
+    expect(run('push', seedOther, remote, 'other')).toMatchObject({ ok: true })
+    const scope = activeScopeDir(ws)
+    const local = commitAwayFromBranch(scope, ws, 'detached')
+    expect(run('pull', ws, remote, 'other')).toMatchObject({ ok: true })
+
+    const script = buildGitSyncScript('pull')
+    const failing = script.replace('g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" "$1" &&', 'false &&')
+    expect(failing).not.toBe(script)
+    const failed = run('pull', ws, remote, 'main', undefined, failing)
+    expect(failed.ok).toBe(false)
+    expect(failed.output).toContain('Could not reattach')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
+    expect(existsSync(join(ws, 'local.txt'))).toBe(false)
+    expect(existsSync(join(gitDir(ws), '.switch-in-progress'))).toBe(false)
+    expect(readFileSync(join(scope, 'HEAD'), 'utf8').trim()).toBe(local)
+
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: local })
+    expect(readFileSync(join(ws, 'local.txt'), 'utf8')).toBe('local')
+    expectAttachedAndClean(scope, ws, local)
+  })
+
   it.each(['main', 'feature'])('rejects a HEAD switched after the commit on %s', (branch) => {
     const remote = bareRemote(`head-after-commit-${branch}`)
     const ws = workspaceDir('head-after-')
