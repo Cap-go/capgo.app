@@ -299,6 +299,143 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(runGit(['--git-dir', repoA, 'rev-parse', 'main']).trim()).toBe(original.commit)
   })
 
+  it.each(['detached', 'switched'])('publishes the new commit from a %s HEAD and reattaches the branch', (mode) => {
+    const remote = bareRemote(`head-${mode}`)
+    const ws = workspaceDir('head-')
+    writeFileSync(join(ws, 'file'), 'original')
+    const original = run('push', ws, remote)
+    expect(original.ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    if (mode === 'detached') {
+      writeFileSync(join(scope, 'HEAD'), `${original.commit}\n`)
+    }
+    else {
+      runGit(['--git-dir', scope, 'update-ref', 'refs/heads/local', original.commit!])
+      runGit(['--git-dir', scope, 'symbolic-ref', 'HEAD', 'refs/heads/local'])
+    }
+    writeFileSync(join(ws, 'file'), 'changed')
+    const result = run('push', ws, remote)
+    expect(result.ok, result.output).toBe(true)
+    expect(result.commit).not.toBe(original.commit)
+    expect(runGit(['--git-dir', remote, 'rev-parse', 'main']).trim()).toBe(result.commit)
+    expect(runGit(['--git-dir', remote, 'rev-parse', 'main^']).trim()).toBe(original.commit)
+    expect(runGit(['--git-dir', remote, 'show', 'main:file'])).toBe('changed')
+    expect(readFileSync(join(scope, 'HEAD'), 'utf8').trim()).toBe('ref: refs/heads/main')
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: result.commit })
+  })
+
+  it.each(['main', 'feature'])('rejects a HEAD switched after the commit on %s', (branch) => {
+    const remote = bareRemote(`head-after-commit-${branch}`)
+    const ws = workspaceDir('head-after-')
+    writeFileSync(join(ws, 'file'), 'original')
+    const original = run('push', ws, remote)
+    expect(original.ok).toBe(true)
+    writeFileSync(join(ws, 'file'), 'changed')
+    const raced = buildGitSyncScript('push').replace(
+      '\nscope_to_mirror ||',
+      '\ng_ws update-ref refs/heads/local HEAD^ && g_ws symbolic-ref HEAD refs/heads/local || exit 1; echo SWITCHED_AFTER_COMMIT\nscope_to_mirror ||',
+    )
+    const result = run('push', ws, remote, branch, 'changed', raced)
+    expect(result.output).toContain('SWITCHED_AFTER_COMMIT')
+    expect(result.output).toContain('HEAD changed')
+    expect(result.ok).toBe(false)
+    expect(runGit(['--git-dir', remote, 'for-each-ref', '--format=%(refname) %(objectname)']).trim()).toBe(`refs/heads/main ${original.commit}`)
+  })
+
+  it('retries an unfinished first push but keeps the guard once the mirror has a commit', () => {
+    const repoA = bareRemote('unfinished-a')
+    const ws = workspaceDir('unfinished-')
+    writeFileSync(join(ws, 'file'), 'content')
+    expect(run('push', ws, repoA).ok).toBe(true)
+    const killBefore = (line: string) => {
+      const script = buildGitSyncScript('push')
+      expect(script.split(line)).toHaveLength(2)
+      return script.replace(line, () => `\nkill -9 $$${line}`)
+    }
+
+    const repoB = bareRemote('unfinished-b')
+    const scopeB = join(gitDir(ws), 'scopes', scopeKey(repoB, 'main'))
+    expect(run('push', ws, repoB, 'main', 'first', killBefore('\ng_ws add -A ||')).ok).toBe(false)
+    expect(existsSync(scopeB)).toBe(true)
+    expect(run('pull', ws, repoB)).toMatchObject({ status: 'remote_empty' })
+    const retried = run('push', ws, repoB)
+    expect(retried.ok, retried.output).toBe(true)
+    expect(run('pull', ws, repoA).ok).toBe(true)
+    // Established now: missing sandbox HEAD and mirror must not reopen the first-push path.
+    rmSync(join(scopeB, 'HEAD'))
+    rmSync(join(gitDir(ws), 'mirrors', scopeKey(repoB, 'main')), { recursive: true })
+    expect(run('push', ws, repoB).output).toContain('cached repository')
+
+    const repoC = bareRemote('unfinished-c')
+    expect(run('push', ws, repoC, 'main', 'first', killBefore('\nif [ "$CREATED_FROM_PREV" = "1" ]; then\n  push_out')).ok).toBe(false)
+    rmSync(join(gitDir(ws), 'scopes', scopeKey(repoC, 'main'), 'HEAD'))
+    expect(run('push', ws, repoC).output).toContain('cached repository')
+  })
+
+  it('keeps the switch journal when the previous scope cannot be restored', () => {
+    const remote = bareRemote('journal-kept')
+    const seed = workspaceDir('journal-seed-')
+    writeFileSync(join(seed, 'other.txt'), 'other')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const ws = workspaceDir('journal-kept-')
+    writeFileSync(join(ws, 'main.txt'), 'main')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const mainScope = activeScopeDir(ws)
+    const journal = join(gitDir(ws), '.switch-in-progress')
+    const savedHead = join(root, 'journal-saved-head')
+    // The previous HEAD disappears after pruning, then the checkout fails.
+    const raced = buildGitSyncScript('pull').replace(
+      '\n  g_ws checkout -q --no-overwrite-ignore',
+      () => `\n  mv "$PREV_DIR/HEAD" '${savedHead}'; echo HEAD_REMOVED; false`,
+    )
+    const failed = run('pull', ws, remote, 'other', undefined, raced)
+    expect(failed.output).toContain('HEAD_REMOVED')
+    expect(failed.ok).toBe(false)
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+    expect(existsSync(journal)).toBe(true)
+    expect(runRepair(ws).status).toBe(1)
+    expect(run('pull', ws, remote, 'other').ok).toBe(false)
+    expect(existsSync(journal)).toBe(true)
+    renameSync(savedHead, join(mainScope, 'HEAD'))
+    const repaired = runRepair(ws)
+    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(existsSync(journal)).toBe(false)
+  })
+
+  it('never deletes cached state that a failed branch creation did not create', () => {
+    const remote = bareRemote('cleanup-owned')
+    const ws = workspaceDir('cleanup-owned-')
+    writeFileSync(join(ws, 'file'), 'main')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const breakPush = buildGitSyncScript('push').replaceAll('push_out=$(g_net push', () => 'push_out=$(echo FORCED_PUSH_FAILURE; false')
+
+    // An established target stays cached even if its HEAD is missing and the remote branch is gone.
+    expect(run('push', ws, remote, 'feature').ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    const mirror = activeMirrorDir(ws)
+    expect(run('pull', ws, remote).ok).toBe(true)
+    runGit(['--git-dir', remote, 'branch', '-D', 'feature'])
+    rmSync(join(scope, 'HEAD'))
+    const blocked = run('push', ws, remote, 'feature', 'retry', breakPush)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.output).toContain('local history')
+    expect(existsSync(join(scope, 'objects'))).toBe(true)
+    expect(runGit(['--git-dir', mirror, 'rev-parse', '--verify', 'refs/heads/feature']).trim()).toMatch(/^[0-9a-f]{40}$/)
+
+    // A mirror left by a pull probe survives a failed creation without the attempted ref, so a retry works.
+    expect(run('pull', ws, remote, 'fresh')).toMatchObject({ status: 'branch_missing' })
+    const freshMirror = join(gitDir(ws), 'mirrors', scopeKey(remote, 'fresh'))
+    const failed = run('push', ws, remote, 'fresh', 'fresh', breakPush)
+    expect(failed.output).toContain('FORCED_PUSH_FAILURE')
+    expect(failed.ok).toBe(false)
+    expect(existsSync(join(gitDir(ws), 'scopes', scopeKey(remote, 'fresh')))).toBe(false)
+    expect(existsSync(freshMirror)).toBe(true)
+    expect(runGit(['--git-dir', freshMirror, 'for-each-ref']).trim()).toBe('')
+    const retried = run('push', ws, remote, 'fresh')
+    expect(retried.ok, retried.output).toBe(true)
+  })
+
   it('does not delete the previous scope when seeding a new branch fails mid-bundle', () => {
     const branchRemote = bareRemote('bundle-fail')
     const probeRemote = bareRemote('bundle-fail-probe')
