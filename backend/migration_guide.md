@@ -37,7 +37,7 @@ Start GoTrue (`--auth`) before the first `db:provision`: GoTrue creates its `aut
 and a database provisioned without it gets stand-in tables that GoTrue's migrations cannot build on.
 If that happened, start again from a fresh database with `bun run reset`.
 
-If you run any direct `bunx supabase` CLI command (such as `migration list`, `migration repair`, or `db push`), pass `--workdir` with the same temporary `supabase -> backend` symlink shown in step 1.
+`supabase migration new` works with the symlink in step 1. For direct `bunx supabase` CLI commands that read `config.toml` (such as `migration list`, `migration repair`, or `db push`), copy `config.toml`, `migrations`, and `templates` (plus `.temp` if linked) into a real `$workdir/supabase` directory instead of symlinking it: Supabase CLI v3 rejects `content_path` entries that resolve outside `--workdir`.
 
 
 4. **Commit and Push:**
