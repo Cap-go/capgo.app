@@ -460,7 +460,10 @@ async function refreshStaleBindings() {
           binding.suspendedRole = pendingAppBindings.value[binding.app_id] ?? null
           delete pendingAppBindings.value[binding.app_id]
         }
-        else if (binding.suspendedRole !== null) {
+        else if (binding.suspendedRole === null) {
+          // Operator removed this app while the binding was stale; keep it out of Save.
+        }
+        else {
           pendingAppBindings.value[binding.app_id] ??= binding.suspendedRole ?? binding.role_name
         }
       }

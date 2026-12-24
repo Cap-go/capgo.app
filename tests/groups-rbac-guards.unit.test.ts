@@ -264,6 +264,16 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(document.querySelector('#group-app-role-valid')).toBeNull()
   })
 
+  it('restores the server app role when a binding was stale on load and becomes valid on refresh', async () => {
+    const { stale } = await mountGroupWithBindings()
+    expect(document.querySelector('#group-app-role-app')).toBeNull()
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: stale.filter(id => id !== 'app'), error: null })
+    document.querySelector<HTMLButtonElement>('[data-test="refresh-table"]')!.click()
+    await settle()
+    expect(document.querySelector('[data-test="remove-stale-app"]')).toBeNull()
+    expect((document.getElementById('group-app-role-app') as HTMLSelectElement)?.value).toBe('app_reader')
+  })
+
   it('suspends pending edits while stale and restores recovered roles on refresh', async () => {
     const { stale } = await mountGroupWithBindings()
     const roleSelect = (id: string) => document.getElementById(`group-app-role-${id}`) as HTMLSelectElement | null
