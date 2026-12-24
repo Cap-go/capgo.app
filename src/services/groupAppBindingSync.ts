@@ -4,6 +4,11 @@ export interface GroupAppBindingRow {
   role_name?: string
 }
 
+interface GroupAppBindingState extends GroupAppBindingRow {
+  role_id: string
+  stale: boolean
+}
+
 export interface GroupAppBindingOps<T extends GroupAppBindingRow = GroupAppBindingRow> {
   upsert: (appId: string, roleName: string) => Promise<void>
   remove: (binding: T) => Promise<void>
@@ -102,6 +107,20 @@ export function hasConcurrentGroupBindingDrift(params: {
   }
 
   return false
+}
+
+/**
+ * Strict comparison for reloads that follow no app write: any other operator's
+ * change counts, also under a pending edit. A binding that only became stale or
+ * live again is the same grant, and a stale one that is gone was not editable.
+ */
+export function groupAppBindingsReplaced(
+  before: readonly GroupAppBindingState[],
+  after: readonly GroupAppBindingState[],
+): boolean {
+  const missingFrom = (rows: readonly GroupAppBindingState[]) => (binding: GroupAppBindingState) =>
+    !binding.stale && !rows.some(row => row.id === binding.id && row.role_id === binding.role_id)
+  return before.some(missingFrom(after)) || after.some(missingFrom(before))
 }
 
 /** True when a failed post-save refresh may still mark the visible group page stale. */

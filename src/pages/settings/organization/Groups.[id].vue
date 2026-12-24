@@ -20,7 +20,7 @@ import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
 import { getCapgoApiErrorName, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
-import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
+import { assertRoleBindingWritten, groupAppBindingsReplaced, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -115,7 +115,7 @@ const bindingsStale = ref(false)
 const staleLookupFailed = ref(false)
 // The lookup failed and some app role could not be verified: the app editor stays closed.
 const appBindingsUnresolved = ref(false)
-// Selections a failed app sync left unsaved, which a reload must not drop.
+// The operator changed the app selections, which a reload must not drop.
 const unsavedAppEdits = ref(false)
 const showAppDropdown = ref(false)
 let loadGeneration = 0
@@ -452,6 +452,24 @@ async function staleBindingIds(id: string) {
   return new Set(data)
 }
 
+// Suspends the pending role of an app binding that became stale, and restores it
+// when the binding is live again, so Save never takes it for a removal.
+function setBindingStale(binding: RoleBinding, stale: boolean) {
+  const wasStale = binding.stale
+  binding.stale = stale
+  if (binding.scope_type !== 'app' || !binding.app_id || wasStale === stale)
+    return
+
+  if (stale) {
+    // null records an explicit removal. Initially stale roles have no pending edit.
+    binding.suspendedRole = pendingAppBindings.value[binding.app_id] ?? null
+    delete pendingAppBindings.value[binding.app_id]
+  }
+  else if (binding.suspendedRole !== null) {
+    pendingAppBindings.value[binding.app_id] ??= binding.suspendedRole ?? binding.role_name
+  }
+}
+
 let staleRefreshSequence = 0
 async function refreshStaleBindings() {
   const sequence = ++staleRefreshSequence
@@ -459,24 +477,8 @@ async function refreshStaleBindings() {
   try {
     const stale = await staleBindingIds(groupId.value)
     if (sequence === staleRefreshSequence && bindings === roleBindings.value) {
-      for (const binding of bindings) {
-        const wasStale = binding.stale
-        binding.stale = stale.has(binding.id)
-        if (binding.scope_type !== 'app' || !binding.app_id || wasStale === binding.stale)
-          continue
-
-        if (binding.stale) {
-          // null records an explicit removal. Initially stale roles have no pending edit.
-          binding.suspendedRole = pendingAppBindings.value[binding.app_id] ?? null
-          delete pendingAppBindings.value[binding.app_id]
-        }
-        else if (binding.suspendedRole === null) {
-          // Operator removed this app while the binding was stale; keep it out of Save.
-        }
-        else {
-          pendingAppBindings.value[binding.app_id] ??= binding.suspendedRole ?? binding.role_name
-        }
-      }
+      for (const binding of bindings)
+        setBindingStale(binding, stale.has(binding.id))
     }
   }
   catch (error) {
@@ -509,11 +511,11 @@ async function removeStaleBinding(binding: RoleBinding) {
     if (generation !== loadGeneration)
       return
     if (!stale.has(binding.id)) {
-      await loadAll()
-      toast.warning(t('group-bindings-changed-refreshed'))
+      await reloadAfterRefusedRemoval(binding)
       return
     }
-    const { error } = await invokeCapgoApi(`private/role_bindings/${binding.id}?stale_only=true`, { method: 'DELETE' })
+    // A server without this path refuses the request instead of deleting a live grant.
+    const { error } = await invokeCapgoApi(`private/role_bindings/${binding.id}/stale`, { method: 'DELETE' })
     if (error)
       throw error
     if (generation === loadGeneration) {
@@ -526,17 +528,28 @@ async function removeStaleBinding(binding: RoleBinding) {
     const notStale = await getCapgoApiErrorName(error) === 'role_binding_not_stale'
     if (generation !== loadGeneration)
       return
-    if (notStale) {
-      await loadAll()
-      toast.warning(t('group-bindings-changed-refreshed'))
-    }
-    else {
+    if (notStale)
+      await reloadAfterRefusedRemoval(binding)
+    else
       toast.error(t('error-removing-role'))
-    }
   }
   finally {
     isSaving.value = false
   }
+}
+
+async function reloadAfterRefusedRemoval(binding: RoleBinding) {
+  if (!group.value)
+    return
+  const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id }
+  const generation = loadGeneration
+  const refreshed = await reloadBindings(target, async () => {
+    // The app can have come back to this organization since the page loaded.
+    if (binding.scope_type === 'app')
+      await fetchApps(target.org_id, generation)
+  })
+  if (refreshed && generation === loadGeneration)
+    toast.warning(t('group-bindings-changed-refreshed'))
 }
 
 // Without the stale lookup, an app role is still known to be live when this
@@ -734,6 +747,7 @@ function getRoleIdByName(roleName: string) {
 }
 
 function toggleApp(appId: string) {
+  unsavedAppEdits.value = true
   if (appId in pendingAppBindings.value) {
     const updated = { ...pendingAppBindings.value }
     delete updated[appId]
@@ -745,6 +759,7 @@ function toggleApp(appId: string) {
 }
 
 function setAppRole(appId: string, roleName: string) {
+  unsavedAppEdits.value = true
   pendingAppBindings.value = { ...pendingAppBindings.value, [appId]: roleName }
 }
 
@@ -1067,7 +1082,7 @@ async function syncAppBindings(
   await refreshAfterSave(target, () => reconcileRoleBindings(target, false))
 }
 
-async function refreshAfterSave(target: SaveTarget, refresh: () => Promise<void>) {
+async function refreshAfterSave(target: SaveTarget, refresh: () => Promise<unknown>) {
   const generation = loadGeneration
   try {
     await refresh()
@@ -1096,53 +1111,71 @@ async function reconcileRoleBindings(target: SaveTarget, keepPending: boolean) {
 }
 
 // Reloads the bindings under unsaved edits. Edits never stay on top of another
-// operator's change: the form is then reset to what the server holds now.
+// operator's change: the form is then reset to what the server holds now, and
+// the result is false.
 async function reloadKeepingEdits(target: SaveTarget, expectedOrgRole: string) {
   const generation = loadGeneration
   // While app roles are unresolved the empty selection is a placeholder, not an edit.
   const keepApps = !appBindingsUnresolved.value || unsavedAppEdits.value
-  const snapshotApps = keepApps ? groupAppBindings.value : []
+  const appRows = () => groupBindings.value.filter(binding => binding.scope_type === 'app')
+  const previous = appRows()
   await reconcileRoleBindings(target, true)
   if (group.value?.id !== target.id || groupId.value !== target.id || generation !== loadGeneration)
-    return
+    return false
 
-  if (hasConcurrentGroupBindingDrift({
-    snapshotOrgRole: expectedOrgRole,
-    selectedOrgRole: expectedOrgRole,
-    refreshedOrgRole: groupOrgBinding.value?.role_name ?? '',
-    snapshotApps,
-    refreshedApps: keepApps ? groupAppBindings.value : [],
-    pending: pendingAppBindings.value,
-  })) {
+  if (
+    (groupOrgBinding.value?.role_name ?? '') !== expectedOrgRole
+    || (keepApps && groupAppBindingsReplaced(previous, appRows()))
+  ) {
     resetRoleForm()
     toast.error(t('group-bindings-changed-refreshed'))
+    return false
   }
-  else if (!keepApps) {
+
+  if (!keepApps) {
     resetPendingAppBindings()
+    return true
   }
+  for (const binding of appRows()) {
+    const known = previous.find(row => row.id === binding.id)
+    if (!known)
+      continue
+    const stale = binding.stale
+    binding.stale = known.stale
+    binding.suspendedRole = known.suspendedRole
+    // An unresolved lookup says nothing new about this binding.
+    if (!appBindingsUnresolved.value)
+      setBindingStale(binding, stale)
+  }
+  return true
+}
+
+// Returns whether the bindings were reloaded with the operator's edits in place.
+// Every other outcome has already been reported.
+async function reloadBindings(target: SaveTarget, before?: () => Promise<void>) {
+  const generation = loadGeneration
+  try {
+    await before?.()
+    // Bindings known to be outdated cannot be compared with the server.
+    if (!bindingsStale.value)
+      return await reloadKeepingEdits(target, groupOrgBinding.value?.role_name ?? '')
+    await refreshAfterConflict(target)
+  }
+  catch (error) {
+    console.error('Error reloading role bindings:', error)
+    if (generation === loadGeneration)
+      toast.error(t('error-fetching-role-bindings'))
+  }
+  return false
 }
 
 async function retryRoleBindings() {
   if (isSaving.value || !group.value)
     return
   const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id }
-  const generation = loadGeneration
   isSaving.value = true
-  try {
-    // Bindings known to be outdated cannot be compared with the server.
-    if (bindingsStale.value)
-      await refreshAfterConflict(target)
-    else
-      await reloadKeepingEdits(target, groupOrgBinding.value?.role_name ?? '')
-  }
-  catch (error) {
-    console.error('Error retrying role bindings:', error)
-    if (generation === loadGeneration)
-      toast.error(t('error-fetching-role-bindings'))
-  }
-  finally {
-    isSaving.value = false
-  }
+  await reloadBindings(target)
+  isSaving.value = false
 }
 
 function openAddMembersModal() {

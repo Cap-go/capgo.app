@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
+import { assertRoleBindingWritten, groupAppBindingsReplaced, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
 
 describe('syncGroupAppBindingChanges', () => {
   it('runs grants before removals', async () => {
@@ -154,5 +154,23 @@ describe('hasConcurrentGroupBindingDrift', () => {
       refreshedApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
       pending: {},
     })).toBe(false)
+  })
+})
+
+describe('groupAppBindingsReplaced', () => {
+  const live = { id: 'b-a', app_id: 'app-a', role_id: 'r-1', stale: false }
+  const stale = { ...live, stale: true }
+
+  it.each([
+    ['same grant', [live], [live], false],
+    ['became stale', [live], [stale], false],
+    ['live again', [stale], [live], false],
+    ['stale binding gone', [stale], [], false],
+    ['role changed', [live], [{ ...live, role_id: 'r-2' }], true],
+    ['binding recreated', [live], [{ ...live, id: 'b-b' }], true],
+    ['removed', [live], [], true],
+    ['added', [], [live], true],
+  ])('%s', (_name, before, after, expected) => {
+    expect(groupAppBindingsReplaced(before, after)).toBe(expected)
   })
 })

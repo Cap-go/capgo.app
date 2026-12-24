@@ -265,7 +265,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
   })
 
   // A group with an organization role and one app role, backed by writable rows.
-  async function mountEditableGroup(ownedApps: string[]) {
+  async function mountEditableGroup(ownedApps: string[], extraRows: { id: string, scope_type: string, app_id: string | null, role: string }[] = []) {
     const groupId = route.params.id
     const server = {
       ownedApps,
@@ -274,6 +274,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       rows: [
         { id: 'b-org', scope_type: 'org', app_id: null, role: 'org_member' },
         { id: 'b-app', scope_type: 'app', app_id: 'app-1', role: 'app_reader' },
+        ...extraRows,
       ] as { id: string, scope_type: string, app_id: string | null, role: string }[],
     }
     const roles = ['org_member', 'org_billing_admin', 'app_reader', 'app_developer']
@@ -388,6 +389,41 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       expect(server.writes).toEqual(['update b-app app_developer'])
     })
 
+    it.each([
+      ['role', { id: 'b-app', role: 'app_developer' }],
+      ['binding', { id: 'b-app-2', role: 'app_reader' }],
+    ])('resets a pending app removal when Retry finds the %s replaced by someone else', async (_name, replacement) => {
+      const server = await mountEditableGroup(['app-1'])
+      await click('#group-app-role-app-1 ~ button')
+      expect(appRoleSelect()).toBeNull()
+      Object.assign(server.rows[1], replacement)
+      mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+      await click('[data-test="group-bindings-error"] button')
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+      expect(appRoleSelect()?.value).toBe(replacement.role)
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual([])
+    })
+
+    it('keeps an app edit when Retry leaves the app roles unresolved', async () => {
+      const server = await mountEditableGroup(['app-1'])
+      const select = appRoleSelect()!
+      select.value = 'app_developer'
+      select.dispatchEvent(new Event('change'))
+      server.ownedApps = []
+      const retry = '[data-test="group-bindings-error"] button'
+      await click(retry)
+      expect(appRoleSelect()).toBeNull()
+      await click('button.d-btn-primary')
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['group-app-roles-not-saved'])
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+      mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+      await click(retry)
+      expect(appRoleSelect()?.value).toBe('app_developer')
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual(['update b-app app_developer'])
+    })
+
     it('retries in the page without dropping an unsaved organization role', async () => {
       const server = await mountEditableGroup([])
       await chooseOrgRole('org_billing_admin')
@@ -422,6 +458,35 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(document.querySelector('[data-test="remove-stale-bundle"]')).toBeTruthy()
     expect(mocks.toastWarning).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
     expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it.each(['recheck', 'delete'])('keeps every pending edit when the %s finds a binding live again', async (step) => {
+    mocks.invokeCapgoApi.mockResolvedValue({ data: ['b-back'], error: null })
+    const server = await mountEditableGroup(['app-1', 'app-2'], [{ id: 'b-back', scope_type: 'app', app_id: 'app-2', role: 'app_developer' }])
+    const name = document.querySelector<HTMLInputElement>('#group-edit-name')!
+    name.value = 'Renamed'
+    name.dispatchEvent(new Event('input'))
+    await chooseOrgRole('org_billing_admin')
+    await click('#group-app-role-app-1 ~ button')
+
+    if (step === 'delete') {
+      mocks.invokeCapgoApi
+        .mockResolvedValueOnce({ data: ['b-back'], error: null })
+        .mockResolvedValueOnce({ data: null, error: { apiError: 'role_binding_not_stale' } })
+    }
+    mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+    await click('[data-test="remove-stale-b-back"]')
+    expect(mocks.toastWarning).toHaveBeenCalledExactlyOnceWith(messages['group-bindings-changed-refreshed'])
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-test="remove-stale-b-back"]')).toBeNull()
+    expect(name.isConnected && name.value).toBe('Renamed')
+    expect(checkedOrgRole()).toBe('org_billing_admin')
+    expect(appRoleSelect()).toBeNull()
+    expect((document.getElementById('group-app-role-app-2') as HTMLSelectElement | null)?.value).toBe('app_developer')
+
+    // The binding that came back is not taken for a removal.
+    await click('button.d-btn-primary')
+    expect(server.writes).toEqual(['update b-org org_billing_admin', 'delete b-app'])
   })
 
   it('does not report a failed stale lookup after the group changes', async () => {
@@ -524,7 +589,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       expect(document.body.textContent).toContain(`${id} reader`)
       button(id)!.click()
       await settle()
-      expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith(`private/role_bindings/${id}?stale_only=true`, { method: 'DELETE' })
+      expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith(`private/role_bindings/${id}/stale`, { method: 'DELETE' })
       expect(button(id)).toBeNull()
     }
     expect(document.body.textContent).not.toContain(messages['stale-group-roles'])

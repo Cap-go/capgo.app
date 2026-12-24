@@ -1235,9 +1235,15 @@ app.patch(
 )
 
 // DELETE /private/role_bindings/:binding_id - Remove a role
-app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bindingIdParamSchema, invalidBindingIdHook), roleBindingsBillingGate, async (c) => {
-  const { binding_id: bindingId } = c.req.valid('param')
+app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bindingIdParamSchema, invalidBindingIdHook), roleBindingsBillingGate, c =>
+  removeRoleBinding(c, c.req.valid('param').binding_id, false))
 
+// DELETE /private/role_bindings/:binding_id/stale - Remove a group role only while its scope is stale.
+// A path rather than a query flag: a version without it answers 404 instead of deleting a live role.
+app.delete('/:binding_id/stale', requireAuthMfaAndGuardLimitedKeys, validateParam(bindingIdParamSchema, invalidBindingIdHook), roleBindingsBillingGate, c =>
+  removeRoleBinding(c, c.req.valid('param').binding_id, true))
+
+async function removeRoleBinding(c: Context<MiddlewareKeyVariables>, bindingId: string, staleOnly: boolean) {
   const auth = c.get('auth')!
 
   let pgClient
@@ -1268,7 +1274,7 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
 
       // Serialize with transfer_app until both the scope check and delete commit.
       const app = binding.app_id ? await lockRoleBindingApp.run(tx, { appId: binding.app_id }) : null
-      if (c.req.query('stale_only') === 'true') {
+      if (staleOnly) {
         const scopes = binding.principal_type === 'group' && binding.org_id
           ? await listActiveGroupRoleBindingScopes.run(tx, {
               groupId: binding.principal_id,
@@ -1335,4 +1341,4 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
       await closeClient(c, pgClient)
     }
   }
-})
+}
