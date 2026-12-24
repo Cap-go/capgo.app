@@ -418,6 +418,36 @@ describe('/private/groups member permission containment', () => {
       throw error
   })
 
+  it('requires a bundle binding to resolve under its own app before adding members', async () => {
+    const appId = `com.test.bundle.${containmentFixtureId}`
+    const scopedGroup = randomUUID()
+    await executeSQL(`INSERT INTO public.apps (app_id, name, icon_url, owner_org)
+      VALUES ($1, 'Bundle app', '', $3), ($2, 'Other app', '', $3)`, [appId, `${appId}.other`, containmentOrgId])
+    await executeSQL(`INSERT INTO public.groups (id, org_id, name, created_by)
+      VALUES ($1, $2, 'Bundle readers', $3)`, [scopedGroup, containmentOrgId, USER_ID])
+    await executeSQL(`WITH bundle AS (
+      INSERT INTO public.app_versions (app_id, name, owner_org, user_id, storage_provider, deleted)
+      VALUES ($1, '1.0.0', $2, $3, 'r2', false) RETURNING id
+    )
+    INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, granted_by, is_direct)
+    SELECT 'group', $4, roles.id, 'bundle', apps.owner_org, apps.id, bundle.id, $3, true
+    FROM bundle CROSS JOIN public.apps JOIN public.roles ON roles.name = 'bundle_reader'
+    WHERE apps.app_id = $5`, [appId, containmentOrgId, USER_ID, scopedGroup, `${appId}.other`])
+
+    const addMember = () => fetch(getEndpointUrl(`/private/groups/${scopedGroup}/members`), {
+      method: 'POST',
+      headers: { ...adminAuthHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: USER_ID_2 }),
+    })
+    const refused = await addMember()
+    expect(refused.status).toBe(403)
+    expect(await refused.json()).toMatchObject({ error: 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.' })
+
+    await executeSQL(`UPDATE public.role_bindings SET app_id = (SELECT id FROM public.apps WHERE app_id = $1)
+      WHERE principal_id = $2`, [appId, scopedGroup])
+    expect((await addMember()).status).toBe(200)
+  })
+
   it('checks a channel denial under an app role only for the affected caller', async () => {
     const appId = `com.test.group.${containmentFixtureId}`
     const scopedGroup = randomUUID()

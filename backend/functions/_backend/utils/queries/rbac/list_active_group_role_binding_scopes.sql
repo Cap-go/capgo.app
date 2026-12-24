@@ -4,6 +4,7 @@ SELECT
   role_bindings.scope_type,
   apps.app_id AS public_app_id,
   channels.id AS legacy_channel_id,
+  app_versions.id AS resolved_bundle_id,
   role_bindings.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
     AND public.group_role_has_channel_denial(
       role_bindings.role_id, role_bindings.org_id, role_bindings.app_id,
@@ -13,6 +14,10 @@ FROM public.role_bindings
 LEFT JOIN public.apps
   ON apps.id = role_bindings.app_id
   AND apps.owner_org = role_bindings.org_id
+LEFT JOIN public.app_versions
+  ON app_versions.id = role_bindings.bundle_id
+  AND app_versions.app_id = apps.app_id
+  AND app_versions.owner_org = role_bindings.org_id
 LEFT JOIN public.channels
   ON channels.rbac_id = role_bindings.channel_id
   AND channels.owner_org = role_bindings.org_id

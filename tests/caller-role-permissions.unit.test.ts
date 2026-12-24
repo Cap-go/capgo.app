@@ -11,12 +11,14 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
 }))
 
-const { callerHoldsAllGroupRolePermissions, callerHoldsAllRolePermissions } = await import('../backend/functions/_backend/utils/rbac.ts')
+const { getGroupRolePermissionError, callerHoldsAllRolePermissions } = await import('../backend/functions/_backend/utils/rbac.ts')
 
 it.each([
   { scope: 'channel', appId: 'com.example.app' },
   { scope: 'app', appId: null },
-])('denies group membership when the $scope binding cannot be resolved', async ({ scope, appId }) => {
+  { scope: 'bundle', appId: null },
+  { scope: 'bundle', appId: 'com.example.app' },
+])('denies group membership when the $scope binding cannot be resolved with app $appId', async ({ scope, appId }) => {
   const orgId = '00000000-0000-4000-8000-000000000333'
   const execute = vi.fn().mockResolvedValueOnce({
     rows: [{
@@ -25,16 +27,17 @@ it.each([
       scope_type: scope,
       public_app_id: appId,
       legacy_channel_id: null,
+      resolved_bundle_id: null,
       has_channel_denial: false,
     }],
-  })
+  }).mockResolvedValueOnce({ rows: [{ missing_permission: false }] })
 
-  await expect(callerHoldsAllGroupRolePermissions(
+  await expect(getGroupRolePermissionError(
     mockPgExecutor(execute) as any,
     '00000000-0000-4000-8000-000000000111',
     '00000000-0000-4000-8000-000000000222',
     orgId,
-  )).resolves.toBe(false)
+  )).resolves.toBe('This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.')
   expect(execute).toHaveBeenCalledTimes(1)
 })
 

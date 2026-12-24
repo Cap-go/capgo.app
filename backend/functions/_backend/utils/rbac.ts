@@ -794,23 +794,23 @@ export async function callerHoldsAllRolePermissions(
   return result.missing_permission !== true
 }
 
-/**
- * True when the caller holds every permission granted by each active role
- * binding on the group, at that binding's scope.
- */
-export async function callerHoldsAllGroupRolePermissions(
+export async function getGroupRolePermissionError(
   pgDb: ReturnType<typeof getPgExecutor>,
   callerUserId: string,
   groupId: string,
   orgId: string,
   callerApikey: string | null = null,
-): Promise<boolean> {
+): Promise<string | null> {
   const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId, orgId, callerUserId, callerApikey })
+  const permissionError = 'Cannot assign a role whose permissions exceed your own'
   for (const binding of bindings) {
-    if (binding.has_channel_denial || (binding.scope_type === 'app' && binding.public_app_id == null))
-      return false
-    if (binding.scope_type === 'channel' && (binding.public_app_id == null || binding.legacy_channel_id == null))
-      return false
+    if ((binding.scope_type === 'app' && binding.public_app_id == null)
+      || (binding.scope_type === 'bundle' && (binding.public_app_id == null || binding.resolved_bundle_id == null))
+      || (binding.scope_type === 'channel' && (binding.public_app_id == null || binding.legacy_channel_id == null))) {
+      return 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.'
+    }
+    if (binding.has_channel_denial)
+      return permissionError
 
     const holdsAll = await callerHoldsAllRolePermissions(
       pgDb,
@@ -824,9 +824,9 @@ export async function callerHoldsAllGroupRolePermissions(
       callerApikey,
     )
     if (!holdsAll)
-      return false
+      return permissionError
   }
-  return true
+  return null
 }
 
 /**

@@ -78,14 +78,17 @@ BEGIN
   LOOP
     -- Role-binding writes defer invalid scopes to RLS. Membership writes
     -- have no such policy on the group's existing bindings.
-    IF v_binding.scope_type = public.rbac_scope_app() AND NOT EXISTS (
+    IF (v_binding.scope_type = public.rbac_scope_app() AND NOT EXISTS (
       SELECT 1 FROM public.apps WHERE id = v_binding.app_id AND owner_org = p_org_id
-    ) THEN
-      RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
-        USING ERRCODE = '42501';
-    END IF;
-
-    IF v_binding.scope_type = public.rbac_scope_channel() AND NOT EXISTS (
+    )) OR (v_binding.scope_type = public.rbac_scope_bundle() AND NOT EXISTS (
+      SELECT 1
+      FROM public.apps
+      JOIN public.app_versions ON app_versions.app_id = apps.app_id
+      WHERE apps.id = v_binding.app_id
+        AND apps.owner_org = p_org_id
+        AND app_versions.id = v_binding.bundle_id
+        AND app_versions.owner_org = p_org_id
+    )) OR (v_binding.scope_type = public.rbac_scope_channel() AND NOT EXISTS (
       SELECT 1
       FROM public.apps
       JOIN public.channels ON channels.app_id = apps.app_id
@@ -93,8 +96,8 @@ BEGIN
         AND apps.owner_org = p_org_id
         AND channels.rbac_id = v_binding.channel_id
         AND channels.owner_org = p_org_id
-    ) THEN
-      RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
+    )) THEN
+      RAISE EXCEPTION 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.'
         USING ERRCODE = '42501';
     END IF;
 

@@ -6,7 +6,7 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { callerHoldsAllGroupRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
+import { checkPermission, checkPermissionPg, getGroupRolePermissionError, getRequestApikeyString } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import {
   checkPrincipalCanManageGroupRank,
@@ -494,8 +494,9 @@ app.post(
           return { ok: true as const, data: { message: 'User already in group' } }
         }
 
-        if (!(await callerHoldsAllGroupRolePermissions(txPgSession, userId, groupId, group.org_id, getRequestApikeyString(c)))) {
-          return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
+        const permissionError = await getGroupRolePermissionError(txPgSession, userId, groupId, group.org_id, getRequestApikeyString(c))
+        if (permissionError) {
+          return { ok: false as const, response: c.json({ error: permissionError }, 403) }
         }
 
         const member = await insertGroupMember.run(txPgSession, {

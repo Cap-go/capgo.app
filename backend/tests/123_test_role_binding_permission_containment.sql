@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261221100000).
 BEGIN;
 
-SELECT plan(97);
+SELECT plan(100);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -1772,7 +1772,7 @@ SELECT throws_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
       SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx$$,
     '42501',
-    'Cannot assign a role whose permissions exceed your own',
+    'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
     'an unresolved channel binding denies a new group grant even for the super admin'
 );
 SELECT tests.clear_authentication();
@@ -1863,6 +1863,28 @@ DELETE FROM public.role_bindings
 WHERE principal_id = (SELECT group_id FROM containment_ctx)
     AND channel_id = (SELECT channel_rbac_id FROM containment_ctx);
 
+-- Isolate the bundle binding so an app binding cannot mask its outcome.
+INSERT INTO public.groups (id, org_id, name, created_by)
+SELECT '78ccd7ce-b194-4559-8036-101fb95646a9', org_id, 'Bundle group', super_admin_id
+FROM containment_ctx;
+
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, granted_by, is_direct)
+SELECT public.rbac_principal_group(), '78ccd7ce-b194-4559-8036-101fb95646a9', rb.role_id,
+    rb.scope_type, ctx.org_id, ctx.app_uuid, rb.bundle_id, ctx.super_admin_id, true
+FROM containment_ctx AS ctx
+JOIN public.role_bindings AS rb ON rb.principal_id = ctx.member_id AND rb.bundle_id = 12399001;
+
+SELECT tests.authenticate_as('test_user');
+SELECT throws_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT '78ccd7ce-b194-4559-8036-101fb95646a9', org_admin_id, org_admin_id FROM containment_ctx$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'org_admin lacks the bundle role permissions before transfer'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+
 INSERT INTO public.orgs (id, created_by, name, management_email)
 SELECT 'd30fe3bf-204b-42da-aee6-edc5fe040b59', super_admin_id, 'Transfer destination', 'transfer@example.com'
 FROM containment_ctx;
@@ -1881,8 +1903,28 @@ SELECT throws_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
       SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx$$,
     '42501',
-    'Cannot assign a role whose permissions exceed your own',
+    'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
     'an unresolved app binding denies a new group grant even for the super admin'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT ok(
+    EXISTS (
+        SELECT 1 FROM public.role_bindings AS rb
+        JOIN containment_ctx AS ctx ON rb.org_id = ctx.org_id AND rb.app_id = ctx.app_uuid
+        WHERE rb.principal_id = '78ccd7ce-b194-4559-8036-101fb95646a9'
+          AND rb.scope_type = public.rbac_scope_bundle() AND rb.bundle_id = 12399001
+    ),
+    'transfer leaves the bundle group binding in the former organization'
+);
+SELECT tests.authenticate_as('test_user');
+SELECT throws_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT '78ccd7ce-b194-4559-8036-101fb95646a9', org_admin_id, org_admin_id FROM containment_ctx$$,
+    '42501',
+    'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
+    'org_admin cannot join a group with an unresolved bundle after transfer'
 );
 SELECT tests.clear_authentication();
 RESET ROLE;
