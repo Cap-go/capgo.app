@@ -21,6 +21,7 @@ const kv = {
 }
 const ai = { run: vi.fn() }
 const fetchMock = vi.fn()
+let defaultUserId: string
 let notes: string
 let lastError: unknown
 
@@ -32,7 +33,7 @@ app.onError((err, c) => {
   return c.text('Internal Server Error', 500)
 })
 app.use('*', async (c, next) => {
-  c.set('auth', { userId: c.req.header('X-Test-User') ?? '00000000-0000-4000-8000-000000000001', authType: 'jwt', apikey: null, jwt: null })
+  c.set('auth', { userId: c.req.header('X-Test-User') ?? defaultUserId, authType: 'jwt', apikey: null, jwt: null })
   c.set('requestId', 'changelog-test')
   await next()
 })
@@ -66,6 +67,7 @@ function digest(body: Record<string, unknown> = {}, env: Record<string, unknown>
 }
 
 beforeEach(() => {
+  defaultUserId = crypto.randomUUID()
   edge.clear()
   shared.clear()
   vi.clearAllMocks()
@@ -390,13 +392,12 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledTimes(2)
   })
 
-  it('reserves separate AI quota slots when simultaneous misses read the same counter', async () => {
-    const user = 'quota-race'
+  it('reserves separate AI quota slots when simultaneous misses read the same counter', { repeats: 1 }, async () => {
     const get = edge.get.bind(edge)
     vi.spyOn(edge, 'get').mockImplementation(url => new URL(url).pathname === '/private/changelog/ai-quota'
       ? { response: Response.json({ count: 19 }), expires: Date.now() + 3600000 }
       : get(url))
-    const responses = await Promise.all([digest({ locale: 'de' }, {}, user), digest({ locale: 'fr' }, {}, user)])
+    const responses = await Promise.all([digest({ locale: 'de' }), digest({ locale: 'fr' })])
     expect(responses.map(r => r.status)).toEqual([200, 200])
     expect(ai.run).toHaveBeenCalledOnce()
   })
