@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changelogDigest, changelogPlugins, getReleases } from '../backend/functions/_backend/private/changelog.ts'
+import { withCacheDeadline } from '../backend/functions/_backend/utils/cache.ts'
 import { cachedChangelog } from '../backend/functions/_backend/utils/changelog_cache.ts'
 import { dependencySource, getDependency } from '../backend/functions/_backend/utils/changelog_dependencies.ts'
 import { fetchAnonymousGithub } from '../backend/functions/_backend/utils/changelog_github.ts'
@@ -104,6 +105,30 @@ describe('plugin catalog', () => {
 
   const page = (from: number) => Array.from({ length: 250 }, (_, i) => ({ package: { name: `other-${from + i}` } }))
   const firstPage = [entry, ...page(0).slice(1)]
+
+  it('does not republish a superseded catalog after a newer refresh finishes', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const newer = { package: { name: '@capgo/newer', links: { repository: 'https://github.com/Cap-go/capacitor-newer' } } }
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return Response.json({ total: 1, objects: [entry] })
+    }).mockResolvedValueOnce(Response.json({ total: 1, objects: [newer] }))
+    const first = request()
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      expect((await request()).status).toBe(200)
+    }
+    finally {
+      release.resolve()
+      await first
+    }
+    expect(kv.put).toHaveBeenCalledOnce()
+    expect(await (await request()).text()).toContain('capacitor-newer')
+    edge.clear()
+    expect(await (await request()).text()).toContain('capacitor-newer')
+  })
 
   it('rejects overlapping pages even when duplicate packages are outside the scope', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: firstPage }))
@@ -288,7 +313,7 @@ describe('shared changelog caching', () => {
     const first = isolated.request('/first')
     await started.promise
     try {
-      expect(await (await isolated.request('/second')).text()).toBe('second')
+      expect(await (await withCacheDeadline(Promise.resolve(isolated.request('/second')), 1000)).text()).toBe('second')
     }
     finally {
       release.resolve('first')
@@ -339,87 +364,72 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledTimes(2)
   })
 
-  it('does not let a failed concurrent load overwrite a successful shared cache entry', async () => {
-    const gate = Promise.withResolvers<void>()
-    const firstEntered = Promise.withResolvers<void>()
-    const secondEntered = Promise.withResolvers<void>()
-    let loads = 0
-    const isolated = new Hono<MiddlewareKeyVariables>()
-    isolated.use('*', async (c, next) => {
-      c.set('requestId', 'changelog-test')
-      await next()
-    })
-    isolated.get('/:slot', async (c) => {
-      return c.json(await cachedChangelog(c, {
-        path: '/race',
-        params: {},
-        ttl: 604_800,
-        persistent: true,
-        backoffValue: value => !value.ok,
-        load: async () => {
-          const slot = ++loads
-          if (slot === 1) {
-            firstEntered.resolve()
-            await gate.promise
-            return { ok: true }
-          }
-          secondEntered.resolve()
-          return { ok: false }
-        },
-      }))
-    })
-    const first = isolated.request('/a', {}, { CHANNEL_SELF_STORE: kv })
-    const second = isolated.request('/b', {}, { CHANNEL_SELF_STORE: kv })
-    await Promise.all([firstEntered.promise, secondEntered.promise])
-    gate.resolve()
-    const bodies = await Promise.all([first.then(r => r.json()), second.then(r => r.json())]) as Array<{ ok: boolean }>
-    expect(bodies).toEqual(expect.arrayContaining([{ ok: true }, { ok: false }]))
-    const mainPuts = kv.put.mock.calls.filter(([key]) => typeof key === 'string' && !String(key).endsWith(':backoff'))
-    expect(mainPuts).toHaveLength(1)
-    expect(JSON.parse(String(mainPuts[0][1]))).toEqual({ ok: true })
-    edge.clear()
-    expect(await (await isolated.request('/c', {}, { CHANNEL_SELF_STORE: kv })).json()).toEqual({ ok: true })
-    expect(loads).toBe(2)
+  it('reserves separate AI quota slots when simultaneous misses read the same counter', async () => {
+    const user = 'quota-race'
+    const get = edge.get.bind(edge)
+    vi.spyOn(edge, 'get').mockImplementation(url => new URL(url).pathname === '/private/changelog/ai-quota'
+      ? { response: Response.json({ count: 19 }), expires: Date.now() + 3600000 }
+      : get(url))
+    const responses = await Promise.all([digest({ locale: 'de' }, {}, user), digest({ locale: 'fr' }, {}, user)])
+    expect(responses.map(r => r.status)).toEqual([200, 200])
+    expect(ai.run).toHaveBeenCalledOnce()
   })
 
-  it('does not let a stale release refresh failure overwrite fresher notes from a concurrent success', async () => {
-    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+  it('keeps the successful digest on edge and KV when a late AI call fails', async () => {
     const started = Promise.withResolvers<void>()
-    const releaseFirst = Promise.withResolvers<void>()
-    const now = Date.now()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
-    let githubCalls = 0
+    const release = Promise.withResolvers<void>()
+    ai.run.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return { response: '' }
+    })
+    const first = digest()
     try {
-      fetchMock.mockReset()
-      fetchMock.mockImplementation(async () => {
-        githubCalls++
-        if (githubCalls === 1)
-          return Response.json([{ tag_name: 'capgo-8.1.0', body: notes }])
-        if (githubCalls === 2) {
-          started.resolve()
-          await releaseFirst.promise
-          return Response.json([{ tag_name: 'capgo-8.2.0', body: notes }])
-        }
-        return Response.json({}, { status: 503 })
-      })
-      const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
-      expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
-      clock.mockReturnValue(now + 901_000)
-      const refresh = request()
-      await started.promise
-      const failed = request()
-      releaseFirst.resolve()
-      await new Promise(resolve => setTimeout(resolve, 250))
-      expect(await (await refresh).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
-      expect(await (await failed).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
-      expect(githubCalls).toBe(2)
-      edge.clear()
-      expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
-      expect(githubCalls).toBe(2)
+      await withCacheDeadline(started.promise, 1000)
+      expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
     }
     finally {
-      clock.mockRestore()
+      release.resolve()
+      await first
     }
+    expect(kv.put).toHaveBeenCalledWith(expect.stringMatching(/:backoff$/), expect.any(String), { expirationTtl: 60 })
+    expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
+    edge.clear()
+    expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
+    expect(ai.run).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the successful release refresh when an earlier request fails late', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+      .mockImplementationOnce(async () => {
+        started.resolve()
+        await release.promise
+        return Response.json({}, { status: 503 })
+      })
+      .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    expect((await request()).status).toBe(200)
+    clock.mockReturnValue(now + 901_000)
+    const first = request()
+    const fresh = { releases: [{ version: '8.2.0' }] }
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      expect(await (await request()).json()).toMatchObject(fresh)
+    }
+    finally {
+      release.resolve()
+    }
+    expect(await (await first).json()).toMatchObject(fresh)
+    expect(await (await request()).json()).toMatchObject(fresh)
+    edge.clear()
+    expect(await (await request()).json()).toMatchObject(fresh)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 })
 

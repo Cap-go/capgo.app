@@ -127,12 +127,10 @@ async function readFreshMainValue<T>(
   }
 }
 
-function mainFreshUntilMs<T>(existing: T | CachedEnvelope<T> | null): number {
-  if (existing === null)
-    return 0
-  if (isCachedEnvelope<T>(existing))
-    return existing.freshUntil
-  return Number.POSITIVE_INFINITY
+function backoffRequest(key: Request) {
+  const url = new URL(key.url)
+  url.searchParams.set('__backoff', '1')
+  return new Request(url)
 }
 
 async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, value: T): Promise<void> {
@@ -143,30 +141,18 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   const payload = options.strictExpiry || kvTtl > ttl
     ? { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
     : value
-  const newFreshUntil = isCachedEnvelope<T>(payload) ? payload.freshUntil : Date.now() + ttl * 1000
-
   if (options.backoffValue?.(value)) {
-    const backoffKey = `${kvKey}${BACKOFF_KV_SUFFIX}`
-    const envelope = { __changelogCacheV: 1, freshUntil: newFreshUntil, value } satisfies CachedEnvelope<T>
+    const envelope = { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
     if (kv)
-      await writeSharedCache(c, kv, backoffKey, envelope, ttl)
-    if (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry) === null)
-      await cache.putJson(key, value, ttl, { timeoutMs: 1000 })
+      await writeSharedCache(c, kv, kvKey + BACKOFF_KV_SUFFIX, envelope, ttl)
+    await cache.putJson(backoffRequest(key), envelope, ttl, { timeoutMs: 1000 })
     return
   }
-
   if (kv) {
-    if (ttl <= STALE_ERROR_EDGE_TTL_SECONDS) {
-      try {
-        const existing = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
-        if (mainFreshUntilMs(existing) > newFreshUntil)
-          return
-      }
-      catch (error) {
-        cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache read failed', error: serializeError(error) })
-      }
-    }
     await writeSharedCache(c, kv, kvKey, payload, kvTtl)
+    // A newer catalog can finish while this request is awaiting KV.
+    if (options.shouldCache && !options.shouldCache(value))
+      return
   }
   await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
 }
@@ -188,14 +174,21 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       const shared = await readSharedCache<T>(c, kv, kvKey, cache, key, options.ttl, !!options.strictExpiry)
       if (shared.hit !== null)
         return shared.hit
-      if (options.backoffValue) {
-        const backoffKey = `${kvKey}${BACKOFF_KV_SUFFIX}`
-        const backoff = await readSharedCache<T>(c, kv, backoffKey, cache, key, options.ttl, true)
+      if (!options.strictExpiry)
+        staleFallback = shared.stale
+    }
+    // A failed refresh must never write the success key, even if a concurrent
+    // success finishes between the last read and the fallback write.
+    if (options.backoffValue || staleFallback !== null) {
+      const retryKey = backoffRequest(key)
+      const retry = freshEdgeValue<T>(await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 }), true)
+      if (retry !== null)
+        return retry
+      if (kv && options.backoffValue) {
+        const backoff = await readSharedCache<T>(c, kv, kvKey + BACKOFF_KV_SUFFIX, cache, retryKey, options.ttl, true)
         if (backoff.hit !== null)
           return backoff.hit
       }
-      if (!options.strictExpiry)
-        staleFallback = shared.stale
     }
     let value: T
     try {
@@ -212,8 +205,8 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
           path: options.path,
           error: serializeError(error),
         })
-        if (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry) === null)
-          await cache.putJson(key, staleFallback, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
+        const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
+        await cache.putJson(backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
         return staleFallback
       }
       throw error

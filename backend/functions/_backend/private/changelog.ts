@@ -392,7 +392,13 @@ async function loadPluginCatalog(c: Context<MiddlewareKeyVariables>) {
   }
 }
 
+// A slower npm fetch must not republish a snapshot after a newer one succeeds.
+// Keep a generation number, never a request-owned promise or callback.
+let catalogGeneration = 0
+let latestCompletedCatalog = 0
+
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
+  let generation = 0
   return cachedChangelog(c, {
     path: PLUGINS_CACHE_PATH,
     params: { v: '2' },
@@ -400,7 +406,13 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
     persistent: true,
     ttl: PLUGINS_TTL_SECONDS,
     strictExpiry: true,
-    load: () => loadPluginCatalog(c),
+    shouldCache: () => generation === latestCompletedCatalog,
+    load: async () => {
+      generation = ++catalogGeneration
+      const catalog = await loadPluginCatalog(c)
+      latestCompletedCatalog = Math.max(latestCompletedCatalog, generation)
+      return catalog
+    },
   })
 }
 
@@ -639,6 +651,11 @@ function versionBound(value: unknown): string | null | undefined {
   return parsed ? formatSemver(parsed) : null
 }
 
+// Cache API increments are not atomic. Reserve locally before awaiting the
+// write so overlapping misses in one isolate cannot spend the same slot.
+const MAX_AI_RESERVATIONS = 4096
+const aiReservations = new Map<string, number>()
+
 /** Best-effort per-user hourly quota (Cache API, per colo): over it, the caller gets the deterministic digest. */
 async function takeAiQuota(c: Context<MiddlewareKeyVariables>) {
   const userId = c.get('auth')?.userId
@@ -647,9 +664,13 @@ async function takeAiQuota(c: Context<MiddlewareKeyVariables>) {
   const cache = new CacheHelper(c)
   const hour = Math.floor(Date.now() / 3_600_000).toString()
   const key = cache.buildRequest(AI_QUOTA_CACHE_PATH, { user: userId, hour })
-  const used = (await cache.matchJson<{ count: number }>(key, { timeoutMs: CACHE_TIMEOUT_MS }))?.count ?? 0
+  const cached = (await cache.matchJson<{ count: number }>(key, { timeoutMs: CACHE_TIMEOUT_MS }))?.count ?? 0
+  const used = Math.max(cached, aiReservations.get(key.url) ?? 0)
   if (used >= AI_DIGESTS_PER_USER_PER_HOUR)
     return false
+  if (aiReservations.size >= MAX_AI_RESERVATIONS && !aiReservations.has(key.url))
+    aiReservations.delete(aiReservations.keys().next().value!)
+  aiReservations.set(key.url, used + 1)
   await cache.putJson(key, { count: used + 1 }, 3600, { timeoutMs: CACHE_TIMEOUT_MS })
   return true
 }
