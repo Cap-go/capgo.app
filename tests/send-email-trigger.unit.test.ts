@@ -158,6 +158,22 @@ describe('send_email queue handler', () => {
     mockInvitation()
   })
 
+  it.each(['', '   '])('sends the invitation and schedules reminders for a blank organization name (%j)', async (orgName) => {
+    mockInvitation({ org_name: orgName })
+    const response = await postSendEmail({ org_invitation_id: orgInvitationId })
+
+    expect(response.status).toBe(200)
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
+      subject: 'Join Unnamed team on Capgo',
+      html: expect.stringContaining('Unnamed team'),
+      text: expect.stringContaining('Unnamed team'),
+    }))
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), ['message-id', orgInvitationId])
+    expect(trackBentoEventsMock).toHaveBeenCalledWith(expect.anything(), 'invitee@example.com', [expect.objectContaining({
+      data: expect.objectContaining({ org_name: 'Unnamed team', org_name_subject: 'Unnamed team' }),
+    })], expect.any(AbortSignal))
+  })
+
   it('sends a new-account organization invite, then starts its Bento reminder flow', async () => {
     mockInvitation({}, [otherInvitationId, orgInvitationId])
     const response = await postSendEmail({ org_invitation_id: orgInvitationId })
