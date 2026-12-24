@@ -496,7 +496,7 @@ app.post(
 
         const permissionError = await getGroupRolePermissionError(txPgSession, userId, groupId, group.org_id, getRequestApikeyString(c))
         if (permissionError) {
-          return { ok: false as const, response: c.json({ error: permissionError }, 403) }
+          throw quickError(403, 'group_member_permission_denied', permissionError)
         }
 
         const member = await insertGroupMember.run(txPgSession, {
@@ -514,7 +514,7 @@ app.post(
           return { ok: true as const, data: { message: 'User already in group' } }
         }
 
-        return { ok: false as const, response: c.json({ error: 'Failed to add group member' }, 500) }
+        throw quickError(500, 'group_member_add_failed', 'Failed to add group member')
       })
 
       if (!result) {
@@ -527,6 +527,9 @@ app.post(
       return c.json(result.data)
     }
     catch (error) {
+      if (error instanceof HTTPException) {
+        throw error
+      }
       cloudlogErr({
         requestId: c.get('requestId'),
         message: 'group_member_add_failed',

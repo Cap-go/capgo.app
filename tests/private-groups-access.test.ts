@@ -304,10 +304,9 @@ const containmentPermissionError = 'Cannot assign a role whose permissions excee
 let containmentBillingGroupId: string
 let containmentMemberGroupId: string
 
-async function expectPermissionContainment(response: Response) {
+async function expectPermissionContainment(response: Response, message = containmentPermissionError) {
   expect(response.status).toBe(403)
-  const body = await response.json() as { error: string }
-  expect(body.error).toBe(containmentPermissionError)
+  expect(await response.json()).toMatchObject({ error: 'group_member_permission_denied', message })
 }
 
 describe('/private/groups member permission containment', () => {
@@ -440,8 +439,7 @@ describe('/private/groups member permission containment', () => {
       body: JSON.stringify({ user_id: USER_ID_2 }),
     })
     const refused = await addMember()
-    expect(refused.status).toBe(403)
-    expect(await refused.json()).toMatchObject({ error: 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.' })
+    await expectPermissionContainment(refused, 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.')
 
     await executeSQL(`UPDATE public.role_bindings SET app_id = (SELECT id FROM public.apps WHERE app_id = $1)
       WHERE principal_id = $2`, [appId, scopedGroup])
@@ -545,7 +543,8 @@ describe('/private/groups member permission containment', () => {
       }),
     })
 
-    await expectPermissionContainment(response)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: containmentPermissionError })
   })
 
   it('allows org_admin to join a group that only grants org_member permissions', async () => {
