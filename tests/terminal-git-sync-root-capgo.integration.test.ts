@@ -937,17 +937,106 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(existsSync(join(ws, 'main.txt'))).toBe(false)
   })
 
-  it.each(['edited\r\n', 'tracked\n'])('keeps late changes to CRLF checkout bytes (%j)', (edit) => {
-    const { remote, ws } = convertedFixture(edit.startsWith('edited') ? 'converted-edit' : 'converted-lf')
+  const beforeCheck = '\n  if ! prune_nul'
+  const afterCheck = '\n    shift 4; set -- "$prune_mode" "$@"'
+
+  // LF bytes convert to the recorded blob under eol=crlf, so pruning them loses nothing. Bytes written after the
+  // check were never compared by Git, so that attempt stops. Git status then reports the file as modified because
+  // its size differs from the index, until a push refreshes the index and finds nothing to commit.
+  it.each([
+    ['edited\r\n', 'before', beforeCheck, false],
+    ['edited\r\n', 'after', afterCheck, false],
+    ['tracked\n', 'before', beforeCheck, true],
+    ['tracked\n', 'after', afterCheck, false],
+  ])('handles a late change of a CRLF checkout to %j %s the clean check', (edit, when, target, switches) => {
+    const { remote, ws } = convertedFixture(`converted-late-${edit.trim()}-${when}`)
     expect(run('pull', ws, remote, 'other').ok).toBe(true)
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('tracked\r\n')
-    const prune = '\n  if ! prune_nul'
-    const script = inject('pull', prune, `\n  printf '%s' '${edit}' > other.txt${prune}`)
-    const stopped = run('pull', ws, remote, 'main', undefined, script)
+    const result = run('pull', ws, remote, 'main', undefined, inject('pull', target, `\n  printf '%s' '${edit}' > other.txt${target}`))
+    expect(result.ok, result.output).toBe(switches)
+    if (!switches) {
+      expect(result.output).toContain('  other.txt')
+      expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe(edit)
+      expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+      expect(run('pull', ws, remote).output).toContain('uncommitted changes')
+      expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe(edit)
+      const pushed = run('push', ws, remote, 'other')
+      expect(pushed.ok, pushed.output).toBe(true)
+      expect(pushed.output.includes('No changes to commit.')).toBe(edit === 'tracked\n')
+      const switched = run('pull', ws, remote)
+      expect(switched.ok, switched.output).toBe(true)
+    }
+    expect(readdirSync(ws)).toEqual(['main.txt'])
+  })
+
+  it.each([
+    ['text=auto with CRLF bytes', '*.txt text=auto\n', 'one\r\ntwo\r\n'],
+    ['eol=crlf with LF bytes', '* text eol=crlf\n', 'one\ntwo\n'],
+    ['ident without expansion', '*.txt ident\n', '$Id$\n'],
+  ])('switches away from a pushed file that Git reports clean: %s', (name, attributes, content) => {
+    const { remote, ws } = switchFixture(`clean-${name.split(' ')[0].replace('=', '-')}`)
+    mkdirSync(join(ws, 'd\u00E9p'))
+    writeFileSync(join(ws, '.gitattributes'), attributes)
+    for (const file of ['main.txt', 'index', 'd\u00E9p/x\u00E9.txt'])
+      writeFileSync(join(ws, file), content)
+    expect(run('push', ws, remote).ok).toBe(true)
+    expect(scopeGit(activeScopeDir(ws), ws, 'status', '--porcelain')).toBe('')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe(content)
+    const switched = run('pull', ws, remote, 'other')
+    expect(switched.ok, switched.output).toBe(true)
+    expect(readdirSync(ws)).toEqual(['other.txt', 'shared.txt'])
+  })
+
+  it('switches away from LF files after pulling a commit that only adds an eol=crlf rule', () => {
+    const { remote, ws } = switchFixture('clean-rule')
+    writeFileSync(join(ws, 'main.txt'), 'one\ntwo\n')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const editor = workspaceDir('clean-rule-editor-')
+    expect(run('pull', editor, remote).ok).toBe(true)
+    writeFileSync(join(editor, '.gitattributes'), '*.txt text eol=crlf\n')
+    expect(run('push', editor, remote).ok).toBe(true)
+    expect(run('pull', ws, remote).ok).toBe(true)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('one\ntwo\n')
+    expect(scopeGit(activeScopeDir(ws), ws, 'status', '--porcelain')).toBe('')
+    const switched = run('pull', ws, remote, 'other')
+    expect(switched.ok, switched.output).toBe(true)
+    expect(readdirSync(ws)).toEqual(['other.txt', 'shared.txt'])
+  })
+
+  it('restores a clean converted file as clean when a later file stops the switch', () => {
+    const { remote, ws } = switchFixture('clean-stopped')
+    writeFileSync(join(ws, '.gitattributes'), '*.txt text eol=crlf\n')
+    writeFileSync(join(ws, 'main.txt'), 'one\ntwo\n')
+    writeFileSync(join(ws, 'z-last'), 'tracked')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const stopped = run('pull', ws, remote, 'other', undefined, inject('pull', beforeCheck, `\n  printf edited > z-last${beforeCheck}`))
     expect(stopped.ok).toBe(false)
-    expect(stopped.output).toContain('  other.txt')
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe(edit)
-    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+    expect(readFileSync(join(ws, 'z-last'), 'utf8')).toBe('edited')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('one\r\ntwo\r\n')
+    expect(scopeGit(activeScopeDir(ws), ws, 'status', '--porcelain')).toBe('M z-last')
+  })
+
+  it.each([['tracked\n', true], ['edited\n', false]])('repairs an interrupted switch only if a rewritten CRLF target file is clean (%j)', (content, clean) => {
+    const { remote, ws } = convertedFixture(`clean-repair-${clean}`)
+    const stop = inject('pull', afterTargetFiles, `\nkill -9 $$${afterTargetFiles}`)
+    expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
+    writeFileSync(join(ws, 'other.txt'), content)
+    const repaired = runRepair(ws)
+    expect(repaired.status === 0, `${repaired.stdout}${repaired.stderr}`).toBe(clean)
+    if (clean)
+      expect(readdirSync(ws)).toEqual(['main.txt'])
+    else
+      expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe(content)
+  })
+
+  it('does not use edited attributes to decide whether another file is clean', () => {
+    const { remote, ws } = convertedFixture('clean-edited-rules')
+    const stop = inject('pull', afterTargetFiles, `\nkill -9 $$${afterTargetFiles}`)
+    expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
+    writeFileSync(join(ws, '.gitattributes'), 'z-id text ident\n')
+    writeFileSync(join(ws, 'z-id'), '$Id$\r\n')
+    expect(runRepair(ws).status).not.toBe(0)
+    expect(readFileSync(join(ws, 'z-id'), 'utf8')).toBe('$Id$\r\n')
   })
 
   it('refuses a sandbox-writable legacy FETCH_HEAD pointing to an unrelated valid commit', () => {

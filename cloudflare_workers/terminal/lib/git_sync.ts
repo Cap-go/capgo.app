@@ -101,14 +101,44 @@ export function gitSyncEnv(request: GitSyncRequest): Record<string, string> {
 }
 
 // Run as capgo. Reproduce checkout from the recorded tree in an empty worktree, so attributes
-// survive pruning and recovery does not depend on the live index. Only hashes go back to root.
+// survive pruning and recovery does not depend on the live index. Only hashes go back to root:
+// one line per file with the checkout hash, plus the hash of the current workspace bytes when they
+// differ but Git still converts them to the recorded blob (the same rule git status uses).
 const CHECKOUT_HASHES_NODE = String.raw`
 const fs=require("fs"),{execFileSync}=require("child_process");
 const entries=fs.readFileSync(0,"latin1").split("\0").filter(e=>e.startsWith("100"));
 const tmp=fs.mkdtempSync(require("os").tmpdir()+"/capgo-checkout-");
-const git=(args,input)=>execFileSync("git",["--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",...args],{
-  cwd:tmp,env:{...process.env,GIT_INDEX_FILE:tmp+"/index",GIT_WORK_TREE:tmp},input,encoding:"latin1"
+const git=(args,input,tree=tmp,stderr="inherit")=>execFileSync("git",["--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",...args],{
+  cwd:tree,env:{...process.env,GIT_INDEX_FILE:tmp+"/index",GIT_WORK_TREE:tree},input,encoding:"latin1",stdio:["pipe","pipe",stderr]
 });
+const lines=[],changed=[];
+// Copies a workspace file, so that the hashed bytes are the bytes Git checks below.
+function copy(path,name){
+  try{
+    const file=Buffer.from(path,"latin1");
+    if(!fs.lstatSync(file).isFile())return false;
+    fs.copyFileSync(file,tmp+"/"+name);
+    return true;
+  }catch{return false}
+}
+// Keeps the changed files that Git finds clean against the recorded index. A failing clean filter accepts none.
+function accept(files){
+  if(!files.length)return;
+  const tree=tmp+"/tree",at=f=>Buffer.from(tree+"/"+f.path,"latin1");
+  for(const f of files){
+    fs.mkdirSync(Buffer.from((tree+"/"+f.path).replace(/\/[^/]*$/,""),"latin1"),{recursive:true});
+    fs.renameSync(tmp+"/"+f.name,at(f));
+  }
+  let dirty;
+  try{
+    git(["update-index","-q","--ignore-missing","--refresh"],"",tree,"ignore");
+    dirty=new Set(git(["diff-files","-z","--name-only","--diff-filter=M"],"",tree,"ignore").split("\0"));
+  }catch{}
+  for(const f of files){
+    if(dirty&&!dirty.has(f.path))lines[f.line]+=" "+f.hash;
+    else fs.unlinkSync(at(f));
+  }
+}
 try{
   git(["read-tree",process.argv[1]]);
   const autocrlf=git(["config","--default","false","--get","core.autocrlf"]).trim();
@@ -118,7 +148,7 @@ try{
     const input=Buffer.from(paths.join("\0")+"\0","latin1");
     // Avoid a second checkout for ordinary files without transformations.
     if(autocrlf==="false"&&!git(["check-attr","--cached","-z","--all","--stdin"],input)){
-      for(const entry of batch)process.stdout.write(entry.slice(0,entry.indexOf("\t")).split(" ")[2]+"\n");
+      for(const entry of batch)lines.push(entry.slice(0,entry.indexOf("\t")).split(" ")[2]);
       continue;
     }
     const files=git(["checkout-index","--temp","-z","--stdin"],input).split("\0");
@@ -127,9 +157,21 @@ try{
       if(tab<0||files[j].slice(tab+1)!==path)throw Error("Unexpected checkout path");
       return files[j].slice(0,tab);
     });
-    process.stdout.write(git(["hash-object","--no-filters","--",...names]));
+    const copies=paths.map((path,j)=>({path,name:"copy-"+(i+j),line:i+j})).filter(f=>copy(f.path,f.name));
+    const hashes=git(["hash-object","--no-filters","--",...names,...copies.map(f=>f.name)]).trim().split("\n");
+    lines.push(...hashes.slice(0,names.length));
+    copies.forEach((f,j)=>{
+      f.hash=hashes[names.length+j];
+      if(f.hash===lines[f.line])fs.unlinkSync(tmp+"/"+f.name);
+      else changed.push(f);
+    });
     for(const name of names)fs.unlinkSync(tmp+"/"+name);
   }
+  // Git reads attributes from the worktree first. Check those files alone, so edited rules cannot affect other files.
+  const isRules=f=>/(^|\/)\.gitattributes$/.test(f.path);
+  accept(changed.filter(isRules));
+  accept(changed.filter(f=>!isRules(f)));
+  process.stdout.write(lines.map(line=>line+"\n").join(""));
 }finally{fs.rmSync(tmp,{recursive:true,force:true})}
 `
 
@@ -164,7 +206,7 @@ const holding=rootPath+".capgo-prune", held=holding+"/file", original=holding+"/
 const rollback=process.argv[1]==="rollback", recover=process.argv[1]==="recover";
 const chunk=Buffer.alloc(64*1024);
 const targets=process.argv.slice(2).map(f=>new Set(split(fs.readFileSync(f),0).map(e=>e.toString("hex"))));
-function matches(mode,oid){
+function matches(mode,oids){
   const st=fs.lstatSync(held,{bigint:true});
   const hash=require("crypto").createHash("sha1");
   if(st.isSymbolicLink()){
@@ -187,7 +229,7 @@ function matches(mode,oid){
       if(end.ctimeNs!==st.ctimeNs||end.size!==st.size||end.mode!==st.mode)return false;
     }finally{fs.closeSync(fd)}
   }
-  return hash.digest("hex")===oid;
+  return oids.includes(hash.digest("hex"));
 }
 function restore(base){
   try{fs.linkSync(held,base)}
@@ -214,7 +256,7 @@ function removeGitlink(base,raw,entry){
     return false;
   }
 }
-function visit(raw,mode,oid,entry){
+function visit(raw,mode,oids,entry){
   const parts=split(raw,0x2f);
   if(!parts.length||parts.some(p=>p.equals(dot)||p.equals(dotdot)))throw Error("Invalid prune path");
   const fds=[rootFd];
@@ -234,7 +276,7 @@ function visit(raw,mode,oid,entry){
     fs.writeFileSync(original,raw);
     fs.renameSync(base,held);
     let clean=false;
-    try{clean=matches(mode,oid)}
+    try{clean=matches(mode,oids)}
     finally{if(!clean)restore(base)}
     if(!clean){if(!rollback)failed.push(raw);return}
     fs.unlinkSync(held);
@@ -254,14 +296,14 @@ if(recover){
 }else{
   const entries=split(fs.readFileSync(0),0);
   const hashes=fs.readFileSync(3,"latin1").split("\n").filter(Boolean);
-  if(hashes.length!==entries.filter(e=>e.subarray(0,3).toString()==="100").length||hashes.some(h=>!/^[0-9a-f]{40}$/.test(h)))throw Error("Invalid checkout hashes");
+  if(hashes.length!==entries.filter(e=>e.subarray(0,3).toString()==="100").length||hashes.some(h=>!/^[0-9a-f]{40}( [0-9a-f]{40})?$/.test(h)))throw Error("Invalid checkout hashes");
   let index=0;
   fs.mkdirSync(holding,{mode:0o700});
   for(const entry of entries){
     const tab=entry.indexOf(9);
     const [mode,type,oid]=entry.subarray(0,tab).toString().split(" ");
     if(tab<0||type!==(mode==="160000"?"commit":"blob"))throw Error("Unsupported Git tree entry");
-    const expected=mode.startsWith("100")?hashes[index++]:oid;
+    const expected=mode.startsWith("100")?hashes[index++].split(" "):[oid];
     visit(entry.subarray(tab+1),mode,expected,entry);
     if(failed.length)break;
   }
@@ -347,9 +389,10 @@ const PRUNE_NUL_HELPER = [
   '  fi',
   '}',
   // $2 is the root-recorded tree whose files were pruned. The scope index is sandbox-writable, so rebuild it from that tree.
+  // Update the stat data of the files it writes: a pruned file can have had other clean bytes, with another size.
   'restore_missing() {',
   '  missing="$GIT_BASE/.capgo-restore-z-$$"',
-  '  scope_ws "$1" ls-files --deleted -z > "$missing" && scope_ws "$1" checkout-index -z --stdin < "$missing"',
+  '  scope_ws "$1" ls-files --deleted -z > "$missing" && scope_ws "$1" checkout-index -u -z --stdin < "$missing"',
   '}',
   'restore_scope_files() {',
   '  scope_dir="$1"',
