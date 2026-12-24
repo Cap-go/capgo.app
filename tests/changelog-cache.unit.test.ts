@@ -760,6 +760,47 @@ describe('shared changelog caching', () => {
     expect(kv.put).toHaveBeenCalledTimes(1)
   })
 
+  it.each([404, 429])('shares a cold GitHub %i with current waiters only', async (status) => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const failures: HTTPException[] = []
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    isolated.get('/', async c => c.json(await getReleases(c, { repo: 'capgo.app', tagPrefix: 'capgo-' })))
+    isolated.onError((error) => {
+      if (!(error instanceof HTTPException))
+        throw error
+      failures.push(error)
+      return error.getResponse()
+    })
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockImplementation(async () => {
+      started.resolve()
+      await release.promise
+      return Response.json({}, { status, headers: { 'retry-after': '120' } })
+    })
+    const requests = Array.from({ length: 4 }, request)
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(4))
+    }
+    finally {
+      release.resolve()
+    }
+    expect((await Promise.all(requests)).map(response => response.status)).toEqual(Array.from({ length: 4 }, () => status))
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(new Set(failures).size).toBe(4)
+    for (const failure of failures)
+      expect(failure.cause).toEqual(failures[0].cause)
+    if (status === 429)
+      expect(failures[0].cause).toMatchObject({ moreInfo: { retryAfterSeconds: 120 } })
+    expect(kv.put).not.toHaveBeenCalled()
+    expect(edge.size).toBe(0)
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
+    expect((await request()).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('shares the stale backoff with callers already waiting for a failed release refresh', async () => {
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })

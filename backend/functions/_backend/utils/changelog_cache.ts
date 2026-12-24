@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
+import { HTTPException } from 'hono/http-exception'
 import { CacheHelper, withCacheDeadline } from './cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { backgroundTask, canRunInBackground } from './utils.ts'
@@ -49,12 +50,16 @@ function promotionVersion(key: Request) {
   return pendingWrites.has(key.url) ? null : edgePublications
 }
 
+interface CacheLocation {
+  cache: CacheHelper
+  key: Request
+  kv: ChangelogKv | undefined
+  kvKey: string
+}
+
 async function readSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
-  kv: ChangelogKv,
-  kvKey: string,
-  cache: CacheHelper,
-  key: Request,
+  { cache, key, kv, kvKey }: CacheLocation & { kv: ChangelogKv },
   ttlOption: number | ((value: T) => number),
   strictExpiry: boolean,
   version: number | null,
@@ -252,11 +257,11 @@ async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: Chang
   const retry = freshEdgeValue<T>(await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 }), true)
   if (retry !== null || !kv || !options.backoffValue)
     return retry
-  const backoff = await readSharedCache<T>(c, kv, kvKey + BACKOFF_KV_SUFFIX, cache, retryKey, options.ttl, true, version)
+  const backoff = await readSharedCache<T>(c, { cache, key: retryKey, kv, kvKey: kvKey + BACKOFF_KV_SUFFIX }, options.ttl, true, version)
   return backoff.hit
 }
 
-async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, staleFallback: T | null, slot?: RefreshSlot): Promise<T> {
+async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, { cache, key, kv, kvKey }: CacheLocation, staleFallback: T | null, slot?: RefreshSlot): Promise<T> {
   let value: T
   try {
     value = await options.load(() => {
@@ -295,9 +300,34 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
 
 // These slots contain only plain completed data and deadlines. Each follower
 // uses its own timers. A dropped Worker request cannot strand another request.
+interface RefreshFailure {
+  status: HTTPException['status']
+  message: string
+  code: string
+  moreInfo: Record<string, string | number>
+  suppressDiscordAlert: boolean
+}
+
+// Copy only public release diagnostics. Never keep a response, exception,
+// request-owned cause or callback in the shared slot.
+function releaseFailure(error: unknown): RefreshFailure | undefined {
+  if (!(error instanceof HTTPException))
+    return
+  const cause = error.cause as { error?: string, moreInfo?: Record<string, unknown>, suppressDiscordAlert?: boolean } | undefined
+  if (typeof cause?.error !== 'string' || !cause.error.startsWith('changelog_'))
+    return
+  const moreInfo: Record<string, string | number> = {}
+  for (const field of ['repo', 'status', 'retryAfterSeconds']) {
+    const value = cause.moreInfo?.[field]
+    if (typeof value === 'string' || typeof value === 'number')
+      moreInfo[field] = value
+  }
+  return { status: error.status, message: error.message, code: cause.error, moreInfo, suppressDiscordAlert: !!cause.suppressDiscordAlert }
+}
+
 interface RefreshSlot {
   expires: number
-  completed?: { value: unknown }
+  completed?: { value: unknown } | { failure: RefreshFailure }
 }
 const refreshes = new Map<string, RefreshSlot>()
 // A lookup can start before publication and return a miss after slot removal.
@@ -310,35 +340,67 @@ const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
 const COLD_RELEASE_DELAYS_MS = [...REFRESH_DELAYS_MS, ...Array.from({ length: 55 }, () => 1600)]
 export const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
 
-async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, stale: T | null, observed: number): Promise<T> {
-  const now = Date.now()
+function pruneRefreshes(now: number) {
   for (const [id, slot] of refreshes) {
     // A slow load may still publish if nobody has taken over its key.
     if (slot.expires + 60_000 <= now)
       refreshes.delete(id)
   }
-  const refresh = options.refresh!
+}
+
+function completedResult<T>(outcome: NonNullable<RefreshSlot['completed']>): T {
+  if ('value' in outcome)
+    return outcome.value as T
+  const { status, message, code, moreInfo, suppressDiscordAlert } = outcome.failure
+  throw new HTTPException(status, {
+    message,
+    cause: { error: code, message, moreInfo: { ...moreInfo }, originalCause: undefined, suppressDiscordAlert },
+  })
+}
+
+async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number): Promise<T> {
+  const { cache, key, kv, kvKey } = location
+  pruneRefreshes(Date.now())
   let peer = refreshes.get(key.url)
-  if (peer && peer.expires <= now)
-    peer = undefined
   const delays = options.staleTtl && stale === null ? COLD_RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
   for (const delay of delays) {
     if (!peer || peer.expires <= Date.now() || peer.completed)
       break
     await new Promise(resolve => setTimeout(resolve, delay))
-    // The publisher can remove the slot while this timer sleeps. Keep the
-    // completed object we already hold even if the map no longer has it.
+    // Existing waiters retain their result even after the publisher removes
+    // the slot. Later requests must be able to retry terminal failures.
     if (!peer.completed)
       peer = refreshes.get(key.url)
   }
   if (peer?.completed && peer.expires > Date.now())
-    return peer.completed.value as T
-  // Only one caller can take over an expired lease. Do not cache a busy
-  // response or consume a second quota slot while another AI call is active.
+    return completedResult<T>(peer.completed)
   if (peer && peer.expires > Date.now()) {
     const fresh = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
-    return fresh ?? stale ?? refresh.busy()
+    return fresh ?? stale ?? options.refresh!.busy()
   }
+  return publishRefresh(c, options, location, stale, observed)
+}
+
+function publicationOptions<T>(options: ChangelogCacheOptions<T>, key: Request, slot: RefreshSlot): ChangelogCacheOptions<T> {
+  const ownsPublication = () => refreshes.get(key.url) === slot
+  return {
+    ...options,
+    ownsPublication,
+    shouldCache: (value) => {
+      if (options.shouldCache && !options.shouldCache(value))
+        return false
+      if (!ownsPublication())
+        return !!options.backoffValue?.(value)
+      slot.completed = { value }
+      slot.expires = Date.now() + WRITE_BUDGET_MS
+      return true
+    },
+  }
+}
+
+async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number): Promise<T> {
+  const { cache, key, kv, kvKey } = location
+  const refresh = options.refresh!
   const slot: RefreshSlot = { expires: Date.now() + refresh.leaseMs }
   refreshes.set(key.url, slot)
   try {
@@ -354,19 +416,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
       }
       slot.expires = Date.now() + refresh.leaseMs
     }
-    const result = await loadChangelog(c, {
-      ...options,
-      ownsPublication: () => refreshes.get(key.url) === slot,
-      shouldCache: (value) => {
-        if (options.shouldCache && !options.shouldCache(value))
-          return false
-        if (refreshes.get(key.url) !== slot)
-          return !!options.backoffValue?.(value)
-        slot.completed = { value }
-        slot.expires = Date.now() + WRITE_BUDGET_MS
-        return true
-      },
-    }, cache, key, kv, kvKey, stale, slot)
+    const result = await loadChangelog(c, publicationOptions(options, key, slot), location, stale, slot)
     // Stale-on-error and concurrent recovery bypass storeChangelog. Give
     // existing waiters the completed response before removing their slot.
     if (!slot.completed && refreshes.get(key.url) === slot) {
@@ -375,9 +425,17 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     }
     return result
   }
+  catch (error) {
+    const failure = releaseFailure(error)
+    if (failure && refreshes.get(key.url) === slot) {
+      slot.completed = { failure }
+      slot.expires = Date.now() + WRITE_BUDGET_MS
+    }
+    throw error
+  }
   finally {
     if (refreshes.get(key.url) === slot) {
-      if (slot.completed)
+      if (slot.completed && 'value' in slot.completed)
         completedRefreshes++
       refreshes.delete(key.url)
     }
@@ -400,7 +458,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
     let staleFallback: T | null = null
     if (kv) {
-      const shared = await readSharedCache<T>(c, kv, kvKey, cache, key, options.ttl, !!options.strictExpiry, version)
+      const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version)
       if (shared.hit !== null)
         return shared.hit
       if (!options.strictExpiry)
@@ -411,9 +469,10 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       if (retry !== null)
         return (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)) ?? retry
     }
+    const location = { cache, key, kv, kvKey }
     if (options.refresh)
-      return coordinatedLoad(c, options, cache, key, kv, kvKey, staleFallback, observed)
-    return loadChangelog(c, options, cache, key, kv, kvKey, staleFallback)
+      return coordinatedLoad(c, options, location, staleFallback, observed)
+    return loadChangelog(c, options, location, staleFallback)
   }
   let pending = pendingByRequest.get(c)
   if (!pending) {
