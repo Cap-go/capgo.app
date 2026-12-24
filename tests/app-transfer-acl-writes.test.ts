@@ -394,6 +394,31 @@ describe('access writes on a transferred app', () => {
     expect(await executeSQL('SELECT id FROM public.channel_permission_overrides WHERE channel_id = $1', [otherChannelId])).toHaveLength(0)
   })
 
+  it('does not let an app admin choose or change created_at of an override', async () => {
+    const chosen = new Date(Date.now() + 86_400_000).toISOString()
+    const table = () => sourceAdmin.client.from('channel_permission_overrides')
+    const onConflict = 'principal_type,principal_id,channel_id,permission_key'
+    const stored = async () => (await executeSQL<{ is_allowed: boolean, date: string, recent: boolean }>(
+      `SELECT is_allowed, created_at::text AS date, created_at BETWEEN now() - interval '1 minute' AND now() AS recent
+       FROM public.channel_permission_overrides WHERE channel_id = $1`,
+      [channelId],
+    ))[0]!
+
+    expect((await table().insert({ ...overrideRow(), created_at: chosen })).error).toBeNull()
+    const inserted = await stored()
+    expect(inserted).toMatchObject({ is_allowed: true, recent: true })
+
+    expect((await table().update({ is_allowed: false, created_at: chosen }).eq('channel_id', channelId)).error).toBeNull()
+    expect(await stored()).toEqual({ ...inserted, is_allowed: false })
+
+    expect((await table().upsert({ ...overrideRow(), created_at: chosen }, { onConflict })).error).toBeNull()
+    expect(await stored()).toEqual(inserted)
+
+    // The console sends this one, without created_at.
+    expect((await table().upsert({ ...overrideRow(), is_allowed: false }, { onConflict })).error).toBeNull()
+    expect(await stored()).toEqual({ ...inserted, is_allowed: false })
+  })
+
   it('lets an app admin delete overrides, including one of a principal outside the org', async () => {
     expect((await sourceAdmin.client.from('channel_permission_overrides').insert(overrideRow())).error).toBeNull()
     // Clients cannot write this row: it stands for one saved before the principal check.
