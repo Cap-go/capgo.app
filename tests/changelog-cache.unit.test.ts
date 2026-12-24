@@ -135,6 +135,7 @@ describe('plugin catalog', () => {
   })
 
   it('republishes the catalog after an abandoned write without rolling back either cache', async () => {
+    vi.useFakeTimers()
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     kv.put.mockImplementationOnce(async (key, value, options) => {
@@ -148,11 +149,12 @@ describe('plugin catalog', () => {
     const first = request()
     try {
       await withCacheDeadline(started.promise, 1000)
-      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2001)
+      vi.setSystemTime(Date.now() + 2001)
       expect(await (await request()).text()).toContain('capacitor-newer')
     }
     finally {
       release.resolve()
+      await vi.advanceTimersByTimeAsync(1200)
       await first
     }
     expect(await (await request()).text()).toContain('capacitor-newer')
@@ -497,10 +499,12 @@ describe('shared changelog caching', () => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    let lateWriteAt = 0
     if (layer === 'KV') {
       kv.put.mockImplementationOnce(async (key, value, options) => {
         started.resolve()
         await release.promise
+        lateWriteAt = Date.now()
         shared.set(key, { value, expires: Date.now() + options.expirationTtl * 1000 })
       })
     }
@@ -538,14 +542,60 @@ describe('shared changelog caching', () => {
       edge.clear()
       expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
       expect(kv.put).toHaveBeenCalledTimes(2)
+      if (layer === 'KV') {
+        kv.put.mockImplementationOnce(async (key, value, options) => {
+          if (Date.now() - lateWriteAt < 1000 || options.expirationTtl < 60)
+            throw new Error('Rejected by Workers KV')
+          shared.set(key, { value, expires: Date.now() + options.expirationTtl * 1000 })
+        })
+      }
     }
     finally {
       release.resolve()
+      await vi.advanceTimersByTimeAsync(1200)
       await Promise.all(waitUntil.mock.calls.map(([task]) => task))
     }
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
     edge.clear()
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+  })
+
+  it('keeps the original backoff deadline when KV requires a 60-second repair TTL', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const store = kv.put.getMockImplementation()!
+    kv.put.mockImplementationOnce(async (key, value, options) => {
+      started.resolve()
+      await release.promise
+      await store(key, value, options)
+    })
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    isolated.get('/:id', async c => c.json(await cachedChangelog(c, {
+      path: '/test/repair-backoff',
+      params: {},
+      persistent: true,
+      ttl: 60,
+      backoffValue: () => true,
+      load: async () => c.req.param('id'),
+    })))
+    const request = (id: string) => isolated.request(`/${id}`, {}, { CHANNEL_SELF_STORE: kv })
+    const first = request('old')
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1500)
+    await first
+    edge.clear()
+    const published = Date.now()
+    expect(await (await request('new')).json()).toBe('new')
+    release.resolve()
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(kv.put).toHaveBeenCalledTimes(3)
+    const [, value, options] = kv.put.mock.calls[2]
+    expect(options.expirationTtl).toBe(60)
+    expect(JSON.parse(value)).toMatchObject({ value: 'new', freshUntil: published + 60_000 })
+    edge.clear()
+    vi.setSystemTime(published + 60_001)
+    expect(await (await request('recovered')).json()).toBe('recovered')
   })
 
   it('keeps the successful digest on edge and KV when a late AI call fails', async () => {
@@ -609,6 +659,45 @@ describe('shared changelog caching', () => {
     for (const response of responses)
       expect(await response.json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
     // Initial fill and one failed refresh with its single transient retry.
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('rechecks a backoff miss that returns after the publisher has finished', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+      .mockImplementation(async () => Response.json({}, { status: 503 }))
+    await request()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 901_000)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const open = globalThis.caches.open
+    let blocked = false
+    vi.stubGlobal('caches', {
+      open: async () => {
+        const cache = await open('test')
+        const match = cache.match
+        cache.match = async (key) => {
+          const result = await match(key)
+          if (!blocked && key instanceof Request && key.url.includes('__backoff')) {
+            blocked = true
+            started.resolve()
+            await release.promise
+          }
+          return result
+        }
+        return cache
+      },
+    })
+    const follower = request()
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      expect((await request()).status).toBe(200)
+    }
+    finally {
+      release.resolve()
+    }
+    expect(await (await follower).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 

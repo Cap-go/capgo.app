@@ -72,7 +72,7 @@ interface PendingWrites {
 }
 const pendingWrites = new Map<string, PendingWrites>()
 
-async function orderedPut(id: string, payload: unknown, ttl: number, put: (data: unknown, seconds: number) => Promise<unknown>) {
+async function orderedPut(id: string, payload: unknown, ttl: number, put: (data: unknown, seconds: number) => Promise<unknown>, repairDelayMs = 0) {
   const now = Date.now()
   for (const [key, writes] of pendingWrites) {
     if (writes.until <= now)
@@ -90,6 +90,12 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: (data:
     // A repair may itself overlap another publication. Bound retries even
     // under continuous churn or a misbehaving cache.
     for (let attempt = 0; attempt < 2 && writes.latest !== written && pendingWrites.get(id) === writes; attempt++) {
+      // Workers KV allows one write per key per second. Select the newest
+      // payload after the delay so a newer publication can supersede this one.
+      if (repairDelayMs)
+        await new Promise(resolve => setTimeout(resolve, repairDelayMs))
+      if (pendingWrites.get(id) !== writes)
+        break
       written = writes.latest
       const remaining = Math.floor((written.expires - Date.now()) / 1000)
       if (remaining <= 0)
@@ -124,7 +130,7 @@ async function writeSharedCache<T>(
 ) {
   try {
     await awaitPublication(c, orderedPut(kvKey, payload, expirationTtl, (data, seconds) =>
-      kv.put(kvKey, JSON.stringify(data), { expirationTtl: seconds })))
+      kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -270,10 +276,13 @@ interface RefreshSlot {
   completed?: { value: unknown }
 }
 const refreshes = new Map<string, RefreshSlot>()
+// A lookup can start before publication and return a miss after slot removal.
+// This counter is only a hint to repeat reads, never a cache of request data.
+let completedRefreshes = 0
 const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
 export const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
 
-async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, stale: T | null): Promise<T> {
+async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, stale: T | null, observed: number): Promise<T> {
   const now = Date.now()
   for (const [id, slot] of refreshes) {
     // A slow load may still publish if nobody has taken over its key.
@@ -304,6 +313,18 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
   const slot: RefreshSlot = { expires: Date.now() + refresh.leaseMs }
   refreshes.set(key.url, slot)
   try {
+    // Claim first, so concurrent rechecks cannot both become publishers.
+    if (observed !== completedRefreshes) {
+      slot.expires = Date.now() + 2 * WRITE_BUDGET_MS
+      const retry = await readBackoff(c, options, cache, key, kv, kvKey)
+      const current = (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)) ?? retry
+      if (current !== null) {
+        slot.completed = { value: current }
+        slot.expires = Date.now() + WRITE_BUDGET_MS
+        return current
+      }
+      slot.expires = Date.now() + refresh.leaseMs
+    }
     const result = await loadChangelog(c, {
       ...options,
       ownsPublication: () => refreshes.get(key.url) === slot,
@@ -326,8 +347,11 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     return result
   }
   finally {
-    if (refreshes.get(key.url) === slot)
+    if (refreshes.get(key.url) === slot) {
+      if (slot.completed)
+        completedRefreshes++
       refreshes.delete(key.url)
+    }
   }
 }
 
@@ -336,6 +360,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   const cache = new CacheHelper(c)
   const key = cache.buildRequest(options.path, options.params)
   const run = async () => {
+    const observed = completedRefreshes
     const hit = freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), options.strictExpiry)
     if (hit !== null)
       return hit
@@ -357,7 +382,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
         return (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)) ?? retry
     }
     if (options.refresh)
-      return coordinatedLoad(c, options, cache, key, kv, kvKey, staleFallback)
+      return coordinatedLoad(c, options, cache, key, kv, kvKey, staleFallback, observed)
     return loadChangelog(c, options, cache, key, kv, kvKey, staleFallback)
   }
   let pending = pendingByRequest.get(c)
