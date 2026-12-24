@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/triggers/cron_email.ts'
+import { app } from '../backend/functions/_backend/triggers/cron_email.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -12,13 +12,13 @@ const mocks = vi.hoisted(() => ({
   sendWeekly: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
   parseBody: (c: { req: { json: () => Promise<unknown> } }) => c.req.json(),
   simpleError: (_code: string, message: string) => new Error(message),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(async (sql, values) => {
     const params = values ? [...values] : []
     if (
@@ -31,11 +31,11 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   }),
   closeClient: mocks.close,
 }))
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({ readStatsVersion: mocks.stats }))
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({ prepareEmailToOrgMembers: mocks.prepare, sendEmailToOrgMembers: mocks.sendWeekly }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/plans.ts', () => ({ findBestPlan: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({ getCurrentPlanNameOrg: vi.fn(), getOrgExtraMau: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({ readStatsVersion: mocks.stats }))
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({ prepareEmailToOrgMembers: mocks.prepare, sendEmailToOrgMembers: mocks.sendWeekly }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/plans.ts', () => ({ findBestPlan: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({ getCurrentPlanNameOrg: vi.fn(), getOrgExtraMau: vi.fn() }))
 
 const deploy = {
   id: 123, app_id: 'com.example.report', owner_org: '00000000-0000-4000-8000-000000000001',

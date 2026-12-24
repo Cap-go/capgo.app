@@ -26,7 +26,7 @@ const workerDependencyMatchers = [
 ]
 
 const backendUtilityMatchers = [
-  /^supabase\/functions\/_backend\/utils\//,
+  /^backend\/functions\/_backend\/utils\//,
 ]
 
 const mcpCatalogMatchers = [
@@ -100,14 +100,14 @@ const apiPluginRuntimeFiles = [
   'utils/zoneBandwidthConfig.ts',
 ]
 
-const apiPluginRuntimeMatchers = apiPluginRuntimeFiles.map(file => new RegExp('^supabase/functions/_backend/plugin_runtime/' + file.replaceAll('.', '\\.') + '$'))
+const apiPluginRuntimeMatchers = apiPluginRuntimeFiles.map(file => new RegExp('^backend/functions/_backend/plugin_runtime/' + file.replaceAll('.', '\\.') + '$'))
 
 export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   // Database migrations and configuration only — Capgo Cloud no longer deploys
   // Supabase Edge Functions (all backend routes run on Cloudflare Workers).
   supabase: [
-    /^supabase\/config\.toml$/,
-    /^supabase\/migrations\//,
+    /^backend\/config\.toml$/,
+    /^backend\/migrations\//,
     /^scripts\/push-release-migrations\.sh$/,
   ],
   api: [
@@ -118,13 +118,13 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     /^cloudflare_workers\/mcp\//,
     ...apiPluginRuntimeMatchers,
     // Keep in sync with the API and MCP import walk in deploy-scope.unit.test.ts.
-    /^supabase\/functions\/shared\/(bank-transfer|billing-profile|bundle-columns|code-sync-inputs|invite-name|invoice-email|invoice-pdf|openai-click-reference|plan-usage-pace|signup-attribution|stripe-amount)\.ts$/,
-    /^supabase\/functions\/_backend\/auth\//,
-    /^supabase\/functions\/_backend\/files\/(file_read_cache|preview-host-headers|queries\.generated|util)\.ts$/,
-    /^supabase\/functions\/_backend\/mcp\//,
-    /^supabase\/functions\/_backend\/private\//,
-    /^supabase\/functions\/_backend\/public\//,
-    /^supabase\/functions\/_backend\/triggers\//,
+    /^backend\/functions\/shared\/(bank-transfer|billing-profile|bundle-columns|code-sync-inputs|invite-name|invoice-email|invoice-pdf|openai-click-reference|plan-usage-pace|signup-attribution|stripe-amount)\.ts$/,
+    /^backend\/functions\/_backend\/auth\//,
+    /^backend\/functions\/_backend\/files\/(file_read_cache|preview-host-headers|queries\.generated|util)\.ts$/,
+    /^backend\/functions\/_backend\/mcp\//,
+    /^backend\/functions\/_backend\/private\//,
+    /^backend\/functions\/_backend\/public\//,
+    /^backend\/functions\/_backend\/triggers\//,
   ],
   translation: [
     ...workerDependencyMatchers,
@@ -135,20 +135,20 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   files: [
     ...workerDependencyMatchers,
     ...backendUtilityMatchers,
-    /^supabase\/functions\/_backend\/plugin_runtime\/utils\/analyticsEngineWrite\.ts$/,
+    /^backend\/functions\/_backend\/plugin_runtime\/utils\/analyticsEngineWrite\.ts$/,
     /^cloudflare_workers\/files\//,
-    /^supabase\/functions\/_backend\/files\//,
-    /^supabase\/functions\/_backend\/private\/(download_link|upload_link)\.ts$/,
-    /^supabase\/functions\/_backend\/public\/ok\.ts$/,
-    /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
+    /^backend\/functions\/_backend\/files\//,
+    /^backend\/functions\/_backend\/private\/(download_link|upload_link)\.ts$/,
+    /^backend\/functions\/_backend\/public\/ok\.ts$/,
+    /^backend\/functions\/shared\/preview-subdomain\.ts$/,
   ],
   plugins: [
     ...workerDependencyMatchers,
     // Isolated plugin tree only — do not match shared _backend/utils (API dual-use).
     // Self-host-only shared/plugin_stats_fallbacks.ts is not deployed by CF Cloud plugin or Supabase.
     /^cloudflare_workers\/plugin\//,
-    /^supabase\/functions\/_backend\/plugin_runtime\//,
-    /^supabase\/functions\/(updates|stats|channel_self|updates_debug)\//,
+    /^backend\/functions\/_backend\/plugin_runtime\//,
+    /^backend\/functions\/(updates|stats|channel_self|updates_debug)\//,
   ],
   // Every rollout restarts GoTrue, so only its own folder triggers one.
   gotrue: [
@@ -181,7 +181,7 @@ export function resolveDeployScopeFromFiles(files: string[]): DeployScope {
 }
 
 export function hasMigrationChanges(files: string[]): boolean {
-  return files.some(file => file.startsWith('supabase/migrations/'))
+  return files.some(file => file.startsWith('backend/migrations/'))
 }
 
 export function requiresSchemaTypesSync(result: DeployScopeResult): boolean {

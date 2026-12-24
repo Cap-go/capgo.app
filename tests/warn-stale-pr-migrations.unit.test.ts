@@ -12,33 +12,33 @@ interface PullRequestFile {
 
 describe('stale pull request migration warnings', () => {
   it.concurrent('detects only added or restamped migrations that no longer sort after main', () => {
-    const latestMain = 'supabase/migrations/20261001093410_latest.sql'
+    const latestMain = 'backend/migrations/20261001093410_latest.sql'
     const files = [
-      { filename: 'supabase/migrations/20261001090000_stale.sql', status: 'added' },
-      { filename: 'supabase/migrations/20261001093410_duplicate.sql', status: 'renamed' },
-      { filename: 'supabase/migrations/20261001100000_fresh.sql', status: 'added' },
-      { filename: 'supabase/migrations/20260930000000_existing.sql', status: 'modified' },
+      { filename: 'backend/migrations/20261001090000_stale.sql', status: 'added' },
+      { filename: 'backend/migrations/20261001093410_duplicate.sql', status: 'renamed' },
+      { filename: 'backend/migrations/20261001100000_fresh.sql', status: 'added' },
+      { filename: 'backend/migrations/20260930000000_existing.sql', status: 'modified' },
       { filename: 'src/example.ts', status: 'added' },
     ]
 
     expect(warningModule.stalePullRequestMigrations(files, latestMain)).toEqual([
-      'supabase/migrations/20261001090000_stale.sql',
-      'supabase/migrations/20261001093410_duplicate.sql',
+      'backend/migrations/20261001090000_stale.sql',
+      'backend/migrations/20261001093410_duplicate.sql',
     ])
     expect(warningModule.latestMigrationPath([
-      'supabase/migrations/20261001090000_old.sql',
+      'backend/migrations/20261001090000_old.sql',
       latestMain,
-      'supabase/migrations/not-a-migration.sql',
+      'backend/migrations/not-a-migration.sql',
     ])).toBe(latestMain)
   })
 
   it.concurrent('allows a unique older baseline for an intentional migration squash', () => {
-    const latestMain = 'supabase/migrations/20261001093410_latest.sql'
-    const olderMain = 'supabase/migrations/20260930000000_existing.sql'
+    const latestMain = 'backend/migrations/20261001093410_latest.sql'
+    const olderMain = 'backend/migrations/20260930000000_existing.sql'
     const squashFiles: PullRequestFile[] = [
-      { filename: 'supabase/migrations/20260929000000_schema_baseline.sql', status: 'added' },
+      { filename: 'backend/migrations/20260929000000_schema_baseline.sql', status: 'added' },
       ...Array.from({ length: 50 }, (_, index) => ({
-        filename: `supabase/migrations/202608${String(index + 1).padStart(2, '0')}000000_old.sql`,
+        filename: `backend/migrations/202608${String(index + 1).padStart(2, '0')}000000_old.sql`,
         status: 'removed',
       })),
     ]
@@ -57,21 +57,21 @@ describe('stale pull request migration warnings', () => {
       latestMain,
       [olderMain, latestMain],
     )).toEqual([
-      'supabase/migrations/20260930000000_schema_baseline.sql',
+      'backend/migrations/20260930000000_schema_baseline.sql',
     ])
   })
 
   it.concurrent('escapes migration paths embedded in the bot comment', () => {
     const body = warningModule.buildWarningBody({
       commitUrl: 'https://github.com/Cap-go/capgo.app/commit/abc123',
-      latestMainMigrationPath: 'supabase/migrations/20261001093410_latest.sql',
-      mainMigrationPaths: ['supabase/migrations/20261001093410_`main<.sql'],
-      staleMigrationPaths: ['supabase/migrations/20261001090000_`stale>.sql'],
+      latestMainMigrationPath: 'backend/migrations/20261001093410_latest.sql',
+      mainMigrationPaths: ['backend/migrations/20261001093410_`main<.sql'],
+      staleMigrationPaths: ['backend/migrations/20261001090000_`stale>.sql'],
     })
 
     expect(body).not.toContain('`stale>')
-    expect(body).toContain('<code>supabase/migrations/20261001090000_`stale&gt;.sql</code>')
-    expect(body).toContain('<code>supabase/migrations/20261001093410_`main&lt;.sql</code>')
+    expect(body).toContain('<code>backend/migrations/20261001090000_`stale&gt;.sql</code>')
+    expect(body).toContain('<code>backend/migrations/20261001093410_`main&lt;.sql</code>')
   })
 
   it.concurrent('warns only recently active affected PRs and upserts the workflow comment', async () => {
@@ -87,8 +87,8 @@ describe('stale pull request migration warnings', () => {
       { number: 12, updated_at: '2026-10-01T09:00:00Z' },
     ]
     const files = new Map([
-      [10, [{ filename: 'supabase/migrations/20261001090000_stale.sql', status: 'added' }]],
-      [12, [{ filename: 'supabase/migrations/20261001110000_fresh.sql', status: 'added' }]],
+      [10, [{ filename: 'backend/migrations/20261001090000_stale.sql', status: 'added' }]],
+      [12, [{ filename: 'backend/migrations/20261001110000_fresh.sql', status: 'added' }]],
     ])
     const github = {
       paginate: vi.fn(async (method, input: { pull_number?: number }) => {
@@ -115,8 +115,8 @@ describe('stale pull request migration warnings', () => {
         sha: 'abc123',
       },
       core,
-      currentMainMigrationPaths: ['supabase/migrations/20261001093410_latest.sql'],
-      mainMigrationPaths: ['supabase/migrations/20261001093410_latest.sql'],
+      currentMainMigrationPaths: ['backend/migrations/20261001093410_latest.sql'],
+      mainMigrationPaths: ['backend/migrations/20261001093410_latest.sql'],
       now: new Date('2026-10-01T12:00:00Z'),
     })
 
@@ -148,7 +148,7 @@ describe('stale pull request migration warnings', () => {
         if (method === listFiles && input.pull_number === 19)
           throw new Error('temporary API failure')
         if (method === listFiles && input.pull_number === 20)
-          return [{ filename: 'supabase/migrations/20261001090000_stale.sql', status: 'added' }]
+          return [{ filename: 'backend/migrations/20261001090000_stale.sql', status: 'added' }]
         return []
       }),
       rest: {
@@ -166,8 +166,8 @@ describe('stale pull request migration warnings', () => {
         sha: 'abc123',
       },
       core,
-      currentMainMigrationPaths: ['supabase/migrations/20261001120000_current-main.sql'],
-      mainMigrationPaths: ['supabase/migrations/20261001093410_latest.sql'],
+      currentMainMigrationPaths: ['backend/migrations/20261001120000_current-main.sql'],
+      mainMigrationPaths: ['backend/migrations/20261001093410_latest.sql'],
       now: new Date('2026-10-01T12:00:00Z'),
     })
 
@@ -188,8 +188,8 @@ describe('stale pull request migration warnings', () => {
     const snapshotPath = join(tempDirectory, 'current-main-migrations.txt')
     const previousSnapshotPath = process.env.CURRENT_MAIN_MIGRATION_PATHS_FILE
     await writeFile(snapshotPath, [
-      'supabase/migrations/20261001090000_old.sql',
-      'supabase/migrations/20261001120000_current.sql',
+      'backend/migrations/20261001090000_old.sql',
+      'backend/migrations/20261001120000_current.sql',
       '',
     ].join('\0'))
     process.env.CURRENT_MAIN_MIGRATION_PATHS_FILE = snapshotPath
@@ -203,7 +203,7 @@ describe('stale pull request migration warnings', () => {
         if (method === pullsList)
           return [{ number: 21, updated_at: '2026-10-01T10:00:00Z' }]
         if (method === listFiles)
-          return [{ filename: 'supabase/migrations/20261001100000_stale.sql', status: 'added' }]
+          return [{ filename: 'backend/migrations/20261001100000_stale.sql', status: 'added' }]
         return []
       }),
       rest: {
@@ -222,7 +222,7 @@ describe('stale pull request migration warnings', () => {
         },
         core: { info: vi.fn(), notice: vi.fn(), warning: vi.fn() },
         currentMainMigrationPaths: undefined,
-        mainMigrationPaths: ['supabase/migrations/20261001093410_trigger.sql'],
+        mainMigrationPaths: ['backend/migrations/20261001093410_trigger.sql'],
         now: new Date('2026-10-01T12:00:00Z'),
       })
 
@@ -252,7 +252,7 @@ describe('stale pull request migration warnings', () => {
     }
 
     expect(workflow.on.push.branches).toEqual(['main'])
-    expect(workflow.on.push.paths).toEqual(['supabase/migrations/*.sql'])
+    expect(workflow.on.push.paths).toEqual(['backend/migrations/*.sql'])
     expect(workflow.permissions).toMatchObject({
       'contents': 'read',
       'issues': 'write',

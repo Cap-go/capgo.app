@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { convertQueryToBody, makeDevice } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_parser.ts'
+import { convertQueryToBody, makeDevice } from '../backend/functions/_backend/plugin_runtime/utils/plugin_parser.ts'
 
 const query = {
   app_id: 'com.example.app',

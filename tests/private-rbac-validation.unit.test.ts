@@ -16,7 +16,7 @@ import {
   updateRoleBindingBodySchema,
   validateJsonBody,
   validateParam,
-} from '../supabase/functions/_backend/private/rbac_validation.ts'
+} from '../backend/functions/_backend/private/rbac_validation.ts'
 
 type ValidationIssues = readonly StandardSchemaV1.Issue[]
 

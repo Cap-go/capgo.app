@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canServeUpToDateFromCache } from '../supabase/functions/_backend/plugin_runtime/utils/updateReadCache.ts'
+import { canServeUpToDateFromCache } from '../backend/functions/_backend/plugin_runtime/utils/updateReadCache.ts'
 
 const payload = {
   ownerOrg: 'org-1',

@@ -1,4 +1,4 @@
-import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const databaseUrl = '****'
 const ids = []

@@ -1,6 +1,6 @@
 // Direct Postgres access for admin scripts that used to go through PostgREST.
 import { readFileSync } from 'node:fs'
-import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const DB_URL_ENV_KEYS = ['MAIN_SUPABASE_DB_URL', 'DATABASE_URL', 'SUPABASE_DB_URL', 'SUPABASE_DB_DIRECT_URL'] as const
 

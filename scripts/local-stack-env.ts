@@ -4,7 +4,7 @@ import { getLocalDbConfig, localDbUrl } from './local-db'
 
 /**
  * Environment for tests and local Workers against `bun run db:up -- --auth` (Postgres, our
- * GoTrue and its /auth/v1 gateway, supabase/local-db.compose.yml), in place of what
+ * GoTrue and its /auth/v1 gateway, backend/local-db.compose.yml), in place of what
  * `supabase status` printed for the Supabase stack.
  *
  * The secret and the keys are the Supabase CLI's public local defaults (supabase/cli,

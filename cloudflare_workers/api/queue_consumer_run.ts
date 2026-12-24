@@ -1,7 +1,7 @@
-import type { MiddlewareKeyVariables } from '../../supabase/functions/_backend/utils/hono.ts'
-import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflare.ts'
+import type { MiddlewareKeyVariables } from '../../backend/functions/_backend/utils/hono.ts'
+import type { Bindings } from '../../backend/functions/_backend/utils/cloudflare.ts'
 import { Hono } from 'hono/tiny'
-import { middlewareAPISecret, parseBody, simpleError } from '../../supabase/functions/_backend/utils/hono.ts'
+import { middlewareAPISecret, parseBody, simpleError } from '../../backend/functions/_backend/utils/hono.ts'
 
 const QUEUE_CONSUMER_RUN_URL = 'https://queue-consumer.capgo.internal/run'
 

@@ -14,12 +14,12 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: () => Promise.resolve(),
   sendDiscordAlert: () => Promise.resolve(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getAppOwnerPostgres: vi.fn(),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
@@ -27,7 +27,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/files/retry.ts', () => ({
+vi.mock('../backend/functions/_backend/files/retry.ts', () => ({
   DEFAULT_RETRY_PARAMS: {},
   RetryBucket: class RetryBucketMock {
     constructor() { }
@@ -37,7 +37,7 @@ vi.mock('../supabase/functions/_backend/files/retry.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({
   createStatsBandwidth: createStatsBandwidthMock,
 }))
 
@@ -61,9 +61,9 @@ function createR2Object(size: number, range?: R2Range): R2ObjectBody {
 }
 
 async function createFilesApp(routePrefix: string) {
-  const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
-  const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
-  const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+  const { app: files } = await import('../backend/functions/_backend/files/files.ts')
+  const { createAllCatch, createHono } = await import('../backend/functions/_backend/utils/hono.ts')
+  const { version } = await import('../backend/functions/_backend/utils/version.ts')
 
   const appGlobal = createHono('files', version)
   appGlobal.route(routePrefix, files)
@@ -96,7 +96,7 @@ describe('files bandwidth tracking', () => {
   })
 
   it('calculates full object bytes when Cloudflare returns an empty range shape', async () => {
-    const { calculateBytesTransferred } = await import('../supabase/functions/_backend/files/files.ts')
+    const { calculateBytesTransferred } = await import('../backend/functions/_backend/files/files.ts')
 
     expect(calculateBytesTransferred(3_478_395, { suffix: undefined } as unknown as R2Range)).toBe(3_478_395)
   })

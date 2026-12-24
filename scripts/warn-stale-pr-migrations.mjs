@@ -4,7 +4,7 @@ import process from 'node:process'
 
 export const COMMENT_MARKER = '<!-- capgo-stale-migration-order -->'
 
-const MIGRATIONS_PREFIX = 'supabase/migrations/'
+const MIGRATIONS_PREFIX = 'backend/migrations/'
 const MIGRATION_FILE_PATTERN = /\/(\d{14})_[^/]+\.sql$/
 const RECENT_ACTIVITY_HOURS = 72
 
@@ -91,7 +91,7 @@ The migration-order check will reject this ordering, and Supabase will not deplo
 }
 
 function localMainMigrationPaths(workspace) {
-  return readdirSync(join(workspace, 'supabase', 'migrations'))
+  return readdirSync(join(workspace, 'backend', 'migrations'))
     .filter(file => file.endsWith('.sql'))
     .map(file => `${MIGRATIONS_PREFIX}${file}`)
 }

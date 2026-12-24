@@ -5,12 +5,12 @@ const mocks = vi.hoisted(() => ({
   withRlsContext: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({ middlewareAuth: async (_c: unknown, next: () => Promise<void>) => next() }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({ ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(), withRlsContext: mocks.withRlsContext }))
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({ middlewareAuth: async (_c: unknown, next: () => Promise<void>) => next() }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({ ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(), withRlsContext: mocks.withRlsContext }))
 
-const { app } = await import('../supabase/functions/_backend/private/channel_stats.ts')
-const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+const { app } = await import('../backend/functions/_backend/private/channel_stats.ts')
+const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 app.onError(onError('channel_stats'))
 
 function request(body: Record<string, unknown>) {

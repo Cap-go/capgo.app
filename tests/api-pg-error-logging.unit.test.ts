@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getPgClient, logPgError } from '../supabase/functions/_backend/utils/pg.ts'
+import { getPgClient, logPgError } from '../backend/functions/_backend/utils/pg.ts'
 
 const { cloudlogErrMock, poolOnMock, PoolMock } = vi.hoisted(() => {
   const poolOnMock = vi.fn()
@@ -14,19 +14,19 @@ const { cloudlogErrMock, poolOnMock, PoolMock } = vi.hoisted(() => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')>(),
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')>(),
   Pool: PoolMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
   cloudlog: vi.fn(),
   cloudlogErr: cloudlogErrMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/geolocation.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/geolocation.ts')>(),
+vi.mock('../backend/functions/_backend/utils/geolocation.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/geolocation.ts')>(),
   getClientDbRegionSB: () => 'EU',
 }))
 

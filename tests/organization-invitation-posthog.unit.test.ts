@@ -5,11 +5,11 @@ const { cloudlogErrMock, trackPosthogEventMock } = vi.hoisted(() => ({
   trackPosthogEventMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: cloudlogErrMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   trackPosthogEvent: trackPosthogEventMock,
 }))
 
@@ -17,7 +17,7 @@ const {
   captureOrganizationInvitationPosthogEvent,
   organizationInvitationInsertId,
   sanitizeOrganizationInvitationFailureReason,
-} = await import('../supabase/functions/_backend/utils/organization_invitation_posthog.ts')
+} = await import('../backend/functions/_backend/utils/organization_invitation_posthog.ts')
 
 const context = {
   get: (key: string) => key === 'requestId' ? 'request-id' : undefined,

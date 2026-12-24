@@ -1,16 +1,16 @@
 import type { Context } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { requireEnterprisePlan, requirePaidPlan } from '../supabase/functions/_backend/utils/plan-gating.ts'
+import { requireEnterprisePlan, requirePaidPlan } from '../backend/functions/_backend/utils/plan-gating.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
 
 const mocks = vi.hoisted(() => ({ single: vi.fn(), subscription: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   getCurrentPlanNameOrg: vi.fn(),
 }))
 // mocks.single answers each lookup in order with a supabase-js style `{ data }`.
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async () => {
     const { data } = await mocks.single()
@@ -22,18 +22,18 @@ const stripeMocks = vi.hoisted(() => ({
   isOpenSubscriptionInvoicePaymentProcessing: vi.fn(),
   isStripeConfiguredForAccount: vi.fn(() => true),
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', () => ({
   isStripeConfiguredForAccount: stripeMocks.isStripeConfiguredForAccount,
   normalizeBillingAccount: (account: string | null) => account ?? 'ee',
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   getSubscriptionData: mocks.subscription,
   planProductIdOrFilter: (productId: string) => `stripe_id.eq.${productId},stripe_id_us.eq.${productId}`,
   findLatestOpenSubscriptionInvoice: stripeMocks.findLatestOpenSubscriptionInvoice,
   getStripe: vi.fn(() => ({})),
   isOpenSubscriptionInvoicePaymentProcessing: stripeMocks.isOpenSubscriptionInvoicePaymentProcessing,
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
 const context = { get: () => 'request-id' } as unknown as Context
 const paidPlan = { status: 'succeeded', is_good_plan: true, product_id: 'enterprise-product', subscription_id: 'subscription-id', paid_at: '2026-01-01T00:00:00Z', past_due_at: null }
 

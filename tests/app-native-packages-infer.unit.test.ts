@@ -4,10 +4,10 @@ import {
   ensureCapacitorCorePlaceholder,
   reportedPackageMapFromCatalogRow,
   toNativePackageMap,
-} from '../supabase/functions/_backend/utils/app_native_packages.ts'
-import { matchAppPackagesToAdvisories } from '../supabase/functions/_backend/utils/security_advisory_matching.ts'
-import { filterInScopePackages } from '../supabase/functions/_backend/utils/security_advisory_packages.ts'
-import { fixtureAdvisoryFeedForTests } from '../supabase/functions/_backend/utils/security_advisory_feed.ts'
+} from '../backend/functions/_backend/utils/app_native_packages.ts'
+import { matchAppPackagesToAdvisories } from '../backend/functions/_backend/utils/security_advisory_matching.ts'
+import { filterInScopePackages } from '../backend/functions/_backend/utils/security_advisory_packages.ts'
+import { fixtureAdvisoryFeedForTests } from '../backend/functions/_backend/utils/security_advisory_feed.ts'
 
 describe('toNativePackageMap', () => {
   it('keeps packages with blank versions for unknown matching', () => {

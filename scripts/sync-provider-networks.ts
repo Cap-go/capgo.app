@@ -2,7 +2,7 @@
 /**
  * Syncs Google's official published IP ranges into compact delta-encoded
  * base36 interval tables in
- * `supabase/functions/_backend/plugin_runtime/utils/providerNetworks.generated.ts`:
+ * `backend/functions/_backend/plugin_runtime/utils/providerNetworks.generated.ts`:
  * - `https://www.gstatic.com/ipranges/cloud.json` (GCP customer VMs/proxies)
  * - `https://www.gstatic.com/ipranges/goog.json` (Google all-ranges fallback)
  * - Verifies `https://www.gstatic.com/vpn/geofeed` (VPN by Google) and
@@ -15,7 +15,7 @@ import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '..')
-export const GENERATED_PATH = resolve(ROOT, 'supabase/functions/_backend/plugin_runtime/utils/providerNetworks.generated.ts')
+export const GENERATED_PATH = resolve(ROOT, 'backend/functions/_backend/plugin_runtime/utils/providerNetworks.generated.ts')
 
 const GOOG_JSON_URL = 'https://www.gstatic.com/ipranges/goog.json'
 const CLOUD_JSON_URL = 'https://www.gstatic.com/ipranges/cloud.json'

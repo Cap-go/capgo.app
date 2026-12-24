@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
-import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
-import { subscriptionInvoicePaymentStateFromInvoice } from '../supabase/functions/_backend/utils/stripe.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
+import { extractDataEvent } from '../backend/functions/_backend/utils/stripe_event.ts'
+import { subscriptionInvoicePaymentStateFromInvoice } from '../backend/functions/_backend/utils/stripe.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -9,24 +9,24 @@ const mocks = vi.hoisted(() => ({
   retrieveInvoice: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: mocks.getPgClient,
   checkoutPgClient: (pg: unknown) => pg,
   beginWriteTransaction: vi.fn(),
   releasePgClient: vi.fn(),
   closeClient: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>(),
+vi.mock('../backend/functions/_backend/utils/stripe.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/stripe.ts')>(),
   getStripe: () => ({ invoices: { retrieve: mocks.retrieveInvoice } }),
 }))
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/supabase.ts')>(),
   customerToSegmentOrg: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ groupIdentifyPosthog: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ groupIdentifyPosthog: vi.fn() }))
 
 const mockContext = {
   get: (key: string) => key === 'requestId' ? 'test-request-id' : undefined,

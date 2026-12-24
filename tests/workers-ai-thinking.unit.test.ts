@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { disableThinkingOptions } from '../supabase/functions/_backend/utils/workers_ai.ts'
+import { disableThinkingOptions } from '../backend/functions/_backend/utils/workers_ai.ts'
 
 describe('disableThinkingOptions', () => {
   it.concurrent('turns thinking off for hybrid reasoning model families', () => {

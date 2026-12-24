@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { honoFactory, triggerValidator } from '../supabase/functions/_backend/utils/hono.ts'
+import { honoFactory, triggerValidator } from '../backend/functions/_backend/utils/hono.ts'
 
 // Trigger messages carry occurred_at (when the row changed) since the GB-hour storage billing:
 // on_app_delete finalizes a deleted app's storage up to it, whatever the queue delay.

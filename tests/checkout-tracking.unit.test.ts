@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildPlanCheckoutStartedBentoEvent, PLAN_CHECKOUT_STARTED_EVENT } from '../supabase/functions/_backend/utils/checkout_tracking.ts'
+import { buildPlanCheckoutStartedBentoEvent, PLAN_CHECKOUT_STARTED_EVENT } from '../backend/functions/_backend/utils/checkout_tracking.ts'
 
 const base = {
   event: PLAN_CHECKOUT_STARTED_EVENT,

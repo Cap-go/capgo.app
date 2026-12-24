@@ -8,7 +8,7 @@ const VISUAL_PATHS = [
   /^src\/.+\.css$/,
   /^src\/.+\.(?:scss|sass|less)$/,
   /^src\/.+\.svg$/,
-  /^supabase\/templates\/.+\.html$/,
+  /^backend\/templates\/.+\.html$/,
   /^cloudflare_workers\/api\/email_templates\/.+\.html$/,
   /^ios\/.+\.(?:storyboard|xib)$/,
   /^android\/.+\/res\/layout\/[^/]+\.xml$/,

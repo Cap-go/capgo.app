@@ -1,5 +1,5 @@
 -- Extensions required by a pg_dump schema clone (pg_cron stays on the primary postgres DB only).
--- The local database is plain Postgres 18 (supabase/local-db): only the extensions the
+-- The local database is plain Postgres 18 (backend/local-db): only the extensions the
 -- migrations create there, plus plpgsql_check for `db:lint`.
 
 CREATE SCHEMA IF NOT EXISTS extensions;

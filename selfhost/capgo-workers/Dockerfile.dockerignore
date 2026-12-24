@@ -8,7 +8,7 @@
 !cli/src/
 !packages/
 !cloudflare_workers/
-!supabase/functions/
+!backend/functions/
 !messages/
 !scripts/cloudflare.ts
 !scripts/lib/cloudflare-config.ts

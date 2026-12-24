@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { DoRequestScope } from '../supabase/functions/_backend/utils/do_request_scope.ts'
-import { closeClient, getPgClient } from '../supabase/functions/_backend/utils/pg.ts'
-import { backgroundTask } from '../supabase/functions/_backend/utils/utils.ts'
+import { DoRequestScope } from '../backend/functions/_backend/utils/do_request_scope.ts'
+import { closeClient, getPgClient } from '../backend/functions/_backend/utils/pg.ts'
+import { backgroundTask } from '../backend/functions/_backend/utils/utils.ts'
 import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
 
 // Run pg.ts and backgroundTask as they run on Cloudflare: Hyperdrive Clients, waitUntil.

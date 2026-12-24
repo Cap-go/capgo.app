@@ -1,8 +1,8 @@
 import { sign } from 'hono/jwt'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { middlewareAuth } from '../supabase/functions/_backend/utils/hono_middleware.ts'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { middlewareAuth } from '../backend/functions/_backend/utils/hono_middleware.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
 
 const mocks = vi.hoisted(() => ({
   getClaimsFromJWT: vi.fn(),
@@ -12,29 +12,29 @@ const mocks = vi.hoisted(() => ({
   gotrueFetch: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/hono_jwt.ts')>(),
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/hono_jwt.ts')>(),
   getClaimsFromJWT: mocks.getClaimsFromJWT,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/rate_limit.ts')>(),
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/rate_limit.ts')>(),
   isIPRateLimited: mocks.isIPRateLimited,
   recordFailedAuth: mocks.recordFailedAuth,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/gotrue_admin.ts')>(),
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/gotrue_admin.ts')>(),
   gotrueFetch: mocks.gotrueFetch,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: mocks.getPgClient,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   backgroundTask: async () => {},
 }))
 
@@ -121,7 +121,7 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
     onTestFinished(() => { vi.useRealTimers() })
     const start = Date.now()
     vi.setSystemTime(start)
-    const real = await vi.importActual<typeof import('../supabase/functions/_backend/utils/hono_jwt.ts')>('../supabase/functions/_backend/utils/hono_jwt.ts')
+    const real = await vi.importActual<typeof import('../backend/functions/_backend/utils/hono_jwt.ts')>('../backend/functions/_backend/utils/hono_jwt.ts')
     mocks.getClaimsFromJWT.mockImplementation(real.getClaimsFromJWT)
     mocks.gotrueFetch.mockResolvedValueOnce(new Response('{}')).mockResolvedValue(new Response(null, { status: 401 }))
     const app = createApp()

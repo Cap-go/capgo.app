@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { Advisory } from '../supabase/functions/shared/security_advisory.ts'
-import { CAPGO_CLI_PACKAGE } from '../supabase/functions/_backend/utils/security_advisory_packages.ts'
-import { matchAppPackagesToAdvisories, resolveAdvisoryStatus } from '../supabase/functions/_backend/utils/security_advisory_matching.ts'
-import { satisfiesGhsaAffectedRange } from '../supabase/functions/_backend/utils/security_advisory_version.ts'
+import type { Advisory } from '../backend/functions/shared/security_advisory.ts'
+import { CAPGO_CLI_PACKAGE } from '../backend/functions/_backend/utils/security_advisory_packages.ts'
+import { matchAppPackagesToAdvisories, resolveAdvisoryStatus } from '../backend/functions/_backend/utils/security_advisory_matching.ts'
+import { satisfiesGhsaAffectedRange } from '../backend/functions/_backend/utils/security_advisory_version.ts'
 import { parse } from '@std/semver'
 
 const exampleAdvisory: Advisory = {

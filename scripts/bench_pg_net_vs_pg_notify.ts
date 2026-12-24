@@ -20,7 +20,7 @@ import { localEventClient } from './local-postgres-events.ts'
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import process from 'node:process'
-import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const IMAGE = process.env.BENCH_PG_IMAGE ?? 'public.ecr.aws/supabase/postgres:17.6.1.143'
 const BUN_IMAGE = process.env.BENCH_BUN_IMAGE ?? 'oven/bun:1.3-alpine'

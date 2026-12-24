@@ -95,7 +95,7 @@ describe('cumulative deployment scope with real git history', () => {
   })
 
   it.each([
-    ['supabase', 'supabase/config.toml'],
+    ['supabase', 'backend/config.toml'],
     ['api', 'cloudflare_workers/api/index.ts'],
     ['translation', 'cloudflare_workers/translation/index.ts'],
     ['files', 'cloudflare_workers/files/index.ts'],

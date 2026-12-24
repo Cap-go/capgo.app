@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getPostgresClient, USER_ID } from './test-utils.ts'
@@ -11,22 +11,22 @@ const mocks = vi.hoisted(() => ({
   pool: undefined as Pool | undefined,
   cancel: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => mocks.pool,
   closeClient: () => {},
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   getActiveSubscriptionId: async () => SUBSCRIPTION_ID,
   lookupActiveSubscriptionId: async () => ({ subscriptionId: SUBSCRIPTION_ID, known: true }),
   syncSubscriptionData: async () => {},
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_in_app.ts', () => ({
   scheduleSubscriptionCancel: mocks.cancel,
 }))
 
 const SUBSCRIPTION_ID = 'sub_cancel_credits_test'
-const { acceptCancelSaveOffer, declineCancelSaveOffer, prepareCancelSaveOffer } = await import('../supabase/functions/_backend/utils/cancel_save_offer.ts')
+const { acceptCancelSaveOffer, declineCancelSaveOffer, prepareCancelSaveOffer } = await import('../backend/functions/_backend/utils/cancel_save_offer.ts')
 
 const customerId = `cus_${randomUUID()}`
 // A dedicated org: the grant flips its has_usage_credits flag, which must not
@@ -220,7 +220,7 @@ describe('declining a discount offer while its accept is in flight', () => {
 
 describe('cancel attempts recorded for the admin report', () => {
   it('records the attempt, a founder call click, and the cancel, scoped to the org', async () => {
-    const { recordCancelAttempt, recordCancelAttemptCanceled, recordFounderCallClick } = await import('../supabase/functions/_backend/utils/cancel_attempt.ts')
+    const { recordCancelAttempt, recordCancelAttemptCanceled, recordFounderCallClick } = await import('../backend/functions/_backend/utils/cancel_attempt.ts')
     const id = await recordCancelAttempt(c, { orgId, customerId, reason: 'missing_features', offerId: null, founderCall: true })
     expect(id).not.toBeNull()
     // Another org cannot touch it.
@@ -239,7 +239,7 @@ describe('cancel attempts recorded for the admin report', () => {
   })
 
   it('never counts a click on an attempt that did not show the founder call', async () => {
-    const { recordCancelAttempt, recordFounderCallClick } = await import('../supabase/functions/_backend/utils/cancel_attempt.ts')
+    const { recordCancelAttempt, recordFounderCallClick } = await import('../backend/functions/_backend/utils/cancel_attempt.ts')
     const id = await recordCancelAttempt(c, { orgId, customerId, reason: 'too_expensive', offerId: null, founderCall: false })
     await recordFounderCallClick(c, orgId, id!)
     const { rows } = await pool.query('SELECT founder_call_clicked_at FROM public.cancel_attempts WHERE id = $1', [id])

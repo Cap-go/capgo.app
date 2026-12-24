@@ -1,6 +1,6 @@
 import type { KVNamespacePutOptions, R2Conditional, R2ListOptions } from '@cloudflare/workers-types'
 import { vi } from 'vitest'
-import { parsePluginStatePointer } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateValidation.ts'
+import { parsePluginStatePointer } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateValidation.ts'
 
 /** Provider stand-ins preserve atomic ETag preconditions and snapshot reads. */
 export function publicationProviders() {

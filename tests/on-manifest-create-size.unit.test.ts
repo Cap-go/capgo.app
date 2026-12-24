@@ -1,11 +1,11 @@
 import type { Context } from 'hono'
-import type { PgClient } from '../supabase/functions/_backend/utils/pg.ts'
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
+import type { PgClient } from '../backend/functions/_backend/utils/pg.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { onManifestCreateTestUtils, updateDeltaFileSize, updateDeltaFileSizesBatch } from '../supabase/functions/_backend/triggers/on_manifest_create.ts'
-import { __queueConsumerTestUtils__ } from '../supabase/functions/_backend/triggers/queue_consumer.ts'
-import * as pgModule from '../supabase/functions/_backend/utils/pg.ts'
-import { s3, s3TestUtils, type StorageSizeDiagnostics } from '../supabase/functions/_backend/utils/s3.ts'
+import { onManifestCreateTestUtils, updateDeltaFileSize, updateDeltaFileSizesBatch } from '../backend/functions/_backend/triggers/on_manifest_create.ts'
+import { __queueConsumerTestUtils__ } from '../backend/functions/_backend/triggers/queue_consumer.ts'
+import * as pgModule from '../backend/functions/_backend/utils/pg.ts'
+import { s3, s3TestUtils, type StorageSizeDiagnostics } from '../backend/functions/_backend/utils/s3.ts'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 type DeltaFileRow = Database['public']['Tables']['delta_files']['Row']

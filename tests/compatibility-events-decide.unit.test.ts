@@ -4,13 +4,13 @@ import type {
   DecideCompatibilityEventsInput,
   PreviousDefault,
   UnresolvedCompatibilityEvent,
-} from '../supabase/functions/_backend/triggers/compatibility_events.ts'
-import type { NativePackage } from '../supabase/functions/_backend/utils/bundle_compatibility.ts'
+} from '../backend/functions/_backend/triggers/compatibility_events.ts'
+import type { NativePackage } from '../backend/functions/_backend/utils/bundle_compatibility.ts'
 import { describe, expect, it } from 'vitest'
 import {
   decideAutoResolves,
   decideCompatibilityEvents,
-} from '../supabase/functions/_backend/triggers/compatibility_events.ts'
+} from '../backend/functions/_backend/triggers/compatibility_events.ts'
 
 // ---- fixtures -------------------------------------------------------------
 

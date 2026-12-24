@@ -5,7 +5,7 @@ import {
   createManifestUploadCapabilitySigner,
   MANIFEST_UPLOAD_CAPABILITY_MAX_LIFETIME_SECONDS,
   verifyManifestUploadCapability,
-} from '../supabase/functions/_backend/utils/manifest_upload_capability.ts'
+} from '../backend/functions/_backend/utils/manifest_upload_capability.ts'
 
 const keyId = '2026-10-a'
 const secret = 'manifest-upload-capability-secret-for-unit-tests'

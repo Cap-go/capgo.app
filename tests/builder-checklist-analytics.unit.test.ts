@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { appendAppOnboardingStepHistory, applyAppOnboardingPatch } from '../supabase/functions/_backend/utils/appOnboarding.ts'
+import { appendAppOnboardingStepHistory, applyAppOnboardingPatch } from '../backend/functions/_backend/utils/appOnboarding.ts'
 import {
   applyBuilderChecklistUpdate,
   buildBuilderBuildOutcomePatch,
@@ -9,7 +9,7 @@ import {
   getBuilderChecklistUpdateFromAnalytics,
   markBuilderChecklistFromAnalytics,
   persistBuilderBuildOutcome,
-} from '../supabase/functions/_backend/utils/builder_onboarding_checklist.ts'
+} from '../backend/functions/_backend/utils/builder_onboarding_checklist.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -21,15 +21,15 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: mocks.close,
   getPgExecutor: () => ({ transaction: mocks.transaction }),
   getPgClient: () => ({}),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: (error: unknown) => error }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: (error: unknown) => error }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
 
 const FIXED_NOW = '2026-09-22T12:00:00.000Z'
 function event(tags: Record<string, string>, overrides: Record<string, unknown> = {}) {

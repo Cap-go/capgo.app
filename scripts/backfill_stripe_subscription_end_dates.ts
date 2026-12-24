@@ -11,8 +11,8 @@
  *   bun run stripe:backfill-subscription-end-dates --apply --refresh-existing
  */
 import type Stripe from 'stripe'
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
-import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
+import type * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import { asyncPool, connectAdminDb, createStripeClient, DEFAULT_ENV_FILE, getArgValue, getRequiredEnv, isActionableStripeCustomerId, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'

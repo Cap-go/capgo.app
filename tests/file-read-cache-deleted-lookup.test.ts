@@ -1,7 +1,7 @@
 import { env } from 'node:process'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it } from 'vitest'
-import { fileReadCacheTestUtils } from '../supabase/functions/_backend/files/file_read_cache.ts'
+import { fileReadCacheTestUtils } from '../backend/functions/_backend/files/file_read_cache.ts'
 
 const connectionString = env.SUPABASE_DB_URL ?? env.DB_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 

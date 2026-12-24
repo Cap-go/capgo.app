@@ -207,7 +207,7 @@ async function runMemWorker(caseName: string, root: string) {
 async function main() {
   ensureCompiledZod()
 
-  const prodIs = await import(pathToFileURL(resolve(ROOT, 'supabase/functions/_backend/plugin_runtime/utils/plugin_schemas/update_request.is.ts')).href)
+  const prodIs = await import(pathToFileURL(resolve(ROOT, 'backend/functions/_backend/plugin_runtime/utils/plugin_schemas/update_request.is.ts')).href)
   const zodRuntime = await import(pathToFileURL(resolve(ROOT, 'scripts/bench/validation/plugin_schemas.zod.ts')).href)
   const zodCompiled = await import(pathToFileURL(resolve(ROOT, 'scripts/bench/validation/plugin_schemas.zod.compiled.ts')).href)
   const { z } = await importZodFromRoot(ROOT)

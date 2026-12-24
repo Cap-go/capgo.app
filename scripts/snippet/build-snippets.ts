@@ -2,7 +2,7 @@ import type { BuiltSnippet } from './catalog.ts'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
+import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
 import { PLUGIN_SNIPPET_EXTRA_SOURCES, SNIPPETS, validateSnippets } from './catalog.ts'
 
 export function getSnippetBuildConfig(

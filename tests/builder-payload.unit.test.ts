@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BUILD_ZIP_MIN_CLI_VERSION, builderPayloadTestUtils } from '../supabase/functions/_backend/public/build/request.ts'
+import { BUILD_ZIP_MIN_CLI_VERSION, builderPayloadTestUtils } from '../backend/functions/_backend/public/build/request.ts'
 
 const { buildBuilderPayload, normalizeIosDependencyManager, parseBuilderRejection, parseMachineVersionUnavailable } = builderPayloadTestUtils
 

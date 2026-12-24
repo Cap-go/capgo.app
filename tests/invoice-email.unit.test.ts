@@ -1,24 +1,24 @@
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
-import type { InAppBillingContext } from '../supabase/functions/_backend/utils/stripe_in_app'
+import type { InAppBillingContext } from '../backend/functions/_backend/utils/stripe_in_app'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { invoiceEmailPreferencesSchema } from '../supabase/functions/shared/invoice-email'
+import { invoiceEmailPreferencesSchema } from '../backend/functions/shared/invoice-email'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ pool: vi.fn(), close: vi.fn(), retrieve: vi.fn(), query: vi.fn(), send: vi.fn(), document: vi.fn(), pdf: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.pool, closeClient: mocks.close,
   withPgTransaction: async (_pool: unknown, run: (client: unknown) => Promise<void>) => run(mockPgClient(mocks.query)),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'https://console.example.com' }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ getStripe: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/invoice_document.ts', () => ({ getInvoiceDocument: mocks.document }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'https://console.example.com' }))
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({ getStripe: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/invoice_document.ts', () => ({ getInvoiceDocument: mocks.document }))
 vi.mock('../cloudflare_workers/api/email_templates/send.ts', async () => ({
   ...await vi.importActual('../cloudflare_workers/api/email_templates/send.ts'),
   sendCloudflareEmail: mocks.send,
 }))
 vi.mock('../cloudflare_workers/api/email_templates/invoice_pdf.ts', () => ({ renderInvoiceAttachment: mocks.pdf }))
-const { getInvoiceEmailPreferences, paidInvoiceForEmail, queueInvoiceEmail, updateInvoiceEmailPreferences } = await import('../supabase/functions/_backend/utils/invoice_email')
+const { getInvoiceEmailPreferences, paidInvoiceForEmail, queueInvoiceEmail, updateInvoiceEmailPreferences } = await import('../backend/functions/_backend/utils/invoice_email')
 const { sendInvoiceEmail } = await import('../cloudflare_workers/api/triggers/invoice_email')
 const c = { env: { WEBAPP_URL: 'https://console.example.com' }, get: () => 'test' } as unknown as Context
 const billing = { customerId: 'cus_example', stripe: { customers: { retrieve: mocks.retrieve } } } as unknown as InAppBillingContext

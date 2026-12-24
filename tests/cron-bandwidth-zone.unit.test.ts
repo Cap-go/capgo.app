@@ -6,18 +6,18 @@ const mocks = vi.hoisted(() => ({
   closeClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient(mocks.query)),
   closeClient: mocks.closeClient,
 }))
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/hono.ts')>(),
+vi.mock('../backend/functions/_backend/utils/hono.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/hono.ts')>(),
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-const { app, parseZoneBandwidthJob } = await import('../supabase/functions/_backend/triggers/cron_bandwidth_zone.ts')
-const { DAILY_BANDWIDTH_RAISE_SQL, DAILY_BANDWIDTH_UPSERT_SQL } = await import('../supabase/functions/_backend/utils/daily_bandwidth.ts')
-const { DEFAULT_HEADER_BYTES, resetZoneBandwidthCaches } = await import('../supabase/functions/_backend/utils/zoneBandwidth.ts')
+const { app, parseZoneBandwidthJob } = await import('../backend/functions/_backend/triggers/cron_bandwidth_zone.ts')
+const { DAILY_BANDWIDTH_RAISE_SQL, DAILY_BANDWIDTH_UPSERT_SQL } = await import('../backend/functions/_backend/utils/daily_bandwidth.ts')
+const { DEFAULT_HEADER_BYTES, resetZoneBandwidthCaches } = await import('../backend/functions/_backend/utils/zoneBandwidth.ts')
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
 const ZONE_B = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'

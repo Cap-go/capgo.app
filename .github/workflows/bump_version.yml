@@ -299,7 +299,7 @@ jobs:
           if [ "$RUN_CAPGO" = "true" ]; then
             bunx standard-version --skip.changelog --release-as "$CAPGO_RELEASE_AS" --tag-prefix capgo-
 
-            git add supabase/functions/_backend/utils/version.ts
+            git add backend/functions/_backend/utils/version.ts
             if ! git diff --cached --quiet; then
               CURRENT_TAG=$(git describe --tags --exact-match 2>/dev/null || echo "")
               git commit --amend --no-edit

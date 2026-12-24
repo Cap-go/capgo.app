@@ -1,12 +1,12 @@
 import type { Context } from 'hono'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/public/build/index.ts'
+import { app } from '../backend/functions/_backend/public/build/index.ts'
 
 const mocks = vi.hoisted(() => ({ logs: vi.fn(), status: vi.fn() }))
-vi.mock('../supabase/functions/_backend/public/build/logs.ts', () => ({ streamBuildLogs: (...args: unknown[]) => mocks.logs(...args) }))
-vi.mock('../supabase/functions/_backend/public/build/status.ts', () => ({ getBuildStatus: (...args: unknown[]) => mocks.status(...args) }))
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/hono_middleware.ts')>(),
+vi.mock('../backend/functions/_backend/public/build/logs.ts', () => ({ streamBuildLogs: (...args: unknown[]) => mocks.logs(...args) }))
+vi.mock('../backend/functions/_backend/public/build/status.ts', () => ({ getBuildStatus: (...args: unknown[]) => mocks.status(...args) }))
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/hono_middleware.ts')>(),
   middlewareKey: () => async (c: Context, next: () => Promise<void>) => {
     c.set('apikey', { key: 'example-key', user_id: 'example-user' })
     await next()

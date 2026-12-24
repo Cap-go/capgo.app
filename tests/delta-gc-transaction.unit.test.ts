@@ -40,13 +40,13 @@ const pgClient = () => mockPgClient(async (text: string) => {
   return { rows: [{ ok: null }] }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => pgClient()),
   closeClient: vi.fn(async () => {}),
   withPgTransaction: mocks.withPgTransaction,
   getPgExecutor: () => pgClient(),
 }))
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   s3: {
     listObjectPage: mocks.listObjectPage,
     copyObjectToTrash: mocks.copyObjectToTrash,
@@ -54,12 +54,12 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
     restoreFromTrashIfMissing: vi.fn(),
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/hono.ts')>(),
+vi.mock('../backend/functions/_backend/utils/hono.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/hono.ts')>(),
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-const { app } = await import('../supabase/functions/_backend/triggers/cron_delta_storage_gc.ts')
+const { app } = await import('../backend/functions/_backend/triggers/cron_delta_storage_gc.ts')
 
 describe('delta storage GC writes', () => {
   afterEach(() => {

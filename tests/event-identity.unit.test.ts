@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { acceptEventIdentity, isValidClientEventId } from '../supabase/functions/_backend/utils/event_identity.ts'
+import { acceptEventIdentity, isValidClientEventId } from '../backend/functions/_backend/utils/event_identity.ts'
 
 const acceptedAt = Date.parse('2026-10-06T10:00:00Z')
 const clientEventId = '031c6527-7d90-442d-9abd-17f442067e20'

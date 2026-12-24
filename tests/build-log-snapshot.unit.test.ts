@@ -1,22 +1,22 @@
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
-import { streamBuildLogs } from '../supabase/functions/_backend/public/build/logs.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
+import { streamBuildLogs } from '../backend/functions/_backend/public/build/logs.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), permission: vi.fn(), token: vi.fn(), fetch: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: vi.fn(),
   withRlsContext: async (_c: unknown, _principal: unknown, fn: (client: unknown) => unknown) => fn(mockPgClient(async (sql, params) => ({
     rows: (await mocks.query(sql, params)) ?? [],
   }))),
   queryJson: (...args: unknown[]) => mocks.query(...args),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: (...args: unknown[]) => mocks.permission(...args) }))
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({ sendDiscordAlert500: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ capturePosthogException: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: vi.fn(), getEnv: (_c: unknown, key: string) => ({ BUILDER_URL: 'https://builder.example.com', BUILDER_API_KEY: 'fake-key', JWT_SECRET: 'fake-secret' })[key] }))
-vi.mock('../supabase/functions/_backend/public/build/start.ts', () => ({ generateLogStreamToken: (...args: unknown[]) => mocks.token(...args) }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: (...args: unknown[]) => mocks.permission(...args) }))
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({ sendDiscordAlert500: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ capturePosthogException: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ backgroundTask: vi.fn(), getEnv: (_c: unknown, key: string) => ({ BUILDER_URL: 'https://builder.example.com', BUILDER_API_KEY: 'fake-key', JWT_SECRET: 'fake-secret' })[key] }))
+vi.mock('../backend/functions/_backend/public/build/start.ts', () => ({ generateLogStreamToken: (...args: unknown[]) => mocks.token(...args) }))
 
 const app = new Hono()
 app.onError(onError('build'))

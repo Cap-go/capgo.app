@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { encodeR2KeyForUploadLocation, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate } from '../supabase/functions/_backend/files/util.ts'
+import { encodeR2KeyForUploadLocation, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate } from '../backend/functions/_backend/files/util.ts'
 
 describe('upload path encoding', () => {
   it.concurrent('encodes returned upload locations so literal percent signs are valid URLs', () => {

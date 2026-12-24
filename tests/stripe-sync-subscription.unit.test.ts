@@ -53,15 +53,15 @@ vi.mock('stripe', () => {
   return { default: MockStripe }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>()
   return {
     ...actual,
     getBillingAccountForCustomer: billingMocks.getBillingAccountForCustomer,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text, values) => {
     if (text.includes('FROM public.stripe_info\n) reylo_query')) {
@@ -82,7 +82,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   })),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
@@ -133,7 +133,7 @@ async function loadStripeModule() {
       },
     }
   } as any)
-  return import('../supabase/functions/_backend/utils/stripe.ts')
+  return import('../backend/functions/_backend/utils/stripe.ts')
 }
 
 describe('stripe subscription sync', () => {

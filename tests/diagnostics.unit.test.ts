@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { Constants } from '../supabase/functions/_backend/utils/supabase.types.ts'
-import { explainBuildLogs, explainBuildStatus } from '../supabase/functions/_backend/utils/buildDiagnostics.ts'
-import { explainDiagnostic } from '../supabase/functions/_backend/utils/diagnostics.ts'
+import { Constants } from '../backend/functions/_backend/utils/supabase.types.ts'
+import { explainBuildLogs, explainBuildStatus } from '../backend/functions/_backend/utils/buildDiagnostics.ts'
+import { explainDiagnostic } from '../backend/functions/_backend/utils/diagnostics.ts'
 
 describe('documented event diagnostics', () => {
   it.concurrent.each(['get', 'set', 'noNew', 'download_50', 'download_complete'])('recognizes normal event %s', (action) => {

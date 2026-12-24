@@ -15,18 +15,18 @@ const mocks = vi.hoisted(() => ({
   recordBuildTime: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({ persistBuilderBuildOutcome: mocks.checklist }))
-vi.mock('../supabase/functions/_backend/utils/build_tracking.ts', () => ({ emitBuildTransitionEvent: mocks.emit }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: mocks.cloudlogErr }))
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({ persistBuilderBuildOutcome: mocks.checklist }))
+vi.mock('../backend/functions/_backend/utils/build_tracking.ts', () => ({ emitBuildTransitionEvent: mocks.emit }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: mocks.cloudlogErr }))
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   recordBuildTime: mocks.recordBuildTime,
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgClient: vi.fn(async () => mockPgClient((sql, values) => mocks.query(sql, values ? [...values] : []))),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   getEnv: (_c: unknown, key: string) => ({ API_SECRET, BUILDER_URL: 'https://builder.test', BUILDER_API_KEY: 'builder-key' } as Record<string, string>)[key] ?? '',
 }))
 const HOUR = 60 * 60 * 1000
@@ -63,7 +63,7 @@ function configureSupabase(builds: ReturnType<typeof staleBuild>[]) {
 }
 
 async function runReconcile() {
-  const { app } = await import('../supabase/functions/_backend/triggers/cron_reconcile_build_status.ts')
+  const { app } = await import('../backend/functions/_backend/triggers/cron_reconcile_build_status.ts')
   return await app.request('http://local/', { method: 'POST', headers: { apisecret: API_SECRET } })
 }
 

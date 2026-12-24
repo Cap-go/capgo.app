@@ -5,8 +5,8 @@ const getAppOwnerPostgresMock = vi.fn()
 const requestInfosPostgresMock = vi.fn()
 const getBundleUrlMock = vi.fn()
 const servingPolicyMock = vi.fn()
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts', async (original) => ({
-  ...await original<typeof import('../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts')>(),
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingPolicy.ts', async (original) => ({
+  ...await original<typeof import('../backend/functions/_backend/plugin_runtime/utils/servingPolicy.ts')>(),
   requestServingPolicy: servingPolicyMock,
 }))
 const sendStatsAndDeviceMock = vi.fn(() => Promise.resolve())
@@ -14,30 +14,30 @@ const getOverriddenDeviceIdsPgMock = vi.fn(async (): Promise<string[] | null> =>
 
 ;(globalThis as any).EdgeRuntime = undefined
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
   getAppStatus: vi.fn(() => Promise.resolve({ status: null, allow_device_custom_id: true })),
   setAppStatus: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/channelSelfStore.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/channelSelfStore.ts', () => ({
   getChannelSelfOverride: vi.fn(() => Promise.resolve(null)),
   isChannelSelfStoreEnabled: vi.fn(() => false),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
   getBundleUrl: getBundleUrlMock,
   getManifestUrl: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/notifications.ts', () => ({
   sendNotifOrgCached: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembersCached: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
   getPgExecutor: vi.fn(() => ({})),
@@ -49,7 +49,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   setReplicationLagHeader: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsBandwidth: vi.fn(() => Promise.resolve()),
   createStatsMau: vi.fn(() => Promise.resolve()),
   createStatsVersion: vi.fn(() => Promise.resolve()),
@@ -127,7 +127,7 @@ const STORE_BINARY = {
 }
 
 async function runUpdate(body: Record<string, unknown> = STORE_BINARY, env: Record<string, string> = {}) {
-  const { updateWithPG } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+  const { updateWithPG } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
   const app = new Hono()
   app.get('/', c => updateWithPG(c, body as any, {} as any))
   // Outside workerd, getEnv reads process.env: edge answers on, with a purge target.
@@ -173,7 +173,7 @@ describe('/updates already on builtin teaches the snippet', () => {
       orgs: { management_email: 'owner@example.com' },
       plan_valid: true,
     })
-    const { snippetDeviceHash } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    const { snippetDeviceHash } = await import('../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
     getAppOwnerPostgresMock.mockResolvedValueOnce(owner(2))
     getOverriddenDeviceIdsPgMock.mockResolvedValueOnce(['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'])
     requestInfosPostgresMock.mockResolvedValue({ channelData: builtinChannel(), channelOverride: undefined })

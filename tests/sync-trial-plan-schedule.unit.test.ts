@@ -1,16 +1,16 @@
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
 
 const { syncTrialPlanScheduleForCustomerMock } = vi.hoisted(() => ({
   syncTrialPlanScheduleForCustomerMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_trial_plan.ts', () => ({
   syncTrialPlanScheduleForCustomer: syncTrialPlanScheduleForCustomerMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => (error instanceof Error ? { message: error.message, stack: error.stack } : { message: String(error) }),
@@ -19,7 +19,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 const TEST_API_SECRET = 'test-sync-trial-plan-secret'
 
 async function makeApp() {
-  const { app } = await import('../supabase/functions/_backend/triggers/sync_trial_plan_schedule.ts')
+  const { app } = await import('../backend/functions/_backend/triggers/sync_trial_plan_schedule.ts')
   const root = new Hono()
   root.onError(onError('sync_trial_plan_schedule'))
   root.route('/', app)

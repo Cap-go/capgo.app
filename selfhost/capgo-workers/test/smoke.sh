@@ -77,7 +77,7 @@ DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$DB_PORT/postgres" \
   CAPGO_INTERNAL_URL=http://127.0.0.1 API_SECRET=smoke-setup \
   bun "$ROOT/scripts/selfhost-setup.ts"
 psql_db() { PGPASSWORD=postgres psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$DB_PORT" -U postgres -d postgres "$@"; }
-psql_db --single-transaction -f "$ROOT/supabase/seed.sql" >/dev/null
+psql_db --single-transaction -f "$ROOT/backend/seed.sql" >/dev/null
 psql_db -f "$HERE/smoke.sql"
 # seed.sql's inserts queue a backlog across many queues. The Queue DOs would start working it
 # the moment the image boots, and with direct connections (no Hyperdrive) that burst fills

@@ -9,8 +9,8 @@ import {
   normalizeLoginHint,
   openWithClaimToken,
   sealToClaimKey,
-} from '../supabase/functions/_backend/mcp/agent_identity_utils.ts'
-import { decryptWithCode } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
+} from '../backend/functions/_backend/mcp/agent_identity_utils.ts'
+import { decryptWithCode } from '../backend/functions/_backend/mcp/oauth_utils.ts'
 
 const API = 'https://api.capgo.app'
 

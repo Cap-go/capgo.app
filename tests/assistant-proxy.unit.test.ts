@@ -1,10 +1,10 @@
 import type { Context, Next } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (c: Context<MiddlewareKeyVariables>, next: Next) => {
     const authorization = c.req.header('authorization')
     if (!['Bearer console-session', 'Bearer api-key', 'Bearer service-session'].includes(authorization ?? ''))
@@ -20,7 +20,7 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   },
 }))
 
-const { app: assistant } = await import('../supabase/functions/_backend/private/assistant.ts')
+const { app: assistant } = await import('../backend/functions/_backend/private/assistant.ts')
 const app = new Hono<MiddlewareKeyVariables>()
 app.route('/private/assistant', assistant)
 app.onError((error, c) => {

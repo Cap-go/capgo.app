@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createMcpApp } from '../supabase/functions/_backend/mcp/index.ts'
+import { createMcpApp } from '../backend/functions/_backend/mcp/index.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -7,17 +7,17 @@ const mocks = vi.hoisted(() => ({
   batch: vi.fn(),
   query: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({ isIPRateLimited: async () => ({ limited: false }), recordFailedAuth: async () => {} }))
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({ isIPRateLimited: async () => ({ limited: false }), recordFailedAuth: async () => {} }))
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/supabase.ts')>(),
   checkKey: async () => ({ id: 7, user_id: 'user-1', name: 'MCP · typed by the user', expires_at: null }),
 }))
-vi.mock('../supabase/functions/_backend/mcp/oauth_shared.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/mcp/oauth_shared.ts')>(),
+vi.mock('../backend/functions/_backend/mcp/oauth_shared.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/mcp/oauth_shared.ts')>(),
   withPg: async (_c: unknown, fn: (pg: unknown) => unknown) => fn(mockPgClient(mocks.query)),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: unknown, task: unknown) => await task }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track, trackPosthogEventBatch: mocks.batch }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../backend/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: unknown, task: unknown) => await task }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track, trackPosthogEventBatch: mocks.batch }))
 
 const app = createMcpApp(() => new Response('{}'))
 const post = (body: unknown) => app.request('/mcp', { method: 'POST', headers: { 'authorization': 'Bearer key', 'content-type': 'application/json' }, body: JSON.stringify(body) })

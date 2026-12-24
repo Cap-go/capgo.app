@@ -15,12 +15,12 @@ const {
   withPgTransactionMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: vi.fn(),
   checkoutPgClient: vi.fn(),
   closeClient: closeClientMock,
@@ -66,7 +66,7 @@ describe('updateOrCreateChannelDevice', () => {
       .mockResolvedValueOnce(deadClient)
       .mockResolvedValueOnce(freshClient)
 
-    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { updateOrCreateChannelDevice } = await import('../backend/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
 
     expect(result).toEqual({ error: null })
@@ -90,7 +90,7 @@ describe('updateOrCreateChannelDevice', () => {
       .mockResolvedValueOnce(firstClient)
       .mockResolvedValueOnce(freshClient)
 
-    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { updateOrCreateChannelDevice } = await import('../backend/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
 
     expect(result).toEqual({ error: null })
@@ -109,7 +109,7 @@ describe('updateOrCreateChannelDevice', () => {
     }))
     getPgClientMock.mockResolvedValueOnce(client)
 
-    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { updateOrCreateChannelDevice } = await import('../backend/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
 
     expect(result).toEqual({ error: fkError })
@@ -126,7 +126,7 @@ describe('updateOrCreateChannelDevice', () => {
       .mockResolvedValueOnce(client1)
       .mockResolvedValueOnce(client2)
 
-    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { updateOrCreateChannelDevice } = await import('../backend/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
 
     expect(result).toEqual({ error: secondError })
@@ -143,7 +143,7 @@ describe('updateOrCreateChannelDevice', () => {
     const client = mockPgClient(query)
     getPgClientMock.mockResolvedValueOnce(client)
 
-    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { updateOrCreateChannelDevice } = await import('../backend/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
 
     expect(result).toEqual({ error: null })
@@ -171,7 +171,7 @@ describe('updateOrCreateChannelDevice', () => {
     })
     getPgClientMock.mockResolvedValueOnce(mockPgClient(vi.fn()))
 
-    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { updateOrCreateChannelDevice } = await import('../backend/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride, {
       principal: { apikey: 'capg-key', kind: 'apikey' },
       rawDeviceId: '\t11111111-1111-4111-8111-111111111111\t',
@@ -203,7 +203,7 @@ describe('updateOrCreateChannelDevice', () => {
     })
     getPgClientMock.mockResolvedValueOnce(mockPgClient(vi.fn()))
 
-    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { updateOrCreateChannelDevice } = await import('../backend/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride, {
       principal: { apikey: 'capg-key', kind: 'apikey' },
       rawDeviceId: '11111111-1111-4111-8111-111111111111',

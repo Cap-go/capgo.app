@@ -1,25 +1,25 @@
 import { Hono } from 'hono'
 import { decodeJwt, jwtVerify } from 'jose'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getBuildLogsToken } from '../supabase/functions/_backend/public/build/logs_token.ts'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { getBuildLogsToken } from '../backend/functions/_backend/public/build/logs_token.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const JWT_SECRET = 'example-jwt-secret'
 const USER_ID = '6f0d1a2e-59ed-4769-b9d7-4d9615b28fe5'
 const mocks = vi.hoisted(() => ({ query: vi.fn(), permission: vi.fn(), env: {} as Record<string, string> }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: () => ({ kind: 'jwt', userId: USER_ID }),
   withRlsContext: async (_c: unknown, _principal: unknown, fn: (client: unknown) => unknown) => fn(mockPgClient(async (sql, params) => ({
     rows: (await mocks.query(sql, params)) ?? [],
   }))),
   queryJson: (...args: unknown[]) => mocks.query(...args),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: (...args: unknown[]) => mocks.permission(...args) }))
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({ sendDiscordAlert500: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ capturePosthogException: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: vi.fn(), getEnv: (_c: unknown, key: string) => mocks.env[key] ?? '' }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: (...args: unknown[]) => mocks.permission(...args) }))
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({ sendDiscordAlert500: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ capturePosthogException: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ backgroundTask: vi.fn(), getEnv: (_c: unknown, key: string) => mocks.env[key] ?? '' }))
 
 const app = new Hono()
 app.onError(onError('build'))
@@ -74,7 +74,7 @@ describe('GET /build/logs_token/:jobId', () => {
 
 describe('generateLogStreamToken', () => {
   it('keeps CLI tokens free of the read role', async () => {
-    const { generateLogStreamToken } = await import('../supabase/functions/_backend/public/build/start.ts')
+    const { generateLogStreamToken } = await import('../backend/functions/_backend/public/build/start.ts')
     const payload = decodeJwt(await generateLogStreamToken('job_abc', USER_ID, 'com.example.app', JWT_SECRET))
     expect(payload.role).toBeUndefined()
     expect(payload.exp! - payload.iat!).toBe(4 * 60 * 60)

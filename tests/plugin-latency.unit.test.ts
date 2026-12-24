@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/plugin_runtime/private/latency.ts'
+import { app } from '../backend/functions/_backend/plugin_runtime/private/latency.ts'
 
 const pg = vi.hoisted(() => ({
   getPgClient: vi.fn(),
@@ -7,8 +7,8 @@ const pg = vi.hoisted(() => ({
   closeClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => pg)
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({ cloudlog: vi.fn() }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => pg)
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({ cloudlog: vi.fn() }))
 
 const closed = new TypeError('This socket has been closed.')
 const onError = vi.fn((_error: Error) => new Response(null, { status: 500 }))

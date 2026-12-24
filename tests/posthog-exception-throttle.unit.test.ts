@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { takePosthogExceptionSlot as pluginTake } from '../supabase/functions/_backend/plugin_runtime/utils/posthog_exception_throttle.ts'
-import { takePosthogExceptionSlot as backendTake } from '../supabase/functions/_backend/utils/posthog_exception_throttle.ts'
+import { takePosthogExceptionSlot as pluginTake } from '../backend/functions/_backend/plugin_runtime/utils/posthog_exception_throttle.ts'
+import { takePosthogExceptionSlot as backendTake } from '../backend/functions/_backend/utils/posthog_exception_throttle.ts'
 
 describe.each([
   ['backend', backendTake],

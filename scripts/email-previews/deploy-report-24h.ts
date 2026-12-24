@@ -4,7 +4,7 @@ import { chromium } from '@playwright/test'
 import { Liquid } from 'liquidjs'
 
 // Local rendering only: no provider credentials, remote requests, or email sends.
-const templatePath = process.argv[2] ?? 'supabase/templates/bento/deploy_report_24h.html'
+const templatePath = process.argv[2] ?? 'backend/templates/bento/deploy_report_24h.html'
 const output = resolve(process.argv[3] ?? '.context/deploy-report-preview')
 await mkdir(output, { recursive: true })
 const template = await readFile(templatePath, 'utf8')

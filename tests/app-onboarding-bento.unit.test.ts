@@ -1,16 +1,16 @@
-import type { AppOnboardingStepHistoryChange } from '../supabase/functions/_backend/utils/appOnboarding.ts'
+import type { AppOnboardingStepHistoryChange } from '../backend/functions/_backend/utils/appOnboarding.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildAppOnboardingMilestoneBentoEvent, emitCommittedAppOnboardingBento } from '../supabase/functions/_backend/utils/app_onboarding_bento.ts'
-import { emitCommittedAppOnboardingHistory, emitCommittedSystemAppOnboardingHistory } from '../supabase/functions/_backend/utils/app_onboarding_posthog.ts'
-import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
+import { buildAppOnboardingMilestoneBentoEvent, emitCommittedAppOnboardingBento } from '../backend/functions/_backend/utils/app_onboarding_bento.ts'
+import { emitCommittedAppOnboardingHistory, emitCommittedSystemAppOnboardingHistory } from '../backend/functions/_backend/utils/app_onboarding_posthog.ts'
+import { refreshAppOnboardingTodoBatch } from '../backend/functions/_backend/utils/app_onboarding_todo_refresh.ts'
 import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ names: vi.fn(), getPgExecutor: vi.fn(), send: vi.fn(), close: vi.fn(), track: vi.fn(), batch: vi.fn(), log: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), getPgExecutor: mocks.getPgExecutor, closeClient: mocks.close }))
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.send }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track, trackPosthogEventBatch: mocks.batch }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: String }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), getPgExecutor: mocks.getPgExecutor, closeClient: mocks.close }))
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.send }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track, trackPosthogEventBatch: mocks.batch }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: String }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
 
 const input = { appId: 'com.example.app', orgId: 'org-id', appName: 'Example app', orgName: 'Example org' }
 const change = (stepId: AppOnboardingStepHistoryChange['stepId'], status: AppOnboardingStepHistoryChange['status'] = 'done'): AppOnboardingStepHistoryChange => ({ stepId, status, at: '2026-10-25T10:00:00Z', historyLength: 1, historyFull: false })

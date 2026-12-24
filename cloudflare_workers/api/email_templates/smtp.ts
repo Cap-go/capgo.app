@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
 import type { WorkerMailerOptions } from 'worker-mailer'
-import type { MiddlewareKeyVariables } from '../../../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../../../backend/functions/_backend/utils/hono.ts'
 import type { EmailContent } from './render.ts'
-import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
+import { getEnv } from '../../../backend/functions/_backend/utils/utils.ts'
 
 export interface OutgoingEmail extends EmailContent {
   to: string

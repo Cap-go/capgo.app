@@ -15,7 +15,7 @@ import {
   allowAppLogDownloadStart,
   allowAppLogGet,
   resetAnalyticsWriteDedupForTests,
-} from '../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts'
 import {
   APP_LOG_DEBUG_CACHE_TTL_SECONDS,
   APP_LOG_DEBUG_CACHE_URL,
@@ -34,7 +34,7 @@ import {
   resetAppLogDebugLeaseForTests,
   resolveAppLogDebugCacheEnv,
   resolveSingleDebugDeviceId,
-} from '../supabase/functions/_backend/plugin_runtime/utils/appLogDebugLease.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/appLogDebugLease.ts'
 import {
   APP_LOG_ACTION_SAMPLE_RATES,
   APP_LOG_DOWNLOAD_START_ACTIONS,
@@ -45,20 +45,20 @@ import {
   APP_LOG_VOLUME_SAMPLE_RATE,
   appLogDeviceKept,
   writeVersionUsageDataPoint,
-} from '../supabase/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
-import { trackLogsCF as trackPluginLogsCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
+import { trackLogsCF as trackPluginLogsCF } from '../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import {
   createStatsLogs as createPluginStatsLogs,
   isDroppedStatsLogAction,
   sendStatsAndDevice as sendPluginStatsAndDevice,
-} from '../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts'
 import {
   coalesceSnippetEdgeLogpushRecords,
   estimateSnippetEdgeRecordPoints,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import { trackLogsCF as trackApiLogsCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { createStatsLogs as createApiStatsLogs } from '../supabase/functions/_backend/utils/plugin_stats.ts'
-import { readStats } from '../supabase/functions/_backend/utils/stats.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { trackLogsCF as trackApiLogsCF } from '../backend/functions/_backend/utils/cloudflare.ts'
+import { createStatsLogs as createApiStatsLogs } from '../backend/functions/_backend/utils/plugin_stats.ts'
+import { readStats } from '../backend/functions/_backend/utils/stats.ts'
 
 function createLogContext(writeDataPoint: ReturnType<typeof vi.fn>, extraEnv: Record<string, unknown> = {}) {
   return {

@@ -1,11 +1,11 @@
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getBundleUrl, getManifestUrl, servingDownloadGrant } from '../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts'
-import { SERVING_GRANT_QUERY_PARAM, verifyServingGrant } from '../supabase/functions/_backend/plugin_runtime/utils/servingGrant.ts'
-import { admitServingRequest } from '../supabase/functions/_backend/plugin_runtime/utils/servingPolicyAdmission.ts'
+import { getBundleUrl, getManifestUrl, servingDownloadGrant } from '../backend/functions/_backend/plugin_runtime/utils/downloadUrl.ts'
+import { SERVING_GRANT_QUERY_PARAM, verifyServingGrant } from '../backend/functions/_backend/plugin_runtime/utils/servingGrant.ts'
+import { admitServingRequest } from '../backend/functions/_backend/plugin_runtime/utils/servingPolicyAdmission.ts'
 
 const state = vi.hoisted(() => ({ epoch: 'test-download-epoch' as string | null }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return state.epoch } }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return state.epoch } }))
 const key = 'orgs/example/apps/com.example.delivery/bundle.zip'
 const app = new Hono()
 app.get('/', async c => c.json({

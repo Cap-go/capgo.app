@@ -1,4 +1,4 @@
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createClient } from './sql-data-client.ts'

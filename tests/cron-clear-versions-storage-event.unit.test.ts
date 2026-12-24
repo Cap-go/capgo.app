@@ -6,31 +6,31 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const pgQuery = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [] as any[], rowCount: 0 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   getPath: vi.fn(async () => 'orgs/org-1/apps/com.test.repair/1.0.0.zip'),
   s3: { getSizeAndUploadedAt: vi.fn(async () => ({ size: 2048, uploadedAt: '2026-01-02T03:04:05.000Z' })) },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
   withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
   }
 })
 
-const { app } = await import('../supabase/functions/_backend/triggers/cron_clear_versions.ts')
+const { app } = await import('../backend/functions/_backend/triggers/cron_clear_versions.ts')
 
 const version = {
   id: 77,

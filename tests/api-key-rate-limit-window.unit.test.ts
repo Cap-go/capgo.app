@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // In-memory stand-in for the Cloudflare cache that backs the rate limit counters.
 const store = new Map<string, unknown>()
-vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cache.ts', () => ({
   CacheHelper: class {
     buildRequest(path: string, params: Record<string, string> = {}) {
       return new Request(`https://cache.local${path}?${new URLSearchParams(params)}`)
@@ -19,7 +19,7 @@ vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
   },
 }))
 
-const { isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth } = await import('../supabase/functions/_backend/utils/rate_limit.ts')
+const { isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth } = await import('../backend/functions/_backend/utils/rate_limit.ts')
 
 function context(): Context {
   return {

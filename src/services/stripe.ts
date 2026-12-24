@@ -1,13 +1,13 @@
 import type { Stripe } from '@stripe/stripe-js'
-import type { BillingCurrencyPreview, BillingCurrencyState, BillingDetails, BillingProfile, BillingTaxId } from '../../supabase/functions/shared/billing-profile'
-import type { InvoiceDocument } from '../../supabase/functions/shared/invoice-document'
+import type { BillingCurrencyPreview, BillingCurrencyState, BillingDetails, BillingProfile, BillingTaxId } from '../../backend/functions/shared/billing-profile'
+import type { InvoiceDocument } from '../../backend/functions/shared/invoice-document'
 import { loadStripe } from '@stripe/stripe-js'
 import { i18n } from '~/modules/i18n'
 import { getAffonsoReferral, getDatafastAttribution } from '~/services/attributionCookies'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { getFormatLocale } from '~/services/formatLocale'
-import { stripeAmountToMajorUnits } from '../../supabase/functions/shared/stripe-amount.ts'
+import { stripeAmountToMajorUnits } from '../../backend/functions/shared/stripe-amount.ts'
 
 interface CheckoutSessionResponse {
   url?: string | null
@@ -560,7 +560,7 @@ export function getInvoiceDocument(orgId: string, invoiceId: string) {
 }
 
 export function getInvoiceEmailPreferences(orgId: string) {
-  return callBilling<import('../../supabase/functions/shared/invoice-email').InvoiceEmailPreferences>('invoice-email', { orgId })
+  return callBilling<import('../../backend/functions/shared/invoice-email').InvoiceEmailPreferences>('invoice-email', { orgId })
 }
 
 export function updateInvoiceEmailPreferences(orgId: string, preferences: { enabled: boolean, recipients: string[] }) {

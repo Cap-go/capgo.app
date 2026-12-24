@@ -1,7 +1,7 @@
-import type { StripeData } from '../supabase/functions/_backend/utils/stripe.ts'
+import type { StripeData } from '../backend/functions/_backend/utils/stripe.ts'
 import { describe, expect, it } from 'vitest'
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
-import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
+import { extractDataEvent } from '../backend/functions/_backend/utils/stripe_event.ts'
 
 const {
   shouldRecomputePlanStatusAfterStripeSubscriptionChange,

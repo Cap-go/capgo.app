@@ -36,13 +36,13 @@ vi.mock('hono/adapter', () => ({
   getRuntimeKey: getRuntimeKeyMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts', () => ({
   Pool: PoolMock,
   Client: ClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>()
+vi.mock('../backend/functions/_backend/utils/logging.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>()
   return {
     ...actual,
     cloudlog: vi.fn(),
@@ -50,8 +50,8 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', async (importOriginal
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: vi.fn((_c: any, p: any) => p),
@@ -106,7 +106,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
   })
 
   it('uses a fresh connected Client per Hyperdrive request and does not end() it', async () => {
-    const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
     const c = createContext()
 
     const first = await getPgClient(c, true)
@@ -123,7 +123,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
 
   it('shares one Pool per request outside workerd and ends it after the last close', async () => {
     getRuntimeKeyMock.mockReturnValue('node')
-    const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
     const c = createContext()
 
     const first = await getPgClient(c, true)
@@ -148,7 +148,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
   })
 
   it('ends non-Hyperdrive workerd Pools and logs end failures without throwing', async () => {
-    const { cloudlogErr } = await import('../supabase/functions/_backend/utils/logging.ts')
+    const { cloudlogErr } = await import('../backend/functions/_backend/utils/logging.ts')
     PoolMock.mockImplementation(function PoolMock(
       this: { on: typeof poolOnMock, end: ReturnType<typeof vi.fn> },
       _options?: { max?: number },
@@ -160,7 +160,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
       return this
     })
 
-    const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
     const c = createContext({
       HYPERDRIVE_CAPGO_READ_EU: undefined,
     })
@@ -185,7 +185,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
       this.end = vi.fn()
       return this
     })
-    const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
     const c = createContext({
       HYPERDRIVE_CAPGO_READ_EU: undefined,
       HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://hyperdrive-primary' },
@@ -210,7 +210,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
       this.connect = rawConnect
       return this
     })
-    const { getPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     const pool = await getPgClient(createContext({ HYPERDRIVE_CAPGO_READ_EU: undefined }), false) as any
 
     await expect(pool.connect()).resolves.toBe(client)
@@ -249,7 +249,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
 
     it('reuses a closed idle Client for the next call in the same request only', async () => {
       const instances = useFakeHyperdriveClients()
-      const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+      const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
       const c = createContext()
 
       const first = await getPgClient(c, true)
@@ -265,7 +265,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
 
     it('never hands one Client to two open holders', async () => {
       const instances = useFakeHyperdriveClients()
-      const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+      const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
       const c = createContext()
 
       const a = await getPgClient(c, true)
@@ -283,7 +283,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
 
     it('does not reuse a Client closed inside a transaction, mid-query or after a failed release', async () => {
       const instances = useFakeHyperdriveClients()
-      const { getPgClient, closeClient, releasePgClient, checkoutPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+      const { getPgClient, closeClient, releasePgClient, checkoutPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
       const c = createContext()
 
       const inTx = await getPgClient(c, true)
@@ -301,7 +301,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
 
     it('sends queries made after close to a dedicated Client, not the reused one', async () => {
       const instances = useFakeHyperdriveClients()
-      const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+      const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
       const c = createContext()
 
       const first = await getPgClient(c, true)
@@ -334,7 +334,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
     }
 
     async function useEveryKindOfClient(c: any) {
-      const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+      const { getPgClient, closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
       const first = await getPgClient(c, true)
       const held = await getPgClient(c, true)
       await closeClient(c, first)
@@ -348,7 +348,7 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
     it('ends every Hyperdrive Client it opened, once, at settle and not before', async () => {
       const instances = useEndableHyperdriveClients()
       // Same module instance as pg.ts after vi.resetModules, so instanceof matches.
-      const { DoRequestScope } = await import('../supabase/functions/_backend/utils/do_request_scope.ts')
+      const { DoRequestScope } = await import('../backend/functions/_backend/utils/do_request_scope.ts')
       const scope = new DoRequestScope()
 
       await useEveryKindOfClient({ ...createContext(), executionCtx: scope })

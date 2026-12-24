@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { normalizeWebsiteUrl } from '../supabase/functions/_backend/public/organization/website.ts'
+import { normalizeWebsiteUrl } from '../backend/functions/_backend/public/organization/website.ts'
 
 describe('normalizeWebsiteUrl', () => {
   it.concurrent('keeps explicit http and https urls', () => {

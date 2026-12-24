@@ -1,13 +1,13 @@
 import type Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
-import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
-import { AUTO_TOP_UP_KIND, handleAutoTopUpInvoicePaid, normalizeAutoTopUpMonthlyLimit, payAutoTopUpInvoice, shouldAttemptAutoTopUp } from '../supabase/functions/_backend/utils/credit_auto_top_up.ts'
+import { extractDataEvent } from '../backend/functions/_backend/utils/stripe_event.ts'
+import { AUTO_TOP_UP_KIND, handleAutoTopUpInvoicePaid, normalizeAutoTopUpMonthlyLimit, payAutoTopUpInvoice, shouldAttemptAutoTopUp } from '../backend/functions/_backend/utils/credit_auto_top_up.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(),
   withRlsContext: async (_c: unknown, principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     expect(principal).toEqual({ kind: 'service' })
     return run(mockPgClient(queryMock))

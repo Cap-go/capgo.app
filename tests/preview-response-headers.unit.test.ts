@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { PREVIEW_X_ROBOTS_TAG } from '../supabase/functions/_backend/files/preview-host-headers.ts'
-import { buildPreviewDownloadPayload, buildPreviewResponseHeaders, buildPreviewRobotsTxtResponse, handlePreviewSubdomain } from '../supabase/functions/_backend/files/preview.ts'
-import { createAllCatch, createHono } from '../supabase/functions/_backend/utils/hono.ts'
+import { PREVIEW_X_ROBOTS_TAG } from '../backend/functions/_backend/files/preview-host-headers.ts'
+import { buildPreviewDownloadPayload, buildPreviewResponseHeaders, buildPreviewRobotsTxtResponse, handlePreviewSubdomain } from '../backend/functions/_backend/files/preview.ts'
+import { createAllCatch, createHono } from '../backend/functions/_backend/utils/hono.ts'
 
 describe('preview response headers', () => {
   it.concurrent('keeps bundle preview responses immutable', () => {

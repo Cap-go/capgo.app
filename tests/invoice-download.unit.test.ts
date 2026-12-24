@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { downloadInvoicePdf } from '../src/services/invoicePdf'
-import { buildInvoiceDocument } from '../supabase/functions/_backend/utils/invoice_document'
+import { buildInvoiceDocument } from '../backend/functions/_backend/utils/invoice_document'
 import { exampleAccount, exampleInvoice, exampleLines } from './fixtures/invoices/example'
 
 const mocks = vi.hoisted(() => ({ stream: vi.fn(), save: vi.fn() }))

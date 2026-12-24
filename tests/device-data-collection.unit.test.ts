@@ -9,7 +9,7 @@ import {
   mergeDeviceDataCollection,
   parseDeviceDataCollection,
   sanitizeDeviceDataCollectionInput,
-} from '../supabase/functions/_backend/utils/deviceDataCollection.ts'
+} from '../backend/functions/_backend/utils/deviceDataCollection.ts'
 
 const fullDevice = {
   app_id: 'com.example.app',

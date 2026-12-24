@@ -4,42 +4,54 @@ const {
   cleanStoredImageMetadataMock,
   createApiKeyMock,
   syncBentoFirstOrgOnEmailChangeMock,
+  syncUserAhaEmailTagsMock,
   syncUserDisplayNameIntegrationsMock,
   syncUserPreferenceTagsMock,
 } = vi.hoisted(() => ({
   cleanStoredImageMetadataMock: vi.fn(async () => undefined),
   createApiKeyMock: vi.fn(async () => undefined),
   syncBentoFirstOrgOnEmailChangeMock: vi.fn(async () => true as boolean | undefined),
+  syncUserAhaEmailTagsMock: vi.fn(async () => undefined as boolean | undefined),
   syncUserDisplayNameIntegrationsMock: vi.fn(async () => true),
   syncUserPreferenceTagsMock: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento_first_org.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento_first_org.ts', () => ({
   normalizeBentoEmail: (email: string) => email.trim().toLowerCase(),
   syncBentoFirstOrgOnEmailChange: syncBentoFirstOrgOnEmailChangeMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/image.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image.ts', () => ({
   cleanStoredImageMetadata: cleanStoredImageMetadataMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   createApiKey: createApiKeyMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_preferences.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/user_aha_email_tags.ts', async () => {
+  const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/user_aha_email_tags.ts')>(
+    '../backend/functions/_backend/utils/user_aha_email_tags.ts',
+  )
+  return {
+    ...actual,
+    syncUserAhaEmailTags: syncUserAhaEmailTagsMock,
+  }
+})
+
+vi.mock('../backend/functions/_backend/utils/user_preferences.ts', () => ({
   syncUserPreferenceTags: syncUserPreferenceTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_display_name_sync.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/user_display_name_sync.ts', () => ({
   userDisplayNameChanged: (oldRecord: { first_name: string, last_name: string } | undefined, record: { first_name: string, last_name: string }) => {
     if (!oldRecord)
       return false
@@ -48,7 +60,7 @@ vi.mock('../supabase/functions/_backend/utils/user_display_name_sync.ts', () => 
   syncUserDisplayNameIntegrations: syncUserDisplayNameIntegrationsMock,
 }))
 
-const { app } = await import('../supabase/functions/_backend/triggers/on_user_update.ts')
+const { app } = await import('../backend/functions/_backend/triggers/on_user_update.ts')
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -123,6 +135,26 @@ describe('user update Bento subscriber identity', () => {
       oldRecord,
       'old.user@example.com',
     )
+    expect(syncUserAhaEmailTagsMock).toHaveBeenCalledWith(
+      expect.anything(),
+      USER_ID,
+      'new.user@example.com',
+      record,
+      oldRecord,
+      'old.user@example.com',
+    )
+  })
+
+  it('returns 5xx before display name sync and API key creation when Aha email tag sync fails', async () => {
+    syncUserAhaEmailTagsMock.mockResolvedValueOnce(false)
+    const oldRecord = userRecord('same@example.com', { onboarding: {} })
+    const record = userRecord('same@example.com', { first_name: 'New', onboarding: { intent: 'ota' } })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(500)
+    expect(syncUserDisplayNameIntegrationsMock).not.toHaveBeenCalled()
+    expect(createApiKeyMock).not.toHaveBeenCalled()
   })
 
   it('syncs display names after preferences when first or last name changes', async () => {
@@ -281,5 +313,66 @@ describe('user update Bento subscriber identity', () => {
       oldRecord,
       'old@example.com',
     )
+  })
+
+  it('short-circuits internal abtests_bento_sync-only updates before Bento, Aha, display-name, API key, and image work', async () => {
+    const oldRecord = userRecord('same@example.com', {
+      onboarding: { intent: 'ota', abtests_bento_sync: { pending: true } },
+      updated_at: '2026-08-03T09:00:00.000Z',
+    })
+    const record = userRecord('same@example.com', {
+      onboarding: { intent: 'ota' },
+      updated_at: '2026-08-03T09:01:00.000Z',
+    })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(200)
+    expect(syncBentoFirstOrgOnEmailChangeMock).not.toHaveBeenCalled()
+    expect(syncUserPreferenceTagsMock).not.toHaveBeenCalled()
+    expect(syncUserAhaEmailTagsMock).not.toHaveBeenCalled()
+    expect(syncUserDisplayNameIntegrationsMock).not.toHaveBeenCalled()
+    expect(createApiKeyMock).not.toHaveBeenCalled()
+    expect(cleanStoredImageMetadataMock).not.toHaveBeenCalled()
+  })
+
+  it('short-circuits removing an explicit JSON null abtests_bento_sync key', async () => {
+    const oldRecord = userRecord('same@example.com', {
+      onboarding: { intent: 'ota', abtests_bento_sync: null },
+      updated_at: '2026-08-03T09:00:00.000Z',
+    })
+    const record = userRecord('same@example.com', {
+      onboarding: { intent: 'ota' },
+      updated_at: '2026-08-03T09:01:00.000Z',
+    })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(200)
+    expect(syncBentoFirstOrgOnEmailChangeMock).not.toHaveBeenCalled()
+    expect(syncUserPreferenceTagsMock).not.toHaveBeenCalled()
+    expect(syncUserAhaEmailTagsMock).not.toHaveBeenCalled()
+    expect(syncUserDisplayNameIntegrationsMock).not.toHaveBeenCalled()
+    expect(createApiKeyMock).not.toHaveBeenCalled()
+    expect(cleanStoredImageMetadataMock).not.toHaveBeenCalled()
+  })
+
+  it('still processes profile updates on legacy rows when abtests_bento_sync is unchanged', async () => {
+    const oldRecord = userRecord('same@example.com', {
+      first_name: 'Old',
+      onboarding: { intent: 'ota', abtests_bento_sync: { pending: true } },
+    })
+    const record = userRecord('same@example.com', {
+      first_name: 'New',
+      onboarding: { intent: 'ota', abtests_bento_sync: { pending: true } },
+    })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(200)
+    expect(syncUserPreferenceTagsMock).toHaveBeenCalledTimes(1)
+    expect(syncUserAhaEmailTagsMock).toHaveBeenCalledTimes(1)
+    expect(syncUserDisplayNameIntegrationsMock).toHaveBeenCalledTimes(1)
+    expect(createApiKeyMock).toHaveBeenCalledTimes(1)
   })
 })

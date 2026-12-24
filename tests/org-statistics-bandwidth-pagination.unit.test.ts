@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { statisticsTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
+import { statisticsTestUtils } from '../backend/functions/_backend/public/statistics/index.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const fakeContext = {

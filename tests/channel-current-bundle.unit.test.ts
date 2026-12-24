@@ -16,16 +16,16 @@ const adminPg = mockPgClient(async (text, values) => {
   return { rows: row ? [row] : [] }
 })
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => adminPg,
   closeClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => {
     mocks.principal(apikey)
     return { kind: 'apikey', apikey }
@@ -41,7 +41,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   },
 }))
 
-const { getCurrentBundle } = await import('../supabase/functions/_backend/public/channel/current_bundle.ts')
+const { getCurrentBundle } = await import('../backend/functions/_backend/public/channel/current_bundle.ts')
 
 function createContext() {
   return {
