@@ -54,12 +54,14 @@ function intendedAppRoleChange(
  * After a partial app sync failure, bindings were reloaded with keepPending so
  * the form still shows this save's selections. Another operator may have changed
  * org or app bindings this save did not touch; retrying would overwrite them.
+ * A stale grant of the snapshot that is live again is the same grant, not a new one.
  */
 export function hasConcurrentGroupBindingDrift(params: {
   snapshotOrgRole: string
   selectedOrgRole: string
   refreshedOrgRole: string
   snapshotApps: readonly GroupAppBindingRow[]
+  snapshotStaleApps?: readonly GroupAppBindingRow[]
   refreshedApps: readonly GroupAppBindingRow[]
   pending: Readonly<Record<string, string>>
 }): boolean {
@@ -68,6 +70,7 @@ export function hasConcurrentGroupBindingDrift(params: {
     selectedOrgRole,
     refreshedOrgRole,
     snapshotApps,
+    snapshotStaleApps = [],
     refreshedApps,
     pending,
   } = params
@@ -94,6 +97,8 @@ export function hasConcurrentGroupBindingDrift(params: {
     if (!binding.app_id)
       continue
     const appId = binding.app_id
+    if (snapshotStaleApps.some(row => row.id === binding.id && row.app_id === appId && row.role_name === binding.role_name))
+      continue
     if (!intendedAppRoleChange(appId, snapshotApps, pending)) {
       const refreshedRole = binding.role_name ?? ''
       if (refreshedRole !== snapshotRoleForApp(appId, snapshotApps))

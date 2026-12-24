@@ -270,6 +270,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     const server = {
       ownedApps,
       failAppWrites: false,
+      beforeWrite: async () => {},
       writes: [] as string[],
       rows: [
         { id: 'b-org', scope_type: 'org', app_id: null, role: 'org_member' },
@@ -289,6 +290,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       if (table !== 'role_bindings')
         return { data: [], error: null }
       if (op !== 'select') {
+        await server.beforeWrite()
         if (server.failAppWrites && filters.id === 'b-app')
           return { data: null, error: new Error('Write refused') }
         if (op === 'insert') {
@@ -486,14 +488,15 @@ describe('groups detail page and rbac manager race and submit guards', () => {
   it.each([
     ['removal', '', undefined, 'delete b-app'],
     ['role change', 'app_developer', 'app_developer', 'update b-app app_developer'],
-  ])('keeps a suspended app %s through a successful Save', async (_name, role, restored, write) => {
+  ])('keeps a suspended app %s through Save and reports it as not saved', async (_name, role, restored, write) => {
     staleIds()
     const server = await mountEditableGroup(['app-1'], [otherStale])
     await editAppRole(role)
     staleIds('b-app')
     await click('[data-test="refresh-table"]')
     await click('button.d-btn-primary')
-    expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(messages['group-app-roles-not-saved'])
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
     expect(server.writes).toEqual([])
 
     staleIds()
@@ -517,6 +520,106 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(appRoleSelect()?.value).toBe(restored)
     await click('button.d-btn-primary')
     expect(server.writes).toEqual([write])
+    expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(messages['group-updated'])
+  })
+
+  it('reports success when a suspended app role was never edited', async () => {
+    staleIds()
+    await mountEditableGroup(['app-1'], [otherStale])
+    staleIds('b-app')
+    await click('[data-test="refresh-table"]')
+    await click('button.d-btn-primary')
+    expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(messages['group-updated'])
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  // Suspends an app edit, then leaves a refresh that finds the app live again in flight.
+  async function suspendEditAndHoldRefresh(role: string) {
+    staleIds()
+    const server = await mountEditableGroup(['app-1'], [otherStale])
+    await editAppRole(role)
+    staleIds('b-app')
+    await click('[data-test="refresh-table"]')
+    const finishRefresh = holdStaleLookup()
+    await click('[data-test="refresh-table"]')
+    return { server, finishRefresh }
+  }
+
+  function holdStaleLookup() {
+    let finish!: (result: unknown) => void
+    mocks.invokeCapgoApi.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve
+    }))
+    return async (result: unknown = { data: ['b-other'], error: null }) => {
+      finish(result)
+      await settle()
+    }
+  }
+
+  it.each([
+    ['removal', '', undefined, 'delete b-app'],
+    ['role change', 'app_developer', 'app_developer', 'update b-app app_developer'],
+  ])('keeps a suspended app %s when a refresh finishes during Save', async (_name, role, restored, write) => {
+    const { server, finishRefresh } = await suspendEditAndHoldRefresh(role)
+    const finishSave = holdStaleLookup()
+    await click('button.d-btn-primary')
+    await finishRefresh()
+    await finishSave()
+    expect(server.writes).toEqual([])
+    expect(appRoleSelect()?.value).toBe(restored)
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    await click('button.d-btn-primary')
+    expect(server.writes).toEqual([write])
+  })
+
+  it('applies a refresh that finished during a Save that failed before reloading', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { server, finishRefresh } = await suspendEditAndHoldRefresh('app_developer')
+      let failOrgWrite!: () => void
+      server.beforeWrite = () => new Promise((_, reject) => {
+        failOrgWrite = () => reject(new Error('Write refused'))
+      })
+      await chooseOrgRole('org_billing_admin')
+      await click('button.d-btn-primary')
+      await finishRefresh()
+      expect(appRoleSelect()).toBeNull()
+      failOrgWrite()
+      await settle()
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(messages['error-updating-group'])
+      expect(appRoleSelect()?.value).toBe('app_developer')
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it.each([
+    ['keeps pending edits when a failed Save finds a stale grant live again', 'app_reader', 'app_developer', 'error-updating-group'],
+    ['resets the form when a failed Save finds a stale grant live with another role', 'app_developer', 'app_reader', 'group-bindings-changed-refreshed'],
+  ] as const)('%s', async (_name, recoveredRole, expected, message) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      staleIds()
+      const server = await mountEditableGroup(['app-1', 'app-9'], [otherStale])
+      await editAppRole('app_developer')
+      server.failAppWrites = true
+      server.rows.find(row => row.id === 'b-other')!.role = recoveredRole
+      mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+      await click('button.d-btn-primary')
+      expect(appRoleSelect()?.value).toBe(expected)
+      expect((document.getElementById('group-app-role-app-9') as HTMLSelectElement | null)?.value).toBe(recoveredRole)
+      expect(mocks.toastError.mock.calls[0]).toEqual([messages[message]])
+      if (expected !== 'app_developer')
+        return
+
+      server.failAppWrites = false
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual(['update b-app app_developer'])
+    }
+    finally {
+      log.mockRestore()
+    }
   })
 
   it('keeps a suspended app removal when the lookup after Save fails and Retry succeeds', async () => {
@@ -557,7 +660,8 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       server.failAppWrites = false
       await click('button.d-btn-primary')
       expect(server.writes).toEqual([])
-      expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
+      expect(mocks.toastError).toHaveBeenLastCalledWith(messages['group-app-roles-not-saved'])
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
 
       staleIds()
       await click('[data-test="refresh-table"]')

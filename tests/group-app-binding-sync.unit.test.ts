@@ -155,6 +155,24 @@ describe('hasConcurrentGroupBindingDrift', () => {
       pending: {},
     })).toBe(false)
   })
+
+  it.each([
+    ['ignores a stale grant that is live again', {}, false],
+    ['detects a recovered grant whose role changed', { role_name: 'app_admin' }, true],
+    ['detects a recovered grant that was replaced', { id: 'b-c' }, true],
+    ['detects a grant on another app', { app_id: 'app-c' }, true],
+  ])('%s', (_name, change, expected) => {
+    const stale = { id: 'b-b', app_id: 'app-b', role_name: 'app_developer' }
+    expect(hasConcurrentGroupBindingDrift({
+      snapshotOrgRole: 'org_member',
+      selectedOrgRole: 'org_member',
+      refreshedOrgRole: 'org_member',
+      snapshotApps: [],
+      snapshotStaleApps: [stale],
+      refreshedApps: [{ ...stale, ...change }],
+      pending: {},
+    })).toBe(expected)
+  })
 })
 
 describe('groupAppBindingsReplaced', () => {
