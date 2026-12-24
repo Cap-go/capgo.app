@@ -50,17 +50,25 @@ async function createSignedInUser(name: string): Promise<TestUser> {
   return { id, client, claims: decodeJwt(signIn.session.access_token) }
 }
 
-async function bindOrgRole(orgId: string, userId: string, roleName: string) {
+async function bindOrgRole(orgId: string, principalId: string, roleName: string, principalType = 'user', grantedBy = principalId) {
   const rows = await executeSQL(
     `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
-     SELECT public.rbac_principal_user(), $1::uuid, roles.id, public.rbac_scope_org(), $2::uuid, $1::uuid, 'App transfer ACL test', true
+     SELECT $4, $1::uuid, roles.id, public.rbac_scope_org(), $2::uuid, $5::uuid, 'App transfer ACL test', true
      FROM public.roles
      WHERE roles.name = $3 AND roles.scope_type = public.rbac_scope_org()
      ON CONFLICT DO NOTHING
      RETURNING id`,
-    [userId, orgId, roleName],
+    [principalId, orgId, roleName, principalType, grantedBy],
   )
   return rows.length
+}
+
+async function createGroup(orgId: string, createdBy: string): Promise<string> {
+  const [group] = await executeSQL<{ id: string }>(
+    'INSERT INTO public.groups (org_id, name, created_by) VALUES ($1::uuid, $2, $3::uuid) RETURNING id',
+    [orgId, `Transfer ACL ${randomUUID()}`, createdBy],
+  )
+  return group!.id
 }
 
 /** A second session with the user's JWT context, whose transaction the test keeps open. */
@@ -110,6 +118,8 @@ describe('access writes on a transferred app', () => {
   let dualMember: TestUser
   let thirdAdmin: TestUser
   let appReaderRoleId: string
+  // The API key belongs to both orgs. A group belongs to one org, so there is one per org.
+  let principals: Record<'apikey' | 'group', { source: string, destination: string }>
 
   let appId: string
   let appUuid: string
@@ -130,6 +140,18 @@ describe('access writes on a transferred app', () => {
       expect(await bindOrgRole(orgId, dualMember.id, 'org_member')).toBe(1)
     }
     expect(await bindOrgRole(sourceOrgId, sourceAdmin.id, 'org_super_admin')).toBe(1)
+
+    const [apikey] = await executeSQL<{ rbac_id: string }>(
+      'INSERT INTO public.apikeys (user_id, key, name) VALUES ($1::uuid, $2, $3) RETURNING rbac_id',
+      [dualMember.id, randomUUID(), 'Transfer ACL key'],
+    )
+    const apikeyId = apikey!.rbac_id
+    for (const orgId of orgIds)
+      expect(await bindOrgRole(orgId, apikeyId, 'org_member', 'apikey', dualMember.id)).toBe(1)
+    principals = {
+      apikey: { source: apikeyId, destination: apikeyId },
+      group: { source: await createGroup(sourceOrgId, sourceAdmin.id), destination: await createGroup(destinationOrgId, bothAdmin.id) },
+    }
 
     // bothAdmin has no role in this org.
     await executeSQL(
@@ -237,7 +259,49 @@ describe('access writes on a transferred app', () => {
     expect(await overrides()).toEqual([{ is_allowed: false }])
   })
 
-  it.each(['channel_permission_overrides', 'role_bindings'] as const)('rejects a %s insert that waited for the transfer', async (table) => {
+  it.each(['apikey', 'group'] as const)('denies direct writes for an %s principal from the former org admin after a transfer', async (type) => {
+    const { source, destination } = principals[type]
+    const override = (principalId: string) => ({ ...overrideRow(), principal_type: type, principal_id: principalId })
+    const binding = (principalId: string) => ({ ...bindingRow(), principal_type: type, principal_id: principalId })
+
+    // Positive control: the same writes work while the source org owns the app.
+    expect((await sourceAdmin.client.from('channel_permission_overrides').insert(override(source))).error).toBeNull()
+    expect((await sourceAdmin.client.from('role_bindings').insert(binding(source))).error).toBeNull()
+
+    expect((await transfer()).error).toBeNull()
+    expect(await overrides()).toHaveLength(0)
+    expect(await sourceBindings()).toHaveLength(0)
+
+    for (const principalId of new Set([source, destination])) {
+      const overrideInsert = await sourceAdmin.client.from('channel_permission_overrides').insert(override(principalId))
+      expect(overrideInsert.error?.code).toBe(RLS_DENIED)
+      const bindingInsert = await sourceAdmin.client.from('role_bindings').insert(binding(principalId))
+      expect(bindingInsert.error?.code).toBe(RLS_DENIED)
+    }
+    expect(await overrides()).toHaveLength(0)
+    expect(await sourceBindings()).toHaveLength(0)
+
+    // The new owner can write; the former admin can neither change nor remove those rows.
+    expect((await bothAdmin.client.from('channel_permission_overrides').insert({ ...override(destination), is_allowed: false })).error).toBeNull()
+    expect((await bothAdmin.client.from('role_bindings').insert({ ...binding(destination), org_id: destinationOrgId, granted_by: bothAdmin.id })).error).toBeNull()
+    await sourceAdmin.client.from('channel_permission_overrides').update({ is_allowed: true }).eq('channel_id', channelId)
+    await sourceAdmin.client.from('channel_permission_overrides').delete().eq('channel_id', channelId)
+    await sourceAdmin.client.from('role_bindings').update({ reason: 'Changed by the former admin' }).eq('app_id', appUuid)
+    await sourceAdmin.client.from('role_bindings').delete().eq('app_id', appUuid)
+    expect(await overrides()).toEqual([{ is_allowed: false }])
+    expect(await executeSQL('SELECT principal_type, principal_id, reason FROM public.role_bindings WHERE app_id = $1::uuid AND org_id = $2::uuid', [appUuid, destinationOrgId]))
+      .toContainEqual({ principal_type: type, principal_id: destination, reason: bindingRow().reason })
+  })
+
+  it.each([
+    ['channel_permission_overrides', 'user'],
+    ['channel_permission_overrides', 'apikey'],
+    ['channel_permission_overrides', 'group'],
+    ['role_bindings', 'user'],
+    ['role_bindings', 'apikey'],
+    ['role_bindings', 'group'],
+  ] as const)('rejects a %s insert for a principal of type %s that waited for the transfer', async (table, type) => {
+    const principal = { principal_type: type, principal_id: type === 'user' ? dualMember.id : principals[type].source }
     const session = await openUserTransaction(bothAdmin)
     try {
       const pid = await backendPid(session)
@@ -246,8 +310,8 @@ describe('access writes on a transferred app', () => {
       // The write starts while the source org still owns the app for every other session.
       // .then() sends the request now: the builder is lazy.
       const write = (table === 'role_bindings'
-        ? sourceAdmin.client.from('role_bindings').insert(bindingRow())
-        : sourceAdmin.client.from('channel_permission_overrides').insert(overrideRow())).then(result => result)
+        ? sourceAdmin.client.from('role_bindings').insert({ ...bindingRow(), ...principal })
+        : sourceAdmin.client.from('channel_permission_overrides').insert({ ...overrideRow(), ...principal })).then(result => result)
       await waitUntilBlocking(pid, write)
       await session.query('COMMIT')
 
