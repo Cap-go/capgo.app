@@ -630,7 +630,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     }
 
     // 4. Preflight ls-remote on branch creation runs from root-owned GIT_BASE (ignores planted workspace .git)
-    // and uses an empty-ref --force-with-lease guard; cached-scope merge refusal calls restore_prev.
+    // and uses an empty-ref --force-with-lease guard; cached-scope merge refusal goes through stop_checkout.
     const plantedMarker = join(root, 'preflight-planted-ran')
     execFileSync('mkdir', ['-p', join(qWs, '.git')])
     writeFileSync(join(qWs, '.git/config'), `[core]\n\trepositoryformatversion = 0\n[credential]\n\thelper = !touch '${plantedMarker}'\n`)
@@ -638,7 +638,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(spawnSync('test', ['-e', plantedMarker]).status).not.toBe(0)
     expect(buildGitSyncScript('push')).toContain('cd "$GIT_BASE" && unset GIT_DIR GIT_WORK_TREE && g_net ls-remote')
     expect(buildGitSyncScript('push')).toContain('--force-with-lease=refs/heads/$CAPGO_GIT_BRANCH:')
-    expect(buildGitSyncScript('pull')).toContain('capgo_sync_line "MERGE_CONFLICT"; else restore_prev; fi; exit 1')
+    expect(buildGitSyncScript('pull')).toContain('capgo_sync_line "MERGE_CONFLICT"; exit 1; fi; stop_checkout "$merge_rc"')
 
     // 5. Confined pruning refuses to follow a symlinked directory out of the workspace.
     const outsideDir = mkdtempSync(join(root, 'outside-target-'))
