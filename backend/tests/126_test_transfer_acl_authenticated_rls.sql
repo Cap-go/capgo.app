@@ -1,7 +1,7 @@
 -- Post-transfer, former-org principals cannot write overrides or bindings via RLS.
 BEGIN;
 
-SELECT plan(16);
+SELECT plan(18);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_rls_both_admin', 'transfer_rls_both_admin@test.local');
@@ -184,6 +184,34 @@ SELECT lives_ok(
   'source-org admin can insert a channel permission override before transfer'
 );
 
+SELECT lives_ok(
+  $$
+    INSERT INTO public.role_bindings (
+      principal_type,
+      principal_id,
+      role_id,
+      scope_type,
+      org_id,
+      app_id,
+      granted_by,
+      reason,
+      is_direct
+    )
+    SELECT
+      public.rbac_principal_user(),
+      tests.get_supabase_uid('transfer_rls_member'),
+      target.role_id,
+      public.rbac_scope_app(),
+      '12600000-0000-4000-8000-000000000124'::uuid,
+      target.app_id,
+      tests.get_supabase_uid('transfer_rls_source_admin'),
+      'pgTAP source admin app binding before transfer',
+      true
+    FROM transfer_rls_app_binding_target AS target
+  $$,
+  'source-org admin can insert an app role_binding before transfer'
+);
+
 SELECT tests.authenticate_as_service_role();
 
 SELECT is(
@@ -206,6 +234,18 @@ SELECT lives_ok(
     )
   $$,
   'transfer_app succeeds for authorized both-org admin'
+);
+
+SELECT ok(
+  public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_rls_both_admin'),
+    '12600000-0000-4000-8000-000000000125'::uuid,
+    'com.test.transfer.rls.authenticated',
+    1260601,
+    NULL::text
+  ),
+  'both-org admin has channel access with the new org id after transfer'
 );
 
 SELECT tests.authenticate_as('transfer_rls_source_admin');

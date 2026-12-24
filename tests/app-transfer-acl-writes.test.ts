@@ -1,0 +1,286 @@
+import type { Database } from '../src/types/database.types'
+import { randomUUID } from 'node:crypto'
+import { decodeJwt } from 'jose'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { createClient } from './sql-data-client'
+import {
+  executeSQL,
+  getSupabaseClient,
+  POSTGRES_URL,
+  SUPABASE_ANON_KEY,
+  SUPABASE_BASE_URL,
+} from './test-utils.ts'
+
+const PASSWORD = 'transfer-acl-test-password'
+const OVERRIDE_PERMISSION = 'channel.update_settings'
+const RLS_DENIED = '42501'
+
+const sourceOrgId = randomUUID()
+const destinationOrgId = randomUUID()
+const orgIds = [sourceOrgId, destinationOrgId]
+
+interface TestUser {
+  id: string
+  client: ReturnType<typeof createUserClient>
+  claims: Record<string, unknown>
+}
+
+function createUserClient() {
+  return createClient<Database>(SUPABASE_BASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false } })
+}
+
+const userIds: string[] = []
+
+/** A real auth user, signed in with its password: its client sends that user's JWT. */
+async function createSignedInUser(name: string): Promise<TestUser> {
+  const email = `transfer-acl-${name}-${randomUUID()}@example.com`
+  const { data, error } = await getSupabaseClient().auth.admin.createUser({ email, password: PASSWORD, email_confirm: true })
+  if (error || !data.user)
+    throw error ?? new Error('Test user was not created')
+  const id = data.user.id
+  userIds.push(id)
+  await executeSQL('INSERT INTO public.users (id, email) VALUES ($1::uuid, $2) ON CONFLICT (id) DO NOTHING', [id, email])
+
+  const client = createUserClient()
+  const { data: signIn, error: signInError } = await client.auth.signInWithPassword({ email, password: PASSWORD })
+  if (signInError || !signIn.session)
+    throw signInError ?? new Error('Test user has no session')
+  return { id, client, claims: decodeJwt(signIn.session.access_token) }
+}
+
+async function bindOrgRole(orgId: string, userId: string, roleName: string) {
+  const rows = await executeSQL(
+    `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+     SELECT public.rbac_principal_user(), $1::uuid, roles.id, public.rbac_scope_org(), $2::uuid, $1::uuid, 'App transfer ACL test', true
+     FROM public.roles
+     WHERE roles.name = $3 AND roles.scope_type = public.rbac_scope_org()
+     ON CONFLICT DO NOTHING
+     RETURNING id`,
+    [userId, orgId, roleName],
+  )
+  return rows.length
+}
+
+/** A second session with the user's JWT context, whose transaction the test keeps open. */
+async function openUserTransaction(user: TestUser): Promise<Client> {
+  const session = new Client({ connectionString: POSTGRES_URL })
+  await session.connect()
+  await session.query('BEGIN')
+  await session.query(
+    `SELECT set_config('role', 'authenticated', true), set_config('request.jwt.claims', $1, true)`,
+    [JSON.stringify(user.claims)],
+  )
+  return session
+}
+
+async function backendPid(session: Client): Promise<number> {
+  return (await session.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid
+}
+
+/** Resolves once another backend waits on a lock held by `session`. */
+async function waitUntilBlocking(pid: number, blocked: PromiseLike<unknown>) {
+  const monitor = new Client({ connectionString: POSTGRES_URL })
+  await monitor.connect()
+  try {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const { rows } = await monitor.query<{ waiting: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM pg_catalog.pg_stat_activity activity
+           WHERE $1::int = ANY (pg_catalog.pg_blocking_pids(activity.pid))
+         ) AS waiting`,
+        [pid],
+      )
+      if (rows[0]?.waiting)
+        return
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
+  finally {
+    await monitor.end()
+  }
+  const early = await Promise.race([blocked, new Promise(resolve => setTimeout(resolve, 500, 'still pending'))])
+  throw new Error(`The other session did not wait: ${JSON.stringify(early)}`)
+}
+
+describe('access writes on a transferred app', () => {
+  let bothAdmin: TestUser
+  let sourceAdmin: TestUser
+  let dualMember: TestUser
+  let appReaderRoleId: string
+
+  let appId: string
+  let appUuid: string
+  let channelId: number
+
+  beforeAll(async () => {
+    bothAdmin = await createSignedInUser('both-admin')
+    sourceAdmin = await createSignedInUser('source-admin')
+    dualMember = await createSignedInUser('dual-member')
+
+    for (const orgId of orgIds) {
+      await executeSQL(
+        'INSERT INTO public.orgs (id, created_by, management_email, name) VALUES ($1::uuid, $2::uuid, $3, $4)',
+        [orgId, bothAdmin.id, `transfer-acl-${orgId}@example.com`, `Transfer ACL ${orgId}`],
+      )
+      await bindOrgRole(orgId, bothAdmin.id, 'org_super_admin')
+      expect(await bindOrgRole(orgId, dualMember.id, 'org_member')).toBe(1)
+    }
+    expect(await bindOrgRole(sourceOrgId, sourceAdmin.id, 'org_super_admin')).toBe(1)
+
+    const [role] = await executeSQL<{ id: string }>(
+      `SELECT id FROM public.roles WHERE name = public.rbac_role_app_reader() AND scope_type = public.rbac_scope_app()`,
+    )
+    appReaderRoleId = role!.id
+  })
+
+  // Transfers have a 32-day cooldown: every test moves its own app.
+  beforeEach(async () => {
+    appId = `com.transfer.acl.${randomUUID()}`
+    const [app] = await executeSQL<{ id: string }>(
+      `INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+       VALUES ($1, '', $2::uuid, 'Transfer ACL app', $3::uuid) RETURNING id`,
+      [appId, bothAdmin.id, sourceOrgId],
+    )
+    appUuid = app!.id
+    const [channel] = await executeSQL<{ id: string }>(
+      `INSERT INTO public.channels (name, app_id, owner_org, created_by)
+       VALUES ('transfer-acl', $1, $2::uuid, $3::uuid) RETURNING id`,
+      [appId, sourceOrgId, bothAdmin.id],
+    )
+    channelId = Number(channel!.id)
+  })
+
+  afterAll(async () => {
+    await executeSQL('DELETE FROM public.apps WHERE owner_org = ANY($1::uuid[])', [orgIds])
+    await executeSQL('DELETE FROM public.orgs WHERE id = ANY($1::uuid[])', [orgIds])
+    await executeSQL('DELETE FROM public.users WHERE id = ANY($1::uuid[])', [userIds])
+    for (const id of userIds)
+      await getSupabaseClient().auth.admin.deleteUser(id)
+  })
+
+  const overrideRow = () => ({
+    principal_type: 'user',
+    principal_id: dualMember.id,
+    channel_id: channelId,
+    permission_key: OVERRIDE_PERMISSION,
+    is_allowed: true,
+  })
+
+  const bindingRow = () => ({
+    principal_type: 'user',
+    principal_id: dualMember.id,
+    role_id: appReaderRoleId,
+    scope_type: 'app',
+    org_id: sourceOrgId,
+    app_id: appUuid,
+    granted_by: sourceAdmin.id,
+    reason: 'Transfer ACL test write',
+    is_direct: true,
+  })
+
+  const transfer = () => bothAdmin.client.rpc('transfer_app', { p_app_id: appId, p_new_org_id: destinationOrgId })
+
+  async function overrides() {
+    return executeSQL<{ is_allowed: boolean }>('SELECT is_allowed FROM public.channel_permission_overrides WHERE channel_id = $1', [channelId])
+  }
+
+  async function sourceBindings() {
+    return executeSQL('SELECT id FROM public.role_bindings WHERE app_id = $1::uuid AND org_id = $2::uuid', [appUuid, sourceOrgId])
+  }
+
+  async function dualMemberCanUpdate(orgId: string): Promise<boolean> {
+    const { data, error } = await dualMember.client.rpc('rbac_check_permission', {
+      p_permission_key: OVERRIDE_PERMISSION,
+      p_org_id: orgId,
+      p_app_id: appId,
+      p_channel_id: channelId,
+    })
+    if (error)
+      throw error
+    return data as boolean
+  }
+
+  it('denies direct writes from the former org admin after a transfer', async () => {
+    // Positive control: the same writes work while the source org owns the app.
+    expect((await sourceAdmin.client.from('channel_permission_overrides').insert(overrideRow())).error).toBeNull()
+    expect((await sourceAdmin.client.from('role_bindings').insert(bindingRow())).error).toBeNull()
+    expect(await dualMemberCanUpdate(sourceOrgId)).toBe(true)
+
+    expect((await transfer()).error).toBeNull()
+    expect(await overrides()).toHaveLength(0)
+    expect(await sourceBindings()).toHaveLength(0)
+    expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
+
+    const overrideInsert = await sourceAdmin.client.from('channel_permission_overrides').insert(overrideRow())
+    expect(overrideInsert.error?.code).toBe(RLS_DENIED)
+    const bindingInsert = await sourceAdmin.client.from('role_bindings').insert(bindingRow())
+    expect(bindingInsert.error?.code).toBe(RLS_DENIED)
+    expect(await overrides()).toHaveLength(0)
+    expect(await sourceBindings()).toHaveLength(0)
+
+    // The new owner can write; the former admin can neither change nor remove that row.
+    const denied = { ...overrideRow(), is_allowed: false }
+    const upsert = await bothAdmin.client.from('channel_permission_overrides').upsert(denied, { onConflict: 'principal_type,principal_id,channel_id,permission_key' })
+    expect(upsert.error).toBeNull()
+    await sourceAdmin.client.from('channel_permission_overrides').update({ is_allowed: true }).eq('channel_id', channelId)
+    await sourceAdmin.client.from('channel_permission_overrides').delete().eq('channel_id', channelId)
+    expect(await overrides()).toEqual([{ is_allowed: false }])
+  })
+
+  it.each(['channel_permission_overrides', 'role_bindings'] as const)('rejects a %s insert that waited for the transfer', async (table) => {
+    const session = await openUserTransaction(bothAdmin)
+    try {
+      const pid = await backendPid(session)
+      await session.query('SELECT public.transfer_app($1, $2::uuid)', [appId, destinationOrgId])
+
+      // The write starts while the source org still owns the app for every other session.
+      // .then() sends the request now: the builder is lazy.
+      const write = (table === 'role_bindings'
+        ? sourceAdmin.client.from('role_bindings').insert(bindingRow())
+        : sourceAdmin.client.from('channel_permission_overrides').insert(overrideRow())).then(result => result)
+      await waitUntilBlocking(pid, write)
+      await session.query('COMMIT')
+
+      expect((await write).error?.code).toBe(RLS_DENIED)
+    }
+    finally {
+      await session.end()
+    }
+
+    expect(await overrides()).toHaveLength(0)
+    expect(await sourceBindings()).toHaveLength(0)
+    expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
+  })
+
+  it('deletes writes that commit while the transfer waits for them', async () => {
+    const session = await openUserTransaction(sourceAdmin)
+    try {
+      const pid = await backendPid(session)
+      const override = overrideRow()
+      await session.query(
+        `INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+         VALUES ($1, $2::uuid, $3, $4, $5)`,
+        [override.principal_type, override.principal_id, override.channel_id, override.permission_key, override.is_allowed],
+      )
+      const binding = bindingRow()
+      await session.query(
+        `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+         VALUES ($1, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7::uuid, $8, $9)`,
+        [binding.principal_type, binding.principal_id, binding.role_id, binding.scope_type, binding.org_id, binding.app_id, binding.granted_by, binding.reason, binding.is_direct],
+      )
+
+      const transferring = transfer().then(result => result)
+      await waitUntilBlocking(pid, transferring)
+      await session.query('COMMIT')
+      expect((await transferring).error).toBeNull()
+    }
+    finally {
+      await session.end()
+    }
+
+    expect(await overrides()).toHaveLength(0)
+    expect(await sourceBindings()).toHaveLength(0)
+    expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
+  })
+})

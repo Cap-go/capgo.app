@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
 BEGIN;
 
-SELECT plan(31);
+SELECT plan(34);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -593,6 +593,45 @@ SELECT is(
   ),
   0,
   'same-org fixture app starts with empty transfer_history'
+);
+
+SELECT tests.authenticate_as('transfer_override_member');
+SELECT throws_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides.sameorg',
+      '12400000-0000-4000-8000-000000000124'::uuid
+    )
+  $$,
+  'P0001',
+  'Unable to process transfer request.',
+  'same-org transfer_app is rejected for a caller without transfer rights'
+);
+
+SELECT throws_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides.sameorg',
+      '12400000-0000-4000-8000-000000000125'::uuid
+    )
+  $$,
+  'P0001',
+  'Unable to process transfer request.',
+  'cross-org transfer_app is rejected with the same error'
+);
+
+SELECT tests.clear_authentication();
+SELECT set_config('role', 'postgres', true);
+SELECT throws_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides.sameorg',
+      '12400000-0000-4000-8000-000000000124'::uuid
+    )
+  $$,
+  'P0001',
+  'Unable to process transfer request.',
+  'same-org transfer_app is rejected without authentication'
 );
 
 SELECT tests.authenticate_as('transfer_override_admin');
