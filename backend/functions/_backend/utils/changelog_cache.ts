@@ -78,14 +78,15 @@ async function readSharedCache<T>(
       return { hit: null, stale: null }
     if (isCachedEnvelope<T>(shared)) {
       const remainingMs = shared.freshUntil - Date.now()
-      if (remainingMs > 0) {
-        const current = preferCurrent?.(shared.freshUntil, shared.value)
-        const snapshot = current === undefined ? shared : { ...shared, value: current }
-        await promote(strictExpiry ? snapshot : snapshot.value, Math.max(1, Math.ceil(remainingMs / 1000)))
-        if (!strictExpiry || shared.freshUntil > Date.now())
-          return { hit: snapshot.value, stale: null, envelope: snapshot }
-      }
-      return { hit: null, stale: shared.value }
+      if (remainingMs <= 0)
+        return { hit: null, stale: shared.value }
+
+      const current = preferCurrent?.(shared.freshUntil, shared.value)
+      const snapshot = current === undefined ? shared : { ...shared, value: current }
+      await promote(strictExpiry ? snapshot : snapshot.value, Math.max(1, Math.ceil(remainingMs / 1000)))
+      if (strictExpiry && shared.freshUntil <= Date.now())
+        return { hit: null, stale: shared.value }
+      return { hit: snapshot.value, stale: null, envelope: snapshot }
     }
     if (strictExpiry)
       return { hit: null, stale: null }
