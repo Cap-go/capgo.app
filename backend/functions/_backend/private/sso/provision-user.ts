@@ -204,7 +204,7 @@ async function provisionOrgsInTransaction(
   // org lock up front, in the text order lock_rbac_orgs uses, so that this login
   // cannot deadlock with a transfer or another login that locks the same orgs.
   // It also waits for a running app transfer before app owners are read.
-  const orgIds = [...new Set(targets.map(target => target.orgId))].sort()
+  const orgIds = [...new Set(targets.map(target => target.orgId))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   for (const orgId of orgIds)
     await lockRbacOrg.run(client, { orgId })
 
