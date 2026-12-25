@@ -464,6 +464,41 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(3)
   })
 
+  it('does not resend from the error toast after leaving the page', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    mocks.sendEventWithStatus.mockResolvedValue(false)
+    const host = mountSecurityPage()
+    await flushUi()
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    const [, options] = mocks.toastError.mock.lastCall as [string, { action: { onClick: () => void } }]
+    mounted!.unmount()
+    mounted = undefined
+
+    options.action.onClick()
+    await flushUi()
+    expect(mocks.sendEventWithStatus).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])('reports nothing when the add-on request completes after leaving the page (delivered: %s)', async (delivered) => {
+    routeState.query.pricing_exp = 'modular_addons'
+    let settle!: (delivered: boolean) => void
+    mocks.sendEventWithStatus.mockImplementationOnce(() => new Promise<boolean>((done) => {
+      settle = done
+    }))
+    const host = mountSecurityPage()
+    await flushUi()
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    mounted!.unmount()
+    mounted = undefined
+
+    settle(delivered)
+    await flushUi()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
   it('prevents an in-flight A1 request from clobbering A2 submitting state or confirmation after an A -> B -> A org switch', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     const pending: Array<(delivered: boolean) => void> = []

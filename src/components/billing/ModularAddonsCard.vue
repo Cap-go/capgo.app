@@ -6,7 +6,7 @@ import type {
   ModularAddonKey,
   ModularAddonsQuote,
 } from '~/utils/modularAddonsCatalog'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import FormCheckbox from '~/components/forms/FormCheckbox.vue'
@@ -78,6 +78,12 @@ watch(() => props.orgId, () => {
   submitting.value = false
   acknowledgedRequest.value = null
   submitError.value = false
+})
+
+// The Plans page unmounts this card on organization switch: a late result or a
+// Retry from an old toast must not act for the organization the user left.
+onBeforeUnmount(() => {
+  requestGeneration += 1
 })
 
 function selectBillingInterval(value: string) {

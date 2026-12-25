@@ -642,6 +642,36 @@ describe('ModularAddonsCard', () => {
     card.unmount()
   })
 
+  it('does not resend from the error toast after the card unmounted', async () => {
+    sendEventWithStatusMock.mockResolvedValue(false)
+    const card = await mountCard()
+    await card.selectSso()
+    await card.submit()
+    const [, options] = toastErrorMock.mock.lastCall as unknown as [string, { action: { onClick: () => void } }]
+    // The Plans page unmounts the card on organization switch, so the orgId watcher never runs.
+    card.unmount()
+
+    options.action.onClick()
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])('reports nothing when the request completes after the card unmounted (delivered: %s)', async (delivered) => {
+    let settle!: (delivered: boolean) => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<boolean>((done) => {
+      settle = done
+    }))
+    const card = await mountCard()
+    await card.selectSso()
+    await card.submit()
+    card.unmount()
+
+    settle(delivered)
+    await flushPromises()
+    expect(toastSuccessMock).not.toHaveBeenCalled()
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
   it('uses accurate English toast copy without promising a 24-hour SLA or claiming lost acknowledgements were not recorded', () => {
     const enMessages = JSON.parse(readFileSync(resolve(process.cwd(), 'messages/en.json'), 'utf8')) as Record<string, string>
     expect(enMessages['modular-addons-request-toast']).not.toMatch(/24\s*hours?/i)

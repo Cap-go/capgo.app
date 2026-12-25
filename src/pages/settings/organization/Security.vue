@@ -2,7 +2,7 @@
 import type { Database } from '~/types/database.types'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -1129,6 +1129,10 @@ async function saveApikeyPolicy() {
   await organizationStore.fetchOrganizations()
 }
 
+// Toasts outlive the page: a late result or an old Retry must not act after leaving it.
+onBeforeUnmount(() => {
+  ssoRequestGeneration += 1
+})
 watch(() => currentOrganization.value?.gid, () => {
   ssoRequestGeneration += 1
   currentPlanName.value = null
