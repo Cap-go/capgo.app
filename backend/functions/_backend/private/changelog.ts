@@ -205,20 +205,20 @@ async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSourc
   const response = await fetchAnonymousGithub(c, `https://api.github.com/repos/${source.owner}/${source.repo}/contents/${path}`, {
     ...githubHeaders(c, false), Accept: 'application/vnd.github.raw+json',
   }).catch(() => null)
-  if (!response || isTransientGithubStatus(response.status)) {
+  if (response?.status === 429)
+    return handleGithubRateLimitError(c, source, 1, false, response, [])
+  // Only an absent file establishes that there is no Markdown history.
+  if (!response?.ok || !response.body) {
     if (response)
       await cancelResponseBody(response)
-    throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
+    if (response?.status === 404)
+      return null
+    throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo, status: response?.status }, undefined, { alert: false })
   }
-  if (response.status === 429)
-    return handleGithubRateLimitError(c, source, 1, false, response, [])
-  // GitHub's contents API bounds the file; reject large changelogs instead of reading without limit.
-  if (!response.ok || !response.body)
-    return null
   return readChangelogMarkdown(response.body, source, path)
 }
 
-async function readChangelogMarkdown(body: ReadableStream<Uint8Array>, source: ChangelogSource, path: string): Promise<ReleasesFetchResult | null> {
+async function readChangelogMarkdown(body: ReadableStream<Uint8Array>, source: ChangelogSource, path: string): Promise<ReleasesFetchResult> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let markdown = ''
@@ -230,7 +230,7 @@ async function readChangelogMarkdown(body: ReadableStream<Uint8Array>, source: C
         break
       size += chunk.value.byteLength
       if (size > 1024 * 1024)
-        break
+        throw new Error('Markdown exceeds the 1 MiB read limit')
       markdown += decoder.decode(chunk.value, { stream: true })
     }
   }
@@ -240,8 +240,6 @@ async function readChangelogMarkdown(body: ReadableStream<Uint8Array>, source: C
   finally {
     await reader.cancel().catch(() => {})
   }
-  if (size > 1024 * 1024)
-    return null
   return {
     releases: releasesFromChangelog(markdown + decoder.decode(), `https://github.com/${source.owner}/${source.repo}/blob/HEAD/${path}`),
     truncated: true,

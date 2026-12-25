@@ -267,6 +267,14 @@ interface ChangelogCacheOptions<T> {
   load: (renewLease: () => void) => Promise<T>
 }
 
+function freshSnapshot<T>(entry: T | CachedEnvelope<T> | null, strictExpiry: boolean) {
+  const value = freshEdgeValue<T>(entry, strictExpiry)
+  if (value === null)
+    return null
+  const expires = Date.now() + WRITE_BUDGET_MS
+  return { value, freshUntil: isCachedEnvelope<T>(entry) ? Math.min(entry.freshUntil, expires) : expires }
+}
+
 async function readFreshMainValue<T>(
   c: Context<MiddlewareKeyVariables>,
   kv: ChangelogKv | undefined,
@@ -274,9 +282,9 @@ async function readFreshMainValue<T>(
   cache: CacheHelper,
   key: Request,
   strictExpiry: boolean,
-): Promise<T | null> {
+) {
   const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
-  const edgeHit = freshEdgeValue<T>(edge, strictExpiry)
+  const edgeHit = freshSnapshot<T>(edge, strictExpiry)
   if (edgeHit !== null && !isInvalidated(key.url, edge))
     return edgeHit
   if (!kv)
@@ -285,9 +293,7 @@ async function readFreshMainValue<T>(
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
     if (shared === null || isInvalidated(key.url, shared))
       return null
-    if (isCachedEnvelope<T>(shared))
-      return shared.freshUntil > Date.now() ? shared.value : null
-    return strictExpiry ? null : shared
+    return freshSnapshot<T>(shared, strictExpiry)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache read failed', error: serializeError(error) })
@@ -345,7 +351,7 @@ async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, location: Cach
   const main = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
   const expires = Date.now() + WRITE_BUDGET_MS
   if (main !== null)
-    return { value: main, expires, freshUntil: expires, backoff: false }
+    return { ...main, expires: main.freshUntil, backoff: false }
   if (retry && options.staleTtl && !await canServeHistory(c, location, retry.sourceGeneration, retry.sourcePublishedAt))
     return null
   if (retry && retry.freshUntil > Date.now())
@@ -422,8 +428,11 @@ async function recoverStaleRelease<T>(
   if (slot && refreshes.get(key.url) === slot)
     slot.expires = Date.now() + WRITE_BUDGET_MS + KV_TIMEOUT_MS
   const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
-  if (recovered !== null)
-    return recovered
+  if (recovered !== null) {
+    if (slot && refreshes.get(key.url) === slot)
+      slot.completed = recovered
+    return recovered.value
+  }
   if (!await canServeHistory(c, location, location.staleGeneration, location.stalePublishedAt))
     throw error
   // A replacement may already have rejected this repository. A displaced
@@ -580,7 +589,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     const finalOutcome = availableOutcome(peer)
     if (finalOutcome)
       return completedResult<T>(finalOutcome)
-    return fresh ?? options.refresh!.busy()
+    return fresh?.value ?? options.refresh!.busy()
   }
   return publishRefresh(c, options, location, stale, observed)
 }

@@ -968,6 +968,54 @@ describe('shared changelog caching', () => {
     expect(load).toHaveBeenCalledTimes(2)
   })
 
+  it('does not extend the main release deadline for a delayed follower', async () => {
+    vi.useFakeTimers()
+    const missed = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const checking = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    const load = vi.fn(async () => 'fresh')
+    isolated.get('/:key', async c => c.json(await cachedChangelog(c, {
+      path: '/test/main-deadline', params: { key: c.req.param('key') },
+      persistent: true, ttl: 60, staleTtl: 600,
+      refresh: { leaseMs: 30_000, busy: () => 'busy' },
+      load,
+    })))
+    const request = (key = 'main') => isolated.request('/' + key, {}, { CHANNEL_SELF_STORE: kv })
+    kv.get.mockImplementationOnce(async () => {
+      missed.resolve()
+      await resume.promise
+      return null
+    })
+    const owner = request()
+    await missed.promise
+    // An unrelated completed refresh triggers a main-key recheck.
+    await request('other')
+    kv.get.mockImplementationOnce(async () => {
+      checking.resolve()
+      await finish.promise
+      return { __changelogCacheV: 1, freshUntil: Date.now() + 10, value: 'expiring' }
+    })
+    resume.resolve()
+    await checking.promise
+    kv.get.mockImplementationOnce(async () => {
+      reading.resolve()
+      await release.promise
+      return null
+    })
+    const follower = request()
+    await reading.promise
+    finish.resolve()
+    expect(await (await owner).json()).toBe('expiring')
+    await vi.advanceTimersByTimeAsync(11)
+    release.resolve()
+    expect(await (await follower).json()).toBe('fresh')
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
   it.each([4, 60])('rechecks the %i-second digest backoff before sharing with followers', async (ttl) => {
     vi.useFakeTimers()
     const missed = Promise.withResolvers<void>()
@@ -2286,7 +2334,7 @@ describe('public dependency sources', () => {
     }), { signal: expect.any(AbortSignal) })
   })
 
-  it.each(['transport', '503'])('preserves Markdown history on a %s contents failure', async (failure) => {
+  it.each(['transport', '503', '403', 'oversized'])('preserves Markdown history on a %s contents failure', async (failure) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     let unavailable = true
     fetchMock.mockImplementation(async (url: string) => {
@@ -2298,7 +2346,9 @@ describe('public dependency sources', () => {
         return new Response('## [8.1.0] (2026-11-01)\n### Bug Fixes\n* Fix Android startup crash')
       if (failure === 'transport')
         throw new Error('contents unavailable')
-      return new Response(null, { status: 503 })
+      if (failure === 'oversized')
+        return new Response('x'.repeat(1024 * 1024 + 1))
+      return new Response(null, { status: Number(failure) })
     })
     const request = () => app.request('https://api.example.com/plugin-releases', {}, { CHANNEL_SELF_STORE: kv })
     expect((await request()).status).toBe(502)
