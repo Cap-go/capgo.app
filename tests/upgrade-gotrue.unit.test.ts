@@ -1109,6 +1109,19 @@ describe('automerge-gotrue-pr guards', () => {
     )
     expect(evaluateAutoMergeReadiness(deepSecRunning).state).toBe('pending')
 
+    // Even if deepSecWorkflowPresent is false, any matching reported run must still be evaluated.
+    const deepSecFailureWhenFlagFalse = makeReadyInput({ deepSecWorkflowPresent: false })
+    deepSecFailureWhenFlagFalse.workflowRuns = deepSecFailureWhenFlagFalse.workflowRuns.map(run =>
+      run.path === DEEPSEC_WORKFLOW_PATH ? { ...run, status: 'completed', conclusion: 'failure' } : run,
+    )
+    expect(evaluateAutoMergeReadiness(deepSecFailureWhenFlagFalse).state).toBe('blocked')
+
+    const deepSecRunningWhenFlagFalse = makeReadyInput({ deepSecWorkflowPresent: false })
+    deepSecRunningWhenFlagFalse.workflowRuns = deepSecRunningWhenFlagFalse.workflowRuns.map(run =>
+      run.path === DEEPSEC_WORKFLOW_PATH ? { ...run, status: 'in_progress', conclusion: null } : run,
+    )
+    expect(evaluateAutoMergeReadiness(deepSecRunningWhenFlagFalse).state).toBe('pending')
+
     const deepSecZeroJobStartupFailure = makeReadyInput()
     deepSecZeroJobStartupFailure.workflowRuns = deepSecZeroJobStartupFailure.workflowRuns.map(run =>
       run.path === DEEPSEC_WORKFLOW_PATH ? { ...run, conclusion: 'startup_failure', jobCount: 0 } : run,
@@ -1393,10 +1406,17 @@ describe('automerge-gotrue-pr guards', () => {
     const matchingPullRequests = [
       { number: 42, base: { ref: 'main', sha: 'base1234567890' }, head: { sha: 'head4567890123' } },
     ]
-    const makeMockFetch = (options: { behindBy: number, deepSecHeadSha: string, deepSecJobsPayload: unknown }) => {
+    const makeMockFetch = (options: {
+      behindBy: number
+      deepSecHeadSha: string
+      deepSecJobsPayload: unknown
+      deepSecRunsStatus?: number
+      deepSecBaseContentStatus?: number
+      headRunsDeepSecConclusion?: string | null
+    }) => {
       return (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-        const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
         if (url.includes('/pulls/42/files'))
           return json(validUpgradeFiles('v2.200.0', 'v2.200.1'))
         if (url.includes('/pulls/42/reviews'))
@@ -1405,7 +1425,11 @@ describe('automerge-gotrue-pr guards', () => {
           return json({ users: [], teams: [] })
         if (url.includes('/compare/base1234567890...head4567890123'))
           return json({ behind_by: options.behindBy })
+        if (url.includes(`/contents/${DEEPSEC_WORKFLOW_PATH}?ref=base1234567890`))
+          return json({}, options.deepSecBaseContentStatus ?? 404)
         if (url.includes('/actions/workflows/deepsec.yml/runs')) {
+          if (options.deepSecRunsStatus && options.deepSecRunsStatus !== 200)
+            return json({ message: 'Not Found' }, options.deepSecRunsStatus)
           return json({
             workflow_runs: [
               {
@@ -1424,18 +1448,29 @@ describe('automerge-gotrue-pr guards', () => {
         if (url.includes('/actions/runs/80/jobs'))
           return json(options.deepSecJobsPayload)
         if (url.includes('/actions/runs?head_sha=')) {
-          return json({
-            workflow_runs: Object.keys(EXPECTED_REQUIRED_WORKFLOW_JOBS).map((path, index) => ({
-              id: index + 1,
-              path,
-              event: 'pull_request',
-              status: 'completed',
-              conclusion: 'success',
-              head_sha: 'head4567890123',
+          const runs = Object.keys(EXPECTED_REQUIRED_WORKFLOW_JOBS).map((path, index) => ({
+            id: index + 1,
+            path,
+            event: 'pull_request',
+            status: 'completed',
+            conclusion: 'success',
+            head_sha: 'head4567890123',
+            head_repository: { full_name: 'Cap-go/capgo.app' },
+            pull_requests: matchingPullRequests,
+          }))
+          if (options.headRunsDeepSecConclusion !== undefined) {
+            runs.push({
+              id: 81,
+              path: DEEPSEC_WORKFLOW_PATH,
+              event: 'pull_request_target',
+              status: options.headRunsDeepSecConclusion === null ? 'in_progress' : 'completed',
+              conclusion: options.headRunsDeepSecConclusion ?? '',
+              head_sha: options.deepSecHeadSha,
               head_repository: { full_name: 'Cap-go/capgo.app' },
               pull_requests: matchingPullRequests,
-            })),
-          })
+            })
+          }
+          return json({ workflow_runs: runs })
         }
         const runJobsMatch = /\/actions\/runs\/(\d+)\/jobs/.exec(url)
         if (runJobsMatch) {
@@ -1467,6 +1502,51 @@ describe('automerge-gotrue-pr guards', () => {
 
       globalThis.fetch = makeMockFetch({ behindBy: 0, deepSecHeadSha: 'head4567890123', deepSecJobsPayload: {} })
       expect(evaluateAutoMergeReadiness(await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok')).state).toBe('blocked')
+
+      // Conflicting API responses: workflow-specific 404 cannot suppress a matching DeepSec failure from head runs.
+      globalThis.fetch = makeMockFetch({
+        behindBy: 0,
+        deepSecHeadSha: 'head4567890123',
+        deepSecJobsPayload: {},
+        deepSecRunsStatus: 404,
+        deepSecBaseContentStatus: 404,
+        headRunsDeepSecConclusion: 'failure',
+      })
+      expect(evaluateAutoMergeReadiness(await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok')).state).toBe('blocked')
+
+      // Workflow-specific 404 with file still present on base SHA stays pending.
+      globalThis.fetch = makeMockFetch({
+        behindBy: 0,
+        deepSecHeadSha: 'head4567890123',
+        deepSecJobsPayload: {},
+        deepSecRunsStatus: 404,
+        deepSecBaseContentStatus: 200,
+      })
+      const basePresentInput = await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok')
+      expect(basePresentInput.deepSecWorkflowPresent).toBe(true)
+      expect(evaluateAutoMergeReadiness(basePresentInput).state).toBe('pending')
+
+      // Workflow-specific 404 with file confirmed absent on base SHA and no matching run is ready.
+      globalThis.fetch = makeMockFetch({
+        behindBy: 0,
+        deepSecHeadSha: 'head4567890123',
+        deepSecJobsPayload: {},
+        deepSecRunsStatus: 404,
+        deepSecBaseContentStatus: 404,
+      })
+      const baseAbsentInput = await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok')
+      expect(baseAbsentInput.deepSecWorkflowPresent).toBe(false)
+      expect(evaluateAutoMergeReadiness(baseAbsentInput)).toEqual({ state: 'ready' })
+
+      // Workflow-specific 404 with failing base contents lookup fails closed.
+      globalThis.fetch = makeMockFetch({
+        behindBy: 0,
+        deepSecHeadSha: 'head4567890123',
+        deepSecJobsPayload: {},
+        deepSecRunsStatus: 404,
+        deepSecBaseContentStatus: 403,
+      })
+      await expect(buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok')).rejects.toThrow(/HTTP 403/)
     }
     finally {
       globalThis.fetch = originalFetch
