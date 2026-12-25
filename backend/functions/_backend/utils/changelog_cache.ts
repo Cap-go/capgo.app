@@ -374,12 +374,12 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
   rejectedReleases.set(key.url, { at: now, through: publicationTime(key.url), expires: now + retention * 1000 })
   if (!kv)
     return
-  // A KV miss can hide the rejected generation. In that case suppress only
-  // history published through the rejection time, never delete a later put.
-  if (location.staleGeneration === undefined)
-    await writeSharedCache(c, kv, cutoffKey(location.kvKey), now, retention)
-  else
-    await writeSharedCache(c, kv, rejectionKey(location.kvKey, location.staleGeneration), true, retention)
+  // Other locations may still hold earlier generations. Reject those too,
+  // without deleting a recovery that lands while these writes are pending.
+  await Promise.all([
+    location.staleGeneration !== undefined && writeSharedCache(c, kv, rejectionKey(location.kvKey, location.staleGeneration), true, retention),
+    writeSharedCache(c, kv, cutoffKey(location.kvKey), now, retention),
+  ])
 }
 
 function cutoffKey(key: string) {

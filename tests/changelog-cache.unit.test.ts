@@ -2068,7 +2068,7 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('shares a 404 cutoff across isolates when the rejecting worker missed the generation', async () => {
+  it.each(['missed', 'newer'])('shares a 404 cutoff across isolates with a %s generation at the rejecting worker', async (generation) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.resetModules()
     const other = await import('../backend/functions/_backend/utils/changelog_cache.ts')
@@ -2077,7 +2077,7 @@ describe('release fetch reliability', () => {
     isolated.get('/:colo', async (c) => {
       const lookup = c.req.param('colo') === 'a' ? cachedChangelog : other.cachedChangelog
       return c.json(await lookup(c, {
-        path: '/test/remote-cutoff', params: {}, persistent: true, ttl: 60, staleTtl: 600,
+        path: '/test/remote-cutoff', params: { generation }, persistent: true, ttl: 60, staleTtl: 600,
         refresh: { leaseMs: 1000, busy: () => 'busy' },
         shouldUseStaleOnError: error => error instanceof HTTPException && error.status === 502,
         load,
@@ -2090,9 +2090,21 @@ describe('release fetch reliability', () => {
     expect(await (await request()).json()).toBe('old')
     const previous = new Map(edge)
     edge.clear()
-    kv.get.mockRejectedValueOnce(new Error('KV read unavailable'))
+    const [mainKey, original] = [...shared.entries()][0]
+    if (generation === 'missed') {
+      kv.get.mockRejectedValueOnce(new Error('KV read unavailable'))
+    }
+    else {
+      const newer = JSON.parse(original.value)
+      newer.generation = crypto.randomUUID()
+      newer.publishedAt += 500
+      newer.freshUntil += 500
+      newer.value = 'intermediate'
+      shared.set(mainKey, { ...original, value: JSON.stringify(newer) })
+    }
     load.mockRejectedValueOnce(new HTTPException(404))
     expect((await request('b')).status).toBe(404)
+    shared.set(mainKey, original)
     for (const [key, record] of previous)
       edge.set(key, record)
     load.mockRejectedValueOnce(new HTTPException(502))
@@ -2272,6 +2284,32 @@ describe('public dependency sources', () => {
     expect(ai.run).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
       messages: expect.arrayContaining([expect.objectContaining({ role: 'system', content: expect.stringContaining('a Capacitor dependency (ionic-team/capacitor-camera)') })]),
     }), { signal: expect.any(AbortSignal) })
+  })
+
+  it.each(['transport', '503'])('preserves Markdown history on a %s contents failure', async (failure) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let unavailable = true
+    fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url).hostname === 'registry.npmjs.org')
+        return Response.json({ name: '@capacitor/camera', version: '8.1.0', repository: 'https://github.com/ionic-team/capacitor-camera' })
+      if (!url.includes('/contents/'))
+        return Response.json([])
+      if (!unavailable)
+        return new Response('## [8.1.0] (2026-11-01)\n### Bug Fixes\n* Fix Android startup crash')
+      if (failure === 'transport')
+        throw new Error('contents unavailable')
+      return new Response(null, { status: 503 })
+    })
+    const request = () => app.request('https://api.example.com/plugin-releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect((await request()).status).toBe(502)
+    expect(kv.put).not.toHaveBeenCalled()
+    unavailable = false
+    const history = await (await request()).json()
+    expect(history).toMatchObject({ releases: [{ version: '8.1.0' }] })
+    vi.setSystemTime(Date.now() + 901_000)
+    unavailable = true
+    expect(await (await request()).json()).toEqual(history)
+    expect(kv.put).toHaveBeenCalledOnce()
   })
 
   it('uses and caches CHANGELOG.md when a plugin has no GitHub Releases', async () => {

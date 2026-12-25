@@ -205,12 +205,21 @@ async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSourc
   const response = await fetchAnonymousGithub(c, `https://api.github.com/repos/${source.owner}/${source.repo}/contents/${path}`, {
     ...githubHeaders(c, false), Accept: 'application/vnd.github.raw+json',
   }).catch(() => null)
-  if (response?.status === 429)
-    throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds: Number(response.headers.get('retry-after')) })
+  if (!response || isTransientGithubStatus(response.status)) {
+    if (response)
+      await cancelResponseBody(response)
+    throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
+  }
+  if (response.status === 429)
+    return handleGithubRateLimitError(c, source, 1, false, response, [])
   // GitHub's contents API bounds the file; reject large changelogs instead of reading without limit.
-  if (!response?.ok || !response.body)
+  if (!response.ok || !response.body)
     return null
-  const reader = response.body.getReader()
+  return readChangelogMarkdown(response.body, source, path)
+}
+
+async function readChangelogMarkdown(body: ReadableStream<Uint8Array>, source: ChangelogSource, path: string): Promise<ReleasesFetchResult | null> {
+  const reader = body.getReader()
   const decoder = new TextDecoder()
   let markdown = ''
   let size = 0
