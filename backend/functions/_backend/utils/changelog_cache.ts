@@ -534,8 +534,9 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const fallback = await readFreshBackoff(c, options, location)
     if (fallback !== null)
       return fallback
-    if (overlapping?.completed && 'failure' in overlapping.completed)
-      return completedResult<T>(overlapping.completed)
+    const captured = availableOutcome(overlapping)
+    if (captured)
+      return completedResult<T>(captured)
     if (options.refresh)
       return coordinatedLoad(c, options, location, staleFallback, observed)
     return loadChangelog(c, options, location, staleFallback)

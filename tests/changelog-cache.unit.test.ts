@@ -108,6 +108,41 @@ describe('plugin catalog', () => {
   const page = (from: number) => Array.from({ length: 250 }, (_, i) => ({ package: { name: `other-${from + i}` } }))
   const firstPage = [entry, ...page(0).slice(1)]
 
+  it('runs one npm search for concurrent catalog misses', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    fetchMock.mockImplementation(async () => {
+      started.resolve()
+      await release.promise
+      return Response.json({ total: 1, objects: [entry] })
+    })
+    const requests = Array.from({ length: 5 }, request)
+    await started.promise
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(5))
+    release.resolve()
+    expect((await Promise.all(requests)).map(r => r.status)).toEqual([200, 200, 200, 200, 200])
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('fails closed for waiting catalog callers and permits a later retry', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return new Response(null, { status: 429 })
+    }).mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+    const first = request()
+    await started.promise
+    const second = digest({ product: 'plugin', repo: 'capacitor-example' })
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(2))
+    release.resolve()
+    expect((await first).status).toBe(502)
+    expect((await second).status).toBe(502)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect((await request()).status).toBe(200)
+  })
+
   it('reuses the completed catalog during a blocked KV publication without starting a competing write', async () => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -197,6 +232,7 @@ describe('plugin catalog', () => {
   })
 
   it('uses the newer remote catalog for a displaced npm lookup', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     fetchMock.mockImplementationOnce(async () => {
@@ -206,6 +242,7 @@ describe('plugin catalog', () => {
     }).mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
     const delayed = request()
     await started.promise
+    vi.setSystemTime(Date.now() + 15_001)
     expect((await request()).status).toBe(200)
     edge.clear()
     kv.get.mockResolvedValueOnce({
@@ -219,6 +256,7 @@ describe('plugin catalog', () => {
   })
 
   it.each(['catalog', 'digest'])('uses the winning catalog for a superseded %s request', async (route) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const newer = { package: { name: '@capgo/newer', links: { repository: 'https://github.com/Cap-go/capacitor-newer' } } }
@@ -230,6 +268,7 @@ describe('plugin catalog', () => {
     const first = route === 'catalog' ? request() : digest({ product: 'plugin', repo: 'capacitor-example' })
     try {
       await withCacheDeadline(started.promise, 1000)
+      vi.setSystemTime(Date.now() + 15_001)
       expect((await request()).status).toBe(200)
     }
     finally {
@@ -496,6 +535,35 @@ describe('shared changelog caching', () => {
     for (const response of responses)
       expect(await response.json()).toMatchObject({ aiGenerated: true })
     expect(fetchMock).toHaveBeenCalledOnce()
+    expect(ai.run).toHaveBeenCalledOnce()
+  })
+
+  it('reuses a completed digest after both cache writes fail during an overlapping read', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const answer = ai.run.getMockImplementation()!
+    ai.run.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return answer()
+    })
+    const first = digest()
+    await started.promise
+    kv.get.mockImplementationOnce(async () => {
+      reading.resolve()
+      await resume.promise
+      return null
+    })
+    const second = digest()
+    await reading.promise
+    kv.put.mockRejectedValueOnce(new Error('KV unavailable'))
+    vi.spyOn(edge, 'set').mockImplementation(() => { throw new Error('edge unavailable') })
+    release.resolve()
+    expect(await (await first).json()).toMatchObject({ aiGenerated: true })
+    resume.resolve()
+    expect(await (await second).json()).toMatchObject({ aiGenerated: true })
     expect(ai.run).toHaveBeenCalledOnce()
   })
 

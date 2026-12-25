@@ -409,11 +409,63 @@ let catalogGeneration = 0
 let latestCatalog: { plugins: ChangelogPlugin[], expires: number } | undefined
 let publishingCatalog: { generation: number, plugins: ChangelogPlugin[], expires: number } | undefined
 
+interface CatalogSearch {
+  generation: number
+  expires: number
+  failed: boolean
+}
+
+let searchingCatalog: CatalogSearch | undefined
+
+function currentCatalog(search: CatalogSearch) {
+  if (search.generation === catalogGeneration || !latestCatalog || latestCatalog.expires <= Date.now())
+    throw new Error('Superseding plugin catalog expired')
+  return latestCatalog.plugins
+}
+
+// Only the owner runs npm pagination. Other requests use their own timers
+// and never await a promise created in another Worker request.
+async function searchCatalog(c: Context<MiddlewareKeyVariables>) {
+  const peer = searchingCatalog
+  if (peer && peer.expires > Date.now()) {
+    let delay = 25
+    while (searchingCatalog === peer && peer.expires > Date.now()) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, peer.expires - Date.now())))
+      delay = Math.min(delay * 2, 500)
+    }
+    if (peer.failed)
+      throw new Error('Plugin catalog search failed')
+    if (searchingCatalog !== peer)
+      return { plugins: currentCatalog(peer), generation: 0 }
+  }
+
+  const slot = { generation: catalogGeneration, expires: Date.now() + CATALOG_TIMEOUT_MS, failed: false }
+  searchingCatalog = slot
+  try {
+    const plugins = await loadPluginCatalog(c)
+    if (searchingCatalog !== slot)
+      return { plugins: currentCatalog(slot), generation: 0 }
+    const generation = ++catalogGeneration
+    publishingCatalog = { generation, plugins, expires: Date.now() + WRITE_BUDGET_MS }
+    latestCatalog = { plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
+    return { plugins, generation }
+  }
+  catch (error) {
+    slot.failed = true
+    throw error
+  }
+  finally {
+    if (searchingCatalog === slot)
+      searchingCatalog = undefined
+  }
+}
+
 function preferCurrentCatalog(freshUntil: number, plugins: ChangelogPlugin[]) {
   if (latestCatalog && latestCatalog.expires >= freshUntil && latestCatalog.expires > Date.now())
     return latestCatalog.plugins
   latestCatalog = { plugins, expires: freshUntil }
   catalogGeneration++
+  searchingCatalog = undefined
   publishingCatalog = undefined
 }
 
@@ -436,20 +488,9 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
       load: async () => {
         if (publishingCatalog && publishingCatalog.expires > Date.now())
           return publishingCatalog.plugins
-        const observed = catalogGeneration
-        const plugins = await loadPluginCatalog(c)
-        // The first successful fetch claims publication synchronously. A
-        // slower peer cannot claim it even after both writes have finished.
-        if (observed === catalogGeneration) {
-          generation = ++catalogGeneration
-          publishingCatalog = { generation, plugins, expires: Date.now() + WRITE_BUDGET_MS }
-          latestCatalog = { plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
-          return plugins
-        }
-        // A superseded response must never authorize a repository lookup.
-        if (!latestCatalog || latestCatalog.expires <= Date.now())
-          throw new Error('Superseding plugin catalog expired')
-        return latestCatalog.plugins
+        const result = await searchCatalog(c)
+        generation = result.generation
+        return result.plugins
       },
     })
     // A newer catalog can also win while a hit is being promoted to edge.
