@@ -5,7 +5,7 @@ import type { PgClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { checkCallerCanGrantApikeyBindings, createRoleBindingBatchCache, createRoleBindingForPrincipal, isApikeyExpiryWidened, lockRbacOrgs, prefetchRolesForBindings, roleBindingGrantKey } from '../../private/role_bindings.ts'
+import { APIKEY_UPDATE_CONFLICT_ERROR, apikeyHasActiveBindingOutsideOrgs, callerAccessExpiredSinceStart, checkCallerCanGrantApikeyBindings, createRoleBindingBatchCache, createRoleBindingForPrincipal, isApikeyExpiryWidened, lockRbacOrgs, prefetchRolesForBindings, roleBindingGrantKey } from '../../private/role_bindings.ts'
 import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
@@ -23,10 +23,10 @@ import {
   getOwnedApikeyPublic,
   listApikeyRoleBindingGrants,
   listAppsByUuids,
-  lockApikeyPrincipal,
   lockOwnedApikeyForUpdate,
   regenerateHashedApikeyForUser,
   regeneratePlainApikey,
+  tryLockApikeyPrincipal,
   updateOwnedApikeyFields,
 } from '../app_queries.generated.ts'
 import { apiKeyBindingsAllowOrgCreate, assertApiKeyCanKeepOrgCreateGrant, parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
@@ -94,6 +94,38 @@ async function assertCanUpdateUserRolesInOrgs(
   }
 }
 
+type ApiKeyTransaction = Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0]
+
+/** Nothing was written: the caller can send the same update again. */
+function apikeyUpdateConflict(c: Context<MiddlewareKeyVariables>, apikeyId: number) {
+  return quickError(409, 'binding_failed', APIKEY_UPDATE_CONFLICT_ERROR, { requestId: c.get('requestId'), apikeyId })
+}
+
+/**
+ * Answers 409 when Postgres stopped the update because it and another transaction
+ * waited for each other. The error is logged and not attached as the cause, which
+ * onError would answer with 503.
+ */
+function throwIfDeadlock(c: Context<MiddlewareKeyVariables>, apikeyId: number, error: unknown) {
+  if (getErrorCode(error) !== '40P01')
+    return
+  cloudlog({ requestId: c.get('requestId'), message: 'apikey_update_deadlock', apikeyId, error })
+  throw apikeyUpdateConflict(c, apikeyId)
+}
+
+/**
+ * Takes, until commit, the lock every write to the key's bindings takes
+ * (lock_rbac_apikey_principal_on_binding), after the org locks and the key row.
+ * Direct binding writes take it before the org lock, while rotation and deletion
+ * take it after the key row, so no waiting order suits both. It is therefore never
+ * waited for: a binding write in progress refuses the update with 409.
+ */
+async function lockApikeyBindings(c: Context<MiddlewareKeyVariables>, tx: ApiKeyTransaction, apikey: { id: number, rbac_id: string }) {
+  const { locked } = await tryLockApikeyPrincipal.run(tx, { apikeyRbacId: apikey.rbac_id })
+  if (!locked)
+    throw apikeyUpdateConflict(c, apikey.id)
+}
+
 async function replaceApiKeyBindings(
   c: Context<MiddlewareKeyVariables>,
   auth: AuthInfo,
@@ -138,9 +170,11 @@ async function replaceApiKeyBindings(
         throw quickError(404, 'api_key_not_found_or_access_denied', 'API key not found or access denied', { requestId: c.get('requestId'), apikeyId: apikey.id })
       }
 
-      // Bindings added by another transaction wait for this lock, so the replacement
-      // below sees every binding of the key. See updateLockedApikeyFields for the order.
-      await lockApikeyPrincipal.run(tx, { apikeyRbacId: apikey.rbac_id })
+      await lockApikeyBindings(c, tx, apikey)
+      // The replacement deletes every binding of the key. One added meanwhile in an org
+      // that was not authorized above must stay: a retry authorizes that org too.
+      if (await apikeyHasActiveBindingOutsideOrgs(txPgSession, apikey.rbac_id, affectedOrgIds))
+        throw apikeyUpdateConflict(c, apikey.id)
 
       const updateExpiresAt = updateData?.expires_at !== undefined
       const expiryWidened = isApikeyExpiryWidened(
@@ -224,6 +258,9 @@ async function replaceApiKeyBindings(
         // Legacy clients can omit global_permissions; keep stored grants aligned with the new bindings.
         await replaceApiKeyGlobalPermissions(tx, apikey.rbac_id, [], auth.userId)
       }
+
+      if (await callerAccessExpiredSinceStart(txPgSession, affectedOrgIds, { userId: auth.userId, principalId: auth.userId }))
+        throw apikeyUpdateConflict(c, apikey.id)
     })
 
     cloudlog({
@@ -237,6 +274,7 @@ async function replaceApiKeyBindings(
     if (getErrorStatus(error)) {
       throw error
     }
+    throwIfDeadlock(c, apikey.id, error)
     if (getErrorCode(error) === '23505') {
       throw quickError(409, 'duplicate_binding', 'API key already has a role in this family at this scope', { requestId: c.get('requestId'), apikeyId: apikey.id }, error)
     }
@@ -265,7 +303,7 @@ async function replaceApiKeyBindings(
 async function updateLockedApikeyFields(
   c: Context<MiddlewareKeyVariables>,
   auth: AuthInfo,
-  tx: Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0],
+  tx: ApiKeyTransaction,
   apikey: { id: number, rbac_id: string },
   lockedOrgIds: string[],
   updateData: ApiKeyUpdateData,
@@ -282,10 +320,7 @@ async function updateLockedApikeyFields(
     if (!principalId) {
       throw quickError(403, 'not_authorized', 'API key is missing RBAC bindings', { requestId })
     }
-    // The lock every binding write takes (lock_rbac_apikey_principal_on_binding), held until
-    // commit so no binding is added after the check. Order: orgs, key row, then principal,
-    // like key rotation (regenerate_hashed_apikey) and key deletion.
-    await lockApikeyPrincipal.run(tx, { apikeyRbacId: apikey.rbac_id })
+    await lockApikeyBindings(c, tx, apikey)
     const result = await checkCallerCanGrantApikeyBindings(
       tx as unknown as ReturnType<typeof getPgExecutor>,
       apikey.rbac_id,
@@ -330,6 +365,7 @@ async function updateApiKeyExpiry(
     if (getErrorStatus(error)) {
       throw error
     }
+    throwIfDeadlock(c, apikey.id, error)
     throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id }, error)
   }
   finally {
@@ -382,6 +418,7 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
     if (getErrorStatus(error)) {
       throw error
     }
+    throwIfDeadlock(c, apikey.id, error)
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'apikey_global_permissions_replace_unexpected_error',

@@ -36,6 +36,7 @@ interface SeededKey {
   plainKey: string
 }
 
+type RunSql = (sql: string, params: unknown[]) => Promise<unknown>
 type UserName = 'owner' | 'admin' | 'member'
 const users = {} as Record<UserName, { id: string, email: string, headers: Record<string, string> }>
 let channelRbacId: string
@@ -54,7 +55,7 @@ async function createUser(name: UserName) {
     throw userError
 }
 
-async function setOrgRole(name: UserName, orgId: string, role: string, run: (sql: string, params: unknown[]) => Promise<unknown> = executeSQL) {
+async function setOrgRole(name: UserName, orgId: string, role: string, run: RunSql = executeSQL) {
   await run(
     `DELETE FROM public.role_bindings
      WHERE principal_type = 'user' AND principal_id = $1::uuid AND org_id = $2::uuid AND scope_type = 'org'`,
@@ -91,28 +92,27 @@ async function seedKey(owner: UserName, bindings: KeyBinding[], expiresAt: Date 
 
 /**
  * Runs hold in an open transaction, sends the update, and commits once the
- * update waits for a lock of that transaction (and beforeCommit is done).
+ * update waits for a lock of that transaction, or has answered without waiting
+ * (and beforeCommit is done).
  */
 async function whileUpdateWaits(
-  hold: (run: (sql: string, params: unknown[]) => Promise<unknown>) => Promise<unknown>,
+  hold: (run: RunSql) => Promise<unknown>,
   update: () => Promise<Response>,
-  beforeCommit: () => Promise<unknown> = async () => {},
+  beforeCommit: (run: RunSql) => Promise<unknown> = async () => {},
 ) {
   const pool = new Pool({ connectionString: POSTGRES_URL, max: 1 })
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
     const { rows: [{ pid }] } = await client.query('SELECT pg_backend_pid() AS pid')
-    await hold((sql, params) => client.query(sql, params))
-    const pending = update()
-    await expect.poll(async () => {
-      const [row] = await executeSQL<{ waiting: number }>(
-        'SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))',
-        [pid],
-      )
-      return row.waiting
-    }, { timeout: 10_000, interval: 50 }).toBeGreaterThan(0)
-    await beforeCommit()
+    const run: RunSql = (sql, params) => client.query(sql, params)
+    await hold(run)
+    let settled = false
+    const pending = update().finally(() => {
+      settled = true
+    })
+    await expect.poll(async () => settled || await isBlocking(pid), { timeout: 10_000, interval: 50 }).toBe(true)
+    await beforeCommit(run)
     await client.query('COMMIT')
     return await pending
   }
@@ -121,6 +121,37 @@ async function whileUpdateWaits(
     await pool.end()
   }
 }
+
+async function isBlocking(pid: number) {
+  const [row] = await executeSQL<{ waiting: number }>(
+    'SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))',
+    [pid],
+  )
+  return row.waiting > 0
+}
+
+const holdOrgLock = (run: RunSql) => run('SELECT public.lock_rbac_orgs($1::uuid)', [ORG_ID])
+
+const waitUntilExpired = (expiresAt: Date) =>
+  executeSQL('SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM $1::timestamptz - clock_timestamp()) + 0.1))', [expiresAt])
+
+async function keyBindings(key: SeededKey) {
+  return await executeSQL(
+    `SELECT roles.name, role_bindings.org_id FROM public.role_bindings
+     JOIN public.apikeys ON apikeys.rbac_id = role_bindings.principal_id
+     JOIN public.roles ON roles.id = role_bindings.role_id
+     WHERE apikeys.id = $1 AND role_bindings.principal_type = 'apikey'
+     ORDER BY roles.name`,
+    [key.id],
+  )
+}
+
+/** One body per update path. All of them extend the expiry. */
+const UPDATE_PATHS: [string, Record<string, unknown>][] = [
+  ['expires_at', {}],
+  ['global_permissions', { global_permissions: [] }],
+  ['bindings', { bindings: [{ role_name: 'org_member', scope_type: 'org', org_id: ORG_ID }] }],
+]
 
 const ADD_ORG_ADMIN_BINDING = `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
   SELECT 'apikey', apikeys.rbac_id, roles.id, 'org', $2::uuid, apikeys.user_id, 'apikey expiry test', true
@@ -281,7 +312,7 @@ describe('PUT /apikey/:id keeps expiry updates consistent with the caller permis
       try {
         const response = await whileUpdateWaits(
           async (run) => {
-            await run('SELECT public.lock_rbac_orgs($1::uuid)', [ORG_ID])
+            await holdOrgLock(run)
             await setOrgRole('member', ORG_ID, 'org_member', run)
           },
           () => putKey(key, users.member.headers, { expires_at: daysFromNow(30).toISOString() }),
@@ -334,51 +365,114 @@ describe('PUT /apikey/:id keeps expiry updates consistent with the caller permis
   })
 
   describe('bindings that change around the update', () => {
-    it.each([
-      ['expires_at', {}],
-      ['global_permissions', { global_permissions: [] }],
-    ])('a binding added in another org while the %s update waits is not missed', async (_label, fields) => {
+    it.each(UPDATE_PATHS)('a binding added in another org while the %s update waits is kept and asks for a retry', async (_label, fields) => {
       const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
       const before = await keyState(key)
       const body = { ...fields, expires_at: daysFromNow(30).toISOString() }
       const response = await whileUpdateWaits(
-        run => run(ADD_ORG_ADMIN_BINDING, [key.id, SECOND_ORG_ID]),
+        holdOrgLock,
         () => putKey(key, users.admin.headers, body),
+        () => executeSQL(ADD_ORG_ADMIN_BINDING, [key.id, SECOND_ORG_ID]),
+      )
+      expect(response.status).toBe(409)
+      await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
+      // The retry sees the new org, where the caller cannot manage roles.
+      expect((await putKey(key, users.admin.headers, body)).status).toBe(403)
+      expect(await keyState(key)).toEqual(before)
+      expect(await keyBindings(key)).toEqual([{ name: 'org_admin', org_id: SECOND_ORG_ID }, { name: 'org_member', org_id: ORG_ID }])
+    })
+
+    it('a retry replaces a binding added in another org where the caller can manage roles', async () => {
+      const key = await seedKey('owner', [{ role: 'org_member' }], daysFromNow(7))
+      const body = Object.assign({ expires_at: daysFromNow(30).toISOString() }, UPDATE_PATHS[2][1])
+      const response = await whileUpdateWaits(
+        holdOrgLock,
+        () => putKey(key, users.owner.headers, body),
+        () => executeSQL(ADD_ORG_ADMIN_BINDING, [key.id, SECOND_ORG_ID]),
+      )
+      expect(response.status).toBe(409)
+      expect((await putKey(key, users.owner.headers, body)).status).toBe(200)
+      expect(await keyBindings(key)).toEqual([{ name: 'org_member', org_id: ORG_ID }])
+    })
+
+    it.each(UPDATE_PATHS)('the %s update does not wait for a binding write in progress', async (_label, fields) => {
+      const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
+      const before = await keyState(key)
+      // Direct binding writes take the key lock first and the org lock second.
+      const response = await whileUpdateWaits(
+        run => run('SELECT public.lock_rbac_apikey_principal(rbac_id) FROM public.apikeys WHERE id = $1', [key.id]),
+        () => putKey(key, users.admin.headers, { ...fields, expires_at: daysFromNow(30).toISOString() }),
+        holdOrgLock,
       )
       expect(response.status).toBe(409)
       await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
       expect(await keyState(key)).toEqual(before)
-      // The retry sees the new org and checks its binding.
-      expect((await putKey(key, users.admin.headers, body)).status).toBe(403)
     })
 
-    it('replacing the bindings also replaces one added in another org while the update waits', async () => {
+    it.each(UPDATE_PATHS)('the %s update asks for a retry when it and another transaction wait for each other', async (_label, fields) => {
       const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
+      const before = await keyState(key)
+      // Key deletion locks the key row first and the orgs of its bindings second.
+      // The update waits first, so Postgres stops the update and not the other one.
       const response = await whileUpdateWaits(
-        run => run(ADD_ORG_ADMIN_BINDING, [key.id, SECOND_ORG_ID]),
-        () => putKey(key, users.admin.headers, {
-          expires_at: daysFromNow(30).toISOString(),
-          bindings: [{ role_name: 'org_member', scope_type: 'org', org_id: ORG_ID }],
-        }),
+        run => run('SELECT id FROM public.apikeys WHERE id = $1 FOR UPDATE', [key.id]),
+        () => putKey(key, users.admin.headers, { ...fields, expires_at: daysFromNow(30).toISOString() }),
+        holdOrgLock,
       )
-      expect(response.status).toBe(200)
-      const bindings = await executeSQL(
-        `SELECT roles.name, role_bindings.org_id FROM public.role_bindings
-         JOIN public.apikeys ON apikeys.rbac_id = role_bindings.principal_id
-         JOIN public.roles ON roles.id = role_bindings.role_id
-         WHERE apikeys.id = $1 AND role_bindings.principal_type = 'apikey'`,
-        [key.id],
-      )
-      expect(bindings).toEqual([{ name: 'org_member', org_id: ORG_ID }])
+      expect(response.status).toBe(409)
+      await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
+      expect(await keyState(key)).toEqual(before)
+    })
+
+    it.each(UPDATE_PATHS)('the %s update stops counting a role of the session user that expires while it waits', async (_label, fields) => {
+      const key = await seedKey('member', [{ role: 'org_admin' }], daysFromNow(7))
+      const before = await keyState(key)
+      const body = { ...fields, expires_at: daysFromNow(30).toISOString() }
+      const roleExpiresAt = new Date(Date.now() + 4000)
+      try {
+        await setOrgRole('member', ORG_ID, 'org_admin')
+        await executeSQL(
+          `UPDATE public.role_bindings SET expires_at = $3 WHERE principal_type = 'user' AND principal_id = $1::uuid AND org_id = $2::uuid`,
+          [users.member.id, ORG_ID, roleExpiresAt],
+        )
+        const response = await whileUpdateWaits(
+          holdOrgLock,
+          () => putKey(key, users.member.headers, body),
+          () => waitUntilExpired(roleExpiresAt),
+        )
+        expect(response.status).toBe(409)
+        await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
+        expect((await putKey(key, users.member.headers, body)).status).toBe(403)
+      }
+      finally {
+        await setOrgRole('member', ORG_ID, 'org_member')
+      }
+      expect(await keyState(key)).toEqual(before)
+      expect(await keyBindings(key)).toEqual([{ name: 'org_admin', org_id: ORG_ID }])
+    })
+
+    it.each<[string, (expiresAt: Date) => Promise<SeededKey>]>([
+      ['a role of the calling API key', expiresAt => seedKey('owner', [{ role: 'org_admin', expiresAt }], null)],
+      ['the calling API key', expiresAt => seedKey('owner', [{ role: 'org_admin' }], expiresAt)],
+    ])('stops counting %s that expires while the update waits', async (_label, seedCaller) => {
+      const key = await seedKey('owner', [{ role: 'org_admin' }], daysFromNow(7))
+      const before = await keyState(key)
+      const callerExpiresAt = new Date(Date.now() + 4000)
+      const caller = await seedCaller(callerExpiresAt)
+      const update = () => putKey(key, { capgkey: caller.plainKey }, { expires_at: daysFromNow(30).toISOString() })
+      const response = await whileUpdateWaits(holdOrgLock, update, () => waitUntilExpired(callerExpiresAt))
+      expect(response.status).toBe(409)
+      expect([401, 403]).toContain((await update()).status)
+      expect(await keyState(key)).toEqual(before)
     })
 
     it('a binding that expires while the update waits is not counted', async () => {
       const bindingExpiresAt = new Date(Date.now() + 3000)
       const key = await seedKey('member', [{ role: 'org_admin', expiresAt: bindingExpiresAt }], daysFromNow(7))
       const response = await whileUpdateWaits(
-        run => run('SELECT public.lock_rbac_orgs($1::uuid)', [ORG_ID]),
+        holdOrgLock,
         () => putKey(key, users.member.headers, { expires_at: daysFromNow(30).toISOString() }),
-        () => executeSQL('SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM $1::timestamptz - clock_timestamp()) + 0.1))', [bindingExpiresAt]),
+        () => waitUntilExpired(bindingExpiresAt),
       )
       expect(response.status).toBe(200)
     })

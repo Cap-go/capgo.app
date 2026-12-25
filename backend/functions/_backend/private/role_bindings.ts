@@ -17,6 +17,7 @@ import { orgBillingGate, peekJsonBody, withServicePg } from '../utils/org_billin
 import { version } from '../utils/version.ts'
 import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
 import {
+  callerAccessExpiredInTransaction,
   clearOrgUserRbacRole,
   deleteAppChannelPermissionOverrides,
   deleteChannelPermissionOverridesForChannel,
@@ -765,6 +766,39 @@ export interface ApikeyBindingsContainmentCaller {
   callerApikey: string | null
 }
 
+export const APIKEY_UPDATE_CONFLICT_ERROR = 'API key access changed during the update, please retry'
+
+/**
+ * True when access of the caller in these orgs expired since the transaction
+ * started, for example while it waited for a lock. The rank, membership and
+ * permission checks compare with now(), the start of the transaction, so they
+ * still count it. Call this after them and refuse with 409: a retry runs them
+ * again at the current time.
+ */
+export async function callerAccessExpiredSinceStart(
+  pgSession: QueryExecutor,
+  orgIds: string[],
+  caller: Pick<ApikeyBindingsContainmentCaller, 'userId' | 'principalId'>,
+): Promise<boolean> {
+  const { expired } = await callerAccessExpiredInTransaction.run(pgSession, {
+    orgIds,
+    userId: caller.userId,
+    principalId: caller.principalId,
+  })
+  return expired === true
+}
+
+/** True when the API key holds an active binding outside these orgs. */
+export async function apikeyHasActiveBindingOutsideOrgs(
+  pgSession: QueryExecutor,
+  apikeyRbacId: string,
+  orgIds: string[],
+): Promise<boolean> {
+  const known = new Set(orgIds.map(orgId => orgId.toLowerCase()))
+  const bindings = await listActiveApikeyRoleBindings.run(pgSession, { apikeyRbacId })
+  return bindings.some(({ org_id }) => !org_id || !known.has(org_id.toLowerCase()))
+}
+
 /**
  * Checks that the caller could grant every active binding the API key already
  * holds: same rank, scope, containment and owner membership rules as
@@ -774,7 +808,8 @@ export interface ApikeyBindingsContainmentCaller {
  * The caller must hold the advisory locks of lockedOrgIds and of the API key
  * principal in this transaction, so no binding can be added meanwhile. A binding
  * in any other org was added after the org locks were chosen, so the update is
- * refused with 409 and can be retried. A key without active bindings passes.
+ * refused with 409 and can be retried. The same goes for access of the caller
+ * that expired meanwhile. A key without active bindings passes.
  */
 export async function checkCallerCanGrantApikeyBindings(
   pgSession: PgSession,
@@ -789,7 +824,7 @@ export async function checkCallerCanGrantApikeyBindings(
 
   for (const { role_id, role_priority_rank, scope_type, org_id, app_id, channel_id, bundle_id } of bindings) {
     if (!org_id || !lockedOrgs.has(org_id.toLowerCase()))
-      return { ok: false, status: 409, error: 'API key bindings changed during the update, please retry' }
+      return { ok: false, status: 409, error: APIKEY_UPDATE_CONFLICT_ERROR }
 
     let callerMaxRank = callerMaxRankByOrg.get(org_id)
     if (callerMaxRank === undefined) {
@@ -816,6 +851,9 @@ export async function checkCallerCanGrantApikeyBindings(
     if (!holdsAllPermissions)
       return { ok: false, status: 403, error: 'Cannot assign a role whose permissions exceed your own' }
   }
+
+  if (bindings.length > 0 && await callerAccessExpiredSinceStart(pgSession, lockedOrgIds, caller))
+    return { ok: false, status: 409, error: APIKEY_UPDATE_CONFLICT_ERROR }
 
   return { ok: true, data: null }
 }

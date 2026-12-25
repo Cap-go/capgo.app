@@ -617,10 +617,10 @@ describe('api key update authorization recheck', () => {
       steps.push('lock orgs')
     })
     getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql, params) => {
-      if (sql.includes('public.lock_rbac_apikey_principal(')) {
+      if (sql.includes('pg_try_advisory_xact_lock(')) {
         expect(params).toEqual([APIKEY_RBAC_ID])
         steps.push('lock principal')
-        return { rows: [{ lock_rbac_apikey_principal: '' }] }
+        return { rows: [{ locked: true }] }
       }
       steps.push(sql.includes('FOR UPDATE') ? 'lock key' : sql)
       return { rows: [{ expires_at: '2029-01-01T00:00:00.000Z' }] }

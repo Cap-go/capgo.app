@@ -1883,31 +1883,6 @@ export declare namespace lockActivePreviewBundles {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "created_by_apikey_rbac_id"; decode(value: string): string }]; readonly ordered: true } }
 }
 
-export const lockApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.lock_rbac_apikey_principal(:apikeyRbacId::uuid)\n",
-  params: ["apikeyRbacId"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
-  order: ["apikeyRbacId"],
-  marks: [[41,43]],
-  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["lock_rbac_apikey_principal","text"]],
-  row: (v) => ({ "lock_rbac_apikey_principal": v[0] }),
-  outer: {},
-  source: "backend/functions/_backend/public/app_queries/apikey/lock_apikey_principal.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockApikeyPrincipal.Params, lockApikeyPrincipal.Row, "one", "postgres", lockApikeyPrincipal.QueryError> & QueryColumns<lockApikeyPrincipal.Row> & {
-  readonly source: string;
-  readonly "~standard": lockApikeyPrincipal.StandardQuery;
-};
-export declare namespace lockApikeyPrincipal {
-  type Params = { apikeyRbacId: string };
-  type Row = string | null;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
-}
-
 export const lockAppOwnerOrg = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT owner_org\nFROM public.apps\nWHERE app_id = :appId\nFOR UPDATE\n",
   params: ["appId"],
@@ -2603,6 +2578,31 @@ export declare namespace tryCompletePendingOnboarding {
   type Row = { completed: boolean | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "completed"; decode(value: string): boolean }] } }
+}
+
+export const tryLockApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- The lock of public.lock_rbac_apikey_principal (same keys), without waiting for it.\nSELECT pg_catalog.pg_try_advisory_xact_lock(\n  pg_catalog.hashtext('rbac_apikey_principal'),\n  pg_catalog.hashtext(:apikeyRbacId::uuid::text)\n) AS locked\n",
+  params: ["apikeyRbacId"],
+  cardinality: "one",
+  text: "-- The lock of public.lock_rbac_apikey_principal (same keys), without waiting for it.\nSELECT pg_catalog.pg_try_advisory_xact_lock(\n  pg_catalog.hashtext('rbac_apikey_principal'),\n  pg_catalog.hashtext($1::uuid::text)\n) AS locked",
+  order: ["apikeyRbacId"],
+  marks: [[201,203]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["locked","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "locked": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/try_lock_apikey_principal.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<tryLockApikeyPrincipal.Params, tryLockApikeyPrincipal.Row, "one", "postgres", tryLockApikeyPrincipal.QueryError> & QueryColumns<tryLockApikeyPrincipal.Row> & {
+  readonly source: string;
+  readonly "~standard": tryLockApikeyPrincipal.StandardQuery;
+};
+export declare namespace tryLockApikeyPrincipal {
+  type Params = { apikeyRbacId: string };
+  type Row = { locked: boolean | null };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "locked"; decode(value: string): boolean }] } }
 }
 
 export const updateAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
