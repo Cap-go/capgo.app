@@ -57,6 +57,8 @@ interface CacheLocation {
   key: Request
   kv: ChangelogKv | undefined
   kvKey: string
+  pendingEdgeAtRead?: boolean
+  pendingKvAtRead?: boolean
 }
 
 async function readSharedCache<T>(
@@ -303,7 +305,63 @@ async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, { cache, key, 
   return null
 }
 
-async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, { cache, key, kv, kvKey }: CacheLocation, staleFallback: T | null, slot?: RefreshSlot): Promise<T> {
+async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: CacheLocation, slot: RefreshSlot, error: unknown) {
+  const { cache, key, kv, kvKey } = location
+  if (refreshes.get(key.url) !== slot)
+    return
+  const failure = releaseFailure(error)
+  if (failure)
+    slot.completed = { failure }
+  slot.expires = Date.now() + WRITE_BUDGET_MS
+
+  // A timed-out put can settle during the GitHub request and disappear
+  // from pendingWrites. Invalidate both observed and still-pending writes.
+  const clearEdge = location.pendingEdgeAtRead || pendingWrites.has(key.url)
+  const clearKv = location.pendingKvAtRead || pendingWrites.has(kvKey)
+  await Promise.all([
+    publishEdge(c, cache, backoffRequest(key), DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
+    clearEdge && publishEdge(c, cache, key, DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
+    // JSON null is a miss, including during the ordered KV repair delay.
+    kv && clearKv && writeSharedCache(c, kv, kvKey, null, STALE_ERROR_EDGE_TTL_SECONDS),
+  ])
+}
+
+async function recoverStaleRelease<T>(
+  c: Context<MiddlewareKeyVariables>,
+  options: ChangelogCacheOptions<T>,
+  { cache, key, kv, kvKey }: CacheLocation,
+  staleFallback: T,
+  error: unknown,
+  slot?: RefreshSlot,
+): Promise<T> {
+  // The upstream lease may be nearly spent. Reserve the edge and KV
+  // read deadlines while checking whether another request recovered.
+  if (slot && refreshes.get(key.url) === slot)
+    slot.expires = Date.now() + WRITE_BUDGET_MS
+  const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
+  if (recovered !== null)
+    return recovered
+  // A replacement may already have rejected this repository. A displaced
+  // request cannot establish a backoff for later callers.
+  if (slot && refreshes.get(key.url) !== slot)
+    throw error
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'Serving stale changelog cache after upstream failure',
+    path: options.path,
+    error: serializeError(error),
+  })
+  if (slot) {
+    slot.completed = { value: staleFallback, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000 }
+    slot.expires = Date.now() + WRITE_BUDGET_MS
+  }
+  const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
+  await publishEdge(c, cache, backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS)
+  return staleFallback
+}
+
+async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, staleFallback: T | null, slot?: RefreshSlot): Promise<T> {
+  const { cache, key, kv, kvKey } = location
   let value: T
   try {
     value = await options.load(() => {
@@ -313,51 +371,13 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
   }
   catch (error) {
     if (options.shouldUseStaleOnError && !options.shouldUseStaleOnError(error)) {
-      // A stale put can settle after its caller timed out, even during this
-      // lookup. Order a deletion after it so late repairs also miss.
-      if (options.staleTtl && slot && refreshes.get(key.url) === slot) {
-        // Readers may already hold a backoff while deletion is in flight.
-        const failure = releaseFailure(error)
-        if (failure)
-          slot.completed = { failure }
-        // A transient miss does not prove that the backoff key is empty.
-        slot.expires = Date.now() + WRITE_BUDGET_MS
-        // Supersede successful writes still in flight too. JSON null is a
-        // KV miss, including during the one-second ordered repair delay.
-        await Promise.all([
-          publishEdge(c, cache, backoffRequest(key), DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
-          pendingWrites.has(key.url) && publishEdge(c, cache, key, DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
-          kv && pendingWrites.has(kvKey) && writeSharedCache(c, kv, kvKey, null, STALE_ERROR_EDGE_TTL_SECONDS),
-        ])
-      }
+      if (options.staleTtl && slot)
+        await invalidateRelease(c, location, slot, error)
       throw error
     }
     if (staleFallback === null)
       throw error
-    // The upstream lease may be nearly spent. Reserve the edge and KV
-    // read deadlines while checking whether another request recovered.
-    if (slot && refreshes.get(key.url) === slot)
-      slot.expires = Date.now() + WRITE_BUDGET_MS
-    const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
-    if (recovered !== null)
-      return recovered
-    // A replacement may already have rejected this repository. A displaced
-    // request cannot establish a backoff for later callers.
-    if (slot && refreshes.get(key.url) !== slot)
-      throw error
-    cloudlog({
-      requestId: c.get('requestId'),
-      message: 'Serving stale changelog cache after upstream failure',
-      path: options.path,
-      error: serializeError(error),
-    })
-    if (slot) {
-      slot.completed = { value: staleFallback, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000 }
-      slot.expires = Date.now() + WRITE_BUDGET_MS
-    }
-    const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
-    await publishEdge(c, cache, backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS)
-    return staleFallback
+    return recoverStaleRelease(c, options, location, staleFallback, error, slot)
   }
   await storeChangelog(c, options, cache, key, kv, kvKey, value)
   return value
@@ -558,6 +578,39 @@ async function readFreshBackoff<T>(c: Context<MiddlewareKeyVariables>, options: 
   return recheckMain(c, location, !!options.strictExpiry, retry)
 }
 
+async function finishLookup<T>(
+  c: Context<MiddlewareKeyVariables>,
+  options: ChangelogCacheOptions<T>,
+  location: CacheLocation,
+  staleFallback: T | null,
+  state: {
+    observed: number
+    captured: RefreshSlot['completed']
+    overlapping: RefreshSlot | undefined
+    fallback: { backoff: boolean, value: T } | null
+  },
+): Promise<T> {
+  const { observed, captured, overlapping, fallback } = state
+  if (fallback !== null) {
+    if (!fallback.backoff)
+      return fallback.value
+    // Only the current release owner can decide whether stale history
+    // is still permitted. Join it even if an earlier backoff was visible.
+    if (options.staleTtl && options.refresh && activeRefresh(location.key.url))
+      return coordinatedLoad(c, options, location, staleFallback, observed)
+    if (captured && ('failure' in captured || options.staleTtl || options.backoffValue?.(captured.value as T) === false))
+      return completedResult<T>(captured)
+    return fallback.value
+  }
+  // A fallback published during these reads can already have been
+  // superseded. Preserve the main-key recheck for that case.
+  if (captured && (overlapping || 'failure' in captured || !options.backoffValue?.(captured.value as T)))
+    return completedResult<T>(captured)
+  if (options.refresh)
+    return coordinatedLoad(c, options, location, staleFallback, observed)
+  return loadChangelog(c, options, location, staleFallback)
+}
+
 /** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
 export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
@@ -583,7 +636,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const kv = options.persistent ? c.env?.CHANNEL_SELF_STORE : undefined
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
-    const location = { cache, key, kv, kvKey }
+    const location = { cache, key, kv, kvKey, pendingEdgeAtRead: version === null, pendingKvAtRead: pendingWrites.has(kvKey) }
     let staleFallback: T | null = null
     if (kv) {
       const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version, options.preferCurrent)
@@ -595,24 +648,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const fallback = await readFreshBackoff(c, options, location)
     const latest = readers?.slot
     const captured = availableOutcome(latest !== initialSlot ? latest : overlapping)
-    if (fallback !== null) {
-      if (!fallback.backoff)
-        return fallback.value
-      // Only the current release owner can decide whether stale history
-      // is still permitted. Join it even if an earlier backoff was visible.
-      if (options.staleTtl && options.refresh && activeRefresh(key.url))
-        return coordinatedLoad(c, options, location, staleFallback, observed)
-      if (captured && ('failure' in captured || options.staleTtl || options.backoffValue?.(captured.value as T) === false))
-        return completedResult<T>(captured)
-      return fallback.value
-    }
-    // A fallback published during these reads can already have been
-    // superseded. Preserve the main-key recheck for that case.
-    if (captured && (overlapping || 'failure' in captured || !options.backoffValue?.(captured.value as T)))
-      return completedResult<T>(captured)
-    if (options.refresh)
-      return coordinatedLoad(c, options, location, staleFallback, observed)
-    return loadChangelog(c, options, location, staleFallback)
+    return finishLookup(c, options, location, staleFallback, { observed, captured, overlapping, fallback })
   }
   let pending = pendingByRequest.get(c)
   if (!pending) {

@@ -1384,10 +1384,21 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toBe('fresh')
   })
 
-  it.each(['KV', 'edge'])('invalidates a pending successful %s write when the successor returns 404', async (layer) => {
+  it.each([
+    ['KV', 'before'],
+    ['KV', 'after'],
+    ['edge', 'before'],
+    ['edge', 'after'],
+  ])('invalidates a successful %s write settling %s the successor 404', async (layer, order) => {
     vi.useFakeTimers()
     const isolated = new Hono<MiddlewareKeyVariables>()
-    const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old').mockRejectedValueOnce(new HTTPException(404))
+    const fetching = Promise.withResolvers<void>()
+    const reject = Promise.withResolvers<void>()
+    const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old').mockImplementationOnce(async () => {
+      fetching.resolve()
+      await reject.promise
+      throw new HTTPException(404)
+    })
     isolated.get('/', async c => c.json(await cachedChangelog(c, {
       path: '/test/late-main', params: {}, persistent: true, ttl: 900, staleTtl: 3600,
       refresh: { leaseMs: 1000, busy: () => 'busy' },
@@ -1421,7 +1432,14 @@ describe('shared changelog caching', () => {
     await started.promise
     await vi.advanceTimersByTimeAsync(1100)
     expect(await (await delayed).json()).toBe('old')
-    expect((await request()).status).toBe(404)
+    const successor = request()
+    await fetching.promise
+    if (order === 'before') {
+      release.resolve()
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    reject.resolve()
+    expect((await successor).status).toBe(404)
     release.resolve()
     await vi.advanceTimersByTimeAsync(1)
     expect(await (await request()).json()).toBe('fresh')
