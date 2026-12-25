@@ -22,7 +22,8 @@ export async function requirePreviewVersionOwnership(c: Context, versionId: numb
   const client = pg ?? await getPgClient(c)
   let allowed = false
   try {
-    allowed = await getPgExecutor(client).transaction(async (tx) => {
+    // The header query binds the key, so keep this transaction out of the query log.
+    allowed = await getPgExecutor(client, { logger: false }).transaction(async (tx) => {
       await setRequestApikeyHeader(tx, apikey)
       const result = await checkPreviewVersionOwnership.run(tx, { versionId })
       return result.allowed === true
