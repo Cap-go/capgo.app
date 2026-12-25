@@ -18,12 +18,14 @@ export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom
 /** `denied`: the caller cannot manage billing. `failed`: delivery could not be confirmed, can be retried. */
 export type AddonEnableRequestResult = EventDeliveryStatus
 
+type PostHogFlagValue = string | boolean | undefined
+
 interface PostHogFeatureFlagCallbackContext {
   errorsLoading?: boolean
 }
 
 interface PostHogFeatureFlagClient {
-  getFeatureFlag?: (flag: string, options?: { send_event?: boolean }) => string | boolean | undefined
+  getFeatureFlag?: (flag: string, options?: { send_event?: boolean }) => PostHogFlagValue
   onFeatureFlags?: (
     callback: (
       flags?: string[],
@@ -63,11 +65,11 @@ function readLocationQueryOverride(): PricingModularVariant | null {
   }
 }
 
-function isValidFlagVariant(rawFlag: string | boolean | undefined): rawFlag is PricingModularVariant {
+function isValidFlagVariant(rawFlag: PostHogFlagValue): rawFlag is PricingModularVariant {
   return rawFlag === 'control' || rawFlag === 'modular_addons'
 }
 
-function normalizeFlagValue(rawFlag: string | boolean | undefined): PricingModularVariant {
+function normalizeFlagValue(rawFlag: PostHogFlagValue): PricingModularVariant {
   return rawFlag === 'modular_addons' ? 'modular_addons' : 'control'
 }
 
@@ -95,7 +97,7 @@ export function usePricingModularExperiment() {
   const config = getLocalConfig()
   const isNativeAppStore = isNativeAppStoreContext()
 
-  const posthogFlagValue = ref<string | boolean | undefined>(undefined)
+  const posthogFlagValue = ref<PostHogFlagValue>(undefined)
   const posthogFlagsLoaded = ref(false)
   const hasValidFlagAssignment = ref(false)
   let disposed = false
@@ -250,7 +252,7 @@ export function usePricingModularExperiment() {
       surface: params.surface,
     }
     // Neither attribution nor selection order is part of the key: both can change between a lost request and its retry.
-    const requestKey = JSON.stringify([params.orgId, { ...requestedTags, addons: [...params.addons].sort() }])
+    const requestKey = JSON.stringify([params.orgId, { ...requestedTags, addons: [...params.addons].sort((a, b) => a.localeCompare(b)) }])
     const request = unacknowledgedRequests.get(requestKey) ?? {
       event: {
         channel: 'billing',
