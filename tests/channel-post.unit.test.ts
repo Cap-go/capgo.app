@@ -806,8 +806,10 @@ describe('public channel post', () => {
     }, apiKey())
 
     expect(checkPermission).not.toHaveBeenCalledWith(c, 'channel.promote_bundle', expect.anything())
-    expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.not.objectContaining({ rollout_percentage_bps: expect.anything() }), 42, true)
-    expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.not.objectContaining({ rollout_enabled: expect.anything() }), 42, true)
+    expect(updateOrCreateChannel).toHaveBeenCalledExactlyOnceWith(c, expect.anything(), 42, true)
+    const update = updateOrCreateChannel.mock.calls[0][1]
+    expect(update).not.toHaveProperty('rollout_percentage_bps')
+    expect(update).not.toHaveProperty('rollout_enabled')
   })
 
   it('creates a channel with rollout fields without a channel promote check', async () => {
