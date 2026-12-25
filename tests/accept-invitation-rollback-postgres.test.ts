@@ -43,6 +43,7 @@ vi.mock('../backend/functions/_backend/utils/user_preferences.ts', () => ({
 }))
 
 const { app } = await import('../backend/functions/_backend/private/accept_invitation.ts')
+const { claimInvitedUserId } = await import('../backend/functions/_backend/private/auth_queries.generated.ts')
 
 describe('invitation rollback and dashboard logins', () => {
   let pool: Pool
@@ -281,5 +282,27 @@ describe('invitation rollback and dashboard logins', () => {
     const { rows } = await pool.query('SELECT public.delete_rolled_back_invited_user($1::uuid, $2::uuid) AS status', [userId, lease_token])
     expect(rows).toEqual([{ status: 'EXPIRED' }])
     expect(await state(userId)).toEqual({ account: true, profile: true, tombstone: false, member: true })
+  })
+
+  it('gives two concurrent claims of one invitation different user IDs', async () => {
+    const storedId = async () => (await pool.query<{ future_uuid: string }>('SELECT future_uuid FROM public.tmp_users WHERE invite_magic_string = $1', [magic])).rows[0].future_uuid
+    const originalId = await storedId()
+    const first = await pool.connect()
+    try {
+      await first.query('BEGIN')
+      const firstClaim = await claimInvitedUserId.run(first, { magicInviteString: magic })
+      const { rows: [{ future_uuid: rotatedId }] } = await first.query<{ future_uuid: string }>('SELECT future_uuid FROM public.tmp_users WHERE invite_magic_string = $1', [magic])
+
+      // Starts while the first claim is uncommitted, so its snapshot still has the original ID.
+      const secondClaim = claimInvitedUserId.run(pool, { magicInviteString: magic })
+      await waitUntilBlocking(first).finally(() => first.query('COMMIT'))
+
+      expect(firstClaim).toEqual({ user_id: originalId })
+      expect(await secondClaim).toEqual({ user_id: rotatedId })
+      expect(new Set([originalId, rotatedId, await storedId()]).size).toBe(3)
+    }
+    finally {
+      first.release()
+    }
   })
 })
