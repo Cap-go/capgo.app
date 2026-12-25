@@ -1,7 +1,7 @@
-import type { DeviceExistingRowLike, DeviceInfoWriteCachePayload } from '../supabase/functions/_backend/utils/deviceComparison.ts'
-import type { DeviceWithoutCreatedAt } from '../supabase/functions/_backend/utils/types.ts'
+import type { DeviceExistingRowLike, DeviceInfoWriteCachePayload } from '../backend/functions/_backend/utils/deviceComparison.ts'
+import type { DeviceWithoutCreatedAt } from '../backend/functions/_backend/utils/types.ts'
 import { describe, expect, it } from 'vitest'
-import * as pluginRuntimeDeviceComparison from '../supabase/functions/_backend/plugin_runtime/utils/deviceComparison.ts'
+import * as pluginRuntimeDeviceComparison from '../backend/functions/_backend/plugin_runtime/utils/deviceComparison.ts'
 import {
   buildNormalizedDeviceForWrite,
   canSkipDeviceInfoWrite,
@@ -12,7 +12,7 @@ import {
   nullableString as normalizeOptionalString,
   toComparableDevice,
   toComparableExisting,
-} from '../supabase/functions/_backend/utils/deviceComparison.ts'
+} from '../backend/functions/_backend/utils/deviceComparison.ts'
 
 function device(overrides: Partial<DeviceWithoutCreatedAt> = {}): DeviceWithoutCreatedAt {
   return { device_id: 'test-device', app_id: 'test-app', platform: 'android', is_prod: false, is_emulator: false, ...overrides } as DeviceWithoutCreatedAt

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyDirectOfferBentoTags, buildBillingPlanBentoTags } from '../supabase/functions/_backend/utils/billing_bento_tags.ts'
+import { applyDirectOfferBentoTags, buildBillingPlanBentoTags } from '../backend/functions/_backend/utils/billing_bento_tags.ts'
 
 describe('billing plan Bento tags', () => {
   it.concurrent.each([

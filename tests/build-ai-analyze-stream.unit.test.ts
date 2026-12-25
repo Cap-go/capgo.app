@@ -1,6 +1,6 @@
 // tests/build-ai-analyze-stream.test.ts
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { aiAnalyzeStreamBuild } from '../supabase/functions/_backend/public/build/ai_analyze_stream'
+import { aiAnalyzeStreamBuild } from '../backend/functions/_backend/public/build/ai_analyze_stream'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockRlsQuery, mockAdminQuery, mockCheckPermission, mockGetEnv, mockSendEventToTracking } = vi.hoisted(() => ({
@@ -11,20 +11,20 @@ const { mockRlsQuery, mockAdminQuery, mockCheckPermission, mockGetEnv, mockSendE
   mockSendEventToTracking: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mockRlsQuery)),
   }
 })
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(mockAdminQuery),
   closeClient: () => {},
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mockCheckPermission }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: mockGetEnv }))
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mockSendEventToTracking }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mockCheckPermission }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ getEnv: mockGetEnv }))
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mockSendEventToTracking }))
 
 const jobId = 'job-abc'
 const appId = 'com.test.ai.stream'

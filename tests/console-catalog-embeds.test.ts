@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, it } from 'vitest'
-import { readConsoleQueryCatalog } from '../supabase/functions/_backend/private/console_query_run.ts'
-import { compileConsoleQuery } from '../supabase/functions/_backend/private/console_query_sql.ts'
-import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
-import { readAppOnboardingSignals } from '../supabase/functions/_backend/utils/billing_queries.generated.ts'
-import { getAppOwnerWithTrial } from '../supabase/functions/_backend/plugin_runtime/queries.generated.ts'
+import { readConsoleQueryCatalog } from '../backend/functions/_backend/private/console_query_run.ts'
+import { compileConsoleQuery } from '../backend/functions/_backend/private/console_query_sql.ts'
+import { getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
+import { readAppOnboardingSignals } from '../backend/functions/_backend/utils/billing_queries.generated.ts'
+import { getAppOwnerWithTrial } from '../backend/functions/_backend/plugin_runtime/queries.generated.ts'
 import { getPostgresClient } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())

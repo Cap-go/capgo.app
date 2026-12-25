@@ -18,7 +18,7 @@ on:
       - .github/workflows/selfhost_images.yml
       - selfhost/**
       - scripts/**
-      - supabase/**
+      - backend/**
       - cloudflare_workers/**
       - cli/src/mcp/**
       - cli/src/key/**
@@ -166,7 +166,7 @@ jobs:
       contents: read
     env:
       # Same Bun version as scripts/setup-bun.sh; runs the stub Workers and the route checks.
-      BUN_IMAGE: oven/bun:1.3.11-alpine
+      BUN_IMAGE: oven/bun:1.5.0-alpine
       # Quotes and </script> must come out of the /config.js template intact.
       CAPTCHA_KEY: "0x4AAA-test'</script>\""
     steps:

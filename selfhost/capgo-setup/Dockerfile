@@ -1,4 +1,4 @@
-# capgo-setup: one-shot job of the self-host stack. Applies supabase/bootstrap.sql and
+# capgo-setup: one-shot job of the self-host stack. Applies backend/bootstrap.sql and
 # Capgo's migrations to the database with psql (scripts/selfhost-setup.ts), then exits.
 # Running it again applies only new migrations.
 #
@@ -16,7 +16,7 @@
 #        -e API_SECRET=<the Workers' API_SECRET>
 #      After the migrations it writes what a new install needs and no migration creates:
 #      those two settings, one plan without limits, and the RBAC catalog
-#      (supabase/reference/rbac.sql).
+#      (backend/reference/rbac.sql).
 #
 # Step 3 alone (no GoTrue) also works: auth_cf then holds views of the auth tables, which is
 # what local development and the capgo-workers smoke test use.
@@ -28,7 +28,7 @@
 # Built and tested by .github/workflows/selfhost_images.yml (nothing is published).
 
 # Same Bun version as scripts/setup-bun.sh.
-FROM oven/bun:1.3.11-alpine
+FROM oven/bun:1.5.0-alpine
 
 LABEL org.opencontainers.image.source="https://github.com/Cap-go/capgo.app" \
       org.opencontainers.image.description="Capgo self-host setup: applies database migrations" \
@@ -38,9 +38,9 @@ RUN apk add --no-cache postgresql17-client
 
 WORKDIR /app
 COPY scripts/selfhost-setup.ts scripts/local-db.ts scripts/supabase-worktree-config.ts scripts/
-COPY supabase/bootstrap.sql supabase/
-COPY supabase/reference/ supabase/reference/
-COPY supabase/migrations/ supabase/migrations/
+COPY backend/bootstrap.sql backend/
+COPY backend/reference/ backend/reference/
+COPY backend/migrations/ backend/migrations/
 
 # The base image's non-root user.
 USER bun

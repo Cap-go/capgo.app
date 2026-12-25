@@ -8,7 +8,7 @@ import { bootstrapAndMigrate, psqlFailure } from './local-db'
 /**
  * Entrypoint of the capgo-setup image (selfhost/capgo-setup/Dockerfile), the one-shot job of
  * the self-host stack. Same steps as `bun run db:provision`, without the seed, against URLs
- * instead of a local container: supabase/bootstrap.sql as supabase_admin, then pending
+ * instead of a local container: backend/bootstrap.sql as supabase_admin, then pending
  * migrations as postgres, recorded in supabase_migrations.schema_migrations.
  *
  * It runs twice around GoTrue, which creates its own tables in between:
@@ -20,7 +20,7 @@ import { bootstrapAndMigrate, psqlFailure } from './local-db'
  *   (GoTrue starts as gotrue_cf with DB_NAMESPACE=auth_cf and creates its tables)
  *   selfhost-setup.ts            the migrations, which then find GoTrue's tables in auth_cf;
  *                                then the data a new install needs and no migration creates
- *                                (INIT_SQL below, and supabase/reference/rbac.sql)
+ *                                (INIT_SQL below, and backend/reference/rbac.sql)
  *
  * Both are safe to run again: a later run applies only migrations added since.
  *
@@ -165,8 +165,8 @@ function main(): number {
     if (phase === 'migrate')
       checkInitEnv(process.env)
     const run = urlRunner(urls)
-    const supabaseDir = fileURLToPath(new URL('../supabase', import.meta.url))
-    const { applied, total, history } = bootstrapAndMigrate(run, supabaseDir, phase !== 'setup-db')
+    const backendDir = fileURLToPath(new URL('../backend', import.meta.url))
+    const { applied, total, history } = bootstrapAndMigrate(run, backendDir, phase !== 'setup-db')
     if (phase === 'setup-db')
       console.log(`Migrations: 0 applied, ${history.applied.size} already there (the others run once GoTrue has created its tables).`)
     else
@@ -189,7 +189,7 @@ function main(): number {
         // psql's error quotes the statement, with the secret in it.
         throw new Error('Could not write the settings and the default plan (as postgres).')
       }
-      run('postgres', readFileSync(`${supabaseDir}/reference/rbac.sql`, 'utf8'), 'reference/rbac.sql', ['--single-transaction'])
+      run('postgres', readFileSync(`${backendDir}/reference/rbac.sql`, 'utf8'), 'reference/rbac.sql', ['--single-transaction'])
       console.log('Settings, default plan and RBAC catalog: in place.')
     }
     return 0

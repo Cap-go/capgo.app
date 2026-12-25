@@ -1,6 +1,6 @@
-import type { PgQueryOptions } from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import type { SQL } from '../../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import { compileSql } from '../../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import type { PgQueryOptions } from '../../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { SQL } from '../../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql } from '../../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 
 export const DRIZZLE_CONNECTION_SYMBOL = Symbol.for('@drizzle/postgres:Connection')
 

@@ -6,21 +6,21 @@ const { closeClientMock, sendNotifOrgMock, sendNotifToOrgMembersOnceMock } = vi.
   sendNotifToOrgMembersOnceMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn(error => error),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/notifications.ts', () => ({
   sendNotifOrgWithResult: sendNotifOrgMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembersOnceWithResult: sendNotifToOrgMembersOnceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgExecutor: vi.fn(pgClient => ({ pgClient })),
   getPgClient: vi.fn(() => ({ id: 'pg-client' })),
@@ -57,7 +57,7 @@ function orgMembersQueueItem() {
 }
 
 async function requestPluginNotifications(items: unknown[]) {
-  const { app } = await import('../supabase/functions/_backend/triggers/plugin_notifications.ts')
+  const { app } = await import('../backend/functions/_backend/triggers/plugin_notifications.ts')
   return await app.request('http://local/', {
     method: 'POST',
     headers: {
@@ -215,7 +215,7 @@ describe('plugin notification trigger', () => {
   })
 
   it('processes batch items concurrently up to PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY while preserving result order', async () => {
-    const { PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY } = await import('../supabase/functions/_backend/triggers/plugin_notifications.ts')
+    const { PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY } = await import('../backend/functions/_backend/triggers/plugin_notifications.ts')
     let active = 0
     let maxActive = 0
     sendNotifOrgMock.mockImplementation(async (_c: unknown, eventName: string) => {
@@ -237,7 +237,7 @@ describe('plugin notification trigger', () => {
       uniqId: `uniq-${index}`,
     }))
 
-    const { deliverQueuedPluginNotifications } = await import('../supabase/functions/_backend/triggers/plugin_notifications.ts')
+    const { deliverQueuedPluginNotifications } = await import('../backend/functions/_backend/triggers/plugin_notifications.ts')
     const result = await deliverQueuedPluginNotifications({ get: () => 'req-1' } as any, items)
 
     expect(maxActive).toBeGreaterThan(1)

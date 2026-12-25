@@ -30,15 +30,15 @@ const {
   waitAuthPgRetryJitterMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   capturePosthogException: capturePosthogExceptionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   accessLog: vi.fn(),
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
@@ -50,7 +50,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({
   middlewareAuth: async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
     c.set('auth', {
       apikey: null,
@@ -62,24 +62,24 @@ vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: checkPermissionMock,
   checkPermissionsBatch: checkPermissionsBatchMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
   releasePgClient: releasePgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_auth_retry.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_auth_retry.ts', () => ({
   waitAuthPgRetryJitter: waitAuthPgRetryJitterMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: backgroundTaskMock,
@@ -89,8 +89,8 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
 
 async function postLegacyChannelSelf() {
-  const { app: legacyChannelSelfApp } = await import('../supabase/functions/_backend/private/legacy_channel_self.ts')
-  const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+  const { app: legacyChannelSelfApp } = await import('../backend/functions/_backend/private/legacy_channel_self.ts')
+  const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
   const root = new Hono()
   root.route('/private/legacy_channel_self', legacyChannelSelfApp)
   root.onError(onError('api'))
@@ -221,7 +221,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
   })
 
   it('preserves quiet 503 HTTPException from checkPermissionsBatch without converting it into an alert', async () => {
-    const { quickError } = await import('../supabase/functions/_backend/utils/hono.ts')
+    const { quickError } = await import('../backend/functions/_backend/utils/hono.ts')
     getPgClientMock.mockResolvedValueOnce({ id: 'pg-1' })
     getPgExecutorMock.mockReturnValueOnce(mockPgExecutor(
       vi.fn().mockResolvedValueOnce({

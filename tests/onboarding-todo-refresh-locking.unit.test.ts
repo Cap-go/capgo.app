@@ -1,12 +1,12 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
+import { refreshAppOnboardingTodoBatch } from '../backend/functions/_backend/utils/app_onboarding_todo_refresh.ts'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEventBatch: vi.fn(async () => true) }))
-vi.mock('../supabase/functions/_backend/utils/app_onboarding_bento.ts', () => ({ emitCommittedAppOnboardingBento: vi.fn(async () => undefined) }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEventBatch: vi.fn(async () => true) }))
+vi.mock('../backend/functions/_backend/utils/app_onboarding_bento.ts', () => ({ emitCommittedAppOnboardingBento: vi.fn(async () => undefined) }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
 
 const context = { get: () => undefined } as unknown as Context<MiddlewareKeyVariables>
 

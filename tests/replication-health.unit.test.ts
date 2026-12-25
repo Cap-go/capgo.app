@@ -12,8 +12,8 @@ import {
   REPLICA_FRESHNESS_THRESHOLD_SECONDS,
   summarizeReplicationProblems,
   UPDATES_CACHE_PURGE_STALE_SECONDS,
-} from '../supabase/functions/_backend/public/replication_health.ts'
-import { resolveSubscriptionCheck } from '../supabase/functions/_backend/public/replication.ts'
+} from '../backend/functions/_backend/public/replication_health.ts'
+import { resolveSubscriptionCheck } from '../backend/functions/_backend/public/replication.ts'
 
 const physical = { in_recovery: true, marker_age_seconds: 4, replay_age_seconds: 4 }
 

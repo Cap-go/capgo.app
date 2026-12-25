@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { app as groupsApp } from '../supabase/functions/_backend/private/groups.ts'
-import { app as roleBindingsApp } from '../supabase/functions/_backend/private/role_bindings.ts'
-import { app as rolesApp } from '../supabase/functions/_backend/private/roles.ts'
+import { app as groupsApp } from '../backend/functions/_backend/private/groups.ts'
+import { app as roleBindingsApp } from '../backend/functions/_backend/private/role_bindings.ts'
+import { app as rolesApp } from '../backend/functions/_backend/private/roles.ts'
 
 function postJson(url: string, body: unknown) {
   return new Request(url, {

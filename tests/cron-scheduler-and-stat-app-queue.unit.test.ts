@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 const migrationSql = await readFile(
-  new URL('../supabase/migrations/20261215180000_fix_cron_scheduler_and_stat_app_queue.sql', import.meta.url),
+  new URL('../backend/migrations/20261215180000_fix_cron_scheduler_and_stat_app_queue.sql', import.meta.url),
   'utf8',
 )
 

@@ -1,4 +1,4 @@
-import type { McpToolContext, McpToolResult } from '../supabase/functions/_backend/mcp/tools.ts'
+import type { McpToolContext, McpToolResult } from '../backend/functions/_backend/mcp/tools.ts'
 import { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -9,15 +9,15 @@ import {
   ORG_RESULT_TOOLS,
   SKIP_BILLING_NUDGE_TOOLS,
   withBillingNudge,
-} from '../supabase/functions/_backend/mcp/billing_nudges.ts'
-import { handleJsonRpcMessage } from '../supabase/functions/_backend/mcp/protocol.ts'
-import { MAX_RESULT_CHARS, MCP_TOOLS_BY_NAME } from '../supabase/functions/_backend/mcp/tools.ts'
-import * as privateQueries from '../supabase/functions/_backend/private/queries.generated.ts'
-import * as directOffer from '../supabase/functions/_backend/utils/direct_offer.ts'
-import * as logging from '../supabase/functions/_backend/utils/logging.ts'
-import * as pgRls from '../supabase/functions/_backend/utils/pg_rls.ts'
-import * as rbac from '../supabase/functions/_backend/utils/rbac.ts'
-import * as lookups from '../supabase/functions/_backend/utils/shared_queries/lookups.ts'
+} from '../backend/functions/_backend/mcp/billing_nudges.ts'
+import { handleJsonRpcMessage } from '../backend/functions/_backend/mcp/protocol.ts'
+import { MAX_RESULT_CHARS, MCP_TOOLS_BY_NAME } from '../backend/functions/_backend/mcp/tools.ts'
+import * as privateQueries from '../backend/functions/_backend/private/queries.generated.ts'
+import * as directOffer from '../backend/functions/_backend/utils/direct_offer.ts'
+import * as logging from '../backend/functions/_backend/utils/logging.ts'
+import * as pgRls from '../backend/functions/_backend/utils/pg_rls.ts'
+import * as rbac from '../backend/functions/_backend/utils/rbac.ts'
+import * as lookups from '../backend/functions/_backend/utils/shared_queries/lookups.ts'
 
 const ORG_A = '00000000-0000-4000-8000-000000000001'
 const ORG_B = '00000000-0000-4000-8000-000000000002'

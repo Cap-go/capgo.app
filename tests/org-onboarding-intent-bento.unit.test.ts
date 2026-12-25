@@ -7,21 +7,21 @@ import {
   parseOrgOnboardingIntent,
   syncOrgOnboardingIntentBentoTags,
   syncOrgOnboardingIntentForOrg,
-} from '../supabase/functions/_backend/utils/org_onboarding_intent.ts'
+} from '../backend/functions/_backend/utils/org_onboarding_intent.ts'
 
 const syncBentoSubscriberTagsMock = vi.hoisted(() => vi.fn(async () => true))
 const getOrgAdminMemberEmailsForTagsMock = vi.hoisted(() => vi.fn(async () => ({ emails: ['admin@capgo.app'], resolutionFailed: false })))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: vi.fn(() => true),
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   getOrgAdminMemberEmailsForTags: getOrgAdminMemberEmailsForTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_c: unknown, key: string) => key === 'WEBAPP_URL' ? 'https://console.capgo.app/' : undefined,
   backgroundTask: async (_c: unknown, task: () => Promise<unknown>) => task(),
   trimTrailingSlashes: (value: string) => {
@@ -32,7 +32,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   getPgClient: vi.fn(() => ({
     end: vi.fn(async () => undefined),

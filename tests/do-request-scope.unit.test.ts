@@ -1,9 +1,9 @@
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
-import { DoRequestScope, getDoRequestScope } from '../supabase/functions/_backend/utils/do_request_scope.ts'
+import { DoRequestScope, getDoRequestScope } from '../backend/functions/_backend/utils/do_request_scope.ts'
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>()),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>()),
   cloudlogErr: vi.fn(),
 }))
 
@@ -44,7 +44,7 @@ describe('DoRequestScope', () => {
   })
 
   it('logs failed tasks and cleanups without throwing, and still runs every cleanup', async () => {
-    const { cloudlogErr } = await import('../supabase/functions/_backend/utils/logging.ts')
+    const { cloudlogErr } = await import('../backend/functions/_backend/utils/logging.ts')
     vi.mocked(cloudlogErr).mockClear()
     const scope = new DoRequestScope()
     const cleanup = vi.fn()
@@ -66,7 +66,7 @@ describe('DoRequestScope', () => {
   })
 
   it('handles a task that fails before settle or while draining, with no unhandled rejection', async () => {
-    const { cloudlogErr } = await import('../supabase/functions/_backend/utils/logging.ts')
+    const { cloudlogErr } = await import('../backend/functions/_backend/utils/logging.ts')
     vi.mocked(cloudlogErr).mockClear()
     const unhandled = vi.fn()
     process.on('unhandledRejection', unhandled)

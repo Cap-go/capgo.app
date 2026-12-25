@@ -8,8 +8,8 @@ const JWKS_URL = 'https://gotrue/.well-known/jwks.json'
 const USER_URL = 'https://gotrue/user'
 const KID = 'current-kid'
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   getEnv: (_c: unknown, key: string) => ENV[key] ?? '',
 }))
 
@@ -17,7 +17,7 @@ type Jwk = JsonWebKey & { kid?: string, alg?: string }
 let privateJwk: Jwk
 let publicJwk: Jwk
 let otherPrivateJwk: Jwk
-let getClaimsFromJWT: typeof import('../supabase/functions/_backend/utils/hono_jwt.ts').getClaimsFromJWT
+let getClaimsFromJWT: typeof import('../backend/functions/_backend/utils/hono_jwt.ts').getClaimsFromJWT
 let userStatus = 200
 let jwksStatus = 200
 async function respond(input: string) {
@@ -53,7 +53,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   // Fresh module per test: empties the JWKS and verified-claims caches.
   vi.resetModules()
-  ;({ getClaimsFromJWT } = await import('../supabase/functions/_backend/utils/hono_jwt.ts'))
+  ;({ getClaimsFromJWT } = await import('../backend/functions/_backend/utils/hono_jwt.ts'))
   vi.stubGlobal('fetch', globalFetch)
   fetchMock.mockClear()
   globalFetch.mockClear()

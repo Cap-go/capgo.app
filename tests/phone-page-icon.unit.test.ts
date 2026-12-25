@@ -7,19 +7,19 @@ const state = {
   downloadedPath: null as string | null,
 }
 
-vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/credentials.ts', () => ({
   withAdminPg: async (_c: unknown, fn: (pg: any) => Promise<unknown>) =>
     fn(mockPgClient(async () => ({ rows: state.appRow ? [state.appRow] : [] }))),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_storage.ts', () => ({
   downloadImage: async (_c: unknown, path: string) => {
     state.downloadedPath = path
     return state.downloaded
   },
 }))
 
-const { servePhoneAppIcon } = await import('../supabase/functions/_backend/public/build/phone_page.ts')
+const { servePhoneAppIcon } = await import('../backend/functions/_backend/public/build/phone_page.ts')
 
 const ctx = {
   env: { SUPABASE_URL: 'https://sb.example.test' },

@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { purgePlanCacheForApps } from '../supabase/functions/_backend/utils/cloudflare_cache_purge.ts'
-import { resetPurgeZoneCache } from '../supabase/functions/_backend/utils/cloudflare_purge_zones.ts'
+import { purgePlanCacheForApps } from '../backend/functions/_backend/utils/cloudflare_cache_purge.ts'
+import { resetPurgeZoneCache } from '../backend/functions/_backend/utils/cloudflare_purge_zones.ts'
 
 vi.mock('hono/adapter', () => ({ getRuntimeKey: () => 'workerd', env: (c: any) => c.env }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: String }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: String }))
 const purge = (env: Record<string, unknown>) => purgePlanCacheForApps({ env, get: () => 'test' } as any, ['com.example.app'], new AbortController().signal)
 
 afterEach(() => {

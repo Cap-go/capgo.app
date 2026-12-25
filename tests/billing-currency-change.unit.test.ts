@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectiveBillingCurrency } from '../supabase/functions/_backend/utils/billing_currency'
-import { changeBillingCurrency, getBillingCurrencyState } from '../supabase/functions/_backend/utils/stripe_billing_currency'
+import { effectiveBillingCurrency } from '../backend/functions/_backend/utils/billing_currency'
+import { changeBillingCurrency, getBillingCurrencyState } from '../backend/functions/_backend/utils/stripe_billing_currency'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ eligibility: vi.fn(), plans: vi.fn(), sync: vi.fn(), syncSubscription: vi.fn(), query: vi.fn(), preview: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: vi.fn(), queryJsonOne: mocks.eligibility, servicePrincipal: {}, queryJson: mocks.plans,
   withRlsContext: (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string, values?: readonly unknown[]) => {
     if (sql.includes('FROM public.plans'))
@@ -24,9 +24,9 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
     return await mocks.query(sql, values) ?? { rows: [] }
   })),
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ syncSubscriptionData: mocks.syncSubscription }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: mocks.sync }))
-vi.mock('../supabase/functions/_backend/utils/billing_currency_transition.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({ syncSubscriptionData: mocks.syncSubscription }))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: mocks.sync }))
+vi.mock('../backend/functions/_backend/utils/billing_currency_transition.ts', () => ({
   CURRENCY_TRANSITION_KEY: 'capgo_currency_transition', CURRENCY_TRANSITION_END_KEY: 'capgo_currency_transition_end',
   previewCurrencyTransition: mocks.preview,
 }))

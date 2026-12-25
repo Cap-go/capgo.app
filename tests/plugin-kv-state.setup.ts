@@ -10,7 +10,7 @@
  * seconds after the write in production.
  */
 import { runSqlScript } from '../scripts/run-sql-script.ts'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, expect } from 'vitest'
 import { API_SECRET, CLOUDFLARE_API_URL, CLOUDFLARE_PLUGIN_URL, POSTGRES_URL } from './test-utils.ts'
 

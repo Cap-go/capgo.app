@@ -5,7 +5,7 @@ import {
   CAPGO_ATTRIBUTION_COOKIE_NAME,
   parseSignupAttributionRecord,
   serializeCapgoAttributionCookie,
-} from '../supabase/functions/shared/signup-attribution.ts'
+} from '../backend/functions/shared/signup-attribution.ts'
 import { captureConsoleAttributionFromLocation } from '../src/services/signupAttribution.ts'
 
 function writeTestCookie(attribution: ReturnType<typeof parseSignupAttributionRecord>): void {

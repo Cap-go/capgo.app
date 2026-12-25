@@ -1,6 +1,6 @@
 import { Context } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { dispatchMcpEvent } from '../supabase/functions/_backend/utils/mcp_events.ts'
+import { dispatchMcpEvent } from '../backend/functions/_backend/utils/mcp_events.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
@@ -14,8 +14,8 @@ const mocks = vi.hoisted(() => ({
   urlError: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: mocks.getPgClient,
   closeClient: () => {},
   // Same contract as the real helper, on the mocked client.
@@ -32,8 +32,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
     }
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/webhook.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/webhook.ts')>(),
+vi.mock('../backend/functions/_backend/utils/webhook.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/webhook.ts')>(),
   getWebhookPublicUrlValidationError: mocks.urlError,
 }))
 

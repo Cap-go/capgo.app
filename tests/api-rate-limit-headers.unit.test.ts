@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from '../supabase/functions/_backend/utils/rate_limit.ts'
+import { setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from '../backend/functions/_backend/utils/rate_limit.ts'
 
 function appWith(handler: (c: Context) => Response) {
   const app = new Hono()

@@ -19,8 +19,8 @@ const IGNORED_PREFIXES = [
 
 const IGNORED_FILES = new Set([
   'cli/README.md',
-  'supabase/functions/_backend/utils/version.ts',
-  'supabase/functions/_backend/plugin_runtime/utils/version.ts',
+  'backend/functions/_backend/utils/version.ts',
+  'backend/functions/_backend/plugin_runtime/utils/version.ts',
   'packages/capacitor-notifications/src/version.ts',
 ])
 

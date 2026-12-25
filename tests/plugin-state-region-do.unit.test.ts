@@ -10,9 +10,9 @@ import {
   resetPluginStateMemory,
   startPluginStateRequest,
   syncPrewarmedAppToRegionDo,
-} from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
-import { pluginStateAppKey, pluginStateImmutableKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { prewarmPluginStateApp } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { pluginStateAppKey, pluginStateImmutableKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { prewarmPluginStateApp } from '../backend/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
 import {
   deletePluginStateRegionApp,
   deletePluginStateRegionDocs,
@@ -34,7 +34,7 @@ import {
   putPluginStateRegionDocs,
   readPluginStateRegionDoc,
   REGION_TO_LOCATION_HINT,
-} from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 
 interface SqlStoredRow {
   cache_key: string

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, ref } from 'vue'
 import AppOnboardingFlow from '../src/components/dashboard/AppOnboardingFlow.vue'
 import { invokeCapgoApi } from '../src/services/capgoApi'
 import { sendOnboardingEvent } from '../src/services/onboardingTracking'
@@ -43,7 +43,7 @@ const writerMocks = vi.hoisted(() => ({
   route: { query: {} as Record<string, string> },
   router: {
     push: vi.fn(),
-    replace: vi.fn(async () => undefined),
+    replace: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
   },
   sendOnboardingEvent: vi.fn(),
   storageUpload: vi.fn(async (..._args: unknown[]) => ({ error: null })),
@@ -55,15 +55,6 @@ vi.mock('vue-router', () => ({
   useRouter: () => writerMocks.router,
 }))
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
-vi.mock('../src/components/dashboard/ChannelDefaultRoutingOnboarding.vue', () => ({
-  default: { template: '<div data-test="resumed-channel-routing" />' },
-}))
-vi.mock('../src/components/dashboard/ChannelSelfAssignOnboarding.vue', () => ({
-  default: { template: '<div data-test="resumed-channel-self-assign" />' },
-}))
-vi.mock('../src/components/dashboard/ChannelConsoleAssignOnboarding.vue', () => ({
-  default: { template: '<div data-test="resumed-channel-console-assign" />' },
-}))
 vi.mock('../src/components/dashboard/ChannelCreateOnboarding.vue', () => ({
   default: {
     emits: ['continue'],
@@ -135,132 +126,6 @@ vi.mock('~/stores/main', () => ({ useMainStore: () => writerMocks.main }))
 vi.mock('~/stores/organization', () => ({ useOrganizationStore: () => writerMocks.organization }))
 
 describe('app onboarding progress analytics integration', () => {
-  it('automatically resumes the saved channel screen without opening a dialog in both flows', async () => {
-    const previousUser = writerMocks.main.user
-    const previousAuthGeneration = writerMocks.main.authGeneration
-    const previousRouteQuery = writerMocks.route.query
-    const previousOrganization = writerMocks.organization.currentOrganization
-    const previousAssignments = writerMocks.abTestAssignments
-    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
-    const attemptId = '7e64f484-4171-47b6-86f7-0ef5d49e0ef8'
-    const previousRunId = 'ir_6b735b41-f8ea-45b9-a46e-10c8be795276'
-    Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn(() => ({ matches: false })) })
-
-    try {
-      for (const [preOrg, openedFromGettingStarted, stage] of [
-        [true, false, 'channel-create'],
-        [true, true, 'channel-self-assign'],
-        [false, true, 'channel-console-assign'],
-      ] as const) {
-        const appId = `com.example.resume.${stage}`
-        const abtests = { new_channel: { assigned_at: '2026-09-21T00:00:00.000Z', branch: 'A' } }
-        writerMocks.abTestAssignments = abtests
-        writerMocks.route.query = {}
-        writerMocks.router.replace.mockClear()
-        writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
-        writerMocks.main.user = {
-          id: 'user-bento-retry',
-          image_url: 'avatar.png',
-          first_name: 'Example',
-          last_name: 'User',
-          onboarding: {
-            profile_completed_at: '2026-10-20T10:00:00.000Z',
-            abtests,
-            app_id: appId,
-            final_step: preOrg ? 'setup' : 'install',
-            flow: preOrg ? 'pre_org' : 'existing_org',
-            last_run_id: previousRunId,
-            onboarding_attempt_id: attemptId,
-            setup_stage: stage,
-            status: 'in_progress',
-            step: 'channel',
-            updated_at: '2026-09-21T00:00:00.000Z',
-          },
-        }
-        writerMocks.loadApp.mockResolvedValue({
-          data: {
-            android_store_url: null,
-            app_id: appId,
-            existing_app: true,
-            icon_url: null,
-            ios_store_url: null,
-            name: 'Test App',
-            onboarding: { setup: { todo_list_version: 3, steps: {} } },
-            owner_org: 'test-org',
-          },
-          error: null,
-        })
-        writerMocks.replaceUserOnboardingIfUnchanged.mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
-          data: { ...writerMocks.main.user, onboarding },
-          error: null,
-        }))
-        writerMocks.dialog.openDialog.mockClear()
-        if (!openedFromGettingStarted) {
-          // The pre-org creation page forwards a saved setup resume to Getting started.
-          vi.mocked(sendOnboardingEvent).mockClear()
-          const creationContainer = document.createElement('div')
-          const creationApp = createApp(AppOnboardingFlow, { onboarding: true, preOrg })
-          creationApp.config.warnHandler = () => undefined
-          try {
-            creationApp.mount(creationContainer)
-            await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith(`/app/${appId}/getting-started`))
-            expect(creationContainer.querySelector(`[data-test="resumed-${stage}"]`)).toBeNull()
-            expect(writerMocks.dialog.openDialog).not.toHaveBeenCalled()
-            expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_resume_dialog_viewed')).toBe(false)
-            expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed')).toBe(false)
-          }
-          finally {
-            creationApp.unmount()
-            await new Promise(resolve => setTimeout(resolve, 0))
-          }
-          writerMocks.main.authGeneration += 1
-        }
-        vi.mocked(sendOnboardingEvent).mockClear()
-        const container = document.createElement('div')
-        const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg, setupAppId: appId })
-        app.config.warnHandler = () => undefined
-        try {
-          app.mount(container)
-          await vi.waitFor(() => expect(container.querySelector(`[data-test="resumed-${stage}"]`), `Expected ${stage} in ${preOrg ? 'pre_org' : 'existing_org'} resume`).not.toBeNull())
-          await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')).toBe(true))
-          expect(writerMocks.dialog.openDialog).not.toHaveBeenCalled()
-          const skipped = vi.mocked(sendOnboardingEvent).mock.calls.filter(call => call[0] === 'onboarding_resume_dialog_skipped')
-          expect(skipped).toHaveLength(1)
-          expect(skipped[0]?.[1]).toMatchObject({
-            channel_stage: stage,
-            flow: preOrg ? 'pre_org' : 'existing_org',
-            onboarding_attempt_id: attemptId,
-            resumed_from_run_id: previousRunId,
-            saved_step: 'channel',
-          })
-          const channelView = vi.mocked(sendOnboardingEvent).mock.calls.find(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')
-          expect(channelView?.[1]).toMatchObject({
-            onboarding_attempt_id: attemptId,
-            onboarding_run_id: skipped[0]?.[1]?.onboarding_run_id,
-            resumed: true,
-          })
-          expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_resume_dialog_viewed')).toBe(false)
-        }
-        finally {
-          app.unmount()
-          await new Promise(resolve => setTimeout(resolve, 0))
-        }
-        writerMocks.main.authGeneration += 1
-      }
-    }
-    finally {
-      writerMocks.main.user = previousUser
-      writerMocks.main.authGeneration = previousAuthGeneration
-      writerMocks.route.query = previousRouteQuery
-      writerMocks.organization.currentOrganization = previousOrganization
-      writerMocks.abTestAssignments = previousAssignments
-      if (matchMediaDescriptor)
-        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
-      else
-        Reflect.deleteProperty(window, 'matchMedia')
-    }
-  })
-
   it('records a final setup view only after the saved setup screen renders', async () => {
     const previousUser = writerMocks.main.user
     const previousRouteQuery = writerMocks.route.query
@@ -431,11 +296,11 @@ describe('app onboarding progress analytics integration', () => {
 
     try {
       app.mount(container)
-      await vi.waitFor(() => expect(container.querySelector('[data-test="resumed-channel-routing"]')).not.toBeNull())
-      await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')).toBe(true))
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-setup-cli"]')).not.toBeNull())
+      await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'setup')).toBe(true))
 
-      const channelView = vi.mocked(sendOnboardingEvent).mock.calls.find(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')
-      expect(channelView?.[1]).toMatchObject({
+      const setupView = vi.mocked(sendOnboardingEvent).mock.calls.find(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'setup')
+      expect(setupView?.[1]).toMatchObject({
         flow: 'existing_org',
         onboarding_attempt_id: attemptId,
         onboarding_run_id: runId,
@@ -453,104 +318,6 @@ describe('app onboarding progress analytics integration', () => {
       window.history.replaceState(previousHistoryState, '')
       writerMocks.main.user = previousUser
       writerMocks.main.authGeneration += 1
-      writerMocks.organization.currentOrganization = previousOrganization
-      writerMocks.abTestAssignments = previousAssignments
-      if (matchMediaDescriptor)
-        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
-      else
-        Reflect.deleteProperty(window, 'matchMedia')
-    }
-  })
-
-  it('uses the explicit todo-list override when resuming either onboarding flow', async () => {
-    const previousUser = writerMocks.main.user
-    const previousAuthGeneration = writerMocks.main.authGeneration
-    const previousRouteQuery = writerMocks.route.query
-    const previousOrganization = writerMocks.organization.currentOrganization
-    const previousAssignments = writerMocks.abTestAssignments
-    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
-    Object.defineProperty(window, 'matchMedia', {
-      configurable: true,
-      value: vi.fn(() => ({ matches: false })),
-    })
-
-    try {
-      for (const preOrg of [true, false]) {
-        for (const [channelBranch, todoBranch, expectsChannel] of [
-          ['A', undefined, true],
-          ['A', 'A', false],
-          ['A', 'B', true],
-          ['B', 'A', false],
-        ] as const) {
-          const appId = `com.example.channel.${preOrg ? 'pre' : 'existing'}.${channelBranch}.${todoBranch ?? 'none'}`
-          const abtests = {
-            new_channel: { assigned_at: '2026-09-21T00:00:00.000Z', branch: channelBranch },
-            ...(todoBranch ? { ota_todo_list_v3: { assigned_at: '2026-09-21T00:00:00.000Z', branch: todoBranch } } : {}),
-          }
-          writerMocks.route.query = {}
-          writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
-          writerMocks.abTestAssignments = abtests
-          writerMocks.main.user = {
-            id: 'user-bento-retry',
-            image_url: 'avatar.png',
-            first_name: 'Example',
-            last_name: 'User',
-            onboarding: {
-              profile_completed_at: '2026-10-20T10:00:00.000Z',
-              abtests,
-              app_id: appId,
-              final_step: preOrg ? 'setup' : 'install',
-              flow: preOrg ? 'pre_org' : 'existing_org',
-              setup_stage: 'channel-routing',
-              status: 'in_progress',
-              step: 'channel',
-              updated_at: '2026-09-21T00:00:00.000Z',
-            },
-          }
-          writerMocks.loadApp.mockResolvedValue({
-            data: {
-              android_store_url: null,
-              app_id: appId,
-              existing_app: true,
-              icon_url: null,
-              ios_store_url: null,
-              name: 'Test App',
-              onboarding: { setup: { todo_list_version: todoBranch === 'A' ? 4 : 2, ota_todo_list_version: todoBranch === 'A' ? '1' : undefined, steps: {} } },
-              owner_org: 'test-org',
-            },
-            error: null,
-          })
-          writerMocks.replaceUserOnboardingIfUnchanged.mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
-            data: { ...writerMocks.main.user, onboarding },
-            error: null,
-          }))
-          vi.mocked(sendOnboardingEvent).mockClear()
-          const container = document.createElement('div')
-          const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg, setupAppId: appId })
-          app.config.warnHandler = () => undefined
-          try {
-            app.mount(container)
-            await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === (expectsChannel ? 'channel' : 'setup'))).toBe(true))
-            const viewed = vi.mocked(sendOnboardingEvent).mock.calls.filter(call => call[0] === 'onboarding_step_viewed')
-            expect(viewed.some(call => call[1]?.step === 'channel')).toBe(expectsChannel)
-            expect(viewed.some(call => call[1]?.step === 'setup')).toBe(!expectsChannel)
-            expect(viewed.some(call => call[1]?.step === 'install')).toBe(false)
-            expect(container.querySelector('[data-test="resumed-channel-routing"]') !== null).toBe(expectsChannel)
-            expect(vi.mocked(sendOnboardingEvent).mock.calls.filter(call => call[0] === 'onboarding_resume_dialog_skipped')).toHaveLength(1)
-          }
-          finally {
-            app.unmount()
-            await new Promise(resolve => setTimeout(resolve, 0))
-          }
-
-          writerMocks.main.authGeneration += 1
-        }
-      }
-    }
-    finally {
-      writerMocks.main.user = previousUser
-      writerMocks.main.authGeneration = previousAuthGeneration
-      writerMocks.route.query = previousRouteQuery
       writerMocks.organization.currentOrganization = previousOrganization
       writerMocks.abTestAssignments = previousAssignments
       if (matchMediaDescriptor)
@@ -960,14 +727,6 @@ describe('app onboarding progress analytics integration', () => {
 
     try {
       app.mount(container)
-      await vi.waitFor(() => expect(container.querySelector('[data-test="resumed-channel-create"]')).not.toBeNull())
-      await nextTick()
-
-      expect(writerMocks.sendOnboardingEvent.mock.calls.filter(([event]) => event === 'app:onboarding_ready')).toHaveLength(0)
-
-      container.querySelector<HTMLButtonElement>('[data-test="resumed-channel-create"]')!.click()
-      await nextTick()
-
       await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-setup-cli"]')).not.toBeNull())
       await vi.waitFor(() => expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('app:onboarding_ready', {
         app_id: pendingApp.app_id,
@@ -992,7 +751,7 @@ describe('app onboarding progress analytics integration', () => {
     }
   })
 
-  it('tracks todo_list channel dialog events under setup when new_channel treatment is inactive', async () => {
+  it('tracks todo_list channel dialog events under setup', async () => {
     const previousUser = writerMocks.main.user
     const previousRouteQuery = writerMocks.route.query
     const previousOrganization = writerMocks.organization.currentOrganization
@@ -1468,6 +1227,2116 @@ describe('app onboarding progress analytics integration', () => {
       writerMocks.route.query = previousRouteQuery
       writerMocks.organization.currentOrganization = previousOrganization
       writerMocks.abTestAssignments = previousAssignments
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('clears retired publish intent when resuming a legacy pre-org draft at the goal step', async () => {
+    const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
+      data: { ...writerMocks.main.user, onboarding },
+      error: null,
+    }))
+    writerMocks.main.user = {
+      id: 'user-legacy-publish-resume',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'publish_app_question',
+        intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
+      },
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(writerMocks.replaceUserOnboardingIfUnchanged.mock.calls.some(
+        call => call[2] && typeof call[2] === 'object'
+          && (call[2] as Record<string, unknown>).step === 'intent'
+          && (call[2] as Record<string, unknown>).intent === undefined,
+      )).toBe(true))
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
+      const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
+      expect(continueBtn.disabled).toBe(true)
+
+      const builderOption = container.querySelector('[data-test="onboarding-intent-builder"]') as HTMLButtonElement
+      builderOption.click()
+      await nextTick()
+      expect(continueBtn.disabled).toBe(false)
+
+      continueBtn.click()
+      await vi.waitFor(() => expect(writerMocks.replaceUserOnboardingIfUnchanged.mock.calls.some(
+        call => call[2] && typeof call[2] === 'object' && (call[2] as Record<string, unknown>).intent === 'builder',
+      )).toBe(true))
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('retains clearIntent through the mount fallback write when the initial resume cleanup fails', async () => {
+    const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+    let attempts = 0
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+      attempts += 1
+      if (attempts === 1)
+        return { data: null, error: new Error('initial clearIntent write failed') }
+      return {
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }
+    })
+    writerMocks.main.user = {
+      id: 'user-legacy-publish-retry',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'publish_app_question',
+        intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
+      },
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2))
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
+      // First persisted write (the mount fallback after attempt 1 failed) must NOT resurrect intent: 'publish'.
+      expect(writerMocks.main.user.onboarding).toMatchObject({ step: 'intent' })
+      expect(writerMocks.main.user.onboarding).not.toHaveProperty('intent')
+      const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
+      expect(continueBtn.disabled).toBe(true)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it.each([
+    'immediate_miss_setup',
+    'retry_miss_setup',
+    'immediate_miss_intent',
+    'retry_miss_intent',
+  ] as const)(
+    'aborts retired-intent cleanup without overwriting newer progress (%s)',
+    async (scenario) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      const isIntentScenario = scenario === 'immediate_miss_intent' || scenario === 'retry_miss_intent'
+      const isRetryScenario = scenario === 'retry_miss_setup' || scenario === 'retry_miss_intent'
+      const freshOnboarding = isIntentScenario
+        ? {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'pre_org',
+            status: 'in_progress',
+            step: 'intent',
+            intent: 'builder',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+        : {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'pre_org',
+            status: 'in_progress',
+            step: 'setup',
+            intent: 'builder',
+            setup_stage: 'cli',
+            app_id: 'com.foo.bar',
+            app_name: 'Foo',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockResolvedValue({
+        data: { onboarding: freshOnboarding },
+        error: null,
+      })
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (isRetryScenario && attempts === 1)
+          return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+        if ((expectedOnboarding as Record<string, unknown>).intent === 'publish')
+          return { data: null, error: null }
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-legacy-publish-${scenario}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'publish_app_question',
+          intent: 'publish',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(freshOnboarding))
+        if (isIntentScenario) {
+          await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
+          // Let mount's finally flush to confirm the stale mount flush is skipped.
+          await nextTick()
+          await nextTick()
+          expect(attempts).toBe(isRetryScenario ? 2 : 1)
+          const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
+          expect(continueBtn.disabled).toBe(false)
+          expect(writerMocks.router.replace).not.toHaveBeenCalled()
+
+          // Subsequent explicit user choice MUST still persist (not blocked by conflict barrier).
+          const otaOption = container.querySelector('[data-test="onboarding-intent-ota"]') as HTMLButtonElement
+          otaOption.click()
+          await nextTick()
+          continueBtn.click()
+          await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({ step: 'details', intent: 'ota' }))
+        }
+        else {
+          await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.foo.bar/getting-started?conflictResume=1'))
+          expect(attempts).toBe(isRetryScenario ? 2 : 1)
+        }
+      }
+      finally {
+        app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each(['intent', 'publish_app_question'] as const)(
+    'clears retired publish intent and keeps saving for an unchanged legacy draft that already has an app_id (%s)',
+    async (step) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      writerMocks.refreshUser.mockReset()
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }))
+      writerMocks.main.user = {
+        id: `user-legacy-app-id-${step}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step,
+          intent: 'publish',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({
+          step: 'intent',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+        }))
+        expect(writerMocks.main.user.onboarding).not.toHaveProperty('intent')
+        expect(writerMocks.refreshUser).not.toHaveBeenCalled()
+
+        const builderOption = container.querySelector('[data-test="onboarding-intent-builder"]') as HTMLButtonElement
+        builderOption.click()
+        await nextTick()
+        const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
+        expect(continueBtn.disabled).toBe(false)
+        continueBtn.click()
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({
+          step: 'details',
+          intent: 'builder',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+        }))
+      }
+      finally {
+        app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each([
+    'immediate_existing_org_setup',
+    'retry_existing_org_setup',
+    'immediate_existing_org_details',
+    'retry_existing_org_details',
+  ] as const)(
+    'prevents unmount from overwriting a refreshed existing_org flow (%s)',
+    async (scenario) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      const isSetup = scenario.endsWith('_setup')
+      const isRetry = scenario.startsWith('retry_')
+      const serverOnboarding = isSetup
+        ? {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'existing_org',
+            status: 'in_progress',
+            step: 'setup',
+            intent: 'builder',
+            setup_stage: 'cli',
+            app_id: 'com.other.app',
+            app_name: 'Other',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+        : {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'existing_org',
+            status: 'in_progress',
+            step: 'details',
+            app_name: 'Other',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockResolvedValue({
+        data: { onboarding: serverOnboarding },
+        error: null,
+      })
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (isRetry && attempts === 1)
+          return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+        if ((expectedOnboarding as Record<string, unknown>).intent === 'publish')
+          return { data: null, error: null }
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-cross-flow-${scenario}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'intent',
+          intent: 'publish',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(serverOnboarding))
+        if (isSetup)
+          await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.other.app/getting-started?conflictResume=1'))
+        else
+          await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/new?mode=manual&conflictResume=1'))
+        const attemptsBeforeUnmount = attempts
+        expect(attemptsBeforeUnmount).toBe(isRetry ? 2 : 1)
+        app.unmount()
+        unmounted = true
+        await nextTick()
+        expect(attempts).toBe(attemptsBeforeUnmount)
+        expect(writerMocks.main.user.onboarding).toEqual(serverOnboarding)
+      }
+      finally {
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each(['edited_name', 'deleted_app_id'] as const)(
+    'preserves refreshed server fields during retired-intent cleanup retry (%s)',
+    async (variant) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      const refreshedOnboarding = variant === 'edited_name'
+        ? {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'pre_org',
+            status: 'in_progress',
+            step: 'intent',
+            intent: 'publish',
+            app_id: 'com.foo.bar',
+            app_name: 'Edited',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+        : {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'pre_org',
+            status: 'in_progress',
+            step: 'intent',
+            intent: 'publish',
+            app_name: 'Foo',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockResolvedValue({
+        data: { onboarding: refreshedOnboarding },
+        error: null,
+      })
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (attempts === 1 && (expectedOnboarding as Record<string, unknown>).app_name === 'Foo' && (expectedOnboarding as Record<string, unknown>).app_id === 'com.foo.bar')
+          return { data: null, error: null }
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-retired-refresh-${variant}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'intent',
+          intent: 'publish',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(attempts).toBe(2))
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).not.toHaveProperty('intent'))
+        if (variant === 'edited_name') {
+          expect(writerMocks.main.user.onboarding).toMatchObject({
+            step: 'intent',
+            app_id: 'com.foo.bar',
+            app_name: 'Edited',
+          })
+        }
+        else {
+          expect(writerMocks.main.user.onboarding).toMatchObject({
+            step: 'intent',
+            app_name: 'Foo',
+          })
+          expect(writerMocks.main.user.onboarding).not.toHaveProperty('app_id')
+        }
+        await new Promise(resolve => setTimeout(resolve, 600))
+        app.unmount()
+        unmounted = true
+        await nextTick()
+        expect(attempts).toBe(2)
+      }
+      finally {
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each(['immediate', 'retry'] as const)(
+    'does not emit passive debounce or unmount saves after adopting builder (%s)',
+    async (mode) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      const builderOnboarding = {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'intent',
+        intent: 'builder',
+        updated_at: '2026-12-14T12:01:00Z',
+      }
+      let serverState: Record<string, unknown> = {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'publish_app_question',
+        intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
+      }
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockImplementation(async () => ({
+        data: { onboarding: serverState },
+        error: null,
+      }))
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (mode === 'retry' && attempts === 1)
+          return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+        if (JSON.stringify(expectedOnboarding) !== JSON.stringify(serverState)) {
+          serverState = builderOnboarding
+          return { data: null, error: null }
+        }
+        serverState = onboarding as Record<string, unknown>
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-no-passive-${mode}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: { ...serverState },
+      }
+      // Make the first CAS miss happen against the advanced server state.
+      serverState = builderOnboarding
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(builderOnboarding))
+        const expectedAttempts = mode === 'retry' ? 2 : 1
+        expect(attempts).toBe(expectedAttempts)
+
+        // Advance server to setup during the 500ms debounce window with zero user interaction.
+        const advancedSetup = {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'setup',
+          intent: 'builder',
+          app_id: 'com.advanced.app',
+          app_name: 'Advanced',
+          updated_at: '2026-12-14T12:02:00Z',
+        }
+        serverState = advancedSetup
+        await new Promise(resolve => setTimeout(resolve, 600))
+        expect(attempts).toBe(expectedAttempts)
+        expect(serverState).toEqual(advancedSetup)
+
+        app.unmount()
+        unmounted = true
+        await nextTick()
+        expect(attempts).toBe(expectedAttempts)
+        expect(serverState).toEqual(advancedSetup)
+      }
+      finally {
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each([
+    ['immediate', 'debounce_ota'],
+    ['retry', 'debounce_ota'],
+    ['immediate', 'back_profile_unchanged'],
+    ['retry', 'back_profile_unchanged'],
+    ['immediate', 'back_profile_ota'],
+    ['retry', 'back_profile_ota'],
+  ] as const)(
+    'does not overwrite a newer server setup on unmount after a clean save (%s / %s)',
+    async (mode, action) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      writerMocks.router.push.mockClear()
+      const builderOnboarding = {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'intent',
+        intent: 'builder',
+        updated_at: '2026-12-14T12:01:00Z',
+      }
+      let serverState: Record<string, unknown> = builderOnboarding
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockImplementation(async () => ({
+        data: { onboarding: serverState },
+        error: null,
+      }))
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (mode === 'retry' && attempts === 1)
+          return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+        if (JSON.stringify(expectedOnboarding) !== JSON.stringify(serverState))
+          return { data: null, error: null }
+        serverState = onboarding as Record<string, unknown>
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-clean-unmount-${mode}-${action}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'publish_app_question',
+          intent: 'publish',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(builderOnboarding))
+        const adoptAttempts = attempts
+
+        if (action === 'debounce_ota' || action === 'back_profile_ota') {
+          const otaOption = await vi.waitFor(() => {
+            const el = container.querySelector('[data-test="onboarding-intent-ota"]') as HTMLButtonElement | null
+            expect(el).not.toBeNull()
+            return el!
+          })
+          otaOption.click()
+          await nextTick()
+        }
+
+        if (action === 'debounce_ota') {
+          await vi.waitFor(() => expect(serverState).toMatchObject({ step: 'intent', intent: 'ota' }), { timeout: 2000 })
+        }
+        else {
+          const backBtn = await vi.waitFor(() => {
+            const el = container.querySelector('[data-test="app-onboarding-back-profile"]') as HTMLButtonElement | null
+            expect(el).not.toBeNull()
+            return el!
+          })
+          backBtn.click()
+          await vi.waitFor(() => expect(writerMocks.router.push).toHaveBeenCalled())
+          expect(serverState).toMatchObject({
+            step: 'intent',
+            intent: action === 'back_profile_ota' ? 'ota' : 'builder',
+          })
+        }
+
+        expect(attempts).toBe(adoptAttempts + 1)
+        const attemptsBeforeUnmount = attempts
+
+        const advancedSetup = {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'setup',
+          intent: 'builder',
+          app_id: 'com.advanced.app',
+          app_name: 'Advanced',
+          updated_at: '2026-12-14T12:05:00Z',
+        }
+        serverState = advancedSetup
+        app.unmount()
+        unmounted = true
+        await nextTick()
+        expect(attempts).toBe(attemptsBeforeUnmount)
+        expect(serverState).toEqual(advancedSetup)
+      }
+      finally {
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.router.push.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it('still flushes a genuinely unsaved edit on unmount after adopting builder', async () => {
+    const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+    writerMocks.router.replace.mockClear()
+    const builderOnboarding = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'pre_org',
+      status: 'in_progress',
+      step: 'intent',
+      intent: 'builder',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    let serverState: Record<string, unknown> = builderOnboarding
+    writerMocks.refreshUser.mockReset().mockImplementation(async () => ({
+      data: { onboarding: serverState },
+      error: null,
+    }))
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+      if (JSON.stringify(expectedOnboarding) !== JSON.stringify(serverState))
+        return { data: null, error: null }
+      serverState = onboarding as Record<string, unknown>
+      return {
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }
+    })
+    writerMocks.main.user = {
+      id: 'user-dirty-unmount-after-adopt',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'publish_app_question',
+        intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
+      },
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    let unmounted = false
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(builderOnboarding))
+      const otaOption = await vi.waitFor(() => {
+        const el = container.querySelector('[data-test="onboarding-intent-ota"]') as HTMLButtonElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      otaOption.click()
+      await nextTick()
+      // Unmount immediately before the 500ms debounce timer fires -> MUST flush ota.
+      app.unmount()
+      unmounted = true
+      await vi.waitFor(() => expect(serverState).toMatchObject({ step: 'intent', intent: 'ota' }))
+    }
+    finally {
+      if (!unmounted)
+        app.unmount()
+      container.remove()
+      writerMocks.refreshUser.mockReset()
+      writerMocks.router.replace.mockClear()
+      writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it.each([
+    ['immediate', 'advance_to_setup'],
+    ['retry', 'advance_to_setup'],
+    ['immediate', 'revert_to_builder'],
+    ['retry', 'revert_to_builder'],
+  ] as const)(
+    'serializes exit diff check behind a deferred in-flight save (%s / %s)',
+    async (mode, outcome) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      const builderOnboarding = {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'intent',
+        intent: 'builder',
+        updated_at: '2026-12-14T12:01:00Z',
+      }
+      let serverState: Record<string, unknown> = builderOnboarding
+      let attempts = 0
+      let resolveDeferred!: (value: { data: unknown, error: null }) => void
+      let otaStarted!: () => void
+      const otaStartedPromise = new Promise<void>((resolve) => {
+        otaStarted = resolve
+      })
+      const deferredResponse = new Promise<{ data: unknown, error: null }>((resolve) => {
+        resolveDeferred = resolve
+      })
+
+      writerMocks.refreshUser.mockReset().mockImplementation(async () => ({
+        data: { onboarding: serverState },
+        error: null,
+      }))
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (mode === 'retry' && attempts === 1)
+          return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+        if (JSON.stringify(expectedOnboarding) !== JSON.stringify(serverState))
+          return { data: null, error: null }
+        const payload = onboarding as Record<string, unknown>
+        if (payload.intent === 'ota') {
+          serverState = payload
+          otaStarted()
+          return await deferredResponse
+        }
+        serverState = payload
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-deferred-unmount-${mode}-${outcome}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'publish_app_question',
+          intent: 'publish',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(builderOnboarding))
+        const otaOption = await vi.waitFor(() => {
+          const el = container.querySelector('[data-test="onboarding-intent-ota"]') as HTMLButtonElement | null
+          expect(el).not.toBeNull()
+          return el!
+        })
+        otaOption.click()
+        await nextTick()
+        await otaStartedPromise
+        const otaPayload = serverState
+        const attemptsWhenOtaCommitted = attempts
+
+        if (outcome === 'advance_to_setup') {
+          serverState = {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'pre_org',
+            status: 'in_progress',
+            step: 'setup',
+            intent: 'builder',
+            app_id: 'com.advanced.app',
+            app_name: 'Advanced',
+            updated_at: '2026-12-14T12:05:00Z',
+          }
+        }
+        else {
+          const builderOption = container.querySelector('[data-test="onboarding-intent-builder"]') as HTMLButtonElement
+          builderOption.click()
+          await nextTick()
+        }
+
+        app.unmount()
+        unmounted = true
+        resolveDeferred({
+          data: { ...writerMocks.main.user, onboarding: otaPayload },
+          error: null,
+        })
+        await new Promise(resolve => setTimeout(resolve, 25))
+
+        if (outcome === 'advance_to_setup') {
+          expect(attempts).toBe(attemptsWhenOtaCommitted)
+          expect(serverState).toMatchObject({ step: 'setup', app_id: 'com.advanced.app' })
+        }
+        else {
+          await vi.waitFor(() => expect(serverState).toMatchObject({ step: 'intent', intent: 'builder' }))
+          expect(attempts).toBe(attemptsWhenOtaCommitted + 1)
+        }
+      }
+      finally {
+        resolveDeferred({
+          data: { ...writerMocks.main.user, onboarding: serverState },
+          error: null,
+        })
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each(['immediate', 'retry'] as const)(
+    'routes a refreshed completed record to /apps without writing (%s)',
+    async (mode) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      const completedOnboarding = {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'completed',
+        step: 'setup',
+        app_id: 'com.done.app',
+        completed_at: '2026-12-14T12:02:00Z',
+        updated_at: '2026-12-14T12:02:00Z',
+      }
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockResolvedValue({
+        data: { onboarding: completedOnboarding },
+        error: null,
+      })
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (mode === 'retry' && attempts === 1)
+          return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+        if ((expectedOnboarding as Record<string, unknown>).intent === 'publish')
+          return { data: null, error: null }
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-completed-conflict-${mode}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'publish_app_question',
+          intent: 'publish',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(completedOnboarding))
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps?conflictResume=1'))
+        const attemptsBeforeUnmount = attempts
+        expect(attemptsBeforeUnmount).toBe(mode === 'retry' ? 2 : 1)
+        app.unmount()
+        unmounted = true
+        await nextTick()
+        expect(attempts).toBe(attemptsBeforeUnmount)
+      }
+      finally {
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each(['immediate', 'retry'] as const)(
+    'renders actionable recovery instead of a permanent spinner when a guard redirects back (%s)',
+    async (mode) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const previousCurrentRoute = (writerMocks.router as { currentRoute?: unknown }).currentRoute
+      const previousReplaceImpl = writerMocks.router.replace.getMockImplementation()
+      const currentRoute = ref({ path: '/onboarding/app', query: {} as Record<string, string> })
+      ;(writerMocks.router as { currentRoute?: unknown }).currentRoute = currentRoute
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear().mockImplementation(async (target: unknown) => {
+        if (target === '/app/new?mode=manual&conflictResume=1')
+          currentRoute.value = { path: '/onboarding/app', query: { to: '/app/new?mode=manual&conflictResume=1' } }
+        return undefined
+      })
+      const existingOrgDetails = {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'existing_org',
+        status: 'in_progress',
+        step: 'details',
+        app_name: 'Other',
+        updated_at: '2026-12-14T12:01:00Z',
+      }
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockResolvedValue({
+        data: { onboarding: existingOrgDetails },
+        error: null,
+      })
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if (mode === 'retry' && attempts === 1)
+          return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+        if ((expectedOnboarding as Record<string, unknown>).intent === 'publish')
+          return { data: null, error: null }
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-guard-bounce-${mode}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'intent',
+          intent: 'publish',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/new?mode=manual&conflictResume=1'))
+        await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull())
+        const retryButton = container.querySelector('[data-test="onboarding-conflict-recovery-retry"]') as HTMLButtonElement | null
+        const appsButton = container.querySelector('[data-test="onboarding-conflict-recovery-apps"]') as HTMLButtonElement | null
+        expect(retryButton).not.toBeNull()
+        expect(appsButton).not.toBeNull()
+        expect(container.querySelector('.animate-spin')).toBeNull()
+        const attemptsBeforeUnmount = attempts
+        expect(attemptsBeforeUnmount).toBe(mode === 'retry' ? 2 : 1)
+        retryButton!.click()
+        await vi.waitFor(() => expect(writerMocks.router.replace.mock.calls.filter(call => call[0] === '/app/new?mode=manual&conflictResume=1')).toHaveLength(2))
+        await nextTick()
+        expect(container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull()
+        expect(container.querySelector('[data-test="onboarding-intent-ota"]')).toBeNull()
+        appsButton!.click()
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps?conflictResume=1'))
+        expect(attempts).toBe(attemptsBeforeUnmount)
+        app.unmount()
+        unmounted = true
+        await nextTick()
+        expect(attempts).toBe(attemptsBeforeUnmount)
+        expect(writerMocks.main.user.onboarding).toEqual(existingOrgDetails)
+      }
+      finally {
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockReset()
+        if (previousReplaceImpl)
+          writerMocks.router.replace.mockImplementation(previousReplaceImpl)
+        else
+          writerMocks.router.replace.mockImplementation(async (..._args: unknown[]) => undefined)
+        ;(writerMocks.router as { currentRoute?: unknown }).currentRoute = previousCurrentRoute
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it('hydrates existing_org draft on /app/new?mode=manual&conflictResume=1 without passive writes until edit, while keeping ordinary /app/new blank', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const previousOrg = writerMocks.organization.currentOrganization
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const savedExistingOrg = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'existing_org',
+      status: 'in_progress',
+      step: 'details',
+      details_step: 'name',
+      app_name: 'Other',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    let attempts = 0
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+      attempts += 1
+      return {
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }
+    })
+    writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
+    writerMocks.main.user = {
+      id: 'user-conflict-resume-existing-org',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: savedExistingOrg,
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    // 1. Conflict-handoff mount preserves app_name with zero passive writes.
+    writerMocks.route.query = { mode: 'manual', conflictResume: '1' }
+    const container1 = document.createElement('div')
+    const app1 = createApp(AppOnboardingFlow, { onboarding: true, preOrg: false })
+    app1.config.warnHandler = () => undefined
+    try {
+      app1.mount(container1)
+      const nameInput = await vi.waitFor(() => {
+        const el = container1.querySelector('[data-test="app-onboarding-name"]') as HTMLInputElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      expect(nameInput.value).toBe('Other')
+      await new Promise(resolve => setTimeout(resolve, 600))
+      expect(attempts).toBe(0)
+      app1.unmount()
+      await nextTick()
+      expect(attempts).toBe(0)
+      expect(writerMocks.main.user.onboarding).toEqual(savedExistingOrg)
+    }
+    finally {
+      app1.unmount()
+      container1.remove()
+    }
+
+    // 2. Editing after conflict-handoff hydration persists the user's change on unmount.
+    const container2 = document.createElement('div')
+    const app2 = createApp(AppOnboardingFlow, { onboarding: true, preOrg: false })
+    app2.config.warnHandler = () => undefined
+    try {
+      app2.mount(container2)
+      const nameInput = await vi.waitFor(() => {
+        const el = container2.querySelector('[data-test="app-onboarding-name"]') as HTMLInputElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      expect(nameInput.value).toBe('Other')
+      nameInput.value = 'Edited Other'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      app2.unmount()
+      await vi.waitFor(() => expect(attempts).toBe(1))
+      expect(writerMocks.main.user.onboarding).toMatchObject({ app_name: 'Edited Other' })
+    }
+    finally {
+      app2.unmount()
+      container2.remove()
+    }
+
+    // 3. Ordinary /app/new still starts with a blank app name.
+    writerMocks.route.query = {}
+    writerMocks.main.user = {
+      ...writerMocks.main.user,
+      onboarding: savedExistingOrg,
+    }
+    const container3 = document.createElement('div')
+    const app3 = createApp(AppOnboardingFlow, { onboarding: true, preOrg: false })
+    app3.config.warnHandler = () => undefined
+    try {
+      app3.mount(container3)
+      const nameInput = await vi.waitFor(() => {
+        const el = container3.querySelector('[data-test="app-onboarding-name"]') as HTMLInputElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      expect(nameInput.value).toBe('')
+    }
+    finally {
+      app3.unmount()
+      container3.remove()
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.organization.currentOrganization = previousOrg
+      writerMocks.main.user = previousUser
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('hydrates pre_org draft on /onboarding/app?conflictResume=1 without resume dialog or passive writes', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const savedPreOrg = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'pre_org',
+      status: 'in_progress',
+      step: 'details',
+      details_step: 'name',
+      intent: 'builder',
+      app_name: 'PreOrgApp',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    let attempts = 0
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+      attempts += 1
+      return {
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }
+    })
+    writerMocks.route.query = { conflictResume: '1' }
+    writerMocks.main.user = {
+      id: 'user-conflict-resume-pre-org',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: savedPreOrg,
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      const nameInput = await vi.waitFor(() => {
+        const el = container.querySelector('[data-test="app-onboarding-name"]') as HTMLInputElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      expect(nameInput.value).toBe('PreOrgApp')
+      expect(writerMocks.dialog.openDialog).not.toHaveBeenCalled()
+      await new Promise(resolve => setTimeout(resolve, 600))
+      expect(attempts).toBe(0)
+      app.unmount()
+      await nextTick()
+      expect(attempts).toBe(0)
+      expect(writerMocks.main.user.onboarding).toEqual(savedPreOrg)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.main.user = previousUser
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('skips redundant mount save after first-attempt retired-intent cleanup succeeds while response is held', async () => {
+    const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+    let attempts = 0
+    let serverState: Record<string, unknown> = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'pre_org',
+      status: 'in_progress',
+      step: 'publish_app_question',
+      intent: 'publish',
+      updated_at: '2026-12-14T12:00:00Z',
+    }
+    let cleanupPayload: Record<string, unknown> | null = null
+    let signalCleanupStarted!: () => void
+    const cleanupStartedPromise = new Promise<void>((resolve) => {
+      signalCleanupStarted = resolve
+    })
+    let releaseCleanupResponse!: (value: { data: unknown, error: unknown }) => void
+    const cleanupResponsePromise = new Promise<{ data: unknown, error: unknown }>((resolve) => {
+      releaseCleanupResponse = resolve
+    })
+    writerMocks.refreshUser.mockReset().mockImplementation(async () => ({
+      data: { onboarding: serverState },
+      error: null,
+    }))
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+      attempts += 1
+      if (JSON.stringify(expectedOnboarding) !== JSON.stringify(serverState))
+        return { data: null, error: null }
+      serverState = onboarding as Record<string, unknown>
+      if (attempts === 1) {
+        cleanupPayload = serverState
+        signalCleanupStarted()
+        return cleanupResponsePromise
+      }
+      return {
+        data: { ...writerMocks.main.user, onboarding: serverState },
+        error: null,
+      }
+    })
+    writerMocks.main.user = {
+      id: 'user-held-cleanup-response',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: serverState,
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    let unmounted = false
+    try {
+      app.mount(container)
+      await cleanupStartedPromise
+      serverState = {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'setup',
+        intent: 'builder',
+        app_id: 'com.advanced.app',
+        app_name: 'Advanced',
+        updated_at: '2026-12-14T12:05:00Z',
+      }
+      releaseCleanupResponse({
+        data: { ...writerMocks.main.user, onboarding: cleanupPayload },
+        error: null,
+      })
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(attempts).toBe(1)
+      app.unmount()
+      unmounted = true
+      await nextTick()
+      expect(attempts).toBe(1)
+      expect(serverState).toMatchObject({ step: 'setup', app_id: 'com.advanced.app' })
+    }
+    finally {
+      releaseCleanupResponse({
+        data: { ...writerMocks.main.user, onboarding: serverState },
+        error: null,
+      })
+      if (!unmounted)
+        app.unmount()
+      container.remove()
+      writerMocks.refreshUser.mockReset()
+      writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it.each(['install', 'choice'] as const)(
+    'routes legacy existing_org %s records with app_id to Getting started on retired-intent conflict',
+    async (step) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      const legacyOnboarding = step === 'install'
+        ? {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'existing_org',
+            status: 'in_progress',
+            step: 'install',
+            final_step: 'install',
+            setup_stage: 'cli',
+            app_id: 'com.legacy.app',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+        : {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'existing_org',
+            status: 'in_progress',
+            step: 'choice',
+            app_id: 'com.legacy.app',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+      let attempts = 0
+      writerMocks.refreshUser.mockReset().mockResolvedValue({
+        data: { onboarding: legacyOnboarding },
+        error: null,
+      })
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+        attempts += 1
+        if ((expectedOnboarding as Record<string, unknown>).intent === 'publish')
+          return { data: null, error: null }
+        return {
+          data: { ...writerMocks.main.user, onboarding },
+          error: null,
+        }
+      })
+      writerMocks.main.user = {
+        id: `user-legacy-${step}-conflict`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'publish_app_question',
+          intent: 'publish',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      let unmounted = false
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(legacyOnboarding))
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.legacy.app/getting-started?conflictResume=1'))
+        expect(writerMocks.router.replace).not.toHaveBeenCalledWith('/app/new?mode=manual&conflictResume=1')
+        const attemptsBeforeUnmount = attempts
+        expect(attemptsBeforeUnmount).toBe(1)
+        app.unmount()
+        unmounted = true
+        await nextTick()
+        expect(attempts).toBe(attemptsBeforeUnmount)
+        expect(writerMocks.main.user.onboarding).toEqual(legacyOnboarding)
+      }
+      finally {
+        if (!unmounted)
+          app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each(['install', 'choice'] as const)(
+    'redirects direct /app/new?mode=manual&conflictResume=1 with legacy existing_org %s and app_id to Getting started without writing',
+    async (step) => {
+      const previousUser = writerMocks.main.user
+      const previousRouteQuery = writerMocks.route.query
+      const previousOrg = writerMocks.organization.currentOrganization
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      const legacyOnboarding = step === 'install'
+        ? {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'existing_org',
+            status: 'in_progress',
+            step: 'install',
+            final_step: 'install',
+            setup_stage: 'cli',
+            app_id: 'com.legacy.app',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+        : {
+            version: 6,
+            profile_completed_at: '2026-12-14T12:00:00Z',
+            flow: 'existing_org',
+            status: 'in_progress',
+            step: 'choice',
+            app_id: 'com.legacy.app',
+            updated_at: '2026-12-14T12:01:00Z',
+          }
+      let attempts = 0
+      writerMocks.router.replace.mockClear()
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+        attempts += 1
+        return { data: { ...writerMocks.main.user, onboarding }, error: null }
+      })
+      writerMocks.route.query = { mode: 'manual', conflictResume: '1' }
+      writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
+      writerMocks.main.user = {
+        id: `user-direct-legacy-${step}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: legacyOnboarding,
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: false })
+      app.config.warnHandler = () => undefined
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.legacy.app/getting-started?conflictResume=1'))
+        app.unmount()
+        await nextTick()
+        expect(attempts).toBe(0)
+        expect(writerMocks.main.user.onboarding).toEqual(legacyOnboarding)
+      }
+      finally {
+        app.unmount()
+        container.remove()
+        writerMocks.router.replace.mockClear()
+        writerMocks.route.query = previousRouteQuery
+        writerMocks.organization.currentOrganization = previousOrg
+        writerMocks.main.user = previousUser
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it('redirects stale /app/new?mode=manual&conflictResume=1 to /onboarding/app?conflictResume=1 without writing when onboarding moved to pre_org', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const previousOrg = writerMocks.organization.currentOrganization
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const preOrgProgress = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'pre_org',
+      status: 'in_progress',
+      step: 'organization',
+      intent: 'builder',
+      org_name: 'NewOrg',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    let attempts = 0
+    writerMocks.router.replace.mockClear()
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+      attempts += 1
+      return { data: { ...writerMocks.main.user, onboarding }, error: null }
+    })
+    writerMocks.route.query = { mode: 'manual', conflictResume: '1' }
+    writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
+    writerMocks.main.user = {
+      id: 'user-stale-existing-org-url',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: preOrgProgress,
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: false })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/onboarding/app?conflictResume=1'))
+      app.unmount()
+      await nextTick()
+      expect(attempts).toBe(0)
+      expect(writerMocks.main.user.onboarding).toEqual(preOrgProgress)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.router.replace.mockClear()
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.organization.currentOrganization = previousOrg
+      writerMocks.main.user = previousUser
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('redirects stale /onboarding/app?conflictResume=1 to /app/new?mode=manual&conflictResume=1 without writing when onboarding moved to existing_org', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const existingOrgProgress = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'existing_org',
+      status: 'in_progress',
+      step: 'details',
+      app_name: 'Other',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    let attempts = 0
+    writerMocks.router.replace.mockClear()
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+      attempts += 1
+      return { data: { ...writerMocks.main.user, onboarding }, error: null }
+    })
+    writerMocks.route.query = { conflictResume: '1' }
+    writerMocks.main.user = {
+      id: 'user-stale-pre-org-url',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: existingOrgProgress,
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/new?mode=manual&conflictResume=1'))
+      app.unmount()
+      await nextTick()
+      expect(attempts).toBe(0)
+      expect(writerMocks.main.user.onboarding).toEqual(existingOrgProgress)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.router.replace.mockClear()
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.main.user = previousUser
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('recomputes target route on Retry after a guard bounce when onboarding changes flow', async () => {
+    const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
+    const previousCurrentRoute = (writerMocks.router as { currentRoute?: unknown }).currentRoute
+    const previousReplaceImpl = writerMocks.router.replace.getMockImplementation()
+    const currentRoute = ref({ path: '/onboarding/app', query: {} as Record<string, string> })
+    ;(writerMocks.router as { currentRoute?: unknown }).currentRoute = currentRoute
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+    writerMocks.router.replace.mockClear().mockImplementation(async (target: unknown) => {
+      if (target === '/app/new?mode=manual&conflictResume=1')
+        currentRoute.value = { path: '/onboarding/app', query: { to: '/app/new?mode=manual&conflictResume=1' } }
+      return undefined
+    })
+    const existingOrgDetails = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'existing_org',
+      status: 'in_progress',
+      step: 'details',
+      app_name: 'Other',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    const updatedPreOrg = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'pre_org',
+      status: 'in_progress',
+      step: 'organization',
+      intent: 'builder',
+      org_name: 'NewOrg',
+      updated_at: '2026-12-14T12:02:00Z',
+    }
+    let attempts = 0
+    writerMocks.refreshUser.mockReset().mockResolvedValue({
+      data: { onboarding: existingOrgDetails },
+      error: null,
+    })
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+      attempts += 1
+      if ((expectedOnboarding as Record<string, unknown>).intent === 'publish')
+        return { data: null, error: null }
+      return {
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }
+    })
+    writerMocks.main.user = {
+      id: 'user-retry-flow-change',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'publish_app_question',
+        intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
+      },
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    let unmounted = false
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/new?mode=manual&conflictResume=1'))
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-conflict-recovery-retry"]')).not.toBeNull())
+      const retryButton = container.querySelector('[data-test="onboarding-conflict-recovery-retry"]') as HTMLButtonElement
+      writerMocks.main.user = { ...writerMocks.main.user, onboarding: updatedPreOrg }
+      retryButton.click()
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps?conflictResume=1'))
+      expect(writerMocks.router.replace.mock.calls.filter(call => call[0] === '/app/new?mode=manual&conflictResume=1')).toHaveLength(1)
+      expect(attempts).toBe(1)
+      app.unmount()
+      unmounted = true
+      await nextTick()
+      expect(attempts).toBe(1)
+      expect(writerMocks.main.user.onboarding).toEqual(updatedPreOrg)
+    }
+    finally {
+      if (!unmounted)
+        app.unmount()
+      container.remove()
+      writerMocks.refreshUser.mockReset()
+      writerMocks.router.replace.mockReset()
+      if (previousReplaceImpl)
+        writerMocks.router.replace.mockImplementation(previousReplaceImpl)
+      else
+        writerMocks.router.replace.mockImplementation(async (..._args: unknown[]) => undefined)
+      ;(writerMocks.router as { currentRoute?: unknown }).currentRoute = previousCurrentRoute
+      writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('renders actionable recovery when pre-org setup redirect is blocked on /onboarding/app?conflictResume=1', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const previousReplaceImpl = writerMocks.router.replace.getMockImplementation()
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const setupProgress = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'pre_org',
+      status: 'in_progress',
+      step: 'setup',
+      final_step: 'setup',
+      setup_stage: 'cli',
+      app_id: 'com.blocked.app',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    let attempts = 0
+    writerMocks.router.replace.mockClear().mockImplementation(async (..._args: unknown[]) => ({ type: 16 }))
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+      attempts += 1
+      return { data: { ...writerMocks.main.user, onboarding }, error: null }
+    })
+    writerMocks.route.query = { conflictResume: '1' }
+    writerMocks.main.user = {
+      id: 'user-blocked-pre-org-setup',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: setupProgress,
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.blocked.app/getting-started?conflictResume=1'))
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull())
+      expect(container.querySelector('.animate-spin')).toBeNull()
+      app.unmount()
+      await nextTick()
+      expect(attempts).toBe(0)
+      expect(writerMocks.main.user.onboarding).toEqual(setupProgress)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.router.replace.mockReset()
+      if (previousReplaceImpl)
+        writerMocks.router.replace.mockImplementation(previousReplaceImpl)
+      else
+        writerMocks.router.replace.mockImplementation(async (..._args: unknown[]) => undefined)
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.main.user = previousUser
       if (matchMediaDescriptor)
         Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
       else

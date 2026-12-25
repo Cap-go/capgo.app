@@ -5,8 +5,8 @@ const mocks = vi.hoisted(() => ({
   query: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/queries.generated.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/queries.generated.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/queries.generated.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/queries.generated.ts')>()
   return {
     ...original,
     getVersionManifestRows: {
@@ -16,7 +16,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/queries.generated.ts', as
   }
 })
 
-const { requestManifestEntriesPostgres } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+const { requestManifestEntriesPostgres } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
 
 afterEach(() => {
   vi.clearAllMocks()

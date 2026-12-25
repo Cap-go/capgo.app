@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors, getPasswordUtf8ByteLength } from '../supabase/functions/_backend/utils/password_policy.ts'
+import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors, getPasswordUtf8ByteLength } from '../backend/functions/_backend/utils/password_policy.ts'
 
 describe('password policy utils', () => {
   it.concurrent('measures UTF-8 password length in bytes', () => {

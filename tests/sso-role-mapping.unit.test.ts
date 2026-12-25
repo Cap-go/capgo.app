@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { mappedAttributes, parseStoredRoleMapping, readAttributeValues, resolveSsoAccess, roleMappingSchema, ssoAttributeClaimKey } from '../supabase/functions/_backend/private/sso/role-mapping.ts'
+import { mappedAttributes, parseStoredRoleMapping, readAttributeValues, resolveSsoAccess, roleMappingSchema, ssoAttributeClaimKey } from '../backend/functions/_backend/private/sso/role-mapping.ts'
 
 const ADMINS_GROUP = '00000000-0000-4000-8000-000000000001'
 const APP_A = '00000000-0000-4000-8000-00000000000a'

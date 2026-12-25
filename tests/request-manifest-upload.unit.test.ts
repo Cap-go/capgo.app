@@ -13,8 +13,8 @@ const mocks = vi.hoisted(() => ({
   versionRows: [] as Array<Record<string, unknown>>,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/hono_middleware.ts')>()
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/hono_middleware.ts')>()
   return {
     ...actual,
     middlewareKey: vi.fn(() => async (c: any, next: () => Promise<void>) => {
@@ -31,8 +31,8 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (import
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   return {
     ...actual,
     closeClient: mocks.closeClient,
@@ -41,22 +41,22 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg_files.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_files.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_files.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_files.ts')>()
   return { ...actual, getAppPlanStatePg: mocks.getAppPlanStatePg }
 })
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/rbac.ts')>()
+vi.mock('../backend/functions/_backend/utils/rbac.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/rbac.ts')>()
   return { ...actual, checkPermissionPg: mocks.checkPermissionPg }
 })
 
-vi.mock('../supabase/functions/_backend/utils/s3.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/s3.ts')>()
+vi.mock('../backend/functions/_backend/utils/s3.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/s3.ts')>()
   return { ...actual, s3: { ...actual.s3, statObject: mocks.statObject } }
 })
 
-const { verifyManifestSizeReceipts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+const { verifyManifestSizeReceipts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
 const { default: apiWorker } = await import('../cloudflare_workers/api/index.ts')
 
 function validRequestBody() {

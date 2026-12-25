@@ -1,4 +1,4 @@
-import type { ResolvedSignupAttribution } from '../../supabase/functions/shared/signup-attribution.ts'
+import type { ResolvedSignupAttribution } from '../../backend/functions/shared/signup-attribution.ts'
 import type { User } from '~/services/consoleClient'
 import {
   CAPGO_ATTRIBUTION_COOKIE_MAX_AGE_SECONDS,
@@ -17,7 +17,7 @@ import {
   serializeCapgoAttributionCookie,
   signupAttributionEventTags,
   signupAttributionToPostHogSetOnce,
-} from '../../supabase/functions/shared/signup-attribution.ts'
+} from '../../backend/functions/shared/signup-attribution.ts'
 
 function readCookieValue(name: string): string | null {
   if (typeof document === 'undefined')

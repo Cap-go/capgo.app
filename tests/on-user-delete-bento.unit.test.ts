@@ -21,35 +21,35 @@ const {
   ) => Promise<boolean | undefined>>(async () => true),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
   trackBentoEvent: vi.fn(),
   unsubscribeBento: unsubscribeBentoMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_storage.ts', () => ({
   removeImageFolder: vi.fn(async () => 0),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   cancelSubscription: cancelSubscriptionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQueryMock(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 
-const { app } = await import('../supabase/functions/_backend/triggers/on_user_delete.ts')
-const { BENTO_DELETED_USER_OPERATION_TIMEOUT_MS } = await import('../supabase/functions/_backend/utils/bento_first_org.ts')
+const { app } = await import('../backend/functions/_backend/triggers/on_user_delete.ts')
+const { BENTO_DELETED_USER_OPERATION_TIMEOUT_MS } = await import('../backend/functions/_backend/utils/bento_first_org.ts')
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 

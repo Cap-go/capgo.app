@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { __rolloutAutoPauseTestUtils__ } from '../supabase/functions/_backend/triggers/cron_rollout_auto_pause.ts'
+import { __rolloutAutoPauseTestUtils__ } from '../backend/functions/_backend/triggers/cron_rollout_auto_pause.ts'
 import { executeSQL, getPostgresClient, ORG_ID, resetAndSeedAppData, resetAppData, USER_ID } from './test-utils.ts'
 
 // The auto-pause cron takes the channels with the oldest of (last check, last

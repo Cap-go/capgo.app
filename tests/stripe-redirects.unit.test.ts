@@ -31,7 +31,7 @@ vi.mock('stripe', () => {
   return { default: MockStripe }
 })
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   supabaseAdmin: mockedSupabaseAdmin,
 }))
 
@@ -102,8 +102,8 @@ async function replayOnSupabaseAdmin(text: string, values: readonly unknown[] = 
   throw new Error(`unexpected query ${text}`)
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(),
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
     mockPgClient(async (text, values) => ({ rows: await replayOnSupabaseAdmin(text, values) })),
   ),
@@ -197,7 +197,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createCheckout(
       createContext(),
       'cus_123',
@@ -236,7 +236,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const response = await createCheckout(
       createContext(),
       'cus_123',
@@ -266,7 +266,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createPortal } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createPortal } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createPortal(createContext(), 'cus_123', '/app/usage')
 
     expect(result.url).toBe('https://pay.capgo.test/p/session')
@@ -288,7 +288,7 @@ describe('stripe redirect URL allowlist', () => {
       } as any
     } as any)
 
-    const { createPortal } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createPortal } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createPortal(createContext(), 'cus_123', '/app/usage')
 
     expect(result.url).toBe('')
@@ -307,7 +307,7 @@ describe('stripe redirect URL allowlist', () => {
       subscriptions: { list: () => [] },
     }
     vi.mocked(Stripe).mockImplementation(function () { return stripe } as any)
-    const { cancelSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { cancelSubscription } = await import('../backend/functions/_backend/utils/stripe.ts')
     await expect(cancelSubscription(createContext(), 'cus_delete')).resolves.toBe(true)
     expect(vi.mocked(Stripe).mock.calls.at(-1)?.[0]).toBe(account === 'us' ? 'sk_test_us' : 'sk_test_123')
     expect(cancel).toHaveBeenCalledExactlyOnceWith('future', { invoice_now: false, prorate: false }, expect.anything())
@@ -324,8 +324,8 @@ describe('stripe redirect URL allowlist', () => {
       } as any
     } as any)
 
-    const { createPortal, createCheckout, cancelSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
-    const { BillingAccountUnavailableError } = await import('../supabase/functions/_backend/utils/stripe_billing.ts')
+    const { createPortal, createCheckout, cancelSubscription } = await import('../backend/functions/_backend/utils/stripe.ts')
+    const { BillingAccountUnavailableError } = await import('../backend/functions/_backend/utils/stripe_billing.ts')
 
     const portalError = await createPortal(createContext(), 'cus_us', '/app/usage').catch(error => error)
     expect(portalError.cause).toMatchObject({ error: 'billing_account_unavailable' })
@@ -349,7 +349,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createPortal } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createPortal } = await import('../backend/functions/_backend/utils/stripe.ts')
     const response = await createPortal(createContext(), 'cus_123', 'https://example.com/phishing').catch(error => error)
 
     expect(response).toBeInstanceOf(Error)
@@ -379,7 +379,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createCheckout(
       createContext(),
       'cus_123',
@@ -429,7 +429,7 @@ describe('stripe redirect URL allowlist', () => {
       }
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createCheckout(createContext(), 'cus_123', 'month', 'prod_test', '/app/success', '/app/cancel', { embedded: true })
 
     expect(result).toEqual({ url: null, clientSecret: 'cs_test_123_secret', publishableKey: 'pk_test_123', sessionId: 'cs_test_123' })
@@ -456,7 +456,7 @@ describe('stripe redirect URL allowlist', () => {
       }
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const checkout = (currency?: string, country = 'FR') => createCheckout(createContext(country), 'cus_123', 'month', 'prod_test', '/app/success', '/app/cancel', { currency })
 
     await checkout('EUR')
@@ -488,7 +488,7 @@ describe('stripe redirect URL allowlist', () => {
       }
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createCheckout(createContext(), 'cus_123', 'month', 'prod_test', '/app/success', '/app/cancel', { embedded: true })
 
     expect(result).toEqual({ url: 'https://pay.capgo.test/p/pay' })
@@ -502,7 +502,7 @@ describe('stripe redirect URL allowlist', () => {
       return { prices: { list: vi.fn().mockResolvedValue({ data: createPriceList('year') }), retrieve: mocks.retrievePrice }, customers: mocks.customers, subscriptions: { list: vi.fn().mockResolvedValue({ data: [], has_more: false }) },
       checkout: { sessions: { create: createSession } } }
     } as any)
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await expect(createCheckout(createContext(), 'cus_123', 'year', 'prod_test', '/app/success', '/app/cancel', { currency: 'ars' })).rejects.toMatchObject({ cause: { error: 'checkout_amount_limit', moreInfo: { currency: 'ars', canSwitchToUsd: locked === null } } })
     expect(createSession).toHaveBeenCalledTimes(1)
   })
@@ -519,7 +519,7 @@ describe('stripe redirect URL allowlist', () => {
       }
     } as any)
 
-    const { createOneTimeCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createOneTimeCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createOneTimeCheckout(createContext(), 'cus_123', 'prod_credit', 50, '/settings/organization/credits?creditCheckout=success&session_id={CHECKOUT_SESSION_ID}', '/settings/organization/credits', 'org_123', undefined, undefined, true)
 
     expect(result.clientSecret).toBe('cs_test_456_secret')
@@ -547,7 +547,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const response = await createCheckout(
       createContext(),
       'cus_123',
@@ -582,7 +582,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createOneTimeCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createOneTimeCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const response = await createOneTimeCheckout(
       createContext(),
       'cus_123',
@@ -609,7 +609,7 @@ describe('stripe redirect URL allowlist', () => {
       checkout: { sessions: {} } }
     } as any)
 
-    const { getStripe } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { getStripe } = await import('../backend/functions/_backend/utils/stripe.ts')
     getStripe(createContext())
 
     expect(Stripe).toHaveBeenCalledWith(secretKey, expect.objectContaining({ host, port, protocol: 'http' }))
@@ -624,7 +624,7 @@ describe('stripe redirect URL allowlist', () => {
     mockedEnv.STRIPE_SECRET_KEY = secretKey
     mockedEnv.ENV = envName
 
-    const { getStripe } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { getStripe } = await import('../backend/functions/_backend/utils/stripe.ts')
     expect(() => getStripe(createContext())).toThrow(message)
   })
 
@@ -645,7 +645,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { getCreditCheckoutDetails } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { getCreditCheckoutDetails } = await import('../backend/functions/_backend/utils/stripe.ts')
     const details = await getCreditCheckoutDetails(
       createContext(),
       {
@@ -697,7 +697,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createOneTimeCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createOneTimeCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createOneTimeCheckout(
       createContext(),
       'cus_123',
@@ -801,7 +801,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createCheckout(
       createContext(),
       'cus_123',
@@ -864,7 +864,7 @@ describe('stripe redirect URL allowlist', () => {
       checkout: { sessions: { create: createSession } } }
     } as any)
 
-    const { createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createCheckout(createContext(country), 'cus_123', 'month', 'prod_test', '/app/success', '/app/cancel', { currency, ...options })
 
     expect(mocks.retrievePrice).toHaveBeenCalledWith(expectedPrice, expect.anything())
@@ -887,7 +887,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { updateCustomerEmail } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { updateCustomerEmail } = await import('../backend/functions/_backend/utils/stripe.ts')
     await updateCustomerEmail(createContext(), 'cus_123', 'billing@capgo.app')
 
     expect(updateCustomer).toHaveBeenCalledWith('cus_123', {
@@ -910,7 +910,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { updateCustomerOrganizationName } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { updateCustomerOrganizationName } = await import('../backend/functions/_backend/utils/stripe.ts')
     await updateCustomerOrganizationName(createContext(), 'cus_123', 'Capgo Org')
 
     expect(updateCustomer).toHaveBeenCalledWith('cus_123', {
@@ -964,7 +964,7 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createBankTransferSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription } = await import('../backend/functions/_backend/utils/stripe.ts')
     const result = await createBankTransferSubscription(createContext(), 'cus_123', 'prod_test')
 
     expect(result).toEqual({ url: 'https://pay.stripe.com/invoice/in_bank', bankTransfer: 'invoice' })
@@ -1002,13 +1002,13 @@ describe('stripe redirect URL allowlist', () => {
       return stripeClient
     } as any)
 
-    const { createBankTransferSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription } = await import('../backend/functions/_backend/utils/stripe.ts')
     await expect(createBankTransferSubscription(createContext(), 'cus_123', 'prod_test')).rejects.toThrow('already completed')
     expect(create).not.toHaveBeenCalled()
   })
 
   it('treats Stripe rate-limit errors as deterministic customer update failures', async () => {
-    const { isDeterministicStripeCustomerUpdateError } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { isDeterministicStripeCustomerUpdateError } = await import('../backend/functions/_backend/utils/stripe.ts')
     const rateLimitError = new Stripe.errors.StripeRateLimitError({ message: 'rate limited' } as any)
 
     expect(isDeterministicStripeCustomerUpdateError(rateLimitError)).toBe(true)

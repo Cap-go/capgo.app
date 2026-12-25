@@ -1,7 +1,7 @@
 import type { Database } from 'tinbase'
-import type { HttpDispatchRow } from '../supabase/functions/_backend/utils/http_dispatch.ts'
+import type { HttpDispatchRow } from '../backend/functions/_backend/utils/http_dispatch.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { HTTP_DISPATCH_CLAIM_SQL } from '../supabase/functions/_backend/utils/http_dispatch.ts'
+import { HTTP_DISPATCH_CLAIM_SQL } from '../backend/functions/_backend/utils/http_dispatch.ts'
 import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 // 20261214152058_drop_queue_do_targets: every queue runs on its Queue Durable

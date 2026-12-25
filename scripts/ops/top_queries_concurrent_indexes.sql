@@ -1,4 +1,4 @@
--- Zero-downtime production index rollout for migration 20261222220000_optimize_top_postgres_queries.sql.
+-- Zero-downtime production index rollout for migration 20261225120000_optimize_top_postgres_queries.sql.
 -- That migration skips building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --

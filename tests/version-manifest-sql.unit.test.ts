@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { completeVersionManifest } from '../supabase/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
+import { completeVersionManifest } from '../backend/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
 
 const row = (name: string, expected: number) => ({ file_name: name, file_hash: `${name}-hash`, s3_path: `orgs/o/apps/a/delta/${name}`, expected })
 

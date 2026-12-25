@@ -1,9 +1,9 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../../../supabase/functions/_backend/utils/hono.ts'
-import type { PgQueryClient } from '../../../supabase/functions/_backend/utils/pg.ts'
-import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
-import { closeClient, getPgClient, withPgTransaction } from '../../../supabase/functions/_backend/utils/pg.ts'
-import { getEnv, trimTrailingSlashes } from '../../../supabase/functions/_backend/utils/utils.ts'
+import type { MiddlewareKeyVariables } from '../../../backend/functions/_backend/utils/hono.ts'
+import type { PgQueryClient } from '../../../backend/functions/_backend/utils/pg.ts'
+import { cloudlog } from '../../../backend/functions/_backend/utils/logging.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../../../backend/functions/_backend/utils/pg.ts'
+import { getEnv, trimTrailingSlashes } from '../../../backend/functions/_backend/utils/utils.ts'
 import { renderOrgInvitationEmail } from '../email_templates/org_invite.ts'
 import { isRecipientSuppressedError, sendCloudflareEmail } from '../email_templates/send.ts'
 import {
@@ -39,6 +39,7 @@ export async function selectOrgInvitation(client: PgQueryClient, invitationId: s
     return undefined
   return {
     ...row,
+    org_name: row.org_name.trim() || 'Unnamed team',
     org_user_id: row.org_user_id === null ? null : String(row.org_user_id),
     email: row.email ?? '',
     is_pending: Boolean(row.is_pending),

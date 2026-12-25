@@ -1,9 +1,9 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../../../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../../../backend/functions/_backend/utils/hono.ts'
 import type { EmailContent } from './render.ts'
-import { quickError } from '../../../supabase/functions/_backend/utils/hono.ts'
-import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
-import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
+import { quickError } from '../../../backend/functions/_backend/utils/hono.ts'
+import { cloudlog } from '../../../backend/functions/_backend/utils/logging.ts'
+import { getEnv } from '../../../backend/functions/_backend/utils/utils.ts'
 import { isSmtpConfigured, sendSmtpEmail } from './smtp.ts'
 
 const DEFAULT_EMAIL_FROM = 'noreply@capgo.app'

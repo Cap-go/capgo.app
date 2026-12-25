@@ -1,9 +1,9 @@
 import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
 import { createClient } from './sql-data-client'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { ssoAttributeClaimKey } from '../supabase/functions/_backend/private/sso/role-mapping.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { ssoAttributeClaimKey } from '../backend/functions/_backend/private/sso/role-mapping.ts'
 import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, SUPABASE_ANON_KEY, SUPABASE_BASE_URL, USER_ADMIN_EMAIL, USER_EMAIL, USER_EMAIL_NONMEMBER, USER_ID, USER_PASSWORD, USER_PASSWORD_NONMEMBER } from './test-utils.ts'
 
 const SSO_TEST_ORG_ID = randomUUID()
@@ -2286,12 +2286,163 @@ describe('sSO role mapping', () => {
       ])
     }
   })
+
+  it('keeps the app role granted by the new owner when the former org mapping still lists a transferred app', async () => {
+    const formerOrgId = randomUUID()
+    const newOrgId = SSO_TEST_ORG_ID
+    const customerId = `cus_sso_transferred_app_${randomUUID()}`
+    const providerId = randomUUID()
+    const externalProviderId = randomUUID()
+    const appUuid = randomUUID()
+    const appId = `com.test.sso.transferred.${randomUUID().slice(0, 8)}`
+    const domain = `${randomUUID()}.sso.test`
+    const email = `transferred-app-${randomUUID()}@${domain}`
+    const password = 'testtest'
+    const identityProvider = `sso:${externalProviderId}`
+    const pool = new Pool({ connectionString: POSTGRES_URL })
+    let userId: string | undefined
+
+    const setClaims = (values: string[]) => pool.query(
+      `update auth.identities
+       set provider = $1,
+           provider_id = $2,
+           identity_data = jsonb_build_object('sub', $2::text, 'email', $3::text, 'custom_claims', jsonb_build_object($6::text, $4::jsonb))
+       where user_id = $5`,
+      [identityProvider, `nameid-${userId}`, email, JSON.stringify(values), userId, ssoAttributeClaimKey('groups')],
+    )
+    const appBindings = async () => (await pool.query<{ org_id: string, name: string }>(
+      `select rb.org_id, r.name from public.role_bindings rb join public.roles r on r.id = rb.role_id
+       where rb.principal_id = $1 and rb.app_id = $2 and rb.scope_type = public.rbac_scope_app()`,
+      [userId, appUuid],
+    )).rows
+
+    try {
+      const { data: createdUser, error: createUserError } = await getSupabaseClient().auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+      })
+      if (createUserError || !createdUser.user)
+        throw createUserError ?? new Error('Failed to create SSO auth user for transferred app test')
+      userId = createdUser.user.id
+
+      const ssoAuthHeaders = await getAuthHeadersForCredentials(email, password)
+      const provision = () => fetchTestRequest(getEndpointUrl('/private/sso/provision-user'), {
+        method: 'POST',
+        headers: ssoAuthHeaders,
+        body: JSON.stringify({}),
+      })
+
+      const { error: stripeError } = await getSupabaseClient().from('stripe_info').insert({
+        customer_id: customerId,
+        status: 'succeeded',
+        product_id: ENTERPRISE_PRODUCT_ID,
+        subscription_id: `sub_sso_transferred_app_${randomUUID()}`,
+        trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
+        is_good_plan: true,
+      })
+      if (stripeError)
+        throw stripeError
+      const { error: orgError } = await getSupabaseClient().from('orgs').insert({
+        id: formerOrgId,
+        name: `SSO Transferred App Org ${formerOrgId}`,
+        management_email: `sso-transferred-app-${formerOrgId}@capgo.app`,
+        created_by: USER_ID,
+        customer_id: customerId,
+      })
+      if (orgError)
+        throw orgError
+      const { error: orgUserError } = await getSupabaseClient().from('org_users').insert({
+        org_id: formerOrgId,
+        user_id: USER_ID,
+        rbac_role_name: 'org_super_admin' as const,
+      })
+      if (orgUserError)
+        throw orgUserError
+      const { error: appError } = await getSupabaseClient().from('apps').insert({
+        id: appUuid,
+        owner_org: formerOrgId,
+        name: 'SSO transferred app',
+        app_id: appId,
+        icon_url: 'https://example.com/icon.png',
+      })
+      if (appError)
+        throw appError
+      const { error: providerError } = await (getSupabaseClient().from as any)('sso_providers').insert({
+        id: providerId,
+        org_id: formerOrgId,
+        domain,
+        provider_id: externalProviderId,
+        status: 'active',
+        enforce_sso: false,
+        dns_verification_token: `dns-${randomUUID()}`,
+        role_mapping: {
+          rules: [
+            { attribute: 'groups', value: 'capgo-devs', org_role: 'org_member', apps: [{ app_id: appUuid, role: 'app_developer' }] },
+            { attribute: 'groups', value: 'capgo-staff', org_role: 'org_member' },
+          ],
+          default_role: null,
+        },
+      })
+      if (providerError)
+        throw providerError
+      const { error: providerMetadataError } = await getSupabaseClient().auth.admin.updateUserById(userId, {
+        app_metadata: { provider: identityProvider },
+      })
+      if (providerMetadataError)
+        throw providerMetadataError
+
+      // The mapping covers the app while the former org owns it.
+      await setClaims(['capgo-devs'])
+      expect((await provision()).status).toBe(200)
+      expect(await appBindings()).toEqual([{ org_id: formerOrgId, name: 'app_developer' }])
+
+      const transfer = await fetchTestRequest(getEndpointUrl('/private/console/query'), {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ kind: 'rpc', name: 'transfer_app', args: [{ p_app_id: appId, p_new_org_id: newOrgId }], operations: [] }),
+      })
+      expect(await transfer.json()).toMatchObject({ error: null })
+      expect(await appBindings()).toEqual([])
+
+      const { error: newOrgUserError } = await getSupabaseClient().from('org_users').insert({
+        org_id: newOrgId,
+        user_id: userId,
+        rbac_role_name: 'org_member' as const,
+      })
+      if (newOrgUserError)
+        throw newOrgUserError
+      await pool.query(
+        `insert into public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+         select public.rbac_principal_user(), $1, r.id, r.scope_type, $2, $3, $4, 'Granted by the new owner', true
+         from public.roles r where r.name = 'app_reader' and r.scope_type = public.rbac_scope_app()`,
+        [userId, newOrgId, appUuid, USER_ID],
+      )
+
+      // The former org's mapping gives another role, then no role, on the app.
+      for (const group of ['capgo-devs', 'capgo-staff']) {
+        await setClaims([group])
+        expect((await provision()).status).toBe(200)
+        expect(await appBindings()).toEqual([{ org_id: newOrgId, name: 'app_reader' }])
+      }
+    }
+    finally {
+      await Promise.allSettled([
+        userId && getSupabaseClient().auth.admin.deleteUser(userId),
+        (getSupabaseClient().from as any)('sso_providers').delete().eq('id', providerId),
+        getSupabaseClient().from('apps').delete().eq('id', appUuid),
+        getSupabaseClient().from('orgs').delete().eq('id', formerOrgId),
+        getSupabaseClient().from('stripe_info').delete().eq('customer_id', customerId),
+        pool.end(),
+      ])
+    }
+  })
 })
 
 describe('sSO provider shared with another org', () => {
   it('provisions linked orgs through their own role mapping only', async () => {
-    const ownerOrgId = randomUUID()
-    const linkedOrgId = randomUUID()
+    // The owner org sorts last: provisioning handles it first but must lock it last.
+    const [linkedOrgId, ownerOrgId] = [randomUUID(), randomUUID()].sort() as [string, string]
     const foreignOrgId = randomUUID()
     const ownerCustomerId = `cus_sso_link_owner_${randomUUID()}`
     const linkedCustomerId = `cus_sso_link_linked_${randomUUID()}`
@@ -2476,8 +2627,26 @@ describe('sSO provider shared with another org', () => {
       expect(await appRole()).toEqual(['app_admin'])
       expect(await orgRole(ownerOrgId)).toEqual([])
 
+      // While a login waits for the linked org's lock, it must not hold the owner org's.
       await setClaims(['owner-team', 'linked-team'])
-      expect((await provision()).status).toBe(200)
+      const holder = await pool.connect()
+      try {
+        await holder.query('begin')
+        const { rows: [{ pid }] } = await holder.query<{ pid: number }>('select pg_backend_pid() as pid, public.lock_rbac_orgs($1::uuid)', [linkedOrgId])
+        const login = provision()
+        await vi.waitFor(async () => {
+          const { rows } = await pool.query('select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))', [pid])
+          expect(rows).not.toHaveLength(0)
+        }, { timeout: 10_000, interval: 50 })
+        const { rows: [ownerLock] } = await holder.query<{ free: boolean }>('select pg_try_advisory_xact_lock(hashtext($1)) as free', [ownerOrgId])
+        await holder.query('rollback')
+        expect((await login).status).toBe(200)
+        expect(ownerLock?.free).toBe(true)
+      }
+      finally {
+        await holder.query('rollback')
+        holder.release()
+      }
       expect(await orgRole(ownerOrgId)).toEqual(['org_member'])
       expect(await orgRole(linkedOrgId)).toEqual(['org_member'])
 

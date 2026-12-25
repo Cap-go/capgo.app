@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto'
 import { brotliDecompressSync, deflateRawSync } from 'node:zlib'
 import AdmZip from 'adm-zip'
 import { describe, expect, it } from 'vitest'
-import { isUploadRejection } from '../supabase/functions/_backend/public/bundle/upload_session.ts'
-import { BundleUploadTokenError, signBundleUploadToken, verifyBundleUploadToken } from '../supabase/functions/_backend/utils/bundle_upload_token.ts'
-import { quickError, simpleError } from '../supabase/functions/_backend/utils/hono.ts'
+import { isUploadRejection } from '../backend/functions/_backend/public/bundle/upload_session.ts'
+import { BundleUploadTokenError, signBundleUploadToken, verifyBundleUploadToken } from '../backend/functions/_backend/utils/bundle_upload_token.ts'
+import { quickError, simpleError } from '../backend/functions/_backend/utils/hono.ts'
 import {
   BROTLI_MIN_SIZE,
   BundleZipError,
@@ -27,7 +27,7 @@ import {
   updaterSupportsDelta,
   walkZipStream,
   ZIP_TAIL_READ_SIZE,
-} from '../supabase/functions/_backend/utils/bundle_zip.ts'
+} from '../backend/functions/_backend/utils/bundle_zip.ts'
 
 const SECRET = 'unit-test-secret'
 

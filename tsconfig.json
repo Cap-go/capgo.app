@@ -24,7 +24,6 @@
       "vitest",
       "vite/client",
       "vite-plugin-vue-layouts/client",
-      "unplugin-vue-macros/macros-global",
       "vue-router/auto"
     ],
     "allowImportingTsExtensions": true,
@@ -38,16 +37,11 @@
     "isolatedModules": true,
     "skipLibCheck": true
   },
-  "vueCompilerOptions": {
-    "plugins": [
-      "unplugin-vue-macros/volar"
-    ]
-  },
   "exclude": [
     "dist",
     "node_modules",
     "scripts",
-    "supabase/functions/_script",
+    "backend/functions/_script",
     "cypress",
     "cli",
     "benches",

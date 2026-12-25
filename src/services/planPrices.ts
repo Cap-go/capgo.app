@@ -2,7 +2,7 @@ import type { Ref } from 'vue'
 import { computed, ref, watch } from 'vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { formatNumber } from '~/services/formatLocale'
-import { stripeAmountToMajorUnits } from '../../supabase/functions/shared/stripe-amount.ts'
+import { stripeAmountToMajorUnits } from '../../backend/functions/shared/stripe-amount.ts'
 
 const STORAGE_KEY = 'capgo_plan_currency'
 // Set when the buyer turned down the regional discount (card or billing address from another country).

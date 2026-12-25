@@ -7,7 +7,7 @@ console, the Capgo CLI workspace, Supabase Edge Functions for self-hosting, and
 Cloudflare Worker entry points for production traffic. The hottest backend paths
 are the plugin endpoints used by mobile devices: `/updates`, `/stats`, and
 `/channel_self`; private console APIs and public customer APIs share core Hono
-logic from `supabase/functions/_backend/`.
+logic from `backend/functions/_backend/`.
 
 ## Auth shape
 
@@ -49,13 +49,13 @@ for impersonation; platform admin must not become a general write capability.
 
 ## Known false-positives
 
-- `supabase/functions/_backend/plugins/{updates,stats,channel_self}.ts` are
+- `backend/functions/_backend/plugin_runtime/plugins/{updates,stats,channel_self}.ts` are
   intentionally unauthenticated device endpoints; validate plan/rate-limit/body
   checks instead of requiring JWT/API-key auth.
-- `supabase/functions/_backend/triggers/**` uses service-role/admin access by
+- `backend/functions/_backend/triggers/**` uses service-role/admin access by
   design, but it should stay behind `middlewareAPISecret` or webhook signature
   validation.
-- `tests/**`, `supabase/seed.sql`, and local Playwright fixtures contain demo
+- `tests/**`, `backend/seed.sql`, and local Playwright fixtures contain demo
   credentials and isolated test data.
 - `cloudflare_workers/snippet/index.js` intentionally inspects and caches some
   plugin error bodies at the edge; changing those bodies can be a production bug.

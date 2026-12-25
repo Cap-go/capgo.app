@@ -1,4 +1,4 @@
-import type { SimpleErrorResponse } from '../supabase/functions/_backend/utils/hono.ts'
+import type { SimpleErrorResponse } from '../backend/functions/_backend/utils/hono.ts'
 import type { DeviceLink, HttpMethod } from './test-utils.ts'
 import { randomUUID } from 'node:crypto'
 import { env } from 'node:process'

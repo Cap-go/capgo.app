@@ -43,7 +43,7 @@ for (const preOrg of [false, true]) {
     { name: 'Android Builder', query: 'assignment=both-builder&platform=android', completed: 'Your first cloud build succeeded' },
   ]) {
     test(`views completed ${scenario.name} with showChecklist=1 (${preOrg ? 'pre-org handoff' : 'existing org'})`, async ({ page }) => {
-      const url = `${gettingStarted}?${scenario.query}&checklistState=completed&preOrg=${Number(preOrg)}&showChecklist=1&legacyChannel=1&channelTreatment=1&wrongOrg=1`
+      const url = `${gettingStarted}?${scenario.query}&checklistState=completed&preOrg=${Number(preOrg)}&showChecklist=1&legacyChannel=1&wrongOrg=1`
       await page.goto(url)
       if (scenario.name === 'legacy OTA')
         await expect(page.getByRole('button', { name: 'Setup checklist 7 of 7 steps', exact: true })).toBeVisible()
@@ -138,10 +138,9 @@ test('keeps unavailable apps behind the existing not-found page', async ({ page 
   expect(await page.evaluate(() => (window as any).onboardingSetupPreview.state.setupWrites)).toEqual([])
 })
 
-test('opens Builder on a query change while the channel-treatment flow stays mounted', async ({ page }) => {
-  await page.goto(`${gettingStarted}?assignment=both-ota&otaProgress=1&channelTreatment=1&legacyChannel=1&setupStage=channel-routing`)
-  await expect(page.locator('[data-test="channel-default-routing-animation"]')).toBeVisible()
-  await expect(page.getByRole('tab', { name: 'Builder', exact: true })).toHaveCount(0)
+test('opens Builder on a query change while getting-started stays mounted', async ({ page }) => {
+  await page.goto(`${gettingStarted}?assignment=both-ota&otaProgress=1&legacyChannel=1&setupStage=channel-routing`)
+  await expect(page.getByRole('tab', { name: 'Live Updates', exact: true })).toHaveAttribute('aria-selected', 'true')
   await page.evaluate(async () => {
     await (window as any).onboardingSetupPreview.navigate(`${location.pathname}${location.search}&path=builder`)
   })
@@ -151,11 +150,10 @@ test('opens Builder on a query change while the channel-treatment flow stays mou
 
 for (const assignment of ['builder-only', 'both-ota']) {
   test(`opens the real untouched ${assignment} Builder checklist without replaying setup`, async ({ page }) => {
-    await page.goto(`${gettingStarted}?assignment=${assignment}&platform=android&checklistState=pending&showChecklist=1&path=builder&legacyChannel=1&channelTreatment=1&setupStage=channel-routing`)
+    await page.goto(`${gettingStarted}?assignment=${assignment}&platform=android&checklistState=pending&showChecklist=1&path=builder&legacyChannel=1&setupStage=channel-routing`)
     // Nothing started yet: the Builder card waits for the CLI or the assistant.
     await expect(page.locator('[data-test="builder-checklist-waiting"]')).toBeVisible()
     await expect(page.locator('[data-test="setup-goal-chooser"]')).toHaveCount(0)
-    await expect(page.locator('[data-test="channel-default-routing-animation"]')).toHaveCount(0)
     await expect(page.locator('[data-test="builder-introduction"]')).toHaveCount(0)
     if (assignment === 'both-ota')
       await expect(page.getByRole('tab', { name: 'Builder', exact: true })).toHaveAttribute('aria-selected', 'true')

@@ -14,7 +14,7 @@
 # Built and smoke-tested by .github/workflows/selfhost_images.yml (nothing is published).
 
 # Same Bun version as scripts/setup-bun.sh.
-FROM oven/bun:1.3.11-slim AS bun
+FROM oven/bun:1.5.0-slim AS bun
 
 # Bundles the Workers like the deploy does (cf and wrangler need Node), writes the plan and the
 # config template. Source maps stay behind.
@@ -28,7 +28,7 @@ COPY cli/package.json cli/
 COPY packages/ packages/
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY cloudflare_workers/ cloudflare_workers/
-COPY supabase/functions/ supabase/functions/
+COPY backend/functions/ backend/functions/
 COPY cli/src/ cli/src/
 COPY scripts/cloudflare.ts scripts/
 COPY scripts/lib/cloudflare-config.ts scripts/lib/

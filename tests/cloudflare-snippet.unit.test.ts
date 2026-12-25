@@ -1,12 +1,12 @@
 import { format, tryParse } from '@std/semver'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/snippet/index.js'
-import { pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
-import { snippetDeviceHash } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
-import { decodeSnippetEdgeStat } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import { updatesEdgeCacheBucket } from '../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
-import { fixSemver } from '../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
+import { pluginStateBucket } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { PROVIDER_INFRA_ASNS } from '../backend/functions/_backend/plugin_runtime/utils/providerAsns.ts'
+import { snippetDeviceHash } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { decodeSnippetEdgeStat } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { updatesEdgeCacheBucket } from '../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
+import { fixSemver } from '../backend/functions/_backend/plugin_runtime/utils/utils.ts'
 
 const PLAIN_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
 

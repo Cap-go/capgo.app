@@ -1,6 +1,9 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "oxc", "vue"],
+  "plugins": [
+    "typescript",
+    "oxc"
+  ],
   "categories": {
     "correctness": "error"
   },
@@ -8,11 +11,11 @@
     "dist/**",
     "scripts/**",
     "public/**",
-    "supabase/functions/_script/**",
+    "backend/functions/_script/**",
     "**/*.generated.js",
     "**/supabase.types*",
     "**/database.types*",
-    "supabase/functions/_backend/scripts/**",
+    "backend/functions/_backend/scripts/**",
     "CHANGELOG.md",
     "src/services/posthog.ts",
     "cli/dist/**",

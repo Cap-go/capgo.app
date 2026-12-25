@@ -2,12 +2,12 @@ import {
   DEFAULT_DEVICE_DATA_COLLECTION,
   DEVICE_DATA_COLLECTION_KEYS,
   parseDeviceDataCollection,
-} from '../../supabase/functions/_backend/utils/deviceDataCollection.ts'
+} from '../../backend/functions/_backend/utils/deviceDataCollection.ts'
 
 export type {
   DeviceDataCollection,
   DeviceDataCollectionKey,
-} from '../../supabase/functions/_backend/utils/deviceDataCollection.ts'
+} from '../../backend/functions/_backend/utils/deviceDataCollection.ts'
 
 export {
   DEFAULT_DEVICE_DATA_COLLECTION,

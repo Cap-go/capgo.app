@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { planBundleCleanup } from '../supabase/functions/_backend/public/bundle/cleanup.ts'
-import { lockBundleLifecycles, retryOnDeadlock, softDeleteLockedBundles } from '../supabase/functions/_backend/utils/bundle_soft_delete.ts'
+import { planBundleCleanup } from '../backend/functions/_backend/public/bundle/cleanup.ts'
+import { lockBundleLifecycles, retryOnDeadlock, softDeleteLockedBundles } from '../backend/functions/_backend/utils/bundle_soft_delete.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // Newest first, the order the endpoint selects them in.

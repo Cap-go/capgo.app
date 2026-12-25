@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { __queueConsumerTestUtils__, MAX_QUEUE_READS } from '../supabase/functions/_backend/triggers/queue_consumer.ts'
-import { onboardingRefreshBody } from '../supabase/functions/_backend/utils/app_onboarding_refresh.ts'
+import { __queueConsumerTestUtils__, MAX_QUEUE_READS } from '../backend/functions/_backend/triggers/queue_consumer.ts'
+import { onboardingRefreshBody } from '../backend/functions/_backend/utils/app_onboarding_refresh.ts'
 
 describe('onboarding refresh queue contract', () => {
   it('accepts at most 25 app IDs with the enqueue timestamp', () => {

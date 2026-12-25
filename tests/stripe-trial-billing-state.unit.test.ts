@@ -1,18 +1,18 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { scheduleTrialPlan, startTrialPlanNow } from '../supabase/functions/_backend/utils/stripe_trial_plan'
+import { scheduleTrialPlan, startTrialPlanNow } from '../backend/functions/_backend/utils/stripe_trial_plan'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ billing: vi.fn(), query: vi.fn(async (_sql?: string, _params?: readonly unknown[]) => ({ rows: [] })), assertHeld: vi.fn(), lockLost: false }))
-vi.mock('../supabase/functions/_backend/utils/regional_price.ts', async (original) => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/regional_price')>(), getCustomerBilling: mocks.billing,
+vi.mock('../backend/functions/_backend/utils/regional_price.ts', async (original) => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/regional_price')>(), getCustomerBilling: mocks.billing,
 }))
-vi.mock('../supabase/functions/_backend/utils/billing_profile_lock.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/billing_profile_lock.ts', () => ({
   billingRequestOptions: { timeout: 10000, maxNetworkRetries: 1 },
   withBillingProfileLock: (_c: unknown, _account: string, _customer: string, run: (assertHeld: () => Promise<void>) => unknown) => run(mocks.assertHeld),
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ getStripe: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({ syncBentoSubscriberTags: vi.fn(), trackBentoEvent: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({ getStripe: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({ syncBentoSubscriberTags: vi.fn(), trackBentoEvent: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   TRANSACTION_IDLE_TIMEOUT_MS: 10000,
   getPgClient: vi.fn(),
   checkoutPgClient: async () => mockPgClient(async (sql: string) => {
@@ -25,7 +25,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   releasePgClient: vi.fn(),
   closeClient: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: {},
   withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql, params) => {
     if (sql.includes('pg_advisory'))
@@ -38,8 +38,8 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
     return mocks.query(sql, params)
   })),
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (original) => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/stripe_billing')>(),
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async (original) => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/stripe_billing')>(),
   getRequestCountry: () => 'IN',
   findPlanByProductId: async (_c: unknown, productId: string) => ({ data: { name: productId === 'prod_maker' ? 'Maker' : 'Solo', stripe_id: productId, price_m_id: 'price_full', regional_price_ids: { p50: { price_m_id: 'price_regional' } } } }),
 }))

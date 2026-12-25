@@ -1,11 +1,11 @@
-import { parseCronExpression } from '../supabase/functions/_backend/utils/cron.ts'
+import { parseCronExpression } from '../backend/functions/_backend/utils/cron.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { queuePluginOrgMembersNotification as queueRuntimePluginOrgMembersNotification, queuePluginOrgNotification as queueRuntimePluginOrgNotification } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
-import { flushQueuedPluginNotifications, PLUGIN_NOTIFICATION_KV_CONCURRENCY, PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
-import { buildPluginNotificationThrottleKey, PLUGIN_NOTIFICATION_QUEUE_PREFIX, PLUGIN_NOTIFICATION_THROTTLE_PREFIX, queuePluginOrgMembersNotification, queuePluginOrgNotification } from '../supabase/functions/_backend/utils/plugin_notification_queue.ts'
+import { queuePluginOrgMembersNotification as queueRuntimePluginOrgMembersNotification, queuePluginOrgNotification as queueRuntimePluginOrgNotification } from '../backend/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
+import { flushQueuedPluginNotifications, PLUGIN_NOTIFICATION_KV_CONCURRENCY, PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS } from '../backend/functions/_backend/utils/plugin_notification_flush.ts'
+import { buildPluginNotificationThrottleKey, PLUGIN_NOTIFICATION_QUEUE_PREFIX, PLUGIN_NOTIFICATION_THROTTLE_PREFIX, queuePluginOrgMembersNotification, queuePluginOrgNotification } from '../backend/functions/_backend/utils/plugin_notification_queue.ts'
 
 const deliverMock = vi.hoisted(() => vi.fn())
-vi.mock('../supabase/functions/_backend/triggers/plugin_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/triggers/plugin_notifications.ts', () => ({
   deliverQueuedPluginNotifications: (...args: unknown[]) => deliverMock(...args),
 }))
 

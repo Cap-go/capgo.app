@@ -1,4 +1,4 @@
-import { buildPlanValidationExpression } from '../supabase/functions/_backend/plugin_runtime/utils/plan_sql.ts'
+import { buildPlanValidationExpression } from '../backend/functions/_backend/plugin_runtime/utils/plan_sql.ts'
 import type { DynamicTemplate } from './reylo-coverage'
 import { analyticsStatements, builderStatements, coverageCases, coverTemplates } from './reylo-coverage'
 import type { Node } from 'typescript'
@@ -7,13 +7,13 @@ import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { mapWithConcurrency } from '../supabase/functions/_backend/utils/concurrency.ts'
-import { channelSql, defaultFilter, ownerSql, platformFilter } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts'
-import { compileSql, sql as pgSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { mapWithConcurrency } from '../backend/functions/_backend/utils/concurrency.ts'
+import { channelSql, defaultFilter, ownerSql, platformFilter } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts'
+import { compileSql, sql as pgSql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import ts from 'typescript'
-import { versionManifestRowsSql as pluginManifestRows, versionManifestRowsWithSizeSql } from '../supabase/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
-import { webhookCreatedSelect, webhookPublicSelect } from '../supabase/functions/_backend/public/webhooks/response.ts'
-import { deltaFileS3PathSql, deltaSessionJoinSql, versionManifestRowsSql } from '../supabase/functions/_backend/utils/version_manifest_sql.ts'
+import { versionManifestRowsSql as pluginManifestRows, versionManifestRowsWithSizeSql } from '../backend/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
+import { webhookCreatedSelect, webhookPublicSelect } from '../backend/functions/_backend/public/webhooks/response.ts'
+import { deltaFileS3PathSql, deltaSessionJoinSql, versionManifestRowsSql } from '../backend/functions/_backend/utils/version_manifest_sql.ts'
 import { getLocalDbConfig, localDbUrl } from './local-db'
 import { REYLO_RUNTIME_ENTRY } from './reylo-runtime-entry'
 
@@ -29,23 +29,23 @@ export interface QueryModule {
 export const QUERY_MODULES: readonly QueryModule[] = [
   { dir: 'cloudflare_workers/api/queries', out: 'cloudflare_workers/api/queries.generated.ts' },
   { dir: 'cloudflare_workers/terminal/queries', out: 'cloudflare_workers/terminal/queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/files/queries', out: 'supabase/functions/_backend/files/queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/mcp/queries', out: 'supabase/functions/_backend/mcp/queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/plugin_runtime/queries', out: 'supabase/functions/_backend/plugin_runtime/queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/plugin_runtime/notification_queries', out: 'supabase/functions/_backend/plugin_runtime/notification_queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/triggers/queries', out: 'supabase/functions/_backend/triggers/queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/private/auth_queries', out: 'supabase/functions/_backend/private/auth_queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/private/queries', out: 'supabase/functions/_backend/private/queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/public/app_queries', out: 'supabase/functions/_backend/public/app_queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/public/queries', out: 'supabase/functions/_backend/public/queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/utils/billing_queries', out: 'supabase/functions/_backend/utils/billing_queries.generated.ts' },
-  { dir: 'supabase/functions/_backend/utils/queries', out: 'supabase/functions/_backend/utils/queries.generated.ts' },
+  { dir: 'backend/functions/_backend/files/queries', out: 'backend/functions/_backend/files/queries.generated.ts' },
+  { dir: 'backend/functions/_backend/mcp/queries', out: 'backend/functions/_backend/mcp/queries.generated.ts' },
+  { dir: 'backend/functions/_backend/plugin_runtime/queries', out: 'backend/functions/_backend/plugin_runtime/queries.generated.ts' },
+  { dir: 'backend/functions/_backend/plugin_runtime/notification_queries', out: 'backend/functions/_backend/plugin_runtime/notification_queries.generated.ts' },
+  { dir: 'backend/functions/_backend/triggers/queries', out: 'backend/functions/_backend/triggers/queries.generated.ts' },
+  { dir: 'backend/functions/_backend/private/auth_queries', out: 'backend/functions/_backend/private/auth_queries.generated.ts' },
+  { dir: 'backend/functions/_backend/private/queries', out: 'backend/functions/_backend/private/queries.generated.ts' },
+  { dir: 'backend/functions/_backend/public/app_queries', out: 'backend/functions/_backend/public/app_queries.generated.ts' },
+  { dir: 'backend/functions/_backend/public/queries', out: 'backend/functions/_backend/public/queries.generated.ts' },
+  { dir: 'backend/functions/_backend/utils/billing_queries', out: 'backend/functions/_backend/utils/billing_queries.generated.ts' },
+  { dir: 'backend/functions/_backend/utils/queries', out: 'backend/functions/_backend/utils/queries.generated.ts' },
   // Shared cross-module bases (lean `SELECT <cols> FROM public.<table>`, extended per call site with
   // `.extend(where/orderBy/limit/count)`) and exact-duplicate wrappers. See checkSharedBaseGuardrails.
-  { dir: 'supabase/functions/_backend/utils/shared_queries/tenancy', out: 'supabase/functions/_backend/utils/shared_queries/tenancy.generated.ts' },
-  { dir: 'supabase/functions/_backend/utils/shared_queries/billing', out: 'supabase/functions/_backend/utils/shared_queries/billing.generated.ts' },
-  { dir: 'supabase/functions/_backend/utils/shared_queries/identity', out: 'supabase/functions/_backend/utils/shared_queries/identity.generated.ts' },
-  { dir: 'supabase/functions/_backend/utils/shared_queries/ops', out: 'supabase/functions/_backend/utils/shared_queries/ops.generated.ts' },
+  { dir: 'backend/functions/_backend/utils/shared_queries/tenancy', out: 'backend/functions/_backend/utils/shared_queries/tenancy.generated.ts' },
+  { dir: 'backend/functions/_backend/utils/shared_queries/billing', out: 'backend/functions/_backend/utils/shared_queries/billing.generated.ts' },
+  { dir: 'backend/functions/_backend/utils/shared_queries/identity', out: 'backend/functions/_backend/utils/shared_queries/identity.generated.ts' },
+  { dir: 'backend/functions/_backend/utils/shared_queries/ops', out: 'backend/functions/_backend/utils/shared_queries/ops.generated.ts' },
 ] as const
 
 const GENERATED_FILES = new Set(QUERY_MODULES.map(module => module.out))
@@ -53,10 +53,10 @@ const GENERATED_FILES = new Set(QUERY_MODULES.map(module => module.out))
 // Minimal inline static SQL exceptions that stay in TypeScript (exported SQL constants
 // shared with tests/builders, and the session-level advisory lock heartbeat).
 const ALLOWED_INLINE_STATIC_FILES = new Set([
-  'supabase/functions/_backend/public/replication.ts',
-  'supabase/functions/_backend/triggers/cron_stat_app.ts',
-  'supabase/functions/_backend/utils/deploy_report.ts',
-  'supabase/functions/_backend/utils/stripe_trial_plan.ts',
+  'backend/functions/_backend/public/replication.ts',
+  'backend/functions/_backend/triggers/cron_stat_app.ts',
+  'backend/functions/_backend/utils/deploy_report.ts',
+  'backend/functions/_backend/utils/stripe_trial_plan.ts',
 ])
 
 const statement = /^\s*(?:--[^\n]*\n\s*)*(?:select\s+|insert\s+into\s+|update\s+[\w".]+\s+(?:(?:as\s+)?\w+\s+)?set\b|delete\s+from\s+|with\s+(?:recursive\s+)?\w+(?:\s*\([\w,\s"]+\))?\s+as\b)/i
@@ -274,8 +274,8 @@ export function extractQueries(file: string, text: string, templates?: DynamicTe
 
 // Exercise the actual composed queries, including both manifest implementations.
 async function manifestQueries() {
-  const api = await import('../supabase/functions/_backend/utils/manifest_size.ts')
-  const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts')
+  const api = await import('../backend/functions/_backend/utils/manifest_size.ts')
+  const plugin = await import('../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts')
   const queries: Record<string, string[]> = {
     'utils/version_manifest_sql.ts': [compileSql(versionManifestRowsSql(1)).sql],
     'plugin_runtime/utils/version_manifest_sql.ts': [pluginManifestRows, versionManifestRowsWithSizeSql].map(build => compileSql(build(1)).sql),
@@ -322,7 +322,7 @@ export function checkSqlModuleCoverage(sqlFiles: readonly string[], modules: rea
   }
 }
 
-export const SHARED_QUERIES_DIR = 'supabase/functions/_backend/utils/shared_queries/'
+export const SHARED_QUERIES_DIR = 'backend/functions/_backend/utils/shared_queries/'
 
 /** Shared bases call sites narrow with `.extend()`: they must leave filtering, sorting, paging and locking to it. */
 const EXTENDABLE_BASE = /_(?:ref|full|billing|onboarding)\.sql$/
@@ -448,10 +448,10 @@ export function checkGeneratedModule(path: string, committed: string, generated:
 // Feed the real console compiler the migrated catalog. Analyze the generated
 // SQL only. Never run these requests against user data.
 async function consoleQueries(database: string) {
-  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
-  const { readConsoleQueryCatalog } = await import('../supabase/functions/_backend/private/console_query_run.ts')
-  const { compileConsoleQuery } = await import('../supabase/functions/_backend/private/console_query_sql.ts')
-  const { CONSOLE_TABLES, CONSOLE_RPCS } = await import('../supabase/functions/_backend/utils/console_query_allowlist.ts')
+  const { Client } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+  const { readConsoleQueryCatalog } = await import('../backend/functions/_backend/private/console_query_run.ts')
+  const { compileConsoleQuery } = await import('../backend/functions/_backend/private/console_query_sql.ts')
+  const { CONSOLE_TABLES, CONSOLE_RPCS } = await import('../backend/functions/_backend/utils/console_query_allowlist.ts')
   const client = new Client({ connectionString: database })
   await client.connect()
   try {
@@ -569,7 +569,7 @@ async function runReyloGenerate(dir: string, out: string, database: string) {
     throw new Error(`reylo generate -g typescript ${dir} failed:\n${result.stderr || result.stdout}`)
 }
 
-export const REYLO_RUNTIME_OUT = 'supabase/functions/_backend/utils/reylo_module.generated.js'
+export const REYLO_RUNTIME_OUT = 'backend/functions/_backend/utils/reylo_module.generated.js'
 
 export function buildReyloRuntime(): string {
   const result = buildSync({
@@ -769,7 +769,7 @@ export function countReyloDefineCalls(source: string): number {
 }
 
 async function assertCleanReyloDatabase(database: string) {
-  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+  const { Client } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
   const client = new Client({ connectionString: database })
   await client.connect()
   try {
@@ -795,7 +795,7 @@ async function main() {
   const database = localDbUrl(getLocalDbConfig())
   await assertCleanReyloDatabase(database)
 
-  const trackedSqlFiles = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions/_backend', 'cloudflare_workers'], { encoding: 'utf8' })
+  const trackedSqlFiles = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'backend/functions/_backend', 'cloudflare_workers'], { encoding: 'utf8' })
     .split('\0').filter(file =>
       file.endsWith('.sql')
       && !file.startsWith('cloudflare_workers/migrations_moved/')
@@ -848,7 +848,7 @@ async function main() {
   }
 
   // 2. Ensure no untracked inline static PostgreSQL queries creep back in, and validate dynamic builders.
-  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
+  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'backend/functions', 'cloudflare_workers'], { encoding: 'utf8' })
     .split('\0').filter(file => file.endsWith('.ts') && !GENERATED_FILES.has(file) && existsSync(file)).sort()
   const queries: Query[] = []
   const templates: DynamicTemplate[] = []
@@ -875,10 +875,10 @@ async function main() {
 
   const { traceBuilders } = await import('./reylo-trace')
   const observed = traceBuilders(templates)
-  const { DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL } = await import('../supabase/functions/_backend/utils/deploy_report.ts')
-  const { occupiedBuilderSlotsSql } = await import('../supabase/functions/_backend/public/build/concurrency.ts')
-  const { buildChannelInsertOrExistingSql } = await import('../supabase/functions/_backend/utils/channel_insert.ts')
-  const { buildReplicationQuery } = await import('../supabase/functions/_backend/public/replication.ts')
+  const { DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL } = await import('../backend/functions/_backend/utils/deploy_report.ts')
+  const { occupiedBuilderSlotsSql } = await import('../backend/functions/_backend/public/build/concurrency.ts')
+  const { buildChannelInsertOrExistingSql } = await import('../backend/functions/_backend/utils/channel_insert.ts')
+  const { buildReplicationQuery } = await import('../backend/functions/_backend/public/replication.ts')
   for (const mode of ['slots_only', 'wal_stats'] as const)
     queries.push({ location: 'replication ' + mode, sql: compileSql(buildReplicationQuery(mode)).sql })
   const consoleSql = await consoleQueries(database)
@@ -892,7 +892,7 @@ async function main() {
   }
   queries.push(...pluginQueries())
   // Every `.extend()` shape of the shared bases, as Postgres will run it.
-  const { sharedExtendProfiles } = await import('../supabase/functions/_backend/utils/shared_queries/extend_profiles.ts')
+  const { sharedExtendProfiles } = await import('../backend/functions/_backend/utils/shared_queries/extend_profiles.ts')
   for (const { location, sql } of sharedExtendProfiles())
     queries.push({ location, sql: uniqueSlots(sql) })
   for (const [file, statements] of Object.entries(builders)) {

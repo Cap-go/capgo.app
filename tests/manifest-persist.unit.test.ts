@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildTrustedManifestRows } from '../supabase/functions/_backend/utils/manifest_persist.ts'
+import { buildTrustedManifestRows } from '../backend/functions/_backend/utils/manifest_persist.ts'
 
 describe('buildTrustedManifestRows', () => {
   it.concurrent('ignores client file_size and enforces s3 path prefix', () => {

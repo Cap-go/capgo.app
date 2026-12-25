@@ -1,10 +1,10 @@
-import type { NativePackage } from '../supabase/functions/_backend/utils/bundle_compatibility.ts'
+import type { NativePackage } from '../backend/functions/_backend/utils/bundle_compatibility.ts'
 import { describe, expect, it } from 'vitest'
 import {
   compareNativePackages,
   selectCurrentDeploymentPair,
   summarizeBundleCompatibility,
-} from '../supabase/functions/_backend/utils/bundle_compatibility.ts'
+} from '../backend/functions/_backend/utils/bundle_compatibility.ts'
 
 function pkg(name: string, version: string, extra: Partial<NativePackage> = {}): NativePackage {
   return { name, version, ...extra }

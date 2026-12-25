@@ -1,6 +1,6 @@
-import type { PluginStateManifestDoc } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import type { PluginStateManifestDoc } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { describe, expect, it } from 'vitest'
-import { pluginStateManifestPublication } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+import { pluginStateManifestPublication } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 
 describe('plugin manifest KV size limit', () => {
   it.concurrent('publishes a replica marker for a valid manifest exceeding 25MiB of UTF-8', () => {

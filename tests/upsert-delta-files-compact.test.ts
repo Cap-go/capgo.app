@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
-import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
-import { upsertDeltaFiles } from '../supabase/functions/_backend/utils/queries.generated.ts'
+import { getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
+import { upsertDeltaFiles } from '../backend/functions/_backend/utils/queries.generated.ts'
 import { getPostgresClient } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())

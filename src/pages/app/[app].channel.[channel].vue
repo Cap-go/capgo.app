@@ -190,8 +190,8 @@ const rolloutEnableDisabled = computed(() => {
   return channel.value.rollout_version ? rolloutControlsDisabled.value : !canPromoteBundle.value
 })
 const fieldInputClass = 'min-h-11 w-full rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-sky-700 dark:focus:ring-sky-950'
-const rolloutPercentageDraft = ref('0')
-const rolloutCacheTtlDraft = ref('2592000')
+const rolloutPercentageDraft = ref<string | number>('0')
+const rolloutCacheTtlDraft = ref<string | number>('2592000')
 const editingRolloutSettings = ref(false)
 const rolloutPercentageInput = useTemplateRef<HTMLInputElement>('rolloutPercentageInput')
 watch(
@@ -217,13 +217,13 @@ const rolloutCacheTtlDraftHuman = computed(() => {
 
 type AutoPauseAction = 'pause' | 'rollback' | 'notify'
 interface AutoPauseDraft {
-  failureRateBps: string
+  failureRateBps: string | number
   action: AutoPauseAction
-  windowMinutes: string
-  confidence: string
-  minAttempts: string
-  minFailures: string
-  cooldownMinutes: string
+  windowMinutes: string | number
+  confidence: string | number
+  minAttempts: string | number
+  minFailures: string | number
+  cooldownMinutes: string | number
 }
 function autoPauseDraftFromChannel(row: NonNullable<typeof channel.value>): AutoPauseDraft {
   return {
@@ -1063,8 +1063,8 @@ async function applyRolloutSettings() {
     editingRolloutSettings.value = false
 }
 
-function parseOptionalInteger(value: string, min: number, max: number) {
-  const trimmed = value.trim()
+function parseOptionalInteger(value: string | number, min: number, max: number) {
+  const trimmed = String(value).trim()
   if (!trimmed)
     return { ok: true as const, value: null }
   const parsed = Number(trimmed)
@@ -1073,8 +1073,8 @@ function parseOptionalInteger(value: string, min: number, max: number) {
   return { ok: true as const, value: parsed }
 }
 
-function parseRequiredInteger(value: string, min: number, max: number) {
-  const parsed = Number(value.trim())
+function parseRequiredInteger(value: string | number, min: number, max: number) {
+  const parsed = Number(String(value).trim())
   if (!Number.isInteger(parsed) || parsed < min || parsed > max)
     return { ok: false as const }
   return { ok: true as const, value: parsed }
@@ -1099,7 +1099,7 @@ function buildAutoPauseChanges() {
     return null
   const failure = parseOptionalInteger(draft.failureRateBps, 0, 10000)
   const window = parseRequiredInteger(draft.windowMinutes, 1, 10080)
-  const confidence = Number(Number(draft.confidence.trim()).toFixed(4))
+  const confidence = Number(Number(String(draft.confidence).trim()).toFixed(4))
   const minAttempts = parseOptionalInteger(draft.minAttempts, 0, Number.MAX_SAFE_INTEGER)
   const minFailures = parseOptionalInteger(draft.minFailures, 0, Number.MAX_SAFE_INTEGER)
   const cooldown = parseRequiredInteger(draft.cooldownMinutes, 0, 10080)

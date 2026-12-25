@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appStorageOwnership, calculateStorageHourlyRows } from '../supabase/functions/_backend/triggers/cron_stat_app.ts'
+import { appStorageOwnership, calculateStorageHourlyRows } from '../backend/functions/_backend/triggers/cron_stat_app.ts'
 
 const APP_ID = 'com.storage-hourly.test'
 const OWNER_ORG = '11111111-2222-4333-8444-555555555555'

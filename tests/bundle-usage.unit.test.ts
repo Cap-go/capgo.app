@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bundleUsageTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
+import { bundleUsageTestUtils } from '../backend/functions/_backend/public/statistics/index.ts'
 
 describe('bundle usage helpers', () => {
   it('generateDateLabels builds an inclusive range', () => {

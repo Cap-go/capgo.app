@@ -1,4 +1,4 @@
-import type { StoredUserBentoEvents } from '../supabase/functions/_backend/utils/user_bento_events.ts'
+import type { StoredUserBentoEvents } from '../backend/functions/_backend/utils/user_bento_events.ts'
 import { describe, expect, it } from 'vitest'
 import {
   appendUserBentoObservation,
@@ -6,7 +6,7 @@ import {
   buildUserBentoFieldUpdate,
   getPendingUserBentoEvents,
   parseUserBentoEvents,
-} from '../supabase/functions/_backend/utils/user_bento_events.ts'
+} from '../backend/functions/_backend/utils/user_bento_events.ts'
 
 describe('cli user Bento event registry', () => {
   it.each([

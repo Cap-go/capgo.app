@@ -10,7 +10,7 @@
 
 import type { useConsole } from '~/services/console'
 import type { Database } from '~/types/database.types'
-import { isBreakingChangeGatedByChannelStrategy } from '../../supabase/functions/_backend/utils/bundle_compatibility_recovery'
+import { isBreakingChangeGatedByChannelStrategy } from '../../backend/functions/_backend/utils/bundle_compatibility_recovery'
 
 type GeneratedCompatibilityEventRow = Database['public']['Tables']['compatibility_events']['Row']
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
+import type { ConsoleQueryRequest } from '../backend/functions/_backend/private/console_query_sql.ts'
 import { describe, expect, it } from 'vitest'
 import { getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, USER_EMAIL, USER_ID, USER_ID_NONMEMBER, USER_PASSWORD } from './test-utils'
 

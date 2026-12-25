@@ -25,7 +25,7 @@ const {
   withRlsContextMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cache.ts', () => ({
   CacheHelper: class {
     buildRequest(path: string, params: Record<string, string>) {
       return new Request(`https://cache.capgo.test${path}?${new URLSearchParams(params).toString()}`)
@@ -36,15 +36,15 @@ vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   capturePosthogException: capturePosthogExceptionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   accessLog: vi.fn(),
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
@@ -56,8 +56,8 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/hono_jwt.ts')>()
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/hono_jwt.ts')>()
   return {
     ...actual,
     getClaimsFromJWT: getClaimsFromJwtMock,
@@ -77,29 +77,29 @@ vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', async (importOrigina
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg_auth_retry.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_auth_retry.ts', () => ({
   waitAuthPgRetryJitter: waitAuthPgRetryJitterMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: withRlsContextMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: backgroundTaskMock,
   }
 })
 
-import { app as checkDomainApp } from '../supabase/functions/_backend/private/sso/check-domain.ts'
-import { app as checkEnforcementApp } from '../supabase/functions/_backend/private/sso/check-enforcement.ts'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { app as checkDomainApp } from '../backend/functions/_backend/private/sso/check-domain.ts'
+import { app as checkEnforcementApp } from '../backend/functions/_backend/private/sso/check-enforcement.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
 
 checkEnforcementApp.onError(onError('api'))
 checkDomainApp.onError(onError('api'))

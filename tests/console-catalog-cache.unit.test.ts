@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
+import type { ConsoleQueryRequest } from '../backend/functions/_backend/private/console_query_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -11,9 +11,9 @@ const mocks = vi.hoisted(() => ({
   events: [] as string[],
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   const client = Object.assign(
     mockPgClient((text, values) => values === undefined ? mocks.transactionQuery(text) : mocks.transactionQuery(text, values)),
     { release: mocks.release },
@@ -25,7 +25,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   }
 })
 
-const { clearConsoleQueryCatalogCache, runConsoleQuery } = await import('../supabase/functions/_backend/private/console_query_run.ts')
+const { clearConsoleQueryCatalogCache, runConsoleQuery } = await import('../backend/functions/_backend/private/console_query_run.ts')
 const c = { get: () => undefined } as unknown as Context
 const request: ConsoleQueryRequest = {
   kind: 'table', name: 'orgs', args: [], operations: [{ method: 'select', args: ['id'] }],

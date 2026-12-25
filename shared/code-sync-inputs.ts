@@ -1,1 +1,1 @@
-export { parseBranch, parseRepository } from '../supabase/functions/shared/code-sync-inputs.ts'
+export { parseBranch, parseRepository } from '../backend/functions/shared/code-sync-inputs.ts'

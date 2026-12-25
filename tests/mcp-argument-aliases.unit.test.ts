@@ -1,7 +1,7 @@
-import type { McpApiRequest, McpToolContext } from '../supabase/functions/_backend/mcp/tools.ts'
+import type { McpApiRequest, McpToolContext } from '../backend/functions/_backend/mcp/tools.ts'
 import { describe, expect, it } from 'vitest'
-import { aliasSnakeCaseArguments, snakeToCamel } from '../supabase/functions/_backend/mcp/argument_aliases.ts'
-import { handleJsonRpcMessage } from '../supabase/functions/_backend/mcp/protocol.ts'
+import { aliasSnakeCaseArguments, snakeToCamel } from '../backend/functions/_backend/mcp/argument_aliases.ts'
+import { handleJsonRpcMessage } from '../backend/functions/_backend/mcp/protocol.ts'
 
 function fakeContext() {
   const calls: McpApiRequest[] = []

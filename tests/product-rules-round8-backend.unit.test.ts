@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   getPlanProductId: vi.fn(() => 'prod_1'),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
   closeClient: mocks.closeClient,
   checkoutPgClient: mocks.checkoutPgClient,
@@ -37,7 +37,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: mocks.beginWriteTransaction,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: vi.fn((_c, key) => ({ kind: 'apikey', apikey: key })),
   authPrincipal: vi.fn((_c, auth) => ({ kind: 'jwt', userId: auth.userId })),
   servicePrincipal: { kind: 'service' },
@@ -47,52 +47,52 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   setRequestApikeyHeader: mocks.setRequestApikeyHeader,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   callerHoldsOrgInviteRolePermissions: mocks.callerHoldsOrgInviteRolePermissions,
   checkPermission: mocks.checkPermission,
   checkPermissionsBatch: vi.fn(async () => []),
   checkPermissionsBatchPg: vi.fn(async () => []),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/jwt_mfa_assurance.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/jwt_mfa_assurance.ts', () => ({
   assertJwtMfaAssurance: mocks.assertJwtMfaAssurance,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/direct_offer.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/direct_offer.ts', () => ({
   resolveNewOrgTrialEnd: mocks.resolveNewOrgTrialEnd,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', () => ({
   gotrueAdmin: vi.fn(() => ({})),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   getPlanProductId: mocks.getPlanProductId,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', () => ({
   canChooseUsBillingAccount: mocks.canChooseUsBillingAccount,
   resolveNewOrgBillingAccount: mocks.resolveNewOrgBillingAccount,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (c: any, next: () => Promise<void>) => {
     c.set('auth', { userId: USER_UUID, authType: 'jwt', apikey: null, jwt: 'tok' })
     await next()
   },
 }))
 
-const scopeMod = await import('../supabase/functions/_backend/public/apikey/scope.ts')
-const { deleteOrg } = await import('../supabase/functions/_backend/public/organization/delete.ts')
-const { post: createOrg } = await import('../supabase/functions/_backend/public/organization/post.ts')
-const { post: inviteMember } = await import('../supabase/functions/_backend/public/organization/members/post.ts')
-const apikeyGetApp = (await import('../supabase/functions/_backend/public/apikey/get.ts')).default
-const apikeyDeleteApp = (await import('../supabase/functions/_backend/public/apikey/delete.ts')).default
+const scopeMod = await import('../backend/functions/_backend/public/apikey/scope.ts')
+const { deleteOrg } = await import('../backend/functions/_backend/public/organization/delete.ts')
+const { post: createOrg } = await import('../backend/functions/_backend/public/organization/post.ts')
+const { post: inviteMember } = await import('../backend/functions/_backend/public/organization/members/post.ts')
+const apikeyGetApp = (await import('../backend/functions/_backend/public/apikey/get.ts')).default
+const apikeyDeleteApp = (await import('../backend/functions/_backend/public/apikey/delete.ts')).default
 
 const ORG_UUID = '00000000-0000-4000-8000-000000000101'
 const USER_UUID = '00000000-0000-4000-8000-000000000202'

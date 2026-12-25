@@ -17,16 +17,16 @@ import {
   readStatsCF,
   readStatsVersionCF,
   readUpdateDeliveryTimingEventsCF,
-} from '../../supabase/functions/_backend/utils/cloudflare.ts'
+} from '../../backend/functions/_backend/utils/cloudflare.ts'
 import {
   buildRolloutLegacyFailsCFQuery,
   buildRolloutVersionTotalsCFQuery,
-} from '../../supabase/functions/_backend/utils/cloudflare_rollout_stats.ts'
-import { getPublicLiveUpdateMetricsCF } from '../../supabase/functions/_backend/utils/public_live_update_metrics.ts'
+} from '../../backend/functions/_backend/utils/cloudflare_rollout_stats.ts'
+import { getPublicLiveUpdateMetricsCF } from '../../backend/functions/_backend/utils/public_live_update_metrics.ts'
 import {
   buildNotificationStatsQuery,
-} from '../../supabase/functions/_backend/utils/nativeNotifications.ts'
-import { releaseLiveTestUtils } from '../../supabase/functions/_backend/private/release_live.ts'
+} from '../../backend/functions/_backend/utils/nativeNotifications.ts'
+import { releaseLiveTestUtils } from '../../backend/functions/_backend/private/release_live.ts'
 
 export interface AnalyticsEngineSqlFixture {
   name: string

@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import plugin from '../cloudflare_workers/plugin/index.ts'
-import { enforceServingPolicy } from '../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
+import { enforceServingPolicy } from '../backend/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
 
 const rollout = vi.hoisted((): { epoch: string | null } => ({ epoch: 'staging-test-epoch' }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return rollout.epoch } }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return rollout.epoch } }))
 
 const appId = 'com.example.ingress-binding'
 

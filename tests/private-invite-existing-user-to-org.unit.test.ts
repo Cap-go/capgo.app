@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getInviteResendRequiredPermission } from '../supabase/functions/_backend/private/invite_existing_user_to_org.ts'
+import { getInviteResendRequiredPermission } from '../backend/functions/_backend/private/invite_existing_user_to_org.ts'
 
 describe('getInviteResendRequiredPermission', () => {
   it.concurrent('requires org.invite_user for non-super-admin invite resends', () => {

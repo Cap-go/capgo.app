@@ -15,8 +15,8 @@ const { sendMock, queryMock, releaseMock, logMock, runtimeMock, bentoConfiguredM
   updateBentoFieldsMock: vi.fn(async (..._args: unknown[]): Promise<boolean | undefined> => true),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', async () => ({
-  ...await vi.importActual('../supabase/functions/_backend/utils/bento.ts'),
+vi.mock('../backend/functions/_backend/utils/bento.ts', async () => ({
+  ...await vi.importActual('../backend/functions/_backend/utils/bento.ts'),
   isBentoConfigured: bentoConfiguredMock,
   trackBentoEvents: trackBentoEventsMock,
   updateBentoFields: updateBentoFieldsMock,
@@ -29,8 +29,8 @@ vi.mock('hono/adapter', async () => ({
   getRuntimeKey: runtimeMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
-  ...await vi.importActual('../supabase/functions/_backend/utils/pg.ts'),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
+  ...await vi.importActual('../backend/functions/_backend/utils/pg.ts'),
   getPgClient: async () => ({
     connect: async () => ({
       ...mockPgClient((text: string, values?: readonly unknown[]) =>
@@ -41,21 +41,21 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   closeClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async () => ({
-  ...await vi.importActual('../supabase/functions/_backend/utils/logging.ts'),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async () => ({
+  ...await vi.importActual('../backend/functions/_backend/utils/logging.ts'),
   cloudlog: logMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/utils.ts')
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/utils.ts')
   return {
     ...actual,
     getEnv: (_c: unknown, key: string) => {
@@ -69,7 +69,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
 })
 
 const { app: cloudflareApp } = await import('../cloudflare_workers/api/triggers/send_email.ts')
-const { app: supabaseApp } = await import('../supabase/functions/_backend/triggers/send_email.ts')
+const { app: supabaseApp } = await import('../backend/functions/_backend/triggers/send_email.ts')
 const { renderAuthEmail } = await import('../cloudflare_workers/api/email_templates/index.ts')
 
 const signupEvent = {
@@ -156,6 +156,22 @@ describe('send_email queue handler', () => {
     delete smtpEnv.SMTP_HOST
     smtpConnectMock.mockResolvedValue({ send: smtpSendMock, close: vi.fn(async () => {}) })
     mockInvitation()
+  })
+
+  it.each(['', '   '])('sends the invitation and schedules reminders for a blank organization name (%j)', async (orgName) => {
+    mockInvitation({ org_name: orgName })
+    const response = await postSendEmail({ org_invitation_id: orgInvitationId })
+
+    expect(response.status).toBe(200)
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
+      subject: 'Join Unnamed team on Capgo',
+      html: expect.stringContaining('Unnamed team'),
+      text: expect.stringContaining('Unnamed team'),
+    }))
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), ['message-id', orgInvitationId])
+    expect(trackBentoEventsMock).toHaveBeenCalledWith(expect.anything(), 'invitee@example.com', [expect.objectContaining({
+      data: expect.objectContaining({ org_name: 'Unnamed team', org_name_subject: 'Unnamed team' }),
+    })], expect.any(AbortSignal))
   })
 
   it('sends a new-account organization invite, then starts its Bento reminder flow', async () => {

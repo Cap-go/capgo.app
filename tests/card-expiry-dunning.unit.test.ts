@@ -8,16 +8,16 @@ const mocks = vi.hoisted(() => ({
   customerRetrieve: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: mocks.cloudlogErr,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: mocks.sendEventToTracking,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>()
   return {
     ...actual,
     getBillingAccountForCustomer: mocks.getBillingAccountForCustomer,
@@ -25,13 +25,13 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importO
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   getStripe: vi.fn(() => ({
     customers: { retrieve: mocks.customerRetrieve },
   })),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: vi.fn((_c: unknown, key: string) => key === 'WEBAPP_URL' ? 'https://console.capgo.app' : ''),
 }))
 
@@ -44,7 +44,7 @@ const {
   extractCardFromPaymentMethod,
   getCardExpiryDunningBucket,
   notifyExpiringCard,
-} = await import('../supabase/functions/_backend/utils/card_expiry_dunning.ts')
+} = await import('../backend/functions/_backend/utils/card_expiry_dunning.ts')
 
 function makeContext() {
   return { get: (key: string) => key === 'requestId' ? 'req-dunning-test' : undefined } as any

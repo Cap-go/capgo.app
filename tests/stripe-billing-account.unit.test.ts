@@ -17,8 +17,8 @@ import {
   resolveCheckoutPlanProductId,
   resolveNewOrgBillingAccount,
   resolvePlanCreditProductId,
-} from '../supabase/functions/_backend/utils/stripe_billing.ts'
-import { isUsBillingCountry } from '../supabase/functions/_backend/utils/us_billing_countries.ts'
+} from '../backend/functions/_backend/utils/stripe_billing.ts'
+import { isUsBillingCountry } from '../backend/functions/_backend/utils/us_billing_countries.ts'
 
 const mockedEnv: Record<string, string> = {}
 
@@ -108,8 +108,8 @@ describe('stripe billing account helpers', () => {
     const context = createContext()
     const lookupError = { message: 'connection refused', code: 'PGRST000' }
 
-    const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
-    const billingModule = await import('../supabase/functions/_backend/utils/stripe_billing.ts')
+    const pgRlsModule = await import('../backend/functions/_backend/utils/pg_rls.ts')
+    const billingModule = await import('../backend/functions/_backend/utils/stripe_billing.ts')
 
     const lookupErrorSpy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementationOnce(async () => {
       throw lookupError
@@ -123,7 +123,7 @@ describe('stripe billing account helpers', () => {
   })
 
   it('rejects US checkout for products missing from plans', async () => {
-    const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
+    const pgRlsModule = await import('../backend/functions/_backend/utils/pg_rls.ts')
     const spy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run(
       mockPgClient(async () => ({ rows: [] })) as any,
       {} as any,
@@ -140,7 +140,7 @@ describe('stripe billing account helpers', () => {
   it('propagates plan lookup errors before selecting checkout product id', async () => {
     const context = createContext()
     const lookupError = { message: 'connection refused', code: 'PGRST000' }
-    const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
+    const pgRlsModule = await import('../backend/functions/_backend/utils/pg_rls.ts')
 
     const lookupErrorSpy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(async () => {
       throw lookupError

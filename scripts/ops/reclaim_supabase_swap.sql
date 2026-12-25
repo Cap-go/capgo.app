@@ -68,7 +68,7 @@ SELECT public.cleanup_queue_messages();
 SELECT public.null_migrated_app_version_manifests();
 
 -- ---------------------------------------------------------------------------
--- 4) Trim audit_logs older than 30 days (re-run until notice = 0)
+-- 4) Trim audit_logs older than 90 days (re-run until notice = 0)
 -- ---------------------------------------------------------------------------
 SELECT public.cleanup_old_audit_logs();
 

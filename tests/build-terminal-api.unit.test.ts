@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   getBuildOwnerOrg: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/request.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/request.ts', () => ({
   ensureBuildPermission: mocks.ensureBuildPermission,
   getBuildOwnerOrg: mocks.getBuildOwnerOrg,
 }))
@@ -39,7 +39,7 @@ function fakeContext(terminal?: (url: string, init?: RequestInit) => Promise<Res
 }
 
 async function api() {
-  return import('../supabase/functions/_backend/public/build/terminal.ts')
+  return import('../backend/functions/_backend/public/build/terminal.ts')
 }
 
 async function expectHttpError(promise: Promise<unknown>, status: number, code: string) {
@@ -144,7 +144,7 @@ describe('/build/terminal', () => {
 
 describe('/build/terminal routes', () => {
   it('reject an oversized body with 413 before authentication', async () => {
-    const { app } = await import('../supabase/functions/_backend/public/build/index.ts')
+    const { app } = await import('../backend/functions/_backend/public/build/index.ts')
     const { TERMINAL_REQUEST_MAX_BYTES } = await api()
     const body = JSON.stringify({ app_id: 'a', path: 'x', content: 'x'.repeat(TERMINAL_REQUEST_MAX_BYTES) })
     const response = await app.request(`/terminal/${SESSION}/write`, {

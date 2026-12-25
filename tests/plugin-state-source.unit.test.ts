@@ -1,13 +1,13 @@
 import type { Context } from 'hono'
-import type { SQL as DrizzleSQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { compileSql as compileDrizzleSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import type { SQL as DrizzleSQL } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
+import { compileSql as compileDrizzleSql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { servingRegionReaderEpoch } from '../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
-import { app as syncApp, buildManifestDoc, createPluginStateSourceReader, createPluginStateSourceWork, drainPluginStateSync, drainServingPolicies, inventoryPluginState } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
-import { getPgClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { pluginStateVersionKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { servingRegionReaderEpoch } from '../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
+import { app as syncApp, buildManifestDoc, createPluginStateSourceReader, createPluginStateSourceWork, drainPluginStateSync, drainServingPolicies, inventoryPluginState } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
+import { getPgClient } from '../backend/functions/_backend/utils/pg.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -43,7 +43,7 @@ const provider = vi.hoisted(() => ({
 }))
 
 // Exercise the readiness GET with an explicitly prepared activation epoch.
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({
   servingRegionReaderEpoch: 'fixture-reader-epoch',
 }))
 
@@ -85,13 +85,13 @@ function wrapClient(client: Connection) {
   })
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async (...args: unknown[]) => wrapClient(await provider.connect(...args)),
   getPgExecutor: (client: Connection) => wrapClient(client),
   withPgTransaction: provider.transaction,
   closeClient: provider.close,
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: provider.log,
   cloudlogErr: provider.log,
   serializeError: (error: unknown) => error,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { app as build } from '../supabase/functions/_backend/public/build/index.ts'
-import { createAllCatch, createHono } from '../supabase/functions/_backend/utils/hono.ts'
+import { app as build } from '../backend/functions/_backend/public/build/index.ts'
+import { createAllCatch, createHono } from '../backend/functions/_backend/utils/hono.ts'
 
 // Same composition as the API worker: the console calls this route cross-origin with a JWT.
 const api = createHono('api', 'test')

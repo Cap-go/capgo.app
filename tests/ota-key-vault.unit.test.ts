@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { rsaPublicKeyFingerprint, sealOtaPrivateKey } from '../cli/src/key/vault-envelope.ts'
-import { parseEnvelope, publicKeyFingerprint } from '../supabase/functions/_backend/public/app/ota_key_vault.ts'
+import { parseEnvelope, publicKeyFingerprint } from '../backend/functions/_backend/public/app/ota_key_vault.ts'
 
 // The backend can only check shape and the public-key binding; it must agree with every client.
 describe('OTA key vault backend validation', () => {

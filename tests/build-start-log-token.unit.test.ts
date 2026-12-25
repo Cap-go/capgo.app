@@ -1,6 +1,6 @@
 import { jwtVerify } from 'jose'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startBuild } from '../supabase/functions/_backend/public/build/start.ts'
+import { startBuild } from '../backend/functions/_backend/public/build/start.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockAdminQuery, mockRlsQuery, mockCheckPermission, mockGetEnv, mockPersistBuilderBuildOutcome, mockReserveNativeBuildSlot, mockSendEventToTracking } = vi.hoisted(() => ({
@@ -13,28 +13,28 @@ const { mockAdminQuery, mockRlsQuery, mockCheckPermission, mockGetEnv, mockPersi
   mockSendEventToTracking: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({
   persistBuilderBuildOutcome: mockPersistBuilderBuildOutcome,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(mockAdminQuery),
   closeClient: () => {},
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mockRlsQuery)),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: mockCheckPermission,
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/concurrency.ts', async () => {
+vi.mock('../backend/functions/_backend/public/build/concurrency.ts', async () => {
   const { HTTPException } = await import('hono/http-exception')
   return {
     reserveNativeBuildSlot: mockReserveNativeBuildSlot,
@@ -47,11 +47,11 @@ vi.mock('../supabase/functions/_backend/public/build/concurrency.ts', async () =
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: mockGetEnv,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: mockSendEventToTracking,
 }))
 

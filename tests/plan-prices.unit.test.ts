@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { getCommonCurrencies, getRegularPrices, pickCurrency, pickPriceCurrencies, planPricesVersion, tierDiscountPercent } from '../supabase/functions/_backend/private/plan_prices.ts'
-import { currencyForCountry } from '../supabase/functions/_backend/utils/country_currency.ts'
-import { isCheaperTier, PRICE_TIERS, priceTierForCountries, priceTierForCountry } from '../supabase/functions/_backend/utils/country_price_tier.ts'
-import { getPlanPriceInterval } from '../supabase/functions/_backend/utils/plan_price_interval.ts'
-import { getPriceAmount, getRegionalPlanPriceId, getRegionalPriceTier } from '../supabase/functions/_backend/utils/stripe_billing.ts'
-import { getCurrencyRatios, getPriceCurrencyAmounts, scaleTiersToCurrency } from '../supabase/functions/_backend/utils/stripe.ts'
+import { getCommonCurrencies, getRegularPrices, pickCurrency, pickPriceCurrencies, planPricesVersion, tierDiscountPercent } from '../backend/functions/_backend/private/plan_prices.ts'
+import { currencyForCountry } from '../backend/functions/_backend/utils/country_currency.ts'
+import { isCheaperTier, PRICE_TIERS, priceTierForCountries, priceTierForCountry } from '../backend/functions/_backend/utils/country_price_tier.ts'
+import { getPlanPriceInterval } from '../backend/functions/_backend/utils/plan_price_interval.ts'
+import { getPriceAmount, getRegionalPlanPriceId, getRegionalPriceTier } from '../backend/functions/_backend/utils/stripe_billing.ts'
+import { getCurrencyRatios, getPriceCurrencyAmounts, scaleTiersToCurrency } from '../backend/functions/_backend/utils/stripe.ts'
 import { getPlanAmounts, getUsdRatio } from '../src/services/planPrices'
 
 vi.mock('~/services/capgoApi', () => ({

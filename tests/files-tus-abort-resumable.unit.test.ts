@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { TusClientDisconnectedError } from '../supabase/functions/_backend/files/util.ts'
+import { TusClientDisconnectedError } from '../backend/functions/_backend/files/util.ts'
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObjectMock {},
@@ -14,13 +14,13 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: vi.fn(() => Promise.resolve()),
   sendDiscordAlert: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>()
+vi.mock('../backend/functions/_backend/utils/logging.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>()
   return {
     ...actual,
     cloudlogErr: vi.fn(),
@@ -29,9 +29,9 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', async (importOriginal
 
 describe('TUS upload handler client disconnect', () => {
   it('returns resumable Upload-Offset when append aborts mid upload', async () => {
-    const { BUFFER_SIZE, UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY, TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
-    const { DEFAULT_RETRY_PARAMS, RetryBucket } = await import('../supabase/functions/_backend/files/retry.ts')
-    const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { BUFFER_SIZE, UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY, TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
+    const { DEFAULT_RETRY_PARAMS, RetryBucket } = await import('../backend/functions/_backend/files/retry.ts')
+    const { UploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
 
     const mockBucket = {
       createMultipartUpload: vi.fn(),
