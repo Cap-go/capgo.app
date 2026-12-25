@@ -310,11 +310,11 @@ describe('usePricingModularExperiment', () => {
   it.each([
     ['unassigned (undefined)', undefined, false],
     ['flag off (false)', false, false],
-    ['flag load error (errorsLoading: true)', 'control', true],
+    ['flag load error with no cached flag (errorsLoading: true)', undefined, true],
   ] as const)('keeps control UI and emits zero exposures when PostHog reports %s', async (_label, rawFlag, errorsLoading) => {
     const listeners: Array<(flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void> = []
     ;(globalThis as Record<string, unknown>).posthog = {
-      getFeatureFlag: vi.fn(() => (errorsLoading ? undefined : rawFlag)),
+      getFeatureFlag: vi.fn(() => rawFlag),
       onFeatureFlags: vi.fn((cb: (flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void) => {
         listeners.push(cb)
         return () => {}
@@ -329,17 +329,18 @@ describe('usePricingModularExperiment', () => {
     expect(api.variant.value).toBe('control')
     expect(api.variantSource.value).toBe('fallback')
     expect(api.canShowModularAddons.value).toBe(false)
+    if (errorsLoading)
+      expect(api.flagsReady.value).toBe(false)
 
     api.trackExposure({ orgId: 'org-unassigned', currentPlan: 'Maker', surface: 'plans_page' })
     expect(pushEventMock).not.toHaveBeenCalled()
     unmount()
   })
 
-  it('drops a previously cached flag assignment when a subsequent PostHog load reports errorsLoading', async () => {
-    let flagValue: string | undefined = 'modular_addons'
+  it('preserves a valid cached modular_addons assignment when a subsequent PostHog reload reports errorsLoading', async () => {
     const listeners: Array<(flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void> = []
     ;(globalThis as Record<string, unknown>).posthog = {
-      getFeatureFlag: vi.fn(() => flagValue),
+      getFeatureFlag: vi.fn(() => 'modular_addons'),
       onFeatureFlags: vi.fn((cb: (flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void) => {
         listeners.push(cb)
         return () => {}
@@ -349,17 +350,17 @@ describe('usePricingModularExperiment', () => {
     const { api, unmount } = await mountExperiment()
     expect(api.variant.value).toBe('modular_addons')
     expect(api.variantSource.value).toBe('flag')
+    expect(api.flagsReady.value).toBe(true)
+    expect(api.canShowModularAddons.value).toBe(true)
 
-    flagValue = 'control'
     for (const cb of listeners)
       cb([], {}, { errorsLoading: true })
     await nextTick()
 
-    expect(api.variant.value).toBe('control')
-    expect(api.variantSource.value).toBe('fallback')
-    expect(api.flagsReady.value).toBe(false)
-    api.trackExposure({ orgId: 'org-load-error', currentPlan: 'Maker', surface: 'plans_page' })
-    expect(pushEventMock).not.toHaveBeenCalled()
+    expect(api.variant.value).toBe('modular_addons')
+    expect(api.variantSource.value).toBe('flag')
+    expect(api.flagsReady.value).toBe(true)
+    expect(api.canShowModularAddons.value).toBe(true)
     unmount()
   })
 

@@ -99,15 +99,9 @@ export function usePricingModularExperiment() {
   const hasValidFlagAssignment = ref(false)
   let disposed = false
 
-  function syncFromPostHog(context?: PostHogFeatureFlagCallbackContext) {
+  function syncFromPostHog() {
     if (disposed || isNativeAppStore)
       return
-    if (context?.errorsLoading) {
-      posthogFlagValue.value = undefined
-      posthogFlagsLoaded.value = false
-      hasValidFlagAssignment.value = false
-      return
-    }
     const client = getPostHogClient()
     const rawFlag = client?.getFeatureFlag?.(FEATURE_FLAG_KEY, { send_event: false })
     posthogFlagValue.value = rawFlag
@@ -124,11 +118,8 @@ export function usePricingModularExperiment() {
     unsubscribe = client?.onFeatureFlags?.((_flags, _variants, context) => {
       if (disposed)
         return
-      if (context?.errorsLoading) {
-        syncFromPostHog(context)
-        return
-      }
-      posthogFlagsLoaded.value = true
+      if (!context?.errorsLoading)
+        posthogFlagsLoaded.value = true
       syncFromPostHog()
     })
   }
