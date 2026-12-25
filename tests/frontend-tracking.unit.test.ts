@@ -318,4 +318,16 @@ describe('frontend analytics tracking', () => {
     await expect(sendEventWithStatus({ channel: 'billing', event: 'pricing_addon_enable_requested' })).resolves.toBe('denied')
     expect(fetchMock).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    ['the same account', { id: 'user-a' }, 'delivered', 1],
+    ['another account', { id: 'user-b' }, 'failed', 0],
+    ['an unknown account', undefined, 'failed', 0],
+  ])('sends an account-bound event only when the live session belongs to it (%s)', async (_label, user, expected, sends) => {
+    getSessionMock.mockResolvedValue({ data: { session: { access_token: 'test-access-token', user } } })
+    fetchMock.mockResolvedValue({ ok: true })
+
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'pricing_addon_enable_requested' }, { accountId: 'user-a' })).resolves.toBe(expected)
+    expect(fetchMock).toHaveBeenCalledTimes(sends)
+  })
 })

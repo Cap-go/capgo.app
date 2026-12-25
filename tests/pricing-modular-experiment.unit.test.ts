@@ -26,7 +26,7 @@ const {
   toastSuccessMock: vi.fn(),
 }))
 
-const mainStore = { user: { id: 'user-1' } }
+const mainStore: { auth?: { id: string }, user?: { id: string } } = {}
 const routeState = reactive({ query: {} as Record<string, string | undefined> })
 
 vi.mock('vue-router', () => ({
@@ -112,6 +112,7 @@ async function flushPromises() {
 }
 
 beforeEach(() => {
+  mainStore.auth = { id: 'user-1' }
   mainStore.user = { id: 'user-1' }
   checkPermissionsWithStatusMock.mockReset()
   checkPermissionsWithStatusMock.mockResolvedValue('allowed')
@@ -302,7 +303,7 @@ describe('usePricingModularExperiment', () => {
         variant: 'modular_addons',
         variant_source: 'override',
       }),
-    }))
+    }), { accountId: 'user-1' })
 
     pushEventMock.mockClear()
     routeState.query.pricing_exp = 'control'
@@ -491,7 +492,7 @@ describe('usePricingModularExperiment', () => {
         variant: 'modular_addons',
         variant_source: 'flag',
       },
-    })
+    }, { accountId: 'user-1' })
 
     sendEventWithStatusMock.mockResolvedValueOnce('failed')
     const failedDelivery = await api.trackEnableRequested({
@@ -581,6 +582,7 @@ describe('usePricingModularExperiment', () => {
     await flushPromises()
     userA.unmount()
 
+    mainStore.auth = { id: 'user-2' }
     mainStore.user = { id: 'user-2' }
     const userB = await mountExperiment()
     const requestB = requestSso(userB.api)
@@ -591,6 +593,33 @@ describe('usePricingModularExperiment', () => {
     await expect(requestB).resolves.toBe('failed')
     expect(sentIds()[1]).not.toBe(sentIds()[0])
     userB.unmount()
+  })
+
+  it('sends for the account that asked, even when another one signs in during the permission check', async () => {
+    let allow!: (status: string) => void
+    checkPermissionsWithStatusMock.mockImplementationOnce(() => new Promise((done) => {
+      allow = done
+    }))
+    const { api, unmount } = await mountExperiment()
+    const request = requestSso(api)
+    mainStore.auth = { id: 'user-2' }
+    mainStore.user = { id: 'user-2' }
+    allow('allowed')
+    await request
+    expect(sendEventWithStatusMock).toHaveBeenCalledExactlyOnceWith(expect.anything(), { accountId: 'user-1' })
+    unmount()
+  })
+
+  it('identifies the account by the session, not by a profile left from an expired one', async () => {
+    const { api, unmount } = await mountExperiment()
+    sendEventWithStatusMock.mockResolvedValueOnce('failed')
+    await requestSso(api)
+    // An expired session clears only main.auth: the next login can keep the old profile.
+    mainStore.auth = { id: 'user-2' }
+    await requestSso(api)
+    expect(sentIds()[1]).not.toBe(sentIds()[0])
+    expect(sendEventWithStatusMock).toHaveBeenLastCalledWith(expect.anything(), { accountId: 'user-2' })
+    unmount()
   })
 
   it.each(['endpoint', 'permission check'])('keeps the unconfirmed state of an earlier request when the %s denies its retry after a remount', async (source) => {
@@ -850,7 +879,7 @@ describe('ModularAddonsCard', () => {
     await card.submit()
     expect(sendEventWithStatusMock).toHaveBeenLastCalledWith(expect.objectContaining({
       nonPersonTags: expect.objectContaining({ billing_interval: 'year' }),
-    }))
+    }), { accountId: 'user-1' })
     expect(card.find('modular-addons-requested')?.textContent).toContain('$990')
     card.unmount()
   })
@@ -1117,7 +1146,7 @@ describe('ModularAddonsCard', () => {
         variant: 'modular_addons',
         variant_source: 'override',
       },
-    })
+    }, { accountId: 'user-1' })
 
     app.unmount()
     root.remove()

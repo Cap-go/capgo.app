@@ -264,6 +264,8 @@ export function usePricingModularExperiment() {
     if (isNativeAppStore || !params.orgId || params.addons.length === 0)
       return 'failed'
 
+    // The session's account. main.user can still be the previous one after an expired session.
+    const accountId = main.auth?.id ?? main.user?.id
     const requestedTags = {
       addons: [...params.addons],
       addon_count: params.addons.length,
@@ -275,7 +277,7 @@ export function usePricingModularExperiment() {
       surface: params.surface,
     }
     // Neither attribution nor selection order is part of the key: both can change between a lost request and its retry.
-    const requestKey = JSON.stringify([main.user?.id ?? main.auth?.id, params.orgId, { ...requestedTags, addons: [...params.addons].sort((a, b) => a.localeCompare(b)) }])
+    const requestKey = JSON.stringify([accountId, params.orgId, { ...requestedTags, addons: [...params.addons].sort((a, b) => a.localeCompare(b)) }])
 
     // Reading plans only needs org.read_billing; requesting a paid add-on is a
     // purchase action, so it needs the same permission as checkout.
@@ -305,7 +307,7 @@ export function usePricingModularExperiment() {
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
     request.pending += 1
-    const status = await sendEventWithStatus(request.event)
+    const status = await sendEventWithStatus(request.event, { accountId })
     request.pending -= 1
     request.recorded ||= status === 'delivered'
     request.unconfirmed ||= status === 'failed'

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   checkPermissionsWithStatus: vi.fn(async () => 'allowed'),
   dedupFetchOrganizations: vi.fn(async () => {}),
   fetchOrganizations: vi.fn(async () => {}),
+  loadOrgSettings: vi.fn(),
   getCurrentPlanNameOrg: vi.fn(async () => 'Maker'),
   openSupport: vi.fn(),
   pushEvent: vi.fn(),
@@ -32,7 +33,7 @@ const currentOrganization = ref<{
   max_apikey_expiration_days: null,
 })
 
-const mainStore = { user: { id: 'user-1' } }
+const mainStore: { auth?: { id: string }, user?: { id: string } } = {}
 const routeState = reactive({ query: {} as Record<string, string | undefined> })
 
 vi.mock('vue-router', () => ({
@@ -91,15 +92,7 @@ vi.mock('~/services/console', () => ({
     from: () => ({
       select: () => ({
         eq: () => ({
-          single: async () => ({
-            data: {
-              enforcing_2fa: false,
-              enforce_hashed_api_keys: false,
-              enforce_encrypted_bundles: false,
-              required_encryption_key: null,
-            },
-            error: null,
-          }),
+          single: mocks.loadOrgSettings,
         }),
       }),
     }),
@@ -192,10 +185,20 @@ function mountSecurityPage() {
 }
 
 beforeEach(() => {
+  mainStore.auth = { id: 'user-1' }
   mainStore.user = { id: 'user-1' }
   vi.clearAllMocks()
   mocks.checkPermissions.mockResolvedValue(true)
   mocks.checkPermissionsWithStatus.mockResolvedValue('allowed')
+  mocks.loadOrgSettings.mockResolvedValue({
+    data: {
+      enforcing_2fa: false,
+      enforce_hashed_api_keys: false,
+      enforce_encrypted_bundles: false,
+      required_encryption_key: null,
+    },
+    error: null,
+  })
   mocks.getCurrentPlanNameOrg.mockResolvedValue('Maker')
   mocks.sendEventWithStatus.mockResolvedValue('delivered')
   currentOrganization.value = {
@@ -310,7 +313,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
         variant: 'modular_addons',
         variant_source: 'flag',
       },
-    })
+    }, { accountId: 'user-1' })
   })
 
   it('renders the SSO add-on for ?pricing_exp=modular_addons without recording exposure and tags enable requests as override', async () => {
@@ -334,7 +337,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
         variant: 'modular_addons',
         variant_source: 'override',
       }),
-    }))
+    }), { accountId: 'user-1' })
   })
 
   it.each(['rejects', 'resolves with another plan'])('ignores an older plan lookup of the same organization that %s after the newer one', async (outcome) => {
@@ -508,6 +511,30 @@ describe('Security.vue modular SSO add-on experiment', () => {
       variant: 'modular_addons',
       surface: 'security_sso_gate',
     })
+  })
+
+  it.each([
+    ['hides the SSO add-on offer when the plan lookup fails too', false],
+    ['keeps the SSO add-on offer when the plan still loads', true],
+  ])('%s during a same-organization refresh whose settings query fails', async (_label, planLoads) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    routeState.query.pricing_exp = 'modular_addons'
+    const host = mountSecurityPage()
+    await flushUi()
+    const offer = () => host.querySelector('[data-test="security-sso-modular-addon"]')
+    expect(offer()).not.toBeNull()
+
+    mocks.loadOrgSettings.mockResolvedValue({ data: null, error: new Error('settings query failed') })
+    if (!planLoads)
+      mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
+    const loads = mocks.getCurrentPlanNameOrg.mock.calls.length
+    currentOrganization.value = { ...currentOrganization.value!, require_apikey_expiration: true }
+    await flushUi()
+
+    expect(mocks.getCurrentPlanNameOrg.mock.calls.length).toBeGreaterThan(loads)
+    expect(host.querySelector('[data-test="spinner"]')).toBeNull()
+    expect(offer() !== null).toBe(planLoads)
+    consoleError.mockRestore()
   })
 
   it('hides the SSO add-on offer while switching orgs and if the new org plan lookup fails', async () => {

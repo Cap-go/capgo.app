@@ -409,6 +409,10 @@ async function loadData() {
     if (load !== latestLoad || currentOrganization.value?.gid !== orgId)
       return
 
+    // Before the settings error below: the plan loaded, or failed to, on its own.
+    currentPlanName.value = planResult.ok ? planResult.planName : null
+    currentPlanOrgId.value = planResult.ok ? orgId : null
+
     if (orgError) {
       console.error('Error loading org settings:', orgError)
       toast.error(t('error-loading-settings'))
@@ -425,9 +429,6 @@ async function loadData() {
 
     // Load API key expiration policy settings
     loadApikeyPolicyFromOrg()
-
-    currentPlanName.value = planResult.ok ? planResult.planName : null
-    currentPlanOrgId.value = planResult.ok ? orgId : null
 
     // Members with their 2FA and password policy compliance status
     await Promise.all([

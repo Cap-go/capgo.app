@@ -138,11 +138,15 @@ async function sendEventAttempt(
 /**
  * Sends an event to the first-party `/private/events` endpoint and reports
  * `delivered` only when the backend acknowledged persistence with an HTTP 2xx response.
+ * With `accountId`, nothing is sent once another account owns the session (another tab can
+ * replace it at any time): the backend records whoever owns the token as the actor.
  */
-export async function sendEventWithStatus(payload: TrackOptions): Promise<EventDeliveryStatus> {
+export async function sendEventWithStatus(payload: TrackOptions, options: { accountId?: string } = {}): Promise<EventDeliveryStatus> {
   try {
     const { data: currentSession } = await useConsole().auth.getSession()
     if (!currentSession.session)
+      return 'failed'
+    if (options.accountId && currentSession.session.user?.id !== options.accountId)
       return 'failed'
 
     const currentJwt = currentSession.session.access_token
