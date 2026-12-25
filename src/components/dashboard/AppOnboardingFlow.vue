@@ -164,8 +164,10 @@ const APPLE_LOOKUP_TIMEOUT_MS = 5_000
 const STORE_ICON_FETCH_TIMEOUT_MS = 10_000
 const removeBeforeUnloadWarning = useBeforeUnloadWarning(Boolean(props.preOrg && !props.setupAppId))
 
-type AppRow = Omit<Database['public']['Tables']['apps']['Row'], 'onboarding'> & {
+type AppRow = Omit<Database['public']['Tables']['apps']['Row'], 'onboarding' | 'device_data_collection' | 'transfer_history'> & {
   onboarding?: unknown
+  device_data_collection?: unknown
+  transfer_history?: unknown
 }
 type StandardFlowStep = 'details' | 'setup'
 type PreOrgFlowStep = 'intent' | 'details' | 'organization' | 'setup'

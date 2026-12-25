@@ -21,6 +21,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.apps_readable_app_ids()', true),
   ('public.audit_logs_allowed_orgs()', true),
   ('public.channel_forced_devices_denied_channel_ids()', true),
+  ('public.channel_forced_devices_manageable_scopes()', true),
   ('public.channel_forced_devices_readable_channel_ids()', true),
   ('public.channel_permission_override_readable_channel_ids()', false),
   ('public.channel_read_denied_channel_ids()', true),
