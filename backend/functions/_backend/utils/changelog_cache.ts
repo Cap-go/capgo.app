@@ -302,7 +302,19 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
     })
   }
   catch (error) {
-    if (staleFallback === null || (options.shouldUseStaleOnError && !options.shouldUseStaleOnError(error)))
+    if (options.shouldUseStaleOnError && !options.shouldUseStaleOnError(error)) {
+      // A stale put can settle after its caller timed out, even during this
+      // lookup. Order an expired envelope after it so late repairs also miss.
+      if (options.staleTtl && slot && refreshes.get(key.url) === slot) {
+        const retryKey = backoffRequest(key)
+        if (staleFallback !== null || pendingWrites.has(retryKey.url)) {
+          slot.expires = Date.now() + WRITE_BUDGET_MS
+          await publishEdge(c, cache, retryKey, { __changelogCacheV: 1, freshUntil: 0, value: null }, STALE_ERROR_EDGE_TTL_SECONDS)
+        }
+      }
+      throw error
+    }
+    if (staleFallback === null)
       throw error
     // The upstream lease may be nearly spent. Reserve the edge and KV
     // read deadlines while checking whether another request recovered.
@@ -365,6 +377,14 @@ interface RefreshSlot {
   completed?: { value: unknown, freshUntil: number } | { failure: RefreshFailure }
 }
 const refreshes = new Map<string, RefreshSlot>()
+// Readers can start before any caller has claimed the refresh. Give those
+// readers a reference to the next slot, detached as soon as it is claimed.
+// No later caller can discover a completed failure or partial result here.
+interface InitialReads {
+  count: number
+  slot?: RefreshSlot
+}
+const initialReads = new Map<string, InitialReads>()
 // A lookup can start before publication and return a miss after slot removal.
 // This counter is only a hint to repeat reads, never a cache of request data.
 let completedRefreshes = 0
@@ -462,6 +482,11 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   const refresh = options.refresh!
   const slot: RefreshSlot = { expires: Date.now() + refresh.leaseMs }
   refreshes.set(key.url, slot)
+  const readers = initialReads.get(key.url)
+  if (readers) {
+    readers.slot = slot
+    initialReads.delete(key.url)
+  }
   try {
     // Claim first, so concurrent rechecks cannot both become publishers.
     if (observed !== completedRefreshes) {
@@ -516,10 +541,16 @@ async function readFreshBackoff<T>(c: Context<MiddlewareKeyVariables>, options: 
 export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
   const key = cache.buildRequest(options.path, options.params)
+  let readers: InitialReads | undefined
   const run = async () => {
     // A publisher can finish and remove its slot during the initial cache
     // reads. Keep only the slot observed by this caller, never its promise.
     const overlapping = options.refresh ? activeRefresh(key.url) : undefined
+    if (options.refresh && !overlapping) {
+      readers = initialReads.get(key.url) ?? { count: 0 }
+      readers.count++
+      initialReads.set(key.url, readers)
+    }
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
@@ -542,8 +573,10 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const fallback = await readFreshBackoff(c, options, location)
     if (fallback !== null)
       return fallback
-    const captured = availableOutcome(overlapping)
-    if (captured)
+    const captured = availableOutcome(overlapping ?? readers?.slot)
+    // A fallback published during these reads can already have been
+    // superseded. Preserve the main-key recheck for that case.
+    if (captured && (overlapping || 'failure' in captured || !options.backoffValue?.(captured.value as T)))
       return completedResult<T>(captured)
     if (options.refresh)
       return coordinatedLoad(c, options, location, staleFallback, observed)
@@ -563,6 +596,8 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     return await promise
   }
   finally {
+    if (readers && --readers.count === 0 && initialReads.get(key.url) === readers)
+      initialReads.delete(key.url)
     pending.delete(key.url)
   }
 }

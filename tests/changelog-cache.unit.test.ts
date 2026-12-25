@@ -653,7 +653,7 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledOnce()
   })
 
-  it('returns an uncached deterministic digest when the same AI call is slow', async () => {
+  it.each([0, 31_000])('returns an uncached deterministic digest while AI is still running after %i ms', async (delay) => {
     vi.useFakeTimers()
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -666,6 +666,7 @@ describe('shared changelog caching', () => {
     const first = digest()
     try {
       await started.promise
+      await vi.advanceTimersByTimeAsync(delay)
       const second = digest()
       await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(5))
       await vi.advanceTimersByTimeAsync(3200)
@@ -1264,6 +1265,45 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toBe('fresh')
   })
 
+  it('invalidates an already dispatched stale backoff when a later refresh returns 404', async () => {
+    vi.useFakeTimers()
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old')
+      .mockRejectedValueOnce(new HTTPException(502))
+      .mockRejectedValueOnce(new HTTPException(404))
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/late-backoff', params: {}, persistent: true, ttl: 60, staleTtl: 600,
+      refresh: { leaseMs: 1000, busy: () => 'busy' },
+      shouldUseStaleOnError: error => error instanceof HTTPException && error.status === 502,
+      load,
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    expect(await (await request()).json()).toBe('old')
+    await vi.advanceTimersByTimeAsync(61_000)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const cache = await globalThis.caches.open('test')
+    const put = cache.put
+    vi.spyOn(cache, 'put').mockImplementationOnce(async (key, response) => {
+      started.resolve()
+      await release.promise
+      return put(key, response)
+    })
+    vi.stubGlobal('caches', { open: async () => cache })
+    const delayed = request()
+    try {
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(await (await delayed).json()).toBe('old')
+      expect((await request()).status).toBe(404)
+    }
+    finally {
+      release.resolve()
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    expect(await (await request()).json()).toBe('fresh')
+  })
+
   it('shares stale releases while the backoff write crosses the original lease', async () => {
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
@@ -1760,6 +1800,37 @@ describe('public dependency sources', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
     expect((await request()).status).toBe(200)
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['dependency', 'releases'])('shares uncached %s outcomes with reads started before publication', async (kind) => {
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const cache = await globalThis.caches.open('test')
+    vi.spyOn(cache, 'match').mockImplementationOnce(async () => {
+      started.resolve()
+      await resume.promise
+      return undefined
+    })
+    vi.stubGlobal('caches', { open: async () => cache })
+    const dependency = kind === 'dependency'
+    const path = dependency ? 'dependency?name=%40capacitor%2Fcamera' : 'releases'
+    const request = () => app.request(`https://api.example.com/${path}`, {}, { CHANNEL_SELF_STORE: kv })
+    if (dependency)
+      fetchMock.mockResolvedValueOnce(Response.json({}, { status: 404 }))
+    else
+      fetchMock.mockResolvedValueOnce(Response.json(Array.from({ length: 100 }, (_, i) => ({ tag_name: `8.1.${i}`, body: notes })))).mockRejectedValueOnce(new Error('offline'))
+    const slow = request()
+    await started.promise
+    const fast = await request()
+    resume.resolve()
+    const result = await slow
+    expect(fast.status).toBe(dependency ? 404 : 200)
+    expect(result.status).toBe(fast.status)
+    if (!dependency)
+      expect(await result.json()).toMatchObject({ truncated: true })
+    expect(fetchMock).toHaveBeenCalledTimes(dependency ? 1 : 2)
+    expect((await request()).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(dependency ? 2 : 3)
   })
 
   it('coalesces overlapping dependency metadata misses', async () => {

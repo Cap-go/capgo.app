@@ -821,11 +821,20 @@ export async function changelogDigest(c: Context<MiddlewareKeyVariables>, body: 
     refresh: { leaseMs: 30_000, busy: fallbackDigest },
     ttl: value => value.aiGenerated ? DIGEST_TTL_SECONDS : 60,
     backoffValue: value => !value.aiGenerated,
-    load: async () => {
+    load: async (renewLease) => {
       const fallback = fallbackDigest()
-      return inRange.length && await takeAiQuota(c)
-        ? aiDigest(c, fallback, inRange, context, locale)
-        : fallback
+      if (!inRange.length || !await takeAiQuota(c))
+        return fallback
+      // Keep ownership during slow inference. If the Worker is cancelled,
+      // renewals stop and a later request can reclaim the expired lease.
+      renewLease()
+      const heartbeat = setInterval(renewLease, 10_000)
+      try {
+        return await aiDigest(c, fallback, inRange, context, locale)
+      }
+      finally {
+        clearInterval(heartbeat)
+      }
     },
   })
   return { ...digest, releases: inRange, truncated }
