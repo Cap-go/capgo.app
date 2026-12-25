@@ -6,6 +6,8 @@ import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { backgroundTask, canRunInBackground } from './utils.ts'
 
 const KV_TIMEOUT_MS = 1000
+const KV_WRITE_INTERVAL_MS = 1100
+const REJECTION_BUDGET_MS = 2 * KV_TIMEOUT_MS + KV_WRITE_INTERVAL_MS
 const pendingByRequest = new WeakMap<Context<MiddlewareKeyVariables>, Map<string, Promise<unknown>>>()
 const STALE_ERROR_EDGE_TTL_SECONDS = 60
 const BACKOFF_KV_SUFFIX = ':backoff'
@@ -184,8 +186,8 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
     // settlement of every put for as long as the originating Worker runs.
     await put(latest.payload, ttl)
     let written = latest
-    // Each pass requires a distinct newer publication. Never retry a failed
-    // put or rewrite the same generation. Stop when the registry expires or
+    // Each repair pass requires a distinct newer publication.
+    // Stop when the registry expires or
     // the Worker releases this request.
     while (writes.latest !== written && pendingWrites.get(id) === writes && Date.now() < writes.until) {
       // Workers KV allows one write per key per second. Select the newest
@@ -207,7 +209,7 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
   }
 }
 
-async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs = 0) {
+async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs = 0, foregroundMs = KV_TIMEOUT_MS) {
   const write = orderedPut(id, payload, ttl, put, repairDelayMs)
   // Keep the repair on the originating request even if the foreground deadline
   // fires. Never transfer its promise or binding to a different request.
@@ -219,7 +221,7 @@ async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, 
     await withCacheDeadline(Promise.all([backgroundTask(c, repair), write]), KV_TIMEOUT_MS)
     return
   }
-  await withCacheDeadline(write, KV_TIMEOUT_MS)
+  await withCacheDeadline(write, foregroundMs)
 }
 
 async function writeSharedCache<T>(
@@ -232,7 +234,7 @@ async function writeSharedCache<T>(
   try {
     cachePublications++
     await awaitPublication(c, kvKey, payload, expirationTtl, (data, seconds) =>
-      kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100)
+      kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), KV_WRITE_INTERVAL_MS)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -359,6 +361,34 @@ async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, location: Cach
   return null
 }
 
+// Retry only a rejected put, never a foreground timeout. Keep the retry
+// inside the ordered publication so a newer cutoff can supersede it.
+async function publishRejection(c: Context<MiddlewareKeyVariables>, kv: ChangelogKv, key: string, value: true | number, retention: number) {
+  const put = async (data: unknown, seconds: number) => {
+    const entry = pendingWrites.get(key)?.latest
+    const body = JSON.stringify(data)
+    try {
+      await kv.put(key, body, { expirationTtl: Math.max(60, seconds) })
+    }
+    catch (error) {
+      if (!entry || entry.payload !== data)
+        throw error
+      await new Promise(resolve => setTimeout(resolve, KV_WRITE_INTERVAL_MS))
+      if (pendingWrites.get(key)?.latest !== entry)
+        return
+      const remaining = Math.floor((entry.expires - Date.now()) / 1000)
+      if (remaining > 0)
+        await kv.put(key, body, { expirationTtl: Math.max(60, remaining) })
+    }
+  }
+  try {
+    await awaitPublication(c, key, value, retention, put, KV_WRITE_INTERVAL_MS, REJECTION_BUDGET_MS)
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog rejection publication unconfirmed', error: serializeError(error) })
+  }
+}
+
 async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: CacheLocation, slot: RefreshSlot, error: unknown, retention: number) {
   const { key, kv } = location
   if (refreshes.get(key.url) !== slot)
@@ -370,7 +400,7 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
     if (readers)
       readers.invalidation = failure
   }
-  slot.expires = Date.now() + WRITE_BUDGET_MS
+  slot.expires = Date.now() + REJECTION_BUDGET_MS
 
   const now = Date.now()
   for (const [url, cutoff] of rejectedReleases) {
@@ -383,8 +413,8 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
   // Other locations may still hold earlier generations. Reject those too,
   // without deleting a recovery that lands while these writes are pending.
   await Promise.all([
-    location.staleGeneration !== undefined && writeSharedCache(c, kv, rejectionKey(location.kvKey, location.staleGeneration), true, retention),
-    writeSharedCache(c, kv, cutoffKey(location.kvKey), now, retention),
+    location.staleGeneration !== undefined && publishRejection(c, kv, rejectionKey(location.kvKey, location.staleGeneration), true, retention),
+    publishRejection(c, kv, cutoffKey(location.kvKey), now, retention),
   ])
 }
 

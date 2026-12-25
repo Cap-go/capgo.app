@@ -2116,7 +2116,7 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['missed', 'newer'])('shares a 404 cutoff across isolates with a %s generation at the rejecting worker', async (generation) => {
+  it.each(['missed', 'newer', 'transient failure'])('shares a 404 cutoff across isolates with a %s generation at the rejecting worker', async (generation) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.resetModules()
     const other = await import('../backend/functions/_backend/utils/changelog_cache.ts')
@@ -2142,6 +2142,10 @@ describe('release fetch reliability', () => {
     if (generation === 'missed') {
       kv.get.mockRejectedValueOnce(new Error('KV read unavailable'))
     }
+    else if (generation === 'transient failure') {
+      kv.put.mockRejectedValueOnce(new Error('marker unavailable'))
+        .mockRejectedValueOnce(new Error('cutoff unavailable'))
+    }
     else {
       const newer = JSON.parse(original.value)
       newer.generation = crypto.randomUUID()
@@ -2152,6 +2156,12 @@ describe('release fetch reliability', () => {
     }
     load.mockRejectedValueOnce(new HTTPException(404))
     expect((await request('b')).status).toBe(404)
+    if (generation === 'transient failure') {
+      expect(kv.put).toHaveBeenCalledTimes(5)
+      expect(shared.get(mainKey)).toEqual(original)
+      expect(shared.has(`${mainKey}:rejected-through`)).toBe(true)
+      expect(shared.has(`${mainKey}:rejected:${JSON.parse(original.value).generation}`)).toBe(true)
+    }
     shared.set(mainKey, original)
     for (const [key, record] of previous)
       edge.set(key, record)
@@ -2244,11 +2254,18 @@ describe('release fetch reliability', () => {
     const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
     expect((await request()).status).toBe(200)
 
-    if (deletion === 'failed')
-      kv.put.mockRejectedValueOnce(new Error('KV unavailable'))
+    if (deletion === 'failed') {
+      // Both writes and their one allowed retry fail.
+      for (let attempt = 0; attempt < 4; attempt++)
+        kv.put.mockRejectedValueOnce(new Error('KV unavailable'))
+    }
     clock.mockReturnValue(now + 901_000)
     fetchMock.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }))
     expect((await request()).status).toBe(404)
+    if (deletion === 'failed') {
+      expect(kv.put).toHaveBeenCalledTimes(5)
+      expect(shared.size).toBe(1)
+    }
     fetchMock.mockResolvedValueOnce(Response.json({}, { status: 503 }))
       .mockResolvedValueOnce(Response.json({}, { status: 503 }))
     expect((await request()).status).toBe(502)
