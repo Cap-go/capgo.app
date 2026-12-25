@@ -656,7 +656,7 @@ async function availableOutcome(c: Context<MiddlewareKeyVariables>, location: Ca
   return result.freshUntil > Date.now() ? result : undefined
 }
 
-async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number): Promise<T> {
+async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number, canRejoin = true): Promise<T> {
   const { cache, key, kv, kvKey } = location
   pruneRefreshes(Date.now())
   let peer = activeRefresh(key.url)
@@ -674,6 +674,14 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
   const outcome = peer?.completed && await availableOutcome(c, location, peer)
   if (outcome)
     return completedResult<T>(outcome)
+  // Marker reads can outlive the publisher. Join a successor once, then
+  // preserve the busy response under repeated turnover instead of stealing its slot.
+  const current = activeRefresh(key.url)
+  if (current && current !== peer) {
+    if (canRejoin)
+      return coordinatedLoad(c, options, location, stale, observed, false)
+    return options.refresh!.busy()
+  }
   if (peer && peer.expires > Date.now()) {
     const fresh = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
     location.checkReleaseFailure?.()
