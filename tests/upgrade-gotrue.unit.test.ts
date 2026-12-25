@@ -36,11 +36,13 @@ import {
   hasVerifiedUpgradeBodyMarker,
   isIdempotentMethod,
   isPrBranchUpToDateWithBase,
+  lookupBotDraftTransitionHistory,
   MANUAL_REVIEW_BOT_DRAFT_MARKER,
   MANUAL_REVIEW_LABEL,
   MANUAL_REVIEW_PENDING_MARKER,
   manualReviewBodyMarker,
   nextLink,
+  parseDraftTransitionHistoryResponse,
   parseSemverTag,
   parseUpstreamMigrationCompare,
   planExistingPrManualReview,
@@ -553,13 +555,31 @@ describe('upgrade-gotrue helpers', () => {
       isDraft: true,
     })).toEqual({ applyLabel: true, markReady: false })
 
-    // Bot-draft marker + draft -> recover interrupted bot draft creation.
+    // Bot-draft marker + draft + zero prior draft transitions -> recover interrupted bot draft creation.
     expect(planExistingPrManualReview({
       needsManualReview: true,
       markerContext: context,
       existingBody: `Body\n\n${MANUAL_REVIEW_PENDING_MARKER}\n${MANUAL_REVIEW_BOT_DRAFT_MARKER}`,
       isDraft: true,
+      hasDraftTransitionHistory: false,
     })).toEqual({ applyLabel: true, markReady: true })
+
+    // Bot-draft marker + draft + prior draft transition -> never override a maintainer draft hold.
+    expect(planExistingPrManualReview({
+      needsManualReview: true,
+      markerContext: context,
+      existingBody: `Body\n\n${MANUAL_REVIEW_PENDING_MARKER}\n${MANUAL_REVIEW_BOT_DRAFT_MARKER}`,
+      isDraft: true,
+      hasDraftTransitionHistory: true,
+    })).toEqual({ applyLabel: true, markReady: false })
+
+    // Bot-draft marker + draft + unknown transition history -> fail closed (do not un-draft).
+    expect(planExistingPrManualReview({
+      needsManualReview: true,
+      markerContext: context,
+      existingBody: `Body\n\n${MANUAL_REVIEW_PENDING_MARKER}\n${MANUAL_REVIEW_BOT_DRAFT_MARKER}`,
+      isDraft: true,
+    })).toEqual({ applyLabel: true, markReady: false })
 
     // Pending marker + non-draft -> finish pending body after ready transition.
     expect(planExistingPrManualReview({
@@ -609,13 +629,36 @@ describe('upgrade-gotrue helpers', () => {
       isDraft: true,
     })).toEqual({ applyLabel: false, markReady: false })
 
-    // No manual review needed + bot draft with bot-draft marker -> recover draft once cleared.
+    // No manual review needed + bot draft with zero prior transitions -> recover draft once cleared.
     expect(planExistingPrManualReview({
       needsManualReview: false,
       markerContext: { ...context, migrationFiles: [] },
       existingBody: `Body\n\n${MANUAL_REVIEW_PENDING_MARKER}\n${MANUAL_REVIEW_BOT_DRAFT_MARKER}`,
       isDraft: true,
+      hasDraftTransitionHistory: false,
     })).toEqual({ applyLabel: false, markReady: true })
+
+    // No manual review needed + bot draft with prior transition or unknown history -> do not un-draft.
+    expect(planExistingPrManualReview({
+      needsManualReview: false,
+      markerContext: { ...context, migrationFiles: [] },
+      existingBody: `Body\n\n${MANUAL_REVIEW_PENDING_MARKER}\n${MANUAL_REVIEW_BOT_DRAFT_MARKER}`,
+      isDraft: true,
+      hasDraftTransitionHistory: true,
+    })).toEqual({ applyLabel: false, markReady: false })
+    expect(planExistingPrManualReview({
+      needsManualReview: false,
+      markerContext: { ...context, migrationFiles: [] },
+      existingBody: `Body\n\n${MANUAL_REVIEW_PENDING_MARKER}\n${MANUAL_REVIEW_BOT_DRAFT_MARKER}`,
+      isDraft: true,
+    })).toEqual({ applyLabel: false, markReady: false })
+
+    // Draft transition history parser strictly inspects nodes (never totalCount) and rejects errors/invalid shapes.
+    expect(parseDraftTransitionHistoryResponse({ data: { node: { timelineItems: { nodes: [] } } } }, 'PR_1')).toBe(false)
+    expect(parseDraftTransitionHistoryResponse({ data: { node: { timelineItems: { nodes: [{ __typename: 'ReadyForReviewEvent' }] } } } }, 'PR_1')).toBe(true)
+    expect(parseDraftTransitionHistoryResponse({ data: { node: { timelineItems: { nodes: [{ __typename: 'ConvertToDraftEvent' }] } } } }, 'PR_1')).toBe(true)
+    expect(() => parseDraftTransitionHistoryResponse({ errors: [{ message: 'boom' }] }, 'PR_1')).toThrow(/boom/)
+    expect(() => parseDraftTransitionHistoryResponse({ data: { node: { timelineItems: {} } } }, 'PR_1')).toThrow(/Unexpected draft history payload/)
 
     // Confirmation rejects missing/empty/invalid label payloads.
     expect(() => assertManualReviewLabelApplied([], 42)).toThrow(/manual-review/)
@@ -634,11 +677,16 @@ describe('upgrade-gotrue helpers', () => {
     expect(existingApplyBeforeIndex).toBeGreaterThan(-1)
     expect(pushIndex).toBeGreaterThan(existingApplyBeforeIndex)
 
+    expect(upgradeSource).toContain('READY_FOR_REVIEW_EVENT')
+    expect(upgradeSource).toContain('CONVERT_TO_DRAFT_EVENT')
+    expect(upgradeSource).toContain('CONVERTED_FROM_DRAFT_EVENT')
+
     // Every draft-to-ready path goes through finalizeUpgradePr, whose ordering is covered below. Nothing in
-    // main() may un-draft a PR directly.
+    // main() may un-draft a PR directly, and every recovery lookup checks the draft-transition timeline.
     const mainSource = upgradeSource.slice(upgradeSource.indexOf('async function main()'))
     expect(mainSource).not.toContain('markPullRequestReadyForReview(')
     expect(mainSource.match(/await finalizeUpgradePr\(\{/g)).toHaveLength(4)
+    expect(mainSource.match(/await lookupBotDraftTransitionHistory\(/g)).toHaveLength(3)
   })
 
   describe('draft-to-ready recovery', () => {
@@ -661,7 +709,14 @@ describe('upgrade-gotrue helpers', () => {
 
     // Fake GitHub PR. `fail` makes one kind of call fail without changing the stored PR.
     function createFakePr(initial: { draft: boolean, body: string }) {
-      const state = { ...initial, title, fail: null as 'label' | 'ready' | 'finalize' | null, calls: [] as string[] }
+      const state = {
+        ...initial,
+        title,
+        fail: null as 'label' | 'ready' | 'finalize' | null,
+        timelineFail: false,
+        timelineEvents: [] as Array<{ __typename: string }>,
+        calls: [] as string[],
+      }
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
       const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input)
@@ -682,14 +737,26 @@ describe('upgrade-gotrue helpers', () => {
           return json({})
         }
         if (method === 'POST' && url.endsWith('/graphql')) {
+          const gql = JSON.parse(String(init?.body)) as { query: string }
+          if (gql.query.includes('timelineItems')) {
+            if (state.timelineFail)
+              return json({ error: 'timeline unavailable' }, 500)
+            return json({ data: { node: { timelineItems: { nodes: state.timelineEvents } } } })
+          }
           state.calls.push('ready')
           if (state.fail === 'ready')
             return json({ errors: [{ message: 'ready failed' }] })
           state.draft = false
+          state.timelineEvents.push({ __typename: 'ReadyForReviewEvent' })
           return json({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } })
         }
         throw new Error(`Unexpected request: ${method} ${url}`)
       }) as typeof fetch
+
+      function convertToDraft() {
+        state.draft = true
+        state.timelineEvents.push({ __typename: 'ConvertToDraftEvent' })
+      }
 
       // One upgrade run against the PR as GitHub stores it now.
       async function run(migrationFiles = context.migrationFiles) {
@@ -697,6 +764,10 @@ describe('upgrade-gotrue helpers', () => {
         const originalFetch = globalThis.fetch
         globalThis.fetch = fakeFetch
         try {
+          const hasDraftTransitionHistory = await lookupBotDraftTransitionHistory(
+            { node_id: 'PR_42', draft: state.draft, body: state.body },
+            'test-token',
+          )
           return await finalizeUpgradePr({
             repo: 'Cap-go/capgo.app',
             pr: { number: 42, node_id: 'PR_42', title: state.title, body: state.body },
@@ -705,6 +776,7 @@ describe('upgrade-gotrue helpers', () => {
               markerContext: { ...context, migrationFiles },
               existingBody: state.body,
               isDraft: state.draft,
+              hasDraftTransitionHistory,
             }),
             title,
             body: buildBody(migrationFiles),
@@ -715,7 +787,7 @@ describe('upgrade-gotrue helpers', () => {
           globalThis.fetch = originalFetch
         }
       }
-      return { state, run }
+      return { state, run, convertToDraft }
     }
 
     it('finalizes the body only after the ready transition succeeds', async () => {
@@ -788,6 +860,28 @@ describe('upgrade-gotrue helpers', () => {
         expect(state.calls).toEqual(['label', 'final-body'])
         expect(state).toMatchObject({ draft: true, body: finalBody })
       }
+    })
+
+    it('preserves a maintainer draft conversion after ready succeeded but the final body write failed', async () => {
+      const { state, run, convertToDraft } = createFakePr({ draft: true, body: botDraftBody })
+      state.fail = 'finalize'
+      await expect(run()).rejects.toThrow(/Failed to update PR #42/)
+      expect(state).toMatchObject({ draft: false, body: botDraftBody })
+      expect(state.timelineEvents).toEqual([{ __typename: 'ReadyForReviewEvent' }])
+
+      convertToDraft()
+      state.fail = null
+      await run()
+      expect(state.calls).toEqual(['label', 'final-body'])
+      expect(state).toMatchObject({ draft: true, body: finalBody })
+    })
+
+    it('fails closed and preserves the draft when timeline lookup fails', async () => {
+      const { state, run } = createFakePr({ draft: true, body: botDraftBody })
+      state.timelineFail = true
+      await expect(run()).rejects.toThrow(/Failed to inspect draft history/)
+      expect(state.calls).toEqual([])
+      expect(state).toMatchObject({ draft: true, body: botDraftBody })
     })
   })
 

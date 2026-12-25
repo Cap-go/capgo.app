@@ -363,22 +363,24 @@ export function planExistingPrManualReview(params: {
   markerContext: ManualReviewMarkerContext
   existingBody: string | null | undefined
   isDraft: boolean
+  hasDraftTransitionHistory?: boolean
 }): ManualReviewReconcilePlan {
   const body = params.existingBody ?? ''
   const hasPendingMarker = body.includes(MANUAL_REVIEW_PENDING_MARKER)
   const hasBotDraftMarker = body.includes(MANUAL_REVIEW_BOT_DRAFT_MARKER)
   const hasCompletedMarker = body.includes(manualReviewBodyMarker(params.markerContext))
+  const canRecoverBotDraft = params.isDraft && hasBotDraftMarker && params.hasDraftTransitionHistory === false
 
   if (!params.needsManualReview) {
     return {
       applyLabel: false,
-      markReady: params.isDraft && hasBotDraftMarker,
+      markReady: canRecoverBotDraft,
     }
   }
 
   return {
     applyLabel: hasPendingMarker || hasBotDraftMarker || !hasCompletedMarker,
-    markReady: params.isDraft && hasBotDraftMarker,
+    markReady: canRecoverBotDraft,
   }
 }
 
@@ -639,6 +641,42 @@ export async function ensureManualReviewLabel(repo: string, prNumber: number, to
   assertManualReviewLabelApplied(payload, prNumber)
 }
 
+export function parseDraftTransitionHistoryResponse(payload: unknown, nodeId: string): boolean {
+  const record = (payload && typeof payload === 'object' ? payload : null) as {
+    data?: { node?: { timelineItems?: { nodes?: unknown } } | null }
+    errors?: Array<{ message?: string }>
+  } | null
+  if (record?.errors?.length)
+    throw new Error(`Failed to inspect draft history for PR ${nodeId}: ${record.errors.map(e => e.message ?? 'unknown error').join('; ')}`)
+  const nodes = record?.data?.node?.timelineItems?.nodes
+  if (!Array.isArray(nodes))
+    throw new Error(`Unexpected draft history payload for PR ${nodeId}`)
+  return nodes.length > 0
+}
+
+async function hasDraftTransitionHistory(nodeId: string, token: string): Promise<boolean> {
+  const response = await fetchWithRetry(`${GITHUB_API_BASE}/graphql`, {
+    method: 'POST',
+    headers: { ...githubHeaders(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query: 'query($id: ID!) { node(id: $id) { ... on PullRequest { timelineItems(first: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, CONVERTED_FROM_DRAFT_EVENT]) { nodes { __typename } } } } }',
+      variables: { id: nodeId },
+    }),
+  })
+  if (!response.ok)
+    throw new Error(`Failed to inspect draft history for PR ${nodeId}: HTTP ${response.status} ${await response.text()}`)
+  return parseDraftTransitionHistoryResponse(await response.json(), nodeId)
+}
+
+export async function lookupBotDraftTransitionHistory(
+  pr: Pick<PullRequestSummary, 'node_id' | 'draft' | 'body'>,
+  token: string,
+): Promise<boolean | undefined> {
+  if (!pr.draft || !(pr.body ?? '').includes(MANUAL_REVIEW_BOT_DRAFT_MARKER))
+    return undefined
+  return hasDraftTransitionHistory(pr.node_id, token)
+}
+
 async function markPullRequestReadyForReview(nodeId: string, token: string): Promise<void> {
   const response = await fetch(`${GITHUB_API_BASE}/graphql`, {
     method: 'POST',
@@ -889,6 +927,7 @@ async function main(): Promise<void> {
           migrationFiles: migrationResult.files,
           compareUnavailable: migrationResult.unavailable,
         })
+        const draftTransitionHistory = await lookupBotDraftTransitionHistory(existingPr, token!)
         const plan = planExistingPrManualReview({
           needsManualReview: expectedManualReview,
           markerContext: {
@@ -899,6 +938,7 @@ async function main(): Promise<void> {
           },
           existingBody: existingPr.body,
           isDraft: existingPr.draft,
+          hasDraftTransitionHistory: draftTransitionHistory,
         })
         const { updatedMetadata } = await finalizeUpgradePr({
           repo: args.repo,
@@ -957,6 +997,9 @@ async function main(): Promise<void> {
     migrationFiles: migrationResult.files,
     compareUnavailable: migrationResult.unavailable,
   })
+  const existingDraftTransitionHistory = existingPr
+    ? await lookupBotDraftTransitionHistory(existingPr, token!)
+    : undefined
   const existingPlan = existingPr
     ? planExistingPrManualReview({
         needsManualReview,
@@ -968,6 +1011,7 @@ async function main(): Promise<void> {
         },
         existingBody: existingPr.body,
         isDraft: existingPr.draft,
+        hasDraftTransitionHistory: existingDraftTransitionHistory,
       })
     : null
   let storedMetadata = { title: existingPr?.title ?? '', body: existingPr?.body }
@@ -1038,6 +1082,7 @@ async function main(): Promise<void> {
   if (!createResponse || createResponse.status === 422 || createResponse.status >= 500) {
     const reconciled = await findOpenUpgradePr(args.repo, args.base, token!).catch(() => null)
     if (reconciled) {
+      const reconciledDraftTransitionHistory = await lookupBotDraftTransitionHistory(reconciled, token!)
       const reconcilePlan = planExistingPrManualReview({
         needsManualReview,
         markerContext: {
@@ -1048,6 +1093,7 @@ async function main(): Promise<void> {
         },
         existingBody: reconciled.body,
         isDraft: reconciled.draft,
+        hasDraftTransitionHistory: reconciledDraftTransitionHistory,
       })
       await finalizeUpgradePr({
         repo: args.repo,
