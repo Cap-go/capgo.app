@@ -787,7 +787,8 @@ describe('usePricingModularExperiment', () => {
     const second = requestSso(api)
     await flushPromises()
 
-    // First request is acknowledged and clears the map entry while replacement is still checking permission.
+    // First request is acknowledged while replacement is still checking permission;
+    // the recorded entry stays retained until the waiting check finishes.
     settleSend('delivered')
     await expect(first).resolves.toBe('delivered')
 
@@ -858,6 +859,89 @@ describe('usePricingModularExperiment', () => {
     settleSecondPermission('denied')
     await expect(second).resolves.toBe('denied_unconfirmed')
     expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
+  it.each([
+    ['error', 'failed'],
+    ['denied', 'denied_unconfirmed'],
+  ] as const)('returns delivered without sending a duplicate when retrying after an acknowledged request overlapped a %s permission check', async (permission, expected) => {
+    let settleSend!: (status: 'delivered' | 'denied' | 'failed') => void
+    let settleSecondPermission!: (status: string) => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
+      settleSend = done
+    }))
+    checkPermissionsWithStatusMock
+      .mockResolvedValueOnce('allowed')
+      .mockImplementationOnce(() => new Promise((done) => {
+        settleSecondPermission = done
+      }))
+
+    const { api, unmount } = await mountExperiment()
+    const first = requestSso(api)
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // Replacement starts while first is in flight and waits on its permission check.
+    const second = requestSso(api)
+    await flushPromises()
+
+    // First request is acknowledged while replacement is still checking permission.
+    settleSend('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    // Replacement's permission check ends without confirmation and shows Retry.
+    settleSecondPermission(permission)
+    await expect(second).resolves.toBe(expected)
+
+    // Another unconfirmed retry still preserves the recorded state without sending.
+    checkPermissionsWithStatusMock.mockResolvedValueOnce('error')
+    await expect(requestSso(api)).resolves.toBe('failed')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // Allowed retry resolves delivered without sending a duplicate event and cleans up the entry.
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // A later fresh submission sends a new event with a new client_event_id.
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+    expect(sentIds()[1]).not.toBe(sentIds()[0])
+    unmount()
+  })
+
+  it.each([
+    ['error', 'failed'],
+    ['denied', 'denied_unconfirmed'],
+  ] as const)('returns delivered without duplicating when a replacement check returns %s before the in-flight request is acknowledged', async (permission, expected) => {
+    let settleSend!: (status: 'delivered' | 'denied' | 'failed') => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
+      settleSend = done
+    }))
+    checkPermissionsWithStatusMock
+      .mockResolvedValueOnce('allowed')
+      .mockResolvedValueOnce(permission)
+
+    const { api, unmount } = await mountExperiment()
+    const first = requestSso(api)
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // Replacement permission check ends before the in-flight request settles.
+    await expect(requestSso(api)).resolves.toBe(expected)
+
+    // In-flight request is then acknowledged.
+    settleSend('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    // Allowed retry resolves delivered without sending a duplicate event and cleans up the entry.
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // Subsequent fresh submission sends a new event.
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+    expect(sentIds()[1]).not.toBe(sentIds()[0])
     unmount()
   })
 

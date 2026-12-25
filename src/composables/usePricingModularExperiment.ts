@@ -50,6 +50,8 @@ interface PendingAddonRequest {
   /** Identical calls in flight: they send the same event. */
   pending: number
   recorded: boolean
+  /** A waiting call ended without confirmation, so its retry should resolve delivered without resending. */
+  keepRecordedForRetry: boolean
   /** An attempt ended without an acknowledgement, so it may have been recorded. */
   unconfirmed: boolean
   createdAt: number
@@ -78,8 +80,39 @@ function findUnacknowledgedRequest(key: string): PendingAddonRequest | undefined
 function cleanupRequest(key: string, request: PendingAddonRequest) {
   if (unacknowledgedRequests.get(key) !== request)
     return
-  if (request.pending === 0 && (request.recorded || (request.checking === 0 && !request.unconfirmed)))
+  if (request.pending > 0 || request.checking > 0)
+    return
+  if (request.recorded ? !request.keepRecordedForRetry : !request.unconfirmed)
     unacknowledgedRequests.delete(key)
+}
+
+function finishPermissionCheck(
+  key: string,
+  request: PendingAddonRequest,
+  outcome: 'delivered' | 'failed',
+) {
+  request.checking -= 1
+  if (outcome === 'delivered')
+    request.keepRecordedForRetry = false
+  else if (request.recorded || request.pending > 0)
+    request.keepRecordedForRetry = true
+  cleanupRequest(key, request)
+}
+
+function finishDelivery(
+  key: string,
+  request: PendingAddonRequest,
+  status: EventDeliveryStatus,
+): AddonEnableRequestResult {
+  request.pending -= 1
+  request.recorded ||= status === 'delivered'
+  request.unconfirmed ||= status === 'failed'
+  if (status === 'denied' && request.pending > 0 && !request.recorded)
+    request.keepRecordedForRetry = true
+  cleanupRequest(key, request)
+  if (request.recorded)
+    return 'delivered'
+  return status === 'denied' ? deniedResult(request) : status
 }
 
 function deniedResult(request: PendingAddonRequest | undefined): AddonEnableRequestResult {
@@ -293,6 +326,7 @@ export function usePricingModularExperiment() {
       checking: 0,
       pending: 0,
       recorded: false,
+      keepRecordedForRetry: false,
       unconfirmed: false,
       createdAt: Date.now(),
     }
@@ -306,25 +340,22 @@ export function usePricingModularExperiment() {
       permission = await checkPermissionsWithStatus('org.update_billing', { orgId: params.orgId })
     }
     catch (error) {
-      request.checking -= 1
-      cleanupRequest(requestKey, request)
+      finishPermissionCheck(requestKey, request, 'failed')
       throw error
     }
 
     if (permission === 'denied') {
-      request.checking -= 1
-      cleanupRequest(requestKey, request)
+      finishPermissionCheck(requestKey, request, 'failed')
       return deniedResult(request)
     }
     if (permission !== 'allowed') {
-      request.checking -= 1
-      cleanupRequest(requestKey, request)
+      finishPermissionCheck(requestKey, request, 'failed')
       return 'failed'
     }
     if (request.recorded) {
-      request.checking -= 1
-      cleanupRequest(requestKey, request)
-      return (main.auth?.id ?? main.user?.id) === accountId ? 'delivered' : 'failed'
+      const result = (main.auth?.id ?? main.user?.id) === accountId ? 'delivered' : 'failed'
+      finishPermissionCheck(requestKey, request, result)
+      return result
     }
 
     request.event ??= {
@@ -339,16 +370,11 @@ export function usePricingModularExperiment() {
 
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
+    request.keepRecordedForRetry = false
     request.pending += 1
     request.checking -= 1
     const status = await sendEventWithStatus(request.event, { accountId })
-    request.pending -= 1
-    request.recorded ||= status === 'delivered'
-    request.unconfirmed ||= status === 'failed'
-    cleanupRequest(requestKey, request)
-    if (request.recorded)
-      return 'delivered'
-    return status === 'denied' ? deniedResult(request) : status
+    return finishDelivery(requestKey, request, status)
   }
 
   return {
