@@ -8,6 +8,7 @@ import ModularAddonsCard from '../src/components/billing/ModularAddonsCard.vue'
 import { calculateModularAddonsQuote } from '../src/utils/modularAddonsCatalog.ts'
 
 const {
+  checkPermissionsWithStatusMock,
   isNativeMock,
   openSupportMock,
   pushEventMock,
@@ -15,6 +16,7 @@ const {
   toastErrorMock,
   toastSuccessMock,
 } = vi.hoisted(() => ({
+  checkPermissionsWithStatusMock: vi.fn(async () => 'allowed'),
   isNativeMock: vi.fn(() => false),
   openSupportMock: vi.fn(),
   pushEventMock: vi.fn(),
@@ -59,6 +61,10 @@ vi.mock('~/services/nativeCompliance', () => ({
   isNativeAppStoreContext: () => isNativeMock(),
 }))
 
+vi.mock('~/services/permissions', () => ({
+  checkPermissionsWithStatus: checkPermissionsWithStatusMock,
+}))
+
 vi.mock('~/services/posthog', () => ({
   pushEvent: pushEventMock,
 }))
@@ -100,6 +106,8 @@ async function flushPromises() {
 }
 
 beforeEach(() => {
+  checkPermissionsWithStatusMock.mockReset()
+  checkPermissionsWithStatusMock.mockResolvedValue('allowed')
   isNativeMock.mockReset()
   isNativeMock.mockReturnValue(false)
   openSupportMock.mockReset()
@@ -276,7 +284,8 @@ describe('usePricingModularExperiment', () => {
       surface: 'plans_page',
     })
 
-    expect(delivered).toBe(false)
+    expect(delivered).toBe('failed')
+    expect(checkPermissionsWithStatusMock).not.toHaveBeenCalled()
     expect(pushEventMock).not.toHaveBeenCalled()
     expect(sendEventWithStatusMock).not.toHaveBeenCalled()
     unmount()
@@ -330,7 +339,8 @@ describe('usePricingModularExperiment', () => {
       currentPlan: 'Team',
       surface: 'plans_page',
     })
-    expect(delivered).toBe(true)
+    expect(delivered).toBe('delivered')
+    expect(checkPermissionsWithStatusMock).toHaveBeenCalledWith('org.update_billing', { orgId: 'org-123' })
     expect(sendEventWithStatusMock).toHaveBeenCalledWith({
       channel: 'billing',
       event: 'pricing_addon_enable_requested',
@@ -358,13 +368,146 @@ describe('usePricingModularExperiment', () => {
       currentPlan: 'Team',
       surface: 'security_sso_gate',
     })
-    expect(failedDelivery).toBe(false)
+    expect(failedDelivery).toBe('failed')
 
+    unmount()
+  })
+
+  it.each([
+    ['denied', 'denied'],
+    ['error', 'failed'],
+  ])('sends nothing when the org.update_billing check is %s', async (permission, expected) => {
+    checkPermissionsWithStatusMock.mockResolvedValue(permission)
+    const { api, unmount } = await mountExperiment()
+    const result = await api.trackEnableRequested({
+      orgId: 'org-123',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Team',
+      surface: 'plans_page',
+    })
+
+    expect(result).toBe(expected)
+    expect(sendEventWithStatusMock).not.toHaveBeenCalled()
     unmount()
   })
 })
 
+async function mountCard(initialInterval: 'month' | 'year' = 'month') {
+  routeState.query.pricing_exp = 'modular_addons'
+  const interval = ref(initialInterval)
+  const onBillingAccessRequired = vi.fn()
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  const app = createApp({
+    render: () => h(ModularAddonsCard, {
+      orgId: 'org-demo',
+      currentPlanName: 'Maker',
+      surface: 'plans_page',
+      initialInterval: interval.value,
+      onBillingAccessRequired,
+    }),
+  })
+  app.mount(root)
+  await nextTick()
+  const find = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-test="${name}"]`)
+  return {
+    root,
+    interval,
+    onBillingAccessRequired,
+    find,
+    selectSso: async () => {
+      const checkbox = root.querySelector<HTMLInputElement>('[data-test="modular-addon-item-sso_rbac"] input')!
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change'))
+      await nextTick()
+    },
+    submit: async () => {
+      find('modular-addons-submit')!.click()
+      await flushPromises()
+    },
+    unmount: () => {
+      app.unmount()
+      root.remove()
+    },
+  }
+}
+
 describe('ModularAddonsCard', () => {
+  it('composes the shared section header with its badge, help text, and actions', async () => {
+    const card = await mountCard()
+    const header = card.root.querySelector('header')!
+
+    expect(header.querySelector('h2')?.textContent).toContain('modular-addons-title')
+    expect(header.textContent).toContain('modular-addons-early-access-badge')
+    expect(header.textContent).toContain('modular-addons-free-forever-note')
+    expect(header.querySelector('[data-test="modular-addons-interval-toggle"]')).not.toBeNull()
+
+    expect(card.root.textContent).not.toContain('modular-addons-subtitle')
+    card.find('modular-addons-toggle')!.click()
+    await nextTick()
+    expect(card.root.textContent).toContain('modular-addons-subtitle')
+    card.unmount()
+  })
+
+  it('asks the page for billing access, without confirming or offering a retry, when billing cannot be updated', async () => {
+    checkPermissionsWithStatusMock.mockResolvedValue('denied')
+    const card = await mountCard()
+    await card.selectSso()
+    await card.submit()
+
+    expect(card.onBillingAccessRequired).toHaveBeenCalledOnce()
+    expect(sendEventWithStatusMock).not.toHaveBeenCalled()
+    expect(card.find('modular-addons-confirmation')).toBeNull()
+    expect(card.find('modular-addons-error')).toBeNull()
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(false)
+    expect(toastSuccessMock).not.toHaveBeenCalled()
+    card.unmount()
+  })
+
+  it.each(['selector', 'initialInterval prop'])('clears the confirmation when the interval changes through the %s', async (source) => {
+    const card = await mountCard()
+    await card.selectSso()
+    await card.submit()
+    expect(card.find('modular-addons-confirmation')?.textContent).toContain('$99')
+
+    if (source === 'selector')
+      card.root.querySelector<HTMLButtonElement>('button[data-tab="year"]')!.click()
+    else
+      card.interval.value = 'year'
+    await flushPromises()
+
+    expect(card.find('modular-addons-confirmation')).toBeNull()
+    expect(card.find('modular-addons-final-total')?.textContent).toContain('$990')
+
+    await card.submit()
+    expect(sendEventWithStatusMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      nonPersonTags: expect.objectContaining({ billing_interval: 'year' }),
+    }))
+    expect(card.find('modular-addons-confirmation')?.textContent).toContain('$990')
+    card.unmount()
+  })
+
+  it('confirms the acknowledged amount when the interval prop changes while the request is in flight', async () => {
+    let acknowledge!: (delivered: boolean) => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<boolean>((done) => {
+      acknowledge = done
+    }))
+    const card = await mountCard()
+    await card.selectSso()
+    await card.submit()
+    card.interval.value = 'year'
+    await flushPromises()
+    acknowledge(true)
+    await flushPromises()
+
+    const confirmation = card.find('modular-addons-confirmation')?.textContent
+    expect(confirmation).toContain('modular-addons-price-monthly')
+    expect(confirmation).not.toContain('modular-addons-price-yearly')
+    card.unmount()
+  })
+
   it('uses shared inline Tabs for billing interval, updates live quote, awaits delivery, and confirms inline', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     const root = document.createElement('div')

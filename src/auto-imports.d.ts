@@ -418,7 +418,7 @@ declare global {
   export type { UseDropdownMenuOptions } from './composables/useDropdownMenu'
   import('./composables/useDropdownMenu')
   // @ts-ignore
-  export type { PricingModularVariant, PricingModularSurface } from './composables/usePricingModularExperiment'
+  export type { PricingModularVariant, PricingModularSurface, AddonEnableRequestResult } from './composables/usePricingModularExperiment'
   import('./composables/usePricingModularExperiment')
   // @ts-ignore
   export type { ReleaseLiveDeployment, ReleaseLiveChannel, ReleaseLiveBucket, ReleaseLiveRollout, LegacyCheckFailures, ReleaseLiveResponse } from './composables/useReleaseLive'

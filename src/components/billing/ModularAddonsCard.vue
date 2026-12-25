@@ -4,10 +4,12 @@ import type { PricingModularSurface } from '~/composables/usePricingModularExper
 import type {
   ModularAddonBillingInterval,
   ModularAddonKey,
+  ModularAddonsQuote,
 } from '~/utils/modularAddonsCatalog'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
 import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
@@ -31,13 +33,23 @@ const props = withDefaults(defineProps<{
   initialInterval: 'year',
 })
 
+const emit = defineEmits<{
+  /** The user cannot manage billing: the page shows who can. */
+  billingAccessRequired: []
+}>()
+
 const { t } = useI18n()
 const { trackAddonToggled, trackEnableRequested } = usePricingModularExperiment()
 
 const billingInterval = ref<ModularAddonBillingInterval>(props.initialInterval)
 const selectedKeys = ref<ModularAddonKey[]>([])
 const submitting = ref(false)
-const submitted = ref(false)
+/** Exactly what the API acknowledged, so the confirmation never drifts from the recorded request. */
+const acknowledgedRequest = ref<{
+  addons: ModularAddonKey[]
+  quote: ModularAddonsQuote
+  billingInterval: ModularAddonBillingInterval
+} | null>(null)
 const submitError = ref(false)
 const billingIntervalTabs: Tab[] = [
   { key: 'month', label: 'monthly-plan' },
@@ -48,18 +60,22 @@ watch(() => props.initialInterval, (nextInterval) => {
   billingInterval.value = nextInterval
 })
 
+// Covers the selector and the initialInterval prop: a new interval is a new request.
+watch(billingInterval, () => {
+  acknowledgedRequest.value = null
+  submitError.value = false
+})
+
 watch(() => props.orgId, () => {
   selectedKeys.value = []
   submitting.value = false
-  submitted.value = false
+  acknowledgedRequest.value = null
   submitError.value = false
 })
 
 function selectBillingInterval(value: string) {
-  if (value === 'month' || value === 'year') {
+  if (value === 'month' || value === 'year')
     billingInterval.value = value
-    submitError.value = false
-  }
 }
 
 const selectedKeySet = computed(() => new Set<ModularAddonKey>(selectedKeys.value))
@@ -94,11 +110,13 @@ const rawTotalLabel = computed(() => {
   return t('modular-addons-price-monthly', { amount: formatUsd(quote.value.rawMonthlyUsd) })
 })
 
-const finalTotalLabel = computed(() => {
-  if (billingInterval.value === 'year')
-    return t('modular-addons-price-yearly', { amount: formatUsd(quote.value.finalYearlyUsd) })
-  return t('modular-addons-price-monthly', { amount: formatUsd(quote.value.finalMonthlyUsd) })
-})
+function finalTotal(requestQuote: ModularAddonsQuote, interval: ModularAddonBillingInterval): string {
+  if (interval === 'year')
+    return t('modular-addons-price-yearly', { amount: formatUsd(requestQuote.finalYearlyUsd) })
+  return t('modular-addons-price-monthly', { amount: formatUsd(requestQuote.finalMonthlyUsd) })
+}
+
+const finalTotalLabel = computed(() => finalTotal(quote.value, billingInterval.value))
 
 const savingsLabel = computed(() => {
   if (billingInterval.value === 'year')
@@ -106,8 +124,14 @@ const savingsLabel = computed(() => {
   return t('modular-addons-savings-monthly', { amount: formatUsd(quote.value.savingsMonthlyUsd) })
 })
 
-const selectedAddonNames = computed(() => {
-  return selectedKeys.value.map(key => t(getModularAddonByKey(key).nameKey))
+const acknowledgedSummary = computed(() => {
+  const request = acknowledgedRequest.value
+  if (!request)
+    return ''
+  return t('modular-addons-selected-summary', {
+    addons: request.addons.map(key => t(getModularAddonByKey(key).nameKey)).join(', '),
+    total: finalTotal(request.quote, request.billingInterval),
+  })
 })
 
 function isSelected(key: ModularAddonKey): boolean {
@@ -129,7 +153,7 @@ function toggleAddon(key: ModularAddonKey) {
     selectedKeys.value = selectedKeys.value.filter(item => item !== key)
   }
 
-  submitted.value = false
+  acknowledgedRequest.value = null
   submitError.value = false
 
   trackAddonToggled({
@@ -155,7 +179,7 @@ async function requestEnableAddons() {
   submitError.value = false
 
   try {
-    const delivered = await trackEnableRequested({
+    const result = await trackEnableRequested({
       orgId: requestOrgId,
       addons: requestedAddons,
       quote: requestedQuote,
@@ -167,13 +191,18 @@ async function requestEnableAddons() {
     if (props.orgId !== requestOrgId)
       return
 
-    if (delivered) {
-      submitted.value = true
-      submitError.value = false
+    if (result === 'delivered') {
+      acknowledgedRequest.value = {
+        addons: requestedAddons,
+        quote: requestedQuote,
+        billingInterval: requestedInterval,
+      }
       toast.success(t('modular-addons-request-toast'))
     }
+    else if (result === 'denied') {
+      emit('billingAccessRequired')
+    }
     else {
-      submitted.value = false
       submitError.value = true
       toast.error(t('modular-addons-request-error-toast'))
     }
@@ -190,46 +219,41 @@ async function requestEnableAddons() {
     data-test="modular-addons-card"
     class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-800/60"
   >
-    <!-- Header -->
-    <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <h2 class="text-base font-bold text-slate-900 dark:text-white">
-            {{ t('modular-addons-title') }}
-          </h2>
-          <span class="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-200">
-            {{ t('modular-addons-early-access-badge') }}
-          </span>
-        </div>
-        <p class="mt-1 max-w-3xl text-sm text-slate-600 dark:text-slate-300">
-          {{ t('modular-addons-subtitle') }}
-        </p>
-        <p class="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-          {{ t('modular-addons-free-forever-note') }}
-        </p>
-      </div>
-
-      <!-- Billing Interval Toggle -->
-      <Tabs
-        inline
-        class="self-start"
-        :label="t('billing-cycle')"
-        :tabs="billingIntervalTabs"
-        :active-tab="billingInterval"
-        :disabled="submitting"
-        data-test="modular-addons-interval-toggle"
-        @update:active-tab="selectBillingInterval"
-      >
-        <template #tab-badge="{ tab }">
-          <span
-            v-if="tab.badge"
-            class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-          >
-            {{ t(tab.badge) }}
-          </span>
-        </template>
-      </Tabs>
-    </div>
+    <PageHeader
+      size="section"
+      :title="t('modular-addons-title')"
+      :help="t('modular-addons-subtitle')"
+      help-test-prefix="modular-addons"
+    >
+      <template #badges>
+        <span class="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-200">
+          {{ t('modular-addons-early-access-badge') }}
+        </span>
+      </template>
+      <p class="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+        {{ t('modular-addons-free-forever-note') }}
+      </p>
+      <template #actions>
+        <Tabs
+          inline
+          :label="t('billing-cycle')"
+          :tabs="billingIntervalTabs"
+          :active-tab="billingInterval"
+          :disabled="submitting"
+          data-test="modular-addons-interval-toggle"
+          @update:active-tab="selectBillingInterval"
+        >
+          <template #tab-badge="{ tab }">
+            <span
+              v-if="tab.badge"
+              class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+            >
+              {{ t(tab.badge) }}
+            </span>
+          </template>
+        </Tabs>
+      </template>
+    </PageHeader>
 
     <!-- Add-on Grid -->
     <div class="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -277,7 +301,7 @@ async function requestEnableAddons() {
 
     <!-- Confirmation State -->
     <div
-      v-if="submitted"
+      v-if="acknowledgedRequest"
       data-test="modular-addons-confirmation"
       role="status"
       aria-live="polite"
@@ -290,7 +314,7 @@ async function requestEnableAddons() {
             {{ t('modular-addons-request-toast') }}
           </p>
           <p class="mt-1 text-xs text-emerald-800 dark:text-emerald-200">
-            {{ t('modular-addons-selected-summary', { addons: selectedAddonNames.join(', '), total: finalTotalLabel }) }}
+            {{ acknowledgedSummary }}
           </p>
         </div>
       </div>
@@ -306,7 +330,7 @@ async function requestEnableAddons() {
         <button
           type="button"
           class="d-btn d-btn-sm d-btn-ghost"
-          @click="submitted = false"
+          @click="acknowledgedRequest = null"
         >
           {{ t('modular-addons-edit-selection') }}
         </button>

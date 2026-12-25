@@ -8,6 +8,7 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import SsoConfiguration from '~/components/organizations/SsoConfiguration.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
 import IconWarning from '~/icons/alert-triangle.svg?component'
 import IconCheck from '~/icons/check-circle.svg?component'
@@ -106,6 +107,7 @@ const ssoAddon = getModularAddonByKey('sso_rbac')
 const ssoAddonSubmitting = ref(false)
 const ssoAddonRequested = ref(false)
 const ssoAddonError = ref(false)
+const showBillingAccessModal = ref(false)
 
 async function requestSsoModularAddon() {
   const orgId = currentOrganization.value?.gid
@@ -116,7 +118,7 @@ async function requestSsoModularAddon() {
   ssoAddonError.value = false
 
   try {
-    const delivered = await trackModularEnableRequested({
+    const result = await trackModularEnableRequested({
       orgId,
       addons: ['sso_rbac'],
       quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
@@ -128,10 +130,13 @@ async function requestSsoModularAddon() {
     if (currentOrganization.value?.gid !== orgId)
       return
 
-    if (delivered) {
+    if (result === 'delivered') {
       ssoAddonRequested.value = true
       ssoAddonError.value = false
       toast.success(t('modular-addons-request-toast'))
+    }
+    else if (result === 'denied') {
+      showBillingAccessModal.value = true
     }
     else {
       ssoAddonRequested.value = false
@@ -1089,6 +1094,7 @@ watch(() => currentOrganization.value?.gid, () => {
   ssoAddonSubmitting.value = false
   ssoAddonRequested.value = false
   ssoAddonError.value = false
+  showBillingAccessModal.value = false
 })
 watch(
   [
@@ -1729,6 +1735,14 @@ onMounted(async () => {
         </p>
       </div>
     </Teleport>
+
+    <!-- Shown when a settings admin without billing access requests a paid add-on -->
+    <RbacPermissionOnlyModal
+      v-if="showBillingAccessModal"
+      :title="t('billing-access-required')"
+      permission="org.update_billing"
+      @close="showBillingAccessModal = false"
+    />
   </div>
 </template>
 

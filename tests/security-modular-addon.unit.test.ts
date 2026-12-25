@@ -7,6 +7,7 @@ import SecurityPage from '../src/pages/settings/organization/Security.vue'
 
 const mocks = vi.hoisted(() => ({
   checkPermissions: vi.fn(async () => true),
+  checkPermissionsWithStatus: vi.fn(async () => 'allowed'),
   dedupFetchOrganizations: vi.fn(async () => {}),
   fetchOrganizations: vi.fn(async () => {}),
   getCurrentPlanNameOrg: vi.fn(async () => 'Maker'),
@@ -65,6 +66,18 @@ vi.mock('~/components/PageHeader.vue', () => ({
   default: defineComponent({ setup: () => () => h('div') }),
 }))
 
+vi.mock('~/components/RbacPermissionOnlyModal.vue', () => ({
+  default: defineComponent({
+    props: { title: String, permission: String },
+    emits: ['close'],
+    setup: (props, { emit }) => () => h('button', {
+      'data-test': 'billing-access-modal',
+      'data-permission': props.permission,
+      'onClick': () => emit('close'),
+    }, props.title),
+  }),
+}))
+
 vi.mock('~/services/capgoApi', () => ({
   invokeCapgoApi: vi.fn(async () => ({ error: null })),
 }))
@@ -107,6 +120,7 @@ vi.mock('~/services/nativeCompliance', () => ({
 
 vi.mock('~/services/permissions', () => ({
   checkPermissions: mocks.checkPermissions,
+  checkPermissionsWithStatus: mocks.checkPermissionsWithStatus,
 }))
 
 vi.mock('~/services/posthog', () => ({
@@ -174,6 +188,7 @@ function mountSecurityPage() {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.checkPermissions.mockResolvedValue(true)
+  mocks.checkPermissionsWithStatus.mockResolvedValue('allowed')
   mocks.getCurrentPlanNameOrg.mockResolvedValue('Maker')
   mocks.sendEventWithStatus.mockResolvedValue(true)
   currentOrganization.value = {
@@ -273,5 +288,26 @@ describe('Security.vue modular SSO add-on experiment', () => {
         variant: 'modular_addons',
       },
     })
+  })
+
+  it('shows who can manage billing instead of sending the request when org.update_billing is denied', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    mocks.checkPermissionsWithStatus.mockResolvedValue('denied')
+    const host = mountSecurityPage()
+    await flushUi()
+
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+
+    expect(mocks.checkPermissionsWithStatus).toHaveBeenCalledWith('org.update_billing', { orgId: 'org-security-1' })
+    expect(mocks.sendEventWithStatus).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-confirmation"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-error"]')).toBeNull()
+    const modal = host.querySelector<HTMLButtonElement>('[data-test="billing-access-modal"]')!
+    expect(modal.dataset.permission).toBe('org.update_billing')
+
+    modal.click()
+    await flushUi()
+    expect(host.querySelector('[data-test="billing-access-modal"]')).toBeNull()
   })
 })

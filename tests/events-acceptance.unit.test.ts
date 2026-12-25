@@ -258,6 +258,31 @@ describe('/private/events durable acceptance', () => {
     expect(queueSend).not.toHaveBeenCalled()
     expect(sendTracking).not.toHaveBeenCalled()
   })
+
+  it('records a paid add-on request when billing can be updated', async () => {
+    const response = await request({ channel: 'billing', event: 'pricing_addon_enable_requested', org_id: ORG_A, nonPersonTags: { addons: ['sso_rbac'] } })
+    expect(response.status).toBe(200)
+    expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.update_billing', { orgId: ORG_A })
+    expect(queueSend).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['a billing reader', { org_id: ORG_A }],
+    ['a billing reader using console delivery', { org_id: ORG_A, notifyConsole: true }],
+    ['a caller without a verified organization', {}],
+  ])('rejects a paid add-on request from %s', async (_caller, scope) => {
+    checkPermission.mockImplementation(async (_c, permission) => permission !== 'org.update_billing')
+    expect((await request({ channel: 'billing', event: 'pricing_addon_enable_requested', ...scope })).status).toBe(403)
+    expect(queueSend).not.toHaveBeenCalled()
+    expect(broadcast).not.toHaveBeenCalled()
+    expect(sendTracking).not.toHaveBeenCalled()
+  })
+
+  it('does not require billing access for other billing-channel events', async () => {
+    checkPermission.mockImplementation(async (_c, permission) => permission !== 'org.update_billing')
+    expect((await request({ channel: 'billing', event: 'Plans Viewed', org_id: ORG_A })).status).toBe(200)
+    expect(queueSend).toHaveBeenCalledOnce()
+  })
 })
 
 describe('queue persistence boundary', () => {

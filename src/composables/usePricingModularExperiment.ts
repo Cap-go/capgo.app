@@ -7,11 +7,14 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getLocalConfig } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
+import { checkPermissionsWithStatus } from '~/services/permissions'
 import { pushEvent } from '~/services/posthog'
 import { sendEventWithStatus } from '~/services/tracking'
 
 export type PricingModularVariant = 'control' | 'modular_addons'
 export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom_domain_gate'
+/** `denied`: the caller cannot manage billing. `failed`: not recorded, can be retried. */
+export type AddonEnableRequestResult = 'delivered' | 'denied' | 'failed'
 
 interface PostHogFeatureFlagClient {
   getFeatureFlag?: (flag: string) => string | boolean | undefined
@@ -180,13 +183,19 @@ export function usePricingModularExperiment() {
     billingInterval: ModularAddonBillingInterval
     currentPlan: string
     surface: PricingModularSurface
-  }): Promise<boolean> {
+  }): Promise<AddonEnableRequestResult> {
     if (isNativeAppStore || !params.orgId || params.addons.length === 0)
-      return false
+      return 'failed'
+
+    // Reading plans only needs org.read_billing; requesting a paid add-on is a
+    // purchase action, so it needs the same permission as checkout.
+    const permission = await checkPermissionsWithStatus('org.update_billing', { orgId: params.orgId })
+    if (permission !== 'allowed')
+      return permission === 'denied' ? 'denied' : 'failed'
 
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
-    return sendEventWithStatus({
+    const delivered = await sendEventWithStatus({
       channel: 'billing',
       event: 'pricing_addon_enable_requested',
       org_id: params.orgId,
@@ -203,6 +212,7 @@ export function usePricingModularExperiment() {
         variant: variant.value,
       },
     })
+    return delivered ? 'delivered' : 'failed'
   }
 
   return {

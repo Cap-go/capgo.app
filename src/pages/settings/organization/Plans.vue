@@ -1376,6 +1376,7 @@ function buttonStyle(p: Plan) {
         :current-plan-name="currentPlan?.name ?? null"
         :initial-interval="isYearly ? 'year' : 'month'"
         surface="plans_page"
+        @billing-access-required="showAdminModal = true"
       />
 
       <!-- Credits CTA: under prices so plan cards stay visible without scrolling -->
