@@ -49,8 +49,10 @@ interface PendingAddonRequest {
   checking: number
   /** Identical calls in flight: they send the same event. */
   pending: number
+  /** Monotonic attempt counter so stale overlapping calls cannot arm or clear retry retention. */
+  latestAttemptId: number
   recorded: boolean
-  /** A waiting call ended without confirmation, so its retry should resolve delivered without resending. */
+  /** The latest attempt ended without confirmation, so its retry should resolve delivered without resending. */
   keepRecordedForRetry: boolean
   /** An attempt ended without an acknowledgement, so it may have been recorded. */
   unconfirmed: boolean
@@ -89,26 +91,30 @@ function cleanupRequest(key: string, request: PendingAddonRequest) {
 function finishPermissionCheck(
   key: string,
   request: PendingAddonRequest,
+  attemptId: number,
   outcome: 'delivered' | 'failed',
 ) {
   request.checking -= 1
-  if (outcome === 'delivered')
-    request.keepRecordedForRetry = false
-  else if (request.recorded || request.pending > 0)
-    request.keepRecordedForRetry = true
+  if (attemptId === request.latestAttemptId) {
+    request.keepRecordedForRetry = outcome === 'failed'
+      && (request.recorded || request.pending > 0 || request.checking > 0)
+  }
   cleanupRequest(key, request)
 }
 
 function finishDelivery(
   key: string,
   request: PendingAddonRequest,
+  attemptId: number,
   status: EventDeliveryStatus,
 ): AddonEnableRequestResult {
   request.pending -= 1
   request.recorded ||= status === 'delivered'
   request.unconfirmed ||= status === 'failed'
-  if (status === 'denied' && request.pending > 0 && !request.recorded)
-    request.keepRecordedForRetry = true
+  if (attemptId === request.latestAttemptId) {
+    request.keepRecordedForRetry = !request.recorded
+      && (request.pending > 0 || request.checking > 0)
+  }
   cleanupRequest(key, request)
   if (request.recorded)
     return 'delivered'
@@ -325,12 +331,14 @@ export function usePricingModularExperiment() {
     const request = findUnacknowledgedRequest(requestKey) ?? {
       checking: 0,
       pending: 0,
+      latestAttemptId: 0,
       recorded: false,
       keepRecordedForRetry: false,
       unconfirmed: false,
       createdAt: Date.now(),
     }
     unacknowledgedRequests.set(requestKey, request)
+    const attemptId = ++request.latestAttemptId
     request.checking += 1
 
     // Reading plans only needs org.read_billing; requesting a paid add-on is a
@@ -340,21 +348,21 @@ export function usePricingModularExperiment() {
       permission = await checkPermissionsWithStatus('org.update_billing', { orgId: params.orgId })
     }
     catch (error) {
-      finishPermissionCheck(requestKey, request, 'failed')
+      finishPermissionCheck(requestKey, request, attemptId, 'failed')
       throw error
     }
 
     if (permission === 'denied') {
-      finishPermissionCheck(requestKey, request, 'failed')
+      finishPermissionCheck(requestKey, request, attemptId, 'failed')
       return deniedResult(request)
     }
     if (permission !== 'allowed') {
-      finishPermissionCheck(requestKey, request, 'failed')
+      finishPermissionCheck(requestKey, request, attemptId, 'failed')
       return 'failed'
     }
     if (request.recorded) {
       const result = (main.auth?.id ?? main.user?.id) === accountId ? 'delivered' : 'failed'
-      finishPermissionCheck(requestKey, request, result)
+      finishPermissionCheck(requestKey, request, attemptId, result)
       return result
     }
 
@@ -370,11 +378,12 @@ export function usePricingModularExperiment() {
 
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
-    request.keepRecordedForRetry = false
+    if (attemptId === request.latestAttemptId)
+      request.keepRecordedForRetry = false
     request.pending += 1
     request.checking -= 1
     const status = await sendEventWithStatus(request.event, { accountId })
-    return finishDelivery(requestKey, request, status)
+    return finishDelivery(requestKey, request, attemptId, status)
   }
 
   return {

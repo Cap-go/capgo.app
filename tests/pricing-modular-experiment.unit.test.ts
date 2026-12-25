@@ -946,6 +946,121 @@ describe('usePricingModularExperiment', () => {
   })
 
   it.each([
+    ['failed', 'failed'],
+    ['denied', 'denied_unconfirmed'],
+  ] as const)('returns delivered without sending a duplicate when a replacement delivery ends as %s before the first in-flight request is acknowledged', async (replacementStatus, expectedResult) => {
+    const settle: Array<(status: 'delivered' | 'denied' | 'failed') => void> = []
+    sendEventWithStatusMock
+      .mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>(done => settle.push(done)))
+      .mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>(done => settle.push(done)))
+
+    const firstMount = await mountExperiment()
+    const first = requestSso(firstMount.api)
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+    firstMount.unmount()
+
+    // Replacement after remount sends the same client_event_id and fails before attempt 1 settles.
+    const secondMount = await mountExperiment()
+    const second = requestSso(secondMount.api)
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+    expect(sentIds()[1]).toBe(sentIds()[0])
+
+    settle[1]!(replacementStatus)
+    await expect(second).resolves.toBe(expectedResult)
+
+    // Attempt 1 is then acknowledged; entry stays retained for attempt 2's retry.
+    settle[0]!('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    // Retry resolves delivered without sending a 3rd event (no new client_event_id).
+    await expect(requestSso(secondMount.api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+    expect(new Set(sentIds()).size).toBe(1)
+
+    // Subsequent fresh submission sends a new client_event_id.
+    await expect(requestSso(secondMount.api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(3)
+    expect(sentIds()[2]).not.toBe(sentIds()[0])
+    secondMount.unmount()
+  })
+
+  it('resolves a replacement delivery directly as delivered when an earlier in-flight attempt is acknowledged first, then cleans up for fresh submissions', async () => {
+    const settle: Array<(status: 'delivered' | 'denied' | 'failed') => void> = []
+    sendEventWithStatusMock
+      .mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>(done => settle.push(done)))
+      .mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>(done => settle.push(done)))
+
+    const firstMount = await mountExperiment()
+    const first = requestSso(firstMount.api)
+    await flushPromises()
+    firstMount.unmount()
+
+    const secondMount = await mountExperiment()
+    const second = requestSso(secondMount.api)
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+    expect(sentIds()[1]).toBe(sentIds()[0])
+
+    // Attempt 1 delivers while attempt 2 is in flight inside sendEventWithStatus.
+    settle[0]!('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    // Attempt 2's transport fails, but the shared event is already recorded so attempt 2 resolves delivered and cleans up.
+    settle[1]!('failed')
+    await expect(second).resolves.toBe('delivered')
+
+    // A later fresh submission starts a new client_event_id instead of short-circuiting.
+    await expect(requestSso(secondMount.api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(3)
+    expect(sentIds()[2]).not.toBe(sentIds()[0])
+    secondMount.unmount()
+  })
+
+  it('retains a recorded entry for retry when a replacement delivery fails while an earlier attempt is still checking permissions and later delivers', async () => {
+    let settleFirstPermission!: (status: string) => void
+    let settleFirstSend!: (status: 'delivered' | 'denied' | 'failed') => void
+    checkPermissionsWithStatusMock
+      .mockImplementationOnce(() => new Promise((done) => {
+        settleFirstPermission = done
+      }))
+      .mockResolvedValue('allowed')
+    sendEventWithStatusMock
+      .mockResolvedValueOnce('failed')
+      .mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
+        settleFirstSend = done
+      }))
+
+    const { api, unmount } = await mountExperiment()
+    const first = requestSso(api)
+    await flushPromises()
+
+    // Replacement passes permission check quickly and fails delivery while attempt 1 is still checking.
+    await expect(requestSso(api)).resolves.toBe('failed')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // Attempt 1 then finishes checking permissions, sends the same event, and delivers.
+    settleFirstPermission('allowed')
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+    expect(sentIds()[1]).toBe(sentIds()[0])
+
+    settleFirstSend('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    // Retry resolves delivered without sending a 3rd event.
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+
+    // Subsequent fresh submission sends a new client_event_id.
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(3)
+    expect(sentIds()[2]).not.toBe(sentIds()[0])
+    unmount()
+  })
+
+  it.each([
     ['denied', 'denied'],
     ['error', 'failed'],
   ])('sends nothing when the org.update_billing check is %s', async (permission, expected) => {
