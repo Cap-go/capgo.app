@@ -541,18 +541,21 @@ describe('product rules round 8 frontend regressions', () => {
   })
 
   it.each([
-    { case: 'keeps showing a deny the database did not remove', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], reread: [{ id: 7 }], canRead: true, shown: 'deny', failed: true },
-    { case: 'keeps showing a deny when the caller can no longer read overrides', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], reread: [], canRead: false, shown: 'deny', failed: true },
-    { case: 'keeps showing a deny when the read access check fails', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], reread: [], canRead: null, shown: 'deny', failed: true },
-    { case: 'shows the default when another admin already removed the deny', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], reread: [], canRead: true, shown: 'default', failed: false },
-    { case: 'shows the default once the deny is removed', roleName: 'app_reader', stored: true, choice: 'default', deleted: [{ id: 7 }], reread: null, canRead: null, shown: 'default', failed: false },
-    { case: 'accepts a choice equal to the role default when no override is stored', roleName: 'org_admin', stored: false, choice: 'allow', deleted: [], reread: null, canRead: null, shown: 'default', failed: false },
-  ])('ChannelPermissionOverridesPanel $case', async ({ roleName, stored, choice, deleted, reread, canRead, shown, failed }) => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+    { case: 'keeps showing a deny the database did not remove', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], state: { can_read: true, row_exists: true }, shown: 'deny', failed: true },
+    { case: 'keeps showing a deny when the caller can no longer read overrides', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], state: { can_read: false, row_exists: null }, shown: 'deny', failed: true },
+    { case: 'keeps showing a deny when the override state check fails', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], state: 'error', shown: 'deny', failed: true },
+    { case: 'keeps showing a deny when the override state check returns no row', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], state: 'empty', shown: 'deny', failed: true },
+    { case: 'shows the default when another admin already removed the deny', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], state: { can_read: true, row_exists: false }, shown: 'default', failed: false },
+    { case: 'shows the default once the deny is removed', roleName: 'app_reader', stored: true, choice: 'default', deleted: [{ id: 7 }], state: null, shown: 'default', failed: false },
+    { case: 'accepts a choice equal to the role default when no override is stored', roleName: 'org_admin', stored: false, choice: 'allow', deleted: [], state: null, shown: 'default', failed: false },
+  ])('ChannelPermissionOverridesPanel $case', async ({ roleName, stored, choice, deleted, state, shown, failed }) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const stateError = new Error('rpc unavailable')
     const remove = vi.fn()
-    const rereadFilters: Array<[string, unknown]> = []
     mocks.rpc.mockReset()
-    mocks.rpc.mockResolvedValue({ data: canRead, error: canRead === null ? new Error('rpc unavailable') : null })
+    mocks.rpc.mockResolvedValue(state === 'error'
+      ? { data: null, error: stateError }
+      : { data: state === 'empty' ? [] : [state], error: null })
     mocks.from.mockImplementation((table: string) => {
       if (table === 'channels') {
         return { select: () => ({ eq: () => ({ order: () => Promise.resolve({ data: [{ id: 1, name: 'Production' }], error: null }) }) }) }
@@ -560,17 +563,7 @@ describe('product rules round 8 frontend regressions', () => {
       if (table === 'channel_permission_overrides') {
         const overrides = stored ? [{ channel_id: 1, permission_key: 'channel.read', is_allowed: false }] : []
         return {
-          select: (columns: string) => {
-            if (columns !== 'id')
-              return { eq: () => ({ eq: () => ({ in: () => Promise.resolve({ data: overrides, error: null }) }) }) }
-            const result = Object.assign(Promise.resolve({ data: reread, error: null }), {
-              eq: (column: string, value: unknown) => {
-                rereadFilters.push([column, value])
-                return result
-              },
-            })
-            return result
-          },
+          select: () => ({ eq: () => ({ eq: () => ({ in: () => Promise.resolve({ data: overrides, error: null }) }) }) }),
           // Like the console client, a delete returns rows only when select() asks for them.
           delete: () => {
             remove()
@@ -607,13 +600,18 @@ describe('product rules round 8 frontend regressions', () => {
     expect(remove).toHaveBeenCalledOnce()
     expect(select.value).toBe(shown)
     expect(mocks.toastError.mock.calls).toEqual(failed ? [[messages['error-saving-channel-permissions']]] : [])
-    expect(rereadFilters).toEqual(reread
-      ? [['principal_type', 'user'], ['principal_id', 'user-1'], ['channel_id', 1], ['permission_key', 'channel.read']]
+    // The state is read only when the delete returned no row, and from one RPC.
+    expect(mocks.rpc.mock.calls).toEqual(state
+      ? [['get_channel_permission_override_state', {
+          p_app_id: 'com.example.app',
+          p_channel_id: 1,
+          p_principal_type: 'user',
+          p_principal_id: 'user-1',
+          p_permission_key: 'channel.read',
+        }]]
       : [])
-    // An empty read counts as absent only with the permission that makes overrides readable.
-    expect(mocks.rpc.mock.calls).toEqual(reread?.length === 0
-      ? [['rbac_check_permission', { p_permission_key: 'app.update_user_roles', p_app_id: 'com.example.app' }]]
-      : [])
+    if (state === 'error')
+      expect(consoleError).toHaveBeenCalledWith('Error saving channel permission override:', stateError)
   })
 
   it('SsoRoleMappingDialog shows retryable target load error and rejects half-filled rules instead of silently dropping them', async () => {

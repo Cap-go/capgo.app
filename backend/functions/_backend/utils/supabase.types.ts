@@ -6506,6 +6506,19 @@ export type Database = {
           bundle_name: string
         }[]
       }
+      get_channel_permission_override_state: {
+        Args: {
+          p_app_id: string
+          p_channel_id: number
+          p_permission_key: string
+          p_principal_id: string
+          p_principal_type: string
+        }
+        Returns: {
+          can_read: boolean
+          row_exists: boolean
+        }[]
+      }
       get_channels_previous_deploys: {
         Args: {
           p_app_id: string

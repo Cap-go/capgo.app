@@ -53,6 +53,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.get_app_versions(character varying, character varying, text)', true),
   ('public.get_bundle_channel_removals(text, bigint, integer, boolean, text[])', false),
   ('public.get_channel_current_bundle_rbac(character varying, bigint)', true),
+  ('public.get_channel_permission_override_state(character varying, bigint, text, uuid, text)', false),
   ('public.get_current_plan_max_org(uuid)', false),
   ('public.get_current_plan_name_org(uuid)', false),
   ('public.get_cycle_info_org(uuid)', false),

@@ -216,6 +216,13 @@ describe('classifyConsoleQueryBilling', () => {
     expect(classifyConsoleQueryBilling(rpc(name)).gated).toBe(false)
   })
 
+  it('gates the channel override state like the overrides table', () => {
+    expect(classifyConsoleQueryBilling(rpc('get_channel_permission_override_state', { p_app_id: APP_ID }))).toMatchObject({
+      gated: true,
+      targets: [{ appId: APP_ID }],
+    })
+  })
+
   it('covers tables and RPCs the console can reach', () => {
     for (const name of ['app_versions', 'channels', 'version_manifest', 'apps', 'apikeys'])
       expect(CONSOLE_TABLES.has(name)).toBe(true)
