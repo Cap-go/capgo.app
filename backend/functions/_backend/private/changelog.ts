@@ -4,8 +4,8 @@ import type { ChangelogDigest, ChangelogDigestContext, ChangelogProduct, Changel
 import type { AiBinding } from '../utils/workers_ai.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
-import { CacheHelper } from '../utils/cache.ts'
-import { cachedChangelog } from '../utils/changelog_cache.ts'
+import { CacheHelper, withCacheDeadline } from '../utils/cache.ts'
+import { cachedChangelog, WRITE_BUDGET_MS } from '../utils/changelog_cache.ts'
 import { fetchAnonymousGithub, githubRetryAfterSeconds, isGithubRateLimited } from '../utils/changelog_github.ts'
 import { getDependency } from '../utils/changelog_dependencies.ts'
 import {
@@ -206,11 +206,20 @@ async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSourc
     ...githubHeaders(c, false), Accept: 'application/vnd.github.raw+json',
   }).catch(() => null)
   if (response?.status === 429)
-    throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds: Number(response.headers.get('retry-after')) })
-  // GitHub's contents API bounds the file; reject large changelogs instead of reading without limit.
-  if (!response?.ok || !response.body)
-    return null
-  const reader = response.body.getReader()
+    return handleGithubRateLimitError(c, source, 1, false, response, [])
+  // Only an absent file establishes that there is no Markdown history.
+  if (!response?.ok || !response.body) {
+    if (response)
+      await cancelResponseBody(response)
+    if (response?.status === 404)
+      return null
+    throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo, status: response?.status }, undefined, { alert: false })
+  }
+  return readChangelogMarkdown(response.body, source, path)
+}
+
+async function readChangelogMarkdown(body: ReadableStream<Uint8Array>, source: ChangelogSource, path: string): Promise<ReleasesFetchResult> {
+  const reader = body.getReader()
   const decoder = new TextDecoder()
   let markdown = ''
   let size = 0
@@ -221,45 +230,51 @@ async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSourc
         break
       size += chunk.value.byteLength
       if (size > 1024 * 1024)
-        break
+        throw new Error('Markdown exceeds the 1 MiB read limit')
       markdown += decoder.decode(chunk.value, { stream: true })
     }
   }
-  finally {
-    await reader.cancel()
+  catch {
+    throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
   }
-  if (size > 1024 * 1024)
-    return null
+  finally {
+    await reader.cancel().catch(() => {})
+  }
   return {
     releases: releasesFromChangelog(markdown + decoder.decode(), `https://github.com/${source.owner}/${source.repo}/blob/HEAD/${path}`),
     truncated: true,
   }
 }
 
+async function loadReleasePage(c: Context, source: ChangelogSource, page: number, useAuth: boolean, renewLease: () => void) {
+  const url = `https://api.github.com/repos/${source.owner ?? GITHUB_ORG}/${encodeURIComponent(source.repo)}/releases?per_page=${GITHUB_PAGE_SIZE}&page=${page}`
+  renewLease()
+  const attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth)
+  if (page !== 1 || (attempt.response && !isTransientGithubStatus(attempt.response.status)))
+    return attempt
+  // Retry only the initial page, preserving any fallback to anonymous reads.
+  if (attempt.response)
+    await cancelResponseBody(attempt.response)
+  await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
+  renewLease()
+  return fetchGithubReleasesPage(c, url, source, page, attempt.authenticated)
+}
+
 /** Read bounded release history, preserving partial results if later pages fail or hit a rate limit. */
-async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Promise<ReleasesFetchResult> {
+async function fetchReleasesFromGithub(c: Context, source: ChangelogSource, renewLease: () => void): Promise<ReleasesFetchResult> {
   const maxPages = (source.tagPrefix || source.monorepo) ? MAX_PAGES_SHARED_REPO : MAX_PAGES_SINGLE_REPO
   const raw: unknown[] = []
   let truncated = false
   let useAuth = !source.owner && Boolean(getEnv(c, 'GITHUB_TOKEN'))
   // Pages are read one by one on purpose: we stop at the first short page instead of firing every request.
   for (let page = 1; page <= maxPages; page++) {
-    const url = `https://api.github.com/repos/${source.owner ?? GITHUB_ORG}/${encodeURIComponent(source.repo)}/releases?per_page=${GITHUB_PAGE_SIZE}&page=${page}`
-    let attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: sequential pagination, see above
-    useAuth = attempt.authenticated
-    // Retry a single transient upstream blip on page 1 before failing the whole request.
-    if (!raw.length && (!attempt.response || isTransientGithubStatus(attempt.response.status))) {
-      await attempt.response?.body?.cancel().catch(() => {})
-      await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
-      attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: bounded single retry
-      useAuth = attempt.authenticated
-    }
-    const { response } = attempt
+    const { response, authenticated } = await loadReleasePage(c, source, page, useAuth, renewLease) // NOSONAR: sequential pagination, see above
+    useAuth = authenticated
     if (!response?.ok)
       return await handleGithubReleasesError(c, source, page, useAuth, response, raw)
-    const pageItems = await response.json() as unknown[]
+    const pageItems: unknown = await response.json().catch(() => null)
     if (!Array.isArray(pageItems))
-      break
+      return handleGithubReleasesError(c, source, page, useAuth, null, raw)
     raw.push(...pageItems)
     if (pageItems.length < GITHUB_PAGE_SIZE)
       break
@@ -268,6 +283,7 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Pro
   }
   const releases = normalizeReleases(raw as never[], source.tagPrefix, source.packageName, source.monorepo)
   if (!releases.length && source.packageName) {
+    renewLease()
     const fallback = await fetchFallbackChangelogMarkdown(c, source)
     if (fallback)
       return fallback
@@ -282,11 +298,18 @@ export async function getReleases(c: Context<MiddlewareKeyVariables>, source: Ch
     params: { owner: source.owner ?? GITHUB_ORG, repo: source.repo, prefix: source.tagPrefix, package: source.packageName ?? '', monorepo: source.monorepo ? '1' : '0', directory: source.directory ?? '', v: '3' },
     ttl: RELEASES_TTL_SECONDS,
     staleTtl: RELEASES_STALE_TTL_SECONDS,
-    // Release notes are public and shared by every user and Cloudflare location.
     persistent: true,
+    refresh: {
+      // Each page allows a ten-second request and a ten-second anonymous
+      // fallback on a rejected token, plus cooldown cache operations.
+      leaseMs: 22_000,
+      busy: () => {
+        throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
+      },
+    },
     shouldCache: result => !result.fetchFailed,
     shouldUseStaleOnError: error => !(error instanceof HTTPException) || error.status === 429 || error.status >= 500,
-    load: () => fetchReleasesFromGithub(c, source),
+    load: renewLease => fetchReleasesFromGithub(c, source, renewLease),
   })
   return { releases, truncated }
 }
@@ -392,16 +415,124 @@ async function loadPluginCatalog(c: Context<MiddlewareKeyVariables>) {
   }
 }
 
+// A cache miss during publication can reuse the completed data. Never retain
+// the request, its promise, or a callback. Expire the slot even if the Worker
+// drops the publishing request before finally can run.
+let catalogGeneration = 0
+let latestCatalog: { plugins: ChangelogPlugin[], expires: number } | undefined
+let publishingCatalog: { generation: number, joinUntil: number } | undefined
+
+interface CatalogSearch {
+  generation: number
+  expires: number
+  failed: boolean
+}
+
+let searchingCatalog: CatalogSearch | undefined
+
+async function waitForCatalog(peer: CatalogSearch) {
+  let delay = 25
+  while (searchingCatalog === peer && peer.expires > Date.now() && !newerCatalog(peer.generation)) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(delay, peer.expires - Date.now())))
+    delay = Math.min(delay * 2, 500)
+  }
+  return newerCatalog(peer.generation)
+}
+
+// Only the owner runs npm pagination. Other requests use their own timers
+// and never await a promise created in another Worker request.
+async function searchCatalog(c: Context<MiddlewareKeyVariables>): Promise<{ plugins: ChangelogPlugin[], generation: number }> {
+  const peer = searchingCatalog
+  if (peer && peer.expires > Date.now()) {
+    const winner = await waitForCatalog(peer)
+    if (winner)
+      return { plugins: winner, generation: 0 }
+    if (peer.failed)
+      throw new Error('Plugin catalog search failed')
+    if (searchingCatalog && searchingCatalog !== peer)
+      return searchCatalog(c)
+  }
+
+  const slot = { generation: catalogGeneration, expires: Date.now() + CATALOG_TIMEOUT_MS, failed: false }
+  searchingCatalog = slot
+  try {
+    const plugins = await loadPluginCatalog(c)
+    const winner = newerCatalog(slot.generation)
+    if (winner)
+      return { plugins: winner, generation: 0 }
+    if (searchingCatalog !== slot)
+      return { plugins, generation: 0 }
+    const generation = ++catalogGeneration
+    publishingCatalog = { generation, joinUntil: Date.now() + WRITE_BUDGET_MS }
+    latestCatalog = { plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
+    return { plugins, generation }
+  }
+  catch (error) {
+    const winner = newerCatalog(slot.generation)
+    if (winner)
+      return { plugins: winner, generation: 0 }
+    slot.failed = true
+    throw error
+  }
+  finally {
+    if (searchingCatalog === slot)
+      searchingCatalog = undefined
+  }
+}
+
+function preferCurrentCatalog(freshUntil: number, plugins: ChangelogPlugin[]) {
+  if (latestCatalog && latestCatalog.expires >= freshUntil && latestCatalog.expires > Date.now())
+    return latestCatalog.plugins
+  latestCatalog = { plugins, expires: freshUntil }
+  catalogGeneration++
+  // Keep the search owner until it settles in case this remote hit expires first.
+  publishingCatalog = undefined
+}
+
+function newerCatalog(initialGeneration: number) {
+  if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now())
+    return latestCatalog.plugins
+}
+
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
-  return cachedChangelog(c, {
-    path: PLUGINS_CACHE_PATH,
-    params: { v: '2' },
-    // This also authorizes GitHub repository lookups. Never serve stale entries.
-    persistent: true,
-    ttl: PLUGINS_TTL_SECONDS,
-    strictExpiry: true,
-    load: () => loadPluginCatalog(c),
-  })
+  let generation = 0
+  const initialGeneration = catalogGeneration
+  // The write budget limits admission. An admitted caller can keep using
+  // the snapshot until its own freshness deadline, even after a slow miss.
+  const pending = publishingCatalog && publishingCatalog.joinUntil > Date.now() ? latestCatalog : undefined
+  try {
+    const result = await cachedChangelog(c, {
+      path: PLUGINS_CACHE_PATH,
+      params: { v: '2' },
+      // This also authorizes GitHub repository lookups. Never serve stale entries.
+      persistent: true,
+      ttl: PLUGINS_TTL_SECONDS,
+      strictExpiry: true,
+      // Every catalog uses the same TTL, so its absolute expiry orders
+      // snapshots even when a delayed write temporarily rolls back KV.
+      preferCurrent: preferCurrentCatalog,
+      ownsPublication: () => generation === catalogGeneration,
+      shouldCache: () => generation !== 0 && generation === catalogGeneration,
+      load: async () => {
+        // The owner can finish both writes and clear its slot while our KV
+        // read is pending. Reuse its fresh result without republishing it.
+        const completed = newerCatalog(initialGeneration)
+        if (completed)
+          return completed
+        if (pending && pending.expires > Date.now())
+          return pending.plugins
+        const result = await searchCatalog(c)
+        generation = result.generation
+        return result.plugins
+      },
+    })
+    // A newer catalog can also win while a hit is being promoted to edge.
+    return newerCatalog(initialGeneration) ?? result
+  }
+  finally {
+    if (publishingCatalog?.generation === generation)
+      publishingCatalog = undefined
+  }
 }
 
 async function resolveSource(c: Context<MiddlewareKeyVariables>, product: unknown, repo: unknown) {
@@ -523,8 +654,10 @@ export async function aiDigest(
   const model = getEnv(c, 'CHANGELOG_MODEL') || DEFAULT_CHANGELOG_MODEL
   const productLabel = (fallback.product === 'plugin' || fallback.product === 'dependency') ? `${PRODUCT_LABELS[fallback.product]} (${fallback.repo})` : PRODUCT_LABELS[fallback.product]
   const prompt = releasesToPromptText(releases)
+  const controller = new AbortController()
   try {
-    const result = await ai.run(model, {
+    // Allow slow inference but never renew the refresh lease indefinitely.
+    const result = await withCacheDeadline(ai.run(model, {
       temperature: 0.2,
       max_tokens: 1600,
       reasoning_effort: 'none',
@@ -554,7 +687,7 @@ export async function aiDigest(
           }),
         },
       ],
-    })
+    }, { signal: controller.signal }), 60_000)
     const parsed = parseAiDigest(result, new Set(prompt.included), releases[0].version)
     if (!parsed?.highlights.length) {
       cloudlog({ requestId: c.get('requestId'), message: 'changelog digest: invalid AI response', product: fallback.product, repo: fallback.repo })
@@ -578,6 +711,8 @@ export async function aiDigest(
     return { ...fallback, ...parsed, highlights: visible, actionRequired, aiGenerated: true }
   }
   catch (error) {
+    // Request cancellation even when the binding ignores the deadline.
+    controller.abort()
     cloudlogErr({ requestId: c.get('requestId'), message: 'changelog digest AI failed', product: fallback.product, repo: fallback.repo, error: serializeError(error) })
     return fallback
   }
@@ -639,6 +774,11 @@ function versionBound(value: unknown): string | null | undefined {
   return parsed ? formatSemver(parsed) : null
 }
 
+// Cache API increments are not atomic. Reserve locally before awaiting the
+// write so overlapping misses in one isolate cannot spend the same slot.
+const MAX_AI_RESERVATIONS = 4096
+const aiReservations = new Map<string, number>()
+
 /** Best-effort per-user hourly quota (Cache API, per colo): over it, the caller gets the deterministic digest. */
 async function takeAiQuota(c: Context<MiddlewareKeyVariables>) {
   const userId = c.get('auth')?.userId
@@ -647,9 +787,13 @@ async function takeAiQuota(c: Context<MiddlewareKeyVariables>) {
   const cache = new CacheHelper(c)
   const hour = Math.floor(Date.now() / 3_600_000).toString()
   const key = cache.buildRequest(AI_QUOTA_CACHE_PATH, { user: userId, hour })
-  const used = (await cache.matchJson<{ count: number }>(key, { timeoutMs: CACHE_TIMEOUT_MS }))?.count ?? 0
+  const cached = (await cache.matchJson<{ count: number }>(key, { timeoutMs: CACHE_TIMEOUT_MS }))?.count ?? 0
+  const used = Math.max(cached, aiReservations.get(key.url) ?? 0)
   if (used >= AI_DIGESTS_PER_USER_PER_HOUR)
     return false
+  if (aiReservations.size >= MAX_AI_RESERVATIONS && !aiReservations.has(key.url))
+    aiReservations.delete(aiReservations.keys().next().value!)
+  aiReservations.set(key.url, used + 1)
   await cache.putJson(key, { count: used + 1 }, 3600, { timeoutMs: CACHE_TIMEOUT_MS })
   return true
 }
@@ -693,17 +837,28 @@ export async function changelogDigest(c: Context<MiddlewareKeyVariables>, body: 
     platforms: context.platforms.join(','),
     features: context.features.join(','),
   })
+  const fallbackDigest = () => buildFallbackDigest(product, source.owner ? `${source.owner}/${source.repo}` : source.repo, inRange, fromVersion, toVersion, context)
   const digest = await cachedChangelog(c, {
     path: DIGEST_CACHE_PATH,
     params: Object.fromEntries(new URL(key.url).searchParams),
     persistent: true,
+    refresh: { leaseMs: 30_000, busy: fallbackDigest },
     ttl: value => value.aiGenerated ? DIGEST_TTL_SECONDS : 60,
-    load: async () => {
-      const repo = source.owner ? `${source.owner}/${source.repo}` : source.repo
-      const fallback = buildFallbackDigest(product, repo, inRange, fromVersion, toVersion, context)
-      return inRange.length && await takeAiQuota(c)
-        ? aiDigest(c, fallback, inRange, context, locale)
-        : fallback
+    backoffValue: value => !value.aiGenerated,
+    load: async (renewLease) => {
+      const fallback = fallbackDigest()
+      if (!inRange.length || !await takeAiQuota(c))
+        return fallback
+      // Keep ownership during slow inference. If the Worker is cancelled,
+      // renewals stop and a later request can reclaim the expired lease.
+      renewLease()
+      const heartbeat = setInterval(renewLease, 10_000)
+      try {
+        return await aiDigest(c, fallback, inRange, context, locale)
+      }
+      finally {
+        clearInterval(heartbeat)
+      }
     },
   })
   return { ...digest, releases: inRange, truncated }
