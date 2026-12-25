@@ -90,6 +90,7 @@ const GATED_RPCS: Record<string, { app?: string[], org?: string[], compatibility
   get_app_stats_refresh_state: { app: ['p_app_id'] },
   get_bundle_channel_removals: { app: ['p_app_ids', 'p_app_id'] },
   get_bundle_upload_daily_counts: { app: ['p_app_ids'] },
+  get_channel_permission_override_state: { app: ['p_app_id'] },
   get_channels_previous_deploys: { app: ['p_app_id'] },
   get_deploy_daily_counts: { app: ['p_app_ids'] },
   get_org_stats_refresh_state: { org: ['p_org_id'] },

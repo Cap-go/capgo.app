@@ -253,28 +253,19 @@ async function isOverrideConfirmedAbsent(
   channelId: number,
   permission: ChannelPermissionKey,
 ) {
-  const { data: stored, error } = await capgo
-    .from('channel_permission_overrides')
-    .select('id')
-    .eq('principal_type', principalType)
-    .eq('principal_id', principalId)
-    .eq('channel_id', channelId)
-    .eq('permission_key', permission)
+  // One statement returns the caller's permission and the stored row, so a row
+  // the caller may not read is never taken for a removed one.
+  const { data, error } = await capgo.rpc('get_channel_permission_override_state', {
+    p_app_id: appId,
+    p_channel_id: channelId,
+    p_principal_type: principalType,
+    p_principal_id: principalId,
+    p_permission_key: permission,
+  })
   if (error)
     throw error
-  if (stored?.length)
-    return false
-
-  // RLS also hides stored overrides from a caller without app.update_user_roles,
-  // so an empty read proves nothing unless the caller still has it. Check after
-  // the read, and not through checkPermissions(), whose cache may be stale.
-  const { data: canRead, error: permissionError } = await capgo.rpc('rbac_check_permission', {
-    p_permission_key: 'app.update_user_roles',
-    p_app_id: appId,
-  })
-  if (permissionError)
-    throw permissionError
-  return canRead === true
+  const state = data?.[0]
+  return state?.can_read === true && state.row_exists === false
 }
 
 async function persistChannelPermissionOverride(
