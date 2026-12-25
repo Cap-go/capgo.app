@@ -72,7 +72,7 @@ async function readSharedCache<T>(
     // An older dispatched KV write can temporarily cover a newer value.
     // Never extend that snapshot's lifetime on edge, even if the repair
     // completes while the read is awaiting its response.
-    if (pendingWrites.get(kvKey)?.latest.payload === DELETE_ENTRY)
+    if (kvInvalidated(kvKey))
       return { hit: null, stale: null }
     const canPromote = (pendingWrites.get(kvKey)?.until ?? 0) <= Date.now()
     const promote = async (value: unknown, ttl: number) => {
@@ -80,7 +80,7 @@ async function readSharedCache<T>(
         await publishEdge(c, cache, key, value, ttl)
     }
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
-    if (shared === null)
+    if (shared === null || kvInvalidated(kvKey))
       return { hit: null, stale: null }
     if (isCachedEnvelope<T>(shared)) {
       const remainingMs = shared.freshUntil - Date.now()
@@ -115,6 +115,23 @@ interface PendingWrites {
   latest: { payload: unknown, expires: number }
 }
 const pendingWrites = new Map<string, PendingWrites>()
+
+// A failed KV delete leaves the previous envelope readable. Keep only
+// the key and its retention deadline, never a request or cache payload.
+const unconfirmedDeletes = new Map<string, number>()
+
+function kvInvalidated(key: string) {
+  return pendingWrites.get(key)?.latest.payload === DELETE_ENTRY || (unconfirmedDeletes.get(key) ?? 0) > Date.now()
+}
+
+function rememberDeletion(key: string, expires: number) {
+  const now = Date.now()
+  for (const [id, deadline] of unconfirmedDeletes) {
+    if (deadline <= now)
+      unconfirmedDeletes.delete(id)
+  }
+  unconfirmedDeletes.set(key, expires)
+}
 
 type CachePut = (data: unknown, seconds: number) => Promise<unknown>
 
@@ -173,6 +190,22 @@ async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, 
   await withCacheDeadline(write, KV_TIMEOUT_MS)
 }
 
+async function publishKvEntry(kv: ChangelogKv, key: string, data: unknown, seconds: number) {
+  const publication = pendingWrites.get(key)?.latest
+  if (data === DELETE_ENTRY) {
+    // Record before dispatch so a timeout followed by a failed replacement
+    // cannot expose the old value while the deletion is still unresolved.
+    if (publication)
+      rememberDeletion(key, publication.expires)
+    await kv.delete(key)
+  }
+  else {
+    await kv.put(key, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) })
+  }
+  if (publication && pendingWrites.get(key)?.latest === publication)
+    unconfirmedDeletes.delete(key)
+}
+
 async function writeSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
   kv: ChangelogKv,
@@ -183,9 +216,7 @@ async function writeSharedCache<T>(
   try {
     cachePublications++
     await awaitPublication(c, kvKey, payload, expirationTtl, (data, seconds) =>
-      data === DELETE_ENTRY
-        ? kv.delete(kvKey)
-        : kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100)
+      publishKvEntry(kv, kvKey, data, seconds), 1100)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -233,11 +264,11 @@ async function readFreshMainValue<T>(
     : freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), strictExpiry)
   if (edgeHit !== null)
     return edgeHit
-  if (!kv || pendingWrites.get(kvKey)?.latest.payload === DELETE_ENTRY)
+  if (!kv || kvInvalidated(kvKey))
     return null
   try {
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
-    if (shared === null)
+    if (shared === null || kvInvalidated(kvKey))
       return null
     if (isCachedEnvelope<T>(shared))
       return shared.freshUntil > Date.now() ? shared.value : null
@@ -306,7 +337,7 @@ async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, { cache, key, 
   return null
 }
 
-async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: CacheLocation, slot: RefreshSlot, error: unknown) {
+async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: CacheLocation, slot: RefreshSlot, error: unknown, retention: number) {
   const { cache, key, kv, kvKey } = location
   if (refreshes.get(key.url) !== slot)
     return
@@ -320,7 +351,7 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
   await Promise.all([
     publishEdge(c, cache, backoffRequest(key), DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
     publishEdge(c, cache, key, DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
-    kv && writeSharedCache(c, kv, kvKey, DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
+    kv && writeSharedCache(c, kv, kvKey, DELETE_ENTRY, retention),
   ])
 }
 
@@ -370,7 +401,7 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
   catch (error) {
     if (options.shouldUseStaleOnError && !options.shouldUseStaleOnError(error)) {
       if (options.staleTtl && slot)
-        await invalidateRelease(c, location, slot, error)
+        await invalidateRelease(c, location, slot, error, options.staleTtl)
       throw error
     }
     if (staleFallback === null)

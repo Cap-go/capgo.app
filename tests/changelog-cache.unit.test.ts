@@ -1902,13 +1902,15 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('does not serve stale cached releases when the repository returns 404 on refresh', async () => {
+  it.each(['successful', 'failed'])('does not revive history after a 404 and a %s KV deletion', async (deletion) => {
     const now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
     fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: '8.1.0', body: notes }]))
     const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
     expect((await request()).status).toBe(200)
 
+    if (deletion === 'failed')
+      kv.delete.mockRejectedValueOnce(new Error('KV unavailable'))
     clock.mockReturnValue(now + 901_000)
     fetchMock.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }))
     expect((await request()).status).toBe(404)
@@ -1916,6 +1918,12 @@ describe('release fetch reliability', () => {
       .mockResolvedValueOnce(Response.json({}, { status: 503 }))
     expect((await request()).status).toBe(502)
     expect(fetchMock).toHaveBeenCalledTimes(4)
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: '8.2.0', body: notes }]))
+    const recovered = { releases: [{ version: '8.2.0' }] }
+    expect(await (await request()).json()).toMatchObject(recovered)
+    edge.clear()
+    expect(await (await request()).json()).toMatchObject(recovered)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
   })
 
   it('falls back to anonymous GitHub requests when GITHUB_TOKEN is rejected with 401', async () => {
