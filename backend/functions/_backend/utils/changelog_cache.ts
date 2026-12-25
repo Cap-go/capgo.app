@@ -656,10 +656,23 @@ async function availableOutcome(c: Context<MiddlewareKeyVariables>, location: Ca
   return result.freshUntil > Date.now() ? result : undefined
 }
 
-async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number, canRejoin = true): Promise<T> {
+// The publisher may finish and remove its active slot during a marker read.
+// The reader group retains its result until the overlapping requests finish.
+function replacementRefresh(url: string, peer: RefreshSlot | undefined, outcome: RefreshSlot['completed']) {
+  if (outcome && ('failure' in outcome || outcome.sourceGeneration === undefined))
+    return undefined
+  const current = activeRefresh(url)
+  if (current)
+    return current !== peer ? current : undefined
+  const latest = initialReads.get(url)?.slot
+  if (peer?.completed && 'value' in peer.completed && peer.completed.sourceGeneration !== undefined && latest !== peer && latest?.completed)
+    return latest
+}
+
+async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number, successor?: RefreshSlot): Promise<T> {
   const { cache, key, kv, kvKey } = location
   pruneRefreshes(Date.now())
-  let peer = activeRefresh(key.url)
+  let peer = successor ?? activeRefresh(key.url)
   const delays = options.staleTtl || options.refresh?.waitForResult ? RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
   for (const delay of delays) {
     if (!peer || peer.expires <= Date.now() || peer.completed)
@@ -672,22 +685,25 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
       peer = activeRefresh(key.url)
   }
   const outcome = peer?.completed && await availableOutcome(c, location, peer)
+  const rejoin = (next: RefreshSlot) => successor
+    ? options.refresh!.busy()
+    : coordinatedLoad(c, options, location, stale, observed, next)
+  // Preserve terminal errors and fresh results. Stale history must defer to
+  // a replacement even when KV reported no rejection. Bound turnover to one join.
+  const current = replacementRefresh(key.url, peer, outcome)
+  if (current)
+    return rejoin(current)
   if (outcome)
     return completedResult<T>(outcome)
-  // Marker reads can outlive the publisher. Join a successor once, then
-  // preserve the busy response under repeated turnover instead of stealing its slot.
-  const current = activeRefresh(key.url)
-  if (current && current !== peer) {
-    if (canRejoin)
-      return coordinatedLoad(c, options, location, stale, observed, false)
-    return options.refresh!.busy()
-  }
   if (peer && peer.expires > Date.now()) {
     const fresh = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
     location.checkReleaseFailure?.()
     // A terminal result can arrive during the cache reads. Only the publisher
     // can decide whether the upstream failure permits stale history.
     const finalOutcome = await availableOutcome(c, location, peer)
+    const replacement = replacementRefresh(key.url, peer, finalOutcome)
+    if (replacement)
+      return rejoin(replacement)
     if (finalOutcome)
       return completedResult<T>(finalOutcome)
     return fresh?.value ?? options.refresh!.busy()
@@ -886,6 +902,11 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const latest = readers?.slot
     const candidate = latest !== initialSlot ? latest : overlapping
     const captured = candidate?.completed && await availableOutcome(c, location, candidate)
+    if (candidate && options.staleTtl && options.refresh) {
+      const replacement = replacementRefresh(key.url, candidate, captured)
+      if (replacement)
+        return coordinatedLoad(c, options, location, staleFallback, observed, replacement)
+    }
     return finishLookup(c, options, location, staleFallback, { observed, captured, overlapping, fallback: usableBackoff(location, fallback) })
   }
   let pending = pendingByRequest.get(c)

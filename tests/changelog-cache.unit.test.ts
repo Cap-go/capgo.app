@@ -1737,14 +1737,19 @@ describe('shared changelog caching', () => {
     expect(remove).not.toHaveBeenCalled()
   })
 
-  it.each([0, 15_000])('joins a successor during a follower rejection check after %i ms', async (elapsed) => {
+  it.each([
+    { elapsed: 0, rejected: true, completed: false },
+    { elapsed: 15_000, rejected: true, completed: false },
+    { elapsed: 0, rejected: false, completed: false },
+    { elapsed: 0, rejected: false, completed: true },
+  ])('joins a successor during a follower rejection check %o', async ({ elapsed, rejected, completed }) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
     expect((await request()).status).toBe(200)
     vi.setSystemTime(Date.now() + 901_000)
     const retry = Promise.withResolvers<Response>()
     const fresh = Promise.withResolvers<Response>()
-    const marker = Promise.withResolvers<boolean>()
+    const marker = Promise.withResolvers<boolean | null>()
     fetchMock.mockResolvedValueOnce(Response.json({}, { status: 503 }))
       .mockReturnValueOnce(retry.promise)
       .mockReturnValueOnce(fresh.promise)
@@ -1763,9 +1768,15 @@ describe('shared changelog caching', () => {
     const successor = request()
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
     vi.setSystemTime(Date.now() + elapsed)
-    marker.resolve(true)
+    const response = Response.json([{ tag_name: '8.2.0', body: notes }])
+    if (completed) {
+      fresh.resolve(response)
+      await successor
+    }
+    marker.resolve(rejected ? true : null)
     await vi.advanceTimersByTimeAsync(1)
-    fresh.resolve(Response.json([{ tag_name: '8.2.0', body: notes }]))
+    if (!completed)
+      fresh.resolve(response)
     await vi.advanceTimersByTimeAsync(50)
     expect(fetchMock).toHaveBeenCalledTimes(4)
     for (const response of await Promise.all([successor, follower]))
