@@ -246,18 +246,120 @@ describe('usePricingModularExperiment', () => {
     expect(securitySource).toMatch(/watch\(\s*\[\s*\(\)\s*=>\s*currentOrganization\.value\?\.gid,[\s\S]*?modularFlagsReady,\s*modularVariant,/)
   })
 
-  it('supports explicit ?pricing_exp query override for QA and screenshots', async () => {
+  it('supports explicit ?pricing_exp query override for QA and screenshots without recording experiment exposures', async () => {
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'control'),
+      onFeatureFlags: vi.fn(),
+    }
     routeState.query.pricing_exp = 'modular_addons'
     const { api, unmount } = await mountExperiment()
 
     expect(api.variant.value).toBe('modular_addons')
+    expect(api.variantSource.value).toBe('override')
     expect(api.flagsReady.value).toBe(true)
     expect(api.canShowModularAddons.value).toBe(true)
 
+    api.trackExposure({ orgId: 'org-override', currentPlan: 'Maker', surface: 'plans_page' })
+    expect(pushEventMock).not.toHaveBeenCalled()
+
+    api.trackAddonToggled({
+      orgId: 'org-override',
+      addonKey: 'sso_rbac',
+      selected: true,
+      priceUsd: 99,
+      currentPlan: 'Maker',
+      surface: 'plans_page',
+    })
+    expect(pushEventMock).toHaveBeenCalledWith('pricing_addon_toggled', 'https://api.capgo.app', {
+      org_id: 'org-override',
+      addon_key: 'sso_rbac',
+      selected: true,
+      price_usd: 99,
+      current_plan: 'Maker',
+      surface: 'plans_page',
+      variant_source: 'override',
+    })
+
+    await api.trackEnableRequested({
+      orgId: 'org-override',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Maker',
+      surface: 'plans_page',
+    })
+    expect(sendEventWithStatusMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      event: 'pricing_addon_enable_requested',
+      nonPersonTags: expect.objectContaining({
+        variant: 'modular_addons',
+        variant_source: 'override',
+      }),
+    }))
+
+    pushEventMock.mockClear()
     routeState.query.pricing_exp = 'control'
     await nextTick()
     expect(api.variant.value).toBe('control')
+    expect(api.variantSource.value).toBe('override')
     expect(api.canShowModularAddons.value).toBe(false)
+    api.trackExposure({ orgId: 'org-override', currentPlan: 'Maker', surface: 'plans_page' })
+    expect(pushEventMock).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it.each([
+    ['unassigned (undefined)', undefined, false],
+    ['flag off (false)', false, false],
+    ['flag load error (errorsLoading: true)', 'control', true],
+  ] as const)('keeps control UI and emits zero exposures when PostHog reports %s', async (_label, rawFlag, errorsLoading) => {
+    const listeners: Array<(flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void> = []
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => (errorsLoading ? undefined : rawFlag)),
+      onFeatureFlags: vi.fn((cb: (flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void) => {
+        listeners.push(cb)
+        return () => {}
+      }),
+    }
+
+    const { api, unmount } = await mountExperiment()
+    for (const cb of listeners)
+      cb([], {}, errorsLoading ? { errorsLoading: true } : undefined)
+    await nextTick()
+
+    expect(api.variant.value).toBe('control')
+    expect(api.variantSource.value).toBe('fallback')
+    expect(api.canShowModularAddons.value).toBe(false)
+
+    api.trackExposure({ orgId: 'org-unassigned', currentPlan: 'Maker', surface: 'plans_page' })
+    expect(pushEventMock).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('drops a previously cached flag assignment when a subsequent PostHog load reports errorsLoading', async () => {
+    let flagValue: string | undefined = 'modular_addons'
+    const listeners: Array<(flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void> = []
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => flagValue),
+      onFeatureFlags: vi.fn((cb: (flags?: string[], variants?: Record<string, string | boolean>, context?: { errorsLoading?: boolean }) => void) => {
+        listeners.push(cb)
+        return () => {}
+      }),
+    }
+
+    const { api, unmount } = await mountExperiment()
+    expect(api.variant.value).toBe('modular_addons')
+    expect(api.variantSource.value).toBe('flag')
+
+    flagValue = 'control'
+    for (const cb of listeners)
+      cb([], {}, { errorsLoading: true })
+    await nextTick()
+
+    expect(api.variant.value).toBe('control')
+    expect(api.variantSource.value).toBe('fallback')
+    expect(api.flagsReady.value).toBe(false)
+    api.trackExposure({ orgId: 'org-load-error', currentPlan: 'Maker', surface: 'plans_page' })
+    expect(pushEventMock).not.toHaveBeenCalled()
     unmount()
   })
 
@@ -307,8 +409,12 @@ describe('usePricingModularExperiment', () => {
   })
 
   it('deduplicates exposure events per session/surface/variant and persists enable requests through the first-party API', async () => {
-    routeState.query.pricing_exp = 'modular_addons'
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'modular_addons'),
+      onFeatureFlags: vi.fn(),
+    }
     const { api, unmount } = await mountExperiment()
+    expect(api.variantSource.value).toBe('flag')
 
     api.trackExposure({ orgId: 'org-123', currentPlan: 'Team', surface: 'plans_page' })
     api.trackExposure({ orgId: 'org-123', currentPlan: 'Team', surface: 'plans_page' })
@@ -343,6 +449,7 @@ describe('usePricingModularExperiment', () => {
       price_usd: 99,
       current_plan: 'Team',
       surface: 'plans_page',
+      variant_source: 'flag',
     })
 
     const quote = calculateModularAddonsQuote(['sso_rbac', 'compliance_legal'], 'year')
@@ -373,6 +480,7 @@ describe('usePricingModularExperiment', () => {
         current_plan: 'Team',
         surface: 'plans_page',
         variant: 'modular_addons',
+        variant_source: 'flag',
       },
     })
 
@@ -759,11 +867,46 @@ describe('ModularAddonsCard', () => {
         current_plan: 'Maker',
         surface: 'plans_page',
         variant: 'modular_addons',
+        variant_source: 'override',
       },
     })
 
     app.unmount()
     root.remove()
+  })
+
+  it('exposes the add-on name, formatted price, and bundle coverage through the native checkbox label without an aria-label override', async () => {
+    const card = await mountCard('month')
+    const ssoItem = card.root.querySelector<HTMLElement>('[data-test="modular-addon-item-sso_rbac"]')!
+    const complianceItem = card.root.querySelector<HTMLElement>('[data-test="modular-addon-item-compliance_legal"]')!
+
+    const checkboxes = [...card.root.querySelectorAll<HTMLInputElement>('[data-test^="modular-addon-item-"] input[type="checkbox"]')]
+    expect(checkboxes.length).toBeGreaterThan(0)
+    for (const checkbox of checkboxes) {
+      expect(checkbox.hasAttribute('aria-label')).toBe(false)
+      expect(checkbox.hasAttribute('aria-describedby')).toBe(false)
+      const label = checkbox.closest('label')
+      expect(label).not.toBeNull()
+      expect(label!.getAttribute('for')).toBe(checkbox.id)
+      expect(checkbox.id).not.toBe('')
+    }
+
+    const ssoLabel = ssoItem.querySelector('label')!
+    expect(ssoLabel.textContent).toContain('modular-addon-sso-rbac-name')
+    expect(ssoLabel.textContent).toContain('$99')
+    expect(ssoLabel.textContent).not.toContain('modular-addons-covered-by-bundle')
+
+    const ssoCheckbox = ssoItem.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const complianceCheckbox = complianceItem.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    ssoCheckbox.checked = true
+    ssoCheckbox.dispatchEvent(new Event('change'))
+    complianceCheckbox.checked = true
+    complianceCheckbox.dispatchEvent(new Event('change'))
+    await nextTick()
+
+    expect(ssoLabel.textContent).toContain('modular-addons-covered-by-bundle')
+    expect(complianceItem.querySelector('label')!.textContent).toContain('modular-addons-covered-by-bundle')
+    card.unmount()
   })
 
   it('does not confirm on failed delivery, shows only a toast, keeps retry and support as buttons, and confirms when retry succeeds', async () => {

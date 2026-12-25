@@ -260,10 +260,20 @@ describe('/private/events durable acceptance', () => {
   })
 
   it('records a paid add-on request when billing can be updated', async () => {
-    const response = await request({ channel: 'billing', event: 'pricing_addon_enable_requested', org_id: ORG_A, nonPersonTags: { addons: ['sso_rbac'] } })
+    const response = await request({
+      channel: 'billing',
+      event: 'pricing_addon_enable_requested',
+      org_id: ORG_A,
+      nonPersonTags: { addons: ['sso_rbac'], variant: 'modular_addons', variant_source: 'override' },
+    })
     expect(response.status).toBe(200)
     expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.update_billing', { orgId: ORG_A })
     expect(queueSend).toHaveBeenCalledOnce()
+    expect(queueSend.mock.calls[0][0].payload.nonPersonTags).toEqual({
+      addons: ['sso_rbac'],
+      variant: 'modular_addons',
+      variant_source: 'override',
+    })
   })
 
   it.each([

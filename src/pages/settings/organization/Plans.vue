@@ -63,6 +63,7 @@ const {
   canShowModularAddons,
   flagsReady: modularFlagsReady,
   variant: modularVariant,
+  variantSource: modularVariantSource,
   trackExposure: trackModularExposure,
 } = usePricingModularExperiment()
 
@@ -257,6 +258,7 @@ watch(
     isCurrentPlanLoaded,
     modularFlagsReady,
     modularVariant,
+    modularVariantSource,
   ],
   ([orgId, planName, loaded, flagsReady]) => {
     if (isMobile || !loaded || !flagsReady || !orgId || planName === ENTERPRISE_PLAN_NAME)

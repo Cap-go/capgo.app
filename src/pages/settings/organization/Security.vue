@@ -106,6 +106,7 @@ const {
   canShowModularAddons,
   flagsReady: modularFlagsReady,
   variant: modularVariant,
+  variantSource: modularVariantSource,
   trackExposure: trackModularExposure,
   trackEnableRequested: trackModularEnableRequested,
 } = usePricingModularExperiment()
@@ -1154,6 +1155,7 @@ watch(
     isLoading,
     modularFlagsReady,
     modularVariant,
+    modularVariantSource,
   ],
   ([orgId, planName, planLoaded, allowed, loading, flagsReady]) => {
     if (hideExternalPurchaseFlows || loading || !planLoaded || !allowed || !flagsReady || !orgId || planName === 'Enterprise')

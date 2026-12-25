@@ -44,7 +44,7 @@ const isCard = computed(() => props.variant === 'card')
         v-model="model"
         type="checkbox"
         :disabled="disabled"
-        :aria-describedby="help ? helpId : undefined"
+        :aria-describedby="help && (!isCard || Boolean(attrs['aria-label'])) ? helpId : undefined"
         class="w-4 h-4 rounded-sm border border-slate-400 accent-blue-600 shadow cursor-pointer disabled:cursor-not-allowed dark:border-slate-500"
         :class="isCard ? 'mt-0.5 shrink-0' : 'mr-1.5'"
       >

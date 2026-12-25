@@ -303,7 +303,6 @@ async function requestEnableAddons() {
           :model-value="isSelected(addon.key)"
           :disabled="submitting"
           :help="t(addon.descriptionKey)"
-          :aria-label="t(addon.nameKey)"
           @update:model-value="toggleAddon(addon.key, $event)"
         >
           <template #label>

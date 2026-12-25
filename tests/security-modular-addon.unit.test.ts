@@ -300,8 +300,33 @@ describe('Security.vue modular SSO add-on experiment', () => {
         current_plan: 'Maker',
         surface: 'security_sso_gate',
         variant: 'modular_addons',
+        variant_source: 'flag',
       },
     })
+  })
+
+  it('renders the SSO add-on for ?pricing_exp=modular_addons without recording exposure and tags enable requests as override', async () => {
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'control'),
+      onFeatureFlags: vi.fn(),
+    }
+    routeState.query.pricing_exp = 'modular_addons'
+    const host = mountSecurityPage()
+    await flushUi()
+
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).not.toBeNull()
+    expect(mocks.pushEvent).not.toHaveBeenCalled()
+
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+
+    expect(mocks.sendEventWithStatus).toHaveBeenLastCalledWith(expect.objectContaining({
+      event: 'pricing_addon_enable_requested',
+      nonPersonTags: expect.objectContaining({
+        variant: 'modular_addons',
+        variant_source: 'override',
+      }),
+    }))
   })
 
   it('shows who can manage billing instead of sending the request when org.update_billing is denied', async () => {
@@ -329,7 +354,10 @@ describe('Security.vue modular SSO add-on experiment', () => {
     ['Enterprise', []],
     ['Team', [['org-switch-b-Team', 'Team']]],
   ])('waits for the selected organization plan (%s) when a superseded load finishes first', async (planB, expected) => {
-    routeState.query.pricing_exp = 'modular_addons'
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'modular_addons'),
+      onFeatureFlags: vi.fn(),
+    }
     const orgA = `org-switch-a-${planB}`
     const orgB = `org-switch-b-${planB}`
     const answers: Record<string, (plan: string) => void> = {}
@@ -382,7 +410,10 @@ describe('Security.vue modular SSO add-on experiment', () => {
     ['', 'none'],
     [null, 'none'],
   ])('renders the SSO add-on offer when a valid non-Enterprise plan (%s) loads successfully', async (resolvedPlan, expectedPlan) => {
-    routeState.query.pricing_exp = 'modular_addons'
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'modular_addons'),
+      onFeatureFlags: vi.fn(),
+    }
     mocks.getCurrentPlanNameOrg.mockResolvedValue(resolvedPlan as never)
     const orgId = `org-valid-plan-${expectedPlan}-${String(resolvedPlan)}`
     currentOrganization.value = { gid: orgId }
@@ -400,7 +431,10 @@ describe('Security.vue modular SSO add-on experiment', () => {
   })
 
   it('hides the SSO add-on offer while switching orgs and if the new org plan lookup fails', async () => {
-    routeState.query.pricing_exp = 'modular_addons'
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'modular_addons'),
+      onFeatureFlags: vi.fn(),
+    }
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     const orgA = 'org-switch-loaded-a'
     const orgB = 'org-switch-pending-b'

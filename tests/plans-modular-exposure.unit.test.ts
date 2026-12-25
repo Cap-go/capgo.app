@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 const currentOrganization = ref<{ gid: string, paying: boolean }>({ gid: 'org-a', paying: true })
-const routeState = reactive({ path: '/settings/organization/plans', query: { pricing_exp: 'modular_addons' } as Record<string, string> })
+const routeState = reactive({ path: '/settings/organization/plans', query: {} as Record<string, string | undefined> })
 
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
@@ -161,6 +161,12 @@ beforeEach(() => {
   // Auto-imported in the page; the unit config has no auto-import plugin.
   vi.stubGlobal('useDisplayStore', () => ({ NavTitle: '' }))
   vi.spyOn(console, 'log').mockImplementation(() => {})
+  for (const key of Object.keys(routeState.query))
+    delete routeState.query[key]
+  ;(globalThis as Record<string, unknown>).posthog = {
+    getFeatureFlag: vi.fn(() => 'modular_addons'),
+    onFeatureFlags: vi.fn(),
+  }
   // Exposures are deduplicated per organization for the whole module lifetime.
   testId++
   orgA = `org-a-${testId}`
@@ -176,6 +182,7 @@ afterEach(() => {
   mounted?.unmount()
   mounted = undefined
   root.remove()
+  delete (globalThis as Record<string, unknown>).posthog
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -260,5 +267,14 @@ describe('Plans.vue modular add-ons exposure and card visibility', () => {
     currentOrganization.value = { gid: orgA, paying: false }
     await flushUi()
     expect(card()).toBeUndefined()
+  })
+
+  it('renders the modular add-ons card for ?pricing_exp=modular_addons without recording an exposure', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    await mountPlans()
+    await answerPlan(orgA, 'Team')
+
+    expect(card()).toBe(`${orgA}:Team`)
+    expect(exposures()).toEqual([])
   })
 })

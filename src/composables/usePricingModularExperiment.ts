@@ -12,13 +12,24 @@ import { pushEvent } from '~/services/posthog'
 import { sendEventWithStatus } from '~/services/tracking'
 
 export type PricingModularVariant = 'control' | 'modular_addons'
+export type PricingModularVariantSource = 'override' | 'flag' | 'fallback'
 export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom_domain_gate'
 /** `denied`: the caller cannot manage billing. `failed`: delivery could not be confirmed, can be retried. */
 export type AddonEnableRequestResult = 'delivered' | 'denied' | 'failed'
 
+interface PostHogFeatureFlagCallbackContext {
+  errorsLoading?: boolean
+}
+
 interface PostHogFeatureFlagClient {
   getFeatureFlag?: (flag: string, options?: { send_event?: boolean }) => string | boolean | undefined
-  onFeatureFlags?: (callback: () => void) => (() => void) | void
+  onFeatureFlags?: (
+    callback: (
+      flags?: string[],
+      variants?: Record<string, string | boolean>,
+      context?: PostHogFeatureFlagCallbackContext,
+    ) => void,
+  ) => (() => void) | void
 }
 
 const FEATURE_FLAG_KEY = 'pricing-modular-addons-exp'
@@ -51,6 +62,10 @@ function readLocationQueryOverride(): PricingModularVariant | null {
   }
 }
 
+function isValidFlagVariant(rawFlag: string | boolean | undefined): rawFlag is PricingModularVariant {
+  return rawFlag === 'control' || rawFlag === 'modular_addons'
+}
+
 function normalizeFlagValue(rawFlag: string | boolean | undefined): PricingModularVariant {
   return rawFlag === 'modular_addons' ? 'modular_addons' : 'control'
 }
@@ -81,14 +96,22 @@ export function usePricingModularExperiment() {
 
   const posthogFlagValue = ref<string | boolean | undefined>(undefined)
   const posthogFlagsLoaded = ref(false)
+  const hasValidFlagAssignment = ref(false)
   let disposed = false
 
-  function syncFromPostHog() {
+  function syncFromPostHog(context?: PostHogFeatureFlagCallbackContext) {
     if (disposed || isNativeAppStore)
       return
+    if (context?.errorsLoading) {
+      posthogFlagValue.value = undefined
+      posthogFlagsLoaded.value = false
+      hasValidFlagAssignment.value = false
+      return
+    }
     const client = getPostHogClient()
     const rawFlag = client?.getFeatureFlag?.(FEATURE_FLAG_KEY, { send_event: false })
     posthogFlagValue.value = rawFlag
+    hasValidFlagAssignment.value = isValidFlagVariant(rawFlag)
     if (rawFlag !== undefined)
       posthogFlagsLoaded.value = true
   }
@@ -98,9 +121,13 @@ export function usePricingModularExperiment() {
     syncFromPostHog()
 
     const client = getPostHogClient()
-    unsubscribe = client?.onFeatureFlags?.(() => {
+    unsubscribe = client?.onFeatureFlags?.((_flags, _variants, context) => {
       if (disposed)
         return
+      if (context?.errorsLoading) {
+        syncFromPostHog(context)
+        return
+      }
       posthogFlagsLoaded.value = true
       syncFromPostHog()
     })
@@ -125,6 +152,14 @@ export function usePricingModularExperiment() {
     return normalizeFlagValue(posthogFlagValue.value)
   })
 
+  const variantSource = computed<PricingModularVariantSource>(() => {
+    if (queryOverride.value !== null)
+      return 'override'
+    if (hasValidFlagAssignment.value)
+      return 'flag'
+    return 'fallback'
+  })
+
   const flagsReady = computed(() => queryOverride.value !== null || posthogFlagsLoaded.value)
 
   const canShowModularAddons = computed(() => !isNativeAppStore && variant.value === 'modular_addons')
@@ -142,8 +177,15 @@ export function usePricingModularExperiment() {
     currentPlan: string
     surface: PricingModularSurface
   }) {
-    if (isNativeAppStore || !params.orgId || !flagsReady.value)
+    if (
+      isNativeAppStore
+      || !params.orgId
+      || !flagsReady.value
+      || queryOverride.value !== null
+      || !hasValidFlagAssignment.value
+    ) {
       return
+    }
 
     const currentVariant = variant.value
     const dedupeKey = `${SESSION_EXPOSURE_PREFIX}${params.surface}:${params.orgId}:${currentVariant}`
@@ -176,6 +218,7 @@ export function usePricingModularExperiment() {
       price_usd: params.priceUsd,
       current_plan: params.currentPlan,
       surface: params.surface,
+      variant_source: variantSource.value,
     })
   }
 
@@ -209,6 +252,7 @@ export function usePricingModularExperiment() {
       current_plan: params.currentPlan,
       surface: params.surface,
       variant: variant.value,
+      variant_source: variantSource.value,
     }
     const requestKey = JSON.stringify([params.orgId, nonPersonTags])
     const identity = unacknowledgedRequests.get(requestKey) ?? { client_event_id: crypto.randomUUID(), timestamp: Date.now() }
@@ -232,6 +276,7 @@ export function usePricingModularExperiment() {
 
   return {
     variant,
+    variantSource,
     flagsReady,
     canShowModularAddons,
     trackExposure,
