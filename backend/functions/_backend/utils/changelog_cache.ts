@@ -394,13 +394,14 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
   if (refreshes.get(key.url) !== slot)
     return
   const failure = releaseFailure(error)
+  slot.expires = Date.now() + REJECTION_BUDGET_MS
   if (failure) {
+    failure.publishingUntil = kv ? slot.expires : undefined
     slot.completed = { failure }
     const readers = initialReads.get(key.url)
     if (readers)
       readers.invalidation = failure
   }
-  slot.expires = Date.now() + REJECTION_BUDGET_MS
 
   const now = Date.now()
   for (const [url, cutoff] of rejectedReleases) {
@@ -412,10 +413,16 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
     return
   // Other locations may still hold earlier generations. Reject those too,
   // without deleting a recovery that lands while these writes are pending.
-  await Promise.all([
-    location.staleGeneration !== undefined && publishRejection(c, kv, rejectionKey(location.kvKey, location.staleGeneration), true, retention),
-    publishRejection(c, kv, cutoffKey(location.kvKey), now, retention),
-  ])
+  try {
+    await Promise.all([
+      location.staleGeneration !== undefined && publishRejection(c, kv, rejectionKey(location.kvKey, location.staleGeneration), true, retention),
+      publishRejection(c, kv, cutoffKey(location.kvKey), now, retention),
+    ])
+  }
+  finally {
+    if (failure)
+      failure.publishingUntil = undefined
+  }
 }
 
 function cutoffKey(key: string) {
@@ -510,6 +517,7 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
 // These slots contain only plain completed data and deadlines. Each follower
 // uses its own timers. A dropped Worker request cannot strand another request.
 interface RefreshFailure {
+  publishingUntil?: number
   status: HTTPException['status']
   message: string
   code: string
@@ -543,11 +551,28 @@ const refreshes = new Map<string, RefreshSlot>()
 // each reader ignores prior completions and follows the newest refresh that
 // started during its reads, even if that owner has already finished.
 interface InitialReads {
+  expires: number
   count: number
   invalidation?: RefreshFailure
   slot?: RefreshSlot
 }
 const initialReads = new Map<string, InitialReads>()
+
+// A cancelled Worker may never run finally. Drop expired groups in insertion
+// order on admission, without detaching readers from the object they captured.
+function admitReader(url: string) {
+  const now = Date.now()
+  for (const [key, group] of initialReads) {
+    if (group.expires > now)
+      break
+    initialReads.delete(key)
+  }
+  const group = initialReads.get(url) ?? { count: 0, expires: now + 180_000 }
+  group.count++
+  initialReads.set(url, group)
+  return group
+}
+
 // A lookup can start before publication and return a miss after slot removal.
 // This counter is only a hint to repeat reads, never a cache of request data.
 let completedRefreshes = 0
@@ -569,9 +594,30 @@ function pruneRefreshes(now: number) {
   }
 }
 
+// Unwind cache reads immediately on rejection. Each follower waits with
+// its own timer, never a promise belonging to the publishing request.
+class PendingRejection extends Error {
+  constructor(readonly failure: RefreshFailure) {
+    super('Release rejection publication pending')
+  }
+}
+
+async function waitForRejection(error: unknown): Promise<never> {
+  if (!(error instanceof PendingRejection))
+    throw error
+  const { failure } = error
+  while (failure.publishingUntil && failure.publishingUntil > Date.now()) {
+    const delay = Math.min(50, failure.publishingUntil - Date.now())
+    await new Promise(resolve => setTimeout(resolve, delay))
+  }
+  return completedResult<never>({ failure })
+}
+
 function completedResult<T>(outcome: NonNullable<RefreshSlot['completed']>): T {
   if ('value' in outcome)
     return outcome.value as T
+  if (outcome.failure.publishingUntil && outcome.failure.publishingUntil > Date.now())
+    throw new PendingRejection(outcome.failure)
   const { status, message, code, moreInfo, suppressDiscordAlert } = outcome.failure
   throw new HTTPException(status, {
     message,
@@ -774,11 +820,8 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     // A publisher can finish and remove its slot during the initial cache
     // reads. Keep only the slot observed by this caller, never its promise.
     const overlapping = options.refresh ? activeRefresh(key.url) : undefined
-    if (options.refresh) {
-      readers = initialReads.get(key.url) ?? { count: 0 }
-      readers.count++
-      initialReads.set(key.url, readers)
-    }
+    if (options.refresh)
+      readers = admitReader(key.url)
     const initialSlot = readers?.slot
     const checkReleaseFailure = releaseReadGuard(readers, overlapping)
     const observed = completedRefreshes
@@ -819,7 +862,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   const existing = pending.get(key.url)
   if (existing)
     return await existing as T
-  const promise = run()
+  const promise = run().catch(waitForRejection)
   pending.set(key.url, promise)
   try {
     return await promise

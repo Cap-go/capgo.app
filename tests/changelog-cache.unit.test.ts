@@ -2116,6 +2116,35 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps a slow reader with its original cohort after abandoned readers expire', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const load = vi.fn(async () => 'later').mockResolvedValueOnce('original')
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/reader-expiry', params: {}, persistent: true, ttl: 600,
+      refresh: { leaseMs: 1000, busy: () => 'busy' },
+      load,
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    kv.get.mockImplementationOnce(async () => {
+      reading.resolve()
+      await resume.promise
+      return null
+    })
+    const slow = request()
+    await reading.promise
+    expect(await (await request()).json()).toBe('original')
+    vi.setSystemTime(Date.now() + 300_000)
+    edge.clear()
+    shared.clear()
+    expect(await (await request()).json()).toBe('later')
+    resume.resolve()
+    expect(await (await slow).json()).toBe('original')
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['missed', 'newer', 'transient failure', 'background failure'])('shares a 404 cutoff across isolates for %s', async (generation) => {
     vi.useFakeTimers()
     const background = generation === 'background failure'
@@ -2157,19 +2186,33 @@ describe('release fetch reliability', () => {
       newer.value = 'intermediate'
       shared.set(mainKey, { ...original, value: JSON.stringify(newer) })
     }
-    load.mockRejectedValueOnce(new HTTPException(404))
+    const started = Promise.withResolvers<void>()
+    const reject = Promise.withResolvers<void>()
+    load.mockImplementationOnce(async () => {
+      started.resolve()
+      await reject.promise
+      throw new HTTPException(404, { cause: { error: 'changelog_repo_not_found' } })
+    })
     if (background)
       vi.stubGlobal('EdgeRuntime', { waitUntil: (task: Promise<unknown>) => tasks.push(task) })
     const terminal = request('b')
-    if (retry) {
+    await started.promise
+    const reads = kv.get.mock.calls.length
+    const follower = retry ? request('b') : undefined
+    if (follower)
+      await vi.waitFor(() => expect(kv.get.mock.calls.length).toBeGreaterThan(reads))
+    reject.resolve()
+    if (follower) {
       const returned = vi.fn()
       void Promise.resolve(terminal).then(returned)
+      void Promise.resolve(follower).then(returned)
       await vi.waitFor(() => expect(kv.put).toHaveBeenCalledTimes(3))
       await vi.advanceTimersByTimeAsync(1001)
       const early = returned.mock.calls.length
       await vi.advanceTimersByTimeAsync(1100)
       await Promise.all(tasks)
       expect(early).toBe(0)
+      expect((await follower).status).toBe(404)
       if (background)
         expect(tasks).toHaveLength(2)
     }
