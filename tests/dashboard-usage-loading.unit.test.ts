@@ -203,6 +203,158 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it.each([
+    { scope: 'organization', stop: 'denial', appId: undefined },
+    { scope: 'organization', stop: 'timeout', appId: undefined },
+    { scope: 'app', stop: 'denial', appId: 'com.example.app' },
+    { scope: 'app', stop: 'timeout', appId: 'com.example.app' },
+  ])('loads a refresh that finished after polling stopped ($scope, $stop)', async ({ stop, appId }) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const start = Date.parse('2026-10-29T12:15:00Z')
+      vi.setSystemTime(start)
+      const requestedAt = new Date(start).toISOString()
+      // A denial is retried when the request expires, a timeout one backoff later.
+      const retryMs = stop === 'denial' ? 310_000 : 370_000
+      const updatedAt = new Date(start + retryMs - 270_000).toISOString()
+      const state = { owner_org: 'org-first', stats_refresh_requested_at: requestedAt, stats_updated_at: updatedAt }
+      const failure = stop === 'denial'
+        ? Object.assign(new Error('Billing required'), { code: 'CAPGO402' })
+        : new TypeError('Failed to fetch')
+      const read = appId ? mocks.appPoll : mocks.poll
+      // The server skips apps updated in the last five minutes and returns the original request.
+      mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+      mocks.poll.mockResolvedValue(state)
+      read.mockRejectedValue(failure)
+      const org = useOrganizationStore(mountUsage(true, true, appId))
+      await flush()
+      await vi.advanceTimersByTimeAsync(retryMs - 10_000)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      const reads = read.mock.calls.length
+      const reloads = mocks.updateDashboard.mock.calls.length
+      read.mockResolvedValue(state)
+
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      expect(read).toHaveBeenCalledTimes(reads + 1)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+      expect(org.currentOrganization?.stats_updated_at).toBe(updatedAt)
+
+      // The committed timestamp becomes stale again and starts a normal refresh.
+      await vi.advanceTimersByTimeAsync(40_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
+  it.each(['pending', 'denied', 'failed', 'stalled'])('keeps retrying when the read after an expired request is %s', async (outcome) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      const requestedAt = '2026-10-29T12:15:00.000Z'
+      const denial = Object.assign(new Error('Billing required'), { code: 'CAPGO402' })
+      mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+      mocks.poll.mockRejectedValueOnce(denial)
+      if (outcome === 'pending')
+        mocks.poll.mockResolvedValueOnce({ stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' })
+      else if (outcome === 'stalled')
+        mocks.poll.mockReturnValueOnce(new Promise(() => {}))
+      else
+        mocks.poll.mockRejectedValueOnce(outcome === 'denied' ? denial : new TypeError('Failed to fetch'))
+      mountUsage()
+      await flush()
+      await vi.advanceTimersByTimeAsync(320_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      expect(mocks.poll).toHaveBeenCalledTimes(2)
+      const reloads = mocks.updateDashboard.mock.calls.length
+      mocks.poll.mockImplementation(async () => ({ stats_refresh_requested_at: requestedAt, stats_updated_at: new Date().toISOString() }))
+
+      // The second attempt backs off for two minutes, after the read deadline when it stalls.
+      await vi.advanceTimersByTimeAsync(outcome === 'stalled' ? 430_000 : 120_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(3)
+      expect(mocks.poll).toHaveBeenCalledTimes(3)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
+  it.each(['response', 'rejection'])('ignores a late status %s after switching organizations', async (late) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      const read = Promise.withResolvers<unknown>()
+      mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+      mocks.poll.mockImplementation((orgId: string) => orgId === 'org-first'
+        ? read.promise
+        : Promise.resolve({ stats_refresh_requested_at: new Date().toISOString(), stats_updated_at: '2026-10-29T12:00:00Z' }))
+      const org = useOrganizationStore(mountUsage())
+      await flush()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(mocks.poll).toHaveBeenCalledOnce()
+      const organization = org.currentOrganization
+      assert(organization)
+      organization.gid = 'org-second'
+      await flush()
+      expect(mocks.poll.mock.calls[0][1]?.aborted).toBe(true)
+      const reloads = mocks.updateDashboard.mock.calls.length
+      const updatedAt = organization.stats_updated_at
+
+      if (late === 'response')
+        read.resolve({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() })
+      else
+        read.reject(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      await flush()
+      expect(organization.stats_updated_at).toBe(updatedAt)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+
+      // The new organization keeps its own polling.
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(mocks.poll.mock.calls.map(([orgId]) => orgId)).toEqual(['org-first', 'org-second', 'org-second'])
+      expect(errorLog).not.toHaveBeenCalled()
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
+  it.each(['response', 'rejection'])('ignores a late status %s after unmounting', async (late) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      const read = Promise.withResolvers<unknown>()
+      mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+      mocks.poll.mockReturnValue(read.promise)
+      const org = useOrganizationStore(mountUsage())
+      await flush()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(mocks.poll).toHaveBeenCalledOnce()
+      const reloads = mocks.updateDashboard.mock.calls.length
+      const updatedAt = org.currentOrganization?.stats_updated_at
+      mounted?.unmount()
+      mounted = undefined
+      expect(mocks.poll.mock.calls[0][1]?.aborted).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+
+      if (late === 'response')
+        read.resolve({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() })
+      else
+        read.reject(new TypeError('Failed to fetch'))
+      await flush()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(org.currentOrganization?.stats_updated_at).toBe(updatedAt)
+      expect(mocks.poll).toHaveBeenCalledOnce()
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+      expect(errorLog).not.toHaveBeenCalled()
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
   it('retries app charts when the app read succeeds but the organization denies access', async () => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
@@ -261,10 +413,14 @@ describe('independent global usage loading', () => {
       await vi.advanceTimersByTimeAsync(22 * 60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(5)
       mocks.refresh.mockResolvedValue({ requested_at: null })
+      mocks.poll.mockImplementation(async () => ({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() }))
       await vi.advanceTimersByTimeAsync(60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(6)
-      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(6)
+      // Fresh data clears the 8 minute backoff, so the next request follows staleness.
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(7)
     }
     finally {
       errorLog.mockRestore()
