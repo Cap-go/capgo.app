@@ -586,9 +586,13 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const latest = readers?.slot
     const captured = availableOutcome(latest !== initialSlot ? latest : overlapping)
     if (fallback !== null) {
-      // A terminal refresh or completed AI result can supersede a backoff
-      // before publication. A fresh main hit still takes precedence.
-      if (fallback.backoff && captured && ('failure' in captured || options.backoffValue?.(captured.value as T) === false))
+      if (!fallback.backoff)
+        return fallback.value
+      // Only the current release owner can decide whether stale history
+      // is still permitted. Join it even if an earlier backoff was visible.
+      if (options.staleTtl && options.refresh && activeRefresh(key.url))
+        return coordinatedLoad(c, options, location, staleFallback, observed)
+      if (captured && ('failure' in captured || options.staleTtl || options.backoffValue?.(captured.value as T) === false))
         return completedResult<T>(captured)
       return fallback.value
     }

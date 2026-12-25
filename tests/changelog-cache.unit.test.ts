@@ -1299,12 +1299,17 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toBe('fresh')
   })
 
-  it.each(['before', 'after'])('rejects backoff captured %s the 404 owner claims the refresh', async (order) => {
+  it.each([
+    ['before', 'pending'],
+    ['after', 'pending'],
+    ['before', 'completed'],
+    ['after', 'completed'],
+  ])('rejects backoff captured %s ownership with a %s 404', async (order, state) => {
     const fetching = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
     const checking = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
-    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.useFakeTimers()
     const isolated = new Hono<MiddlewareKeyVariables>()
     const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old')
       .mockRejectedValueOnce(new HTTPException(502))
@@ -1356,9 +1361,17 @@ describe('shared changelog caching', () => {
     await fetching.promise
     const follower = early ?? startFollower()
     await checking.promise
+    const returned = vi.fn()
+    void Promise.resolve(follower).then(returned)
+    if (state === 'pending') {
+      resume.resolve()
+      await vi.advanceTimersByTimeAsync(50)
+    }
     finish.resolve()
+    expect(returned).not.toHaveBeenCalled()
     expect((await owner).status).toBe(404)
     resume.resolve()
+    await vi.advanceTimersByTimeAsync(100)
     expect((await follower).status).toBe(404)
     expect(load).toHaveBeenCalledTimes(3)
     expect(await (await request()).json()).toBe('fresh')
