@@ -218,7 +218,7 @@ async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, 
       cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog publication did not finish', error: serializeError(error) })
     })
     // The runtime owns the background lifetime. Bound only the caller’s wait.
-    await withCacheDeadline(Promise.all([backgroundTask(c, repair), write]), KV_TIMEOUT_MS)
+    await withCacheDeadline(Promise.all([backgroundTask(c, repair), write]), foregroundMs)
     return
   }
   await withCacheDeadline(write, foregroundMs)

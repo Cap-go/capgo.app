@@ -2116,8 +2116,11 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['missed', 'newer', 'transient failure'])('shares a 404 cutoff across isolates with a %s generation at the rejecting worker', async (generation) => {
-    vi.useFakeTimers({ toFake: ['Date'] })
+  it.each(['missed', 'newer', 'transient failure', 'background failure'])('shares a 404 cutoff across isolates for %s', async (generation) => {
+    vi.useFakeTimers()
+    const background = generation === 'background failure'
+    const tasks: Promise<unknown>[] = []
+    const retry = background || generation === 'transient failure'
     vi.resetModules()
     const other = await import('../backend/functions/_backend/utils/changelog_cache.ts')
     const isolated = new Hono<MiddlewareKeyVariables>()
@@ -2142,7 +2145,7 @@ describe('release fetch reliability', () => {
     if (generation === 'missed') {
       kv.get.mockRejectedValueOnce(new Error('KV read unavailable'))
     }
-    else if (generation === 'transient failure') {
+    else if (retry) {
       kv.put.mockRejectedValueOnce(new Error('marker unavailable'))
         .mockRejectedValueOnce(new Error('cutoff unavailable'))
     }
@@ -2155,8 +2158,23 @@ describe('release fetch reliability', () => {
       shared.set(mainKey, { ...original, value: JSON.stringify(newer) })
     }
     load.mockRejectedValueOnce(new HTTPException(404))
-    expect((await request('b')).status).toBe(404)
-    if (generation === 'transient failure') {
+    if (background)
+      vi.stubGlobal('EdgeRuntime', { waitUntil: (task: Promise<unknown>) => tasks.push(task) })
+    const terminal = request('b')
+    if (retry) {
+      const returned = vi.fn()
+      void Promise.resolve(terminal).then(returned)
+      await vi.waitFor(() => expect(kv.put).toHaveBeenCalledTimes(3))
+      await vi.advanceTimersByTimeAsync(1001)
+      const early = returned.mock.calls.length
+      await vi.advanceTimersByTimeAsync(1100)
+      await Promise.all(tasks)
+      expect(early).toBe(0)
+      if (background)
+        expect(tasks).toHaveLength(2)
+    }
+    expect((await terminal).status).toBe(404)
+    if (retry) {
       expect(kv.put).toHaveBeenCalledTimes(5)
       expect(shared.get(mainKey)).toEqual(original)
       expect(shared.has(`${mainKey}:rejected-through`)).toBe(true)
