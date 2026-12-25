@@ -2,7 +2,7 @@ BEGIN;
 
 SELECT plan(20);
 
--- Clients hold table grants on public.user_security, so only row level security
+-- Clients hold table grants on public.user_security, so only RLS
 -- keeps the session reset time and the verification state out of their reach.
 SELECT tests.create_supabase_user('state_owner', 'state-owner@example.com');
 SELECT tests.create_supabase_user('state_other', 'state-other@example.com');
