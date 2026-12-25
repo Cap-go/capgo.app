@@ -183,15 +183,18 @@ export class CacheHelper {
     }
   }
 
-  async delete(key: Request) {
+  /** True when deletion completed, including an already absent key. */
+  async delete(key: Request): Promise<boolean> {
     const cache = await this.ensureCache()
     if (!cache)
-      return
+      return false
     try {
       await cache.delete(key)
+      return true
     }
     catch (error) {
       this.logCacheError('Error deleting cached response', error)
+      return false
     }
   }
 

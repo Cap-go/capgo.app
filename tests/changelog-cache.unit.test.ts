@@ -1314,6 +1314,7 @@ describe('shared changelog caching', () => {
     ['after', 'pending'],
     ['before', 'completed'],
     ['after', 'completed'],
+    ['after', 'failed delete'],
   ])('rejects backoff captured %s ownership with a %s 404', async (order, state) => {
     const fetching = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
@@ -1376,6 +1377,14 @@ describe('shared changelog caching', () => {
     if (state === 'pending') {
       resume.resolve()
       await vi.advanceTimersByTimeAsync(50)
+    }
+    if (state === 'failed delete') {
+      const remove = cache.delete
+      vi.spyOn(cache, 'delete').mockImplementation(async key => {
+        if (key instanceof Request && key.url.includes('__backoff'))
+          throw new Error('edge deletion unavailable')
+        return remove(key)
+      })
     }
     finish.resolve()
     expect(returned).not.toHaveBeenCalled()

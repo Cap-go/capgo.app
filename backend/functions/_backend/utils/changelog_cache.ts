@@ -72,7 +72,7 @@ async function readSharedCache<T>(
     // An older dispatched KV write can temporarily cover a newer value.
     // Never extend that snapshot's lifetime on edge, even if the repair
     // completes while the read is awaiting its response.
-    if (kvInvalidated(kvKey))
+    if (isInvalidated(kvKey))
       return { hit: null, stale: null }
     const canPromote = (pendingWrites.get(kvKey)?.until ?? 0) <= Date.now()
     const promote = async (value: unknown, ttl: number) => {
@@ -80,7 +80,7 @@ async function readSharedCache<T>(
         await publishEdge(c, cache, key, value, ttl)
     }
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
-    if (shared === null || kvInvalidated(kvKey))
+    if (shared === null || isInvalidated(kvKey))
       return { hit: null, stale: null }
     if (isCachedEnvelope<T>(shared)) {
       const remainingMs = shared.freshUntil - Date.now()
@@ -116,11 +116,11 @@ interface PendingWrites {
 }
 const pendingWrites = new Map<string, PendingWrites>()
 
-// A failed KV delete leaves the previous envelope readable. Keep only
+// A failed delete can leave the previous edge or KV entry readable. Keep only
 // the key and its retention deadline, never a request or cache payload.
 const unconfirmedDeletes = new Map<string, number>()
 
-function kvInvalidated(key: string) {
+function isInvalidated(key: string) {
   return pendingWrites.get(key)?.latest.payload === DELETE_ENTRY || (unconfirmedDeletes.get(key) ?? 0) > Date.now()
 }
 
@@ -134,6 +134,16 @@ function rememberDeletion(key: string, expires: number) {
 }
 
 type CachePut = (data: unknown, seconds: number) => Promise<unknown>
+
+async function applyPublication(id: string, entry: PendingWrites['latest'], seconds: number, put: CachePut) {
+  // A timeout cannot cancel the underlying operation. Keep suppression until
+  // the latest delete or replacement succeeds, including late repairs.
+  if (entry.payload === DELETE_ENTRY)
+    rememberDeletion(id, entry.expires)
+  const result = await put(entry.payload, seconds)
+  if (result !== false && pendingWrites.get(id)?.latest === entry)
+    unconfirmedDeletes.delete(id)
+}
 
 async function orderedPut(id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs: number) {
   const now = Date.now()
@@ -150,7 +160,7 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
   try {
     // A deadline cannot cancel a dispatched put. Keep tracking the actual
     // settlement of every put for as long as the originating Worker runs.
-    await put(payload, ttl)
+    await applyPublication(id, latest, ttl, put)
     let written = latest
     // Each pass requires a distinct newer publication. Never retry a failed
     // put or rewrite the same generation. Stop when the registry expires or
@@ -166,7 +176,7 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: CacheP
       const remaining = Math.floor((written.expires - Date.now()) / 1000)
       if (remaining <= 0)
         break
-      await put(written.payload, remaining)
+      await applyPublication(id, written, remaining, put)
     }
   }
   finally {
@@ -190,22 +200,6 @@ async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, 
   await withCacheDeadline(write, KV_TIMEOUT_MS)
 }
 
-async function publishKvEntry(kv: ChangelogKv, key: string, data: unknown, seconds: number) {
-  const publication = pendingWrites.get(key)?.latest
-  if (data === DELETE_ENTRY) {
-    // Record before dispatch so a timeout followed by a failed replacement
-    // cannot expose the old value while the deletion is still unresolved.
-    if (publication)
-      rememberDeletion(key, publication.expires)
-    await kv.delete(key)
-  }
-  else {
-    await kv.put(key, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) })
-  }
-  if (publication && pendingWrites.get(key)?.latest === publication)
-    unconfirmedDeletes.delete(key)
-}
-
 async function writeSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
   kv: ChangelogKv,
@@ -216,7 +210,9 @@ async function writeSharedCache<T>(
   try {
     cachePublications++
     await awaitPublication(c, kvKey, payload, expirationTtl, (data, seconds) =>
-      publishKvEntry(kv, kvKey, data, seconds), 1100)
+      data === DELETE_ENTRY
+        ? kv.delete(kvKey)
+        : kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -259,16 +255,16 @@ async function readFreshMainValue<T>(
   key: Request,
   strictExpiry: boolean,
 ): Promise<T | null> {
-  const edgeHit = pendingWrites.get(key.url)?.latest.payload === DELETE_ENTRY
+  const edgeHit = isInvalidated(key.url)
     ? null
     : freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), strictExpiry)
-  if (edgeHit !== null)
+  if (edgeHit !== null && !isInvalidated(key.url))
     return edgeHit
-  if (!kv || kvInvalidated(kvKey))
+  if (!kv || isInvalidated(kvKey))
     return null
   try {
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
-    if (shared === null || kvInvalidated(kvKey))
+    if (shared === null || isInvalidated(kvKey))
       return null
     if (isCachedEnvelope<T>(shared))
       return shared.freshUntil > Date.now() ? shared.value : null
@@ -313,11 +309,11 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
 async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string): Promise<CachedEnvelope<T> | null> {
   const retryKey = backoffRequest(key)
   // An old put can become visible while its ordered deletion is pending.
-  if (pendingWrites.get(retryKey.url)?.latest.payload === DELETE_ENTRY)
+  if (isInvalidated(retryKey.url))
     return null
   const version = promotionVersion(retryKey)
   const retry = await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 })
-  if (isCachedEnvelope<T>(retry) && retry.freshUntil > Date.now())
+  if (isCachedEnvelope<T>(retry) && retry.freshUntil > Date.now() && !isInvalidated(retryKey.url))
     return retry
   if (!kv || !options.backoffValue)
     return null
@@ -350,7 +346,7 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
   // Order deletion on every release key so neither can revive after a 404.
   await Promise.all([
     publishEdge(c, cache, backoffRequest(key), DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
-    publishEdge(c, cache, key, DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
+    publishEdge(c, cache, key, DELETE_ENTRY, retention),
     kv && writeSharedCache(c, kv, kvKey, DELETE_ENTRY, retention),
   ])
 }
@@ -658,7 +654,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
-    const hit = pendingWrites.get(key.url)?.latest.payload === DELETE_ENTRY ? null : freshEdgeValue<T>(edge, options.strictExpiry)
+    const hit = isInvalidated(key.url) ? null : freshEdgeValue<T>(edge, options.strictExpiry)
     if (hit !== null)
       return isCachedEnvelope<T>(edge) ? options.preferCurrent?.(edge.freshUntil, hit) ?? hit : hit
     // Reuse the existing KV binding with a separate prefix. No plugin keys are read or changed.
