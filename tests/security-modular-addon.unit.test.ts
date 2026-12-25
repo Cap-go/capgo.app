@@ -262,7 +262,9 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(offer().querySelector('[role="alert"], [role="status"]')).toBeNull()
     expect(offer().textContent).not.toContain('modular-addons-request-error-toast')
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
-    expect(mocks.toastError).toHaveBeenCalledWith('modular-addons-request-error-toast')
+    expect(mocks.toastError).toHaveBeenCalledWith('modular-addons-request-error-toast', expect.objectContaining({
+      action: expect.objectContaining({ label: 'retry' }),
+    }))
 
     host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-support"]')!.click()
     expect(mocks.openSupport).toHaveBeenCalledTimes(1)
@@ -277,7 +279,10 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
     expect(host.querySelector('[data-test="security-sso-modular-addon-support"]')?.textContent).toContain('modular-addons-chat-support')
     expect(offer().textContent).not.toContain('modular-addons-request-toast')
-    expect(mocks.toastSuccess).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('modular-addons-request-toast', expect.objectContaining({
+      description: expect.stringContaining('$99'),
+      action: expect.objectContaining({ label: 'modular-addons-chat-support' }),
+    }))
     expect(mocks.sendEventWithStatus).toHaveBeenLastCalledWith({
       channel: 'billing',
       event: 'pricing_addon_enable_requested',

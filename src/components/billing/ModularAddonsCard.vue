@@ -198,14 +198,27 @@ async function requestEnableAddons() {
         quote: requestedQuote,
         billingInterval: requestedInterval,
       }
-      toast.success(t('modular-addons-request-toast'))
+      toast.success(t('modular-addons-request-toast'), {
+        description: acknowledgedSummary.value,
+        action: {
+          label: t('modular-addons-chat-support'),
+          onClick: () => openSupport(),
+        },
+      })
     }
     else if (result === 'denied') {
       emit('billingAccessRequired')
     }
     else {
       submitError.value = true
-      toast.error(t('modular-addons-request-error-toast'))
+      toast.error(t('modular-addons-request-error-toast'), {
+        action: {
+          label: t('retry'),
+          onClick: () => {
+            void requestEnableAddons()
+          },
+        },
+      })
     }
   }
   finally {
@@ -227,7 +240,7 @@ async function requestEnableAddons() {
       help-test-prefix="modular-addons"
     >
       <template #badges>
-        <span class="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-200">
+        <span class="d-badge d-badge-sm border-0 bg-blue-50 font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-200">
           {{ t('modular-addons-early-access-badge') }}
         </span>
       </template>
@@ -247,7 +260,7 @@ async function requestEnableAddons() {
           <template #tab-badge="{ tab }">
             <span
               v-if="tab.badge"
-              class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+              class="d-badge d-badge-xs border-0 bg-emerald-100 font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
             >
               {{ t(tab.badge) }}
             </span>
@@ -288,7 +301,7 @@ async function requestEnableAddons() {
           <template #after-help>
             <span
               v-if="isSelected(addon.key) && appliedBundleCoveredSet.has(addon.key)"
-              class="mt-1.5 inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+              class="d-badge d-badge-xs mt-1.5 border-0 bg-emerald-100 font-medium text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
             >
               {{ t('modular-addons-covered-by-bundle') }}
             </span>
@@ -331,7 +344,7 @@ async function requestEnableAddons() {
           <div v-if="appliedBundleDefinition" class="mt-1.5 flex flex-wrap items-center gap-2">
             <span
               data-test="modular-addons-bundle-badge"
-              class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+              class="d-badge d-badge-sm h-auto border-0 bg-emerald-100 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
             >
               {{ t('modular-addons-bundle-applied-badge', { bundle: t(appliedBundleDefinition.nameKey), savings: savingsLabel }) }}
             </span>

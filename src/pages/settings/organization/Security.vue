@@ -116,6 +116,11 @@ const showSsoModularAddon = computed(() => {
     && !isEnterprisePlan.value
 })
 const ssoAddon = getModularAddonByKey('sso_rbac')
+const ssoAddonPriceLabel = computed(() => t('modular-addons-price-monthly', { amount: `$${ssoAddon.monthlyUsd.toLocaleString('en-US')}` }))
+const ssoAddonSummary = computed(() => t('modular-addons-selected-summary', {
+  addons: t(ssoAddon.nameKey),
+  total: ssoAddonPriceLabel.value,
+}))
 const ssoAddonSubmitting = ref(false)
 const ssoAddonRequested = ref(false)
 const ssoAddonError = ref(false)
@@ -145,7 +150,13 @@ async function requestSsoModularAddon() {
     if (result === 'delivered') {
       ssoAddonRequested.value = true
       ssoAddonError.value = false
-      toast.success(t('modular-addons-request-toast'))
+      toast.success(t('modular-addons-request-toast'), {
+        description: ssoAddonSummary.value,
+        action: {
+          label: t('modular-addons-chat-support'),
+          onClick: () => openSupport(),
+        },
+      })
     }
     else if (result === 'denied') {
       showBillingAccessModal.value = true
@@ -153,7 +164,14 @@ async function requestSsoModularAddon() {
     else {
       ssoAddonRequested.value = false
       ssoAddonError.value = true
-      toast.error(t('modular-addons-request-error-toast'))
+      toast.error(t('modular-addons-request-error-toast'), {
+        action: {
+          label: t('retry'),
+          onClick: () => {
+            void requestSsoModularAddon()
+          },
+        },
+      })
     }
   }
   finally {
@@ -1560,18 +1578,18 @@ onMounted(async () => {
               <div
                 v-if="showSsoModularAddon"
                 data-test="security-sso-modular-addon"
-                class="flex flex-col gap-3 rounded-lg border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-500/30 dark:bg-blue-950/30 sm:flex-row sm:items-center sm:justify-between"
+                class="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-slate-900/50 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
-                    <span class="inline-flex items-center rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
+                    <span class="d-badge d-badge-xs border-0 bg-blue-100 font-semibold text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
                       {{ t('modular-addons-early-access-badge') }}
                     </span>
                     <p v-if="ssoAddonRequested" data-test="security-sso-modular-addon-requested" class="text-sm font-medium text-slate-900 dark:text-white">
-                      {{ t('modular-addons-selected-summary', { addons: t(ssoAddon.nameKey), total: `$${ssoAddon.monthlyUsd}/mo` }) }}
+                      {{ ssoAddonSummary }}
                     </p>
                     <p v-else class="text-sm font-medium text-slate-900 dark:text-white">
-                      {{ t('modular-addons-security-sso-alt-prompt', { addon: t(ssoAddon.nameKey), price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
+                      {{ t('modular-addons-security-sso-alt-prompt', { addon: t(ssoAddon.nameKey), price: ssoAddonPriceLabel }) }}
                     </p>
                   </div>
                   <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">
@@ -1599,7 +1617,7 @@ onMounted(async () => {
                     @click="requestSsoModularAddon"
                   >
                     <Spinner v-if="ssoAddonSubmitting" inline class="size-4" />
-                    {{ ssoAddonError ? t('retry') : t('modular-addons-security-sso-cta', { price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
+                    {{ ssoAddonError ? t('retry') : t('modular-addons-security-sso-cta', { price: ssoAddonPriceLabel }) }}
                   </button>
                 </div>
               </div>

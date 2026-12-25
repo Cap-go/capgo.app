@@ -144,7 +144,7 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
         <slot name="tab-badge" :tab="tab" :active="activeTab === tab.key">
           <span
             v-if="tab.badge"
-            class="rounded-full bg-slate-200 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200"
+            class="d-badge d-badge-xs border-0 bg-slate-200 font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200"
           >
             {{ t(tab.badge) }}
           </span>
@@ -167,7 +167,7 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
         <slot name="tab-badge" :tab="tab" :active="activeTab === tab.key">
           <span
             v-if="tab.badge"
-            class="rounded-full bg-slate-200 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200"
+            class="d-badge d-badge-xs border-0 bg-slate-200 font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200"
           >
             {{ t(tab.badge) }}
           </span>

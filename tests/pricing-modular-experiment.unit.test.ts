@@ -566,7 +566,10 @@ describe('ModularAddonsCard', () => {
     await flushPromises()
 
     expect(root.querySelector('[data-test="modular-addons-requested"]')).not.toBeNull()
-    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast', expect.objectContaining({
+      description: expect.stringContaining('$149'),
+      action: expect.objectContaining({ label: 'modular-addons-chat-support' }),
+    }))
     expect(sendEventWithStatusMock).toHaveBeenLastCalledWith({
       channel: 'billing',
       event: 'pricing_addon_enable_requested',
@@ -618,7 +621,9 @@ describe('ModularAddonsCard', () => {
     const submit = () => root.querySelector<HTMLButtonElement>('[data-test="modular-addons-submit"]')
     expect(root.querySelector('[data-test="modular-addons-requested"]')).toBeNull()
     expect(toastSuccessMock).not.toHaveBeenCalled()
-    expect(toastErrorMock).toHaveBeenCalledWith('modular-addons-request-error-toast')
+    expect(toastErrorMock).toHaveBeenCalledWith('modular-addons-request-error-toast', expect.objectContaining({
+      action: expect.objectContaining({ label: 'retry' }),
+    }))
     // The toast is the only feedback: no alert box repeats its message.
     expect(root.querySelector('[role="alert"], [role="status"]')).toBeNull()
     expect(root.textContent).not.toContain('modular-addons-request-error-toast')
@@ -632,7 +637,10 @@ describe('ModularAddonsCard', () => {
     await flushPromises()
 
     expect(root.querySelector('[data-test="modular-addons-requested"]')).not.toBeNull()
-    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast', expect.objectContaining({
+      description: expect.stringContaining('$99'),
+      action: expect.objectContaining({ label: 'modular-addons-chat-support' }),
+    }))
     expect(root.textContent).not.toContain('modular-addons-request-toast')
     expect(submit()).toBeNull()
 
