@@ -130,6 +130,8 @@ interface AutoRefreshAttempt {
 }
 let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
+let reconcileBeforeRequest = false
+let manualRequestPending = false
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let pollDeadline: ReturnType<typeof setTimeout> | null = null
 let pollController: AbortController | undefined
@@ -308,10 +310,10 @@ async function readRefreshProgress(signal: AbortSignal) {
   if (signal.aborted)
     return false
   const scope = appState ?? orgState
-  if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at)
-    || !isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)) {
-    return false
-  }
+  if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
+    return 'pending'
+  if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at))
+    return 'expired'
 
   // Keep the pending timestamps until the organization can serve the charts.
   if (appState) {
@@ -320,10 +322,11 @@ async function readRefreshProgress(signal: AbortSignal) {
   }
 
   syncLocalOrgRefreshState(orgState)
-  return true
+  return 'ready'
 }
 
 function stopPollingForRetry() {
+  reconcileBeforeRequest = true
   // The clock also waits for the pending request to expire before retrying.
   if (autoRefresh)
     autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
@@ -336,13 +339,20 @@ async function pollRefreshState(keepPolling = true) {
     return
   touchRefreshStateClock()
   try {
-    const settled = await readRefreshProgress(signal)
+    const progress = await readRefreshProgress(signal)
     if (signal.aborted || !isRefreshPolling.value)
       return
-    if (settled) {
+    if (progress === 'ready') {
+      reconcileBeforeRequest = false
       const refreshAppCatalog = refreshAppCatalogAfterPoll
       stopRefreshPolling()
       await reloadChartsAfterRefresh({ refreshAppCatalog })
+      return
+    }
+    if (!keepPolling && progress === 'expired') {
+      // Only a successful read confirming expired, unfinished work permits another submission.
+      stopPollingForRetry()
+      reconcileBeforeRequest = false
       return
     }
   }
@@ -386,11 +396,18 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
 
-  const generation = refreshScopeGeneration
   const appId = props.appId
   const targetId = appId || effectiveOrganization.value?.gid
   if (!targetId)
     return false
+
+  if (!auto) {
+    // A manual reload supersedes an outstanding automatic submission.
+    refreshScopeGeneration++
+    manualRequestPending = true
+    autoRefresh = undefined
+  }
+  const generation = refreshScopeGeneration
 
   try {
     const result = appId
@@ -415,8 +432,8 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     }
 
     if (isCurrentScopeRefreshing.value) {
-      refreshAppCatalogAfterPoll = !auto
       startRefreshPolling()
+      refreshAppCatalogAfterPoll = !auto
       return true
     }
 
@@ -436,6 +453,10 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     if (auto && auto === autoRefresh)
       auto.retryAt = Date.now() + auto.delayMs
     return false
+  }
+  finally {
+    if (!auto && generation === refreshScopeGeneration)
+      manualRequestPending = false
   }
 }
 
@@ -845,6 +866,8 @@ watch(() => [
 watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
+  manualRequestPending = false
+  reconcileBeforeRequest = false
   autoRefresh = undefined
   stopRefreshPolling()
 }, { flush: 'sync' })
@@ -868,13 +891,19 @@ watch(() => ({
 }), async (state) => {
   if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)
     return
-  if (isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
+  if (manualRequestPending || isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
     return
 
   // Keep the existing clock, but only retry failed requests after 1, 2, 4, then 8 minutes.
   autoRefresh = {
     delayMs: autoRefresh ? Math.min(autoRefresh.delayMs * 2, MAX_RETRY_MS) : INITIAL_RETRY_MS,
     retryAt: Number.POSITIVE_INFINITY,
+  }
+  if (reconcileBeforeRequest) {
+    autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
+    openPollWindow()
+    await pollRefreshState(false)
+    return
   }
   await queueScopeRefresh(autoRefresh)
 }, { immediate: true })

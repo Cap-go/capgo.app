@@ -154,6 +154,41 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it.each([null, '2026-10-29T12:15:00Z'])('keeps manual polling and reloads the catalog after a late automatic response (%s)', async (requestedAt) => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const automatic = Promise.withResolvers<unknown>()
+    const pending = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockReturnValueOnce(automatic.promise).mockResolvedValueOnce({ requested_at: pending })
+    mocks.poll.mockResolvedValueOnce({ stats_refresh_requested_at: pending, stats_updated_at: '2026-10-29T12:00:00Z' })
+      .mockResolvedValueOnce({ stats_refresh_requested_at: pending, stats_updated_at: '2026-10-29T12:15:20Z' })
+    mountUsage()
+    await flush()
+    container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    await flush()
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    automatic.resolve({ requested_at: requestedAt })
+    await flush()
+    expect(mocks.poll).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(mocks.poll).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchApps).toHaveBeenCalledWith(true)
+  })
+
+  it('reloads completed work before requesting another refresh when recovered data is already stale', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockResolvedValue({ stats_refresh_requested_at: '2026-10-29T12:15:00Z', stats_updated_at: '2026-10-29T12:15:01Z' })
+    mountUsage()
+    await flush()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    await vi.advanceTimersByTimeAsync(320_000)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    await vi.advanceTimersByTimeAsync(110_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+  })
+
   it('resumes automatic refresh after a denied poll expires without remounting', async () => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
@@ -169,7 +204,7 @@ describe('independent global usage loading', () => {
     expect(mocks.poll).toHaveBeenCalledOnce()
     const reloads = mocks.updateDashboard.mock.calls.length
     await vi.advanceTimersByTimeAsync(40_000)
-    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(mocks.poll).toHaveBeenCalledTimes(2)
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
   })
@@ -194,7 +229,7 @@ describe('independent global usage loading', () => {
       await vi.advanceTimersByTimeAsync(50_000)
       expect(mocks.refresh).toHaveBeenCalledOnce()
       await vi.advanceTimersByTimeAsync(30_000)
-      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
       expect(mocks.poll).toHaveBeenCalledTimes(31)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     }
@@ -235,14 +270,14 @@ describe('independent global usage loading', () => {
       read.mockResolvedValue(state)
 
       await vi.advanceTimersByTimeAsync(20_000)
-      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
       expect(read).toHaveBeenCalledTimes(reads + 1)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
       expect(org.currentOrganization?.stats_updated_at).toBe(updatedAt)
 
       // The committed timestamp becomes stale again and starts a normal refresh.
       await vi.advanceTimersByTimeAsync(40_000)
-      expect(mocks.refresh).toHaveBeenCalledTimes(3)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
     }
     finally {
       errorLog.mockRestore()
@@ -266,14 +301,14 @@ describe('independent global usage loading', () => {
       mountUsage()
       await flush()
       await vi.advanceTimersByTimeAsync(320_000)
-      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
       expect(mocks.poll).toHaveBeenCalledTimes(2)
       const reloads = mocks.updateDashboard.mock.calls.length
       mocks.poll.mockImplementation(async () => ({ stats_refresh_requested_at: requestedAt, stats_updated_at: new Date().toISOString() }))
 
       // The second attempt backs off for two minutes, after the read deadline when it stalls.
       await vi.advanceTimersByTimeAsync(outcome === 'stalled' ? 430_000 : 120_000)
-      expect(mocks.refresh).toHaveBeenCalledTimes(3)
+      expect(mocks.refresh).toHaveBeenCalledTimes(outcome === 'pending' ? 2 : 1)
       expect(mocks.poll).toHaveBeenCalledTimes(3)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     }
@@ -395,7 +430,7 @@ describe('independent global usage loading', () => {
     expect(mocks.poll.mock.calls[0][1]?.aborted).toBe(true)
     const reloads = mocks.updateDashboard.mock.calls.length
     await vi.advanceTimersByTimeAsync(80_000)
-    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     hung.resolve({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() })
     await flush()
