@@ -2644,6 +2644,30 @@ export declare namespace lockUserForApikeyCreation {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
+export const lockUserSessionsValidAfter = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- Locks the row, created when missing, so that a session reset running at the\n-- same time is ordered with the calling transaction. The returned value is the\n-- latest committed one.\nINSERT INTO public.user_security (user_id)\nVALUES (:userId)\nON CONFLICT (user_id) DO UPDATE\nSET user_id = EXCLUDED.user_id\nRETURNING floor(extract(epoch FROM sessions_valid_after))::float8 AS valid_after\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "-- Locks the row, created when missing, so that a session reset running at the\n-- same time is ordered with the calling transaction. The returned value is the\n-- latest committed one.\nINSERT INTO public.user_security (user_id)\nVALUES ($1)\nON CONFLICT (user_id) DO UPDATE\nSET user_id = EXCLUDED.user_id\nRETURNING floor(extract(epoch FROM sessions_valid_after))::float8 AS valid_after",
+  order: ["userId"],
+  marks: [[235,237]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["valid_after","float"]],
+  readers: { float: reylo.readNumber },
+  row: (v) => ({ "valid_after": v[0] }),
+  source: "backend/functions/_backend/utils/queries/hono_jwt/lock_user_sessions_valid_after.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockUserSessionsValidAfter.Params, lockUserSessionsValidAfter.Row, "one", "postgres", lockUserSessionsValidAfter.QueryError> & QueryColumns<lockUserSessionsValidAfter.Row> & {
+  readonly source: string;
+  readonly "~standard": lockUserSessionsValidAfter.StandardQuery;
+};
+export declare namespace lockUserSessionsValidAfter {
+  type Params = { userId: string };
+  type Row = { valid_after: number | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "valid_after"; decode(value: string): number }] } }
+}
+
 export const lockVersionForManifestCleanup = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT deleted, deleted_at\nFROM public.app_versions\nWHERE id = :versionId\nFOR UPDATE\n",
   params: ["versionId"],

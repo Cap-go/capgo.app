@@ -8,6 +8,7 @@ import { LEGACY_CLI_REST_RPCS } from '../utils/legacy_cli_rest_allowlist.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { readPgErrorField } from '../utils/pg_errors.ts'
+import { isSessionReset } from '../utils/session_reset.ts'
 import { compileConsoleQuery, ConsoleQueryError, consoleQueryFailure, functionFromCatalogRow, shapeConsoleQueryResult } from './console_query_sql.ts'
 import { readConsoleQueryCatalog as readConsoleQueryCatalogQuery } from './queries.generated.ts'
 
@@ -179,6 +180,30 @@ async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeo
   return finishConsoleQuery(shapeConsoleQueryResult(compiled, rowsOf(result)))
 }
 
+// RPCs that give someone access. Reads stay on the middleware check alone.
+const GRANTING_RPCS = new Set([
+  'accept_invitation_to_org',
+  'invite_user_to_org_rbac',
+  'transfer_app',
+  'update_org_invite_role_rbac',
+  'update_org_member_role',
+  'update_tmp_invite_role_rbac',
+])
+const MUTATION_METHODS = new Set(['insert', 'update', 'upsert', 'delete'])
+
+function outlivesSession(request: ConsoleQueryRequest): boolean {
+  return request.kind === 'rpc'
+    ? GRANTING_RPCS.has(request.name)
+    : request.operations.some(operation => MUTATION_METHODS.has(operation.method))
+}
+
+async function assertConsoleSessionNotReset(client: PgQueryClient, request: ConsoleQueryRequest, session: ConsoleQuerySession): Promise<void> {
+  if (session.role !== 'authenticated' || !outlivesSession(request))
+    return
+  if (await isSessionReset(client, { authType: 'jwt', userId: session.claims.sub, claims: session.claims }))
+    throw new ConsoleQueryRollback({ data: null, error: { message: 'Invalid JWT', code: 'PGRST301', details: null }, count: null, status: 401 })
+}
+
 export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, session: ConsoleQuerySession): Promise<ConsoleQueryResult> {
   const pool = await getPgClient(c, false)
   // Hosted Supabase does not make the postgres login a superuser, and
@@ -194,13 +219,17 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
     // A warm isolate already has it, so the role switch shares the BEGIN round trip.
     if (cachedCatalog) {
       const compiled = compileConsoleQuery(cachedCatalog, request)
-      return await withPgTransaction(pool, client => executeCompiled(client, compiled), { appendSql: setupSql })
+      return await withPgTransaction(pool, async (client) => {
+        await assertConsoleSessionNotReset(client, request, session)
+        return executeCompiled(client, compiled)
+      }, { appendSql: setupSql })
     }
     return await withPgTransaction(pool, async (client) => {
       const catalog = cachedCatalog ?? await readConsoleQueryCatalog(client)
       cachedCatalog ??= catalog
       const compiled = compileConsoleQuery(catalog, request)
       await client.query(setupSql)
+      await assertConsoleSessionNotReset(client, request, session)
       return executeCompiled(client, compiled)
     })
   }

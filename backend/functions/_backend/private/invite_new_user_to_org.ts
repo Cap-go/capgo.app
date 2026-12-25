@@ -8,10 +8,12 @@ import { verifyCaptchaToken } from '../utils/captcha.ts'
 import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import type { PgQueryClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { authPrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
 import { callerHoldsOrgInviteRolePermissions, canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
+import { assertSessionNotReset } from '../utils/session_reset.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
   findTmpUserByEmailAndOrg,
@@ -185,7 +187,10 @@ app.post('/', middlewareAuth, orgBillingGate({ fields: { orgKeys: ['org_id', 'or
   // Connection role for tmp_users operations since RLS blocks all access on that table
   const pg = await getPgClient(c)
   try {
-    await upsertInvitation(pg, body, rbacRoleName, authContext.userId)
+    await withPgTransaction(pg, async (tx) => {
+      await assertSessionNotReset(tx, authContext)
+      await upsertInvitation(tx, body, rbacRoleName, authContext.userId)
+    })
   }
   finally {
     closeClient(c, pg)
@@ -197,7 +202,7 @@ app.post('/', middlewareAuth, orgBillingGate({ fields: { orgKeys: ['org_id', 'or
 type TmpUser = findTmpUserByEmailAndOrg.Row
 
 async function upsertInvitation(
-  pg: Awaited<ReturnType<typeof getPgClient>>,
+  pg: PgQueryClient,
   body: z.infer<typeof inviteUserSchema>,
   rbacRoleName: RbacInviteRole,
   inviterId: string,

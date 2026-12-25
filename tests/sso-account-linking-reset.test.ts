@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, USER_ID } from './test-utils.ts'
+import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, USER_EMAIL, USER_ID } from './test-utils.ts'
 
 const PASSWORD = 'Password123!'
 const ORG_ID = randomUUID()
@@ -131,11 +131,7 @@ async function preparePasswordAccount(email: string) {
   createdOrgIds.push(orgId)
   await must(getSupabaseClient().from('orgs').insert({ id: orgId, name: `Own org ${orgId}`, management_email: email, created_by: userId }))
   const headers = await getAuthHeadersForCredentials(email, PASSWORD)
-  const response = await fetchTestRequest(getEndpointUrl('/apikey'), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ name: 'ci key', bindings: [{ role_name: 'org_member', scope_type: 'org', org_id: orgId }] }),
-  })
+  const response = await createApikey(headers, orgId, 'ci key')
   const apikey = await response.json() as { key: string, rbac_id: string }
   expect(response.status).toBe(200)
   await pool.query(
@@ -147,52 +143,96 @@ async function preparePasswordAccount(email: string) {
   return { userId, orgId, apikey, headers }
 }
 
-async function expectEverythingReset(account: Awaited<ReturnType<typeof preparePasswordAccount>>, unusedHeaders: Headers) {
-  expect(await jwtStatus(unusedHeaders)).toBe(401)
-  expect(await apikeyStatus(account.apikey.key)).toBe(401)
+type Account = Awaited<ReturnType<typeof preparePasswordAccount>>
+
+async function verifyMailbox(userId: string) {
+  await must(getSupabaseClient().from('user_security').upsert({ user_id: userId, email_otp_verified_at: new Date().toISOString() }))
+}
+
+async function joinSsoOrg(userId: string) {
+  await must(getSupabaseClient().from('org_users').insert({ org_id: ORG_ID, user_id: userId, rbac_role_name: 'org_admin' }))
+  await pool.query(
+    `insert into public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, is_direct)
+     select 'user', $1, id, 'org', $2, $3, true from public.roles where name = 'org_admin'`,
+    [userId, ORG_ID, USER_ID],
+  )
+}
+
+/** Enrolling a factor needs a recent mailbox verification, which an email change clears later. */
+async function addMfaFactor(userId: string, keepVerified: boolean) {
+  await verifyMailbox(userId)
+  await pool.query(
+    `insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, secret, created_at, updated_at)
+     values ($1, $2, 'phone', 'totp', 'verified', 'SECRET', now(), now())`,
+    [randomUUID(), userId],
+  )
+  if (!keepVerified)
+    await pool.query('update public.user_security set email_otp_verified_at = null where user_id = $1', [userId])
+}
+
+function createApikey(headers: Headers, orgId: string, name: string) {
+  return fetchTestRequest(getEndpointUrl('/apikey'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name, bindings: [{ role_name: 'org_member', scope_type: 'org', org_id: orgId }] }),
+  })
+}
+
+async function countApikeys(userId: string) {
+  const { rows: [row] } = await pool.query<{ count: number }>('select count(*)::int as count from public.apikeys where user_id = $1', [userId])
+  return row.count
+}
+
+async function readAccount(account: Account) {
   const { rows: [state] } = await pool.query<Record<string, unknown>>(
-    `select u.encrypted_password, u.is_sso_user, u.recovery_token, u.email_change, u.email_change_token_new,
+    `select u.encrypted_password is not null as password, u.is_sso_user, u.recovery_token, u.email_change, u.email_change_token_new,
             (select count(*)::int from public.apikeys k where k.user_id = u.id) as apikeys,
             (select count(*)::int from public.role_bindings b where b.principal_id = $2::uuid) as key_bindings,
             (select count(*)::int from auth.one_time_tokens t where t.user_id = u.id) as one_time_tokens,
-            (select count(*)::int from auth.sessions s where s.user_id = u.id) as sessions
+            (select count(*)::int from auth.sessions s where s.user_id = u.id) as sessions,
+            (select count(*)::int from auth.mfa_factors f where f.user_id = u.id) as mfa_factors
      from auth.users u where u.id = $1`,
     [account.userId, account.apikey.rbac_id],
   )
-  expect(state).toEqual({
-    encrypted_password: null,
-    is_sso_user: true,
-    recovery_token: '',
-    email_change: '',
-    email_change_token_new: '',
-    apikeys: 0,
-    key_bindings: 0,
-    one_time_tokens: 0,
-    sessions: 0,
-  })
+  return state
 }
 
 describe('first SSO login for an email with an existing account', () => {
   it.each([
-    ['a verified account', true],
-    ['a pre-signup whose mailbox was never checked', false],
+    ['an account with a verified mailbox', true],
+    ['a member of the SSO organization without a mailbox verification', false],
   ])('links %s and resets its sessions and credentials', async (_name, verified) => {
     const email = `linked-${randomUUID()}@${randomUUID()}.sso.test`
     const account = await preparePasswordAccount(email)
-    if (verified)
-      await must(getSupabaseClient().from('user_security').upsert({ user_id: account.userId, email_otp_verified_at: new Date().toISOString() }))
     // Never sent before the merge, so no Worker has its claims cached.
     const unusedHeaders = await getAuthHeadersForCredentials(email, PASSWORD)
+    // Sent just before the merge, so its claims are cached.
     expect(await jwtStatus(account.headers)).toBe(200)
     expect(await apikeyStatus(account.apikey.key)).toBe(200)
+    if (!verified)
+      await joinSsoOrg(account.userId)
+    await addMfaFactor(account.userId, verified)
 
     const provider = await connectSso(email)
     const sso = await ssoLogin(email, provider)
     expect(await provision(sso.headers)).toMatchObject({ success: true, merged: true })
 
-    await expectEverythingReset(account, unusedHeaders)
+    expect(await jwtStatus(unusedHeaders)).toBe(401)
+    expect(await apikeyStatus(account.apikey.key)).toBe(401)
+    expect(await readAccount(account)).toEqual({
+      password: false,
+      is_sso_user: true,
+      recovery_token: '',
+      email_change: '',
+      email_change_token_new: '',
+      apikeys: 0,
+      key_bindings: 0,
+      one_time_tokens: 0,
+      sessions: 0,
+      mfa_factors: verified ? 1 : 0,
+    })
     // The account itself is kept: same id, own organization and the SSO organization.
-    expect(await roleOf(account.userId)).toBe('org_member')
+    expect(await roleOf(account.userId)).toBe(verified ? 'org_member' : 'org_admin')
     const { data: ownOrg } = await getSupabaseClient().from('orgs').select('created_by').eq('id', account.orgId).single()
     expect(ownOrg?.created_by).toBe(account.userId)
     const { rows: identities } = await pool.query('select provider from auth.identities where user_id = $1', [account.userId])
@@ -200,11 +240,103 @@ describe('first SSO login for an email with an existing account', () => {
 
     // A sign-in after the reset works. iat has second precision.
     await new Promise(resolve => setTimeout(resolve, 1100))
+    await pool.query('delete from auth.mfa_factors where user_id = $1', [account.userId])
     await pool.query(
       'update auth.users set is_sso_user = false, encrypted_password = extensions.crypt($1, extensions.gen_salt(\'bf\')) where id = $2',
       [PASSWORD, account.userId],
     )
-    expect(await jwtStatus(await getAuthHeadersForCredentials(email, PASSWORD))).toBe(200)
+    const newHeaders = await getAuthHeadersForCredentials(email, PASSWORD)
+    expect(await jwtStatus(newHeaders)).toBe(200)
+    expect((await createApikey(newHeaders, account.orgId, 'new key')).status).toBe(200)
+  })
+
+  it('refuses new keys and grants from a session cached before the link', async () => {
+    const email = `cached-${randomUUID()}@${randomUUID()}.sso.test`
+    const account = await preparePasswordAccount(email)
+    await verifyMailbox(account.userId)
+    const sso = await ssoLogin(email, await connectSso(email))
+    expect(await jwtStatus(account.headers)).toBe(200)
+    expect(await provision(sso.headers)).toMatchObject({ merged: true })
+
+    const created = await createApikey(account.headers, account.orgId, 'late key')
+    expect(created.status).toBe(401)
+    expect(await countApikeys(account.userId)).toBe(0)
+
+    const granted = await fetchTestRequest(getEndpointUrl('/private/role_bindings'), {
+      method: 'POST',
+      headers: account.headers,
+      body: JSON.stringify({ principal_type: 'user', principal_id: USER_ID, role_name: 'org_member', scope_type: 'org', org_id: account.orgId }),
+    })
+    expect(granted.status).toBe(401)
+    const invited = await fetchTestRequest(getEndpointUrl('/private/console/query'), {
+      method: 'POST',
+      headers: account.headers,
+      body: JSON.stringify({ kind: 'rpc', name: 'invite_user_to_org_rbac', args: [{ email: USER_EMAIL, org_id: account.orgId, role_name: 'org_member' }], operations: [] }),
+    })
+    expect(await invited.json()).toMatchObject({ data: null, error: { code: 'PGRST301' }, status: 401 })
+    const { rows } = await pool.query('select id from public.org_users where org_id = $1 and user_id = $2', [account.orgId, USER_ID])
+    expect(rows).toEqual([])
+  })
+
+  it.each([
+    ['with', true],
+    ['without', false],
+  ])('orders a key creation after a reset in progress, %s an existing reset row', async (_name, hasRow) => {
+    const account = await preparePasswordAccount(`ordered-${randomUUID()}@example.com`)
+    await pool.query('delete from public.user_security where user_id = $1', [account.userId])
+    if (hasRow)
+      await pool.query('insert into public.user_security (user_id) values ($1)', [account.userId])
+    const before = await countApikeys(account.userId)
+
+    const reset = await pool.connect()
+    try {
+      await reset.query('begin')
+      await reset.query(
+        `insert into public.user_security (user_id, sessions_valid_after) values ($1, clock_timestamp())
+         on conflict (user_id) do update set sessions_valid_after = excluded.sessions_valid_after`,
+        [account.userId],
+      )
+      let settled = false
+      const creation = createApikey(account.headers, account.orgId, 'concurrent key').finally(() => {
+        settled = true
+      })
+      await new Promise(resolve => setTimeout(resolve, 1000))
+      expect(settled).toBe(false)
+      await reset.query('commit')
+      expect((await creation).status).toBe(401)
+    }
+    finally {
+      await reset.query('rollback')
+      reset.release()
+    }
+    expect(await countApikeys(account.userId)).toBe(before)
+  })
+
+  it('keeps an unverified pre-signup outside the SSO organization separate', async () => {
+    const email = `separate-${randomUUID()}@${randomUUID()}.sso.test`
+    const account = await preparePasswordAccount(email)
+    await addMfaFactor(account.userId, false)
+    // An invitation that was never accepted is not a membership.
+    await must(getSupabaseClient().from('org_users').insert({ org_id: ORG_ID, user_id: account.userId, rbac_role_name: 'org_member', is_invite: true }))
+    const before = await readAccount(account)
+
+    const sso = await ssoLogin(email, await connectSso(email))
+    const body = await provision(sso.headers)
+    expect(body.success).toBe(true)
+    expect(body.merged).toBeUndefined()
+
+    // The SSO user starts without the organizations, factors or keys of the other account.
+    expect(await roleOf(sso.id)).toBe('org_member')
+    const { rows: orgs } = await pool.query('select org_id from public.org_users where user_id = $1', [sso.id])
+    expect(orgs).toEqual([{ org_id: ORG_ID }])
+    const { rows: factors } = await pool.query('select id from auth.mfa_factors where user_id = $1', [sso.id])
+    expect(factors).toEqual([])
+    expect(await jwtStatus(sso.headers)).toBe(200)
+    expect(await readAccount(account)).toEqual(before)
+
+    // Verifying the mailbox later links both on the next SSO login.
+    await verifyMailbox(account.userId)
+    expect(await provision(sso.headers)).toMatchObject({ success: true, merged: true })
   })
 
   it('leaves a fresh SSO user without an existing account signed in', async () => {
@@ -242,6 +374,23 @@ describe('an SSO member and a later unverified account with the same email', () 
     expect(await roleOf(sso.id)).toBe('org_admin')
     expect(await roleOf(otherId)).toBeNull()
   })
+
+  it('updates the account that is a member when the SSO account is not', async () => {
+    const email = `only-member-${randomUUID()}@${randomUUID()}.sso.test`
+    const memberId = await signUp(email)
+    await joinSsoOrg(memberId)
+    const sso = await ssoLogin(email, await connectSso(email))
+    await must(getSupabaseClient().from('users').insert({ id: sso.id, email, first_name: 'Jane', last_name: 'Doe' }))
+
+    const response = await fetchTestRequest(getEndpointUrl('/organization/members'), {
+      method: 'PUT',
+      headers: await getAuthHeaders(),
+      body: JSON.stringify({ orgId: ORG_ID, email, role: 'org_member' }),
+    })
+    expect(response.status).toBe(200)
+    expect(await roleOf(memberId)).toBe('org_member')
+    expect(await roleOf(sso.id)).toBeNull()
+  })
 })
 
 describe('email-change verification state', () => {
@@ -249,7 +398,7 @@ describe('email-change verification state', () => {
     const email = `change-${randomUUID()}@example.com`
     const newEmail = `changed-${randomUUID()}@example.com`
     const userId = await signUp(email)
-    await must(getSupabaseClient().from('user_security').upsert({ user_id: userId, email_otp_verified_at: new Date().toISOString() }))
+    await verifyMailbox(userId)
     const response = await fetchTestRequest(getEndpointUrl('/private/console/auth/user'), {
       method: 'PUT',
       headers: await getAuthHeadersForCredentials(email, PASSWORD),

@@ -9,7 +9,8 @@ import { cloudlog } from '../../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
-import { findUnambiguousUserByEmail, orgBillingById } from '../../../utils/shared_queries/lookups.ts'
+import { assertSessionNotReset } from '../../../utils/session_reset.ts'
+import { findOrgMemberByEmail, orgBillingById } from '../../../utils/shared_queries/lookups.ts'
 import {
   getOrgRoleByName,
   getUserOrgRoleBinding,
@@ -53,7 +54,7 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     const pgSession = getPgExecutor(pgClient)
 
     // A missing or ambiguous email is not found.
-    const targetUser = await findUnambiguousUserByEmail(pgSession, body.email)
+    const targetUser = await findOrgMemberByEmail(pgSession, body.email, body.orgId)
     if (!targetUser)
       throw quickError(404, 'user_not_found', 'User not found')
     targetUserId = targetUser.id
@@ -74,6 +75,7 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as PgSession
       await lockRbacOrgs(txPgSession, [body.orgId])
+      await assertSessionNotReset(tx, auth)
 
       // Recheck under the RBAC org lock, not the request-level snapshot.
       if (!(await checkPermissionPg(c, 'org.update_user_roles', { orgId: body.orgId }, txPgSession, auth.userId, apikeyString)))

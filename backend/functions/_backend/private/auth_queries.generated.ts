@@ -560,6 +560,28 @@ export declare namespace deleteGroupRoleBindings {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const deleteMfaFactorsWithoutEmailVerification = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM auth_cf.mfa_factors mf\nWHERE mf.user_id = :userId\n  AND NOT EXISTS (\n    SELECT 1\n    FROM public.user_security us\n    WHERE us.user_id = mf.user_id\n      AND us.email_otp_verified_at IS NOT NULL\n  )\n",
+  params: ["userId"],
+  cardinality: "none",
+  text: "DELETE FROM auth_cf.mfa_factors mf\nWHERE mf.user_id = $1\n  AND NOT EXISTS (\n    SELECT 1\n    FROM public.user_security us\n    WHERE us.user_id = mf.user_id\n      AND us.email_otp_verified_at IS NOT NULL\n  )",
+  order: ["userId"],
+  marks: [[54,56]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/private/auth_queries/sso/delete_mfa_factors_without_email_verification.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteMfaFactorsWithoutEmailVerification.Params, deleteMfaFactorsWithoutEmailVerification.Row, "none", "postgres", deleteMfaFactorsWithoutEmailVerification.QueryError> & QueryColumns<deleteMfaFactorsWithoutEmailVerification.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteMfaFactorsWithoutEmailVerification.StandardQuery;
+};
+export declare namespace deleteMfaFactorsWithoutEmailVerification {
+  type Params = { userId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
 export const deleteNonSsoIdentitiesForUser = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "DELETE FROM auth_cf.identities\nWHERE user_id = :userId\n  AND provider <> ALL(:authorizedSsoProviders::text[])\n",
   params: ["userId","authorizedSsoProviders"],
@@ -1038,12 +1060,12 @@ export declare namespace findAuthUserEmailByEmail {
 }
 
 export const findCanonicalAuthUserIdByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nLEFT JOIN public.user_security us\n  ON us.user_id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND au.id <> :excludedUserId\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check (signups are\n  -- auto-confirmed): an SSO account that already belongs to an organization is\n  -- never folded into an account without one.\n  AND (\n    us.email_otp_verified_at IS NOT NULL\n    OR NOT EXISTS (\n      SELECT 1\n      FROM public.org_users ou\n      WHERE ou.user_id = :excludedUserId\n        AND ou.is_invite IS NOT TRUE\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY(:trustedProviders::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1\n",
+  sql: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND au.id <> :excludedUserId\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in the organization that connected the email domain to SSO. Most\n  -- members never ran the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part(:email, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = :excludedUserId\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY(:trustedProviders::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1\n",
   params: ["email","excludedUserId","trustedProviders"],
   cardinality: "maybeOne",
-  text: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nLEFT JOIN public.user_security us\n  ON us.user_id = au.id\nWHERE lower(au.email) = lower($1)\n  AND au.id <> $2\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check (signups are\n  -- auto-confirmed): an SSO account that already belongs to an organization is\n  -- never folded into an account without one.\n  AND (\n    us.email_otp_verified_at IS NOT NULL\n    OR NOT EXISTS (\n      SELECT 1\n      FROM public.org_users ou\n      WHERE ou.user_id = $2\n        AND ou.is_invite IS NOT TRUE\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY($3::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1",
+  text: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower($1)\n  AND au.id <> $2\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in the organization that connected the email domain to SSO. Most\n  -- members never ran the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part($1, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = $2\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY($3::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1",
   order: ["email","excludedUserId","trustedProviders"],
-  marks: [[168,170],[187,189],[576,578],[806,808]],
+  marks: [[110,112],[129,131],[894,896],[1167,1169],[1407,1409]],
   inputs: {"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"excludedUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"trustedProviders":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),

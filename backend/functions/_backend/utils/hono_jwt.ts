@@ -8,6 +8,7 @@ import { closeClient, getPgClient } from './pg.ts'
 import { throwDatabaseLookupError } from './pg_auth_lookup.ts'
 import { withAuthPgRetry } from './pg_auth_retry.ts'
 import { getUserSessionsValidAfter } from './queries.generated.ts'
+import { isIssuedBeforeReset } from './session_reset.ts'
 import { getEnv } from './utils.ts'
 
 // Prod sessions are ES256 and verify locally against the cached JWKS. HS256
@@ -128,11 +129,7 @@ async function isIssuedBeforeSessionReset(c: Context, claims: JWTClaims): Promis
       await closeClient(c, pgClient)
     }
   })
-  const validAfter = row?.valid_after
-  if (validAfter === null || validAfter === undefined)
-    return false
-  // iat has second precision: a token of the same second may predate the reset.
-  return typeof claims.iat !== 'number' || claims.iat <= validAfter
+  return isIssuedBeforeReset(claims, row?.valid_after)
 }
 
 /**

@@ -1305,6 +1305,11 @@ describe('[POST] /private/sso/provision-user', () => {
       if (originalPublicUserError)
         throw originalPublicUserError
 
+      // Only an account with a verified mailbox, or a member of the org, is merged.
+      const { error: verificationError } = await getSupabaseClient().from('user_security').upsert({ user_id: originalUser.user.id, email_otp_verified_at: new Date().toISOString() })
+      if (verificationError)
+        throw verificationError
+
       await getAuthHeadersForCredentials(targetEmail, password)
       const originalSessionsBeforeMerge = await pool.query<{ count: string }>(
         'select count(*) from auth.sessions where user_id = $1',

@@ -54,6 +54,31 @@ export declare namespace groupsRef {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "is_system"; decode(value: string): boolean }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }] } }
 }
 
+export const listOrgMemberIdsByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT u.id\nFROM public.users u\nWHERE u.email = :email\n  AND EXISTS (\n    SELECT 1\n    FROM public.org_users ou\n    WHERE ou.user_id = u.id\n      AND ou.org_id = :orgId\n  )\n",
+  params: ["email","orgId"],
+  cardinality: "many",
+  text: "SELECT u.id\nFROM public.users u\nWHERE u.email = $1\n  AND EXISTS (\n    SELECT 1\n    FROM public.org_users ou\n    WHERE ou.user_id = u.id\n      AND ou.org_id = $2\n  )",
+  order: ["email","orgId"],
+  marks: [[48,50],[158,160]],
+  inputs: {"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  key: ["id"],
+  outer: {},
+  source: "backend/functions/_backend/utils/shared_queries/identity/list_org_member_ids_by_email.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listOrgMemberIdsByEmail.Params, listOrgMemberIdsByEmail.Row, "many", "postgres", listOrgMemberIdsByEmail.QueryError> & QueryColumns<listOrgMemberIdsByEmail.Row> & {
+  readonly source: string;
+  readonly "~standard": listOrgMemberIdsByEmail.StandardQuery;
+};
+export declare namespace listOrgMemberIdsByEmail {
+  type Params = { email: string; orgId: string };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
 export const listSsoUserIdsByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT DISTINCT au.id\nFROM auth_cf.users au\nINNER JOIN auth_cf.identities ai\n  ON ai.user_id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND ai.provider LIKE 'sso:%'\n",
   params: ["email"],

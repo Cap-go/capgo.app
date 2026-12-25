@@ -9,7 +9,7 @@ import type { PgClient, PgQueryClient } from '../../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
-import { findUnambiguousUserByEmail, userById } from '../../../utils/shared_queries/lookups.ts'
+import { findOrgMemberByEmail, userById } from '../../../utils/shared_queries/lookups.ts'
 import { lockRbacOrg } from '../../../utils/shared_queries/ops.generated.ts'
 import {
   deleteOrgBaseMembership,
@@ -48,7 +48,7 @@ async function resolveMemberRemovalTargetUserId(
   if (canManageRoles) {
     let userData: { id: string } | null
     try {
-      userData = await findUnambiguousUserByEmail(pgPool, body.email)
+      userData = await findOrgMemberByEmail(pgPool, body.email, body.orgId)
     }
     catch (error) {
       throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user', { orgId: body.orgId }, error)
