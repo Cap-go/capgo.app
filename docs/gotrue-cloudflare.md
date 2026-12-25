@@ -47,7 +47,7 @@ review; same-major upgrades with upstream SQL migrations (or an unavailable/trun
 are labeled `manual-review` so `auth_cf` schema changes are reviewed before auto-merge (remove
 that label to allow auto-merge). Adding the `DO NOT MERGE`, `do-not-merge`, `hold`, or `manual-review` label
 (or requesting reviewers / converting to draft) is re-checked along with full CI readiness,
-exact base ancestry (`behind_by === 0`), immutable run `head_sha` attribution, `base.ref`, and `base.sha` right before merge; because GitHub's merge API enforces only
+exact ancestry with the live base branch (`behind_by === 0`), immutable run `head_sha` attribution, `base.ref`, and `base.sha` right before merge; because GitHub's merge API enforces only
 `head.sha` atomically, apply a hold while CI is running rather than racing merge submission.
 `scripts/upgrade-gotrue.ts` also stamps every PR body with a version-bound marker
 (`gotrue-auto-upgrade-verified` or `gotrue-manual-review-required`) that `automerge` requires

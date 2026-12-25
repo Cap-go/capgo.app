@@ -1163,7 +1163,7 @@ describe('automerge-gotrue-pr guards', () => {
     expect(automergeSource).not.toContain('created=${createdFilter}')
     expect(automergeSource).toContain('head_sha=${encodeURIComponent(targetRef.headSha)}')
     expect(automergeSource).toContain('parseWorkflowRunJobCount')
-    expect(automergeSource).toContain('fetchBranchBehindBy(repo, pr.base.sha, pr.head.sha, token)')
+    expect(automergeSource).toContain('fetchBranchBehindBy(repo, pr.base.ref, pr.head.sha, token)')
     expect(automergeSource).toContain('fresh.base.sha !== pr.base.sha')
     expect(automergeSource).toContain('evaluateAutoMergeReadiness(await buildAutoMergeInput(args.repo, fresh, token))')
   })
@@ -1403,8 +1403,11 @@ describe('automerge-gotrue-pr guards', () => {
           return json([])
         if (url.includes('/pulls/42/requested_reviewers'))
           return json({ users: [], teams: [] })
-        if (url.includes('/compare/base1234567890...head4567890123'))
+        if (url.includes('/compare/main...head4567890123'))
           return json({ behind_by: options.behindBy })
+        // The recorded base SHA is an ancestor of the head even after main advances, as on GitHub.
+        if (url.includes('/compare/base1234567890...head4567890123'))
+          return json({ behind_by: 0 })
         if (url.includes('/actions/workflows/deepsec.yml/runs')) {
           return json({
             workflow_runs: [
@@ -1453,14 +1456,16 @@ describe('automerge-gotrue-pr guards', () => {
 
     try {
       globalThis.fetch = makeMockFetch({ behindBy: 0, deepSecHeadSha: 'head4567890123', deepSecJobsPayload: { total_count: 0, jobs: [] } })
-      expect(await fetchBranchBehindBy('Cap-go/capgo.app', 'base1234567890', 'head4567890123', 'tok')).toBe(0)
+      expect(await fetchBranchBehindBy('Cap-go/capgo.app', 'main', 'head4567890123', 'tok')).toBe(0)
       expect(evaluateAutoMergeReadiness(await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok'))).toEqual({ state: 'ready' })
 
-      globalThis.fetch = makeMockFetch({ behindBy: 1, deepSecHeadSha: 'head4567890123', deepSecJobsPayload: { total_count: 0, jobs: [] } })
-      const staleBaseDecision = evaluateAutoMergeReadiness(await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok'))
-      expect(staleBaseDecision.state).toBe('pending')
-      if (staleBaseDecision.state === 'pending')
-        expect(staleBaseDecision.requiredWorkflowsPassed).toBe(false)
+      // Main advanced: GitHub still reports the PR as clean and every run still matches the recorded base SHA.
+      globalThis.fetch = makeMockFetch({ behindBy: 7, deepSecHeadSha: 'head4567890123', deepSecJobsPayload: { total_count: 0, jobs: [] } })
+      expect(evaluateAutoMergeReadiness(await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok'))).toEqual({
+        state: 'pending',
+        requiredWorkflowsPassed: false,
+        reasons: ['PR head head456 does not contain the latest main (behind_by=7, mergeable_state=clean); waiting for refresh and fresh CI'],
+      })
 
       globalThis.fetch = makeMockFetch({ behindBy: 0, deepSecHeadSha: 'previoushead000', deepSecJobsPayload: { total_count: 0, jobs: [] } })
       expect(evaluateAutoMergeReadiness(await buildAutoMergeInput('Cap-go/capgo.app', pr, 'tok')).state).toBe('pending')

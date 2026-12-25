@@ -375,7 +375,7 @@ export function evaluateAutoMergeReadiness(input: AutoMergeInput): AutoMergeDeci
   }
   if (input.mergeableState === 'behind' || !Number.isInteger(input.baseBehindBy) || input.baseBehindBy !== 0) {
     requiredWorkflowsPassed = false
-    pending.push(`PR head ${input.headSha.slice(0, 7)} does not contain base ${input.baseSha.slice(0, 7)} (behind_by=${input.baseBehindBy}, mergeable_state=${input.mergeableState}); waiting for refresh and fresh CI`)
+    pending.push(`PR head ${input.headSha.slice(0, 7)} does not contain the latest ${input.baseRef} (behind_by=${input.baseBehindBy}, mergeable_state=${input.mergeableState}); waiting for refresh and fresh CI`)
   }
 
   for (const [workflowPath, requiredJobs] of Object.entries(REQUIRED_WORKFLOW_JOBS)) {
@@ -690,7 +690,9 @@ export async function buildAutoMergeInput(repo: string, pr: GitHubPr, token: str
       data => (data as { check_runs?: Array<{ id: number, name: string, app?: { slug?: string | null } | null, status: string, conclusion: string | null }> }).check_runs ?? [],
     ),
     fetchCombinedCommitStatuses(repo, sha, token),
-    fetchBranchBehindBy(repo, pr.base.sha, pr.head.sha, token),
+    // Compare with the live base branch: pr.base.sha is recorded when the PR is synchronized and does not
+    // follow the branch, so comparing with it always reports 0.
+    fetchBranchBehindBy(repo, pr.base.ref, pr.head.sha, token),
   ])
 
   const runsById = new Map<number, RawWorkflowRun>()
