@@ -79,11 +79,15 @@ function buildPgClient(options: {
   invitationCancelledAtRollback?: boolean
   adoptedElsewhere?: boolean
   rollbackState?: string
-  rollbackLeaseStatus?: 'ACTIVE' | 'EXPIRED'
+  rollbackLeaseStatus?: 'ACTIVE' | 'ADOPTED' | 'EXPIRED'
+  claimedUserId?: string
+  failingQuery?: string
 } = {}) {
   const acceptStatuses = options.acceptStatuses ?? ['OK']
   let callCount = 0
   const querySpy = vi.fn(async (query: string, _values?: readonly unknown[]) => {
+    if (options.failingQuery && query.includes(options.failingQuery))
+      throw new Error('database unavailable')
     if (query.includes('accept_tmp_user_invitation')) {
       if (options.acceptError)
         throw options.acceptError
@@ -108,7 +112,7 @@ function buildPgClient(options: {
     if (query.includes('DELETE FROM'))
       return { rows: [], rowCount: 1 }
     if (query.includes('claimed.future_uuid AS user_id'))
-      return { rows: options.invitationGoneAtClaim ? [] : [{ user_id: FUTURE_USER_ID }], rowCount: options.invitationGoneAtClaim ? 0 : 1 }
+      return { rows: options.invitationGoneAtClaim ? [] : [{ user_id: options.claimedUserId ?? FUTURE_USER_ID }], rowCount: options.invitationGoneAtClaim ? 0 : 1 }
     if (query.includes('FROM public.tmp_users')) {
       const isPendingLock = query.includes('FOR UPDATE')
       if (isPendingLock && options.invitationConsumed)
@@ -834,5 +838,68 @@ describe('magic-link invitation acceptance telemetry', () => {
 
     expect(response.status).toBe(404)
     expect(createUserMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the account when the lease check finds that a login recreated public.users', async () => {
+    const pg = buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'], rollbackLeaseStatus: 'ADOPTED' })
+    getPgClientMock.mockResolvedValue(pg)
+    createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(403)
+    expect(pg.querySpy.mock.calls.some(([query]) => query.includes('check_invited_user_rollback_lease'))).toBe(true)
+    expect(deleteUserMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['claim', 'mark_invited_user_rollback_pending'],
+    ['lease check', 'check_invited_user_rollback_lease'],
+    ['tombstone clear', 'clear_invited_user_rollback'],
+  ])('logs a failed rollback %s without changing the response', async (step, failingQuery) => {
+    getPgClientMock.mockResolvedValue(buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'], failingQuery }))
+    createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
+    deleteUserMock.mockResolvedValue({ error: null })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(403)
+    expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: `accept_invitation rollback: ${step} failed`,
+      userId: FUTURE_USER_ID,
+    }))
+  })
+
+  it.each([
+    ['throws', () => Promise.reject(new Error('GoTrue unavailable'))],
+    ['returns an error', () => Promise.resolve({ error: { status: 500, message: 'GoTrue unavailable' } })],
+  ])('logs the GoTrue deletion and keeps the tombstone when deleteUser %s', async (_case, deleteUser) => {
+    const pg = buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'] })
+    getPgClientMock.mockResolvedValue(pg)
+    createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
+    deleteUserMock.mockImplementation(deleteUser)
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(403)
+    expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'accept_invitation rollback: GoTrue deleteUser failed',
+      userId: FUTURE_USER_ID,
+    }))
+    expect(pg.querySpy.mock.calls.some(([query]) => query.includes('clear_invited_user_rollback'))).toBe(false)
+  })
+
+  it('reports the claimed user ID when account creation fails', async () => {
+    const claimedUserId = '7a1f0c52-3a55-4a51-9f0e-0c7f6c1d2e3f'
+    getPgClientMock.mockResolvedValue(buildPgClient({ claimedUserId }))
+    createUserMock.mockResolvedValue({ data: { user: null }, error: { status: 500, code: 'unexpected_failure', message: 'failed' } })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(500)
+    expect(captureInvitationEventMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'organization_membership_invitation_failed',
+      userId: claimedUserId,
+    }))
   })
 })

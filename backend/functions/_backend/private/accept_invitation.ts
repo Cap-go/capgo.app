@@ -7,7 +7,7 @@ import { isLeakedPasswordError, isWeakPasswordError, LEAKED_PASSWORD_MESSAGE } f
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
-import { cloudlog } from '../utils/logging.ts'
+import { cloudlog, serializeError } from '../utils/logging.ts'
 import { captureOrganizationInvitationPosthogEvent, sanitizeOrganizationInvitationFailureReason } from '../utils/organization_invitation_posthog.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
@@ -109,7 +109,18 @@ async function lockRbacOrgsForInvitation(pg: PgClient, orgIds: string[]) {
   }
 }
 
+function logRollbackError(c: Context, step: string, userId: string, error: unknown) {
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: `accept_invitation rollback: ${step} failed`,
+    userId,
+    error: serializeError(error),
+  })
+}
+
 async function deleteAuthUserAndClearRollbackTombstone(c: Context, pg: PgClient, userId: string, leaseToken: string) {
+  // ACTIVE also means public.users is still gone. If a dashboard login recreated it, the
+  // check answers ADOPTED and drops the tombstone, so the account is kept.
   let leaseActive = false
   try {
     const { check_invited_user_rollback_lease: leaseStatus } = await withPgTransaction(
@@ -118,25 +129,34 @@ async function deleteAuthUserAndClearRollbackTombstone(c: Context, pg: PgClient,
     )
     leaseActive = leaseStatus === 'ACTIVE'
   }
-  catch {}
+  catch (error) {
+    logRollbackError(c, 'lease check', userId, error)
+  }
   if (!leaseActive)
     return
 
-  // The lease only avoids duplicate work: it can expire between the check above and this
-  // call. A late deletion is still safe because claimInvitedUserId never gives out the
-  // same user ID twice, so it can only hit the account this rollback already doomed.
+  // GoTrue deletes outside our transaction, so the lease can expire before this call runs.
+  // A late deletion cannot hit the account of a later magic link attempt, because
+  // claimInvitedUserId never gives out the same user ID twice. A dashboard login that
+  // commits between the check above and this call is not covered.
   let deletedInGoTrue = false
   try {
     const result = await gotrueAdmin(c).deleteUser(userId)
     deletedInGoTrue = !result?.error || result.error.status === 404
+    if (!deletedInGoTrue)
+      logRollbackError(c, 'GoTrue deleteUser', userId, result.error)
   }
-  catch {}
+  catch (error) {
+    logRollbackError(c, 'GoTrue deleteUser', userId, error)
+  }
   if (!deletedInGoTrue)
     return
   try {
     await withPgTransaction(pg, tx => clearInvitedUserRollback.run(tx, { leaseToken, userId }))
   }
-  catch {}
+  catch (error) {
+    logRollbackError(c, 'tombstone clear', userId, error)
+  }
 }
 
 async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, invitation: InvitationRow) {
@@ -170,7 +190,9 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
       return token
     })
   }
-  catch {}
+  catch (error) {
+    logRollbackError(c, 'claim', userId, error)
+  }
   if (!leaseToken)
     return
   await deleteAuthUserAndClearRollbackTombstone(c, pg, userId, leaseToken)
@@ -503,6 +525,7 @@ app.post('/', async (c) => {
     }
     if (!claimedUserId)
       return quickError(404, 'failed_to_accept_invitation', 'Invitation not found', { error: 'Invitation not found' })
+    telemetryUserId = claimedUserId
 
     // here the real magic happens
     const { data: user, error: userError } = await gotrueAdmin(c).createUser({
