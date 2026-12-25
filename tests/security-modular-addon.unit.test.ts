@@ -304,56 +304,6 @@ describe('Security.vue modular SSO add-on experiment', () => {
     })
   })
 
-  it('never resends a failed add-on request for another organization from its toast', async () => {
-    routeState.query.pricing_exp = 'modular_addons'
-    mocks.sendEventWithStatus.mockResolvedValue(false)
-    const host = mountSecurityPage()
-    await flushUi()
-    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
-    await flushUi()
-    const retryFromToast = async () => {
-      (mocks.toastError.mock.lastCall as [string, { action: { onClick: () => void } }])[1].action.onClick()
-      await flushUi()
-    }
-    await retryFromToast()
-    expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(2)
-
-    currentOrganization.value = { gid: 'org-security-2' }
-    await flushUi()
-    expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).not.toBeNull()
-    await retryFromToast()
-    expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(2)
-  })
-
-  it('ignores an add-on request sent before switching to another organization and back', async () => {
-    routeState.query.pricing_exp = 'modular_addons'
-    const settle: Array<(delivered: boolean) => void> = []
-    mocks.sendEventWithStatus.mockImplementation(() => new Promise<boolean>(done => settle.push(done)))
-    const host = mountSecurityPage()
-    await flushUi()
-    const cta = () => host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!
-
-    cta().click()
-    await flushUi()
-    for (const gid of ['org-security-2', 'org-security-1']) {
-      currentOrganization.value = { gid }
-      await flushUi()
-    }
-    cta().click()
-    await flushUi()
-    expect(settle).toHaveLength(2)
-
-    // The old completion must not release or fail the request in flight.
-    settle[0](false)
-    await flushUi()
-    expect(cta().disabled).toBe(true)
-    expect(mocks.toastError).not.toHaveBeenCalled()
-
-    settle[1](true)
-    await flushUi()
-    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
-  })
-
   it('shows who can manage billing instead of sending the request when org.update_billing is denied', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     mocks.checkPermissionsWithStatus.mockResolvedValue('denied')
@@ -484,5 +434,110 @@ describe('Security.vue modular SSO add-on experiment', () => {
       surface: 'security_sso_gate',
     })
     consoleError.mockRestore()
+  })
+
+  it('resends from the error toast only while that failure is on screen, for the same organization', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    mocks.sendEventWithStatus.mockResolvedValue(false)
+    const host = mountSecurityPage()
+    await flushUi()
+    const click = async () => {
+      host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+      await flushUi()
+    }
+    const retryFromToast = async () => {
+      (mocks.toastError.mock.lastCall as [string, { action: { onClick: () => void } }])[1].action.onClick()
+      await flushUi()
+    }
+    await click()
+    await retryFromToast()
+    expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(2)
+
+    mocks.sendEventWithStatus.mockResolvedValue(true)
+    await click()
+    await retryFromToast()
+    expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(3)
+
+    currentOrganization.value = { gid: 'org-security-2' }
+    await flushUi()
+    await retryFromToast()
+    expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('prevents an in-flight A1 request from clobbering A2 submitting state or confirmation after an A -> B -> A org switch', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    const pending: Array<(delivered: boolean) => void> = []
+    mocks.sendEventWithStatus.mockImplementation(() => new Promise<boolean>((resolve) => {
+      pending.push(resolve)
+    }))
+
+    currentOrganization.value = { gid: 'org-race-a' }
+    const host = mountSecurityPage()
+    await flushUi()
+
+    // Start A1 on org-race-a.
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    expect(pending).toHaveLength(1)
+    expect(host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.disabled).toBe(true)
+
+    // Switch A -> B -> A while A1 is still pending.
+    currentOrganization.value = { gid: 'org-race-b' }
+    await flushUi()
+    currentOrganization.value = { gid: 'org-race-a' }
+    await flushUi()
+
+    // Start A2 on org-race-a while A1 is still pending.
+    const ctaAfterReturn = host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!
+    expect(ctaAfterReturn.disabled).toBe(false)
+    ctaAfterReturn.click()
+    await flushUi()
+    expect(pending).toHaveLength(2)
+    expect(host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.disabled).toBe(true)
+
+    // A1 completes while A2 is still pending: must NOT clear A2's submitting state or fire toasts.
+    pending[0]!(false)
+    await flushUi()
+    expect(host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.disabled).toBe(true)
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).toBeNull()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+
+    // A2 resolves cleanly and confirms.
+    pending[1]!(true)
+    await flushUi()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).toBeNull()
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
+
+    // Also verify late A3 failure after A4 has already confirmed does not overwrite A4's confirmation.
+    currentOrganization.value = { gid: 'org-race-b' }
+    await flushUi()
+    currentOrganization.value = { gid: 'org-race-a' }
+    await flushUi()
+
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    expect(pending).toHaveLength(3)
+
+    currentOrganization.value = { gid: 'org-race-b' }
+    await flushUi()
+    currentOrganization.value = { gid: 'org-race-a' }
+    await flushUi()
+
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    expect(pending).toHaveLength(4)
+
+    pending[3]!(true)
+    await flushUi()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(2)
+
+    pending[2]!(false)
+    await flushUi()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).toBeNull()
+    expect(mocks.toastError).not.toHaveBeenCalled()
   })
 })

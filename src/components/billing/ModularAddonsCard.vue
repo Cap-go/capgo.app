@@ -22,12 +22,6 @@ import {
   MODULAR_ADDONS,
 } from '~/utils/modularAddonsCatalog'
 
-interface AddonRequest {
-  addons: ModularAddonKey[]
-  quote: ModularAddonsQuote
-  billingInterval: ModularAddonBillingInterval
-}
-
 const props = withDefaults(defineProps<{
   orgId: string
   currentPlanName?: string | null
@@ -50,9 +44,12 @@ const billingInterval = ref<ModularAddonBillingInterval>(props.initialInterval)
 const selectedKeys = ref<ModularAddonKey[]>([])
 const submitting = ref(false)
 /** Exactly what the API acknowledged, so the confirmation never drifts from the recorded request. */
-const acknowledgedRequest = ref<AddonRequest | null>(null)
+const acknowledgedRequest = ref<{
+  addons: ModularAddonKey[]
+  quote: ModularAddonsQuote
+  billingInterval: ModularAddonBillingInterval
+} | null>(null)
 const submitError = ref(false)
-// Bumped on organization change: comparing ids alone accepts a stale completion after A -> B -> A.
 let requestGeneration = 0
 const billingIntervalTabs: Tab[] = [
   { key: 'month', label: 'monthly-plan' },
@@ -60,17 +57,23 @@ const billingIntervalTabs: Tab[] = [
 ]
 
 watch(() => props.initialInterval, (nextInterval) => {
+  requestGeneration += 1
   billingInterval.value = nextInterval
+  submitting.value = false
+  acknowledgedRequest.value = null
+  submitError.value = false
 })
 
 // Covers the selector and the initialInterval prop: a new interval is a new request.
 watch(billingInterval, () => {
+  requestGeneration += 1
+  submitting.value = false
   acknowledgedRequest.value = null
   submitError.value = false
 })
 
 watch(() => props.orgId, () => {
-  requestGeneration++
+  requestGeneration += 1
   selectedKeys.value = []
   submitting.value = false
   acknowledgedRequest.value = null
@@ -128,12 +131,15 @@ const savingsLabel = computed(() => {
   return t('modular-addons-savings-monthly', { amount: formatUsd(quote.value.savingsMonthlyUsd) })
 })
 
-function requestSummary(request: AddonRequest): string {
+const acknowledgedSummary = computed(() => {
+  const request = acknowledgedRequest.value
+  if (!request)
+    return ''
   return t('modular-addons-selected-summary', {
     addons: request.addons.map(key => t(getModularAddonByKey(key).nameKey)).join(', '),
     total: finalTotal(request.quote, request.billingInterval),
   })
-}
+})
 
 function isSelected(key: ModularAddonKey): boolean {
   return selectedKeySet.value.has(key)
@@ -156,6 +162,7 @@ function toggleAddon(key: ModularAddonKey, requestedSelected?: boolean) {
     selectedKeys.value = selectedKeys.value.filter(item => item !== key)
   }
 
+  requestGeneration += 1
   acknowledgedRequest.value = null
   submitError.value = false
 
@@ -173,9 +180,8 @@ async function requestEnableAddons() {
   if (selectedKeys.value.length === 0 || submitting.value)
     return
 
-  const requestOrgId = props.orgId
   const generation = requestGeneration
-  const isCurrentOrg = () => generation === requestGeneration && props.orgId === requestOrgId
+  const requestOrgId = props.orgId
   const requestedAddons = [...selectedKeys.value]
   const requestedInterval = billingInterval.value
   const requestedQuote = quote.value
@@ -193,18 +199,17 @@ async function requestEnableAddons() {
       surface: props.surface,
     })
 
-    if (!isCurrentOrg())
+    if (generation !== requestGeneration || props.orgId !== requestOrgId)
       return
 
-    // The toast still reports the result after an interval change, but the
-    // controls belong to the interval now on screen.
-    const intervalUnchanged = billingInterval.value === requestedInterval
     if (result === 'delivered') {
-      const request = { addons: requestedAddons, quote: requestedQuote, billingInterval: requestedInterval }
-      if (intervalUnchanged)
-        acknowledgedRequest.value = request
+      acknowledgedRequest.value = {
+        addons: requestedAddons,
+        quote: requestedQuote,
+        billingInterval: requestedInterval,
+      }
       toast.success(t('modular-addons-request-toast'), {
-        description: requestSummary(request),
+        description: acknowledgedSummary.value,
         action: {
           label: t('modular-addons-chat-support'),
           onClick: () => openSupport(),
@@ -215,23 +220,21 @@ async function requestEnableAddons() {
       emit('billingAccessRequired')
     }
     else {
-      submitError.value = intervalUnchanged
-      toast.error(t('modular-addons-request-error-toast'), intervalUnchanged
-        ? {
-            action: {
-              label: t('retry'),
-              onClick: () => {
-                // The toast outlives the failed request: do nothing once it was replaced.
-                if (submitError.value && isCurrentOrg())
-                  void requestEnableAddons()
-              },
-            },
-          }
-        : undefined)
+      submitError.value = true
+      toast.error(t('modular-addons-request-error-toast'), {
+        action: {
+          label: t('retry'),
+          onClick: () => {
+            // The toast outlives the failure: a later retry may have already succeeded.
+            if (submitError.value && generation === requestGeneration)
+              void requestEnableAddons()
+          },
+        },
+      })
     }
   }
   finally {
-    if (isCurrentOrg())
+    if (generation === requestGeneration)
       submitting.value = false
   }
 }
@@ -326,7 +329,7 @@ async function requestEnableAddons() {
     >
       <div class="min-w-0">
         <p v-if="acknowledgedRequest" data-test="modular-addons-requested" class="text-sm font-medium text-slate-900 dark:text-white">
-          {{ requestSummary(acknowledgedRequest) }}
+          {{ acknowledgedSummary }}
         </p>
         <p v-else-if="selectedKeys.length === 0" class="text-sm text-slate-600 dark:text-slate-300">
           {{ t('modular-addons-empty-prompt') }}

@@ -124,23 +124,23 @@ const ssoAddonSummary = computed(() => t('modular-addons-selected-summary', {
 const ssoAddonSubmitting = ref(false)
 const ssoAddonRequested = ref(false)
 const ssoAddonError = ref(false)
-// Bumped on organization change: comparing ids alone accepts a stale completion after A -> B -> A.
-let ssoAddonRequestGeneration = 0
 const showBillingAccessModal = ref(false)
+let ssoRequestGeneration = 0
 
 async function requestSsoModularAddon() {
   const orgId = currentOrganization.value?.gid
   if (!orgId || !showSsoModularAddon.value || ssoAddonSubmitting.value)
     return
 
-  const generation = ssoAddonRequestGeneration
-  const isCurrentOrg = () => generation === ssoAddonRequestGeneration && currentOrganization.value?.gid === orgId
+  const generation = ssoRequestGeneration
+  const requestOrgId = orgId
+
   ssoAddonSubmitting.value = true
   ssoAddonError.value = false
 
   try {
     const result = await trackModularEnableRequested({
-      orgId,
+      orgId: requestOrgId,
       addons: ['sso_rbac'],
       quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
       billingInterval: 'month',
@@ -148,7 +148,7 @@ async function requestSsoModularAddon() {
       surface: 'security_sso_gate',
     })
 
-    if (!isCurrentOrg())
+    if (generation !== ssoRequestGeneration || currentOrganization.value?.gid !== requestOrgId)
       return
 
     if (result === 'delivered') {
@@ -172,8 +172,8 @@ async function requestSsoModularAddon() {
         action: {
           label: t('retry'),
           onClick: () => {
-            // The toast outlives the failed request: never resend it for another organization.
-            if (ssoAddonError.value && isCurrentOrg())
+            // The toast outlives the failure: a later retry may have already succeeded.
+            if (ssoAddonError.value && generation === ssoRequestGeneration)
               void requestSsoModularAddon()
           },
         },
@@ -181,7 +181,7 @@ async function requestSsoModularAddon() {
     }
   }
   finally {
-    if (isCurrentOrg())
+    if (generation === ssoRequestGeneration)
       ssoAddonSubmitting.value = false
   }
 }
@@ -1130,9 +1130,9 @@ async function saveApikeyPolicy() {
 }
 
 watch(() => currentOrganization.value?.gid, () => {
+  ssoRequestGeneration += 1
   currentPlanName.value = null
   currentPlanOrgId.value = null
-  ssoAddonRequestGeneration++
   ssoAddonSubmitting.value = false
   ssoAddonRequested.value = false
   ssoAddonError.value = false
