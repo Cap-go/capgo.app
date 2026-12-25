@@ -341,4 +341,18 @@ describe('Security.vue modular SSO add-on experiment', () => {
     await flushUi()
     expect(exposures()).toEqual(expected)
   })
+
+  it('hides the paid SSO offer and records no exposure when the plan lookup fails', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    currentOrganization.value = { gid: 'org-plan-lookup-failed' }
+    mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const host = mountSecurityPage()
+    await flushUi()
+
+    // The page itself is loaded: only the paid offer needs a known plan.
+    expect(host.textContent).toContain('sso-upgrade-to-enterprise')
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).toBeNull()
+    expect(mocks.pushEvent).not.toHaveBeenCalled()
+  })
 })

@@ -97,6 +97,7 @@ const currentPlanName = ref<string | null>(null)
 // Organization currentPlanName was loaded for; unset when its plan lookup failed.
 const currentPlanOrgId = ref<string | null>(null)
 const isEnterprisePlan = computed(() => currentPlanName.value === 'Enterprise')
+const isCurrentPlanLoaded = computed(() => !!currentPlanOrgId.value && currentPlanOrgId.value === currentOrganization.value?.gid)
 
 const {
   canShowModularAddons,
@@ -1105,14 +1106,14 @@ watch(
   [
     () => currentOrganization.value?.gid,
     currentPlanName,
-    currentPlanOrgId,
+    isCurrentPlanLoaded,
     hasOrgPerm,
     isLoading,
     modularFlagsReady,
     modularVariant,
   ],
-  ([orgId, planName, planOrgId, allowed, loading, flagsReady]) => {
-    if (hideExternalPurchaseFlows || loading || planOrgId !== orgId || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
+  ([orgId, planName, planLoaded, allowed, loading, flagsReady]) => {
+    if (hideExternalPurchaseFlows || loading || !planLoaded || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
       return
     trackModularExposure({
       orgId,
@@ -1543,7 +1544,7 @@ onMounted(async () => {
               </div>
 
               <div
-                v-if="canShowModularAddons && !hideExternalPurchaseFlows"
+                v-if="canShowModularAddons && isCurrentPlanLoaded && !hideExternalPurchaseFlows"
                 data-test="security-sso-modular-addon"
                 class="rounded-lg border p-4"
                 :class="ssoAddonRequested

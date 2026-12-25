@@ -229,7 +229,8 @@ function convertKey(key: string) {
 const currentPlan = ref<Plan | undefined>(undefined)
 // Organization currentPlan was loaded for: after a switch it lags behind currentOrganization.
 const currentPlanOrgId = ref<string>()
-const isCurrentPlanLoaded = computed(() => !!currentPlanOrgId.value && currentPlanOrgId.value === currentOrganization.value?.gid)
+// A plan missing from the loaded catalog stays unknown: it could be Enterprise.
+const isCurrentPlanLoaded = computed(() => !!currentPlan.value && currentPlanOrgId.value === currentOrganization.value?.gid)
 // Computed, not a watcher: the dashboard often sizes the plan before this page
 // mounts, and a watcher without `immediate` never saw that value.
 const currentPlanSuggest = computed(() => mainStore.plans.find(plan => plan.name === main.bestPlan))
@@ -856,7 +857,12 @@ async function loadData(initial: boolean) {
     return
   }
 
-  const res = await getCurrentPlanNameOrg(orgId)
+  const res = await getCurrentPlanNameOrg(orgId).catch((error) => {
+    // The plan on screen may have just changed: stop treating it as this organization's.
+    if (currentOrganization.value?.gid === orgId)
+      currentPlanOrgId.value = undefined
+    throw error
+  })
   console.log('getCurrentPlanNameOrg', res)
   if (currentOrganization.value?.gid !== orgId) {
     // Another organization was selected meanwhile: its own load applies, except
@@ -913,7 +919,7 @@ watch(() => organizationBillingKey(currentOrganization.value), async (_key, prev
     }
   }
 
-  await loadData(false)
+  await loadData(false).catch(error => console.error('Failed to load plans data', error))
 })
 
 watchEffect(async (onCleanup) => {

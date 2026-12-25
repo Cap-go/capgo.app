@@ -177,9 +177,10 @@ afterEach(() => {
   mounted = undefined
   root.remove()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
-describe('Plans.vue modular add-ons exposure across organization switches', () => {
+describe('Plans.vue modular add-ons exposure and card visibility', () => {
   it('records nothing for an Enterprise organization selected after a non-Enterprise one', async () => {
     await mountPlans()
     expect(exposures()).toEqual([])
@@ -228,5 +229,34 @@ describe('Plans.vue modular add-ons exposure across organization switches', () =
     await answerPlan(orgB, 'Maker')
     expect(exposures()).toEqual([`${orgB}:Maker`])
     expect(card()).toBe(`${orgB}:Maker`)
+  })
+
+  it('hides the card and records nothing when the plan is missing from the loaded catalog', async () => {
+    await mountPlans()
+    await answerPlan(orgA, 'Plan missing from catalog')
+
+    expect(exposures()).toEqual([])
+    expect(card()).toBeUndefined()
+  })
+
+  it('hides the card and records nothing when the plan lookup fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
+    await mountPlans()
+
+    expect(exposures()).toEqual([])
+    expect(card()).toBeUndefined()
+  })
+
+  it('hides the card when the lookup fails after the billing state of the same organization changed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await mountPlans()
+    await answerPlan(orgA, 'Team')
+    expect(card()).toBe(`${orgA}:Team`)
+
+    mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
+    currentOrganization.value = { gid: orgA, paying: false }
+    await flushUi()
+    expect(card()).toBeUndefined()
   })
 })
