@@ -94,6 +94,8 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
 }))
 
 vi.mock('../backend/functions/_backend/private/role_bindings.ts', () => ({
+  apikeyHasActiveBindingOutsideOrgs: async () => false,
+  callerAccessExpiredSinceStart: async () => false,
   checkCallerCanGrantApikeyBindings: checkCallerCanGrantApikeyBindingsMock,
   createRoleBindingForPrincipal: createRoleBindingForPrincipalMock,
   isApikeyExpiryWidened: isApikeyExpiryWidenedMock,
@@ -650,13 +652,22 @@ describe('api key update authorization recheck', () => {
     expect(replaceApiKeyGlobalPermissionsMock).not.toHaveBeenCalled()
   })
 
-  it('answers an expires_at update with the row returned by the write transaction', async () => {
-    parseApiKeyGlobalPermissionsMock.mockReturnValue(undefined)
+  it.each([
+    ['expires_at', undefined, undefined],
+    ['expires_at and global_permissions', [], undefined],
+    ['expires_at and bindings', undefined, [{ role_name: 'org_member', scope_type: 'org', org_id: ORG_ID }]],
+  ])('answers an update of %s with the row returned by the write transaction', async (_label, globalPermissions, bindings) => {
+    checkPermissionPgMock.mockResolvedValue(true)
+    createRoleBindingForPrincipalMock.mockResolvedValue({ ok: true, data: {} })
+    parseApiKeyGlobalPermissionsMock.mockReturnValue(globalPermissions)
     getPgClientMock.mockResolvedValue({ id: 'no reads outside the transaction' })
     getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql) => {
       if (sql.includes('FOR UPDATE'))
         return { rows: [{ expires_at: null }] }
-      expect(sql).toContain('UPDATE public.apikeys')
+      if (sql.includes('pg_try_advisory_xact_lock('))
+        return { rows: [{ locked: true }] }
+      if (!sql.includes('UPDATE public.apikeys'))
+        return { rows: [] }
       return {
         rows: [{
           created_at: '2026-01-01T00:00:00.000Z',
@@ -675,7 +686,7 @@ describe('api key update authorization recheck', () => {
     const response = await app.request(new Request('http://local/', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: 41, expires_at: '2030-01-01' }),
+      body: JSON.stringify({ id: 41, expires_at: '2030-01-01', global_permissions: globalPermissions, bindings }),
     }))
 
     expect(response.status).toBe(200)

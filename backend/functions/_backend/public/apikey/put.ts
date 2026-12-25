@@ -126,6 +126,7 @@ async function lockApikeyBindings(c: Context<MiddlewareKeyVariables>, tx: ApiKey
     throw apikeyUpdateConflict(c, apikey.id)
 }
 
+/** Replaces the bindings of a key. Returns the key row when updateData changed it. */
 async function replaceApiKeyBindings(
   c: Context<MiddlewareKeyVariables>,
   auth: AuthInfo,
@@ -134,7 +135,7 @@ async function replaceApiKeyBindings(
   bindings: BindingInput[],
   globalPermissions?: string[],
   updateData?: ApiKeyUpdateData,
-) {
+): Promise<ApiKeyPublicSelectRow | null> {
   if (auth.authType !== 'jwt' || !auth.userId) {
     throw quickError(403, 'not_authorized', 'Only user sessions can update API key bindings', { requestId: c.get('requestId') })
   }
@@ -159,7 +160,8 @@ async function replaceApiKeyBindings(
       validateApiKeyGlobalPermissionsForBindings(globalPermissions, bindings, c.get('requestId'))
     }
 
-    await pgSession.transaction(async (tx) => {
+    const updatedApikey = await pgSession.transaction(async (tx) => {
+      let updatedRow: ApiKeyPublicSelectRow | null = null
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
       await lockRbacOrgs(txPgSession, affectedOrgIds)
 
@@ -204,6 +206,7 @@ async function replaceApiKeyBindings(
         if (!updated) {
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
         }
+        updatedRow = { ...updated, id: Number(updated.id) }
       }
 
       await deleteApikeyRoleBindings.run(tx, { apikeyRbacId: apikey.rbac_id })
@@ -261,6 +264,7 @@ async function replaceApiKeyBindings(
 
       if (await callerAccessExpiredSinceStart(txPgSession, affectedOrgIds, { userId: auth.userId, principalId: auth.userId }))
         throw apikeyUpdateConflict(c, apikey.id)
+      return updatedRow
     })
 
     cloudlog({
@@ -269,6 +273,7 @@ async function replaceApiKeyBindings(
       apikeyId: apikey.id,
       bindingsCount: bindings.length,
     })
+    return updatedApikey
   }
   catch (error: unknown) {
     if (getErrorStatus(error)) {
@@ -375,6 +380,7 @@ async function updateApiKeyExpiry(
   }
 }
 
+/** Replaces the global permissions of a key. Returns the key row when updateData changed it. */
 async function replaceApiKeyGlobalPermissionsForExistingBindings(
   c: Context<MiddlewareKeyVariables>,
   auth: AuthInfo,
@@ -382,7 +388,7 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
   currentBindingOrgIds: string[],
   globalPermissions: string[],
   updateData?: ApiKeyUpdateData,
-) {
+): Promise<ApiKeyPublicSelectRow | null> {
   if (auth.authType !== 'jwt' || !auth.userId) {
     throw quickError(403, 'not_authorized', 'Only user sessions can update API key permissions', { requestId: c.get('requestId') })
   }
@@ -394,17 +400,18 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
     pgClient = await getPgClient(c)
     const pgSession = getPgExecutor(pgClient)
 
-    await pgSession.transaction(async (tx) => {
+    const updatedApikey = await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
       await lockRbacOrgs(txPgSession, currentBindingOrgIds)
 
       await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { pgSession: txPgSession, userId: auth.userId })
-      if (updateData && Object.keys(updateData).length > 0) {
-        await updateLockedApikeyFields(c, auth, tx, apikey, currentBindingOrgIds, updateData)
-      }
+      const updatedRow = updateData && Object.keys(updateData).length > 0
+        ? await updateLockedApikeyFields(c, auth, tx, apikey, currentBindingOrgIds, updateData)
+        : null
 
       await assertApiKeyCanKeepOrgCreateGrant(tx, apikey.rbac_id, globalPermissions, c.get('requestId'))
       await replaceApiKeyGlobalPermissions(tx, apikey.rbac_id, globalPermissions, auth.userId)
+      return updatedRow
     })
 
     cloudlog({
@@ -413,6 +420,7 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
       apikeyId: apikey.id,
       permissionsCount: globalPermissions.length,
     })
+    return updatedApikey
   }
   catch (error: unknown) {
     if (getErrorStatus(error)) {
@@ -435,6 +443,15 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
 }
 
 export const PUBLIC_SELECT_SQL = APIKEY_PUBLIC_COLUMNS.split(', ').map(column => `"${column}"`).join(', ')
+
+/** The key row for an update that committed without changing the row itself. */
+async function loadPublicApiKey(c: Context<MiddlewareKeyVariables>, principal: RlsPrincipal, apikeyId: number, userId: string): Promise<ApiKeyPublicSelectRow> {
+  const { data, error } = await selectPublicApiKey(c, principal, apikeyId, userId)
+  if (error || !data) {
+    throw quickError(500, 'failed_to_update_apikey', 'Failed to load updated API key', { requestId: c.get('requestId'), supabaseError: error })
+  }
+  return data
+}
 
 async function selectPublicApiKey(c: Context<MiddlewareKeyVariables>, principal: RlsPrincipal, apikeyId: number, userId: string): Promise<{ data: ApiKeyPublicSelectRow | null, error: unknown }> {
   try {
@@ -633,30 +650,18 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
 
   let updatedApikey: ApiKeyPublicRow | null = null
   if (hasBindingUpdates) {
-    await replaceApiKeyBindings(c, auth, {
+    const updatedRow = await replaceApiKeyBindings(c, auth, {
       id: existingApikey.id,
       rbac_id: existingApikey.rbac_id,
     }, currentBindingOrgIds, bindings, globalPermissions, hasUpdates ? updateData : undefined)
-
-    const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, authPrincipal(c, auth), existingApikey.id, auth.userId)
-
-    if (fetchUpdatedError || !updatedData) {
-      throw quickError(500, 'failed_to_update_apikey', 'Failed to load updated API key', { requestId, supabaseError: fetchUpdatedError })
-    }
-    updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)
+    updatedApikey = toApiKeyPublicRow(updatedRow ?? await loadPublicApiKey(c, authPrincipal(c, auth), existingApikey.id, auth.userId))
   }
   else if (hasGlobalPermissionUpdates) {
-    await replaceApiKeyGlobalPermissionsForExistingBindings(c, auth, {
+    const updatedRow = await replaceApiKeyGlobalPermissionsForExistingBindings(c, auth, {
       id: existingApikey.id,
       rbac_id: existingApikey.rbac_id,
     }, currentBindingOrgIds, globalPermissions, hasUpdates ? updateData : undefined)
-
-    const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, apiKeyManagerPrincipal(c, auth), existingApikey.id, auth.userId)
-
-    if (fetchUpdatedError || !updatedData) {
-      throw quickError(500, 'failed_to_update_apikey', 'Failed to load updated API key', { requestId, supabaseError: fetchUpdatedError })
-    }
-    updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)
+    updatedApikey = toApiKeyPublicRow(updatedRow ?? await loadPublicApiKey(c, apiKeyManagerPrincipal(c, auth), existingApikey.id, auth.userId))
   }
   else if (updateData.expires_at !== undefined) {
     updatedApikey = toApiKeyPublicRow(await updateApiKeyExpiry(c, auth, {

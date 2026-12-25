@@ -102,13 +102,14 @@ async function whileUpdateWaits(
 ) {
   const pool = new Pool({ connectionString: POSTGRES_URL, max: 1 })
   const client = await pool.connect()
+  let pending: Promise<Response> | undefined
   try {
     await client.query('BEGIN')
     const { rows: [{ pid }] } = await client.query('SELECT pg_backend_pid() AS pid')
     const run: RunSql = (sql, params) => client.query(sql, params)
     await hold(run)
     let settled = false
-    const pending = update().finally(() => {
+    pending = update().finally(() => {
       settled = true
     })
     await expect.poll(async () => settled || await isBlocking(pid), { timeout: 10_000, interval: 50 }).toBe(true)
@@ -119,6 +120,50 @@ async function whileUpdateWaits(
   finally {
     client.release(true)
     await pool.end()
+    // After an error the update goes on without the transaction: let it finish.
+    await pending?.catch(() => {})
+  }
+}
+
+/** Runs request while a transaction holds the lock of the key, and fails if it has to wait for that lock. */
+async function whileKeyLockIsHeld(key: SeededKey, request: () => Promise<Response>) {
+  const pool = new Pool({ connectionString: POSTGRES_URL, max: 1 })
+  const client = await pool.connect()
+  let pending: Promise<Response> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await client.query('BEGIN')
+    await client.query('SELECT public.lock_rbac_apikey_principal(rbac_id) FROM public.apikeys WHERE id = $1', [key.id])
+    pending = request()
+    return await Promise.race([
+      pending,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('The request waited for the lock of the key')), 8000)
+      }),
+    ])
+  }
+  finally {
+    clearTimeout(timer)
+    client.release(true)
+    await pool.end()
+    await pending?.catch(() => {})
+  }
+}
+
+/**
+ * Runs a scenario where a request and a transaction of the test wait for each
+ * other. Postgres stops either of them. When it stops the one of the test, the
+ * request was not refused and the scenario starts again.
+ */
+async function untilPostgresStopsTheRequest(scenario: () => Promise<void>) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await scenario()
+    }
+    catch (error) {
+      if ((error as { code?: string }).code !== '40P01' || attempt === 5)
+        throw error
+    }
   }
 }
 
@@ -417,11 +462,9 @@ describe('PUT /apikey/:id keeps expiry updates consistent with the caller permis
     it.each(UPDATE_PATHS)('the %s update does not wait for a binding write in progress', async (_label, fields) => {
       const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
       const before = await keyState(key)
-      // Direct binding writes take the key lock first and the org lock second.
-      const response = await whileUpdateWaits(
-        run => run('SELECT public.lock_rbac_apikey_principal(rbac_id) FROM public.apikeys WHERE id = $1', [key.id]),
+      const response = await whileKeyLockIsHeld(
+        key,
         () => putKey(key, users.admin.headers, { ...fields, expires_at: daysFromNow(30).toISOString() }),
-        holdOrgLock,
       )
       expect(response.status).toBe(409)
       await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
@@ -429,18 +472,19 @@ describe('PUT /apikey/:id keeps expiry updates consistent with the caller permis
     })
 
     it.each(UPDATE_PATHS)('the %s update asks for a retry when it and another transaction wait for each other', async (_label, fields) => {
-      const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
-      const before = await keyState(key)
-      // Key deletion locks the key row first and the orgs of its bindings second.
-      // The update waits first, so Postgres stops the update and not the other one.
-      const response = await whileUpdateWaits(
-        run => run('SELECT id FROM public.apikeys WHERE id = $1 FOR UPDATE', [key.id]),
-        () => putKey(key, users.admin.headers, { ...fields, expires_at: daysFromNow(30).toISOString() }),
-        holdOrgLock,
-      )
-      expect(response.status).toBe(409)
-      await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
-      expect(await keyState(key)).toEqual(before)
+      await untilPostgresStopsTheRequest(async () => {
+        const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
+        const before = await keyState(key)
+        // Key deletion locks the key row first and the orgs of its bindings second.
+        const response = await whileUpdateWaits(
+          run => run('SELECT id FROM public.apikeys WHERE id = $1 FOR UPDATE', [key.id]),
+          () => putKey(key, users.admin.headers, { ...fields, expires_at: daysFromNow(30).toISOString() }),
+          holdOrgLock,
+        )
+        expect(response.status).toBe(409)
+        await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
+        expect(await keyState(key)).toEqual(before)
+      })
     })
 
     it.each(UPDATE_PATHS)('the %s update stops counting a role of the session user that expires while it waits', async (_label, fields) => {
@@ -501,22 +545,23 @@ describe('PUT /apikey/:id keeps expiry updates consistent with the caller permis
     })
 
     it('a deletion asks for a retry when it and an update wait for each other', async () => {
-      const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
-      const before = await keyState(key)
-      const deleteKey = () => fetch(`${BASE_URL}/apikey/${key.id}`, { method: 'DELETE', headers: users.admin.headers })
-      // Updates lock the orgs first and the key row second. The deletion waits first,
-      // so Postgres stops the deletion and not the other one.
-      const response = await whileUpdateWaits(
-        holdOrgLock,
-        deleteKey,
-        run => run('SELECT id FROM public.apikeys WHERE id = $1 FOR UPDATE', [key.id]),
-      )
-      const data = await response.json()
-      expect(response.status, JSON.stringify(data)).toBe(409)
-      expect(data).toMatchObject({ error: 'failed_to_delete_apikey' })
-      expect(await keyState(key)).toEqual(before)
-      expect(await keyBindings(key)).toEqual([{ name: 'org_member', org_id: ORG_ID }])
-      expect((await deleteKey()).status).toBe(200)
+      await untilPostgresStopsTheRequest(async () => {
+        const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
+        const before = await keyState(key)
+        const deleteKey = () => fetch(`${BASE_URL}/apikey/${key.id}`, { method: 'DELETE', headers: users.admin.headers })
+        // Updates lock the orgs first and the key row second.
+        const response = await whileUpdateWaits(
+          holdOrgLock,
+          deleteKey,
+          run => run('SELECT id FROM public.apikeys WHERE id = $1 FOR UPDATE', [key.id]),
+        )
+        const data = await response.json()
+        expect(response.status, JSON.stringify(data)).toBe(409)
+        expect(data).toMatchObject({ error: 'failed_to_delete_apikey' })
+        expect(await keyState(key)).toEqual(before)
+        expect(await keyBindings(key)).toEqual([{ name: 'org_member', org_id: ORG_ID }])
+        expect((await deleteKey()).status).toBe(200)
+      })
     })
 
     it('a binding that expires while the update waits is not counted', async () => {
