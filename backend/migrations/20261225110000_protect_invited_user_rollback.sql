@@ -12,7 +12,7 @@
 
 CREATE TABLE public.invited_user_rollbacks (
     user_id uuid PRIMARY KEY,
-    lease_token uuid DEFAULT gen_random_uuid() NOT NULL,
+    lease_token uuid DEFAULT pg_catalog.gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT pg_catalog.now() NOT NULL
 );
 
@@ -71,7 +71,7 @@ BEGIN
     IF p_claim_stale AND v_created_at < pg_catalog.now() - interval '5 minutes' THEN
         UPDATE public.invited_user_rollbacks
         SET created_at = pg_catalog.now(),
-            lease_token = gen_random_uuid()
+            lease_token = pg_catalog.gen_random_uuid()
         WHERE invited_user_rollbacks.user_id = p_user_id
             AND invited_user_rollbacks.created_at < pg_catalog.now() - interval '5 minutes'
         RETURNING invited_user_rollbacks.lease_token
@@ -102,9 +102,9 @@ BEGIN
     );
 
     INSERT INTO public.invited_user_rollbacks (user_id, lease_token, created_at)
-    VALUES (p_user_id, gen_random_uuid(), pg_catalog.now())
+    VALUES (p_user_id, pg_catalog.gen_random_uuid(), pg_catalog.now())
     ON CONFLICT (user_id) DO UPDATE
-    SET lease_token = gen_random_uuid(),
+    SET lease_token = pg_catalog.gen_random_uuid(),
         created_at = pg_catalog.now()
     RETURNING invited_user_rollbacks.lease_token
     INTO v_lease_token;
