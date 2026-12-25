@@ -469,9 +469,15 @@ function preferCurrentCatalog(freshUntil: number, plugins: ChangelogPlugin[]) {
   publishingCatalog = undefined
 }
 
+function newerCatalog(initialGeneration: number) {
+  if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now())
+    return latestCatalog.plugins
+}
+
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   let generation = 0
   const initialGeneration = catalogGeneration
+  const pending = publishingCatalog
   try {
     const result = await cachedChangelog(c, {
       path: PLUGINS_CACHE_PATH,
@@ -486,17 +492,20 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
       ownsPublication: () => generation === catalogGeneration,
       shouldCache: () => generation !== 0 && generation === catalogGeneration,
       load: async () => {
-        if (publishingCatalog && publishingCatalog.expires > Date.now())
-          return publishingCatalog.plugins
+        // The owner can finish both writes and clear its slot while our KV
+        // read is pending. Reuse its fresh result without republishing it.
+        const completed = newerCatalog(initialGeneration)
+        if (completed)
+          return completed
+        if (pending && pending.expires > Date.now())
+          return pending.plugins
         const result = await searchCatalog(c)
         generation = result.generation
         return result.plugins
       },
     })
     // A newer catalog can also win while a hit is being promoted to edge.
-    if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now())
-      return latestCatalog.plugins
-    return result
+    return newerCatalog(initialGeneration) ?? result
   }
   finally {
     if (publishingCatalog?.generation === generation)

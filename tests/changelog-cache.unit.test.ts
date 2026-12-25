@@ -143,6 +143,38 @@ describe('plugin catalog', () => {
     expect((await request()).status).toBe(200)
   })
 
+  it('reuses a catalog completed during a slow KV miss when both writes fail', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return Response.json({ total: 1, objects: [entry] })
+    }).mockImplementation(async () => new Response(null, { status: 429 }))
+    const publisher = request()
+    await started.promise
+    kv.get.mockImplementationOnce(async () => {
+      reading.resolve()
+      await resume.promise
+      return null
+    })
+    const follower = request()
+    await reading.promise
+    kv.put.mockRejectedValueOnce(new Error('KV unavailable'))
+    vi.spyOn(edge, 'set').mockImplementation(() => { throw new Error('edge unavailable') })
+    release.resolve()
+    const published = await publisher
+    resume.resolve()
+    const result = await follower
+    expect(published.status).toBe(200)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual(await published.json())
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(kv.put).toHaveBeenCalledOnce()
+  })
+
   it('reuses the completed catalog during a blocked KV publication without starting a competing write', async () => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
