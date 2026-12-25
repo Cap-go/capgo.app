@@ -46,11 +46,24 @@ export function getDependency(c: Context<MiddlewareKeyVariables>, name: unknown)
     path: '/private/changelog/dependency',
     params: { name, v: '1' },
     ttl: 60 * 60,
+    refresh: {
+      leaseMs: 12_000,
+      waitForResult: true,
+      busy: () => {
+        throw quickError(502, 'changelog_package_unavailable', 'Could not load this public npm package')
+      },
+    },
     load: async () => {
-      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}/latest`, { signal: AbortSignal.timeout(10_000) })
+      let response: Response
+      try {
+        response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}/latest`, { signal: AbortSignal.timeout(10_000) })
+      }
+      catch {
+        throw quickError(502, 'changelog_package_unavailable', 'Could not load this public npm package')
+      }
       if (!response.ok)
         throw quickError(response.status === 404 ? 404 : 502, 'changelog_package_unavailable', 'Could not load this public npm package')
-      const parsed = metadataSchema.safeParse(await response.json())
+      const parsed = metadataSchema.safeParse(await response.json().catch(() => null))
       if (!parsed.success || parsed.data.name !== name)
         throw quickError(502, 'changelog_package_invalid', 'Could not read npm package metadata')
       return { name, version: parsed.data.version, description: parsed.data.description ?? '', source: dependencySource(parsed.data) }
