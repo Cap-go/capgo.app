@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   openSupport: vi.fn(),
   pushEvent: vi.fn(),
   routerPush: vi.fn(),
-  sendEventWithStatus: vi.fn(async () => true),
+  sendEventWithStatus: vi.fn<() => Promise<'delivered' | 'denied' | 'failed'>>(async () => 'delivered'),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }))
@@ -190,7 +190,7 @@ beforeEach(() => {
   mocks.checkPermissions.mockResolvedValue(true)
   mocks.checkPermissionsWithStatus.mockResolvedValue('allowed')
   mocks.getCurrentPlanNameOrg.mockResolvedValue('Maker')
-  mocks.sendEventWithStatus.mockResolvedValue(true)
+  mocks.sendEventWithStatus.mockResolvedValue('delivered')
   currentOrganization.value = {
     gid: 'org-security-1',
     password_policy_config: null,
@@ -222,7 +222,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
         return () => {}
       }),
     }
-    mocks.sendEventWithStatus.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    mocks.sendEventWithStatus.mockResolvedValueOnce('failed').mockResolvedValueOnce('delivered')
 
     const host = mountSecurityPage()
     await flushUi()
@@ -381,6 +381,43 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(host.querySelector('[data-test="billing-access-modal"]')).toBeNull()
   })
 
+  it('shows who can manage billing when the endpoint denies the request, keeping support for an earlier unconfirmed one', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    const host = mountSecurityPage()
+    await flushUi()
+    const click = async (name: string) => {
+      host.querySelector<HTMLButtonElement>(`[data-test="${name}"]`)!.click()
+      await flushUi()
+    }
+    mocks.sendEventWithStatus.mockResolvedValueOnce('denied')
+    await click('security-sso-modular-addon-cta')
+    expect(host.querySelector('[data-test="billing-access-modal"]')).not.toBeNull()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-support"]')).toBeNull()
+    await click('billing-access-modal')
+
+    mocks.sendEventWithStatus.mockResolvedValueOnce('failed').mockResolvedValueOnce('denied')
+    await click('security-sso-modular-addon-cta')
+    await click('security-sso-modular-addon-cta')
+    expect(host.querySelector('[data-test="billing-access-modal"]')).not.toBeNull()
+    expect(mocks.toastError).toHaveBeenCalledOnce()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-support"]')).not.toBeNull()
+  })
+
+  it.each([
+    ['control', 'sso-enterprise-upgrade-description', 'modular-addons-security-sso-description'],
+    ['modular_addons', 'modular-addons-security-sso-description', 'sso-enterprise-upgrade-description'],
+  ])('describes the SSO options of the %s variant and keeps the Enterprise upgrade', async (variant, shown, hidden) => {
+    routeState.query.pricing_exp = variant
+    const host = mountSecurityPage()
+    await flushUi()
+
+    expect(host.textContent).toContain(shown)
+    expect(host.textContent).not.toContain(hidden)
+    expect(host.textContent).toContain('sso-upgrade-to-enterprise')
+  })
+
   it.each([
     ['Enterprise', []],
     ['Team', [['org-switch-b-Team', 'Team']]],
@@ -503,7 +540,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
 
   it('resends from the error toast only while that failure is on screen, for the same organization', async () => {
     routeState.query.pricing_exp = 'modular_addons'
-    mocks.sendEventWithStatus.mockResolvedValue(false)
+    mocks.sendEventWithStatus.mockResolvedValue('failed')
     const host = mountSecurityPage()
     await flushUi()
     const click = async () => {
@@ -518,7 +555,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
     await retryFromToast()
     expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(2)
 
-    mocks.sendEventWithStatus.mockResolvedValue(true)
+    mocks.sendEventWithStatus.mockResolvedValue('delivered')
     await click()
     await retryFromToast()
     expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(3)
@@ -531,7 +568,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
 
   it('does not resend from the error toast after leaving the page', async () => {
     routeState.query.pricing_exp = 'modular_addons'
-    mocks.sendEventWithStatus.mockResolvedValue(false)
+    mocks.sendEventWithStatus.mockResolvedValue('failed')
     const host = mountSecurityPage()
     await flushUi()
     host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
@@ -547,8 +584,8 @@ describe('Security.vue modular SSO add-on experiment', () => {
 
   it.each([true, false])('reports nothing when the add-on request completes after leaving the page (delivered: %s)', async (delivered) => {
     routeState.query.pricing_exp = 'modular_addons'
-    let settle!: (delivered: boolean) => void
-    mocks.sendEventWithStatus.mockImplementationOnce(() => new Promise<boolean>((done) => {
+    let settle!: (status: 'delivered' | 'denied' | 'failed') => void
+    mocks.sendEventWithStatus.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
       settle = done
     }))
     const host = mountSecurityPage()
@@ -558,7 +595,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
     mounted!.unmount()
     mounted = undefined
 
-    settle(delivered)
+    settle(delivered ? 'delivered' : 'failed')
     await flushUi()
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
     expect(mocks.toastError).not.toHaveBeenCalled()
@@ -566,8 +603,8 @@ describe('Security.vue modular SSO add-on experiment', () => {
 
   it('prevents an in-flight A1 request from clobbering A2 submitting state or confirmation after an A -> B -> A org switch', async () => {
     routeState.query.pricing_exp = 'modular_addons'
-    const pending: Array<(delivered: boolean) => void> = []
-    mocks.sendEventWithStatus.mockImplementation(() => new Promise<boolean>((resolve) => {
+    const pending: Array<(status: 'delivered' | 'denied' | 'failed') => void> = []
+    mocks.sendEventWithStatus.mockImplementation(() => new Promise<'delivered' | 'denied' | 'failed'>((resolve) => {
       pending.push(resolve)
     }))
 
@@ -596,7 +633,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.disabled).toBe(true)
 
     // A1 completes while A2 is still pending: must NOT clear A2's submitting state or fire toasts.
-    pending[0]!(false)
+    pending[0]!('failed')
     await flushUi()
     expect(host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.disabled).toBe(true)
     expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).toBeNull()
@@ -604,7 +641,7 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
 
     // A2 resolves cleanly and confirms.
-    pending[1]!(true)
+    pending[1]!('delivered')
     await flushUi()
     expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
     expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).toBeNull()
@@ -629,12 +666,12 @@ describe('Security.vue modular SSO add-on experiment', () => {
     await flushUi()
     expect(pending).toHaveLength(4)
 
-    pending[3]!(true)
+    pending[3]!('delivered')
     await flushUi()
     expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(2)
 
-    pending[2]!(false)
+    pending[2]!('failed')
     await flushUi()
     expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
     expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).toBeNull()

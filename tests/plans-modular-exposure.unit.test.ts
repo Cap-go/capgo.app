@@ -86,7 +86,7 @@ vi.mock('~/services/stripe', () => ({
   startTrialWithCard: vi.fn(),
 }))
 vi.mock('~/services/support', () => ({ openSupport: vi.fn() }))
-vi.mock('~/services/tracking', () => ({ sendEvent: vi.fn(async () => null), sendEventWithStatus: vi.fn(async () => true) }))
+vi.mock('~/services/tracking', () => ({ sendEvent: vi.fn(async () => null), sendEventWithStatus: vi.fn<() => Promise<'delivered' | 'denied' | 'failed'>>(async () => 'delivered') }))
 vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({ openDialog: vi.fn(), onDialogDismiss: vi.fn(async () => true) }) }))
 vi.mock('~/stores/main', () => ({
   useMainStore: () => ({

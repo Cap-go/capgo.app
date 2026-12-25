@@ -1,3 +1,4 @@
+import type { EventDeliveryStatus } from '~/services/tracking'
 import type {
   ModularAddonBillingInterval,
   ModularAddonKey,
@@ -15,7 +16,7 @@ export type PricingModularVariant = 'control' | 'modular_addons'
 export type PricingModularVariantSource = 'override' | 'flag' | 'fallback'
 export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom_domain_gate'
 /** `denied`: the caller cannot manage billing. `failed`: delivery could not be confirmed, can be retried. */
-export type AddonEnableRequestResult = 'delivered' | 'denied' | 'failed'
+export type AddonEnableRequestResult = EventDeliveryStatus
 
 interface PostHogFeatureFlagCallbackContext {
   errorsLoading?: boolean
@@ -248,8 +249,8 @@ export function usePricingModularExperiment() {
       current_plan: params.currentPlan,
       surface: params.surface,
     }
-    // Attribution is not part of the key: it can change between a lost request and its retry.
-    const requestKey = JSON.stringify([params.orgId, requestedTags])
+    // Neither attribution nor selection order is part of the key: both can change between a lost request and its retry.
+    const requestKey = JSON.stringify([params.orgId, { ...requestedTags, addons: [...params.addons].sort() }])
     const request = unacknowledgedRequests.get(requestKey) ?? {
       event: {
         channel: 'billing',
@@ -268,12 +269,12 @@ export function usePricingModularExperiment() {
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
     request.pending += 1
-    const delivered = await sendEventWithStatus(request.event)
+    const status = await sendEventWithStatus(request.event)
     request.pending -= 1
-    request.recorded ||= delivered
+    request.recorded ||= status === 'delivered'
     if (request.recorded && request.pending === 0)
       unacknowledgedRequests.delete(requestKey)
-    return request.recorded ? 'delivered' : 'failed'
+    return request.recorded ? 'delivered' : status
   }
 
   return {

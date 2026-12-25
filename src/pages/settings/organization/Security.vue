@@ -136,6 +136,7 @@ async function requestSsoModularAddon() {
   const generation = ssoRequestGeneration
   const requestOrgId = orgId
 
+  const hadUnconfirmedRequest = ssoAddonError.value
   ssoAddonSubmitting.value = true
   ssoAddonError.value = false
 
@@ -164,6 +165,8 @@ async function requestSsoModularAddon() {
       })
     }
     else if (result === 'denied') {
+      // An earlier attempt may have been recorded: keep its retry and support actions.
+      ssoAddonError.value = hadUnconfirmedRequest
       showBillingAccessModal.value = true
     }
     else {
@@ -1580,7 +1583,7 @@ onMounted(async () => {
                     {{ t('sso-configuration') }}
                   </h2>
                   <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                    {{ t('sso-enterprise-upgrade-description') }}
+                    {{ showSsoModularAddon ? t('modular-addons-security-sso-description') : t('sso-enterprise-upgrade-description') }}
                   </p>
                 </div>
                 <a

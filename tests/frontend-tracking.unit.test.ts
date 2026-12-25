@@ -259,21 +259,35 @@ describe('frontend analytics tracking', () => {
 
   it('reports delivery status accurately via sendEventWithStatus', async () => {
     getSessionMock.mockResolvedValue({ data: { session: null } })
-    await expect(sendEventWithStatus({ channel: 'billing', event: 'No Session' })).resolves.toBe(false)
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'No Session' })).resolves.toBe('failed')
 
     getSessionMock.mockResolvedValue({ data: { session: { access_token: 'test-access-token' } } })
     fetchMock.mockResolvedValueOnce({ ok: true })
-    await expect(sendEventWithStatus({ channel: 'billing', event: 'Delivered Event' })).resolves.toBe(true)
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Delivered Event' })).resolves.toBe('delivered')
 
     fetchMock.mockResolvedValueOnce({ ok: false, status: 403, text: vi.fn(async () => '') })
-    await expect(sendEventWithStatus({ channel: 'billing', event: 'Forbidden Event' })).resolves.toBe(false)
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Forbidden Event' })).resolves.toBe('failed')
 
     fetchMock
       .mockResolvedValueOnce({ ok: false, status: 503, text: vi.fn(async () => '') })
       .mockResolvedValueOnce({ ok: true })
-    await expect(sendEventWithStatus({ channel: 'billing', event: 'Recovered Event' })).resolves.toBe(true)
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Recovered Event' })).resolves.toBe('delivered')
 
     fetchMock.mockRejectedValue(new Error('fetch failed'))
-    await expect(sendEventWithStatus({ channel: 'billing', event: 'Offline Event' })).resolves.toBe(false)
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Offline Event' })).resolves.toBe('failed')
+  })
+
+  it.each([
+    ['the endpoint permission denial', 403, JSON.stringify({ error: 'no_permission', message: 'You cannot request paid add-ons for this organization' }), 'denied'],
+    ['another 403', 403, JSON.stringify({ error: 'forbidden' }), 'failed'],
+    ['a proxy 403 page', 403, '<html>Forbidden</html>', 'failed'],
+    ['a JSON null body', 403, 'null', 'failed'],
+    ['the same code on another status', 400, JSON.stringify({ error: 'no_permission' }), 'failed'],
+  ])('reports %s (%i) as its own status without retrying', async (_label, status, body, expected) => {
+    getSessionMock.mockResolvedValue({ data: { session: { access_token: 'test-access-token' } } })
+    fetchMock.mockResolvedValue({ ok: false, status, text: async () => body })
+
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'pricing_addon_enable_requested' })).resolves.toBe(expected)
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 })

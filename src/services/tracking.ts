@@ -68,15 +68,30 @@ interface TrackOptions {
   timestamp?: number | Date
 }
 
+/** `denied`: the endpoint refused the caller. `failed`: delivery could not be confirmed. */
+export type EventDeliveryStatus = 'delivered' | 'denied' | 'failed'
+
+/** A 403 can also come from a proxy: only the endpoint's own error code is a permission denial. */
+function isPermissionDenial(status: number, body: string): boolean {
+  if (status !== 403)
+    return false
+  try {
+    return (JSON.parse(body) as { error?: unknown } | null)?.error === 'no_permission'
+  }
+  catch {
+    return false
+  }
+}
+
 /**
  * Sends an event to the first-party `/private/events` endpoint and reports
- * whether the backend acknowledged persistence with an HTTP 2xx response.
+ * `delivered` only when the backend acknowledged persistence with an HTTP 2xx response.
  */
-export async function sendEventWithStatus(payload: TrackOptions): Promise<boolean> {
+export async function sendEventWithStatus(payload: TrackOptions): Promise<EventDeliveryStatus> {
   try {
     const { data: currentSession } = await useConsole().auth.getSession()
     if (!currentSession.session)
-      return false
+      return 'failed'
 
     const currentJwt = currentSession.session.access_token
     const clientEventId = payload.client_event_id ?? crypto.randomUUID()
@@ -105,16 +120,16 @@ export async function sendEventWithStatus(payload: TrackOptions): Promise<boolea
         })
 
         if (response.ok)
-          return true
+          return 'delivered'
 
         // Consume response to avoid memory leaks, but don't throw on errors
-        await response.text().catch(() => {})
+        const errorBody = await response.text().catch(() => '')
         // Retry on server errors (5xx)
         if (response.status >= 500 && attempt < 2) {
           continue
         }
 
-        return false
+        return isPermissionDenial(response.status, errorBody) ? 'denied' : 'failed'
       }
       catch (error) {
         // If it's a timeout or network error and we have retries left, continue
@@ -122,7 +137,7 @@ export async function sendEventWithStatus(payload: TrackOptions): Promise<boolea
           continue
         }
         // Last attempt failed
-        return false
+        return 'failed'
       }
       finally {
         clearTimeout(timeoutId)
@@ -131,10 +146,10 @@ export async function sendEventWithStatus(payload: TrackOptions): Promise<boolea
       }
     }
 
-    return false
+    return 'failed'
   }
   catch {
-    return false
+    return 'failed'
   }
 }
 

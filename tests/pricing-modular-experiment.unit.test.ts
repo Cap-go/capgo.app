@@ -20,7 +20,7 @@ const {
   isNativeMock: vi.fn(() => false),
   openSupportMock: vi.fn(),
   pushEventMock: vi.fn(),
-  sendEventWithStatusMock: vi.fn(async () => true),
+  sendEventWithStatusMock: vi.fn<() => Promise<'delivered' | 'denied' | 'failed'>>(async () => 'delivered'),
   toastErrorMock: vi.fn(),
   toastSuccessMock: vi.fn(),
 }))
@@ -113,7 +113,7 @@ beforeEach(() => {
   openSupportMock.mockReset()
   pushEventMock.mockReset()
   sendEventWithStatusMock.mockReset()
-  sendEventWithStatusMock.mockResolvedValue(true)
+  sendEventWithStatusMock.mockResolvedValue('delivered')
   toastErrorMock.mockReset()
   toastSuccessMock.mockReset()
   for (const key of Object.keys(routeState.query))
@@ -485,7 +485,7 @@ describe('usePricingModularExperiment', () => {
       },
     })
 
-    sendEventWithStatusMock.mockResolvedValueOnce(false)
+    sendEventWithStatusMock.mockResolvedValueOnce('failed')
     const failedDelivery = await api.trackEnableRequested({
       orgId: 'org-123',
       addons: ['sso_rbac'],
@@ -509,7 +509,7 @@ describe('usePricingModularExperiment', () => {
       currentPlan: 'Team',
       surface: 'plans_page',
     })
-    sendEventWithStatusMock.mockResolvedValueOnce(false)
+    sendEventWithStatusMock.mockResolvedValueOnce('failed')
     await request('month')
     await request('year')
     await request('month')
@@ -540,7 +540,7 @@ describe('usePricingModularExperiment', () => {
       currentPlan: 'Team',
       surface: 'plans_page',
     })
-    sendEventWithStatusMock.mockResolvedValueOnce(false)
+    sendEventWithStatusMock.mockResolvedValueOnce('failed')
     await request()
     delete routeState.query.pricing_exp
     await nextTick()
@@ -552,9 +552,49 @@ describe('usePricingModularExperiment', () => {
     unmount()
   })
 
+  it('retries the same event when the same add-ons were selected again in another order', async () => {
+    const { api, unmount } = await mountExperiment()
+    const request = (addons: ('sso_rbac' | 'compliance_legal')[]) => api.trackEnableRequested({
+      orgId: 'org-123',
+      addons,
+      quote: calculateModularAddonsQuote(addons, 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Team',
+      surface: 'plans_page',
+    })
+    sendEventWithStatusMock.mockResolvedValueOnce('failed')
+    await request(['sso_rbac', 'compliance_legal'])
+    await request(['compliance_legal', 'sso_rbac'])
+
+    const [lost, retried] = sendEventWithStatusMock.mock.calls as unknown as [unknown][]
+    expect(retried).toEqual(lost)
+    unmount()
+  })
+
+  it('reports a denial by the endpoint as denied and still retries the same event later', async () => {
+    const { api, unmount } = await mountExperiment()
+    const request = () => api.trackEnableRequested({
+      orgId: 'org-123',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Team',
+      surface: 'plans_page',
+    })
+    sendEventWithStatusMock.mockResolvedValueOnce('failed').mockResolvedValueOnce('denied')
+    await expect(request()).resolves.toBe('failed')
+    await expect(request()).resolves.toBe('denied')
+    await expect(request()).resolves.toBe('delivered')
+
+    const [lost, denied, retried] = sendEventWithStatusMock.mock.calls as unknown as [unknown][]
+    expect(denied).toEqual(lost)
+    expect(retried).toEqual(lost)
+    unmount()
+  })
+
   it('keeps one identity for overlapping identical requests until all of them settled', async () => {
-    const settle: Array<(delivered: boolean) => void> = []
-    sendEventWithStatusMock.mockImplementation(() => new Promise<boolean>(done => settle.push(done)))
+    const settle: Array<(status: 'delivered' | 'denied' | 'failed') => void> = []
+    sendEventWithStatusMock.mockImplementation(() => new Promise<'delivered' | 'denied' | 'failed'>(done => settle.push(done)))
     const { api, unmount } = await mountExperiment()
     const request = () => api.trackEnableRequested({
       orgId: 'org-123',
@@ -569,7 +609,7 @@ describe('usePricingModularExperiment', () => {
     const first = request()
     const second = request()
     await flushPromises()
-    settle[0](true)
+    settle[0]('delivered')
     await expect(first).resolves.toBe('delivered')
 
     // The first acknowledgement must not take the identity away from the second call.
@@ -578,15 +618,15 @@ describe('usePricingModularExperiment', () => {
     expect(new Set(ids()).size).toBe(1)
 
     // The same event is already recorded, so a lost acknowledgement is not a failure.
-    settle[1](false)
+    settle[1]('failed')
     await expect(second).resolves.toBe('delivered')
-    settle[2](true)
+    settle[2]('delivered')
     await expect(third).resolves.toBe('delivered')
 
     const next = request()
     await flushPromises()
     expect(ids()[3]).not.toBe(ids()[0])
-    settle[3](true)
+    settle[3]('delivered')
     await next
     unmount()
   })
@@ -710,8 +750,8 @@ describe('ModularAddonsCard', () => {
   })
 
   it('ignores a late yearly completion when initialInterval changes to monthly while the request is in flight', async () => {
-    let acknowledgeYearly!: (delivered: boolean) => void
-    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<boolean>((done) => {
+    let acknowledgeYearly!: (status: 'delivered' | 'denied' | 'failed') => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
       acknowledgeYearly = done
     }))
     const card = await mountCard('year')
@@ -727,7 +767,7 @@ describe('ModularAddonsCard', () => {
     expect(card.find('modular-addons-final-total')?.textContent).toContain('$99')
     expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(false)
 
-    acknowledgeYearly(true)
+    acknowledgeYearly('delivered')
     await flushPromises()
 
     expect(card.find('modular-addons-requested')).toBeNull()
@@ -739,8 +779,8 @@ describe('ModularAddonsCard', () => {
   })
 
   it('prevents an in-flight A1 request from clobbering A2 submitting state or confirmation after an A -> B -> A org switch', async () => {
-    const pending: Array<(delivered: boolean) => void> = []
-    sendEventWithStatusMock.mockImplementation(() => new Promise<boolean>((done) => {
+    const pending: Array<(status: 'delivered' | 'denied' | 'failed') => void> = []
+    sendEventWithStatusMock.mockImplementation(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
       pending.push(done)
     }))
 
@@ -763,7 +803,7 @@ describe('ModularAddonsCard', () => {
     expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
 
     // A1 fails while A2 is still in flight: must NOT clear A2's submitting state or fire an error toast.
-    pending[0]!(false)
+    pending[0]!('failed')
     await flushPromises()
     expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
     expect(card.find('modular-addons-requested')).toBeNull()
@@ -771,7 +811,7 @@ describe('ModularAddonsCard', () => {
     expect(toastSuccessMock).not.toHaveBeenCalled()
 
     // A2 succeeds -> confirms cleanly.
-    pending[1]!(true)
+    pending[1]!('delivered')
     await flushPromises()
     expect(card.find('modular-addons-requested')?.textContent).toContain('$99')
     expect(toastSuccessMock).toHaveBeenCalledTimes(1)
@@ -790,12 +830,12 @@ describe('ModularAddonsCard', () => {
     await card.submit()
     expect(pending).toHaveLength(4)
 
-    pending[3]!(true)
+    pending[3]!('delivered')
     await flushPromises()
     expect(card.find('modular-addons-requested')?.textContent).toContain('$99')
     expect(toastSuccessMock).toHaveBeenCalledTimes(2)
 
-    pending[2]!(false)
+    pending[2]!('failed')
     await flushPromises()
     expect(card.find('modular-addons-requested')?.textContent).toContain('$99')
     expect(toastErrorMock).not.toHaveBeenCalled()
@@ -803,7 +843,7 @@ describe('ModularAddonsCard', () => {
   })
 
   it('does not send the request again from the old error toast once a retry succeeded', async () => {
-    sendEventWithStatusMock.mockResolvedValueOnce(false)
+    sendEventWithStatusMock.mockResolvedValueOnce('failed')
     const card = await mountCard()
     await card.selectSso()
     await card.submit()
@@ -817,8 +857,28 @@ describe('ModularAddonsCard', () => {
     card.unmount()
   })
 
+  it('asks for billing access when the endpoint denies the request, keeping support for an earlier unconfirmed one', async () => {
+    const card = await mountCard()
+    await card.selectSso()
+    sendEventWithStatusMock.mockResolvedValueOnce('denied')
+    await card.submit()
+    expect(card.onBillingAccessRequired).toHaveBeenCalledOnce()
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(card.find('modular-addons-support')).toBeNull()
+
+    // The unconfirmed attempt may have been recorded: the denial of its retry must not hide that.
+    sendEventWithStatusMock.mockResolvedValueOnce('failed').mockResolvedValueOnce('denied')
+    await card.submit()
+    await card.submit()
+    expect(card.onBillingAccessRequired).toHaveBeenCalledTimes(2)
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    expect(card.find('modular-addons-requested')).toBeNull()
+    expect(card.find('modular-addons-support')).not.toBeNull()
+    card.unmount()
+  })
+
   it('does not resend from the error toast after the card unmounted', async () => {
-    sendEventWithStatusMock.mockResolvedValue(false)
+    sendEventWithStatusMock.mockResolvedValue('failed')
     const card = await mountCard()
     await card.selectSso()
     await card.submit()
@@ -832,8 +892,8 @@ describe('ModularAddonsCard', () => {
   })
 
   it.each([true, false])('reports nothing when the request completes after the card unmounted (delivered: %s)', async (delivered) => {
-    let settle!: (delivered: boolean) => void
-    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<boolean>((done) => {
+    let settle!: (status: 'delivered' | 'denied' | 'failed') => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
       settle = done
     }))
     const card = await mountCard()
@@ -841,7 +901,7 @@ describe('ModularAddonsCard', () => {
     await card.submit()
     card.unmount()
 
-    settle(delivered)
+    settle(delivered ? 'delivered' : 'failed')
     await flushPromises()
     expect(toastSuccessMock).not.toHaveBeenCalled()
     expect(toastErrorMock).not.toHaveBeenCalled()
@@ -978,7 +1038,7 @@ describe('ModularAddonsCard', () => {
 
   it('does not confirm on failed delivery, shows only a toast, keeps retry and support as buttons, and confirms when retry succeeds', async () => {
     routeState.query.pricing_exp = 'modular_addons'
-    sendEventWithStatusMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    sendEventWithStatusMock.mockResolvedValueOnce('failed').mockResolvedValueOnce('delivered')
 
     const root = document.createElement('div')
     document.body.appendChild(root)

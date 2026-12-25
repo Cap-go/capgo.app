@@ -192,6 +192,7 @@ async function requestEnableAddons() {
   const requestedInterval = billingInterval.value
   const requestedQuote = quote.value
 
+  const hadUnconfirmedRequest = submitError.value
   submitting.value = true
   submitError.value = false
 
@@ -223,6 +224,8 @@ async function requestEnableAddons() {
       })
     }
     else if (result === 'denied') {
+      // An earlier attempt may have been recorded: keep its retry and support actions.
+      submitError.value = hadUnconfirmedRequest
       emit('billingAccessRequired')
     }
     else {

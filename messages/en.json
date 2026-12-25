@@ -5235,6 +5235,7 @@
   "modular-addons-chat-support": "Chat with support",
   "modular-addons-edit-selection": "Edit selection",
   "modular-addons-security-sso-alt-prompt": "Or add {addon} ({price}) on your current plan",
+  "modular-addons-security-sso-description": "SAML 2.0 Single Sign-On is included in the Enterprise plan. You can also request it as an add-on on your current plan.",
   "modular-addons-security-sso-cta": "Add SSO add-on ({price})",
   "modular-addon-bundle-security-delivery": "Security & Delivery Bundle",
   "modular-addon-bundle-enterprise-all-in": "Enterprise All-In Bundle",
