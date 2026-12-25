@@ -3,6 +3,7 @@
 import type { App } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
+import { resetPricingModularExposureSession } from '../src/composables/usePricingModularExperiment.ts'
 import PlansPage from '../src/pages/settings/organization/Plans.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -158,6 +159,7 @@ const card = () => root.querySelector('[data-test="modular-card"]')?.textContent
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetPricingModularExposureSession()
   // Auto-imported in the page; the unit config has no auto-import plugin.
   vi.stubGlobal('useDisplayStore', () => ({ NavTitle: '' }))
   vi.spyOn(console, 'log').mockImplementation(() => {})

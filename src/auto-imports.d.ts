@@ -123,6 +123,7 @@ declare global {
   const refManualReset: typeof import('@vueuse/core').refManualReset
   const refThrottled: typeof import('@vueuse/core').refThrottled
   const refWithControl: typeof import('@vueuse/core').refWithControl
+  const resetPricingModularExposureSession: typeof import('./composables/usePricingModularExperiment').resetPricingModularExposureSession
   const resolveComponent: typeof import('vue').resolveComponent
   const resolveRef: typeof import('@vueuse/core').resolveRef
   const resolveUnref: typeof import('@vueuse/core').resolveUnref
@@ -563,6 +564,7 @@ declare module 'vue' {
     readonly refManualReset: UnwrapRef<typeof import('@vueuse/core')['refManualReset']>
     readonly refThrottled: UnwrapRef<typeof import('@vueuse/core')['refThrottled']>
     readonly refWithControl: UnwrapRef<typeof import('@vueuse/core')['refWithControl']>
+    readonly resetPricingModularExposureSession: UnwrapRef<typeof import('./composables/usePricingModularExperiment')['resetPricingModularExposureSession']>
     readonly resolveComponent: UnwrapRef<typeof import('vue')['resolveComponent']>
     readonly roleHasOrgRank: UnwrapRef<typeof import('./stores/organization')['roleHasOrgRank']>
     readonly selectImpact: UnwrapRef<typeof import('./composables/useChannelChangeConfirm')['selectImpact']>

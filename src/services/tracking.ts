@@ -83,6 +83,58 @@ function isPermissionDenial(status: number, body: string): boolean {
   }
 }
 
+type EventAttemptOutcome = EventDeliveryStatus | 'retry'
+
+function isRetryableNetworkError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.message.includes('fetch'))
+}
+
+async function sendEventAttempt(
+  currentJwt: string,
+  body: string,
+  bodySize: number,
+  canRetry: boolean,
+): Promise<EventAttemptOutcome> {
+  // Browsers reject keepalive requests once their in-flight bodies exceed 64 KiB.
+  const keepalive = reserveKeepalive(bodySize)
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), 10000)
+
+  try {
+    // 10 second timeout using AbortSignal
+    const response = await fetch(`${getConsoleApiHost()}/private/events`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${currentJwt}`,
+        'Content-Type': 'application/json',
+      },
+      body,
+      keepalive,
+      signal: controller.signal,
+    })
+
+    if (response.ok)
+      return 'delivered'
+
+    // Consume response to avoid memory leaks, but don't throw on errors
+    const errorBody = await response.text().catch(() => '')
+    // Retry on server errors (5xx)
+    if (response.status >= 500 && canRetry)
+      return 'retry'
+
+    return isPermissionDenial(response.status, errorBody) ? 'denied' : 'failed'
+  }
+  catch (error) {
+    // If it's a timeout or network error and we have retries left, retry
+    return canRetry && isRetryableNetworkError(error) ? 'retry' : 'failed'
+  }
+  finally {
+    clearTimeout(timeoutId)
+    if (keepalive)
+      releaseKeepalive(bodySize)
+  }
+}
+
 /**
  * Sends an event to the first-party `/private/events` endpoint and reports
  * `delivered` only when the backend acknowledged persistence with an HTTP 2xx response.
@@ -99,51 +151,17 @@ export async function sendEventWithStatus(payload: TrackOptions): Promise<EventD
     const body = JSON.stringify({ ...payload, client_event_id: clientEventId, timestamp })
     const bodySize = new TextEncoder().encode(body).byteLength
 
+    let hadAmbiguousAttempt = false
     // Implement retry logic (3 attempts)
     for (let attempt = 0; attempt < 3; attempt++) {
-      // Browsers reject keepalive requests once their in-flight bodies exceed 64 KiB.
-      const keepalive = reserveKeepalive(bodySize)
-      const controller = new AbortController()
-      const timeoutId = setTimeout(() => controller.abort(), 10000)
-
-      try {
-        // 10 second timeout using AbortSignal
-        const response = await fetch(`${getConsoleApiHost()}/private/events`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${currentJwt}`,
-            'Content-Type': 'application/json',
-          },
-          body,
-          keepalive,
-          signal: controller.signal,
-        })
-
-        if (response.ok)
-          return 'delivered'
-
-        // Consume response to avoid memory leaks, but don't throw on errors
-        const errorBody = await response.text().catch(() => '')
-        // Retry on server errors (5xx)
-        if (response.status >= 500 && attempt < 2) {
-          continue
-        }
-
-        return isPermissionDenial(response.status, errorBody) ? 'denied' : 'failed'
+      const outcome = await sendEventAttempt(currentJwt, body, bodySize, attempt < 2)
+      if (outcome === 'retry') {
+        hadAmbiguousAttempt = true
+        continue
       }
-      catch (error) {
-        // If it's a timeout or network error and we have retries left, continue
-        if (attempt < 2 && (error instanceof Error && (error.name === 'AbortError' || error.message.includes('fetch')))) {
-          continue
-        }
-        // Last attempt failed
+      if (outcome === 'denied' && hadAmbiguousAttempt)
         return 'failed'
-      }
-      finally {
-        clearTimeout(timeoutId)
-        if (keepalive)
-          releaseKeepalive(bodySize)
-      }
+      return outcome
     }
 
     return 'failed'

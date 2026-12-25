@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, ref, watch } from 'vue'
 import ModularAddonsCard from '../src/components/billing/ModularAddonsCard.vue'
+import { resetPricingModularExposureSession } from '../src/composables/usePricingModularExperiment.ts'
 import { calculateModularAddonsQuote } from '../src/utils/modularAddonsCatalog.ts'
 
 const {
@@ -120,6 +121,7 @@ beforeEach(() => {
     delete routeState.query[key]
   delete (globalThis as Record<string, unknown>).posthog
   globalThis.sessionStorage?.clear?.()
+  resetPricingModularExposureSession()
 })
 
 afterEach(() => {
@@ -523,6 +525,34 @@ describe('usePricingModularExperiment', () => {
     // Once acknowledged, asking again is a new request.
     expect(repeated.client_event_id).not.toBe(lost.client_event_id)
     unmount()
+  })
+
+  it('reuses the same client_event_id across composable remounts after an unacknowledged attempt', async () => {
+    const firstMount = await mountExperiment()
+    const params = {
+      orgId: 'org-remount',
+      addons: ['sso_rbac'] as const,
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month' as const,
+      currentPlan: 'Team',
+      surface: 'plans_page' as const,
+    }
+
+    sendEventWithStatusMock.mockResolvedValueOnce('failed')
+    await expect(firstMount.api.trackEnableRequested(params)).resolves.toBe('failed')
+    firstMount.unmount()
+
+    const secondMount = await mountExperiment()
+    await expect(secondMount.api.trackEnableRequested(params)).resolves.toBe('delivered')
+    await expect(secondMount.api.trackEnableRequested(params)).resolves.toBe('delivered')
+
+    const [lost, retried, repeated] = (sendEventWithStatusMock.mock.calls as unknown as [{ client_event_id: string, timestamp: number }][])
+      .map(([event]) => event)
+    expect(retried.client_event_id).toBe(lost.client_event_id)
+    expect(retried.timestamp).toBe(lost.timestamp)
+    // Once acknowledged, a later request starts a fresh event identity.
+    expect(repeated.client_event_id).not.toBe(lost.client_event_id)
+    secondMount.unmount()
   })
 
   it('retries the same event, attribution included, after the ?pricing_exp override is removed', async () => {

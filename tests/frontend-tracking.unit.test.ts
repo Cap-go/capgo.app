@@ -290,4 +290,32 @@ describe('frontend analytics tracking', () => {
     await expect(sendEventWithStatus({ channel: 'billing', event: 'pricing_addon_enable_requested' })).resolves.toBe(expected)
     expect(fetchMock).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    ['a network error', () => fetchMock.mockRejectedValueOnce(new Error('fetch failed'))],
+    ['a 5xx response', () => fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: async () => '' })],
+  ])('reports failed instead of denied when %s precedes a 403 no_permission retry', async (_label, setupFirstAttempt) => {
+    getSessionMock.mockResolvedValue({ data: { session: { access_token: 'test-access-token' } } })
+    setupFirstAttempt()
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      text: async () => JSON.stringify({ error: 'no_permission' }),
+    })
+
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'pricing_addon_enable_requested' })).resolves.toBe('failed')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports denied when the first attempt directly returns 403 no_permission', async () => {
+    getSessionMock.mockResolvedValue({ data: { session: { access_token: 'test-access-token' } } })
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      text: async () => JSON.stringify({ error: 'no_permission' }),
+    })
+
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'pricing_addon_enable_requested' })).resolves.toBe('denied')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
 })

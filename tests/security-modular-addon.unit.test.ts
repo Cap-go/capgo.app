@@ -3,6 +3,7 @@
 import type { App } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
+import { resetPricingModularExposureSession } from '../src/composables/usePricingModularExperiment.ts'
 import SecurityPage from '../src/pages/settings/organization/Security.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -201,6 +202,7 @@ beforeEach(() => {
     delete routeState.query[key]
   delete (globalThis as Record<string, unknown>).posthog
   globalThis.sessionStorage?.clear?.()
+  resetPricingModularExposureSession()
 })
 
 afterEach(() => {

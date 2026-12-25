@@ -39,7 +39,21 @@ const FEATURE_FLAG_KEY = 'pricing-modular-addons-exp'
 const QUERY_OVERRIDE_PARAM = 'pricing_exp'
 const SESSION_EXPOSURE_PREFIX = 'capgo:pricing_modular_exp_exposed:'
 
+interface PendingAddonRequest {
+  event: Parameters<typeof sendEventWithStatus>[0]
+  /** Identical calls in flight: they send the same event. */
+  pending: number
+  recorded: boolean
+}
+
 const exposedSessionKeys = new Set<string>()
+/** Requests without an acknowledgement: they may still be recorded, so a retry must be the same event. */
+const unacknowledgedRequests = new Map<string, PendingAddonRequest>()
+
+export function resetPricingModularExposureSession() {
+  exposedSessionKeys.clear()
+  unacknowledgedRequests.clear()
+}
 
 function getPostHogClient(): PostHogFeatureFlagClient | undefined {
   return (globalThis as typeof globalThis & { posthog?: PostHogFeatureFlagClient }).posthog
@@ -215,14 +229,6 @@ export function usePricingModularExperiment() {
       variant_source: variantSource.value,
     })
   }
-
-  /** Requests without an acknowledgement: they may still be recorded, so a retry must be the same event. */
-  const unacknowledgedRequests = new Map<string, {
-    event: Parameters<typeof sendEventWithStatus>[0]
-    /** Identical calls in flight: they send the same event. */
-    pending: number
-    recorded: boolean
-  }>()
 
   async function trackEnableRequested(params: {
     orgId: string
