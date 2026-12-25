@@ -5,7 +5,7 @@ import type { PgClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { createRoleBindingBatchCache, createRoleBindingForPrincipal, isApikeyExpiryWidened, lockRbacOrgs, prefetchRolesForBindings, roleBindingGrantKey } from '../../private/role_bindings.ts'
+import { checkCallerCanGrantApikeyBindings, createRoleBindingBatchCache, createRoleBindingForPrincipal, isApikeyExpiryWidened, lockRbacOrgs, prefetchRolesForBindings, roleBindingGrantKey } from '../../private/role_bindings.ts'
 import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
@@ -250,6 +250,84 @@ async function replaceApiKeyBindings(
   }
 }
 
+/**
+ * Updates name / expires_at of a key whose bindings stay as they are. The key
+ * row is locked before expires_at is compared, and an update that extends or
+ * clears it needs the caller to be able to grant every binding of the key.
+ * The caller must already hold the advisory locks of lockedOrgIds.
+ */
+async function updateLockedApikeyFields(
+  c: Context<MiddlewareKeyVariables>,
+  auth: AuthInfo,
+  tx: Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0],
+  apikey: { id: number, rbac_id: string },
+  lockedOrgIds: string[],
+  updateData: ApiKeyUpdateData,
+) {
+  const requestId = c.get('requestId')
+  const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: apikey.id, userId: auth.userId })
+  if (!lockedApikey) {
+    throw quickError(404, 'api_key_not_found_or_access_denied', 'API key not found or access denied', { requestId, apikeyId: apikey.id })
+  }
+
+  const updateExpiresAt = updateData.expires_at !== undefined
+  if (isApikeyExpiryWidened(lockedApikey.expires_at, updateData.expires_at, updateExpiresAt)) {
+    const principalId = auth.authType === 'apikey' ? auth.apikey?.rbac_id : auth.userId
+    if (!principalId) {
+      throw quickError(403, 'not_authorized', 'API key is missing RBAC bindings', { requestId })
+    }
+    const result = await checkCallerCanGrantApikeyBindings(
+      tx as unknown as ReturnType<typeof getPgExecutor>,
+      apikey.rbac_id,
+      lockedOrgIds,
+      { userId: auth.userId, authType: auth.authType, principalId, callerApikey: getRequestApikeyString(c) },
+    )
+    if (!result.ok) {
+      throw quickError(result.status, 'binding_failed', result.error, { requestId, apikeyId: apikey.id })
+    }
+  }
+
+  const updated = await updateOwnedApikeyFields.run(tx, {
+    name: updateData.name ?? null,
+    updateExpiresAt,
+    expiresAt: updateData.expires_at ?? null,
+    apikeyId: apikey.id,
+    userId: auth.userId,
+  })
+  if (!updated) {
+    throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId, apikeyId: apikey.id })
+  }
+}
+
+/** Updates expires_at (and name when given) of a key without touching its bindings or permissions. */
+async function updateApiKeyExpiry(
+  c: Context<MiddlewareKeyVariables>,
+  auth: AuthInfo,
+  apikey: { id: number, rbac_id: string },
+  currentBindingOrgIds: string[],
+  updateData: ApiKeyUpdateData,
+) {
+  let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
+  try {
+    pgClient = await getPgClient(c)
+    await getPgExecutor(pgClient).transaction(async (tx) => {
+      await lockRbacOrgs(tx as unknown as ReturnType<typeof getPgExecutor>, currentBindingOrgIds)
+      await updateLockedApikeyFields(c, auth, tx, apikey, currentBindingOrgIds, updateData)
+    })
+  }
+  catch (error: unknown) {
+    if (getErrorStatus(error)) {
+      throw error
+    }
+    throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id }, error)
+  }
+  finally {
+    if (pgClient) {
+      await closeClient(c, pgClient)
+    }
+  }
+}
+
 async function replaceApiKeyGlobalPermissionsForExistingBindings(
   c: Context<MiddlewareKeyVariables>,
   auth: AuthInfo,
@@ -275,17 +353,7 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
 
       await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { pgSession: txPgSession, userId: auth.userId })
       if (updateData && Object.keys(updateData).length > 0) {
-        const updated = await updateOwnedApikeyFields.run(tx, {
-          name: updateData.name ?? null,
-          updateExpiresAt: updateData.expires_at !== undefined,
-          expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
-          apikeyId: apikey.id,
-          userId: auth.userId,
-        })
-
-        if (!updated) {
-          throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
-        }
+        await updateLockedApikeyFields(c, auth, tx, apikey, currentBindingOrgIds, updateData)
       }
 
       await assertApiKeyCanKeepOrgCreateGrant(tx, apikey.rbac_id, globalPermissions, c.get('requestId'))
@@ -541,6 +609,19 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
       throw quickError(500, 'failed_to_update_apikey', 'Failed to load updated API key', { requestId, supabaseError: fetchUpdatedError })
     }
     updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)
+  }
+  else if (updateData.expires_at !== undefined) {
+    await updateApiKeyExpiry(c, auth, {
+      id: existingApikey.id,
+      rbac_id: existingApikey.rbac_id,
+    }, currentBindingOrgIds, updateData)
+
+    const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, apiKeyManagerPrincipal(c, auth), existingApikey.id, auth.userId)
+
+    if (fetchUpdatedError || !updatedData) {
+      throw quickError(500, 'failed_to_update_apikey', 'Failed to load updated API key', { requestId, supabaseError: fetchUpdatedError })
+    }
+    updatedApikey = toApiKeyPublicRow(updatedData)
   }
   else if (hasUpdates) {
     // Use the fetched ID to ensure we update the correct record

@@ -110,6 +110,11 @@ export function roleById(roleId: string) {
   return rolesFull.extend(where`${rolesFull.$id} = ${roleId}`, limit(1))
 }
 
+/** The roles with these ids. */
+export function rolesByIds(roleIds: string[]) {
+  return rolesFull.extend(where`${rolesFull.$id} = ANY(${roleIds})`)
+}
+
 /** The org-scoped role named `name`. */
 export function orgRoleByName(name: string) {
   return rolesFull.extend(where`${rolesFull.$name} = ${name}`, where`${rolesFull.$scope_type} = ${'org'}`, limit(1))
@@ -130,6 +135,15 @@ export function assignableRoles() {
 /** The role binding with this id. */
 export function roleBindingById(bindingId: string) {
   return roleBindingsRef.extend(where`${roleBindingsRef.$id} = ${bindingId}`, limit(1))
+}
+
+/** Every unexpired binding of the API key (any org, any scope). */
+export function activeApikeyRoleBindings(apikeyRbacId: string) {
+  return roleBindingsRef.extend(
+    where`${roleBindingsRef.$principal_type} = ${'apikey'}`,
+    where`${roleBindingsRef.$principal_id} = ${apikeyRbacId}`,
+    where`(${roleBindingsRef.$expires_at} IS NULL OR ${roleBindingsRef.$expires_at} > now())`,
+  )
 }
 
 /** An unexpired direct binding of the user in the org (any scope). */

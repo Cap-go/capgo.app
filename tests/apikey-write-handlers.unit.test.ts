@@ -6,6 +6,7 @@ const {
   assertApiKeyManagerCanAssignBindingsMock,
   assertCanKeepOrgCreateMock,
   assertExpirationMatchesOrgPoliciesMock,
+  checkCallerCanGrantApikeyBindingsMock,
   checkPermissionMock,
   checkPermissionPgMock,
   closeClientMock,
@@ -14,6 +15,7 @@ const {
   getApiKeyBindingOrgIdsMock,
   getPgExecutorMock,
   getPgClientMock,
+  isApikeyExpiryWidenedMock,
   lockRbacOrgsMock,
   parseApiKeyGlobalPermissionsMock,
   partitionOrgIdsByBillingMock,
@@ -30,6 +32,7 @@ const {
   assertApiKeyManagerCanAssignBindingsMock: vi.fn(),
   assertCanKeepOrgCreateMock: vi.fn(),
   assertExpirationMatchesOrgPoliciesMock: vi.fn(),
+  checkCallerCanGrantApikeyBindingsMock: vi.fn(),
   checkPermissionMock: vi.fn(),
   checkPermissionPgMock: vi.fn(),
   closeClientMock: vi.fn(),
@@ -38,6 +41,7 @@ const {
   getApiKeyBindingOrgIdsMock: vi.fn(),
   getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
+  isApikeyExpiryWidenedMock: vi.fn(() => false),
   lockRbacOrgsMock: vi.fn(),
   parseApiKeyGlobalPermissionsMock: vi.fn(),
   partitionOrgIdsByBillingMock: vi.fn(),
@@ -90,7 +94,9 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
 }))
 
 vi.mock('../backend/functions/_backend/private/role_bindings.ts', () => ({
+  checkCallerCanGrantApikeyBindings: checkCallerCanGrantApikeyBindingsMock,
   createRoleBindingForPrincipal: createRoleBindingForPrincipalMock,
+  isApikeyExpiryWidened: isApikeyExpiryWidenedMock,
   createRoleBindingBatchCache: () => ({ roles: new Map(), callerMaxRank: new Map() }),
   prefetchRolesForBindings: async () => {},
   lockRbacOrgs: lockRbacOrgsMock,
@@ -567,6 +573,8 @@ describe('api key update authorization recheck', () => {
         capturedParams.push(params ?? [])
         return { rows: [{ id: 41 }] }
       }
+      if (sql.includes('FOR UPDATE'))
+        return { rows: [{ expires_at: null }] }
       return { rows: [] }
     }))
     getPgClientMock.mockResolvedValue(mockPgClient(async () => ({
@@ -596,6 +604,45 @@ describe('api key update authorization recheck', () => {
     expect(response.status).toBe(200)
     expect(capturedParams).toHaveLength(1)
     expect(capturedParams[0]).toContain('2030-01-01T00:00:00.000Z')
+  })
+
+  it.each([
+    ['expires_at only', undefined],
+    ['expires_at with global_permissions', []],
+  ])('checks the key bindings under the org and row locks before widening the expiry (%s)', async (_label, globalPermissions) => {
+    const steps: string[] = []
+    checkPermissionPgMock.mockResolvedValue(true)
+    parseApiKeyGlobalPermissionsMock.mockReturnValue(globalPermissions)
+    lockRbacOrgsMock.mockImplementation(async () => {
+      steps.push('lock orgs')
+    })
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql) => {
+      steps.push(sql.includes('FOR UPDATE') ? 'lock key' : sql)
+      return { rows: [{ expires_at: '2029-01-01T00:00:00.000Z' }] }
+    }))
+    isApikeyExpiryWidenedMock.mockReturnValueOnce(true)
+    checkCallerCanGrantApikeyBindingsMock.mockImplementationOnce(async () => {
+      steps.push('check bindings')
+      return { ok: false, status: 409, error: 'API key bindings changed during the update, please retry' }
+    })
+
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 41, expires_at: '2030-01-01', global_permissions: globalPermissions }),
+    }))
+
+    expect(response.status).toBe(409)
+    expect(steps).toEqual(['lock orgs', 'lock key', 'check bindings'])
+    expect(isApikeyExpiryWidenedMock).toHaveBeenCalledWith('2029-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z', true)
+    expect(checkCallerCanGrantApikeyBindingsMock).toHaveBeenCalledWith(
+      expect.anything(),
+      APIKEY_RBAC_ID,
+      [ORG_ID],
+      { userId: USER_ID, authType: 'jwt', principalId: USER_ID, callerApikey: null },
+    )
+    expect(replaceApiKeyGlobalPermissionsMock).not.toHaveBeenCalled()
   })
 
   it('checks live app and org billing on PUT /apikey without callerAuthorized and asserts 403 for unauthorized callers', async () => {

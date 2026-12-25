@@ -34,6 +34,7 @@ import {
   updateRoleBindingRole as updateRoleBindingRoleQuery,
 } from './auth_queries.generated.ts'
 import {
+  activeApikeyRoleBindings,
   activeUserOrgRoleBinding,
   appByUuid,
   appByUuidInOrg,
@@ -43,6 +44,7 @@ import {
   roleBindingById,
   roleById,
   roleByName,
+  rolesByIds,
   rolesByNames,
   toRoleBindingRow,
 } from './identity_queries.ts'
@@ -753,6 +755,78 @@ export async function createRoleBindingForPrincipal(
   })
 
   return { ok: true, data: binding! }
+}
+
+export interface ApikeyBindingsContainmentCaller {
+  userId: string
+  authType: 'jwt' | 'apikey'
+  // The user id for a session, the calling key's rbac_id for an API key.
+  principalId: string
+  // See CreateBindingOptions.callerApikey.
+  callerApikey: string | null
+}
+
+/**
+ * Checks that the caller could grant every active binding the API key already
+ * holds: same rank, scope, containment and owner membership rules as
+ * createRoleBindingForPrincipal, without writing anything. Used when an update
+ * keeps the bindings but makes the key valid for longer.
+ *
+ * The caller must hold the advisory locks of lockedOrgIds in this transaction.
+ * A binding in any other org was added after they were chosen, so the update is
+ * refused with 409 and can be retried. A key without active bindings passes.
+ */
+export async function checkCallerCanGrantApikeyBindings(
+  pgSession: PgSession,
+  apikeyRbacId: string,
+  lockedOrgIds: string[],
+  caller: ApikeyBindingsContainmentCaller,
+): Promise<ValidationResult<null>> {
+  const bindings = await activeApikeyRoleBindings(apikeyRbacId).run(pgSession)
+  if (bindings.length === 0)
+    return { ok: true, data: null }
+
+  const lockedOrgs = new Set(lockedOrgIds.map(orgId => orgId.toLowerCase()))
+  const roles = new Map((await rolesByIds([...new Set(bindings.map(binding => binding.role_id))]).run(pgSession))
+    .map(role => [role.id, role]))
+  const callerMaxRankByOrg = new Map<string, number>()
+
+  for (const row of bindings) {
+    const { role_id, scope_type, org_id, app_id, channel_id, bundle_id } = toRoleBindingRow(row)
+    if (!org_id || !lockedOrgs.has(org_id.toLowerCase()))
+      return { ok: false, status: 409, error: 'API key bindings changed during the update, please retry' }
+
+    const role = roles.get(role_id)
+    if (!role)
+      return { ok: false, status: 404, error: 'Role not found' }
+
+    let callerMaxRank = callerMaxRankByOrg.get(org_id)
+    if (callerMaxRank === undefined) {
+      const ownerAccess = await validatePrincipalAccess(pgSession, 'apikey', apikeyRbacId, org_id)
+      if (!ownerAccess.ok)
+        return { ok: false, status: 403, error: ownerAccess.error }
+      callerMaxRank = await getCallerMaxPriorityRank(pgSession, caller.authType, caller.principalId, org_id)
+      callerMaxRankByOrg.set(org_id, callerMaxRank)
+    }
+    if (role.priority_rank > callerMaxRank)
+      return { ok: false, status: 403, error: 'Cannot assign a role with higher privileges than your own' }
+
+    const scope = await validateScopedAppOwnership(pgSession, scope_type as ScopeType, org_id, app_id, channel_id, bundle_id)
+    if (!scope.ok)
+      return scope
+
+    const holdsAllPermissions = await callerHoldsAllRolePermissions(
+      pgSession,
+      caller.userId,
+      role.id,
+      { orgId: org_id, publicAppId: scope.data.publicAppId, channelId: scope.data.legacyChannelId },
+      caller.callerApikey,
+    )
+    if (!holdsAllPermissions)
+      return { ok: false, status: 403, error: 'Cannot assign a role whose permissions exceed your own' }
+  }
+
+  return { ok: true, data: null }
 }
 
 export async function updateRoleBindingRole(
