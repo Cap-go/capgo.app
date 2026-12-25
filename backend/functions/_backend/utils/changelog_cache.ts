@@ -63,6 +63,7 @@ interface CacheLocation {
   key: Request
   kv: ChangelogKv | undefined
   kvKey: string
+  deniedHistory?: Set<string | number>
   staleGeneration?: string | number
   stalePublishedAt?: number
   checkReleaseFailure?: () => void
@@ -355,11 +356,11 @@ async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, location: Cach
   const main = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
   const expires = Date.now() + WRITE_BUDGET_MS
   if (main !== null)
-    return { ...main, expires: main.freshUntil, backoff: false }
+    return { ...main, expires: main.freshUntil, backoff: false as const }
   if (retry && options.staleTtl && !await canServeHistory(c, location, retry.sourceGeneration, retry.sourcePublishedAt))
     return null
   if (retry && retry.freshUntil > Date.now())
-    return { value: retry.value, backoff: true, freshUntil: retry.freshUntil, expires: Math.min(expires, retry.freshUntil) }
+    return { ...retry, backoff: true as const, expires: Math.min(expires, retry.freshUntil) }
   return null
 }
 
@@ -437,20 +438,26 @@ function rejectionKey(key: string, generation: string | number) {
 
 // Fail closed for unverified history, but distinguish KV outages from a
 // confirmed rejection. Fresh hits never depend on this extra lookup.
-async function canServeHistory(c: Context<MiddlewareKeyVariables>, { kv, kvKey }: CacheLocation, generation?: string | number, publishedAt = 0) {
-  if (!kv || generation === undefined)
+async function canServeHistory(c: Context<MiddlewareKeyVariables>, location: CacheLocation, generation?: string | number, publishedAt = 0) {
+  const { kv, kvKey } = location
+  if (!kv || generation === undefined || location.deniedHistory?.has(generation))
     return false
   try {
     const [marker, cutoff] = await withCacheDeadline(Promise.all([
       kv.get(rejectionKey(kvKey, generation), 'json'),
       kv.get<number>(cutoffKey(kvKey), 'json'),
     ]), KV_TIMEOUT_MS)
-    return marker === null && (cutoff === null || publishedAt > cutoff)
+    if (marker === null && (cutoff === null || publishedAt > cutoff))
+      return true
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog rejection check unavailable', error: serializeError(error) })
-    return false
   }
+  // A later read in this request must not revive the same generation from
+  // a captured refresh, even if KV subsequently returns a missing marker.
+  location.deniedHistory ??= new Set()
+  location.deniedHistory.add(generation)
+  return false
 }
 
 async function recoverStaleRelease<T>(
@@ -484,11 +491,11 @@ async function recoverStaleRelease<T>(
     path: options.path,
     error: serializeError(error),
   })
+  const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, publishedAt: publicationTime(key.url), sourceGeneration: location.staleGeneration, sourcePublishedAt: location.stalePublishedAt, value: staleFallback } satisfies CachedEnvelope<T>
   if (slot) {
-    slot.completed = { value: staleFallback, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000 }
+    slot.completed = backoff
     slot.expires = Date.now() + WRITE_BUDGET_MS
   }
-  const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, publishedAt: publicationTime(key.url), sourceGeneration: location.staleGeneration, sourcePublishedAt: location.stalePublishedAt, value: staleFallback } satisfies CachedEnvelope<T>
   await publishEdge(c, cache, backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS)
   return staleFallback
 }
@@ -546,7 +553,7 @@ function releaseFailure(error: unknown): RefreshFailure | undefined {
 
 interface RefreshSlot {
   expires: number
-  completed?: { value: unknown, freshUntil: number } | { failure: RefreshFailure }
+  completed?: { value: unknown, freshUntil: number, sourceGeneration?: string | number, sourcePublishedAt?: number } | { failure: RefreshFailure }
 }
 const refreshes = new Map<string, RefreshSlot>()
 // Track ownership changes during cache reads. Slot identity is the version:
@@ -636,9 +643,17 @@ function activeRefresh(url: string) {
 
 // A terminal failure belongs to callers that captured this slot, even if
 // their own reads ran past the write deadline. New callers cannot see it.
-function availableOutcome(slot: RefreshSlot | undefined) {
-  const result = slot?.completed
-  return result && ('failure' in result || result.freshUntil > Date.now()) ? result : undefined
+async function availableOutcome(c: Context<MiddlewareKeyVariables>, location: CacheLocation, slot: RefreshSlot) {
+  const result = slot.completed
+  if (!result || 'failure' in result)
+    return result
+  if (result.sourceGeneration !== undefined) {
+    const allowed = await canServeHistory(c, location, result.sourceGeneration, result.sourcePublishedAt)
+    location.checkReleaseFailure?.()
+    if (!allowed)
+      return undefined
+  }
+  return result.freshUntil > Date.now() ? result : undefined
 }
 
 async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number): Promise<T> {
@@ -656,7 +671,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     if (!peer.completed)
       peer = activeRefresh(key.url)
   }
-  const outcome = availableOutcome(peer)
+  const outcome = peer?.completed && await availableOutcome(c, location, peer)
   if (outcome)
     return completedResult<T>(outcome)
   if (peer && peer.expires > Date.now()) {
@@ -664,7 +679,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     location.checkReleaseFailure?.()
     // A terminal result can arrive during the cache reads. Only the publisher
     // can decide whether the upstream failure permits stale history.
-    const finalOutcome = availableOutcome(peer)
+    const finalOutcome = await availableOutcome(c, location, peer)
     if (finalOutcome)
       return completedResult<T>(finalOutcome)
     return fresh?.value ?? options.refresh!.busy()
@@ -712,7 +727,7 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
       const current = await recheckMain(c, location, options, retry)
       location.checkReleaseFailure?.()
       if (current) {
-        slot.completed = { value: current.value, freshUntil: current.freshUntil }
+        slot.completed = current
         slot.expires = current.expires
         return current.value
       }
@@ -754,6 +769,14 @@ async function readFreshBackoff<T>(c: Context<MiddlewareKeyVariables>, options: 
   return recheckMain(c, location, options, retry)
 }
 
+function usableBackoff<T>(location: CacheLocation, fallback: CachedEnvelope<T> | null) {
+  if (!fallback || fallback.freshUntil <= Date.now())
+    return null
+  if (fallback.sourceGeneration !== undefined && location.deniedHistory?.has(fallback.sourceGeneration))
+    return null
+  return fallback
+}
+
 async function finishLookup<T>(
   c: Context<MiddlewareKeyVariables>,
   options: ChangelogCacheOptions<T>,
@@ -763,13 +786,11 @@ async function finishLookup<T>(
     observed: number
     captured: RefreshSlot['completed']
     overlapping: RefreshSlot | undefined
-    fallback: { backoff: boolean, value: T } | null
+    fallback: { value: T } | null
   },
 ): Promise<T> {
   const { observed, captured, overlapping, fallback } = state
   if (fallback !== null) {
-    if (!fallback.backoff)
-      return fallback.value
     // Only the current release owner can decide whether stale history
     // is still permitted. Join it even if an earlier backoff was visible.
     if (options.staleTtl && options.refresh && activeRefresh(location.key.url))
@@ -852,9 +873,12 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     }
     const fallback = await readFreshBackoff(c, options, location)
     checkReleaseFailure()
+    if (fallback && !fallback.backoff)
+      return fallback.value
     const latest = readers?.slot
-    const captured = availableOutcome(latest !== initialSlot ? latest : overlapping)
-    return finishLookup(c, options, location, staleFallback, { observed, captured, overlapping, fallback })
+    const candidate = latest !== initialSlot ? latest : overlapping
+    const captured = candidate?.completed && await availableOutcome(c, location, candidate)
+    return finishLookup(c, options, location, staleFallback, { observed, captured, overlapping, fallback: usableBackoff(location, fallback) })
   }
   let pending = pendingByRequest.get(c)
   if (!pending) {

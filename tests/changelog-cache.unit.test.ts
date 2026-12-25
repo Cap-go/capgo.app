@@ -1737,6 +1737,46 @@ describe('shared changelog caching', () => {
     expect(remove).not.toHaveBeenCalled()
   })
 
+  it.each(['hit', 'miss'])('rejects captured stale history after a remote rejection and a backoff %s', async (state) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect((await request()).status).toBe(200)
+    const [mainKey, original] = [...shared.entries()][0]
+    vi.setSystemTime(Date.now() + 901_000)
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockImplementation(async () => Response.json([{ tag_name: '8.2.0', body: notes }]))
+    const writing = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const cache = await globalThis.caches.open('test')
+    const put = cache.put
+    const match = cache.match
+    vi.stubGlobal('caches', { open: async () => cache })
+    vi.spyOn(cache, 'put').mockImplementationOnce(async (key, response) => {
+      await put(key, response)
+      writing.resolve()
+      await finish.promise
+    })
+    const owner = request()
+    await writing.promise
+    vi.spyOn(cache, 'match').mockImplementation(async (key) => {
+      if (!(key instanceof Request) || !key.url.includes('__backoff'))
+        return match(key)
+      reading.resolve()
+      await resume.promise
+      return state === 'hit' ? match(key) : undefined
+    })
+    const follower = request()
+    await reading.promise
+    finish.resolve()
+    expect((await owner).status).toBe(200)
+    shared.set(`${mainKey}:rejected:${JSON.parse(original.value).generation}`, { value: 'true', expires: original.expires })
+    resume.resolve()
+    expect(await (await follower).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+  })
+
   it('shares stale releases while the backoff write crosses the original lease', async () => {
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
