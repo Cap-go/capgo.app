@@ -676,6 +676,44 @@ async function updateUpgradePr(
     throw new Error(`Failed to update PR #${prNumber}: HTTP ${patchResponse.status} ${await patchResponse.text()}`)
 }
 
+/**
+ * Applies the manual-review label, un-drafts a bot-created draft, and writes the finalized body, in that order.
+ *
+ * The body keeps the pending and bot-draft markers until GitHub confirms the ready transition. Without them a
+ * later run would treat an interrupted bot draft as a deliberate human draft and never mark it ready.
+ */
+export async function finalizeUpgradePr(params: {
+  repo: string
+  // `title` and `body` are what GitHub currently stores, so unchanged metadata is never rewritten.
+  pr: { number: number, node_id: string, title: string, body?: string | null }
+  plan: ManualReviewReconcilePlan
+  title: string
+  body: string
+  token: string
+}): Promise<{ updatedMetadata: boolean }> {
+  const { repo, pr, plan, title, body, token } = params
+  let storedTitle = pr.title
+  let storedBody = pr.body ?? ''
+  let updatedMetadata = false
+  const storeMetadata = async (nextBody: string) => {
+    if (storedTitle === title && storedBody === nextBody)
+      return
+    await updateUpgradePr(repo, pr.number, title, nextBody, token)
+    storedTitle = title
+    storedBody = nextBody
+    updatedMetadata = true
+  }
+
+  if (plan.applyLabel)
+    await ensureManualReviewLabel(repo, pr.number, token)
+  if (plan.markReady) {
+    await storeMetadata(toPendingManualReviewBody(body, { botDraft: true }))
+    await markPullRequestReadyForReview(pr.node_id, token)
+  }
+  await storeMetadata(body)
+  return { updatedMetadata }
+}
+
 export function decodeGitHubContentsResponse(
   status: number,
   body: unknown,
@@ -862,13 +900,14 @@ async function main(): Promise<void> {
           existingBody: existingPr.body,
           isDraft: existingPr.draft,
         })
-        if (plan.applyLabel)
-          await ensureManualReviewLabel(args.repo, existingPr.number, token!)
-        const updatedMetadata = existingPr.title !== expectedTitle || (existingPr.body ?? '') !== expectedBody
-        if (updatedMetadata)
-          await updateUpgradePr(args.repo, existingPr.number, expectedTitle, expectedBody, token!)
-        if (plan.markReady)
-          await markPullRequestReadyForReview(existingPr.node_id, token!)
+        const { updatedMetadata } = await finalizeUpgradePr({
+          repo: args.repo,
+          pr: existingPr,
+          plan,
+          title: expectedTitle,
+          body: expectedBody,
+          token: token!,
+        })
         if (updatedMetadata) {
           console.log(`Reconciled PR #${existingPr.number} metadata for ${target.version} without pushing.`)
         }
@@ -931,16 +970,12 @@ async function main(): Promise<void> {
         isDraft: existingPr.draft,
       })
     : null
+  let storedMetadata = { title: existingPr?.title ?? '', body: existingPr?.body }
   if (existingPr && existingPlan?.applyLabel) {
     await ensureManualReviewLabel(args.repo, existingPr.number, token!)
-    const keepBotDraft = existingPr.draft && (existingPr.body ?? '').includes(MANUAL_REVIEW_BOT_DRAFT_MARKER)
-    await updateUpgradePr(
-      args.repo,
-      existingPr.number,
-      commitTitle,
-      toPendingManualReviewBody(prBody, { botDraft: keepBotDraft }),
-      token!,
-    )
+    const pendingBody = toPendingManualReviewBody(prBody, { botDraft: existingPlan.markReady })
+    await updateUpgradePr(args.repo, existingPr.number, commitTitle, pendingBody, token!)
+    storedMetadata = { title: commitTitle, body: pendingBody }
   }
 
   for (const targetFile of GOTRUE_IMAGE_TARGETS)
@@ -951,17 +986,21 @@ async function main(): Promise<void> {
   runGit(['commit', '-m', commitTitle])
   runGit(['push', '--force', 'origin', `HEAD:refs/heads/${GOTRUE_UPGRADE_BRANCH}`], authEnv)
 
-  if (existingPr) {
-    if (existingPlan?.applyLabel)
-      await ensureManualReviewLabel(args.repo, existingPr.number, token!)
-    await updateUpgradePr(args.repo, existingPr.number, commitTitle, prBody, token!)
-    if (existingPlan?.markReady)
-      await markPullRequestReadyForReview(existingPr.node_id, token!)
+  if (existingPr && existingPlan) {
+    await finalizeUpgradePr({
+      repo: args.repo,
+      pr: { number: existingPr.number, node_id: existingPr.node_id, ...storedMetadata },
+      plan: existingPlan,
+      title: commitTitle,
+      body: prBody,
+      token: token!,
+    })
     console.log(`Updated PR #${existingPr.number} to ${target.version}.`)
     writeOutput({ action: 'pr_updated', pr_number: String(existingPr.number), target_version: target.version })
     return
   }
 
+  const createBody = needsManualReview ? toPendingManualReviewBody(prBody, { botDraft: true }) : prBody
   let createResponse: Response | null = null
   let createError: unknown = null
   try {
@@ -972,7 +1011,7 @@ async function main(): Promise<void> {
         title: commitTitle,
         head: GOTRUE_UPGRADE_BRANCH,
         base: args.base,
-        body: needsManualReview ? toPendingManualReviewBody(prBody, { botDraft: true }) : prBody,
+        body: createBody,
         draft: needsManualReview,
       }),
     })
@@ -983,12 +1022,14 @@ async function main(): Promise<void> {
 
   if (createResponse?.ok) {
     const created = (await createResponse.json()) as { number: number, node_id: string, draft?: boolean, html_url: string }
-    if (needsManualReview) {
-      await ensureManualReviewLabel(args.repo, created.number, token!)
-      await updateUpgradePr(args.repo, created.number, commitTitle, prBody, token!)
-      if (created.draft !== false)
-        await markPullRequestReadyForReview(created.node_id, token!)
-    }
+    await finalizeUpgradePr({
+      repo: args.repo,
+      pr: { number: created.number, node_id: created.node_id, title: commitTitle, body: createBody },
+      plan: { applyLabel: needsManualReview, markReady: needsManualReview && created.draft !== false },
+      title: commitTitle,
+      body: prBody,
+      token: token!,
+    })
     console.log(`Opened PR #${created.number} (${created.html_url}) for ${target.version}.`)
     writeOutput({ action: 'pr_opened', pr_number: String(created.number), target_version: target.version })
     return
@@ -1008,11 +1049,14 @@ async function main(): Promise<void> {
         existingBody: reconciled.body,
         isDraft: reconciled.draft,
       })
-      if (reconcilePlan.applyLabel)
-        await ensureManualReviewLabel(args.repo, reconciled.number, token!)
-      await updateUpgradePr(args.repo, reconciled.number, commitTitle, prBody, token!)
-      if (reconcilePlan.markReady)
-        await markPullRequestReadyForReview(reconciled.node_id, token!)
+      await finalizeUpgradePr({
+        repo: args.repo,
+        pr: reconciled,
+        plan: reconcilePlan,
+        title: commitTitle,
+        body: prBody,
+        token: token!,
+      })
       console.log(`Reconciled PR #${reconciled.number} for ${target.version}.`)
       writeOutput({ action: 'pr_opened', pr_number: String(reconciled.number), target_version: target.version })
       return

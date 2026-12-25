@@ -25,6 +25,7 @@ import {
   ensureManualReviewLabel,
   extractMigrationFiles,
   fetchBranchBehindBy,
+  finalizeUpgradePr,
   GITHUB_COMPARE_MAX_FILES,
   GOTRUE_CLOUDFLARE_CONFIG_PATH,
   GOTRUE_IMAGE_TARGETS,
@@ -624,7 +625,7 @@ describe('upgrade-gotrue helpers', () => {
 
     const upgradeSource = readFileSync(resolve(import.meta.dirname, '../scripts/upgrade-gotrue.ts'), 'utf8')
     expect(upgradeSource).toContain('draft: needsManualReview')
-    expect(upgradeSource).toContain('toPendingManualReviewBody(prBody, { botDraft: true })')
+    expect(upgradeSource).toContain('const createBody = needsManualReview ? toPendingManualReviewBody(prBody, { botDraft: true }) : prBody')
     expect(upgradeSource).toContain('fetchBranchBehindBy(args.repo, args.base, existingPr.head.sha, token!)')
     expect(upgradeSource).toContain('isPrBranchUpToDateWithBase(')
 
@@ -633,42 +634,161 @@ describe('upgrade-gotrue helpers', () => {
     expect(existingApplyBeforeIndex).toBeGreaterThan(-1)
     expect(pushIndex).toBeGreaterThan(existingApplyBeforeIndex)
 
-    const fastPathBlockStart = upgradeSource.indexOf('if (isPrBranchUpToDateWithBase({')
-    const fastPathBlock = upgradeSource.slice(fastPathBlockStart, upgradeSource.indexOf('writeOutput({ action: \'existing_pr\'', fastPathBlockStart))
-    const fastLabelIndex = fastPathBlock.indexOf('await ensureManualReviewLabel(args.repo, existingPr.number, token!)')
-    const fastUpdateIndex = fastPathBlock.indexOf('await updateUpgradePr(args.repo, existingPr.number, expectedTitle, expectedBody, token!)')
-    const fastReadyIndex = fastPathBlock.indexOf('await markPullRequestReadyForReview(existingPr.node_id, token!)')
-    expect(fastLabelIndex).toBeGreaterThan(-1)
-    expect(fastUpdateIndex).toBeGreaterThan(fastLabelIndex)
-    expect(fastReadyIndex).toBeGreaterThan(fastUpdateIndex)
+    // Every draft-to-ready path goes through finalizeUpgradePr, whose ordering is covered below. Nothing in
+    // main() may un-draft a PR directly.
+    const mainSource = upgradeSource.slice(upgradeSource.indexOf('async function main()'))
+    expect(mainSource).not.toContain('markPullRequestReadyForReview(')
+    expect(mainSource.match(/await finalizeUpgradePr\(\{/g)).toHaveLength(4)
+  })
 
-    const existingUpdateBlockStart = upgradeSource.indexOf('if (existingPr) {\n    if (existingPlan?.applyLabel)')
-    const existingUpdateBlock = upgradeSource.slice(existingUpdateBlockStart, upgradeSource.indexOf('return\n  }', existingUpdateBlockStart))
-    const reapplyLabelIndex = existingUpdateBlock.indexOf('await ensureManualReviewLabel(args.repo, existingPr.number, token!)')
-    const existingUpdateIndex = existingUpdateBlock.indexOf('await updateUpgradePr(args.repo, existingPr.number, commitTitle, prBody, token!)')
-    const existingReadyIndex = existingUpdateBlock.indexOf('await markPullRequestReadyForReview(existingPr.node_id, token!)')
-    expect(existingUpdateBlockStart).toBeGreaterThan(pushIndex)
-    expect(reapplyLabelIndex).toBeGreaterThan(-1)
-    expect(existingUpdateIndex).toBeGreaterThan(reapplyLabelIndex)
-    expect(existingReadyIndex).toBeGreaterThan(existingUpdateIndex)
+  describe('draft-to-ready recovery', () => {
+    const context = {
+      currentVersion: 'v2.200.0',
+      targetVersion: 'v2.200.1',
+      migrationFiles: ['migrations/20261219_init.up.sql'],
+      compareUnavailable: false,
+    }
+    const title = 'chore(auth): upgrade GoTrue to v2.200.1'
+    const buildBody = (migrationFiles: string[]) => buildUpgradePrBody({
+      ...context,
+      migrationFiles,
+      isMajorUpgrade: false,
+      releaseUrl: 'https://github.com/supabase/auth/releases/tag/v2.200.1',
+      publishedAt: null,
+    })
+    const finalBody = buildBody(context.migrationFiles)
+    const botDraftBody = toPendingManualReviewBody(finalBody, { botDraft: true })
 
-    const createOkBlockStart = upgradeSource.indexOf('if (createResponse?.ok) {')
-    const createOkBlock = upgradeSource.slice(createOkBlockStart, upgradeSource.indexOf('return\n  }', createOkBlockStart))
-    const labelIndex = createOkBlock.indexOf('await ensureManualReviewLabel(args.repo, created.number, token!)')
-    const finalizeIndex = createOkBlock.indexOf('await updateUpgradePr(args.repo, created.number, commitTitle, prBody, token!)')
-    const readyIndex = createOkBlock.indexOf('await markPullRequestReadyForReview(created.node_id, token!)')
-    expect(labelIndex).toBeGreaterThan(-1)
-    expect(finalizeIndex).toBeGreaterThan(labelIndex)
-    expect(readyIndex).toBeGreaterThan(finalizeIndex)
+    // Fake GitHub PR. `fail` makes one kind of call fail without changing the stored PR.
+    function createFakePr(initial: { draft: boolean, body: string }) {
+      const state = { ...initial, title, fail: null as 'label' | 'ready' | 'finalize' | null, calls: [] as string[] }
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+      const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        if (method === 'GET' && url.endsWith('/labels/manual-review'))
+          return json({ name: MANUAL_REVIEW_LABEL })
+        if (method === 'POST' && url.endsWith('/issues/42/labels')) {
+          state.calls.push('label')
+          return state.fail === 'label' ? json({}, 403) : json([{ name: MANUAL_REVIEW_LABEL }])
+        }
+        if (method === 'PATCH' && url.endsWith('/pulls/42')) {
+          const patch = JSON.parse(String(init?.body)) as { title: string, body: string }
+          const recoverable = patch.body.includes(MANUAL_REVIEW_BOT_DRAFT_MARKER)
+          state.calls.push(recoverable ? 'recoverable-body' : 'final-body')
+          if (state.fail === 'finalize' && !recoverable)
+            return json({}, 403)
+          Object.assign(state, patch)
+          return json({})
+        }
+        if (method === 'POST' && url.endsWith('/graphql')) {
+          state.calls.push('ready')
+          if (state.fail === 'ready')
+            return json({ errors: [{ message: 'ready failed' }] })
+          state.draft = false
+          return json({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } })
+        }
+        throw new Error(`Unexpected request: ${method} ${url}`)
+      }) as typeof fetch
 
-    const reconciledBlockStart = upgradeSource.indexOf('if (reconciled) {')
-    const reconciledBlock = upgradeSource.slice(reconciledBlockStart, upgradeSource.indexOf('return\n    }', reconciledBlockStart))
-    const reconciledLabelIndex = reconciledBlock.indexOf('await ensureManualReviewLabel(args.repo, reconciled.number, token!)')
-    const reconciledUpdateIndex = reconciledBlock.indexOf('await updateUpgradePr(args.repo, reconciled.number, commitTitle, prBody, token!)')
-    const reconciledReadyIndex = reconciledBlock.indexOf('await markPullRequestReadyForReview(reconciled.node_id, token!)')
-    expect(reconciledLabelIndex).toBeGreaterThan(-1)
-    expect(reconciledUpdateIndex).toBeGreaterThan(reconciledLabelIndex)
-    expect(reconciledReadyIndex).toBeGreaterThan(reconciledUpdateIndex)
+      // One upgrade run against the PR as GitHub stores it now.
+      async function run(migrationFiles = context.migrationFiles) {
+        state.calls = []
+        const originalFetch = globalThis.fetch
+        globalThis.fetch = fakeFetch
+        try {
+          return await finalizeUpgradePr({
+            repo: 'Cap-go/capgo.app',
+            pr: { number: 42, node_id: 'PR_42', title: state.title, body: state.body },
+            plan: planExistingPrManualReview({
+              needsManualReview: migrationFiles.length > 0,
+              markerContext: { ...context, migrationFiles },
+              existingBody: state.body,
+              isDraft: state.draft,
+            }),
+            title,
+            body: buildBody(migrationFiles),
+            token: 'test-token',
+          })
+        }
+        finally {
+          globalThis.fetch = originalFetch
+        }
+      }
+      return { state, run }
+    }
+
+    it('finalizes the body only after the ready transition succeeds', async () => {
+      const { state, run } = createFakePr({ draft: true, body: botDraftBody })
+      await run()
+      expect(state.calls).toEqual(['label', 'ready', 'final-body'])
+      expect(state).toMatchObject({ draft: false, body: finalBody })
+
+      // A finalized PR is left alone, so a maintainer can remove the label or convert it back to draft.
+      await expect(run()).resolves.toEqual({ updatedMetadata: false })
+      expect(state.calls).toEqual([])
+      state.draft = true
+      await run()
+      expect(state.calls).toEqual([])
+      expect(state.draft).toBe(true)
+    })
+
+    it('keeps the bot-draft marker when the ready transition fails, then retries and finalizes', async () => {
+      // Stale metadata forces a body write before the ready transition.
+      const { state, run } = createFakePr({ draft: true, body: `Old body\n\n${MANUAL_REVIEW_BOT_DRAFT_MARKER}` })
+      state.fail = 'ready'
+      await expect(run()).rejects.toThrow(/ready failed/)
+      expect(state.calls).toEqual(['label', 'recoverable-body', 'ready'])
+      expect(state).toMatchObject({ draft: true, body: botDraftBody })
+
+      state.fail = null
+      await run()
+      expect(state.calls).toEqual(['label', 'ready', 'final-body'])
+      expect(state).toMatchObject({ draft: false, body: finalBody })
+    })
+
+    it('finalizes on the next run when the ready transition succeeded but the final body write failed', async () => {
+      const { state, run } = createFakePr({ draft: true, body: botDraftBody })
+      state.fail = 'finalize'
+      await expect(run()).rejects.toThrow(/Failed to update PR #42/)
+      expect(state).toMatchObject({ draft: false, body: botDraftBody })
+
+      state.fail = null
+      await run()
+      expect(state.calls).toEqual(['label', 'final-body'])
+      expect(state).toMatchObject({ draft: false, body: finalBody })
+    })
+
+    it('does not un-draft the PR when the manual-review label cannot be applied', async () => {
+      const { state, run } = createFakePr({ draft: true, body: botDraftBody })
+      state.fail = 'label'
+      await expect(run()).rejects.toThrow(/Failed to add manual-review label/)
+      expect(state.calls).toEqual(['label'])
+      expect(state).toMatchObject({ draft: true, body: botDraftBody })
+    })
+
+    it('recovers a bot draft that no longer needs manual review', async () => {
+      const { state, run } = createFakePr({ draft: true, body: botDraftBody })
+      state.fail = 'ready'
+      await expect(run([])).rejects.toThrow(/ready failed/)
+      expect(state.draft).toBe(true)
+      expect(state.body).toContain(MANUAL_REVIEW_PENDING_MARKER)
+      expect(state.body).toContain(MANUAL_REVIEW_BOT_DRAFT_MARKER)
+
+      state.fail = null
+      await run([])
+      expect(state.calls).toEqual(['ready', 'final-body'])
+      expect(state).toMatchObject({ draft: false, body: buildBody([]) })
+    })
+
+    it('never un-drafts a human draft, even while its metadata is reconciled', async () => {
+      for (const body of ['Old body', toPendingManualReviewBody(finalBody)]) {
+        const { state, run } = createFakePr({ draft: true, body })
+        await run()
+        expect(state.calls).toEqual(['label', 'final-body'])
+        expect(state).toMatchObject({ draft: true, body: finalBody })
+      }
+    })
   })
 
   it('creates and confirms the manual-review label via GitHub API and fails on empty confirmation', async () => {
