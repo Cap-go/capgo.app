@@ -58,6 +58,7 @@ interface CacheLocation {
   key: Request
   kv: ChangelogKv | undefined
   kvKey: string
+  checkReleaseFailure?: () => void
 }
 
 async function readSharedCache<T>(
@@ -507,6 +508,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     if (!peer || peer.expires <= Date.now() || peer.completed)
       break
     await new Promise(resolve => setTimeout(resolve, delay))
+    location.checkReleaseFailure?.()
     // Existing waiters retain their result even after the publisher removes
     // the slot. Later requests must be able to retry terminal failures.
     if (!peer.completed)
@@ -517,6 +519,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     return completedResult<T>(outcome)
   if (peer && peer.expires > Date.now()) {
     const fresh = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
+    location.checkReleaseFailure?.()
     // A terminal result can arrive during the cache reads. Only the publisher
     // can decide whether the upstream failure permits stale history.
     const finalOutcome = availableOutcome(peer)
@@ -565,6 +568,7 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
       slot.expires = Date.now() + RECHECK_BUDGET_MS
       const retry = await readBackoff(c, options, cache, key, kv, kvKey)
       const current = await recheckMain(c, location, !!options.strictExpiry, retry)
+      location.checkReleaseFailure?.()
       if (current) {
         slot.completed = { value: current.value, freshUntil: current.freshUntil }
         slot.expires = current.expires
@@ -680,7 +684,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const kv = options.persistent ? c.env?.CHANNEL_SELF_STORE : undefined
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
-    const location = { cache, key, kv, kvKey }
+    const location = { cache, key, kv, kvKey, checkReleaseFailure }
     let staleFallback: T | null = null
     if (kv) {
       const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version, options.preferCurrent)

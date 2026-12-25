@@ -1281,6 +1281,39 @@ describe('shared changelog caching', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
+  it('rejects partial history when a successor returns 404 during the follower wait', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const load = vi.fn(async () => 'fresh').mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return 'partial'
+    }).mockRejectedValueOnce(new HTTPException(404, { cause: { error: 'changelog_repo_not_found' } }))
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/partial-wait', params: {}, ttl: 60, staleTtl: 600,
+      refresh: { leaseMs: 1000, busy: () => 'busy' },
+      shouldCache: value => value !== 'partial',
+      shouldUseStaleOnError: () => false,
+      load,
+    })))
+    const request = () => isolated.request('/')
+    const owner = request()
+    await started.promise
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    const follower = request()
+    await vi.waitFor(() => expect(timers).toHaveBeenCalledWith(expect.any(Function), 25), { interval: 1 })
+    timers.mockRestore()
+    release.resolve()
+    expect(await (await owner).json()).toBe('partial')
+    expect((await request()).status).toBe(404)
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await follower).status).toBe(404)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(await (await request()).json()).toBe('fresh')
+  })
+
   it('prevents a displaced refresh from publishing stale backoff after a successor 404', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
