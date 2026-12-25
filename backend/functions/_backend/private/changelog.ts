@@ -225,8 +225,11 @@ async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSourc
       markdown += decoder.decode(chunk.value, { stream: true })
     }
   }
+  catch {
+    throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
+  }
   finally {
-    await reader.cancel()
+    await reader.cancel().catch(() => {})
   }
   if (size > 1024 * 1024)
     return null
@@ -259,9 +262,9 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource, rene
     const { response } = attempt
     if (!response?.ok)
       return await handleGithubReleasesError(c, source, page, useAuth, response, raw)
-    const pageItems = await response.json() as unknown[]
+    const pageItems: unknown = await response.json().catch(() => null)
     if (!Array.isArray(pageItems))
-      break
+      return handleGithubReleasesError(c, source, page, useAuth, null, raw)
     raw.push(...pageItems)
     if (pageItems.length < GITHUB_PAGE_SIZE)
       break

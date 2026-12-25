@@ -1177,7 +1177,8 @@ describe('shared changelog caching', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it.each([404, 429])('shares a cold GitHub %i with current waiters only', async (status) => {
+  it.each([404, 429, 'malformed', 'aborted', 'non-array'])('shares a cold GitHub %s with current waiters only', async (failure) => {
+    const status = typeof failure === 'number' ? failure : 502
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -1194,6 +1195,12 @@ describe('shared changelog caching', () => {
     fetchMock.mockImplementation(async () => {
       started.resolve()
       await release.promise
+      if (failure === 'malformed')
+        return new Response('invalid json')
+      if (failure === 'aborted')
+        return new Response(new ReadableStream({ start: controller => controller.error(new Error('aborted')) }))
+      if (failure === 'non-array')
+        return Response.json({})
       return Response.json({}, { status, headers: { 'retry-after': '120' } })
     })
     const requests = Array.from({ length: 4 }, request)
@@ -1375,6 +1382,53 @@ describe('shared changelog caching', () => {
     expect((await follower).status).toBe(404)
     expect(load).toHaveBeenCalledTimes(3)
     expect(await (await request()).json()).toBe('fresh')
+  })
+
+  it.each(['KV', 'edge'])('invalidates a pending successful %s write when the successor returns 404', async (layer) => {
+    vi.useFakeTimers()
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old').mockRejectedValueOnce(new HTTPException(404))
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/late-main', params: {}, persistent: true, ttl: 900, staleTtl: 3600,
+      refresh: { leaseMs: 1000, busy: () => 'busy' },
+      shouldUseStaleOnError: error => error instanceof HTTPException && error.status === 502,
+      load,
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const cache = await globalThis.caches.open('test')
+    const put = cache.put
+    const store = kv.put.getMockImplementation()!
+    if (layer === 'KV') {
+      kv.put.mockImplementationOnce(async (...args) => {
+        started.resolve()
+        await release.promise
+        await store(...args)
+      })
+      vi.spyOn(cache, 'put').mockRejectedValueOnce(new Error('edge unavailable'))
+    }
+    else {
+      kv.put.mockRejectedValueOnce(new Error('KV unavailable'))
+      vi.spyOn(cache, 'put').mockImplementationOnce(async (key, response) => {
+        started.resolve()
+        await release.promise
+        await put(key, response)
+      })
+    }
+    vi.stubGlobal('caches', { open: async () => cache })
+    const delayed = request()
+    await started.promise
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(await (await delayed).json()).toBe('old')
+    expect((await request()).status).toBe(404)
+    release.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await (await request()).json()).toBe('fresh')
+    await vi.advanceTimersByTimeAsync(1200)
+    edge.clear()
+    expect(await (await request()).json()).toBe('fresh')
+    expect(load).toHaveBeenCalledTimes(3)
   })
 
   it('invalidates an already dispatched stale backoff when a later refresh returns 404', async () => {
@@ -1635,6 +1689,19 @@ describe('release fetch reliability', () => {
     edge.clear()
     expect(await (await request()).json()).toEqual(payload)
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('reports an interrupted CHANGELOG body as a retryable release failure', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url).hostname === 'registry.npmjs.org')
+        return Response.json({ name: '@capacitor/camera', version: '8.1.0', repository: 'https://github.com/ionic-team/capacitor-camera' })
+      if (url.includes('/contents/'))
+        return new Response(new ReadableStream({ start: controller => controller.error(new Error('aborted')) }))
+      return Response.json([])
+    })
+    const response = await app.request('https://api.example.com/plugin-releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(response.status).toBe(502)
+    expect(kv.put).not.toHaveBeenCalled()
   })
 
   it('does not cache an empty success when the CHANGELOG fallback is rate limited', async () => {

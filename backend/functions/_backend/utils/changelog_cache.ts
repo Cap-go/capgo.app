@@ -71,6 +71,8 @@ async function readSharedCache<T>(
     // An older dispatched KV write can temporarily cover a newer value.
     // Never extend that snapshot's lifetime on edge, even if the repair
     // completes while the read is awaiting its response.
+    if (pendingWrites.get(kvKey)?.latest.payload === null)
+      return { hit: null, stale: null }
     const canPromote = (pendingWrites.get(kvKey)?.until ?? 0) <= Date.now()
     const promote = async (value: unknown, ttl: number) => {
       if (canPromote && version === cachePublications)
@@ -223,10 +225,12 @@ async function readFreshMainValue<T>(
   key: Request,
   strictExpiry: boolean,
 ): Promise<T | null> {
-  const edgeHit = freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), strictExpiry)
+  const edgeHit = pendingWrites.get(key.url)?.latest.payload === DELETE_EDGE
+    ? null
+    : freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), strictExpiry)
   if (edgeHit !== null)
     return edgeHit
-  if (!kv)
+  if (!kv || pendingWrites.get(kvKey)?.latest.payload === null)
     return null
   try {
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
@@ -318,7 +322,13 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
           slot.completed = { failure }
         // A transient miss does not prove that the backoff key is empty.
         slot.expires = Date.now() + WRITE_BUDGET_MS
-        await publishEdge(c, cache, backoffRequest(key), DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS)
+        // Supersede successful writes still in flight too. JSON null is a
+        // KV miss, including during the one-second ordered repair delay.
+        await Promise.all([
+          publishEdge(c, cache, backoffRequest(key), DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
+          pendingWrites.has(key.url) && publishEdge(c, cache, key, DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
+          kv && pendingWrites.has(kvKey) && writeSharedCache(c, kv, kvKey, null, STALE_ERROR_EDGE_TTL_SECONDS),
+        ])
       }
       throw error
     }
@@ -566,7 +576,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
-    const hit = freshEdgeValue<T>(edge, options.strictExpiry)
+    const hit = pendingWrites.get(key.url)?.latest.payload === DELETE_EDGE ? null : freshEdgeValue<T>(edge, options.strictExpiry)
     if (hit !== null)
       return isCachedEnvelope<T>(edge) ? options.preferCurrent?.(edge.freshUntil, hit) ?? hit : hit
     // Reuse the existing KV binding with a separate prefix. No plugin keys are read or changed.
