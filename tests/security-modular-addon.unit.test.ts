@@ -310,4 +310,35 @@ describe('Security.vue modular SSO add-on experiment', () => {
     await flushUi()
     expect(host.querySelector('[data-test="billing-access-modal"]')).toBeNull()
   })
+
+  it.each([
+    ['Enterprise', []],
+    ['Team', [['org-switch-b-Team', 'Team']]],
+  ])('waits for the selected organization plan (%s) when a superseded load finishes first', async (planB, expected) => {
+    routeState.query.pricing_exp = 'modular_addons'
+    const orgA = `org-switch-a-${planB}`
+    const orgB = `org-switch-b-${planB}`
+    const answers: Record<string, (plan: string) => void> = {}
+    mocks.getCurrentPlanNameOrg.mockImplementation(((orgId: string) => new Promise<string>((resolve) => {
+      answers[orgId] = resolve
+    })) as never)
+    const exposures = () => mocks.pushEvent.mock.calls
+      .filter(([event]) => event === 'pricing_modular_exp_exposed')
+      .map(([, , props]) => [props.org_id, props.current_plan])
+
+    currentOrganization.value = { gid: orgA }
+    const host = mountSecurityPage()
+    await flushUi()
+    currentOrganization.value = { gid: orgB }
+    await flushUi()
+
+    answers[orgA]('Maker')
+    await flushUi()
+    expect(exposures()).toEqual([])
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).toBeNull()
+
+    answers[orgB](planB)
+    await flushUi()
+    expect(exposures()).toEqual(expected)
+  })
 })

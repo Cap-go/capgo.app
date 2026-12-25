@@ -227,6 +227,9 @@ function convertKey(key: string) {
 }
 
 const currentPlan = ref<Plan | undefined>(undefined)
+// Organization currentPlan was loaded for: after a switch it lags behind currentOrganization.
+const currentPlanOrgId = ref<string>()
+const isCurrentPlanLoaded = computed(() => !!currentPlanOrgId.value && currentPlanOrgId.value === currentOrganization.value?.gid)
 // Computed, not a watcher: the dashboard often sizes the plan before this page
 // mounts, and a watcher without `immediate` never saw that value.
 const currentPlanSuggest = computed(() => mainStore.plans.find(plan => plan.name === main.bestPlan))
@@ -243,14 +246,14 @@ const ENTERPRISE_PLAN_NAME = 'Enterprise'
 const showModularAddonsCard = computed(() => {
   return canShowModularAddons.value
     && !isMobile
-    && !!currentOrganization.value?.gid
+    && isCurrentPlanLoaded.value
     && currentPlan.value?.name !== ENTERPRISE_PLAN_NAME
 })
 watch(
   [
     () => currentOrganization.value?.gid,
     () => currentPlan.value?.name,
-    initialLoad,
+    isCurrentPlanLoaded,
     modularFlagsReady,
     modularVariant,
   ],
@@ -855,7 +858,15 @@ async function loadData(initial: boolean) {
 
   const res = await getCurrentPlanNameOrg(orgId)
   console.log('getCurrentPlanNameOrg', res)
+  if (currentOrganization.value?.gid !== orgId) {
+    // Another organization was selected meanwhile: its own load applies, except
+    // that the organization watcher skips loading until a first load completed.
+    if (!initialLoad.value)
+      await loadData(true)
+    return
+  }
   currentPlan.value = main.plans.find(plan => plan.name === res)
+  currentPlanOrgId.value = orgId
   initialLoad.value = true
   loadEnterpriseScale(orgId).catch(error => console.error('Failed to load Enterprise scale', error))
 }

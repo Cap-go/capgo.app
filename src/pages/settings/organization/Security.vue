@@ -94,6 +94,8 @@ const maxApikeyExpirationDays = ref<number | '' | null>(null)
 
 // Current plan name for feature gating
 const currentPlanName = ref<string | null>(null)
+// Organization currentPlanName was loaded for; unset when its plan lookup failed.
+const currentPlanOrgId = ref<string | null>(null)
 const isEnterprisePlan = computed(() => currentPlanName.value === 'Enterprise')
 
 const {
@@ -381,6 +383,7 @@ async function loadData() {
     loadApikeyPolicyFromOrg()
 
     currentPlanName.value = planName
+    currentPlanOrgId.value = planName === null ? null : orgId
 
     // Members with their 2FA and password policy compliance status
     await Promise.all([
@@ -393,7 +396,9 @@ async function loadData() {
     toast.error(t('error-loading-settings'))
   }
   finally {
-    isLoading.value = false
+    // A superseded load must not end the loading state of the organization selected since.
+    if ((currentOrganization.value?.gid ?? orgId) === orgId)
+      isLoading.value = false
   }
 }
 
@@ -1100,13 +1105,14 @@ watch(
   [
     () => currentOrganization.value?.gid,
     currentPlanName,
+    currentPlanOrgId,
     hasOrgPerm,
     isLoading,
     modularFlagsReady,
     modularVariant,
   ],
-  ([orgId, planName, allowed, loading, flagsReady]) => {
-    if (hideExternalPurchaseFlows || loading || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
+  ([orgId, planName, planOrgId, allowed, loading, flagsReady]) => {
+    if (hideExternalPurchaseFlows || loading || planOrgId !== orgId || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
       return
     trackModularExposure({
       orgId,
