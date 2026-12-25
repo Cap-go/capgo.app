@@ -132,8 +132,27 @@ async function isBlocking(pid: number) {
 
 const holdOrgLock = (run: RunSql) => run('SELECT public.lock_rbac_orgs($1::uuid)', [ORG_ID])
 
-const waitUntilExpired = (expiresAt: Date) =>
-  executeSQL('SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM $1::timestamptz - clock_timestamp()) + 0.1))', [expiresAt])
+/**
+ * Lets rows expire just after the update started waiting, whatever the speed of
+ * the request: the new expiry is later than the start of its transaction and is
+ * over when it gets the lock.
+ */
+const expireMeanwhile = (table: 'role_bindings' | 'apikeys', where: string, params: unknown[]) => async (run: RunSql) => {
+  await run(`UPDATE public.${table} SET expires_at = clock_timestamp() + interval '100 ms' WHERE ${where}`, params)
+  await run('SELECT pg_sleep(0.2)', [])
+}
+
+const expireOrgRoleMeanwhile = (name: UserName) => expireMeanwhile(
+  'role_bindings',
+  `principal_type = 'user' AND principal_id = $1::uuid AND org_id = $2::uuid`,
+  [users[name].id, ORG_ID],
+)
+
+const expireKeyBindingsMeanwhile = (key: SeededKey) => expireMeanwhile(
+  'role_bindings',
+  `principal_type = 'apikey' AND principal_id = (SELECT rbac_id FROM public.apikeys WHERE id = $1)`,
+  [key.id],
+)
 
 async function keyBindings(key: SeededKey) {
   return await executeSQL(
@@ -428,17 +447,12 @@ describe('PUT /apikey/:id keeps expiry updates consistent with the caller permis
       const key = await seedKey('member', [{ role: 'org_admin' }], daysFromNow(7))
       const before = await keyState(key)
       const body = { ...fields, expires_at: daysFromNow(30).toISOString() }
-      const roleExpiresAt = new Date(Date.now() + 4000)
       try {
         await setOrgRole('member', ORG_ID, 'org_admin')
-        await executeSQL(
-          `UPDATE public.role_bindings SET expires_at = $3 WHERE principal_type = 'user' AND principal_id = $1::uuid AND org_id = $2::uuid`,
-          [users.member.id, ORG_ID, roleExpiresAt],
-        )
         const response = await whileUpdateWaits(
           holdOrgLock,
           () => putKey(key, users.member.headers, body),
-          () => waitUntilExpired(roleExpiresAt),
+          expireOrgRoleMeanwhile('member'),
         )
         expect(response.status).toBe(409)
         await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
@@ -451,28 +465,66 @@ describe('PUT /apikey/:id keeps expiry updates consistent with the caller permis
       expect(await keyBindings(key)).toEqual([{ name: 'org_admin', org_id: ORG_ID }])
     })
 
-    it.each<[string, (expiresAt: Date) => Promise<SeededKey>]>([
-      ['a role of the calling API key', expiresAt => seedKey('owner', [{ role: 'org_admin', expiresAt }], null)],
-      ['the calling API key', expiresAt => seedKey('owner', [{ role: 'org_admin' }], expiresAt)],
-    ])('stops counting %s that expires while the update waits', async (_label, seedCaller) => {
+    it.each<[string, (caller: SeededKey) => (run: RunSql) => Promise<unknown>]>([
+      ['a role of the calling API key', expireKeyBindingsMeanwhile],
+      ['the calling API key', caller => expireMeanwhile('apikeys', 'id = $1', [caller.id])],
+    ])('stops counting %s that expires while the update waits', async (_label, expireCaller) => {
       const key = await seedKey('owner', [{ role: 'org_admin' }], daysFromNow(7))
       const before = await keyState(key)
-      const callerExpiresAt = new Date(Date.now() + 4000)
-      const caller = await seedCaller(callerExpiresAt)
+      const caller = await seedKey('owner', [{ role: 'org_admin' }], null)
       const update = () => putKey(key, { capgkey: caller.plainKey }, { expires_at: daysFromNow(30).toISOString() })
-      const response = await whileUpdateWaits(holdOrgLock, update, () => waitUntilExpired(callerExpiresAt))
+      const response = await whileUpdateWaits(holdOrgLock, update, expireCaller(caller))
       expect(response.status).toBe(409)
       expect([401, 403]).toContain((await update()).status)
       expect(await keyState(key)).toEqual(before)
     })
 
+    it('stops counting the org membership of the key owner that expires while an API key caller waits', async () => {
+      // The calling key keeps its own role, so only the membership of the owner changes.
+      const caller = await seedKey('member', [{ role: 'org_admin' }], null)
+      const key = await seedKey('member', [{ role: 'org_member' }], daysFromNow(7))
+      const before = await keyState(key)
+      const update = () => putKey(key, { capgkey: caller.plainKey }, { expires_at: daysFromNow(30).toISOString() })
+      try {
+        const response = await whileUpdateWaits(holdOrgLock, update, expireOrgRoleMeanwhile('member'))
+        expect(response.status).toBe(409)
+        await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
+        const retry = await update()
+        expect(retry.status).toBe(403)
+        await expect(retry.json()).resolves.toMatchObject({ error: 'binding_failed' })
+        expect(await keyState(key)).toEqual(before)
+      }
+      finally {
+        await setOrgRole('member', ORG_ID, 'org_member')
+      }
+      await expectUpdated(key, { capgkey: caller.plainKey }, { expires_at: daysFromNow(30).toISOString() })
+    })
+
+    it('a deletion asks for a retry when it and an update wait for each other', async () => {
+      const key = await seedKey('admin', [{ role: 'org_member' }], daysFromNow(7))
+      const before = await keyState(key)
+      const deleteKey = () => fetch(`${BASE_URL}/apikey/${key.id}`, { method: 'DELETE', headers: users.admin.headers })
+      // Updates lock the orgs first and the key row second. The deletion waits first,
+      // so Postgres stops the deletion and not the other one.
+      const response = await whileUpdateWaits(
+        holdOrgLock,
+        deleteKey,
+        run => run('SELECT id FROM public.apikeys WHERE id = $1 FOR UPDATE', [key.id]),
+      )
+      const data = await response.json()
+      expect(response.status, JSON.stringify(data)).toBe(409)
+      expect(data).toMatchObject({ error: 'failed_to_delete_apikey' })
+      expect(await keyState(key)).toEqual(before)
+      expect(await keyBindings(key)).toEqual([{ name: 'org_member', org_id: ORG_ID }])
+      expect((await deleteKey()).status).toBe(200)
+    })
+
     it('a binding that expires while the update waits is not counted', async () => {
-      const bindingExpiresAt = new Date(Date.now() + 3000)
-      const key = await seedKey('member', [{ role: 'org_admin', expiresAt: bindingExpiresAt }], daysFromNow(7))
+      const key = await seedKey('member', [{ role: 'org_admin' }], daysFromNow(7))
       const response = await whileUpdateWaits(
         holdOrgLock,
         () => putKey(key, users.member.headers, { expires_at: daysFromNow(30).toISOString() }),
-        () => waitUntilExpired(bindingExpiresAt),
+        expireKeyBindingsMeanwhile(key),
       )
       expect(response.status).toBe(200)
     })

@@ -773,7 +773,8 @@ export const APIKEY_UPDATE_CONFLICT_ERROR = 'API key access changed during the u
  * started, for example while it waited for a lock. The rank, membership and
  * permission checks compare with now(), the start of the transaction, so they
  * still count it. Call this after them and refuse with 409: a retry runs them
- * again at the current time.
+ * again at the current time. An API key is only updated for the user who owns it,
+ * so caller.userId also covers the org membership of its owner.
  */
 export async function callerAccessExpiredSinceStart(
   pgSession: QueryExecutor,
