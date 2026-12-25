@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, ref, watch } from 'vue'
 import ModularAddonsCard from '../src/components/billing/ModularAddonsCard.vue'
 import { calculateModularAddonsQuote } from '../src/utils/modularAddonsCatalog.ts'
 
@@ -9,11 +11,15 @@ const {
   isNativeMock,
   openSupportMock,
   pushEventMock,
+  sendEventWithStatusMock,
+  toastErrorMock,
   toastSuccessMock,
 } = vi.hoisted(() => ({
   isNativeMock: vi.fn(() => false),
   openSupportMock: vi.fn(),
   pushEventMock: vi.fn(),
+  sendEventWithStatusMock: vi.fn(async () => true),
+  toastErrorMock: vi.fn(),
   toastSuccessMock: vi.fn(),
 }))
 
@@ -36,8 +42,13 @@ vi.mock('vue-i18n', () => ({
 vi.mock('vue-sonner', () => ({
   toast: {
     success: toastSuccessMock,
-    error: vi.fn(),
+    error: toastErrorMock,
   },
+}))
+
+vi.mock('~/composables/useNativeChrome', () => ({
+  nativeNavbarSegmentsSupported: ref(false),
+  useNativeNavbarSegments: vi.fn(),
 }))
 
 vi.mock('~/services/console', () => ({
@@ -54,6 +65,10 @@ vi.mock('~/services/posthog', () => ({
 
 vi.mock('~/services/support', () => ({
   openSupport: openSupportMock,
+}))
+
+vi.mock('~/services/tracking', () => ({
+  sendEventWithStatus: sendEventWithStatusMock,
 }))
 
 async function mountExperiment() {
@@ -77,11 +92,21 @@ async function mountExperiment() {
   }
 }
 
+async function flushPromises() {
+  await Promise.resolve()
+  await nextTick()
+  await Promise.resolve()
+  await nextTick()
+}
+
 beforeEach(() => {
   isNativeMock.mockReset()
   isNativeMock.mockReturnValue(false)
   openSupportMock.mockReset()
   pushEventMock.mockReset()
+  sendEventWithStatusMock.mockReset()
+  sendEventWithStatusMock.mockResolvedValue(true)
+  toastErrorMock.mockReset()
   toastSuccessMock.mockReset()
   for (const key of Object.keys(routeState.query))
     delete routeState.query[key]
@@ -131,6 +156,85 @@ describe('usePricingModularExperiment', () => {
     expect(unsubscribeMock).toHaveBeenCalledTimes(1)
   })
 
+  it('records a fresh modular_addons exposure when PostHog transitions from control to modular_addons after flagsReady is already true', async () => {
+    let flagValue: string | undefined = 'control'
+    const listeners: Array<() => void> = []
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => flagValue),
+      onFeatureFlags: vi.fn((cb: () => void) => {
+        listeners.push(cb)
+        return () => {}
+      }),
+    }
+
+    const { api, unmount } = await mountExperiment()
+    const stopWatch = watch(
+      [api.flagsReady, api.variant],
+      ([ready]) => {
+        if (!ready)
+          return
+        api.trackExposure({ orgId: 'org-transition', currentPlan: 'Maker', surface: 'plans_page' })
+        api.trackExposure({ orgId: 'org-transition', currentPlan: 'Maker', surface: 'security_sso_gate' })
+      },
+      { immediate: true },
+    )
+
+    expect(api.flagsReady.value).toBe(true)
+    expect(api.variant.value).toBe('control')
+    expect(pushEventMock).toHaveBeenCalledTimes(2)
+    expect(pushEventMock).toHaveBeenNthCalledWith(1, 'pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: 'org-transition',
+      current_plan: 'Maker',
+      variant: 'control',
+      surface: 'plans_page',
+    })
+    expect(pushEventMock).toHaveBeenNthCalledWith(2, 'pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: 'org-transition',
+      current_plan: 'Maker',
+      variant: 'control',
+      surface: 'security_sso_gate',
+    })
+
+    // Simulate asynchronous PostHog flag update while flagsReady remains true.
+    flagValue = 'modular_addons'
+    for (const cb of listeners)
+      cb()
+    await nextTick()
+
+    expect(api.flagsReady.value).toBe(true)
+    expect(api.variant.value).toBe('modular_addons')
+    expect(pushEventMock).toHaveBeenCalledTimes(4)
+    expect(pushEventMock).toHaveBeenNthCalledWith(3, 'pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: 'org-transition',
+      current_plan: 'Maker',
+      variant: 'modular_addons',
+      surface: 'plans_page',
+    })
+    expect(pushEventMock).toHaveBeenNthCalledWith(4, 'pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: 'org-transition',
+      current_plan: 'Maker',
+      variant: 'modular_addons',
+      surface: 'security_sso_gate',
+    })
+
+    // Re-firing the same assignment stays deduplicated per (orgId, surface, variant).
+    for (const cb of listeners)
+      cb()
+    await nextTick()
+    expect(pushEventMock).toHaveBeenCalledTimes(4)
+
+    stopWatch()
+    unmount()
+  })
+
+  it('keeps modularVariant in the exposure watcher dependencies on both Plans.vue and Security.vue', () => {
+    const plansSource = readFileSync(resolve(process.cwd(), 'src/pages/settings/organization/Plans.vue'), 'utf8')
+    const securitySource = readFileSync(resolve(process.cwd(), 'src/pages/settings/organization/Security.vue'), 'utf8')
+
+    expect(plansSource).toMatch(/watch\(\s*\[\s*\(\)\s*=>\s*currentOrganization\.value\?\.gid,[\s\S]*?modularFlagsReady,\s*modularVariant,/)
+    expect(securitySource).toMatch(/watch\(\s*\[\s*\(\)\s*=>\s*currentOrganization\.value\?\.gid,[\s\S]*?modularFlagsReady,\s*modularVariant,/)
+  })
+
   it('supports explicit ?pricing_exp query override for QA and screenshots', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     const { api, unmount } = await mountExperiment()
@@ -163,7 +267,7 @@ describe('usePricingModularExperiment', () => {
       currentPlan: 'Maker',
       surface: 'plans_page',
     })
-    api.trackEnableRequested({
+    const delivered = await api.trackEnableRequested({
       orgId: 'org-native',
       addons: ['custom_domain'],
       quote: calculateModularAddonsQuote(['custom_domain'], 'month'),
@@ -172,11 +276,13 @@ describe('usePricingModularExperiment', () => {
       surface: 'plans_page',
     })
 
+    expect(delivered).toBe(false)
     expect(pushEventMock).not.toHaveBeenCalled()
+    expect(sendEventWithStatusMock).not.toHaveBeenCalled()
     unmount()
   })
 
-  it('deduplicates exposure events per session and surface, and sends rich toggle/request payloads', async () => {
+  it('deduplicates exposure events per session/surface/variant and persists enable requests through the first-party API', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     const { api, unmount } = await mountExperiment()
 
@@ -216,7 +322,7 @@ describe('usePricingModularExperiment', () => {
     })
 
     const quote = calculateModularAddonsQuote(['sso_rbac', 'compliance_legal'], 'year')
-    api.trackEnableRequested({
+    const delivered = await api.trackEnableRequested({
       orgId: 'org-123',
       addons: ['sso_rbac', 'compliance_legal'],
       quote,
@@ -224,24 +330,42 @@ describe('usePricingModularExperiment', () => {
       currentPlan: 'Team',
       surface: 'plans_page',
     })
-    expect(pushEventMock).toHaveBeenLastCalledWith('pricing_addon_enable_requested', 'https://api.capgo.app', {
+    expect(delivered).toBe(true)
+    expect(sendEventWithStatusMock).toHaveBeenCalledWith({
+      channel: 'billing',
+      event: 'pricing_addon_enable_requested',
       org_id: 'org-123',
-      addons: ['sso_rbac', 'compliance_legal'],
-      addon_count: 2,
-      raw_monthly_usd: 198,
-      final_monthly_usd: 149,
-      bundle_applied: 'security_delivery_bundle',
-      billing_interval: 'year',
-      current_plan: 'Team',
-      surface: 'plans_page',
+      tracking_version: 2,
+      nonPersonTags: {
+        addons: ['sso_rbac', 'compliance_legal'],
+        addon_count: 2,
+        raw_monthly_usd: 198,
+        final_monthly_usd: 149,
+        bundle_applied: 'security_delivery_bundle',
+        billing_interval: 'year',
+        current_plan: 'Team',
+        surface: 'plans_page',
+        variant: 'modular_addons',
+      },
     })
+
+    sendEventWithStatusMock.mockResolvedValueOnce(false)
+    const failedDelivery = await api.trackEnableRequested({
+      orgId: 'org-123',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Team',
+      surface: 'security_sso_gate',
+    })
+    expect(failedDelivery).toBe(false)
 
     unmount()
   })
 })
 
 describe('ModularAddonsCard', () => {
-  it('updates live quote, displays auto-bundle badge, submits request, and confirms inline', async () => {
+  it('uses shared inline Tabs for billing interval, updates live quote, awaits delivery, and confirms inline', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     const root = document.createElement('div')
     document.body.appendChild(root)
@@ -255,6 +379,14 @@ describe('ModularAddonsCard', () => {
     })
     app.mount(root)
     await nextTick()
+
+    const intervalToggle = root.querySelector<HTMLElement>('[data-test="modular-addons-interval-toggle"]')!
+    expect(intervalToggle.tagName).toBe('FIELDSET')
+    const monthTab = intervalToggle.querySelector<HTMLButtonElement>('button[data-tab="month"]')!
+    const yearTab = intervalToggle.querySelector<HTMLButtonElement>('button[data-tab="year"]')!
+    expect(monthTab.getAttribute('aria-pressed')).toBe('true')
+    expect(yearTab.getAttribute('aria-pressed')).toBe('false')
+    expect(yearTab.textContent).toContain('yearly-two-months-free')
 
     const submitBtn = root.querySelector<HTMLButtonElement>('[data-test="modular-addons-submit"]')!
     expect(submitBtn.disabled).toBe(true)
@@ -277,23 +409,83 @@ describe('ModularAddonsCard', () => {
     expect(root.querySelector('[data-test="modular-addons-final-total"]')?.textContent).toContain('$149')
     expect(root.querySelector('[data-test="modular-addons-raw-total"]')?.textContent).toContain('$198')
 
+    // Switch to yearly via shared inline Tabs and back to monthly.
+    yearTab.click()
+    await nextTick()
+    expect(yearTab.getAttribute('aria-pressed')).toBe('true')
+    expect(root.querySelector('[data-test="modular-addons-final-total"]')?.textContent).toContain('$1,490')
+    monthTab.click()
+    await nextTick()
+    expect(monthTab.getAttribute('aria-pressed')).toBe('true')
+
     expect(submitBtn.disabled).toBe(false)
     submitBtn.click()
-    await nextTick()
+    await flushPromises()
 
     expect(root.querySelector('[data-test="modular-addons-confirmation"]')).not.toBeNull()
+    expect(root.querySelector('[data-test="modular-addons-error"]')).toBeNull()
     expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
-    expect(pushEventMock).toHaveBeenLastCalledWith('pricing_addon_enable_requested', 'https://api.capgo.app', {
+    expect(sendEventWithStatusMock).toHaveBeenLastCalledWith({
+      channel: 'billing',
+      event: 'pricing_addon_enable_requested',
       org_id: 'org-demo',
-      addons: ['sso_rbac', 'compliance_legal'],
-      addon_count: 2,
-      raw_monthly_usd: 198,
-      final_monthly_usd: 149,
-      bundle_applied: 'security_delivery_bundle',
-      billing_interval: 'month',
-      current_plan: 'Maker',
-      surface: 'plans_page',
+      tracking_version: 2,
+      nonPersonTags: {
+        addons: ['sso_rbac', 'compliance_legal'],
+        addon_count: 2,
+        raw_monthly_usd: 198,
+        final_monthly_usd: 149,
+        bundle_applied: 'security_delivery_bundle',
+        billing_interval: 'month',
+        current_plan: 'Maker',
+        surface: 'plans_page',
+        variant: 'modular_addons',
+      },
     })
+
+    app.unmount()
+    root.remove()
+  })
+
+  it('does not confirm on failed delivery, shows error toast + inline retry & support fallback, and confirms when retry succeeds', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    sendEventWithStatusMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const app = createApp({
+      render: () => h(ModularAddonsCard, {
+        orgId: 'org-demo',
+        currentPlanName: 'Maker',
+        surface: 'plans_page',
+        initialInterval: 'month',
+      }),
+    })
+    app.mount(root)
+    await nextTick()
+
+    const ssoCheckbox = root.querySelector<HTMLInputElement>('[data-test="modular-addon-item-sso_rbac"] input')!
+    ssoCheckbox.checked = true
+    ssoCheckbox.dispatchEvent(new Event('change'))
+    await nextTick()
+
+    root.querySelector<HTMLButtonElement>('[data-test="modular-addons-submit"]')!.click()
+    await flushPromises()
+
+    expect(root.querySelector('[data-test="modular-addons-confirmation"]')).toBeNull()
+    expect(root.querySelector('[data-test="modular-addons-error"]')).not.toBeNull()
+    expect(toastSuccessMock).not.toHaveBeenCalled()
+    expect(toastErrorMock).toHaveBeenCalledWith('modular-addons-request-error-toast')
+
+    root.querySelector<HTMLButtonElement>('[data-test="modular-addons-error-support"]')!.click()
+    expect(openSupportMock).toHaveBeenCalledTimes(1)
+
+    root.querySelector<HTMLButtonElement>('[data-test="modular-addons-retry"]')!.click()
+    await flushPromises()
+
+    expect(root.querySelector('[data-test="modular-addons-error"]')).toBeNull()
+    expect(root.querySelector('[data-test="modular-addons-confirmation"]')).not.toBeNull()
+    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
 
     app.unmount()
     root.remove()

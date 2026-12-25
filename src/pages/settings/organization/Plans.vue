@@ -62,6 +62,7 @@ const isMobile = isNativeAppStoreContext()
 const {
   canShowModularAddons,
   flagsReady: modularFlagsReady,
+  variant: modularVariant,
   trackExposure: trackModularExposure,
 } = usePricingModularExperiment()
 
@@ -251,6 +252,7 @@ watch(
     () => currentPlan.value?.name,
     initialLoad,
     modularFlagsReady,
+    modularVariant,
   ],
   ([orgId, planName, loaded, flagsReady]) => {
     if (isMobile || !loaded || !flagsReady || !orgId || planName === ENTERPRISE_PLAN_NAME)

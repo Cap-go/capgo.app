@@ -69,6 +69,8 @@
   "modular-addons-free-forever-note": "Used in Capgo web console areas: components/billing. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "modular-addons-price-monthly": "Used in Capgo web console areas: components/billing. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "modular-addons-price-yearly": "Used in Capgo web console areas: components/billing. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "modular-addons-request-error-detail": "Used in Capgo web console areas: components/billing, pages/settings/organization. Role: helper or description text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "modular-addons-request-error-toast": "Used in Capgo web console areas: components/billing, pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "modular-addons-request-toast": "Used in Capgo web console areas: components/billing, pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "modular-addons-savings-monthly": "Used in Capgo web console areas: components/billing. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "modular-addons-savings-yearly": "Used in Capgo web console areas: components/billing. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

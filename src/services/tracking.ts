@@ -18,6 +18,7 @@ function releaseKeepalive(bodySize: number): void {
 type TagKey = Lowercase<string>
 /** Tag Type */
 type Tags = Record<TagKey, string | number | boolean>
+type NonPersonTags = Record<TagKey, string | number | boolean | null | readonly string[]>
 /**
  * Options for publishing analytics events
  */
@@ -60,18 +61,22 @@ interface TrackOptions {
   /**
    * Per-event metadata that must not become PostHog person properties.
    */
-  nonPersonTags?: Tags
+  nonPersonTags?: NonPersonTags
   /**
    * Event timestamp
    */
   timestamp?: number | Date
 }
 
-export async function sendEvent(payload: TrackOptions): Promise<null> {
+/**
+ * Sends an event to the first-party `/private/events` endpoint and reports
+ * whether the backend acknowledged persistence with an HTTP 2xx response.
+ */
+export async function sendEventWithStatus(payload: TrackOptions): Promise<boolean> {
   try {
     const { data: currentSession } = await useConsole().auth.getSession()
     if (!currentSession.session)
-      return null
+      return false
 
     const currentJwt = currentSession.session.access_token
     const clientEventId = payload.client_event_id ?? crypto.randomUUID()
@@ -99,24 +104,25 @@ export async function sendEvent(payload: TrackOptions): Promise<null> {
           signal: controller.signal,
         })
 
+        if (response.ok)
+          return true
+
         // Consume response to avoid memory leaks, but don't throw on errors
-        if (!response.ok) {
-          await response.text().catch(() => {})
-          // Retry on server errors (5xx)
-          if (response.status >= 500 && attempt < 2) {
-            continue
-          }
+        await response.text().catch(() => {})
+        // Retry on server errors (5xx)
+        if (response.status >= 500 && attempt < 2) {
+          continue
         }
 
-        return null
+        return false
       }
       catch (error) {
         // If it's a timeout or network error and we have retries left, continue
         if (attempt < 2 && (error instanceof Error && (error.name === 'AbortError' || error.message.includes('fetch')))) {
           continue
         }
-        // Last attempt failed, return null
-        return null
+        // Last attempt failed
+        return false
       }
       finally {
         clearTimeout(timeoutId)
@@ -125,9 +131,14 @@ export async function sendEvent(payload: TrackOptions): Promise<null> {
       }
     }
 
-    return null
+    return false
   }
   catch {
-    return null
+    return false
   }
+}
+
+export async function sendEvent(payload: TrackOptions): Promise<null> {
+  await sendEventWithStatus(payload)
+  return null
 }

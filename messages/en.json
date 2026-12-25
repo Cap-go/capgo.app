@@ -5230,6 +5230,8 @@
   "modular-addons-bundle-applied-badge": "Auto-bundle applied: {bundle} — {savings}",
   "modular-addons-enable-cta": "Enable on my current plan (Early Access)",
   "modular-addons-request-toast": "Request recorded! We'll enable your selected add-ons on your current plan within 24 hours — no need to upgrade to Enterprise.",
+  "modular-addons-request-error-toast": "We couldn't submit your add-on request right now. Please retry or contact support.",
+  "modular-addons-request-error-detail": "Your request was not recorded yet. Try again or contact support to enable your selected add-ons on your current plan.",
   "modular-addons-selected-summary": "Requested: {addons} ({total})",
   "modular-addons-chat-support": "Chat with support",
   "modular-addons-edit-selection": "Edit selection",

@@ -98,28 +98,51 @@ const isEnterprisePlan = computed(() => currentPlanName.value === 'Enterprise')
 const {
   canShowModularAddons,
   flagsReady: modularFlagsReady,
+  variant: modularVariant,
   trackExposure: trackModularExposure,
   trackEnableRequested: trackModularEnableRequested,
 } = usePricingModularExperiment()
 const ssoAddon = getModularAddonByKey('sso_rbac')
+const ssoAddonSubmitting = ref(false)
 const ssoAddonRequested = ref(false)
+const ssoAddonError = ref(false)
 
-function requestSsoModularAddon() {
+async function requestSsoModularAddon() {
   const orgId = currentOrganization.value?.gid
-  if (!orgId || hideExternalPurchaseFlows)
+  if (!orgId || hideExternalPurchaseFlows || ssoAddonSubmitting.value)
     return
 
-  trackModularEnableRequested({
-    orgId,
-    addons: ['sso_rbac'],
-    quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
-    billingInterval: 'month',
-    currentPlan: currentPlanName.value ?? 'none',
-    surface: 'security_sso_gate',
-  })
+  ssoAddonSubmitting.value = true
+  ssoAddonError.value = false
 
-  ssoAddonRequested.value = true
-  toast.success(t('modular-addons-request-toast'))
+  try {
+    const delivered = await trackModularEnableRequested({
+      orgId,
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: currentPlanName.value ?? 'none',
+      surface: 'security_sso_gate',
+    })
+
+    if (currentOrganization.value?.gid !== orgId)
+      return
+
+    if (delivered) {
+      ssoAddonRequested.value = true
+      ssoAddonError.value = false
+      toast.success(t('modular-addons-request-toast'))
+    }
+    else {
+      ssoAddonRequested.value = false
+      ssoAddonError.value = true
+      toast.error(t('modular-addons-request-error-toast'))
+    }
+  }
+  finally {
+    if (currentOrganization.value?.gid === orgId)
+      ssoAddonSubmitting.value = false
+  }
 }
 
 const hasOrgPerm = computedAsync(async () => {
@@ -1063,7 +1086,9 @@ async function saveApikeyPolicy() {
 // when the store swaps in a refreshed copy (logo load, unrelated settings save).
 watch(() => organizationSecurityKey(currentOrganization.value), loadData)
 watch(() => currentOrganization.value?.gid, () => {
+  ssoAddonSubmitting.value = false
   ssoAddonRequested.value = false
+  ssoAddonError.value = false
 })
 watch(
   [
@@ -1072,6 +1097,7 @@ watch(
     hasOrgPerm,
     isLoading,
     modularFlagsReady,
+    modularVariant,
   ],
   ([orgId, planName, allowed, loading, flagsReady]) => {
     if (hideExternalPurchaseFlows || loading || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
@@ -1510,7 +1536,9 @@ onMounted(async () => {
                 class="rounded-lg border p-4"
                 :class="ssoAddonRequested
                   ? 'border-emerald-200 bg-emerald-50/80 dark:border-emerald-800/60 dark:bg-emerald-950/30'
-                  : 'border-blue-200 bg-blue-50/50 dark:border-blue-500/30 dark:bg-blue-950/30'"
+                  : ssoAddonError
+                    ? 'border-red-200 bg-red-50/80 dark:border-red-800/60 dark:bg-red-950/30'
+                    : 'border-blue-200 bg-blue-50/50 dark:border-blue-500/30 dark:bg-blue-950/30'"
               >
                 <div v-if="ssoAddonRequested" data-test="security-sso-modular-addon-confirmation" role="status" aria-live="polite" class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div class="flex items-start gap-2.5 min-w-0">
@@ -1529,28 +1557,72 @@ onMounted(async () => {
                   </button>
                 </div>
 
-                <div v-else class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="inline-flex items-center rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
-                        {{ t('modular-addons-early-access-badge') }}
-                      </span>
-                      <p class="text-sm font-medium text-slate-900 dark:text-white">
-                        {{ t('modular-addons-security-sso-alt-prompt', { addon: t(ssoAddon.nameKey), price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
+                <div v-else class="space-y-3">
+                  <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="min-w-0">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="inline-flex items-center rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
+                          {{ t('modular-addons-early-access-badge') }}
+                        </span>
+                        <p class="text-sm font-medium text-slate-900 dark:text-white">
+                          {{ t('modular-addons-security-sso-alt-prompt', { addon: t(ssoAddon.nameKey), price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
+                        </p>
+                      </div>
+                      <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                        {{ t(ssoAddon.descriptionKey) }}
                       </p>
                     </div>
-                    <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                      {{ t(ssoAddon.descriptionKey) }}
-                    </p>
+                    <button
+                      v-if="!ssoAddonError"
+                      type="button"
+                      data-test="security-sso-modular-addon-cta"
+                      class="d-btn d-btn-sm d-btn-outline shrink-0 gap-2"
+                      :disabled="ssoAddonSubmitting"
+                      @click="requestSsoModularAddon"
+                    >
+                      <Spinner v-if="ssoAddonSubmitting" inline class="size-4" />
+                      {{ t('modular-addons-security-sso-cta', { price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    data-test="security-sso-modular-addon-cta"
-                    class="d-btn d-btn-sm d-btn-outline shrink-0"
-                    @click="requestSsoModularAddon"
+
+                  <div
+                    v-if="ssoAddonError"
+                    data-test="security-sso-modular-addon-error"
+                    role="alert"
+                    class="flex flex-col gap-3 border-t border-red-200 pt-3 dark:border-red-800/60 sm:flex-row sm:items-center sm:justify-between"
                   >
-                    {{ t('modular-addons-security-sso-cta', { price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
-                  </button>
+                    <div class="flex items-start gap-2.5 min-w-0">
+                      <IconWarning class="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+                      <div class="min-w-0">
+                        <p class="text-sm font-medium text-red-950 dark:text-red-100">
+                          {{ t('modular-addons-request-error-toast') }}
+                        </p>
+                        <p class="mt-0.5 text-xs text-red-800 dark:text-red-200">
+                          {{ t('modular-addons-request-error-detail') }}
+                        </p>
+                      </div>
+                    </div>
+                    <div class="flex shrink-0 flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-test="security-sso-modular-addon-retry"
+                        class="d-btn d-btn-sm d-btn-primary"
+                        :disabled="ssoAddonSubmitting"
+                        @click="requestSsoModularAddon"
+                      >
+                        <Spinner v-if="ssoAddonSubmitting" inline class="size-4" />
+                        {{ t('retry') }}
+                      </button>
+                      <button
+                        type="button"
+                        data-test="security-sso-modular-addon-error-support"
+                        class="d-btn d-btn-sm d-btn-outline"
+                        @click="openSupport()"
+                      >
+                        {{ t('contact-support') }}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

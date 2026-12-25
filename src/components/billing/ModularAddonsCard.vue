@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Tab } from '~/components/comp_def'
 import type { PricingModularSurface } from '~/composables/usePricingModularExperiment'
 import type {
   ModularAddonBillingInterval,
@@ -7,7 +8,10 @@ import type {
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import Spinner from '~/components/Spinner.vue'
+import Tabs from '~/components/Tabs.vue'
 import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
+import IconWarning from '~/icons/alert-triangle.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import { openSupport } from '~/services/support'
 import {
@@ -32,7 +36,13 @@ const { trackAddonToggled, trackEnableRequested } = usePricingModularExperiment(
 
 const billingInterval = ref<ModularAddonBillingInterval>(props.initialInterval)
 const selectedKeys = ref<ModularAddonKey[]>([])
+const submitting = ref(false)
 const submitted = ref(false)
+const submitError = ref(false)
+const billingIntervalTabs: Tab[] = [
+  { key: 'month', label: 'monthly-plan' },
+  { key: 'year', label: 'yearly', badge: 'yearly-two-months-free' },
+]
 
 watch(() => props.initialInterval, (nextInterval) => {
   billingInterval.value = nextInterval
@@ -40,8 +50,17 @@ watch(() => props.initialInterval, (nextInterval) => {
 
 watch(() => props.orgId, () => {
   selectedKeys.value = []
+  submitting.value = false
   submitted.value = false
+  submitError.value = false
 })
+
+function selectBillingInterval(value: string) {
+  if (value === 'month' || value === 'year') {
+    billingInterval.value = value
+    submitError.value = false
+  }
+}
 
 const selectedKeySet = computed(() => new Set<ModularAddonKey>(selectedKeys.value))
 
@@ -96,6 +115,9 @@ function isSelected(key: ModularAddonKey): boolean {
 }
 
 function toggleAddon(key: ModularAddonKey) {
+  if (submitting.value)
+    return
+
   const addon = getModularAddonByKey(key)
   const currentlySelected = selectedKeySet.value.has(key)
   const nextSelected = !currentlySelected
@@ -108,6 +130,7 @@ function toggleAddon(key: ModularAddonKey) {
   }
 
   submitted.value = false
+  submitError.value = false
 
   trackAddonToggled({
     orgId: props.orgId,
@@ -119,21 +142,46 @@ function toggleAddon(key: ModularAddonKey) {
   })
 }
 
-function requestEnableAddons() {
-  if (selectedKeys.value.length === 0)
+async function requestEnableAddons() {
+  if (selectedKeys.value.length === 0 || submitting.value)
     return
 
-  trackEnableRequested({
-    orgId: props.orgId,
-    addons: selectedKeys.value,
-    quote: quote.value,
-    billingInterval: billingInterval.value,
-    currentPlan: currentPlanTag.value,
-    surface: props.surface,
-  })
+  const requestOrgId = props.orgId
+  const requestedAddons = [...selectedKeys.value]
+  const requestedInterval = billingInterval.value
+  const requestedQuote = quote.value
 
-  submitted.value = true
-  toast.success(t('modular-addons-request-toast'))
+  submitting.value = true
+  submitError.value = false
+
+  try {
+    const delivered = await trackEnableRequested({
+      orgId: requestOrgId,
+      addons: requestedAddons,
+      quote: requestedQuote,
+      billingInterval: requestedInterval,
+      currentPlan: currentPlanTag.value,
+      surface: props.surface,
+    })
+
+    if (props.orgId !== requestOrgId)
+      return
+
+    if (delivered) {
+      submitted.value = true
+      submitError.value = false
+      toast.success(t('modular-addons-request-toast'))
+    }
+    else {
+      submitted.value = false
+      submitError.value = true
+      toast.error(t('modular-addons-request-error-toast'))
+    }
+  }
+  finally {
+    if (props.orgId === requestOrgId)
+      submitting.value = false
+  }
 }
 </script>
 
@@ -162,31 +210,25 @@ function requestEnableAddons() {
       </div>
 
       <!-- Billing Interval Toggle -->
-      <div class="flex shrink-0 items-center self-start rounded-lg bg-slate-100 p-1 dark:bg-base-200">
-        <button
-          type="button"
-          data-test="modular-addons-interval-month"
-          class="rounded-md px-3 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-          :class="billingInterval === 'month' ? 'bg-white text-slate-900 shadow-xs dark:bg-base-100 dark:text-white' : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'"
-          :aria-pressed="billingInterval === 'month'"
-          @click="billingInterval = 'month'"
-        >
-          {{ t('monthly-plan') }}
-        </button>
-        <button
-          type="button"
-          data-test="modular-addons-interval-year"
-          class="flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-          :class="billingInterval === 'year' ? 'bg-white text-slate-900 shadow-xs dark:bg-base-100 dark:text-white' : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'"
-          :aria-pressed="billingInterval === 'year'"
-          @click="billingInterval = 'year'"
-        >
-          <span>{{ t('yearly') }}</span>
-          <span class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">
-            {{ t('yearly-two-months-free') }}
+      <Tabs
+        inline
+        class="self-start"
+        :label="t('billing-cycle')"
+        :tabs="billingIntervalTabs"
+        :active-tab="billingInterval"
+        :disabled="submitting"
+        data-test="modular-addons-interval-toggle"
+        @update:active-tab="selectBillingInterval"
+      >
+        <template #tab-badge="{ tab }">
+          <span
+            v-if="tab.badge"
+            class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+          >
+            {{ t(tab.badge) }}
           </span>
-        </button>
-      </div>
+        </template>
+      </Tabs>
     </div>
 
     <!-- Add-on Grid -->
@@ -195,15 +237,19 @@ function requestEnableAddons() {
         v-for="addon in MODULAR_ADDONS"
         :key="addon.key"
         :data-test="`modular-addon-item-${addon.key}`"
-        class="flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors duration-150"
-        :class="isSelected(addon.key)
-          ? 'border-blue-500 bg-blue-50/50 dark:border-blue-400/70 dark:bg-blue-950/30'
-          : 'border-slate-200 bg-white hover:border-slate-300 dark:border-white/10 dark:bg-slate-900/40 dark:hover:border-white/20'"
+        class="flex items-start gap-3 rounded-xl border p-3.5 transition-colors duration-150"
+        :class="[
+          submitting ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+          isSelected(addon.key)
+            ? 'border-blue-500 bg-blue-50/50 dark:border-blue-400/70 dark:bg-blue-950/30'
+            : 'border-slate-200 bg-white hover:border-slate-300 dark:border-white/10 dark:bg-slate-900/40 dark:hover:border-white/20',
+        ]"
       >
         <input
           type="checkbox"
           class="d-checkbox d-checkbox-sm d-checkbox-primary mt-0.5 shrink-0"
           :checked="isSelected(addon.key)"
+          :disabled="submitting"
           :aria-label="t(addon.nameKey)"
           @change="toggleAddon(addon.key)"
         >
@@ -267,55 +313,96 @@ function requestEnableAddons() {
       </div>
     </div>
 
-    <!-- Live Summary & CTA Bar -->
-    <div
-      v-else
-      data-test="modular-addons-summary"
-      class="mt-5 flex flex-col gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-slate-900/50 sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div class="min-w-0">
-        <p v-if="selectedKeys.length === 0" class="text-sm text-slate-600 dark:text-slate-300">
-          {{ t('modular-addons-empty-prompt') }}
-        </p>
-        <template v-else>
-          <div class="flex flex-wrap items-baseline gap-2">
-            <span class="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {{ t('modular-addons-total-label', { count: selectedKeys.length }) }}
-            </span>
-            <span
-              v-if="appliedBundleDefinition"
-              data-test="modular-addons-raw-total"
-              class="text-sm font-medium text-slate-400 line-through tabular-nums dark:text-slate-500"
-            >
-              {{ rawTotalLabel }}
-            </span>
-            <span
-              data-test="modular-addons-final-total"
-              class="text-lg font-bold tabular-nums text-slate-900 dark:text-white"
-            >
-              {{ finalTotalLabel }}
-            </span>
+    <!-- Error & Live Summary / CTA Bar -->
+    <div v-else class="mt-5 space-y-3">
+      <div
+        v-if="submitError"
+        data-test="modular-addons-error"
+        role="alert"
+        class="flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50/80 p-4 dark:border-red-800/60 dark:bg-red-950/30 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div class="flex items-start gap-3 min-w-0">
+          <IconWarning class="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+          <div class="min-w-0">
+            <p class="text-sm font-semibold text-red-950 dark:text-red-100">
+              {{ t('modular-addons-request-error-toast') }}
+            </p>
+            <p class="mt-1 text-xs text-red-800 dark:text-red-200">
+              {{ t('modular-addons-request-error-detail') }}
+            </p>
           </div>
-          <div v-if="appliedBundleDefinition" class="mt-1.5 flex flex-wrap items-center gap-2">
-            <span
-              data-test="modular-addons-bundle-badge"
-              class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-            >
-              {{ t('modular-addons-bundle-applied-badge', { bundle: t(appliedBundleDefinition.nameKey), savings: savingsLabel }) }}
-            </span>
-          </div>
-        </template>
+        </div>
+        <div class="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-test="modular-addons-retry"
+            class="d-btn d-btn-sm d-btn-primary"
+            :disabled="submitting"
+            @click="requestEnableAddons"
+          >
+            <Spinner v-if="submitting" inline class="size-4" />
+            {{ t('retry') }}
+          </button>
+          <button
+            type="button"
+            data-test="modular-addons-error-support"
+            class="d-btn d-btn-sm d-btn-outline"
+            @click="openSupport()"
+          >
+            {{ t('contact-support') }}
+          </button>
+        </div>
       </div>
 
-      <button
-        type="button"
-        data-test="modular-addons-submit"
-        class="d-btn d-btn-primary d-btn-sm h-auto min-h-10 w-full shrink-0 px-4 text-xs font-semibold sm:w-auto"
-        :disabled="selectedKeys.length === 0"
-        @click="requestEnableAddons"
+      <div
+        data-test="modular-addons-summary"
+        class="flex flex-col gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-slate-900/50 sm:flex-row sm:items-center sm:justify-between"
       >
-        {{ t('modular-addons-enable-cta') }}
-      </button>
+        <div class="min-w-0">
+          <p v-if="selectedKeys.length === 0" class="text-sm text-slate-600 dark:text-slate-300">
+            {{ t('modular-addons-empty-prompt') }}
+          </p>
+          <template v-else>
+            <div class="flex flex-wrap items-baseline gap-2">
+              <span class="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {{ t('modular-addons-total-label', { count: selectedKeys.length }) }}
+              </span>
+              <span
+                v-if="appliedBundleDefinition"
+                data-test="modular-addons-raw-total"
+                class="text-sm font-medium text-slate-400 line-through tabular-nums dark:text-slate-500"
+              >
+                {{ rawTotalLabel }}
+              </span>
+              <span
+                data-test="modular-addons-final-total"
+                class="text-lg font-bold tabular-nums text-slate-900 dark:text-white"
+              >
+                {{ finalTotalLabel }}
+              </span>
+            </div>
+            <div v-if="appliedBundleDefinition" class="mt-1.5 flex flex-wrap items-center gap-2">
+              <span
+                data-test="modular-addons-bundle-badge"
+                class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+              >
+                {{ t('modular-addons-bundle-applied-badge', { bundle: t(appliedBundleDefinition.nameKey), savings: savingsLabel }) }}
+              </span>
+            </div>
+          </template>
+        </div>
+
+        <button
+          type="button"
+          data-test="modular-addons-submit"
+          class="d-btn d-btn-primary d-btn-sm h-auto min-h-10 w-full shrink-0 gap-2 px-4 text-xs font-semibold sm:w-auto"
+          :disabled="selectedKeys.length === 0 || submitting"
+          @click="requestEnableAddons"
+        >
+          <Spinner v-if="submitting" inline class="size-4" />
+          {{ t('modular-addons-enable-cta') }}
+        </button>
+      </div>
     </div>
   </section>
 </template>

@@ -8,6 +8,7 @@ import { useRoute } from 'vue-router'
 import { getLocalConfig } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { pushEvent } from '~/services/posthog'
+import { sendEventWithStatus } from '~/services/tracking'
 
 export type PricingModularVariant = 'control' | 'modular_addons'
 export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom_domain_gate'
@@ -172,27 +173,35 @@ export function usePricingModularExperiment() {
     })
   }
 
-  function trackEnableRequested(params: {
+  async function trackEnableRequested(params: {
     orgId: string
     addons: readonly ModularAddonKey[]
     quote: ModularAddonsQuote
     billingInterval: ModularAddonBillingInterval
     currentPlan: string
     surface: PricingModularSurface
-  }) {
+  }): Promise<boolean> {
     if (isNativeAppStore || !params.orgId || params.addons.length === 0)
-      return
+      return false
 
-    pushEvent('pricing_addon_enable_requested', config.apiHost, {
+    // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
+    // never cause unrecorded requests to be confirmed to the user.
+    return sendEventWithStatus({
+      channel: 'billing',
+      event: 'pricing_addon_enable_requested',
       org_id: params.orgId,
-      addons: [...params.addons],
-      addon_count: params.addons.length,
-      raw_monthly_usd: params.quote.rawMonthlyUsd,
-      final_monthly_usd: params.quote.finalMonthlyUsd,
-      bundle_applied: params.quote.appliedBundle,
-      billing_interval: params.billingInterval,
-      current_plan: params.currentPlan,
-      surface: params.surface,
+      tracking_version: 2,
+      nonPersonTags: {
+        addons: [...params.addons],
+        addon_count: params.addons.length,
+        raw_monthly_usd: params.quote.rawMonthlyUsd,
+        final_monthly_usd: params.quote.finalMonthlyUsd,
+        bundle_applied: params.quote.appliedBundle,
+        billing_interval: params.billingInterval,
+        current_plan: params.currentPlan,
+        surface: params.surface,
+        variant: variant.value,
+      },
     })
   }
 

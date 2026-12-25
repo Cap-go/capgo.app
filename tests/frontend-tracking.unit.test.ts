@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { sendEvent } from '~/services/tracking'
+import { sendEvent, sendEventWithStatus } from '~/services/tracking'
 
 const { fetchMock, getSessionMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
@@ -255,5 +255,25 @@ describe('frontend analytics tracking', () => {
     finally {
       vi.useRealTimers()
     }
+  })
+
+  it('reports delivery status accurately via sendEventWithStatus', async () => {
+    getSessionMock.mockResolvedValue({ data: { session: null } })
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'No Session' })).resolves.toBe(false)
+
+    getSessionMock.mockResolvedValue({ data: { session: { access_token: 'test-access-token' } } })
+    fetchMock.mockResolvedValueOnce({ ok: true })
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Delivered Event' })).resolves.toBe(true)
+
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 403, text: vi.fn(async () => '') })
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Forbidden Event' })).resolves.toBe(false)
+
+    fetchMock
+      .mockResolvedValueOnce({ ok: false, status: 503, text: vi.fn(async () => '') })
+      .mockResolvedValueOnce({ ok: true })
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Recovered Event' })).resolves.toBe(true)
+
+    fetchMock.mockRejectedValue(new Error('fetch failed'))
+    await expect(sendEventWithStatus({ channel: 'billing', event: 'Offline Event' })).resolves.toBe(false)
   })
 })

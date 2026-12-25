@@ -1,0 +1,277 @@
+// @vitest-environment happy-dom
+
+import type { App } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
+import SecurityPage from '../src/pages/settings/organization/Security.vue'
+
+const mocks = vi.hoisted(() => ({
+  checkPermissions: vi.fn(async () => true),
+  dedupFetchOrganizations: vi.fn(async () => {}),
+  fetchOrganizations: vi.fn(async () => {}),
+  getCurrentPlanNameOrg: vi.fn(async () => 'Maker'),
+  openSupport: vi.fn(),
+  pushEvent: vi.fn(),
+  routerPush: vi.fn(),
+  sendEventWithStatus: vi.fn(async () => true),
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+}))
+
+const currentOrganization = ref<{
+  gid: string
+  password_policy_config?: null
+  require_apikey_expiration?: boolean
+  max_apikey_expiration_days?: number | null
+} | null>({
+  gid: 'org-security-1',
+  password_policy_config: null,
+  require_apikey_expiration: false,
+  max_apikey_expiration_days: null,
+})
+
+const routeState = reactive({ query: {} as Record<string, string | undefined> })
+
+vi.mock('vue-router', () => ({
+  useRoute: () => routeState,
+  useRouter: () => ({
+    push: mocks.routerPush,
+    resolve: (to: unknown) => ({ href: typeof to === 'string' ? to : '/settings/organization/plans' }),
+  }),
+}))
+
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (!params)
+        return key
+      return `${key}:${JSON.stringify(params)}`
+    },
+  }),
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+  },
+}))
+
+vi.mock('~/components/organizations/SsoConfiguration.vue', () => ({
+  default: defineComponent({ setup: () => () => h('div') }),
+}))
+
+vi.mock('~/components/PageHeader.vue', () => ({
+  default: defineComponent({ setup: () => () => h('div') }),
+}))
+
+vi.mock('~/services/capgoApi', () => ({
+  invokeCapgoApi: vi.fn(async () => ({ error: null })),
+}))
+
+vi.mock('~/services/console', () => ({
+  getLocalConfig: () => ({ apiHost: 'https://api.capgo.app' }),
+  getCurrentPlanNameOrg: mocks.getCurrentPlanNameOrg,
+  useConsole: () => ({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({
+            data: {
+              enforcing_2fa: false,
+              enforce_hashed_api_keys: false,
+              enforce_encrypted_bundles: false,
+              required_encryption_key: null,
+            },
+            error: null,
+          }),
+        }),
+      }),
+    }),
+    rpc: async () => ({ data: [], error: null }),
+    auth: {
+      mfa: {
+        listFactors: async () => ({ data: { all: [] }, error: null }),
+      },
+    },
+  }),
+}))
+
+vi.mock('~/services/consoleClient', () => ({
+  FunctionsHttpError: class FunctionsHttpError extends Error {},
+}))
+
+vi.mock('~/services/nativeCompliance', () => ({
+  isNativeAppStoreContext: () => false,
+}))
+
+vi.mock('~/services/permissions', () => ({
+  checkPermissions: mocks.checkPermissions,
+}))
+
+vi.mock('~/services/posthog', () => ({
+  pushEvent: mocks.pushEvent,
+}))
+
+vi.mock('~/services/storage', () => ({
+  createSignedImageUrl: vi.fn(async () => null),
+  getImmediateImageUrl: vi.fn(() => ''),
+}))
+
+vi.mock('~/services/support', () => ({
+  openSupport: mocks.openSupport,
+}))
+
+vi.mock('~/services/tracking', () => ({
+  sendEventWithStatus: mocks.sendEventWithStatus,
+}))
+
+vi.mock('~/stores/dialogv2', () => ({
+  useDialogV2Store: () => ({
+    showDialog: false,
+    dialogOptions: null,
+    openDialog: vi.fn(),
+    closeDialog: vi.fn(),
+    onDialogDismiss: vi.fn(async () => true),
+  }),
+}))
+
+vi.mock('~/stores/display', () => ({
+  useDisplayStore: () => ({ NavTitle: '' }),
+}))
+
+vi.mock('~/stores/organization', () => ({
+  useOrganizationStore: () => ({
+    currentOrganization,
+    dedupFetchOrganizations: mocks.dedupFetchOrganizations,
+    fetchOrganizations: mocks.fetchOrganizations,
+    checkPasswordPolicyImpact: vi.fn(async () => null),
+  }),
+}))
+
+let mounted: App | undefined
+let root: HTMLDivElement | undefined
+
+async function flushUi() {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+function mountSecurityPage() {
+  root = document.createElement('div')
+  document.body.appendChild(root)
+  mounted = createApp(SecurityPage)
+  mounted.component('Spinner', defineComponent({
+    name: 'Spinner',
+    setup: () => () => h('span', { 'data-test': 'spinner' }),
+  }))
+  mounted.mount(root)
+  return root
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.checkPermissions.mockResolvedValue(true)
+  mocks.getCurrentPlanNameOrg.mockResolvedValue('Maker')
+  mocks.sendEventWithStatus.mockResolvedValue(true)
+  currentOrganization.value = {
+    gid: 'org-security-1',
+    password_policy_config: null,
+    require_apikey_expiration: false,
+    max_apikey_expiration_days: null,
+  }
+  for (const key of Object.keys(routeState.query))
+    delete routeState.query[key]
+  delete (globalThis as Record<string, unknown>).posthog
+  globalThis.sessionStorage?.clear?.()
+})
+
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+  root?.remove()
+  root = undefined
+  delete (globalThis as Record<string, unknown>).posthog
+})
+
+describe('Security.vue modular SSO add-on experiment', () => {
+  it('watches the reactive variant to record exposure on control -> modular_addons and gates confirmation on real delivery', async () => {
+    let flagValue: string | undefined = 'control'
+    const listeners: Array<() => void> = []
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => flagValue),
+      onFeatureFlags: vi.fn((cb: () => void) => {
+        listeners.push(cb)
+        return () => {}
+      }),
+    }
+    mocks.sendEventWithStatus.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    const host = mountSecurityPage()
+    await flushUi()
+
+    // Initial control exposure recorded; SSO modular add-on box hidden in control.
+    expect(mocks.pushEvent).toHaveBeenCalledTimes(1)
+    expect(mocks.pushEvent).toHaveBeenNthCalledWith(1, 'pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: 'org-security-1',
+      current_plan: 'Maker',
+      variant: 'control',
+      surface: 'security_sso_gate',
+    })
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).toBeNull()
+
+    // PostHog asynchronously flips from control -> modular_addons while flagsReady remains true.
+    flagValue = 'modular_addons'
+    for (const cb of listeners)
+      cb()
+    await flushUi()
+
+    expect(mocks.pushEvent).toHaveBeenCalledTimes(2)
+    expect(mocks.pushEvent).toHaveBeenNthCalledWith(2, 'pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: 'org-security-1',
+      current_plan: 'Maker',
+      variant: 'modular_addons',
+      surface: 'security_sso_gate',
+    })
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).not.toBeNull()
+
+    // First attempt fails delivery -> must NOT show confirmation; must show error + retry + support.
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+
+    expect(host.querySelector('[data-test="security-sso-modular-addon-confirmation"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-error"]')).not.toBeNull()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledWith('modular-addons-request-error-toast')
+
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-error-support"]')!.click()
+    expect(mocks.openSupport).toHaveBeenCalledTimes(1)
+
+    // Retry succeeds -> confirms cleanly.
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-retry"]')!.click()
+    await flushUi()
+
+    expect(host.querySelector('[data-test="security-sso-modular-addon-error"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-confirmation"]')).not.toBeNull()
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(mocks.sendEventWithStatus).toHaveBeenLastCalledWith({
+      channel: 'billing',
+      event: 'pricing_addon_enable_requested',
+      org_id: 'org-security-1',
+      tracking_version: 2,
+      nonPersonTags: {
+        addons: ['sso_rbac'],
+        addon_count: 1,
+        raw_monthly_usd: 99,
+        final_monthly_usd: 99,
+        bundle_applied: null,
+        billing_interval: 'month',
+        current_plan: 'Maker',
+        surface: 'security_sso_gate',
+        variant: 'modular_addons',
+      },
+    })
+  })
+})
