@@ -340,19 +340,85 @@ describe('Security.vue modular SSO add-on experiment', () => {
     answers[orgB](planB)
     await flushUi()
     expect(exposures()).toEqual(expected)
+    if (planB === 'Enterprise')
+      expect(host.querySelector('[data-test="security-sso-modular-addon"]')).toBeNull()
+    else
+      expect(host.querySelector('[data-test="security-sso-modular-addon"]')).not.toBeNull()
   })
 
-  it('hides the paid SSO offer and records no exposure when the plan lookup fails', async () => {
+  it('hides the SSO add-on offer and skips exposure when the plan lookup fails', async () => {
     routeState.query.pricing_exp = 'modular_addons'
-    currentOrganization.value = { gid: 'org-plan-lookup-failed' }
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    currentOrganization.value = { gid: 'org-plan-lookup-failed' }
+
     const host = mountSecurityPage()
     await flushUi()
 
-    // The page itself is loaded: only the paid offer needs a known plan.
-    expect(host.textContent).toContain('sso-upgrade-to-enterprise')
+    expect(host.querySelector('[data-test="spinner"]')).toBeNull()
     expect(host.querySelector('[data-test="security-sso-modular-addon"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).toBeNull()
     expect(mocks.pushEvent).not.toHaveBeenCalled()
+    expect(mocks.sendEventWithStatus).not.toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it.each([
+    ['Solo', 'Solo'],
+    ['', 'none'],
+    [null, 'none'],
+  ])('renders the SSO add-on offer when a valid non-Enterprise plan (%s) loads successfully', async (resolvedPlan, expectedPlan) => {
+    routeState.query.pricing_exp = 'modular_addons'
+    mocks.getCurrentPlanNameOrg.mockResolvedValue(resolvedPlan as never)
+    const orgId = `org-valid-plan-${expectedPlan}-${String(resolvedPlan)}`
+    currentOrganization.value = { gid: orgId }
+
+    const host = mountSecurityPage()
+    await flushUi()
+
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).not.toBeNull()
+    expect(mocks.pushEvent).toHaveBeenCalledWith('pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: orgId,
+      current_plan: expectedPlan,
+      variant: 'modular_addons',
+      surface: 'security_sso_gate',
+    })
+  })
+
+  it('hides the SSO add-on offer while switching orgs and if the new org plan lookup fails', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const orgA = 'org-switch-loaded-a'
+    const orgB = 'org-switch-pending-b'
+    let rejectOrgB!: (error: Error) => void
+    mocks.getCurrentPlanNameOrg.mockImplementation(((orgId: string) => {
+      if (orgId === orgA)
+        return Promise.resolve('Maker')
+      return new Promise<string>((_resolve, reject) => {
+        rejectOrgB = reject
+      })
+    }) as never)
+
+    currentOrganization.value = { gid: orgA }
+    const host = mountSecurityPage()
+    await flushUi()
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).not.toBeNull()
+
+    currentOrganization.value = { gid: orgB }
+    await flushUi()
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).toBeNull()
+
+    rejectOrgB(new Error('network error'))
+    await flushUi()
+    expect(host.querySelector('[data-test="spinner"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon"]')).toBeNull()
+    expect(mocks.pushEvent).toHaveBeenCalledTimes(1)
+    expect(mocks.pushEvent).toHaveBeenCalledWith('pricing_modular_exp_exposed', 'https://api.capgo.app', {
+      org_id: orgA,
+      current_plan: 'Maker',
+      variant: 'modular_addons',
+      surface: 'security_sso_gate',
+    })
+    consoleError.mockRestore()
   })
 })

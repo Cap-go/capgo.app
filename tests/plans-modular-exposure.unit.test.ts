@@ -239,13 +239,15 @@ describe('Plans.vue modular add-ons exposure and card visibility', () => {
     expect(card()).toBeUndefined()
   })
 
-  it('hides the card and records nothing when the plan lookup fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('hides the modular add-ons card and skips exposure when the plan lookup fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
+
     await mountPlans()
 
     expect(exposures()).toEqual([])
     expect(card()).toBeUndefined()
+    consoleError.mockRestore()
   })
 
   it('hides the card when the lookup fails after the billing state of the same organization changed', async () => {
