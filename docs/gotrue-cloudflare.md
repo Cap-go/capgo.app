@@ -64,11 +64,15 @@ Turnstile secret is a copy on this Worker, like the others.
 Not in the repository yet. Encrypt it with git-secret like `internal/cloudflare/`,
 then push it with `bun run deploy:cloudflare_env:gotrue:prod`.
 
-- `DATABASE_URL`: Supavisor session mode,
-  `postgres://gotrue_cf.<project-ref>:<password>@<pooler-host>:5432/postgres?sslmode=verify-full`
-  (standard public root CAs; the stock image does not bundle a custom CA certificate).
-  Copy the pooler host from the dashboard's Connect dialog. Transaction mode (6543)
-  breaks GoTrue's prepared statements.
+- `DATABASE_URL`: Production connects to PlanetScale Postgres in session/direct mode,
+  `postgres://gotrue_cf:<password>@<host>:5432/postgres?sslmode=verify-full`.
+  Transaction-mode poolers break GoTrue's prepared statements. PlanetScale's TLS
+  certificate verifies against the stock `supabase/gotrue` image's system CA bundle
+  (`/etc/ssl/certs/ca-certificates.crt`), so no custom `sslrootcert` is required.
+  If deploying against Supabase's Supavisor pooler instead, Supavisor chains to
+  Supabase's private root CA (`scripts/supabase-prod-ca-2021.crt`), which the stock
+  image does not bundle, so `sslmode=verify-full` there requires supplying that CA
+  file via `sslrootcert`.
 - `GOTRUE_JWT_SECRET`: hosted Auth HS256 secret, required by GoTrue.
 - `GOTRUE_JWT_KEYS`: JSON array with the ES256 private JWK (`kid` = the standby key
   in the hosted JWKS), so the API accepts our tokens, plus hosted Auth's current signing
@@ -143,12 +147,20 @@ All through `http://localhost:8787/private/console/auth`:
 CI deploys `capgo_gotrue-prod` on production releases that touch `cloudflare_workers/gotrue/`.
 The CI token needs Containers write and Cloudchamber write permissions.
 
+**Before merging / rolling out the stock image:** inspect the live `DATABASE_URL` secret on
+`capgo_gotrue-prod` before merging a switch from the old custom Dockerfile to the stock image,
+because CI deploys immediately on merge. If `DATABASE_URL` still includes
+`sslrootcert=/etc/ssl/certs/supabase-ca.crt`, remove that parameter (for PlanetScale or other
+public-CA endpoints) or supply the custom CA separately and push the updated secret via
+`bun run deploy:cloudflare_env:gotrue:prod` *before* rollout so GoTrue does not fail startup
+looking for the removed file.
+
 1. Change the `gotrue_cf` password (see above), then fill and push `internal/cloudflare_gotrue_auth/.env.prod`.
 2. Run the API locally against the deployed Worker (needs `wrangler login` with Workers rights):
    `bun scripts/cloudflare.ts dev api local_gotrue --port=8787` (no `--local`).
 3. Run the console with auth on the local relay and data on the production API:
    `VITE_AUTH_API_HOST=http://localhost:8787 bun serve:prod-no-cors`
-4. Check `health` (starts the container, migrates `auth_cf`, proves `verify-full` through the pooler),
+4. Check `health` (starts the container, migrates `auth_cf`, proves `verify-full` against Postgres),
    then sign-up, login, refresh, logout, TOTP, a magic link and a test SSO.
    Email links point at hosted Supabase: replace their host and path with
    `http://localhost:8787/private/console/auth/verify?...` by hand.

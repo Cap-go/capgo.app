@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import {
@@ -633,24 +633,42 @@ describe('upgrade-gotrue helpers', () => {
     expect(existingApplyBeforeIndex).toBeGreaterThan(-1)
     expect(pushIndex).toBeGreaterThan(existingApplyBeforeIndex)
 
+    const fastPathBlockStart = upgradeSource.indexOf('if (isPrBranchUpToDateWithBase({')
+    const fastPathBlock = upgradeSource.slice(fastPathBlockStart, upgradeSource.indexOf('writeOutput({ action: \'existing_pr\'', fastPathBlockStart))
+    const fastLabelIndex = fastPathBlock.indexOf('await ensureManualReviewLabel(args.repo, existingPr.number, token!)')
+    const fastUpdateIndex = fastPathBlock.indexOf('await updateUpgradePr(args.repo, existingPr.number, expectedTitle, expectedBody, token!)')
+    const fastReadyIndex = fastPathBlock.indexOf('await markPullRequestReadyForReview(existingPr.node_id, token!)')
+    expect(fastLabelIndex).toBeGreaterThan(-1)
+    expect(fastUpdateIndex).toBeGreaterThan(fastLabelIndex)
+    expect(fastReadyIndex).toBeGreaterThan(fastUpdateIndex)
+
     const existingUpdateBlockStart = upgradeSource.indexOf('if (existingPr) {\n    if (existingPlan?.applyLabel)')
     const existingUpdateBlock = upgradeSource.slice(existingUpdateBlockStart, upgradeSource.indexOf('return\n  }', existingUpdateBlockStart))
     const reapplyLabelIndex = existingUpdateBlock.indexOf('await ensureManualReviewLabel(args.repo, existingPr.number, token!)')
-    const existingReadyIndex = existingUpdateBlock.indexOf('await markPullRequestReadyForReview(existingPr.node_id, token!)')
     const existingUpdateIndex = existingUpdateBlock.indexOf('await updateUpgradePr(args.repo, existingPr.number, commitTitle, prBody, token!)')
+    const existingReadyIndex = existingUpdateBlock.indexOf('await markPullRequestReadyForReview(existingPr.node_id, token!)')
     expect(existingUpdateBlockStart).toBeGreaterThan(pushIndex)
     expect(reapplyLabelIndex).toBeGreaterThan(-1)
-    expect(existingReadyIndex).toBeGreaterThan(reapplyLabelIndex)
-    expect(existingUpdateIndex).toBeGreaterThan(existingReadyIndex)
+    expect(existingUpdateIndex).toBeGreaterThan(reapplyLabelIndex)
+    expect(existingReadyIndex).toBeGreaterThan(existingUpdateIndex)
 
     const createOkBlockStart = upgradeSource.indexOf('if (createResponse?.ok) {')
     const createOkBlock = upgradeSource.slice(createOkBlockStart, upgradeSource.indexOf('return\n  }', createOkBlockStart))
     const labelIndex = createOkBlock.indexOf('await ensureManualReviewLabel(args.repo, created.number, token!)')
-    const readyIndex = createOkBlock.indexOf('await markPullRequestReadyForReview(created.node_id, token!)')
     const finalizeIndex = createOkBlock.indexOf('await updateUpgradePr(args.repo, created.number, commitTitle, prBody, token!)')
+    const readyIndex = createOkBlock.indexOf('await markPullRequestReadyForReview(created.node_id, token!)')
     expect(labelIndex).toBeGreaterThan(-1)
-    expect(readyIndex).toBeGreaterThan(labelIndex)
-    expect(finalizeIndex).toBeGreaterThan(readyIndex)
+    expect(finalizeIndex).toBeGreaterThan(labelIndex)
+    expect(readyIndex).toBeGreaterThan(finalizeIndex)
+
+    const reconciledBlockStart = upgradeSource.indexOf('if (reconciled) {')
+    const reconciledBlock = upgradeSource.slice(reconciledBlockStart, upgradeSource.indexOf('return\n    }', reconciledBlockStart))
+    const reconciledLabelIndex = reconciledBlock.indexOf('await ensureManualReviewLabel(args.repo, reconciled.number, token!)')
+    const reconciledUpdateIndex = reconciledBlock.indexOf('await updateUpgradePr(args.repo, reconciled.number, commitTitle, prBody, token!)')
+    const reconciledReadyIndex = reconciledBlock.indexOf('await markPullRequestReadyForReview(reconciled.node_id, token!)')
+    expect(reconciledLabelIndex).toBeGreaterThan(-1)
+    expect(reconciledUpdateIndex).toBeGreaterThan(reconciledLabelIndex)
+    expect(reconciledReadyIndex).toBeGreaterThan(reconciledUpdateIndex)
   })
 
   it('creates and confirms the manual-review label via GitHub API and fails on empty confirmation', async () => {
@@ -1328,17 +1346,20 @@ describe('workflow and config invariants', () => {
   })
 
   it('resolves two-phase.sh default GOTRUE_IMAGE directly from cloudflare_workers/gotrue/cloudflare.config.ts', () => {
-    const configContent = readFileSync(resolve(root, GOTRUE_CLOUDFLARE_CONFIG_PATH), 'utf8')
+    const configPath = resolve(root, GOTRUE_CLOUDFLARE_CONFIG_PATH)
+    const configContent = readFileSync(configPath, 'utf8')
     const expected = `supabase/gotrue:${readGoTrueVersionFromFile(configContent, GOTRUE_IMAGE_TARGETS[0])}`
     const scriptPath = resolve(root, 'selfhost/capgo-setup/test/two-phase.sh')
     const script = readFileSync(scriptPath, 'utf8')
-    const blockMatch = /if \[\[ -z "\$\{GOTRUE_IMAGE:-\}" \]\]; then[\s\S]*?\nfi/.exec(script)
-    expect(blockMatch).not.toBeNull()
-    const resolved = execFileSync(
-      'bash',
-      ['-c', `${blockMatch![0].replace('${BASH_SOURCE[0]}', scriptPath)}\nprintf '%s' "$GOTRUE_IMAGE"`],
-      { encoding: 'utf8' },
-    ).trim()
+
+    const configRelMatch = /GOTRUE_CONFIG="\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)\/([^"]+)"/.exec(script)
+    expect(configRelMatch).not.toBeNull()
+    expect(resolve(dirname(scriptPath), configRelMatch![1])).toBe(configPath)
+
+    const awkMatch = /awk -F"'" '([\s\S]+?)' "\$GOTRUE_CONFIG"/.exec(script)
+    expect(awkMatch).not.toBeNull()
+    const awkProgram = awkMatch![1].replaceAll("'\\''", "'")
+    const resolved = execFileSync('awk', ['-F', "'", awkProgram, configPath], { encoding: 'utf8' }).trim()
     expect(resolved).toBe(expected)
   })
 })

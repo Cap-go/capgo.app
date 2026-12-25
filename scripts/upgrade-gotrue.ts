@@ -864,10 +864,12 @@ async function main(): Promise<void> {
         })
         if (plan.applyLabel)
           await ensureManualReviewLabel(args.repo, existingPr.number, token!)
+        const updatedMetadata = existingPr.title !== expectedTitle || (existingPr.body ?? '') !== expectedBody
+        if (updatedMetadata)
+          await updateUpgradePr(args.repo, existingPr.number, expectedTitle, expectedBody, token!)
         if (plan.markReady)
           await markPullRequestReadyForReview(existingPr.node_id, token!)
-        if (existingPr.title !== expectedTitle || (existingPr.body ?? '') !== expectedBody) {
-          await updateUpgradePr(args.repo, existingPr.number, expectedTitle, expectedBody, token!)
+        if (updatedMetadata) {
           console.log(`Reconciled PR #${existingPr.number} metadata for ${target.version} without pushing.`)
         }
         else if (plan.applyLabel || plan.markReady) {
@@ -952,9 +954,9 @@ async function main(): Promise<void> {
   if (existingPr) {
     if (existingPlan?.applyLabel)
       await ensureManualReviewLabel(args.repo, existingPr.number, token!)
+    await updateUpgradePr(args.repo, existingPr.number, commitTitle, prBody, token!)
     if (existingPlan?.markReady)
       await markPullRequestReadyForReview(existingPr.node_id, token!)
-    await updateUpgradePr(args.repo, existingPr.number, commitTitle, prBody, token!)
     console.log(`Updated PR #${existingPr.number} to ${target.version}.`)
     writeOutput({ action: 'pr_updated', pr_number: String(existingPr.number), target_version: target.version })
     return
@@ -983,9 +985,9 @@ async function main(): Promise<void> {
     const created = (await createResponse.json()) as { number: number, node_id: string, draft?: boolean, html_url: string }
     if (needsManualReview) {
       await ensureManualReviewLabel(args.repo, created.number, token!)
+      await updateUpgradePr(args.repo, created.number, commitTitle, prBody, token!)
       if (created.draft !== false)
         await markPullRequestReadyForReview(created.node_id, token!)
-      await updateUpgradePr(args.repo, created.number, commitTitle, prBody, token!)
     }
     console.log(`Opened PR #${created.number} (${created.html_url}) for ${target.version}.`)
     writeOutput({ action: 'pr_opened', pr_number: String(created.number), target_version: target.version })
@@ -1008,9 +1010,9 @@ async function main(): Promise<void> {
       })
       if (reconcilePlan.applyLabel)
         await ensureManualReviewLabel(args.repo, reconciled.number, token!)
+      await updateUpgradePr(args.repo, reconciled.number, commitTitle, prBody, token!)
       if (reconcilePlan.markReady)
         await markPullRequestReadyForReview(reconciled.node_id, token!)
-      await updateUpgradePr(args.repo, reconciled.number, commitTitle, prBody, token!)
       console.log(`Reconciled PR #${reconciled.number} for ${target.version}.`)
       writeOutput({ action: 'pr_opened', pr_number: String(reconciled.number), target_version: target.version })
       return

@@ -576,6 +576,9 @@ async function fetchDeepSecRunsForPr(
       pullRequests: toPullRequestRefs(run.pull_requests),
     }, targetRef)
 
+  // Although GitHub runs pull_request_target against the base branch (GITHUB_SHA), the Actions REST API
+  // sets workflow_run.head_sha to the triggering PR head (for both success and startup_failure runs) and
+  // keeps it immutable even when pull_requests[].head.sha updates on later pushes.
   const byHeadUrl = `${GITHUB_API_BASE}/repos/${repo}/actions/workflows/deepsec.yml/runs?event=pull_request_target&head_sha=${encodeURIComponent(targetRef.headSha)}&per_page=100`
   try {
     const matchedByHead: RawWorkflowRun[] = []
