@@ -51,7 +51,7 @@ import { resolveRolloutDecision } from './rollout.ts'
 import type { ReplicationLagStatus, ReplicationStatus } from './replicaFreshness.ts'
 import { getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReplicaMeasuredCurrent, isReplicaTooFarBehind, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
 import { shouldSkipDirectHyperdriveFallback } from './supabase_write_guard.ts'
-import { getCachedChannelLookup, updatesCacheTags } from './updatesEdgeCache.ts'
+import { getCachedChannelLookup } from './updatesEdgeCache.ts'
 import { completeVersionManifest } from './version_manifest_sql.ts'
 
 /**
@@ -1001,11 +1001,13 @@ export async function requestManifestEntriesPostgres(
     return completeVersionManifest(result.map(row => ({ ...row, s3_path: row.s3_path ?? '' })))
   })
 
-  // Cache API size limits may reject huge manifests; the put fails open.
-  // With the /updates edge cache on, the rows also carry the app's purge tag.
+  // Non-empty manifest rows for a version_id are immutable once persisted
+  // (channel and version entries already carry the app purge tag to stop
+  // serving deleted or replaced versions), so do not evict these on every
+  // app-wide tag purge. Cache API size limits may reject huge manifests; the
+  // put fails open.
   if (rows.length > 0) {
-    const tags = appId ? updatesCacheTags(c, appId) : undefined
-    await backgroundTask(c, helper.putJson(cacheKey, rows, MANIFEST_ROWS_CACHE_TTL_SECONDS, { tags }))
+    await backgroundTask(c, helper.putJson(cacheKey, rows, MANIFEST_ROWS_CACHE_TTL_SECONDS))
   }
   return rows
 }
