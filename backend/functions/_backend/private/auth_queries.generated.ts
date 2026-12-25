@@ -674,13 +674,13 @@ export declare namespace deleteSsoProviderOrgLink {
 }
 
 export const deleteStaleSsoMappedAppRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "DELETE FROM public.role_bindings rb\nUSING public.roles r\nWHERE r.id = rb.role_id\n  AND rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = :userId\n  AND rb.scope_type = public.rbac_scope_app()\n  AND rb.app_id = ANY(:managedAppIds::uuid[])\n  AND r.name IS DISTINCT FROM (:appRoles::jsonb ->> rb.app_id::text)\n",
-  params: ["userId","managedAppIds","appRoles"],
+  sql: "DELETE FROM public.role_bindings rb\nUSING public.roles r\nWHERE r.id = rb.role_id\n  AND rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = :userId\n  AND rb.scope_type = public.rbac_scope_app()\n  AND rb.org_id = :orgId::uuid\n  AND rb.app_id = ANY(:managedAppIds::uuid[])\n  AND r.name IS DISTINCT FROM (:appRoles::jsonb ->> rb.app_id::text)\n",
+  params: ["userId","orgId","managedAppIds","appRoles"],
   cardinality: "none",
-  text: "DELETE FROM public.role_bindings rb\nUSING public.roles r\nWHERE r.id = rb.role_id\n  AND rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = $1\n  AND rb.scope_type = public.rbac_scope_app()\n  AND rb.app_id = ANY($2::uuid[])\n  AND r.name IS DISTINCT FROM ($3::jsonb ->> rb.app_id::text)",
-  order: ["userId","managedAppIds","appRoles"],
-  marks: [[160,162],[231,233],[274,276]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"managedAppIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"appRoles":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  text: "DELETE FROM public.role_bindings rb\nUSING public.roles r\nWHERE r.id = rb.role_id\n  AND rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = $1\n  AND rb.scope_type = public.rbac_scope_app()\n  AND rb.org_id = $2::uuid\n  AND rb.app_id = ANY($3::uuid[])\n  AND r.name IS DISTINCT FROM ($4::jsonb ->> rb.app_id::text)",
+  order: ["userId","orgId","managedAppIds","appRoles"],
+  marks: [[160,162],[227,229],[258,260],[301,303]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"managedAppIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"appRoles":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
   source: "backend/functions/_backend/private/auth_queries/sso/delete_stale_sso_mapped_app_role_bindings.sql",
@@ -690,7 +690,7 @@ export const deleteStaleSsoMappedAppRoleBindings = /*#__PURE__*/ reylo.definePos
   readonly "~standard": deleteStaleSsoMappedAppRoleBindings.StandardQuery;
 };
 export declare namespace deleteStaleSsoMappedAppRoleBindings {
-  type Params = { userId: string; managedAppIds: string[]; appRoles: JsonInput };
+  type Params = { userId: string; orgId: string; managedAppIds: string[]; appRoles: JsonInput };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
