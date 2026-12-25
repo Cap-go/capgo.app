@@ -681,8 +681,12 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     location.checkReleaseFailure?.()
     // Existing waiters retain their result even after the publisher removes
     // the slot. Later requests must be able to retry terminal failures.
-    if (!peer.completed)
-      peer = activeRefresh(key.url)
+    if (!peer.completed) {
+      // A successor can finish between polls without publishing to either
+      // cache. Its result still belongs to this overlapping reader group.
+      const latest = initialReads.get(key.url)?.slot
+      peer = activeRefresh(key.url) ?? (latest?.completed ? latest : undefined)
+    }
   }
   const outcome = peer?.completed && await availableOutcome(c, location, peer)
   const rejoin = (next: RefreshSlot) => successor

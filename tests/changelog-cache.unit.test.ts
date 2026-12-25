@@ -1436,6 +1436,36 @@ describe('shared changelog caching', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps a successor that finishes between polls when both release cache writes fail', async () => {
+    vi.useFakeTimers()
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    const pending = Promise.withResolvers<Response>()
+    fetchMock.mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json([{ tag_name: '8.2.0', body: notes }]))
+    const owner = request()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    const follower = request()
+    await vi.waitFor(() => expect(timers).toHaveBeenCalledWith(expect.any(Function), 25), { interval: 1 })
+    timers.mockRestore()
+    // Expire the original lease without waking the follower.
+    vi.setSystemTime(Date.now() + 23_000)
+    kv.put.mockRejectedValueOnce(new Error('KV unavailable'))
+    vi.spyOn(edge, 'set').mockImplementation(() => { throw new Error('edge unavailable') })
+    try {
+      expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+      expect(shared.size).toBe(0)
+      expect(edge.size).toBe(0)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(await (await follower).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      pending.resolve(Response.json([{ tag_name: '8.0.0', body: notes }]))
+      await owner
+    }
+  })
+
   it('rejects partial history when a successor returns 404 during the follower wait', async () => {
     vi.useFakeTimers()
     const started = Promise.withResolvers<void>()
