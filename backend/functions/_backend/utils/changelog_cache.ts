@@ -669,6 +669,17 @@ function replacementRefresh(url: string, peer: RefreshSlot | undefined, outcome:
     return latest
 }
 
+function refreshAfterPoll(url: string, peer: RefreshSlot) {
+  // Existing waiters retain their result even after the publisher removes
+  // the slot. Later requests must be able to retry terminal failures.
+  if (peer.completed)
+    return peer
+  // A successor can finish between polls without publishing to either
+  // cache. Its result still belongs to this overlapping reader group.
+  const latest = initialReads.get(url)?.slot
+  return activeRefresh(url) ?? (latest?.completed ? latest : undefined)
+}
+
 async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number, successor?: RefreshSlot): Promise<T> {
   const { cache, key, kv, kvKey } = location
   pruneRefreshes(Date.now())
@@ -679,14 +690,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
       break
     await new Promise(resolve => setTimeout(resolve, delay))
     location.checkReleaseFailure?.()
-    // Existing waiters retain their result even after the publisher removes
-    // the slot. Later requests must be able to retry terminal failures.
-    if (!peer.completed) {
-      // A successor can finish between polls without publishing to either
-      // cache. Its result still belongs to this overlapping reader group.
-      const latest = initialReads.get(key.url)?.slot
-      peer = activeRefresh(key.url) ?? (latest?.completed ? latest : undefined)
-    }
+    peer = refreshAfterPoll(key.url, peer)
   }
   const outcome = peer?.completed && await availableOutcome(c, location, peer)
   const rejoin = (next: RefreshSlot) => successor
