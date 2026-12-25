@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends string | number | null | undefined = string | number | null | undefined">
 import type { Component } from 'vue'
 import { computed, ref, useAttrs, useId } from 'vue'
 
@@ -9,6 +9,7 @@ import { computed, ref, useAttrs, useId } from 'vue'
 defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(defineProps<{
+  modelValue?: T
   label?: string
   type?: 'text' | 'email' | 'password' | 'number' | 'url' | 'search' | 'tel'
   id?: string
@@ -33,8 +34,10 @@ const props = withDefaults(defineProps<{
   validationVisibility: 'blur',
 })
 
-const emit = defineEmits<{ blur: [event: FocusEvent] }>()
-const model = defineModel<string | number | null | undefined>()
+const emit = defineEmits<{
+  'blur': [event: FocusEvent]
+  'update:modelValue': [value: T | '']
+}>()
 const attrs = useAttrs()
 
 const generatedId = useId()
@@ -62,11 +65,11 @@ const showErrors = computed(() => {
 })
 
 const inputValue = computed({
-  get: () => model.value ?? '',
+  get: () => props.modelValue ?? '',
   set: (value: string | number) => {
     dirty.value = true
-    // Vue's v-model already casts `type="number"` inputs to numbers.
-    model.value = value
+    // Vue's v-model casts non-empty `type="number"` inputs to numbers and emits `''` when cleared.
+    emit('update:modelValue', value as T | '')
   },
 })
 

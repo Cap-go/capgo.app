@@ -10,7 +10,6 @@ import tailwindcss from '@tailwindcss/vite'
 import Vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
-import VueMacros from 'unplugin-vue-macros/vite'
 import { defineConfig } from 'vite'
 import devtoolsJson from 'vite-plugin-devtools-json'
 import EnvironmentPlugin from 'vite-plugin-environment'
@@ -357,13 +356,8 @@ export default defineConfig({
     routeChunkPreloadPlugin(),
     tailwindcss(),
     devtoolsJson(),
-    VueMacros({
-      plugins: {
-        vue: Vue({
-          include: [/\.vue$/, /\.md$/],
-        }),
-
-      },
+    Vue({
+      include: [/\.vue$/, /\.md$/],
     }),
     Components({
       extensions: ['vue'],

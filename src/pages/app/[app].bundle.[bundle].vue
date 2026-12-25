@@ -1177,8 +1177,6 @@ async function deleteBundle() {
             <InfoRow
               v-if="!version.deleted"
               :label="t('status')"
-              :icon="IconTrash"
-              :disabled="!canDeleteBundle"
             >
               <span class="flex items-center gap-2">
                 {{ t('bundle-active') }}

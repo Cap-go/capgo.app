@@ -11,7 +11,7 @@
 # Built and tested by .github/workflows/selfhost_images.yml (nothing is published).
 
 # Same Bun version as scripts/setup-bun.sh.
-FROM oven/bun:1.3.11-alpine AS console
+FROM oven/bun:1.5.0-alpine AS console
 
 WORKDIR /app
 COPY . .

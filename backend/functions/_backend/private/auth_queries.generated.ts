@@ -213,6 +213,7 @@ export const checkRbacPermissionForOrg = /*#__PURE__*/ reylo.definePostgresQuery
   sql: "SELECT public.rbac_check_permission(p_permission_key => :permissionKey, p_org_id => :orgId::uuid) AS result\n",
   params: ["permissionKey","orgId"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.rbac_check_permission(p_permission_key => $1, p_org_id => $2::uuid) AS result",
   order: ["permissionKey","orgId"],
   marks: [[56,58],[72,74]],
