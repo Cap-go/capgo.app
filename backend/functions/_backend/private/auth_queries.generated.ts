@@ -133,30 +133,30 @@ export declare namespace checkDomainSso {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_sso"; decode(value: string): boolean }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
-export const checkEmailChangeAwaitsNewAddress = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM auth_cf.one_time_tokens ott\n  INNER JOIN auth_cf.users au\n    ON au.id = ott.user_id\n  WHERE ott.token_hash = ANY(:tokenHashes::text[])\n    AND ott.token_type::text = 'email_change_token_current'\n    AND coalesce(au.email_change_confirm_status, 0) = 0\n) AS awaits_new_address\n",
+export const checkEmailChangeTokens = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- confirmable_tokens: tokens known to be the link of the new address, or the link\n-- of the current address once the new one is confirmed.\nSELECT\n  coalesce(bool_or(\n    ott.token_type::text = 'email_change_token_current'\n    AND coalesce(au.email_change_confirm_status, 0) = 0\n  ), false) AS awaits_new_address,\n  (count(DISTINCT ott.token_hash) FILTER (\n    WHERE ott.token_type::text = 'email_change_token_new'\n      OR (ott.token_type::text = 'email_change_token_current' AND au.email_change_confirm_status = 1)\n  ))::int AS confirmable_tokens\nFROM auth_cf.one_time_tokens ott\nINNER JOIN auth_cf.users au\n  ON au.id = ott.user_id\nWHERE ott.token_hash = ANY(:tokenHashes::text[])\n",
   params: ["tokenHashes"],
   cardinality: "one",
   readOnly: true,
-  text: "SELECT EXISTS (\n  SELECT 1\n  FROM auth_cf.one_time_tokens ott\n  INNER JOIN auth_cf.users au\n    ON au.id = ott.user_id\n  WHERE ott.token_hash = ANY($1::text[])\n    AND ott.token_type::text = 'email_change_token_current'\n    AND coalesce(au.email_change_confirm_status, 0) = 0\n) AS awaits_new_address",
+  text: "-- confirmable_tokens: tokens known to be the link of the new address, or the link\n-- of the current address once the new one is confirmed.\nSELECT\n  coalesce(bool_or(\n    ott.token_type::text = 'email_change_token_current'\n    AND coalesce(au.email_change_confirm_status, 0) = 0\n  ), false) AS awaits_new_address,\n  (count(DISTINCT ott.token_hash) FILTER (\n    WHERE ott.token_type::text = 'email_change_token_new'\n      OR (ott.token_type::text = 'email_change_token_current' AND au.email_change_confirm_status = 1)\n  ))::int AS confirmable_tokens\nFROM auth_cf.one_time_tokens ott\nINNER JOIN auth_cf.users au\n  ON au.id = ott.user_id\nWHERE ott.token_hash = ANY($1::text[])",
   order: ["tokenHashes"],
-  marks: [[148,150]],
+  marks: [[662,664]],
   inputs: {"tokenHashes":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
-  columns: [["awaits_new_address","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "awaits_new_address": v[0] }),
+  columns: [["awaits_new_address","bool"],["confirmable_tokens","int"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber },
+  row: (v) => ({ "awaits_new_address": v[0], "confirmable_tokens": v[1] }),
   outer: {},
-  source: "backend/functions/_backend/private/auth_queries/auth/check_email_change_awaits_new_address.sql",
+  source: "backend/functions/_backend/private/auth_queries/auth/check_email_change_tokens.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkEmailChangeAwaitsNewAddress.Params, checkEmailChangeAwaitsNewAddress.Row, "one", "postgres", checkEmailChangeAwaitsNewAddress.QueryError> & QueryColumns<checkEmailChangeAwaitsNewAddress.Row> & {
+}) as Query<checkEmailChangeTokens.Params, checkEmailChangeTokens.Row, "one", "postgres", checkEmailChangeTokens.QueryError> & QueryColumns<checkEmailChangeTokens.Row> & {
   readonly source: string;
-  readonly "~standard": checkEmailChangeAwaitsNewAddress.StandardQuery;
+  readonly "~standard": checkEmailChangeTokens.StandardQuery;
 };
-export declare namespace checkEmailChangeAwaitsNewAddress {
+export declare namespace checkEmailChangeTokens {
   type Params = { tokenHashes: string[] };
-  type Row = { awaits_new_address: boolean };
+  type Row = { awaits_new_address: boolean; confirmable_tokens: number };
   type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "awaits_new_address"; decode(value: string): boolean }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "awaits_new_address"; decode(value: string): boolean }, { readonly name: "confirmable_tokens"; decode(value: string): number }] } }
 }
 
 export const checkInvitedUserAdopted = /*#__PURE__*/ reylo.definePostgresQuery({

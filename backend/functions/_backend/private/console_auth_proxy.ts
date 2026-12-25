@@ -2,10 +2,10 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { quickError } from '../utils/hono.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { throwDatabaseLookupError } from '../utils/pg_auth_lookup.ts'
 import { getEnv } from '../utils/utils.ts'
-import { checkEmailChangeAwaitsNewAddress } from './auth_queries.generated.ts'
+import { checkEmailChangeTokens } from './auth_queries.generated.ts'
 
 // The console never talks to GoTrue directly: its auth client sends the same
 // GoTrue requests here and this route relays them through the GOTRUE binding.
@@ -104,6 +104,7 @@ async function readAuthBody(c: Context, maxBytes: number): Promise<ArrayBuffer |
 const VERIFY_QUERY_PARAMS = ['type', 'token', 'token_hash', 'redirect_to'] as const
 const VERIFY_BODY_FIELDS = ['type', 'token', 'token_hash', 'email', 'phone', 'redirect_to', 'gotrue_meta_security'] as const
 const NEW_ADDRESS_FIRST_MESSAGE = 'Please open the link sent to your new email address to confirm this change.'
+const LINK_EXPIRED_MESSAGE = 'Email link is invalid or has expired'
 
 function verifySearch(requestUrl: string): string {
   const received = new URL(requestUrl).searchParams
@@ -130,14 +131,22 @@ function verifyBody(body: ArrayBuffer | undefined): Record<string, unknown> | nu
   }
 }
 
+type EmailChangeLink = 'confirmable' | 'awaits_new_address' | 'unknown'
+
 // With auto-confirmed mailboxes GoTrue completes an email change on either of its
 // two links. The link of the current address says nothing about the new mailbox,
-// so it only counts once the new address is confirmed.
-async function emailChangeAwaitsNewAddress(c: Context<MiddlewareKeyVariables>, tokenHashes: string[]): Promise<boolean> {
+// so it only counts once the new address is confirmed. Only a link known to be
+// confirmable is relayed: a token that is not found is refused, and so is any token
+// when the lookup fails.
+async function readEmailChangeLink(c: Context<MiddlewareKeyVariables>, tokenHashes: string[]): Promise<EmailChangeLink> {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    return (await checkEmailChangeAwaitsNewAddress.run(pgClient, { tokenHashes })).awaits_new_address === true
+    // In a transaction so Hyperdrive never answers it from its query cache.
+    const { awaits_new_address, confirmable_tokens } = await withPgTransaction(pgClient, tx => checkEmailChangeTokens.run(tx, { tokenHashes }))
+    if (awaits_new_address)
+      return 'awaits_new_address'
+    return tokenHashes.length > 0 && confirmable_tokens === tokenHashes.length ? 'confirmable' : 'unknown'
   }
   catch (error) {
     return throwDatabaseLookupError(c, 'email_change_verify', error)
@@ -148,12 +157,21 @@ async function emailChangeAwaitsNewAddress(c: Context<MiddlewareKeyVariables>, t
   }
 }
 
-function newAddressFirstResponse(c: Context<MiddlewareKeyVariables>) {
-  if (c.req.method === 'POST')
-    return quickError(409, 'email_change_new_address_first', NEW_ADDRESS_FIRST_MESSAGE)
-  // Same shape as GoTrue's own redirect after a first confirmation: the login page shows the message.
-  const location = `${trimTrailingSlashes(getEnv(c, 'WEBAPP_URL'))}/login#${new URLSearchParams({ message: NEW_ADDRESS_FIRST_MESSAGE })}`
+// Same shape as GoTrue's own redirects: the login page shows the message.
+function loginRedirect(c: Context<MiddlewareKeyVariables>, fragment: Record<string, string>) {
+  const location = `${trimTrailingSlashes(getEnv(c, 'WEBAPP_URL'))}/login#${new URLSearchParams(fragment)}`
   return new Response(null, { status: 303, headers: { location, 'cache-control': 'no-store' } })
+}
+
+function refuseEmailChangeLink(c: Context<MiddlewareKeyVariables>, link: Exclude<EmailChangeLink, 'confirmable'>) {
+  if (link === 'awaits_new_address') {
+    return c.req.method === 'POST'
+      ? quickError(409, 'email_change_new_address_first', NEW_ADDRESS_FIRST_MESSAGE)
+      : loginRedirect(c, { message: NEW_ADDRESS_FIRST_MESSAGE })
+  }
+  return c.req.method === 'POST'
+    ? quickError(403, 'otp_expired', LINK_EXPIRED_MESSAGE)
+    : loginRedirect(c, { error: 'access_denied', error_code: 'otp_expired', error_description: LINK_EXPIRED_MESSAGE })
 }
 
 // Mounted under the console data app, which already applies CORS.
@@ -199,9 +217,10 @@ app.all('/*', async (c) => {
       headers.set('content-type', 'application/json')
     }
     if (fields.type === 'email_change') {
-      const tokenHashes = [fields.token, fields.token_hash].filter((token): token is string => typeof token === 'string' && token.length > 0)
-      if (await emailChangeAwaitsNewAddress(c, tokenHashes))
-        return newAddressFirstResponse(c)
+      const tokenHashes = [...new Set([fields.token, fields.token_hash].filter((token): token is string => typeof token === 'string' && token.length > 0))]
+      const link = await readEmailChangeLink(c, tokenHashes)
+      if (link !== 'confirmable')
+        return refuseEmailChangeLink(c, link)
     }
   }
 

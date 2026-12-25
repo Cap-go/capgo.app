@@ -603,10 +603,44 @@ describe('email-change verification state', () => {
     expect(await readState(userId)).toEqual({ email, verified: true })
   })
 
-  it('completes from the link of the new address and clears the earlier verification', async () => {
-    const { userId, newEmail, tokens } = await requestEmailChange()
+  const EXPIRED = 'error_code=otp_expired'
+
+  it('completes when the current address is opened first, then the new one', async () => {
+    const { userId, email, newEmail, tokens } = await requestEmailChange()
     await openLink(tokens.current)
-    expect((await openLink(tokens.next)).status).toBe(303)
+    expect(await readState(userId)).toEqual({ email, verified: true })
+    const completed = await openLink(tokens.next)
+    expect(completed.status).toBe(303)
+    expect(completed.headers.get('location')).not.toContain(EXPIRED)
     expect(await readState(userId)).toEqual({ email: newEmail, verified: false })
+  })
+
+  it('completes when the new address is opened first, and the current one changes nothing after it', async () => {
+    const { userId, newEmail, tokens } = await requestEmailChange()
+    expect((await openLink(tokens.next)).headers.get('location')).not.toContain(EXPIRED)
+    expect(await readState(userId)).toEqual({ email: newEmail, verified: false })
+    // Auto-confirm completes the change on the new address, which uses up both links.
+    expect((await openLink(tokens.current)).headers.get('location')).toContain(EXPIRED)
+    expect(await readState(userId)).toEqual({ email: newEmail, verified: false })
+  })
+
+  it('completes from the current address once the new one is recorded as confirmed', async () => {
+    const { userId, newEmail, tokens } = await requestEmailChange()
+    // What GoTrue stores after the new address confirms when auto-confirm is off.
+    await pool.query(`update auth.users set email_change_confirm_status = 1, email_change_token_new = '' where id = $1`, [userId])
+    await pool.query('delete from auth.one_time_tokens where user_id = $1 and token_hash = $2', [userId, tokens.next])
+    const completed = await openLink(tokens.current)
+    expect(completed.status).toBe(303)
+    expect(completed.headers.get('location')).not.toContain(EXPIRED)
+    expect(await readState(userId)).toEqual({ email: newEmail, verified: false })
+  })
+
+  it('refuses a token that is not a pending email-change link', async () => {
+    const { userId, email, tokens } = await requestEmailChange()
+    // A token of another kind, then one that does not exist.
+    await pool.query(`update auth.one_time_tokens set token_type = 'recovery_token' where user_id = $1 and token_hash = $2`, [userId, tokens.current])
+    for (const token of [tokens.current, `missing-${randomUUID()}`])
+      expect((await openLink(token)).headers.get('location')).toContain(EXPIRED)
+    expect(await readState(userId)).toEqual({ email, verified: true })
   })
 })

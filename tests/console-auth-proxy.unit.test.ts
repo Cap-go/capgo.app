@@ -9,9 +9,13 @@ const bindings = { GOTRUE: { fetch: goTrueFetch } }
 const ENV: Record<string, string> = { SUPABASE_URL: 'https://auth.example.co/', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', ENV_NAME: 'capgo_api-local', WEBAPP_URL: 'https://console.example/' }
 const USER_JWT = 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.sig'
 let env = ENV
-const { awaitsNewAddress } = vi.hoisted(() => ({ awaitsNewAddress: vi.fn() }))
-vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), closeClient: async () => {} }))
-vi.mock('../backend/functions/_backend/private/auth_queries.generated.ts', () => ({ checkEmailChangeAwaitsNewAddress: { run: awaitsNewAddress } }))
+const { checkTokens, TX } = vi.hoisted(() => ({ checkTokens: vi.fn(), TX: { transaction: true } }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async () => ({}),
+  closeClient: async () => {},
+  withPgTransaction: async (_client: unknown, run: (tx: unknown) => unknown) => run(TX),
+}))
+vi.mock('../backend/functions/_backend/private/auth_queries.generated.ts', () => ({ checkEmailChangeTokens: { run: checkTokens } }))
 vi.mock('../backend/functions/_backend/utils/pg_auth_lookup.ts', () => ({
   throwDatabaseLookupError: () => {
     throw new HTTPException(503)
@@ -29,7 +33,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   fetchMock.mockReset()
   goTrueFetch.mockReset()
-  awaitsNewAddress.mockReset().mockResolvedValue({ awaits_new_address: false })
+  checkTokens.mockReset().mockResolvedValue({ awaits_new_address: false, confirmable_tokens: 1 })
   goTrueFetch.mockResolvedValue(new Response('{"access_token":"t"}', { status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'leak=1' } }))
 })
 afterEach(() => {
@@ -155,12 +159,12 @@ describe('email-change verification order', () => {
   const post = (body: string) => relay('verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
 
   it('holds the link of the current address until the new address is confirmed', async () => {
-    awaitsNewAddress.mockResolvedValue({ awaits_new_address: true })
+    checkTokens.mockResolvedValue({ awaits_new_address: true, confirmable_tokens: 0 })
     const { response } = await relay('verify?token=current-hash&type=email_change&redirect_to=https%3A%2F%2Felsewhere.example')
     expect(response.status).toBe(303)
     const location = response.headers.get('location') ?? ''
     expect(location).toMatch(/^https:\/\/console\.example\/login#message=/)
-    expect(awaitsNewAddress).toHaveBeenCalledWith({}, { tokenHashes: ['current-hash'] })
+    expect(checkTokens).toHaveBeenCalledWith(TX, { tokenHashes: ['current-hash'] })
 
     const posted = await post(JSON.stringify({ type: 'email_change', token_hash: 'current-hash' }))
     expect(posted.response.status).toBe(409)
@@ -176,7 +180,7 @@ describe('email-change verification order', () => {
   it('forwards exactly the type and token it checked', async () => {
     const query = await relay('verify?token=first&token=second&type=email_change&Type=signup&other=1')
     expect(query.url).toBe('https://gotrue/verify?token=first&type=email_change')
-    expect(awaitsNewAddress).toHaveBeenLastCalledWith({}, { tokenHashes: ['first'] })
+    expect(checkTokens).toHaveBeenLastCalledWith(TX, { tokenHashes: ['first'] })
 
     goTrueFetch.mockClear()
     const body = await post('{"type":"signup","token_hash":"a","Type":"email_change","TOKEN_HASH":"b"}')
@@ -193,13 +197,30 @@ describe('email-change verification order', () => {
   it('keeps other verifications free of the lookup', async () => {
     const { init } = await post(JSON.stringify({ type: 'email', email: 'a@example.com', token: '123456' }))
     expect(JSON.parse(Buffer.from(init?.body as ArrayBuffer).toString())).toEqual({ type: 'email', token: '123456', email: 'a@example.com' })
-    expect(awaitsNewAddress).not.toHaveBeenCalled()
+    expect(checkTokens).not.toHaveBeenCalled()
+  })
+
+  it('refuses a token the lookup does not find', async () => {
+    checkTokens.mockResolvedValue({ awaits_new_address: false, confirmable_tokens: 0 })
+    const { response } = await relay('verify?token=missing-hash&type=email_change')
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('https://console.example/login#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired')
+    expect((await post(JSON.stringify({ type: 'email_change', token_hash: 'missing-hash' }))).response.status).toBe(403)
+    expect(goTrueFetch).not.toHaveBeenCalled()
+  })
+
+  it('refuses a request where only one of two tokens is known, or without a token', async () => {
+    expect((await relay('verify?token=new-hash&token_hash=missing-hash&type=email_change')).response.status).toBe(303)
+    checkTokens.mockResolvedValue({ awaits_new_address: false, confirmable_tokens: 0 })
+    expect((await relay('verify?type=email_change')).response.status).toBe(303)
+    expect(goTrueFetch).not.toHaveBeenCalled()
   })
 
   it('does not relay when the lookup fails', async () => {
-    awaitsNewAddress.mockRejectedValue(new Error('Connection terminated unexpectedly'))
-    const { response } = await relay('verify?token=current-hash&type=email_change')
+    checkTokens.mockRejectedValue(new Error('Connection terminated unexpectedly'))
+    const { response } = await relay('verify?token=new-hash&type=email_change')
     expect(response.status).toBe(503)
+    expect((await post(JSON.stringify({ type: 'email_change', token_hash: 'new-hash' }))).response.status).toBe(503)
     expect(goTrueFetch).not.toHaveBeenCalled()
   })
 })
