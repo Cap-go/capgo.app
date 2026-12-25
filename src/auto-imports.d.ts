@@ -307,6 +307,7 @@ declare global {
   const usePreferredReducedMotion: typeof import('@vueuse/core').usePreferredReducedMotion
   const usePreferredReducedTransparency: typeof import('@vueuse/core').usePreferredReducedTransparency
   const usePrevious: typeof import('@vueuse/core').usePrevious
+  const usePricingModularExperiment: typeof import('./composables/usePricingModularExperiment').usePricingModularExperiment
   const useRafFn: typeof import('@vueuse/core').useRafFn
   const useRealtimeCLIFeed: typeof import('./composables/useRealtimeCLIFeed').useRealtimeCLIFeed
   const useRefHistory: typeof import('@vueuse/core').useRefHistory
@@ -416,6 +417,9 @@ declare global {
   // @ts-ignore
   export type { UseDropdownMenuOptions } from './composables/useDropdownMenu'
   import('./composables/useDropdownMenu')
+  // @ts-ignore
+  export type { PricingModularVariant, PricingModularSurface } from './composables/usePricingModularExperiment'
+  import('./composables/usePricingModularExperiment')
   // @ts-ignore
   export type { ReleaseLiveDeployment, ReleaseLiveChannel, ReleaseLiveBucket, ReleaseLiveRollout, LegacyCheckFailures, ReleaseLiveResponse } from './composables/useReleaseLive'
   import('./composables/useReleaseLive')
@@ -740,6 +744,7 @@ declare module 'vue' {
     readonly usePreferredReducedMotion: UnwrapRef<typeof import('@vueuse/core')['usePreferredReducedMotion']>
     readonly usePreferredReducedTransparency: UnwrapRef<typeof import('@vueuse/core')['usePreferredReducedTransparency']>
     readonly usePrevious: UnwrapRef<typeof import('@vueuse/core')['usePrevious']>
+    readonly usePricingModularExperiment: UnwrapRef<typeof import('./composables/usePricingModularExperiment')['usePricingModularExperiment']>
     readonly useRafFn: UnwrapRef<typeof import('@vueuse/core')['useRafFn']>
     readonly useRealtimeCLIFeed: UnwrapRef<typeof import('./composables/useRealtimeCLIFeed')['useRealtimeCLIFeed']>
     readonly useRefHistory: UnwrapRef<typeof import('@vueuse/core')['useRefHistory']>

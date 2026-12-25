@@ -9,12 +9,14 @@ import { toast } from 'vue-sonner'
 import CancelPlanModal from '~/components/billing/CancelPlanModal.vue'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
 import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vue'
+import ModularAddonsCard from '~/components/billing/ModularAddonsCard.vue'
 import CreditsCta from '~/components/CreditsCta.vue'
 import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { invalidateBillingPaidAtCache, useBillingPaidAt } from '~/composables/useBillingPaidAt'
 import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '~/composables/usePlanCheckout'
+import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
@@ -57,6 +59,11 @@ const main = useMainStore()
 const organizationStore = useOrganizationStore()
 const dialogStore = useDialogV2Store()
 const isMobile = isNativeAppStoreContext()
+const {
+  canShowModularAddons,
+  flagsReady: modularFlagsReady,
+  trackExposure: trackModularExposure,
+} = usePricingModularExperiment()
 
 // Modal state for non-admin access
 const showAdminModal = ref(false)
@@ -232,6 +239,30 @@ const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization?.value
 // Enterprise MAU slider: Enterprise base + MAU above its allowance paid by
 // recurring monthly credits. See ~/services/enterpriseScale.
 const ENTERPRISE_PLAN_NAME = 'Enterprise'
+const showModularAddonsCard = computed(() => {
+  return canShowModularAddons.value
+    && !isMobile
+    && !!currentOrganization.value?.gid
+    && currentPlan.value?.name !== ENTERPRISE_PLAN_NAME
+})
+watch(
+  [
+    () => currentOrganization.value?.gid,
+    () => currentPlan.value?.name,
+    initialLoad,
+    modularFlagsReady,
+  ],
+  ([orgId, planName, loaded, flagsReady]) => {
+    if (isMobile || !loaded || !flagsReady || !orgId || planName === ENTERPRISE_PLAN_NAME)
+      return
+    trackModularExposure({
+      orgId,
+      currentPlan: planName ?? 'none',
+      surface: 'plans_page',
+    })
+  },
+  { immediate: true },
+)
 const pricingSteps = ref<CreditPricingStep[]>([])
 const enterpriseMauIndex = ref(0)
 // MAU the org currently runs on Enterprise (allowance + recurring credits), null when not on Enterprise.
@@ -1334,6 +1365,16 @@ function buttonStyle(p: Plan) {
           {{ t('cancel-plan') }}
         </button>
       </div>
+
+      <!-- Modular Add-ons Experiment: flag-gated for non-Enterprise orgs -->
+      <ModularAddonsCard
+        v-if="showModularAddonsCard && currentOrganization?.gid"
+        class="mt-6 shrink-0"
+        :org-id="currentOrganization.gid"
+        :current-plan-name="currentPlan?.name ?? null"
+        :initial-interval="isYearly ? 'year' : 'month'"
+        surface="plans_page"
+      />
 
       <!-- Credits CTA: under prices so plan cards stay visible without scrolling -->
       <CreditsCta v-if="!isMobile" class="mt-6 shrink-0" :credits-only="isCreditsOnly" />

@@ -1,0 +1,207 @@
+import type {
+  ModularAddonBillingInterval,
+  ModularAddonKey,
+  ModularAddonsQuote,
+} from '~/utils/modularAddonsCatalog'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { getLocalConfig } from '~/services/console'
+import { isNativeAppStoreContext } from '~/services/nativeCompliance'
+import { pushEvent } from '~/services/posthog'
+
+export type PricingModularVariant = 'control' | 'modular_addons'
+export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom_domain_gate'
+
+interface PostHogFeatureFlagClient {
+  getFeatureFlag?: (flag: string) => string | boolean | undefined
+  onFeatureFlags?: (callback: () => void) => (() => void) | void
+}
+
+const FEATURE_FLAG_KEY = 'pricing-modular-addons-exp'
+const QUERY_OVERRIDE_PARAM = 'pricing_exp'
+const SESSION_EXPOSURE_PREFIX = 'capgo:pricing_modular_exp_exposed:'
+
+const exposedSessionKeys = new Set<string>()
+
+function getPostHogClient(): PostHogFeatureFlagClient | undefined {
+  return (globalThis as typeof globalThis & { posthog?: PostHogFeatureFlagClient }).posthog
+}
+
+function parseQueryOverride(raw: unknown): PricingModularVariant | null {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (value === 'modular_addons' || value === 'control')
+    return value
+  return null
+}
+
+function readLocationQueryOverride(): PricingModularVariant | null {
+  try {
+    const search = globalThis.location?.search
+    if (!search)
+      return null
+    const params = new URLSearchParams(search)
+    return parseQueryOverride(params.get(QUERY_OVERRIDE_PARAM))
+  }
+  catch {
+    return null
+  }
+}
+
+function normalizeFlagValue(rawFlag: string | boolean | undefined): PricingModularVariant {
+  return rawFlag === 'modular_addons' ? 'modular_addons' : 'control'
+}
+
+function markExposureOnce(dedupeKey: string): boolean {
+  if (exposedSessionKeys.has(dedupeKey))
+    return false
+
+  try {
+    if (globalThis.sessionStorage?.getItem(dedupeKey) === '1') {
+      exposedSessionKeys.add(dedupeKey)
+      return false
+    }
+    globalThis.sessionStorage?.setItem(dedupeKey, '1')
+  }
+  catch {
+    // Ignore storage failures (private browsing or non-browser environments).
+  }
+
+  exposedSessionKeys.add(dedupeKey)
+  return true
+}
+
+export function usePricingModularExperiment() {
+  const route = useRoute()
+  const config = getLocalConfig()
+  const isNativeAppStore = isNativeAppStoreContext()
+
+  const posthogFlagValue = ref<string | boolean | undefined>(undefined)
+  const posthogFlagsLoaded = ref(false)
+  let disposed = false
+
+  function syncFromPostHog() {
+    if (disposed)
+      return
+    const client = getPostHogClient()
+    const rawFlag = client?.getFeatureFlag?.(FEATURE_FLAG_KEY)
+    posthogFlagValue.value = rawFlag
+    if (rawFlag !== undefined)
+      posthogFlagsLoaded.value = true
+  }
+
+  syncFromPostHog()
+
+  const client = getPostHogClient()
+  const unsubscribe = client?.onFeatureFlags?.(() => {
+    if (disposed)
+      return
+    posthogFlagsLoaded.value = true
+    syncFromPostHog()
+  })
+
+  onBeforeUnmount(() => {
+    disposed = true
+    if (typeof unsubscribe === 'function')
+      unsubscribe()
+  })
+
+  const queryOverride = computed<PricingModularVariant | null>(() => {
+    const fromRoute = parseQueryOverride(route?.query?.[QUERY_OVERRIDE_PARAM])
+    if (fromRoute)
+      return fromRoute
+    return readLocationQueryOverride()
+  })
+
+  const variant = computed<PricingModularVariant>(() => {
+    if (queryOverride.value)
+      return queryOverride.value
+    return normalizeFlagValue(posthogFlagValue.value)
+  })
+
+  const flagsReady = computed(() => queryOverride.value !== null || posthogFlagsLoaded.value)
+
+  const canShowModularAddons = computed(() => !isNativeAppStore && variant.value === 'modular_addons')
+
+  watch(
+    () => route?.query?.[QUERY_OVERRIDE_PARAM],
+    () => {
+      if (!queryOverride.value)
+        syncFromPostHog()
+    },
+  )
+
+  function trackExposure(params: {
+    orgId: string
+    currentPlan: string
+    surface: PricingModularSurface
+  }) {
+    if (isNativeAppStore || !params.orgId || !flagsReady.value)
+      return
+
+    const currentVariant = variant.value
+    const dedupeKey = `${SESSION_EXPOSURE_PREFIX}${params.surface}:${params.orgId}:${currentVariant}`
+    if (!markExposureOnce(dedupeKey))
+      return
+
+    pushEvent('pricing_modular_exp_exposed', config.apiHost, {
+      org_id: params.orgId,
+      current_plan: params.currentPlan,
+      variant: currentVariant,
+      surface: params.surface,
+    })
+  }
+
+  function trackAddonToggled(params: {
+    orgId: string
+    addonKey: ModularAddonKey
+    selected: boolean
+    priceUsd: number
+    currentPlan: string
+    surface: PricingModularSurface
+  }) {
+    if (isNativeAppStore || !params.orgId)
+      return
+
+    pushEvent('pricing_addon_toggled', config.apiHost, {
+      org_id: params.orgId,
+      addon_key: params.addonKey,
+      selected: params.selected,
+      price_usd: params.priceUsd,
+      current_plan: params.currentPlan,
+      surface: params.surface,
+    })
+  }
+
+  function trackEnableRequested(params: {
+    orgId: string
+    addons: readonly ModularAddonKey[]
+    quote: ModularAddonsQuote
+    billingInterval: ModularAddonBillingInterval
+    currentPlan: string
+    surface: PricingModularSurface
+  }) {
+    if (isNativeAppStore || !params.orgId || params.addons.length === 0)
+      return
+
+    pushEvent('pricing_addon_enable_requested', config.apiHost, {
+      org_id: params.orgId,
+      addons: [...params.addons],
+      addon_count: params.addons.length,
+      raw_monthly_usd: params.quote.rawMonthlyUsd,
+      final_monthly_usd: params.quote.finalMonthlyUsd,
+      bundle_applied: params.quote.appliedBundle,
+      billing_interval: params.billingInterval,
+      current_plan: params.currentPlan,
+      surface: params.surface,
+    })
+  }
+
+  return {
+    variant,
+    flagsReady,
+    canShowModularAddons,
+    trackExposure,
+    trackAddonToggled,
+    trackEnableRequested,
+  }
+}

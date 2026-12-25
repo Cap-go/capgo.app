@@ -8,6 +8,7 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import SsoConfiguration from '~/components/organizations/SsoConfiguration.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
 import IconWarning from '~/icons/alert-triangle.svg?component'
 import IconCheck from '~/icons/check-circle.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
@@ -17,9 +18,11 @@ import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { organizationSecurityKey } from '~/services/organizationWatchKeys'
 import { checkPermissions } from '~/services/permissions'
 import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
+import { openSupport } from '~/services/support'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
+import { calculateModularAddonsQuote, getModularAddonByKey } from '~/utils/modularAddonsCatalog'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface MemberWithMfaStatus {
@@ -91,6 +94,33 @@ const maxApikeyExpirationDays = ref<number | '' | null>(null)
 // Current plan name for feature gating
 const currentPlanName = ref<string | null>(null)
 const isEnterprisePlan = computed(() => currentPlanName.value === 'Enterprise')
+
+const {
+  canShowModularAddons,
+  flagsReady: modularFlagsReady,
+  trackExposure: trackModularExposure,
+  trackEnableRequested: trackModularEnableRequested,
+} = usePricingModularExperiment()
+const ssoAddon = getModularAddonByKey('sso_rbac')
+const ssoAddonRequested = ref(false)
+
+function requestSsoModularAddon() {
+  const orgId = currentOrganization.value?.gid
+  if (!orgId || hideExternalPurchaseFlows)
+    return
+
+  trackModularEnableRequested({
+    orgId,
+    addons: ['sso_rbac'],
+    quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+    billingInterval: 'month',
+    currentPlan: currentPlanName.value ?? 'none',
+    surface: 'security_sso_gate',
+  })
+
+  ssoAddonRequested.value = true
+  toast.success(t('modular-addons-request-toast'))
+}
 
 const hasOrgPerm = computedAsync(async () => {
   const orgId = currentOrganization.value?.gid
@@ -1032,6 +1062,28 @@ async function saveApikeyPolicy() {
 // Reload when the organization or a security setting it carries changes, not
 // when the store swaps in a refreshed copy (logo load, unrelated settings save).
 watch(() => organizationSecurityKey(currentOrganization.value), loadData)
+watch(() => currentOrganization.value?.gid, () => {
+  ssoAddonRequested.value = false
+})
+watch(
+  [
+    () => currentOrganization.value?.gid,
+    currentPlanName,
+    hasOrgPerm,
+    isLoading,
+    modularFlagsReady,
+  ],
+  ([orgId, planName, allowed, loading, flagsReady]) => {
+    if (hideExternalPurchaseFlows || loading || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
+      return
+    trackModularExposure({
+      orgId,
+      currentPlan: planName ?? 'none',
+      surface: 'security_sso_gate',
+    })
+  },
+  { immediate: true },
+)
 // loadData can run before the permission check resolves (members are skipped
 // then): load them once access is granted.
 watch(hasOrgPerm, (allowed, wasAllowed) => {
@@ -1433,22 +1485,74 @@ onMounted(async () => {
               <SsoConfiguration v-if="currentOrganization?.gid" :org-id="currentOrganization.gid" />
             </template>
 
-            <div v-else class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div class="min-w-0">
-                <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
-                  {{ t('sso-configuration') }}
-                </h2>
-                <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                  {{ t('sso-enterprise-upgrade-description') }}
-                </p>
+            <div v-else class="space-y-4">
+              <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0">
+                  <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                    {{ t('sso-configuration') }}
+                  </h2>
+                  <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                    {{ t('sso-enterprise-upgrade-description') }}
+                  </p>
+                </div>
+                <a
+                  :href="resolveRouterHref(router, '/settings/organization/plans')"
+                  class="d-btn d-btn-primary d-btn-sm shrink-0"
+                  @click="handleNavigationClick($event, () => router.push('/settings/organization/plans'))"
+                >
+                  {{ t('sso-upgrade-to-enterprise') }}
+                </a>
               </div>
-              <a
-                :href="resolveRouterHref(router, '/settings/organization/plans')"
-                class="d-btn d-btn-primary d-btn-sm shrink-0"
-                @click="handleNavigationClick($event, () => router.push('/settings/organization/plans'))"
+
+              <div
+                v-if="canShowModularAddons && !hideExternalPurchaseFlows"
+                data-test="security-sso-modular-addon"
+                class="rounded-lg border p-4"
+                :class="ssoAddonRequested
+                  ? 'border-emerald-200 bg-emerald-50/80 dark:border-emerald-800/60 dark:bg-emerald-950/30'
+                  : 'border-blue-200 bg-blue-50/50 dark:border-blue-500/30 dark:bg-blue-950/30'"
               >
-                {{ t('sso-upgrade-to-enterprise') }}
-              </a>
+                <div v-if="ssoAddonRequested" data-test="security-sso-modular-addon-confirmation" role="status" aria-live="polite" class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="flex items-start gap-2.5 min-w-0">
+                    <IconCheck class="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <p class="text-sm font-medium text-emerald-950 dark:text-emerald-100">
+                      {{ t('modular-addons-request-toast') }}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-test="security-sso-modular-addon-support"
+                    class="d-btn d-btn-sm d-btn-outline shrink-0"
+                    @click="openSupport()"
+                  >
+                    {{ t('modular-addons-chat-support') }}
+                  </button>
+                </div>
+
+                <div v-else class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="inline-flex items-center rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
+                        {{ t('modular-addons-early-access-badge') }}
+                      </span>
+                      <p class="text-sm font-medium text-slate-900 dark:text-white">
+                        {{ t('modular-addons-security-sso-alt-prompt', { addon: t(ssoAddon.nameKey), price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
+                      </p>
+                    </div>
+                    <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                      {{ t(ssoAddon.descriptionKey) }}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-test="security-sso-modular-addon-cta"
+                    class="d-btn d-btn-sm d-btn-outline shrink-0"
+                    @click="requestSsoModularAddon"
+                  >
+                    {{ t('modular-addons-security-sso-cta', { price: `+$${ssoAddon.monthlyUsd}/mo` }) }}
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
         </template>
