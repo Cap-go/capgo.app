@@ -2,7 +2,7 @@
 -- stored override state together, for the channel override panel.
 BEGIN;
 
-SELECT plan(24);
+SELECT plan(25);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('override_state_owner_a', 'override_state_owner_a@test.local');
@@ -82,6 +82,28 @@ FROM (
     (public.rbac_principal_apikey())
 ) AS principal (principal_type)
 CROSS JOIN (VALUES (1330001), (1330002)) AS channel (id);
+
+-- An API key that holds app.update_user_roles on app A.
+INSERT INTO public.apikeys (id, user_id, key, name)
+VALUES (1330003, tests.get_supabase_uid('override_state_owner_a'), 'override-state-test-key', 'Override state key');
+
+INSERT INTO public.role_bindings (
+  principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct
+)
+SELECT
+  public.rbac_principal_apikey(),
+  apikeys.rbac_id,
+  roles.id,
+  public.rbac_scope_org(),
+  '13300000-0000-4000-8000-00000000000a',
+  tests.get_supabase_uid('override_state_owner_a'),
+  'pgTAP override state',
+  true
+FROM public.apikeys
+INNER JOIN public.roles
+  ON roles.name = public.rbac_role_org_admin()
+  AND roles.scope_type = public.rbac_scope_org()
+WHERE apikeys.id = 1330003;
 
 CREATE FUNCTION pg_temp.override_state(
   p_app_id text,
@@ -185,6 +207,20 @@ SELECT throws_ok(
 -- No signed-in user: the service role may call it but holds no app permission.
 SELECT tests.authenticate_as_service_role();
 SELECT is(pg_temp.override_state('com.test.override.state.a', 1330001, 'user', 'channel.read'), 'f null', 'a call without a user gets no state');
+
+-- The key itself holds the permission, but the function reads only the
+-- signed-in user, so an API key header alone gets no state.
+SELECT set_config('request.headers', '{"capgkey": "override-state-test-key"}', true);
+SELECT is(
+  format(
+    'no user: %s, key allowed: %s, state: %s',
+    auth.uid() IS NULL,
+    public.rbac_check_permission_request(public.rbac_perm_app_update_user_roles(), '13300000-0000-4000-8000-00000000000a', 'com.test.override.state.a', NULL),
+    pg_temp.override_state('com.test.override.state.a', 1330001, 'user', 'channel.read')
+  ),
+  'no user: t, key allowed: t, state: f null',
+  'a call with a valid API key header and no user gets no state'
+);
 
 SELECT tests.clear_authentication();
 

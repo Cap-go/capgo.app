@@ -4,9 +4,9 @@
 --
 -- The override is read directly, not through the table's row filter, so a
 -- change of the caller's permission can never make a stored row look absent.
--- The rbac_check_permission helpers are VOLATILE and may read newer data than
--- the statement snapshot. That only decides if row_exists is returned, never
--- its value.
+-- rbac_check_permission calls VOLATILE helpers (rbac_has_permission,
+-- rbac_resolve_permission_scope), which may read newer data than the statement
+-- snapshot. That only decides if row_exists is returned, never its value.
 CREATE FUNCTION public.get_channel_permission_override_state(
   p_app_id character varying,
   p_channel_id bigint,
