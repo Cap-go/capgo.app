@@ -728,7 +728,7 @@ describe('public channel post', () => {
     }), 42, true)
   })
 
-  it('does not require promote when disabling with no linked rollout bundle', async () => {
+  it('requires promote permission to disable rollout even with no linked rollout bundle', async () => {
     adminQuery.mockImplementation(buildAdminChain({
       existingChannelId: 42,
       existingChannelVersion: 123,
@@ -744,11 +744,88 @@ describe('public channel post', () => {
     }, apiKey())
 
     expect(checkPermission).toHaveBeenCalledWith(c, 'channel.update_settings', { appId: 'com.test.disable-no-rollout', channelId: 42 })
-    expect(checkPermission).not.toHaveBeenCalledWith(c, 'channel.promote_bundle', expect.anything())
+    expect(checkPermission).toHaveBeenCalledWith(c, 'channel.promote_bundle', { appId: 'com.test.disable-no-rollout', channelId: 42 })
     expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.objectContaining({
       rollout_enabled: false,
       rollout_version: null,
     }), 42, true)
+  })
+
+  it.each([
+    { rolloutPercentage: 0 },
+    { rollout_percentage: 25 },
+    { rolloutPercentageBps: 0 },
+    { rollout_percentage_bps: 2500 },
+    { rolloutEnabled: true },
+    { rolloutEnabled: false },
+    { rollout_enabled: true },
+    { rollout_enabled: false },
+  ])('rejects %j on an existing channel without promote permission', async (rollout) => {
+    adminQuery.mockImplementation(buildAdminChain({ existingChannelId: 42, existingChannelVersion: 123 }))
+    checkPermission.mockImplementation(async (_c: unknown, permission: string) => permission !== 'channel.promote_bundle')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
+
+    await expect(post(context(), {
+      app_id: 'com.test.rollout-delivery-auth',
+      channel: 'production',
+      ...rollout,
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'cannot_promote_bundle' }),
+    })
+
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('rejects rollout share changes without promote permission when the insert finds an existing channel', async () => {
+    updateOrCreateChannel.mockRejectedValueOnce(new ChannelAlreadyExistsError({ id: 42, version: 123, rollout_version: null, public: false, paused_at: null }))
+    checkPermission.mockImplementation(async (_c: unknown, permission: string) => permission !== 'channel.promote_bundle')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
+
+    await expect(post(context(), {
+      app_id: 'com.test.rollout-delivery-stale',
+      channel: 'production',
+      rolloutPercentage: 25,
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'cannot_promote_bundle' }),
+    })
+
+    expect(updateOrCreateChannel).toHaveBeenCalledOnce()
+  })
+
+  it('does not require promote permission for other rollout settings or null rollout delivery fields', async () => {
+    adminQuery.mockImplementation(buildAdminChain({ existingChannelId: 42, existingChannelVersion: 123 }))
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
+    const c = context()
+
+    await post(c, {
+      app_id: 'com.test.rollout-settings-only',
+      channel: 'production',
+      rolloutCacheTtlSeconds: 120,
+      rolloutPercentage: null as unknown as number,
+      rolloutEnabled: null as unknown as boolean,
+    }, apiKey())
+
+    expect(checkPermission).not.toHaveBeenCalledWith(c, 'channel.promote_bundle', expect.anything())
+    expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.not.objectContaining({ rollout_percentage_bps: expect.anything() }), 42, true)
+    expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.not.objectContaining({ rollout_enabled: expect.anything() }), 42, true)
+  })
+
+  it('creates a channel with rollout fields without a channel promote check', async () => {
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
+    const c = context()
+
+    await post(c, {
+      app_id: 'com.test.rollout-create',
+      channel: 'staging',
+      rolloutEnabled: true,
+      rolloutPercentage: 25,
+    }, apiKey())
+
+    expect(checkPermission).not.toHaveBeenCalledWith(c, 'channel.promote_bundle', expect.anything())
+    expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.objectContaining({
+      rollout_enabled: true,
+      rollout_percentage_bps: 2500,
+    }), null, true)
   })
 
   it('creates and promotes a new channel in one transaction after its scoped grant exists', async () => {
