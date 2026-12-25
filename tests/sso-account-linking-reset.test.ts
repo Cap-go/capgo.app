@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { CREATE_DEFAULT_API_KEYS_SQL } from '../backend/functions/_backend/utils/default_apikeys.ts'
 import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, USER_EMAIL, USER_ID } from './test-utils.ts'
 
 const PASSWORD = 'Password123!'
@@ -24,7 +25,7 @@ beforeAll(async () => {
   await must(admin.from('stripe_info').insert({
     customer_id: CUSTOMER_ID,
     status: 'succeeded',
-    product_id: 'prod_LQIregjtNduh4q',
+    product_id: 'prod_MH5Jh6ajC9e7ZH',
     subscription_id: `sub_sso_reset_${randomUUID()}`,
     trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
     is_good_plan: true,
@@ -334,9 +335,14 @@ describe('first SSO login for an email with an existing account', () => {
     expect(await jwtStatus(sso.headers)).toBe(200)
     expect(await readAccount(account)).toEqual(before)
 
-    // Verifying the mailbox later links both on the next SSO login.
+    // Verifying the mailbox later links both on the next SSO login. The default
+    // keys every new user gets do not count as use of the SSO account.
+    await pool.query(CREATE_DEFAULT_API_KEYS_SQL, [sso.id])
+    expect(await countApikeys(sso.id)).toBe(3)
     await verifyMailbox(account.userId)
     expect(await provision(sso.headers)).toMatchObject({ success: true, merged: true })
+    const { rows: remaining } = await pool.query('select id from auth.users where id = $1', [sso.id])
+    expect(remaining).toEqual([])
   })
 
   it('leaves a fresh SSO user without an existing account signed in', async () => {
@@ -348,6 +354,165 @@ describe('first SSO login for an email with an existing account', () => {
     expect(await roleOf(sso.id)).toBe('org_member')
     expect(await jwtStatus(sso.headers)).toBe(200)
     expect((await provision(sso.headers)).merged).toBeUndefined()
+  })
+})
+
+describe('an SSO account in use when the existing account becomes linkable', () => {
+  /** Both accounts of one email: the SSO account is provisioned and separate, the other one is verified afterwards. */
+  async function prepareSeparateAccounts(use: (sso: { id: string, headers: Headers }, email: string) => Promise<void>) {
+    const email = `in-use-${randomUUID()}@${randomUUID()}.sso.test`
+    const account = await preparePasswordAccount(email)
+    const provider = await connectSso(email)
+    const sso = await ssoLogin(email, provider)
+    expect((await provision(sso.headers)).merged).toBeUndefined()
+    await use(sso, email)
+    await verifyMailbox(account.userId)
+    return { account, provider, sso, before: await readAccount(account) }
+  }
+
+  async function expectSeparate({ account, provider, sso, before }: Awaited<ReturnType<typeof prepareSeparateAccounts>>) {
+    const { rows } = await pool.query('select provider from auth.identities where user_id = $1', [sso.id])
+    expect(rows).toEqual([{ provider }])
+    expect(await jwtStatus(sso.headers)).toBe(200)
+    expect(await readAccount(account)).toEqual(before)
+    expect(await roleOf(account.userId)).toBeNull()
+  }
+
+  async function insertOrg(userId: string) {
+    const orgId = randomUUID()
+    createdOrgIds.push(orgId)
+    await must(getSupabaseClient().from('orgs').insert({ id: orgId, name: `SSO user org ${orgId}`, management_email: `${orgId}@example.com`, created_by: userId }))
+    return orgId
+  }
+
+  it('keeps both when the SSO account owns an organization', async () => {
+    let orgId = ''
+    const accounts = await prepareSeparateAccounts(async (sso) => {
+      orgId = await insertOrg(sso.id)
+    })
+    expect((await provision(accounts.sso.headers)).merged).toBeUndefined()
+    await expectSeparate(accounts)
+    const { data: org } = await getSupabaseClient().from('orgs').select('created_by').eq('id', orgId).single()
+    expect(org?.created_by).toBe(accounts.sso.id)
+    expect(await roleOf(accounts.sso.id)).toBe('org_member')
+  })
+
+  it('keeps both when the SSO account gained a role in the SSO organization', async () => {
+    const accounts = await prepareSeparateAccounts(async (_sso, email) => {
+      const response = await fetchTestRequest(getEndpointUrl('/organization/members'), {
+        method: 'PUT',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ orgId: ORG_ID, email, role: 'org_admin' }),
+      })
+      expect(response.status).toBe(200)
+    })
+    expect((await provision(accounts.sso.headers)).merged).toBeUndefined()
+    await expectSeparate(accounts)
+    expect(await roleOf(accounts.sso.id)).toBe('org_admin')
+  })
+
+  it('keeps both when the SSO account created an API key', async () => {
+    const accounts = await prepareSeparateAccounts(async (sso) => {
+      await pool.query('insert into public.apikeys (user_id, key, name) values ($1, $2, $3)', [sso.id, randomUUID(), 'own key'])
+    })
+    expect((await provision(accounts.sso.headers)).merged).toBeUndefined()
+    await expectSeparate(accounts)
+    expect(await countApikeys(accounts.sso.id)).toBe(1)
+  })
+
+  it('keeps both when the SSO account belongs to another organization', async () => {
+    const accounts = await prepareSeparateAccounts(async (sso) => {
+      await must(getSupabaseClient().from('org_users').insert({ org_id: await insertOrg(USER_ID), user_id: sso.id, rbac_role_name: 'org_member' }))
+    })
+    expect((await provision(accounts.sso.headers)).merged).toBeUndefined()
+    await expectSeparate(accounts)
+  })
+
+  it('waits for an organization creation in progress and keeps both', async () => {
+    const accounts = await prepareSeparateAccounts(async () => {})
+    const orgId = randomUUID()
+    createdOrgIds.push(orgId)
+    const creation = await pool.connect()
+    try {
+      await creation.query('begin')
+      await creation.query('insert into public.orgs (id, name, management_email, created_by) values ($1, $2, $3, $4)', [orgId, 'Late org', `${orgId}@example.com`, accounts.sso.id])
+      let settled = false
+      const login = provision(accounts.sso.headers).finally(() => {
+        settled = true
+      })
+      await new Promise(resolve => setTimeout(resolve, 1000))
+      expect(settled).toBe(false)
+      await creation.query('commit')
+      expect((await login).merged).toBeUndefined()
+    }
+    finally {
+      await creation.query('rollback')
+      creation.release()
+    }
+    await expectSeparate(accounts)
+    const { data: org } = await getSupabaseClient().from('orgs').select('created_by').eq('id', orgId).single()
+    expect(org?.created_by).toBe(accounts.sso.id)
+  })
+})
+
+describe('an accepted member of an organization linked to the SSO provider', () => {
+  it.each([
+    ['links an accepted member', false],
+    ['keeps an invited member separate', true],
+  ])('%s', async (_name, isInvite) => {
+    const email = `linked-org-${randomUUID()}@${randomUUID()}.sso.test`
+    const account = await preparePasswordAccount(email)
+    const linkedOrgId = randomUUID()
+    createdOrgIds.push(linkedOrgId)
+    const admin = getSupabaseClient()
+    await must(admin.from('orgs').insert({ id: linkedOrgId, name: `Linked org ${linkedOrgId}`, management_email: `${linkedOrgId}@example.com`, created_by: USER_ID }))
+    await must(admin.from('org_users').insert({ org_id: linkedOrgId, user_id: account.userId, rbac_role_name: 'org_member', is_invite: isInvite }))
+    const provider = await connectSso(email)
+    await pool.query(
+      'insert into public.sso_provider_org_links (sso_provider_id, org_id) select id, $1 from public.sso_providers where provider_id = $2',
+      [linkedOrgId, provider.slice('sso:'.length)],
+    )
+
+    const sso = await ssoLogin(email, provider)
+    expect((await provision(sso.headers)).merged).toBe(isInvite ? undefined : true)
+    const { rows } = await pool.query('select user_id from auth.identities where provider = $1', [provider])
+    expect(rows).toEqual([{ user_id: isInvite ? sso.id : account.userId }])
+  })
+})
+
+describe('ending SSO enforcement for an email shared by two accounts', () => {
+  const ssoFlags = async (ids: string[]) => {
+    const { rows } = await pool.query<{ id: string, is_sso_user: boolean }>('select id, is_sso_user from auth.users where id = any($1::uuid[])', [ids])
+    return ids.map(id => rows.find(row => row.id === id)?.is_sso_user)
+  }
+
+  it.each([
+    ['turning enforcement off', 'PATCH'],
+    ['deleting the provider', 'DELETE'],
+  ])('gives password sign-in back to one account per email when %s', async (_name, method) => {
+    const domain = `${randomUUID()}.sso.test`
+    const passwordId = await signUp(`shared@${domain}`)
+    const provider = await connectSso(`shared@${domain}`)
+    const shared = await ssoLogin(`shared@${domain}`, provider)
+    const alone = await ssoLogin(`alone@${domain}`, provider)
+    // No SAML provider is registered locally, so the row has none to delete.
+    const { rows: [row] } = await pool.query<{ id: string }>(
+      'update public.sso_providers set provider_id = null where provider_id = $1 returning id',
+      [provider.slice('sso:'.length)],
+    )
+    const change = async (requestMethod: string, body?: Record<string, unknown>) => (await fetchTestRequest(getEndpointUrl(`/private/sso/providers/${row.id}`), {
+      method: requestMethod,
+      headers: await getAuthHeaders(),
+      body: body && JSON.stringify(body),
+    })).status
+
+    const ids = [passwordId, shared.id, alone.id]
+    expect(await change('PATCH', { enforce_sso: true })).toBe(200)
+    expect(await ssoFlags(ids)).toEqual([true, true, true])
+
+    expect(await change(method, method === 'PATCH' ? { enforce_sso: false } : undefined)).toBe(200)
+    expect(await ssoFlags(ids)).toEqual([false, true, false])
+    expect(await jwtStatus(await getAuthHeadersForCredentials(`shared@${domain}`, PASSWORD))).toBe(200)
   })
 })
 

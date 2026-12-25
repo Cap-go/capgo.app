@@ -285,6 +285,32 @@ export declare namespace checkRbacPermissionNoPasswordPolicy {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
 }
 
+export const checkSsoAccountInUse = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- True when deleting the account would lose something that provisioning cannot\n-- give back. grantedRoles maps each organization this login provisions to the\n-- role it grants there.\nWITH input AS (\n  SELECT :userId::uuid AS user_id,\n         :grantedRoles::jsonb AS granted_roles\n)\nSELECT (\n  EXISTS (SELECT 1 FROM public.orgs o WHERE o.created_by = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.apps a WHERE a.user_id = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.deploy_history dh WHERE dh.created_by = input.user_id)\n  -- Every new user gets the default keys (create_default_api_keys.sql). Unchanged\n  -- ones do not count.\n  OR EXISTS (\n    SELECT 1\n    FROM public.apikeys ak\n    WHERE ak.user_id = input.user_id\n      AND (\n        ak.name NOT IN ('default org admin', 'default app uploader', 'default app reader')\n        OR ak.updated_at IS DISTINCT FROM ak.created_at\n      )\n  )\n  OR EXISTS (SELECT 1 FROM auth_cf.mfa_factors mf WHERE mf.user_id = input.user_id AND mf.status::text = 'verified')\n  OR EXISTS (\n    SELECT 1\n    FROM public.org_users ou\n    WHERE ou.user_id = input.user_id\n      AND ou.rbac_role_name IS DISTINCT FROM input.granted_roles ->> ou.org_id::text\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.role_bindings rb\n    INNER JOIN public.roles r\n      ON r.id = rb.role_id\n    WHERE rb.principal_type = public.rbac_principal_user()\n      AND rb.principal_id = input.user_id\n      AND CASE WHEN rb.scope_type = public.rbac_scope_org()\n        THEN r.name IS DISTINCT FROM input.granted_roles ->> rb.org_id::text\n        ELSE rb.reason IS DISTINCT FROM 'SSO role mapping'\n      END\n  )\n  -- The role mapping adds a user to its groups on the user's own behalf.\n  OR EXISTS (\n    SELECT 1\n    FROM public.group_members gm\n    WHERE gm.user_id = input.user_id\n      AND gm.added_by IS DISTINCT FROM input.user_id\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.channel_permission_overrides cpo\n    WHERE cpo.principal_type = public.rbac_principal_user()\n      AND cpo.principal_id = input.user_id\n  )\n)::boolean AS in_use\nFROM input\n",
+  params: ["userId","grantedRoles"],
+  cardinality: "one",
+  text: "-- True when deleting the account would lose something that provisioning cannot\n-- give back. grantedRoles maps each organization this login provisions to the\n-- role it grants there.\nWITH input AS (\n  SELECT $1::uuid AS user_id,\n         $2::jsonb AS granted_roles\n)\nSELECT (\n  EXISTS (SELECT 1 FROM public.orgs o WHERE o.created_by = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.apps a WHERE a.user_id = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.deploy_history dh WHERE dh.created_by = input.user_id)\n  -- Every new user gets the default keys (create_default_api_keys.sql). Unchanged\n  -- ones do not count.\n  OR EXISTS (\n    SELECT 1\n    FROM public.apikeys ak\n    WHERE ak.user_id = input.user_id\n      AND (\n        ak.name NOT IN ('default org admin', 'default app uploader', 'default app reader')\n        OR ak.updated_at IS DISTINCT FROM ak.created_at\n      )\n  )\n  OR EXISTS (SELECT 1 FROM auth_cf.mfa_factors mf WHERE mf.user_id = input.user_id AND mf.status::text = 'verified')\n  OR EXISTS (\n    SELECT 1\n    FROM public.org_users ou\n    WHERE ou.user_id = input.user_id\n      AND ou.rbac_role_name IS DISTINCT FROM input.granted_roles ->> ou.org_id::text\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.role_bindings rb\n    INNER JOIN public.roles r\n      ON r.id = rb.role_id\n    WHERE rb.principal_type = public.rbac_principal_user()\n      AND rb.principal_id = input.user_id\n      AND CASE WHEN rb.scope_type = public.rbac_scope_org()\n        THEN r.name IS DISTINCT FROM input.granted_roles ->> rb.org_id::text\n        ELSE rb.reason IS DISTINCT FROM 'SSO role mapping'\n      END\n  )\n  -- The role mapping adds a user to its groups on the user's own behalf.\n  OR EXISTS (\n    SELECT 1\n    FROM public.group_members gm\n    WHERE gm.user_id = input.user_id\n      AND gm.added_by IS DISTINCT FROM input.user_id\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.channel_permission_overrides cpo\n    WHERE cpo.principal_type = public.rbac_principal_user()\n      AND cpo.principal_id = input.user_id\n  )\n)::boolean AS in_use\nFROM input",
+  order: ["userId","grantedRoles"],
+  marks: [[209,211],[239,241]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedRoles":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [["in_use","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "in_use": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/sso/check_sso_account_in_use.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkSsoAccountInUse.Params, checkSsoAccountInUse.Row, "one", "postgres", checkSsoAccountInUse.QueryError> & QueryColumns<checkSsoAccountInUse.Row> & {
+  readonly source: string;
+  readonly "~standard": checkSsoAccountInUse.StandardQuery;
+};
+export declare namespace checkSsoAccountInUse {
+  type Params = { userId: string; grantedRoles: JsonInput };
+  type Row = { in_use: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "in_use"; decode(value: string): boolean }] } }
+}
+
 export const clearOrgUserRbacRole = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.org_users\nSET rbac_role_name = NULL,\n    is_invite = false,\n    updated_at = now()\nWHERE org_users.user_id = :userId\n  AND org_users.org_id = :orgId\n  AND org_users.app_id IS NULL\n  AND org_users.channel_id IS NULL\n  AND org_users.is_invite = false\n",
   params: ["userId","orgId"],
@@ -445,6 +471,28 @@ export declare namespace deleteAuthSessionsForUser {
     "23502": { table: "sessions" };
     "23514": { table: "sessions" };
   }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteAuthUserById = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM auth_cf.users\nWHERE id = :userId\n",
+  params: ["userId"],
+  cardinality: "none",
+  text: "DELETE FROM auth_cf.users\nWHERE id = $1",
+  order: ["userId"],
+  marks: [[37,39]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/private/auth_queries/sso/delete_auth_user_by_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteAuthUserById.Params, deleteAuthUserById.Row, "none", "postgres", deleteAuthUserById.QueryError> & QueryColumns<deleteAuthUserById.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteAuthUserById.StandardQuery;
+};
+export declare namespace deleteAuthUserById {
+  type Params = { userId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
@@ -1060,12 +1108,12 @@ export declare namespace findAuthUserEmailByEmail {
 }
 
 export const findCanonicalAuthUserIdByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND au.id <> :excludedUserId\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in the organization that connected the email domain to SSO. Most\n  -- members never ran the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part(:email, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = :excludedUserId\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY(:trustedProviders::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1\n",
+  sql: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND au.id <> :excludedUserId\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in an organization that uses the SSO provider of the email domain:\n  -- the one that connected it, or one linked to it. Most members never ran\n  -- the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n          OR ou.org_id IN (\n            SELECT link.org_id\n            FROM public.sso_provider_org_links link\n            WHERE link.sso_provider_id = sp.id\n          )\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part(:email, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = :excludedUserId\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY(:trustedProviders::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1\n",
   params: ["email","excludedUserId","trustedProviders"],
   cardinality: "maybeOne",
-  text: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower($1)\n  AND au.id <> $2\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in the organization that connected the email domain to SSO. Most\n  -- members never ran the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part($1, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = $2\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY($3::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1",
+  text: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower($1)\n  AND au.id <> $2\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in an organization that uses the SSO provider of the email domain:\n  -- the one that connected it, or one linked to it. Most members never ran\n  -- the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n          OR ou.org_id IN (\n            SELECT link.org_id\n            FROM public.sso_provider_org_links link\n            WHERE link.sso_provider_id = sp.id\n          )\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part($1, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = $2\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY($3::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1",
   order: ["email","excludedUserId","trustedProviders"],
-  marks: [[110,112],[129,131],[894,896],[1167,1169],[1407,1409]],
+  marks: [[110,112],[129,131],[1124,1126],[1397,1399],[1637,1639]],
   inputs: {"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"excludedUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"trustedProviders":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
@@ -2331,6 +2379,56 @@ export declare namespace listSharedSsoProviderLinks {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_name"; decode(value: string): string }, { readonly name: "has_role_mapping"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }] } }
 }
 
+export const listUserOrgIds = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT ou.org_id\nFROM public.org_users ou\nWHERE ou.user_id = :userId\nUNION\nSELECT rb.org_id\nFROM public.role_bindings rb\nWHERE rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = :userId\n  AND rb.org_id IS NOT NULL\n",
+  params: ["userId"],
+  cardinality: "many",
+  text: "SELECT ou.org_id\nFROM public.org_users ou\nWHERE ou.user_id = $1\nUNION\nSELECT rb.org_id\nFROM public.role_bindings rb\nWHERE rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = $1\n  AND rb.org_id IS NOT NULL",
+  order: ["userId"],
+  marks: [[61,63],[195,197]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["org_id","text"]],
+  row: (v) => ({ "org_id": v[0] }),
+  key: ["org_id"],
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/sso/list_user_org_ids.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listUserOrgIds.Params, listUserOrgIds.Row, "many", "postgres", listUserOrgIds.QueryError> & QueryColumns<listUserOrgIds.Row> & {
+  readonly source: string;
+  readonly "~standard": listUserOrgIds.StandardQuery;
+};
+export declare namespace listUserOrgIds {
+  type Params = { userId: string };
+  type Row = { org_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }] } }
+}
+
+export const lockAuthUserForDelete = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH auth_user AS (\n  SELECT au.id\n  FROM auth_cf.users au\n  WHERE au.id = :userId\n  FOR UPDATE\n), public_user AS (\n  SELECT pu.id\n  FROM public.users pu\n  WHERE pu.id = :userId\n  FOR UPDATE\n)\nSELECT\n  (SELECT count(*)::int FROM auth_user) AS auth_rows,\n  (SELECT count(*)::int FROM public_user) AS public_rows\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "WITH auth_user AS (\n  SELECT au.id\n  FROM auth_cf.users au\n  WHERE au.id = $1\n  FOR UPDATE\n), public_user AS (\n  SELECT pu.id\n  FROM public.users pu\n  WHERE pu.id = $1\n  FOR UPDATE\n)\nSELECT\n  (SELECT count(*)::int FROM auth_user) AS auth_rows,\n  (SELECT count(*)::int FROM public_user) AS public_rows",
+  order: ["userId"],
+  marks: [[75,77],[165,167]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["auth_rows","int"],["public_rows","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "auth_rows": v[0], "public_rows": v[1] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/private/auth_queries/sso/lock_auth_user_for_delete.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockAuthUserForDelete.Params, lockAuthUserForDelete.Row, "one", "postgres", lockAuthUserForDelete.QueryError> & QueryColumns<lockAuthUserForDelete.Row> & {
+  readonly source: string;
+  readonly "~standard": lockAuthUserForDelete.StandardQuery;
+};
+export declare namespace lockAuthUserForDelete {
+  type Params = { userId: string };
+  type Row = { auth_rows: number; public_rows: number };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "auth_rows"; decode(value: string): number }, { readonly name: "public_rows"; decode(value: string): number }] } }
+}
+
 export const lockInvitedUserForRollback = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id\nFROM public.users\nWHERE id = :userId\nFOR UPDATE\n",
   params: ["userId"],
@@ -2699,12 +2797,12 @@ export declare namespace setAuthUserSsoOnlyMetadata {
 }
 
 export const setDomainUsersSsoOnly = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE auth_cf.users\nSET is_sso_user = :isSsoOnly\nWHERE email IS NOT NULL\n  AND lower(split_part(email, '@', 2)) = lower(:domain)\n",
+  sql: "UPDATE auth_cf.users u\nSET is_sso_user = :isSsoOnly\nWHERE u.email IS NOT NULL\n  AND lower(split_part(u.email, '@', 2)) = lower(:domain)\n  -- Only one account per email can sign in with a password. Accounts sharing an\n  -- email keep one: the one without an SSO identity, then the oldest.\n  AND (\n    :isSsoOnly\n    OR u.id IN (\n      SELECT DISTINCT ON (lower(au.email)) au.id\n      FROM auth_cf.users au\n      WHERE lower(split_part(au.email, '@', 2)) = lower(:domain)\n      ORDER BY\n        lower(au.email),\n        au.is_sso_user,\n        EXISTS (\n          SELECT 1\n          FROM auth_cf.identities ai\n          WHERE ai.user_id = au.id\n            AND ai.provider LIKE 'sso:%'\n        ),\n        au.created_at,\n        au.id\n    )\n  )\n",
   params: ["isSsoOnly","domain"],
   cardinality: "none",
-  text: "UPDATE auth_cf.users\nSET is_sso_user = $1\nWHERE email IS NOT NULL\n  AND lower(split_part(email, '@', 2)) = lower($2)",
+  text: "UPDATE auth_cf.users u\nSET is_sso_user = $1\nWHERE u.email IS NOT NULL\n  AND lower(split_part(u.email, '@', 2)) = lower($2)\n  -- Only one account per email can sign in with a password. Accounts sharing an\n  -- email keep one: the one without an SSO identity, then the oldest.\n  AND (\n    $1\n    OR u.id IN (\n      SELECT DISTINCT ON (lower(au.email)) au.id\n      FROM auth_cf.users au\n      WHERE lower(split_part(au.email, '@', 2)) = lower($2)\n      ORDER BY\n        lower(au.email),\n        au.is_sso_user,\n        EXISTS (\n          SELECT 1\n          FROM auth_cf.identities ai\n          WHERE ai.user_id = au.id\n            AND ai.provider LIKE 'sso:%'\n        ),\n        au.created_at,\n        au.id\n    )\n  )",
   order: ["isSsoOnly","domain"],
-  marks: [[39,41],[113,115]],
+  marks: [[41,43],[119,121],[287,289],[440,442]],
   inputs: {"isSsoOnly":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"domain":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
   source: "backend/functions/_backend/private/auth_queries/sso/set_domain_users_sso_only.sql",

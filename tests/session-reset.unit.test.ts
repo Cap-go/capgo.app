@@ -57,6 +57,7 @@ describe('session reset check in a write transaction', () => {
 
   it.each<[string, Pick<ConsoleQueryRequest, 'kind' | 'name' | 'operations'>, boolean]>([
     ['a granting rpc', { kind: 'rpc', name: 'accept_invitation_to_org', operations: [] }, true],
+    ['an account deletion', { kind: 'rpc', name: 'delete_user', operations: [] }, true],
     ['a table write', { kind: 'table', name: 'orgs', operations: [{ method: 'insert', args: [{}] }] }, true],
     ['a read rpc', { kind: 'rpc', name: 'get_orgs_v7', operations: [] }, false],
     ['a table read', { kind: 'table', name: 'orgs', operations: [{ method: 'select', args: ['id'] }] }, false],

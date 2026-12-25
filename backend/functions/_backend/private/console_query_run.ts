@@ -180,9 +180,11 @@ async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeo
   return finishConsoleQuery(shapeConsoleQueryResult(compiled, rowsOf(result)))
 }
 
-// RPCs that give someone access. Reads stay on the middleware check alone.
-const GRANTING_RPCS = new Set([
+// RPCs that give someone access or schedule the account's deletion. Reads stay on
+// the middleware check alone.
+const LASTING_RPCS = new Set([
   'accept_invitation_to_org',
+  'delete_user',
   'invite_user_to_org_rbac',
   'transfer_app',
   'update_org_invite_role_rbac',
@@ -193,7 +195,7 @@ const MUTATION_METHODS = new Set(['insert', 'update', 'upsert', 'delete'])
 
 function outlivesSession(request: ConsoleQueryRequest): boolean {
   return request.kind === 'rpc'
-    ? GRANTING_RPCS.has(request.name)
+    ? LASTING_RPCS.has(request.name)
     : request.operations.some(operation => MUTATION_METHODS.has(operation.method))
 }
 

@@ -7,8 +7,9 @@ WHERE lower(au.email) = lower(:email)
   AND au.email_confirmed_at IS NOT NULL
   -- email_confirmed_at alone is not a mailbox verification check, because signups
   -- are auto-confirmed. The account needs a mailbox verification, or an accepted
-  -- membership in the organization that connected the email domain to SSO. Most
-  -- members never ran the email verification, which only gates MFA and deletion.
+  -- membership in an organization that uses the SSO provider of the email domain:
+  -- the one that connected it, or one linked to it. Most members never ran
+  -- the email verification, which only gates MFA and deletion.
   AND (
     EXISTS (
       SELECT 1
@@ -22,6 +23,11 @@ WHERE lower(au.email) = lower(:email)
         FROM public.sso_providers sp
         INNER JOIN public.org_users ou
           ON ou.org_id = sp.org_id
+          OR ou.org_id IN (
+            SELECT link.org_id
+            FROM public.sso_provider_org_links link
+            WHERE link.sso_provider_id = sp.id
+          )
         WHERE sp.status = 'active'
           AND lower(sp.domain) = lower(split_part(:email, '@', 2))
           AND ou.user_id = au.id
