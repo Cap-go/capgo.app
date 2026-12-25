@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(38);
+SELECT plan(39);
 
 -- 1. SQL hash helpers: parity and parallel safety.
 SELECT is(
@@ -183,6 +183,39 @@ SELECT is(
   public.delta_gc_unreferenced_paths(NULL::text[]),
   '{}'::text[],
   'delta_gc_unreferenced_paths handles NULL input'
+);
+
+-- Exercise Stage 2 (> 32 surviving candidates) with 40 non-hot kept files and 5 unreferenced files.
+INSERT INTO public.app_versions (id, app_id, owner_org, name, storage_provider, deleted, deleted_at, manifest_count, created_at, updated_at)
+SELECT -124004::bigint, f.app_id, f.org_id, 'pgtap-124-stage2-kept', 'r2-direct', true, now() - interval '2 days', 40, now() - interval '20 days', now() - interval '20 days'
+FROM gc_fx f;
+
+INSERT INTO public.delta_files (id, app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key)
+SELECT
+  -124200 - g,
+  f.app_id,
+  'orgs/x/apps/y/delta/pgtap124_s2_' || pg_catalog.lpad(g::text, 2, '0') || '.js',
+  'pgtap124_s2_' || pg_catalog.lpad(g::text, 2, '0') || '.js',
+  'h',
+  10,
+  public.delta_path_key('orgs/x/apps/y/delta/pgtap124_s2_' || pg_catalog.lpad(g::text, 2, '0') || '.js'),
+  public.delta_entry_key('orgs/x/apps/y/delta/pgtap124_s2_' || pg_catalog.lpad(g::text, 2, '0') || '.js', 'pgtap124_s2_' || pg_catalog.lpad(g::text, 2, '0') || '.js', 'h')
+FROM gc_fx f
+CROSS JOIN pg_catalog.generate_series(1, 45) AS g;
+
+INSERT INTO public.version_files (app_version_id, file_ids)
+SELECT -124004::bigint, pg_catalog.array_agg((-124200 - g)::bigint ORDER BY g)
+FROM pg_catalog.generate_series(1, 40) AS g;
+
+SELECT is(
+  (SELECT pg_catalog.array_agg(p ORDER BY p)
+   FROM pg_catalog.unnest(public.delta_gc_unreferenced_paths(
+     (SELECT pg_catalog.array_agg('orgs/x/apps/y/delta/pgtap124_s2_' || pg_catalog.lpad(g::text, 2, '0') || '.js' ORDER BY g)
+      FROM pg_catalog.generate_series(1, 45) AS g)
+   )) AS p),
+  (SELECT pg_catalog.array_agg('orgs/x/apps/y/delta/pgtap124_s2_' || pg_catalog.lpad(g::text, 2, '0') || '.js' ORDER BY g)
+   FROM pg_catalog.generate_series(41, 45) AS g),
+  'delta_gc_unreferenced_paths stage 2 (>32 candidates) keeps non-hot kept files and returns only orphans'
 );
 
 INSERT INTO public.delta_gc_unsettled_deletes (path, app_id, recorded_at, checks)
