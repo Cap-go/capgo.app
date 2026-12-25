@@ -175,6 +175,37 @@ describe('plugin catalog', () => {
     expect(kv.put).toHaveBeenCalledOnce()
   })
 
+  it('keeps a catalog captured during publication past the join deadline', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const writing = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    kv.put.mockImplementationOnce(async () => {
+      writing.resolve()
+      await finish.promise
+      throw new Error('KV unavailable')
+    })
+    vi.spyOn(edge, 'set').mockImplementation(() => { throw new Error('edge unavailable') })
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+      .mockImplementation(async () => new Response(null, { status: 429 }))
+    const first = request()
+    await writing.promise
+    kv.get.mockImplementationOnce(async () => {
+      reading.resolve()
+      await resume.promise
+      return null
+    })
+    const second = request()
+    await reading.promise
+    finish.resolve()
+    expect((await first).status).toBe(200)
+    vi.setSystemTime(Date.now() + 2001)
+    resume.resolve()
+    expect(await (await second).text()).toContain('capacitor-example')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it('reuses the completed catalog during a blocked KV publication without starting a competing write', async () => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -1703,6 +1734,30 @@ describe('public dependency sources', () => {
     expect(dependencySource({ name: '@capacitor/camera', version: '8.0.0', repository: { url: 'git+https://github.com/ionic-team/capacitor-camera.git' } })).toMatchObject({ owner: 'ionic-team', repo: 'capacitor-camera' })
     for (const url of ['https://github.com.evil.example/a/b', 'https://user:password@github.com/a/b', 'https://github.com/a/../../b', 'https://example.com/a/b'])
       expect(dependencySource({ name: 'test-plugin', version: '1.0.0', repository: url })).toBeNull()
+  })
+
+  it.each(['transport', 'json'])('shares npm %s failures with waiting callers only', async (failure) => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const request = () => app.request('https://api.example.com/dependency?name=%40capacitor%2Fcamera')
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      if (failure === 'transport')
+        throw new TypeError('network unavailable')
+      return new Response('invalid json')
+    })
+    const first = request()
+    await started.promise
+    const reads = vi.spyOn(edge, 'get')
+    const others = [request(), request()]
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2))
+    release.resolve()
+    const responses = await Promise.all([first, ...others])
+    expect(responses.map(r => r.status)).toEqual([502, 502, 502])
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect((await request()).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('coalesces overlapping dependency metadata misses', async () => {

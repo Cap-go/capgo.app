@@ -407,7 +407,7 @@ async function loadPluginCatalog(c: Context<MiddlewareKeyVariables>) {
 // drops the publishing request before finally can run.
 let catalogGeneration = 0
 let latestCatalog: { plugins: ChangelogPlugin[], expires: number } | undefined
-let publishingCatalog: { generation: number, plugins: ChangelogPlugin[], expires: number } | undefined
+let publishingCatalog: { generation: number, joinUntil: number } | undefined
 
 interface CatalogSearch {
   generation: number
@@ -446,7 +446,7 @@ async function searchCatalog(c: Context<MiddlewareKeyVariables>) {
     if (searchingCatalog !== slot)
       return { plugins: currentCatalog(slot), generation: 0 }
     const generation = ++catalogGeneration
-    publishingCatalog = { generation, plugins, expires: Date.now() + WRITE_BUDGET_MS }
+    publishingCatalog = { generation, joinUntil: Date.now() + WRITE_BUDGET_MS }
     latestCatalog = { plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
     return { plugins, generation }
   }
@@ -477,7 +477,9 @@ function newerCatalog(initialGeneration: number) {
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   let generation = 0
   const initialGeneration = catalogGeneration
-  const pending = publishingCatalog
+  // The write budget limits admission. An admitted caller can keep using
+  // the snapshot until its own freshness deadline, even after a slow miss.
+  const pending = publishingCatalog && publishingCatalog.joinUntil > Date.now() ? latestCatalog : undefined
   try {
     const result = await cachedChangelog(c, {
       path: PLUGINS_CACHE_PATH,
