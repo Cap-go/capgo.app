@@ -913,6 +913,7 @@ $$;
 DO $$
 DECLARE
   v_rows bigint;
+  v_bytes bigint;
   v_valid boolean;
   v_item record;
 BEGIN
@@ -928,33 +929,38 @@ BEGIN
         'delta_files',
         'delta_files_entry_key_cover_idx',
         100000::bigint,
+        16777216::bigint,
         'CREATE UNIQUE INDEX IF NOT EXISTS delta_files_entry_key_cover_idx ON public.delta_files USING btree (entry_key) INCLUDE (id, file_size)'
       ),
       (
         'delta_files',
         'delta_files_path_key_cover_idx',
         100000::bigint,
+        16777216::bigint,
         'CREATE INDEX IF NOT EXISTS delta_files_path_key_cover_idx ON public.delta_files USING btree (path_key) INCLUDE (id, app_id)'
       ),
       (
         'devices',
         'idx_devices_app_onboarding_signals_updated_at',
         100000::bigint,
+        16777216::bigint,
         'CREATE INDEX IF NOT EXISTS idx_devices_app_onboarding_signals_updated_at ON public.devices USING btree (app_id, updated_at DESC) WHERE (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))'
       ),
       (
         'daily_version',
         'idx_daily_version_app_id_date_installed',
         100000::bigint,
+        16777216::bigint,
         'CREATE INDEX IF NOT EXISTS idx_daily_version_app_id_date_installed ON public.daily_version USING btree (app_id, date) WHERE (install > 0)'
       ),
       (
         'channel_devices',
         'idx_channel_devices_app_normalized_device_id',
         250000::bigint,
+        33554432::bigint,
         $idx$CREATE INDEX IF NOT EXISTS idx_channel_devices_app_normalized_device_id ON public.channel_devices USING btree (app_id, pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')))$idx$
       )
-    ) AS t(table_name, index_name, max_inline_rows, create_sql)
+    ) AS t(table_name, index_name, max_inline_rows, max_inline_bytes, create_sql)
   LOOP
     -- Remove any INVALID leftover from a failed concurrent build before checking.
     IF EXISTS (
@@ -989,20 +995,23 @@ BEGIN
       CONTINUE;
     END IF;
 
-    SELECT CASE
-      WHEN c.reltuples >= 0 THEN c.reltuples::bigint
-      ELSE COALESCE(s.n_live_tup, 0)::bigint
-    END
-    INTO v_rows
+    SELECT
+      CASE
+        WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+        ELSE COALESCE(s.n_live_tup, 0)::bigint
+      END,
+      pg_catalog.pg_relation_size(c.oid)
+    INTO v_rows, v_bytes
     FROM pg_catalog.pg_class AS c
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
     WHERE n.nspname = 'public'
       AND c.relname = v_item.table_name;
 
-    IF COALESCE(v_rows, 0) > v_item.max_inline_rows THEN
-      RAISE NOTICE 'Skipping inline build of %.% (% est. rows > %). Build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
-        v_item.table_name, v_item.index_name, v_rows, v_item.max_inline_rows;
+    IF COALESCE(v_rows, 0) > v_item.max_inline_rows
+       OR COALESCE(v_bytes, 0) > v_item.max_inline_bytes THEN
+      RAISE NOTICE 'Skipping inline build of %.% (% est. rows > % or % bytes > %). Build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
+        v_item.table_name, v_item.index_name, v_rows, v_item.max_inline_rows, v_bytes, v_item.max_inline_bytes;
     ELSE
       BEGIN
         EXECUTE v_item.create_sql;

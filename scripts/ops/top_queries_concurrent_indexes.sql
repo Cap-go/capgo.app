@@ -2,6 +2,10 @@
 -- That migration skips building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
+-- Deploy the updated Worker code (which adds bounded 23505 retries in
+-- persistVersionManifestEntries for concurrent delta_files unique-index builds)
+-- before running this script, and prefer running it during low upload traffic.
+--
 -- Run each statement individually (NOT wrapped in a transaction) via psql:
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --

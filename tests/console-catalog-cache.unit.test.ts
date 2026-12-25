@@ -384,4 +384,44 @@ describe('console catalog caching and caller isolation', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('expires the in-isolate catalog after the 60s shared cache TTL even without schema mismatch errors', async () => {
+    const store = new Map<string, Response>()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => {
+          store.set(req.url, res.clone())
+        },
+      }),
+    })
+    const ctx = {
+      get: () => undefined,
+      req: { url: 'https://api.capgo.app/private/console/query', header: () => undefined },
+    } as unknown as Context
+    const nowSpy = vi.spyOn(Date, 'now')
+    try {
+      nowSpy.mockReturnValue(1000)
+      const first = await runConsoleQuery(ctx, request, session)
+      expect(first.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+
+      // Within TTL (t=30_000), the isolate serves directly from memory without querying DB.
+      nowSpy.mockReturnValue(30_000)
+      const warm = await runConsoleQuery(ctx, request, session)
+      expect(warm.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+
+      // After TTL (t=62_000) with no shared cache entry, the isolate reloads even for a normal query.
+      store.clear()
+      nowSpy.mockReturnValue(62_000)
+      const reloaded = await runConsoleQuery(ctx, request, session)
+      expect(reloaded.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      nowSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })
