@@ -423,17 +423,21 @@ interface CatalogSearch {
 
 let searchingCatalog: CatalogSearch | undefined
 
+async function waitForCatalog(peer: CatalogSearch) {
+  let delay = 25
+  while (searchingCatalog === peer && peer.expires > Date.now() && !newerCatalog(peer.generation)) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(delay, peer.expires - Date.now())))
+    delay = Math.min(delay * 2, 500)
+  }
+  return newerCatalog(peer.generation)
+}
+
 // Only the owner runs npm pagination. Other requests use their own timers
 // and never await a promise created in another Worker request.
 async function searchCatalog(c: Context<MiddlewareKeyVariables>): Promise<{ plugins: ChangelogPlugin[], generation: number }> {
   const peer = searchingCatalog
   if (peer && peer.expires > Date.now()) {
-    let delay = 25
-    while (searchingCatalog === peer && peer.expires > Date.now() && !newerCatalog(peer.generation)) {
-      await new Promise(resolve => setTimeout(resolve, Math.min(delay, peer.expires - Date.now())))
-      delay = Math.min(delay * 2, 500)
-    }
-    const winner = newerCatalog(peer.generation)
+    const winner = await waitForCatalog(peer)
     if (winner)
       return { plugins: winner, generation: 0 }
     if (peer.failed)
@@ -643,6 +647,7 @@ export async function aiDigest(
   const model = getEnv(c, 'CHANGELOG_MODEL') || DEFAULT_CHANGELOG_MODEL
   const productLabel = (fallback.product === 'plugin' || fallback.product === 'dependency') ? `${PRODUCT_LABELS[fallback.product]} (${fallback.repo})` : PRODUCT_LABELS[fallback.product]
   const prompt = releasesToPromptText(releases)
+  const controller = new AbortController()
   try {
     // Allow slow inference but never renew the refresh lease indefinitely.
     const result = await withCacheDeadline(ai.run(model, {
@@ -675,7 +680,7 @@ export async function aiDigest(
           }),
         },
       ],
-    }), 60_000)
+    }, { signal: controller.signal }), 60_000)
     const parsed = parseAiDigest(result, new Set(prompt.included), releases[0].version)
     if (!parsed?.highlights.length) {
       cloudlog({ requestId: c.get('requestId'), message: 'changelog digest: invalid AI response', product: fallback.product, repo: fallback.repo })
@@ -699,6 +704,8 @@ export async function aiDigest(
     return { ...fallback, ...parsed, highlights: visible, actionRequired, aiGenerated: true }
   }
   catch (error) {
+    // Request cancellation even when the binding ignores the deadline.
+    controller.abort()
     cloudlogErr({ requestId: c.get('requestId'), message: 'changelog digest AI failed', product: fallback.product, repo: fallback.repo, error: serializeError(error) })
     return fallback
   }

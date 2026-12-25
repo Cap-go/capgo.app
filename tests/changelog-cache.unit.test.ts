@@ -751,6 +751,7 @@ describe('shared changelog caching', () => {
     await started.promise
     await vi.advanceTimersByTimeAsync(60_001)
     expect(vi.getTimerCount()).toBe(0)
+    expect(ai.run.mock.calls[0][2]?.signal.aborted).toBe(true)
     expect(await (await stalled).json()).toMatchObject({ aiGenerated: false })
     await vi.advanceTimersByTimeAsync(61_000)
     expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
@@ -2061,6 +2062,38 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['rejected', 'unavailable'])('rechecks a stale backoff when its generation marker is %s', async (state) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect((await request()).status).toBe(200)
+    const [key, record] = [...shared.entries()][0]
+    const marker = `${key}:rejected:${JSON.parse(record.value).generation}`
+    vi.setSystemTime(Date.now() + 901_000)
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    expect((await request()).status).toBe(200)
+    expect([...edge.keys()].some(url => url.includes('__backoff'))).toBe(true)
+    const get = kv.get.getMockImplementation()!
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    kv.get.mockImplementation(async (id) => {
+      if (id !== marker)
+        return get(id)
+      if (state === 'unavailable')
+        throw new Error('marker unavailable')
+      return true
+    })
+    try {
+      fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: '8.2.0', body: notes }]))
+      expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+      if (state === 'unavailable')
+        expect(JSON.stringify(log.mock.calls)).toContain('Changelog rejection check unavailable')
+    }
+    finally {
+      kv.get.mockImplementation(get)
+    }
+  })
+
   it('checks a remote rejection marker before falling back to stale history', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
@@ -2195,7 +2228,7 @@ describe('public dependency sources', () => {
     await digest({ product: 'dependency', repo: '@capacitor/camera' })
     expect(ai.run).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
       messages: expect.arrayContaining([expect.objectContaining({ role: 'system', content: expect.stringContaining('a Capacitor dependency (ionic-team/capacitor-camera)') })]),
-    }))
+    }), { signal: expect.any(AbortSignal) })
   })
 
   it('uses and caches CHANGELOG.md when a plugin has no GitHub Releases', async () => {

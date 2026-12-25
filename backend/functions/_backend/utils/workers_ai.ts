@@ -1,5 +1,5 @@
 export type AiBinding = {
-  run: (model: string, input: unknown) => Promise<unknown>
+  run: (model: string, input: unknown, options?: { signal: AbortSignal }) => Promise<unknown>
 }
 
 // Hybrid reasoning models think before answering by default. For short structured

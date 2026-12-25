@@ -15,6 +15,7 @@ interface CachedEnvelope<T> {
   freshUntil: number
   publishedAt?: number
   generation?: string
+  sourceGeneration?: string | number
   value: T
 }
 
@@ -337,11 +338,14 @@ async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: Chang
 
 // The main reads can outlast the backoff. Preserve its absolute deadline
 // for both the calling request and any followers sharing this result.
-async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, { cache, key, kv, kvKey }: CacheLocation, strictExpiry: boolean, retry: CachedEnvelope<T> | null) {
-  const main = await readFreshMainValue<T>(c, kv, kvKey, cache, key, strictExpiry)
+async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, location: CacheLocation, options: ChangelogCacheOptions<T>, retry: CachedEnvelope<T> | null) {
+  const { cache, key, kv, kvKey } = location
+  const main = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
   const expires = Date.now() + WRITE_BUDGET_MS
   if (main !== null)
     return { value: main, expires, freshUntil: expires, backoff: false }
+  if (retry && options.staleTtl && !await canServeHistory(c, location, retry.sourceGeneration))
+    return null
   if (retry && retry.freshUntil > Date.now())
     return { value: retry.value, backoff: true, freshUntil: retry.freshUntil, expires: Math.min(expires, retry.freshUntil) }
   return null
@@ -369,11 +373,26 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
   // Only invalidate the stale generation actually observed. No delete or
   // marker write targets the shared success key, even after a timeout.
   if (kv && location.staleGeneration !== undefined)
-    await writeSharedCache(c, kv, rejectionKey(location), true, retention)
+    await writeSharedCache(c, kv, rejectionKey(location.kvKey, location.staleGeneration), true, retention)
 }
 
-function rejectionKey(location: CacheLocation) {
-  return `${location.kvKey}:rejected:${location.staleGeneration}`
+function rejectionKey(key: string, generation: string | number) {
+  return `${key}:rejected:${generation}`
+}
+
+// Fail closed for unverified history, but distinguish KV outages from a
+// confirmed rejection. Fresh hits never depend on this extra lookup.
+async function canServeHistory(c: Context<MiddlewareKeyVariables>, { kv, kvKey }: CacheLocation, generation?: string | number) {
+  if (!kv || generation === undefined)
+    return false
+  try {
+    const marker = await withCacheDeadline(kv.get(rejectionKey(kvKey, generation), 'json'), KV_TIMEOUT_MS)
+    return marker === null
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog rejection check unavailable', error: serializeError(error) })
+    return false
+  }
 }
 
 async function recoverStaleRelease<T>(
@@ -392,12 +411,8 @@ async function recoverStaleRelease<T>(
   const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
   if (recovered !== null)
     return recovered
-  // Check only on stale fallback, keeping fresh reads free of extra KV I/O.
-  if (kv && location.staleGeneration !== undefined) {
-    const rejected = await withCacheDeadline(kv.get(rejectionKey(location), 'json'), KV_TIMEOUT_MS).catch(() => true)
-    if (rejected)
-      throw error
-  }
+  if (!await canServeHistory(c, location, location.staleGeneration))
+    throw error
   // A replacement may already have rejected this repository. A displaced
   // request cannot establish a backoff for later callers.
   if (slot && refreshes.get(key.url) !== slot)
@@ -412,7 +427,7 @@ async function recoverStaleRelease<T>(
     slot.completed = { value: staleFallback, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000 }
     slot.expires = Date.now() + WRITE_BUDGET_MS
   }
-  const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, publishedAt: publicationTime(key.url), value: staleFallback } satisfies CachedEnvelope<T>
+  const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, publishedAt: publicationTime(key.url), sourceGeneration: location.staleGeneration, value: staleFallback } satisfies CachedEnvelope<T>
   await publishEdge(c, cache, backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS)
   return staleFallback
 }
@@ -594,7 +609,7 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
     if (observed !== completedRefreshes) {
       slot.expires = Date.now() + RECHECK_BUDGET_MS
       const retry = await readBackoff(c, options, cache, key, kv, kvKey)
-      const current = await recheckMain(c, location, !!options.strictExpiry, retry)
+      const current = await recheckMain(c, location, options, retry)
       location.checkReleaseFailure?.()
       if (current) {
         slot.completed = { value: current.value, freshUntil: current.freshUntil }
@@ -636,7 +651,7 @@ async function readFreshBackoff<T>(c: Context<MiddlewareKeyVariables>, options: 
   const retry = await readBackoff(c, options, cache, key, kv, kvKey)
   if (retry === null)
     return null
-  return recheckMain(c, location, !!options.strictExpiry, retry)
+  return recheckMain(c, location, options, retry)
 }
 
 async function finishLookup<T>(
