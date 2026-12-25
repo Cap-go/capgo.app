@@ -334,6 +334,53 @@ describe('plugin catalog', () => {
     expect(kv.put).toHaveBeenCalledTimes(2)
   })
 
+  it('uses an adopted catalog for both a failed search and its waiting reader', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return new Response(null, { status: 429 })
+    })
+    const owner = request()
+    await started.promise
+    const follower = request()
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(2))
+    await vi.advanceTimersByTimeAsync(1)
+    kv.get.mockResolvedValueOnce({
+      __changelogCacheV: 1,
+      freshUntil: Date.now() + 7 * 3600000,
+      value: [{ name: '@capgo/remote', repo: 'capacitor-remote' }],
+    })
+    expect(await (await request()).text()).toContain('capacitor-remote')
+    release.resolve()
+    await vi.advanceTimersByTimeAsync(500)
+    for (const response of await Promise.all([owner, follower]))
+      expect(await response.text()).toContain('capacitor-remote')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a successful search when its replacement snapshot has expired', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 86400000)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    fetchMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return Response.json({ total: 1, objects: [entry] })
+    })
+    const owner = request()
+    await started.promise
+    kv.get.mockResolvedValueOnce({ __changelogCacheV: 1, freshUntil: Date.now() + 100, value: [] })
+    expect(await (await request()).json()).toEqual({ plugins: [] })
+    await vi.advanceTimersByTimeAsync(101)
+    release.resolve()
+    expect(await (await owner).text()).toContain('capacitor-example')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it('uses the newer remote catalog for a displaced npm lookup', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
@@ -691,6 +738,23 @@ describe('shared changelog caching', () => {
     await vi.advanceTimersByTimeAsync(3200)
     expect(await (await second).json()).toMatchObject({ aiGenerated: true })
     expect(ai.run).toHaveBeenCalledOnce()
+  })
+
+  it('stops renewing a stalled inference and retries after backoff', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    ai.run.mockImplementationOnce(() => {
+      started.resolve()
+      return new Promise(() => {})
+    })
+    const stalled = digest()
+    await started.promise
+    await vi.advanceTimersByTimeAsync(60_001)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await (await stalled).json()).toMatchObject({ aiGenerated: false })
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
+    expect(ai.run).toHaveBeenCalledTimes(2)
   })
 
   it.each([0, 31_000])('returns an uncached deterministic digest while AI is still running after %i ms', async (delay) => {
@@ -1383,7 +1447,7 @@ describe('shared changelog caching', () => {
     ['after', 'pending'],
     ['before', 'completed'],
     ['after', 'completed'],
-    ['after', 'failed delete'],
+    ['after', 'unavailable deletion'],
   ])('rejects backoff captured %s ownership with a %s 404', async (order, state) => {
     const fetching = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
@@ -1447,14 +1511,8 @@ describe('shared changelog caching', () => {
       resume.resolve()
       await vi.advanceTimersByTimeAsync(50)
     }
-    if (state === 'failed delete') {
-      const remove = cache.delete
-      vi.spyOn(cache, 'delete').mockImplementation(async key => {
-        if (key instanceof Request && key.url.includes('__backoff'))
-          throw new Error('edge deletion unavailable')
-        return remove(key)
-      })
-    }
+    if (state === 'unavailable deletion')
+      vi.spyOn(cache, 'delete').mockRejectedValue(new Error('edge deletion unavailable'))
     finish.resolve()
     expect(returned).not.toHaveBeenCalled()
     expect((await owner).status).toBe(404)
@@ -1606,21 +1664,7 @@ describe('shared changelog caching', () => {
       return put(key, response)
     })
     vi.stubGlobal('caches', { open: async () => cache })
-    const repairing = Promise.withResolvers<void>()
-    const finishRepair = Promise.withResolvers<void>()
-    const remove = cache.delete
-    let deletedBackoff = false
-    vi.spyOn(cache, 'delete').mockImplementation(async key => {
-      if (!(key instanceof Request) || !key.url.includes('__backoff'))
-        return remove(key)
-      if (!deletedBackoff) {
-        deletedBackoff = true
-        return remove(key)
-      }
-      repairing.resolve()
-      await finishRepair.promise
-      return remove(key)
-    })
+    const remove = vi.spyOn(cache, 'delete')
     const delayed = request()
     try {
       await started.promise
@@ -1632,15 +1676,10 @@ describe('shared changelog caching', () => {
       release.resolve()
       await vi.advanceTimersByTimeAsync(1)
     }
-    await repairing.promise
-    try {
-      expect(await (await request()).json()).toBe('fresh')
-    }
-    finally {
-      finishRepair.resolve()
-      await vi.advanceTimersByTimeAsync(1)
-    }
+    expect([...edge.keys()].some(url => url.includes('__backoff'))).toBe(true)
     expect(await (await request()).json()).toBe('fresh')
+    expect(await (await request()).json()).toBe('fresh')
+    expect(remove).not.toHaveBeenCalled()
   })
 
   it('shares stale releases while the backoff write crosses the original lease', async () => {
@@ -2022,7 +2061,47 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['successful', 'failed'])('does not revive history after a 404 and a %s KV deletion', async (deletion) => {
+  it('checks a remote rejection marker before falling back to stale history', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect((await request()).status).toBe(200)
+    const [key, record] = [...shared.entries()][0]
+    shared.set(`${key}:rejected:${JSON.parse(record.value).generation}`, { value: 'true', expires: record.expires })
+    vi.setSystemTime(Date.now() + 901_000)
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    expect((await request()).status).toBe(502)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('preserves a remote release published during a delayed 404 invalidation', async () => {
+    vi.useFakeTimers()
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect((await request()).status).toBe(200)
+    const [key, record] = [...shared.entries()][0]
+    await vi.advanceTimersByTimeAsync(901_000)
+    const store = kv.put.getMockImplementation()!
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    kv.put.mockImplementationOnce(async (...args) => {
+      started.resolve()
+      await release.promise
+      await store(...args)
+    })
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 404 }))
+    const pending = request()
+    await started.promise
+    await vi.advanceTimersByTimeAsync(10)
+    const newer = { ...JSON.parse(record.value), generation: crypto.randomUUID(), publishedAt: Date.now(), freshUntil: Date.now() + 900_000, value: { releases: [{ version: '8.2.0' }], truncated: false } }
+    shared.set(key, { ...record, value: JSON.stringify(newer) })
+    release.resolve()
+    expect((await pending).status).toBe(404)
+    expect(kv.delete).not.toHaveBeenCalled()
+    expect(await (await request()).json()).toMatchObject(newer.value)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['successful', 'failed'])('does not revive history after a 404 and a %s KV rejection marker', async (deletion) => {
     const now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
     fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: '8.1.0', body: notes }]))
@@ -2030,7 +2109,7 @@ describe('release fetch reliability', () => {
     expect((await request()).status).toBe(200)
 
     if (deletion === 'failed')
-      kv.delete.mockRejectedValueOnce(new Error('KV unavailable'))
+      kv.put.mockRejectedValueOnce(new Error('KV unavailable'))
     clock.mockReturnValue(now + 901_000)
     fetchMock.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }))
     expect((await request()).status).toBe(404)
@@ -2087,6 +2166,9 @@ describe('release fetch reliability', () => {
   })
 
   it('reads legacy raw KV release entries written without a freshness envelope', async () => {
+    // Start outside the seven-day rejection window of earlier repository tests.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 8 * 86400000)
     const url = 'https://api.example.com/private/changelog/releases?owner=ionic-team&repo=capacitor&prefix=&package=&monorepo=0&directory=&v=3'
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(url).pathname + new URL(url).search))
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`

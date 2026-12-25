@@ -4,7 +4,7 @@ import type { ChangelogDigest, ChangelogDigestContext, ChangelogProduct, Changel
 import type { AiBinding } from '../utils/workers_ai.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
-import { CacheHelper } from '../utils/cache.ts'
+import { CacheHelper, withCacheDeadline } from '../utils/cache.ts'
 import { cachedChangelog, WRITE_BUDGET_MS } from '../utils/changelog_cache.ts'
 import { fetchAnonymousGithub, githubRetryAfterSeconds, isGithubRateLimited } from '../utils/changelog_github.ts'
 import { getDependency } from '../utils/changelog_dependencies.ts'
@@ -423,40 +423,43 @@ interface CatalogSearch {
 
 let searchingCatalog: CatalogSearch | undefined
 
-function currentCatalog(search: CatalogSearch) {
-  if (search.generation === catalogGeneration || !latestCatalog || latestCatalog.expires <= Date.now())
-    throw new Error('Superseding plugin catalog expired')
-  return latestCatalog.plugins
-}
-
 // Only the owner runs npm pagination. Other requests use their own timers
 // and never await a promise created in another Worker request.
-async function searchCatalog(c: Context<MiddlewareKeyVariables>) {
+async function searchCatalog(c: Context<MiddlewareKeyVariables>): Promise<{ plugins: ChangelogPlugin[], generation: number }> {
   const peer = searchingCatalog
   if (peer && peer.expires > Date.now()) {
     let delay = 25
-    while (searchingCatalog === peer && peer.expires > Date.now()) {
+    while (searchingCatalog === peer && peer.expires > Date.now() && !newerCatalog(peer.generation)) {
       await new Promise(resolve => setTimeout(resolve, Math.min(delay, peer.expires - Date.now())))
       delay = Math.min(delay * 2, 500)
     }
+    const winner = newerCatalog(peer.generation)
+    if (winner)
+      return { plugins: winner, generation: 0 }
     if (peer.failed)
       throw new Error('Plugin catalog search failed')
-    if (searchingCatalog !== peer)
-      return { plugins: currentCatalog(peer), generation: 0 }
+    if (searchingCatalog && searchingCatalog !== peer)
+      return searchCatalog(c)
   }
 
   const slot = { generation: catalogGeneration, expires: Date.now() + CATALOG_TIMEOUT_MS, failed: false }
   searchingCatalog = slot
   try {
     const plugins = await loadPluginCatalog(c)
+    const winner = newerCatalog(slot.generation)
+    if (winner)
+      return { plugins: winner, generation: 0 }
     if (searchingCatalog !== slot)
-      return { plugins: currentCatalog(slot), generation: 0 }
+      return { plugins, generation: 0 }
     const generation = ++catalogGeneration
     publishingCatalog = { generation, joinUntil: Date.now() + WRITE_BUDGET_MS }
     latestCatalog = { plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
     return { plugins, generation }
   }
   catch (error) {
+    const winner = newerCatalog(slot.generation)
+    if (winner)
+      return { plugins: winner, generation: 0 }
     slot.failed = true
     throw error
   }
@@ -471,7 +474,7 @@ function preferCurrentCatalog(freshUntil: number, plugins: ChangelogPlugin[]) {
     return latestCatalog.plugins
   latestCatalog = { plugins, expires: freshUntil }
   catalogGeneration++
-  searchingCatalog = undefined
+  // Keep the search owner until it settles in case this remote hit expires first.
   publishingCatalog = undefined
 }
 
@@ -641,7 +644,8 @@ export async function aiDigest(
   const productLabel = (fallback.product === 'plugin' || fallback.product === 'dependency') ? `${PRODUCT_LABELS[fallback.product]} (${fallback.repo})` : PRODUCT_LABELS[fallback.product]
   const prompt = releasesToPromptText(releases)
   try {
-    const result = await ai.run(model, {
+    // Allow slow inference but never renew the refresh lease indefinitely.
+    const result = await withCacheDeadline(ai.run(model, {
       temperature: 0.2,
       max_tokens: 1600,
       reasoning_effort: 'none',
@@ -671,7 +675,7 @@ export async function aiDigest(
           }),
         },
       ],
-    })
+    }), 60_000)
     const parsed = parseAiDigest(result, new Set(prompt.included), releases[0].version)
     if (!parsed?.highlights.length) {
       cloudlog({ requestId: c.get('requestId'), message: 'changelog digest: invalid AI response', product: fallback.product, repo: fallback.repo })
