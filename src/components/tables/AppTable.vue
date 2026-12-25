@@ -13,8 +13,14 @@ import { formatDate } from '~/services/date'
 import { useMainStore } from '~/stores/main'
 import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
 
+type AppRow = Omit<Database['public']['Tables']['apps']['Row'], 'onboarding' | 'device_data_collection' | 'transfer_history'> & {
+  onboarding?: unknown
+  device_data_collection?: unknown
+  transfer_history?: unknown
+}
+
 const props = defineProps<{
-  apps: (Database['public']['Tables']['apps']['Row'])[]
+  apps: AppRow[]
   deleteButton: boolean
   total?: number
   /** Fixed page size for server-side pagination controls */

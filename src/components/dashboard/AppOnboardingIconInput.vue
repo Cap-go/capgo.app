@@ -13,7 +13,7 @@ const emit = defineEmits<{
   pickerOpened: []
 }>()
 
-const modelValue = defineModel<unknown>()
+const modelValue = defineModel<File | null>({ default: null })
 const fileInputId = `app-onboarding-icon-input-${useId()}`
 const fileInput = ref<HTMLInputElement | null>(null)
 const selectedFileName = ref('')
