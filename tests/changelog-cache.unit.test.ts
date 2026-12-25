@@ -11,6 +11,9 @@ import { fetchAnonymousGithub } from '../backend/functions/_backend/utils/change
 const edge = new Map<string, { response: Response, expires: number }>()
 const shared = new Map<string, { value: string, expires: number }>()
 const kv = {
+  delete: vi.fn(async (key: string) => {
+    shared.delete(key)
+  }),
   get: vi.fn(async (key: string) => {
     const hit = shared.get(key)
     return hit && hit.expires > Date.now() ? JSON.parse(hit.value) : null
@@ -1385,6 +1388,7 @@ describe('shared changelog caching', () => {
   })
 
   it.each([
+    ['KV', 'during edge read before'],
     ['KV', 'before'],
     ['KV', 'after'],
     ['edge', 'before'],
@@ -1432,6 +1436,14 @@ describe('shared changelog caching', () => {
     await started.promise
     await vi.advanceTimersByTimeAsync(1100)
     expect(await (await delayed).json()).toBe('old')
+    if (order === 'during edge read before') {
+      vi.spyOn(cache, 'match').mockImplementationOnce(async () => {
+        release.resolve()
+        await vi.advanceTimersByTimeAsync(1)
+        return undefined
+      })
+      kv.get.mockResolvedValueOnce(null)
+    }
     const successor = request()
     await fetching.promise
     if (order === 'before') {
@@ -1477,7 +1489,14 @@ describe('shared changelog caching', () => {
     const repairing = Promise.withResolvers<void>()
     const finishRepair = Promise.withResolvers<void>()
     const remove = cache.delete
-    vi.spyOn(cache, 'delete').mockImplementationOnce(remove).mockImplementationOnce(async key => {
+    let deletedBackoff = false
+    vi.spyOn(cache, 'delete').mockImplementation(async key => {
+      if (!(key instanceof Request) || !key.url.includes('__backoff'))
+        return remove(key)
+      if (!deletedBackoff) {
+        deletedBackoff = true
+        return remove(key)
+      }
       repairing.resolve()
       await finishRepair.promise
       return remove(key)
@@ -1893,6 +1912,10 @@ describe('release fetch reliability', () => {
     clock.mockReturnValue(now + 901_000)
     fetchMock.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }))
     expect((await request()).status).toBe(404)
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    expect((await request()).status).toBe(502)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
   it('falls back to anonymous GitHub requests when GITHUB_TOKEN is rejected with 401', async () => {

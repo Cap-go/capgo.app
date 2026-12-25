@@ -17,6 +17,7 @@ interface CachedEnvelope<T> {
 }
 
 interface ChangelogKv {
+  delete: (key: string) => Promise<void>
   get: <R = unknown>(key: string, type: 'json') => Promise<R | null>
   put: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>
 }
@@ -34,12 +35,12 @@ function isCachedEnvelope<T>(value: unknown): value is CachedEnvelope<T> {
 let cachePublications = 0
 
 // Order deletions with puts so either operation can repair a late predecessor.
-const DELETE_EDGE = Symbol('delete-edge')
+const DELETE_ENTRY = Symbol('delete-entry')
 async function publishEdge(c: Context<MiddlewareKeyVariables>, cache: CacheHelper, key: Request, payload: unknown, ttl: number) {
   cachePublications++
   try {
     await awaitPublication(c, key.url, payload, ttl, (data, seconds) =>
-      data === DELETE_EDGE ? cache.delete(key) : cache.putJson(key, data, seconds))
+      data === DELETE_ENTRY ? cache.delete(key) : cache.putJson(key, data, seconds))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog edge cache write failed', error: serializeError(error) })
@@ -57,8 +58,6 @@ interface CacheLocation {
   key: Request
   kv: ChangelogKv | undefined
   kvKey: string
-  pendingEdgeAtRead?: boolean
-  pendingKvAtRead?: boolean
 }
 
 async function readSharedCache<T>(
@@ -73,7 +72,7 @@ async function readSharedCache<T>(
     // An older dispatched KV write can temporarily cover a newer value.
     // Never extend that snapshot's lifetime on edge, even if the repair
     // completes while the read is awaiting its response.
-    if (pendingWrites.get(kvKey)?.latest.payload === null)
+    if (pendingWrites.get(kvKey)?.latest.payload === DELETE_ENTRY)
       return { hit: null, stale: null }
     const canPromote = (pendingWrites.get(kvKey)?.until ?? 0) <= Date.now()
     const promote = async (value: unknown, ttl: number) => {
@@ -184,7 +183,9 @@ async function writeSharedCache<T>(
   try {
     cachePublications++
     await awaitPublication(c, kvKey, payload, expirationTtl, (data, seconds) =>
-      kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100)
+      data === DELETE_ENTRY
+        ? kv.delete(kvKey)
+        : kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -227,12 +228,12 @@ async function readFreshMainValue<T>(
   key: Request,
   strictExpiry: boolean,
 ): Promise<T | null> {
-  const edgeHit = pendingWrites.get(key.url)?.latest.payload === DELETE_EDGE
+  const edgeHit = pendingWrites.get(key.url)?.latest.payload === DELETE_ENTRY
     ? null
     : freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), strictExpiry)
   if (edgeHit !== null)
     return edgeHit
-  if (!kv || pendingWrites.get(kvKey)?.latest.payload === null)
+  if (!kv || pendingWrites.get(kvKey)?.latest.payload === DELETE_ENTRY)
     return null
   try {
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
@@ -281,7 +282,7 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
 async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string): Promise<CachedEnvelope<T> | null> {
   const retryKey = backoffRequest(key)
   // An old put can become visible while its ordered deletion is pending.
-  if (pendingWrites.get(retryKey.url)?.latest.payload === DELETE_EDGE)
+  if (pendingWrites.get(retryKey.url)?.latest.payload === DELETE_ENTRY)
     return null
   const version = promotionVersion(retryKey)
   const retry = await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 })
@@ -314,15 +315,12 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
     slot.completed = { failure }
   slot.expires = Date.now() + WRITE_BUDGET_MS
 
-  // A timed-out put can settle during the GitHub request and disappear
-  // from pendingWrites. Invalidate both observed and still-pending writes.
-  const clearEdge = location.pendingEdgeAtRead || pendingWrites.has(key.url)
-  const clearKv = location.pendingKvAtRead || pendingWrites.has(kvKey)
+  // A cache miss cannot rule out a late write or retained stale history.
+  // Order deletion on every release key so neither can revive after a 404.
   await Promise.all([
-    publishEdge(c, cache, backoffRequest(key), DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
-    clearEdge && publishEdge(c, cache, key, DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS),
-    // JSON null is a miss, including during the ordered KV repair delay.
-    kv && clearKv && writeSharedCache(c, kv, kvKey, null, STALE_ERROR_EDGE_TTL_SECONDS),
+    publishEdge(c, cache, backoffRequest(key), DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
+    publishEdge(c, cache, key, DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
+    kv && writeSharedCache(c, kv, kvKey, DELETE_ENTRY, STALE_ERROR_EDGE_TTL_SECONDS),
   ])
 }
 
@@ -629,14 +627,14 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
-    const hit = pendingWrites.get(key.url)?.latest.payload === DELETE_EDGE ? null : freshEdgeValue<T>(edge, options.strictExpiry)
+    const hit = pendingWrites.get(key.url)?.latest.payload === DELETE_ENTRY ? null : freshEdgeValue<T>(edge, options.strictExpiry)
     if (hit !== null)
       return isCachedEnvelope<T>(edge) ? options.preferCurrent?.(edge.freshUntil, hit) ?? hit : hit
     // Reuse the existing KV binding with a separate prefix. No plugin keys are read or changed.
     const kv = options.persistent ? c.env?.CHANNEL_SELF_STORE : undefined
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
-    const location = { cache, key, kv, kvKey, pendingEdgeAtRead: version === null, pendingKvAtRead: pendingWrites.has(kvKey) }
+    const location = { cache, key, kv, kvKey }
     let staleFallback: T | null = null
     if (kv) {
       const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version, options.preferCurrent)
