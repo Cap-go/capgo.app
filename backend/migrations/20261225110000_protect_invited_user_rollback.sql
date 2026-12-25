@@ -6,6 +6,9 @@
 -- tombstone exists. Stale tombstones (> 5 minutes) can be claimed exclusively by at most one
 -- caller at a time via atomic lease rotation. Cleaners verify lease ownership before calling
 -- GoTrue deleteUser and only clear the tombstone if their lease_token still matches.
+-- A dashboard login can recreate public.users after the rollback removed it. The account is
+-- then in use again: cleaners drop the tombstone instead of deleting it, and a stale
+-- tombstone no longer blocks the invitation.
 
 CREATE TABLE public.invited_user_rollbacks (
     user_id uuid PRIMARY KEY,
@@ -13,7 +16,7 @@ CREATE TABLE public.invited_user_rollbacks (
     created_at timestamp with time zone DEFAULT pg_catalog.now() NOT NULL
 );
 
-COMMENT ON TABLE public.invited_user_rollbacks IS 'Pending GoTrue deletion tombstones written by accept_invitation rollbackCreatedUser. Blocks concurrent invite adoption until the lease owner completes GoTrue deleteUser and clears the row.';
+COMMENT ON TABLE public.invited_user_rollbacks IS 'Pending GoTrue deletion tombstones written by accept_invitation rollbackCreatedUser. Blocks concurrent invite adoption until the lease owner completes GoTrue deleteUser and clears the row, or until the row is stale and public.users exists again.';
 
 ALTER TABLE public.invited_user_rollbacks ENABLE ROW LEVEL SECURITY;
 
@@ -50,6 +53,18 @@ BEGIN
     WHERE invited_user_rollbacks.user_id = p_user_id;
 
     IF v_created_at IS NULL THEN
+        RETURN 'NONE';
+    END IF;
+
+    -- The cleanup never finished and the account is in use again, so the rollback is over.
+    IF v_created_at < pg_catalog.now() - interval '5 minutes' AND EXISTS (
+        SELECT 1
+        FROM public.users
+        WHERE users.id = p_user_id
+    ) THEN
+        DELETE FROM public.invited_user_rollbacks
+        WHERE invited_user_rollbacks.user_id = p_user_id;
+
         RETURN 'NONE';
     END IF;
 
@@ -114,17 +129,30 @@ BEGIN
         pg_catalog.hashtextextended('invited_user_rollback:' || p_user_id::text, 0)
     );
 
-    IF EXISTS (
+    IF NOT EXISTS (
         SELECT 1
         FROM public.invited_user_rollbacks
         WHERE invited_user_rollbacks.user_id = p_user_id
             AND invited_user_rollbacks.lease_token = p_lease_token
             AND invited_user_rollbacks.created_at >= pg_catalog.now() - interval '5 minutes'
     ) THEN
-        RETURN 'ACTIVE';
+        RETURN 'EXPIRED';
     END IF;
 
-    RETURN 'EXPIRED';
+    -- The rollback removed public.users before this check. If the row is back, someone
+    -- signed in and uses the account: keep it and end the rollback.
+    IF EXISTS (
+        SELECT 1
+        FROM public.users
+        WHERE users.id = p_user_id
+    ) THEN
+        DELETE FROM public.invited_user_rollbacks
+        WHERE invited_user_rollbacks.user_id = p_user_id;
+
+        RETURN 'ADOPTED';
+    END IF;
+
+    RETURN 'ACTIVE';
 END;
 $$;
 
