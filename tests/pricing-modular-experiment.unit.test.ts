@@ -26,6 +26,7 @@ const {
   toastSuccessMock: vi.fn(),
 }))
 
+const mainStore = { user: { id: 'user-1' } }
 const routeState = reactive({ query: {} as Record<string, string | undefined> })
 
 vi.mock('vue-router', () => ({
@@ -74,6 +75,10 @@ vi.mock('~/services/support', () => ({
   openSupport: openSupportMock,
 }))
 
+vi.mock('~/stores/main', () => ({
+  useMainStore: () => mainStore,
+}))
+
 vi.mock('~/services/tracking', () => ({
   sendEventWithStatus: sendEventWithStatusMock,
 }))
@@ -107,6 +112,7 @@ async function flushPromises() {
 }
 
 beforeEach(() => {
+  mainStore.user = { id: 'user-1' }
   checkPermissionsWithStatusMock.mockReset()
   checkPermissionsWithStatusMock.mockResolvedValue('allowed')
   isNativeMock.mockReset()
@@ -555,6 +561,76 @@ describe('usePricingModularExperiment', () => {
     secondMount.unmount()
   })
 
+  function requestSso(api: Awaited<ReturnType<typeof mountExperiment>>['api']) {
+    return api.trackEnableRequested({
+      orgId: 'org-123',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Team',
+      surface: 'plans_page',
+    })
+  }
+  const sentIds = () => (sendEventWithStatusMock.mock.calls as unknown as [{ client_event_id: string }][]).map(([event]) => event.client_event_id)
+
+  it('never shares a pending request or its result with another user', async () => {
+    const settle: Array<(status: 'delivered' | 'denied' | 'failed') => void> = []
+    sendEventWithStatusMock.mockImplementation(() => new Promise<'delivered' | 'denied' | 'failed'>(done => settle.push(done)))
+    const userA = await mountExperiment()
+    const requestA = requestSso(userA.api)
+    await flushPromises()
+    userA.unmount()
+
+    mainStore.user = { id: 'user-2' }
+    const userB = await mountExperiment()
+    const requestB = requestSso(userB.api)
+    await flushPromises()
+    settle[0]('delivered')
+    await expect(requestA).resolves.toBe('delivered')
+    settle[1]('failed')
+    await expect(requestB).resolves.toBe('failed')
+    expect(sentIds()[1]).not.toBe(sentIds()[0])
+    userB.unmount()
+  })
+
+  it.each(['endpoint', 'permission check'])('keeps the unconfirmed state of an earlier request when the %s denies its retry after a remount', async (source) => {
+    sendEventWithStatusMock.mockResolvedValueOnce('failed').mockResolvedValueOnce('denied')
+    const first = await mountExperiment()
+    await expect(requestSso(first.api)).resolves.toBe('failed')
+    first.unmount()
+
+    if (source === 'permission check')
+      checkPermissionsWithStatusMock.mockResolvedValue('denied')
+    const second = await mountExperiment()
+    await expect(requestSso(second.api)).resolves.toBe('denied_unconfirmed')
+    second.unmount()
+  })
+
+  it('forgets a request that was only denied', async () => {
+    const { api, unmount } = await mountExperiment()
+    sendEventWithStatusMock.mockResolvedValueOnce('denied')
+    await expect(requestSso(api)).resolves.toBe('denied')
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sentIds()[1]).not.toBe(sentIds()[0])
+    unmount()
+  })
+
+  it('starts a new event when the unconfirmed request is more than an hour old', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    const { api, unmount } = await mountExperiment()
+    sendEventWithStatusMock.mockResolvedValue('failed')
+    await requestSso(api)
+    now.mockReturnValue(1_800_000_000_000 + 59 * 60_000)
+    await requestSso(api)
+    now.mockReturnValue(1_800_000_000_000 + 61 * 60_000)
+    await requestSso(api)
+    now.mockRestore()
+    const [lost, retried, later] = sentIds()
+    expect(retried).toBe(lost)
+    expect(later).not.toBe(lost)
+    unmount()
+  })
+
   it('retries the same event, attribution included, after the ?pricing_exp override is removed', async () => {
     ;(globalThis as Record<string, unknown>).posthog = {
       getFeatureFlag: vi.fn(() => 'modular_addons'),
@@ -613,7 +689,7 @@ describe('usePricingModularExperiment', () => {
     })
     sendEventWithStatusMock.mockResolvedValueOnce('failed').mockResolvedValueOnce('denied')
     await expect(request()).resolves.toBe('failed')
-    await expect(request()).resolves.toBe('denied')
+    await expect(request()).resolves.toBe('denied_unconfirmed')
     await expect(request()).resolves.toBe('delivered')
 
     const [lost, denied, retried] = sendEventWithStatusMock.mock.calls as unknown as [unknown][]
@@ -905,6 +981,21 @@ describe('ModularAddonsCard', () => {
     expect(card.find('modular-addons-requested')).toBeNull()
     expect(card.find('modular-addons-support')).not.toBeNull()
     card.unmount()
+  })
+
+  it('keeps support when billing access is denied on a card mounted again after an unconfirmed request', async () => {
+    sendEventWithStatusMock.mockResolvedValueOnce('failed').mockResolvedValueOnce('denied')
+    const first = await mountCard()
+    await first.selectSso()
+    await first.submit()
+    first.unmount()
+
+    const second = await mountCard()
+    await second.selectSso()
+    await second.submit()
+    expect(second.onBillingAccessRequired).toHaveBeenCalledOnce()
+    expect(second.find('modular-addons-support')).not.toBeNull()
+    second.unmount()
   })
 
   it('does not resend from the error toast after the card unmounted', async () => {

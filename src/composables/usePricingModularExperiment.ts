@@ -11,12 +11,16 @@ import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissionsWithStatus } from '~/services/permissions'
 import { pushEvent } from '~/services/posthog'
 import { sendEventWithStatus } from '~/services/tracking'
+import { useMainStore } from '~/stores/main'
 
 export type PricingModularVariant = 'control' | 'modular_addons'
 export type PricingModularVariantSource = 'override' | 'flag' | 'fallback'
 export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom_domain_gate'
-/** `denied`: the caller cannot manage billing. `failed`: delivery could not be confirmed, can be retried. */
-export type AddonEnableRequestResult = EventDeliveryStatus
+/**
+ * `denied`: the caller cannot manage billing. `failed`: delivery could not be confirmed, can be retried.
+ * `denied_unconfirmed`: denied now, but an earlier attempt of the same request may have been recorded.
+ */
+export type AddonEnableRequestResult = EventDeliveryStatus | 'denied_unconfirmed'
 
 type PostHogFlagValue = string | boolean | undefined
 
@@ -44,7 +48,13 @@ interface PendingAddonRequest {
   /** Identical calls in flight: they send the same event. */
   pending: number
   recorded: boolean
+  /** An attempt ended without an acknowledgement, so it may have been recorded. */
+  unconfirmed: boolean
+  createdAt: number
 }
+
+/** After this long, asking again is a new request rather than a retry. */
+const UNACKNOWLEDGED_REQUEST_TTL_MS = 60 * 60 * 1000
 
 const exposedSessionKeys = new Set<string>()
 /** Requests without an acknowledgement: they may still be recorded, so a retry must be the same event. */
@@ -53,6 +63,18 @@ const unacknowledgedRequests = new Map<string, PendingAddonRequest>()
 export function resetPricingModularExposureSession() {
   exposedSessionKeys.clear()
   unacknowledgedRequests.clear()
+}
+
+function findUnacknowledgedRequest(key: string): PendingAddonRequest | undefined {
+  const request = unacknowledgedRequests.get(key)
+  if (!request || request.pending > 0 || Date.now() - request.createdAt <= UNACKNOWLEDGED_REQUEST_TTL_MS)
+    return request
+  unacknowledgedRequests.delete(key)
+  return undefined
+}
+
+function deniedResult(request: PendingAddonRequest | undefined): AddonEnableRequestResult {
+  return request && (request.unconfirmed || request.pending > 0) ? 'denied_unconfirmed' : 'denied'
 }
 
 function getPostHogClient(): PostHogFeatureFlagClient | undefined {
@@ -109,6 +131,7 @@ function markExposureOnce(dedupeKey: string): boolean {
 export function usePricingModularExperiment() {
   const route = useRoute()
   const config = getLocalConfig()
+  const main = useMainStore()
   const isNativeAppStore = isNativeAppStoreContext()
 
   const posthogFlagValue = ref<PostHogFlagValue>(undefined)
@@ -241,12 +264,6 @@ export function usePricingModularExperiment() {
     if (isNativeAppStore || !params.orgId || params.addons.length === 0)
       return 'failed'
 
-    // Reading plans only needs org.read_billing; requesting a paid add-on is a
-    // purchase action, so it needs the same permission as checkout.
-    const permission = await checkPermissionsWithStatus('org.update_billing', { orgId: params.orgId })
-    if (permission !== 'allowed')
-      return permission === 'denied' ? 'denied' : 'failed'
-
     const requestedTags = {
       addons: [...params.addons],
       addon_count: params.addons.length,
@@ -258,8 +275,17 @@ export function usePricingModularExperiment() {
       surface: params.surface,
     }
     // Neither attribution nor selection order is part of the key: both can change between a lost request and its retry.
-    const requestKey = JSON.stringify([params.orgId, { ...requestedTags, addons: [...params.addons].sort((a, b) => a.localeCompare(b)) }])
-    const request = unacknowledgedRequests.get(requestKey) ?? {
+    const requestKey = JSON.stringify([main.user?.id ?? main.auth?.id, params.orgId, { ...requestedTags, addons: [...params.addons].sort((a, b) => a.localeCompare(b)) }])
+
+    // Reading plans only needs org.read_billing; requesting a paid add-on is a
+    // purchase action, so it needs the same permission as checkout.
+    const permission = await checkPermissionsWithStatus('org.update_billing', { orgId: params.orgId })
+    if (permission === 'denied')
+      return deniedResult(findUnacknowledgedRequest(requestKey))
+    if (permission !== 'allowed')
+      return 'failed'
+
+    const request = findUnacknowledgedRequest(requestKey) ?? {
       event: {
         channel: 'billing',
         event: 'pricing_addon_enable_requested',
@@ -271,6 +297,8 @@ export function usePricingModularExperiment() {
       },
       pending: 0,
       recorded: false,
+      unconfirmed: false,
+      createdAt: Date.now(),
     }
     unacknowledgedRequests.set(requestKey, request)
 
@@ -280,9 +308,12 @@ export function usePricingModularExperiment() {
     const status = await sendEventWithStatus(request.event)
     request.pending -= 1
     request.recorded ||= status === 'delivered'
-    if (request.recorded && request.pending === 0)
+    request.unconfirmed ||= status === 'failed'
+    if (request.pending === 0 && (request.recorded || !request.unconfirmed))
       unacknowledgedRequests.delete(requestKey)
-    return request.recorded ? 'delivered' : status
+    if (request.recorded)
+      return 'delivered'
+    return status === 'denied' ? deniedResult(request) : status
   }
 
   return {

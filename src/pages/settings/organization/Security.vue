@@ -136,7 +136,6 @@ async function requestSsoModularAddon() {
   const generation = ssoRequestGeneration
   const requestOrgId = orgId
 
-  const hadUnconfirmedRequest = ssoAddonError.value
   ssoAddonSubmitting.value = true
   ssoAddonError.value = false
 
@@ -164,9 +163,9 @@ async function requestSsoModularAddon() {
         },
       })
     }
-    else if (result === 'denied') {
+    else if (result === 'denied' || result === 'denied_unconfirmed') {
       // An earlier attempt may have been recorded: keep its retry and support actions.
-      ssoAddonError.value = hadUnconfirmedRequest
+      ssoAddonError.value = result === 'denied_unconfirmed'
       showBillingAccessModal.value = true
     }
     else {

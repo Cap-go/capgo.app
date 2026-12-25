@@ -32,6 +32,7 @@ const currentOrganization = ref<{
   max_apikey_expiration_days: null,
 })
 
+const mainStore = { user: { id: 'user-1' } }
 const routeState = reactive({ query: {} as Record<string, string | undefined> })
 
 vi.mock('vue-router', () => ({
@@ -137,6 +138,10 @@ vi.mock('~/services/support', () => ({
   openSupport: mocks.openSupport,
 }))
 
+vi.mock('~/stores/main', () => ({
+  useMainStore: () => mainStore,
+}))
+
 vi.mock('~/services/tracking', () => ({
   sendEventWithStatus: mocks.sendEventWithStatus,
 }))
@@ -187,6 +192,7 @@ function mountSecurityPage() {
 }
 
 beforeEach(() => {
+  mainStore.user = { id: 'user-1' }
   vi.clearAllMocks()
   mocks.checkPermissions.mockResolvedValue(true)
   mocks.checkPermissionsWithStatus.mockResolvedValue('allowed')
@@ -459,7 +465,11 @@ describe('Security.vue modular SSO add-on experiment', () => {
   })
 
   it('hides the SSO add-on offer and skips exposure when the plan lookup fails', async () => {
-    routeState.query.pricing_exp = 'modular_addons'
+    // A real assignment: ?pricing_exp never records exposures.
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'modular_addons'),
+      onFeatureFlags: vi.fn(),
+    }
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
     currentOrganization.value = { gid: 'org-plan-lookup-failed' }
@@ -566,6 +576,24 @@ describe('Security.vue modular SSO add-on experiment', () => {
     await flushUi()
     await retryFromToast()
     expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps support when billing access is denied after returning to the page with an unconfirmed request', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    mocks.sendEventWithStatus.mockResolvedValueOnce('failed').mockResolvedValueOnce('denied')
+    mountSecurityPage()
+    await flushUi()
+    root!.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    mounted!.unmount()
+    root!.remove()
+
+    const host = mountSecurityPage()
+    await flushUi()
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    expect(host.querySelector('[data-test="billing-access-modal"]')).not.toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-support"]')).not.toBeNull()
   })
 
   it('does not resend from the error toast after leaving the page', async () => {
