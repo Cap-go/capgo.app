@@ -13,11 +13,11 @@ import { sendEventWithStatus } from '~/services/tracking'
 
 export type PricingModularVariant = 'control' | 'modular_addons'
 export type PricingModularSurface = 'plans_page' | 'security_sso_gate' | 'custom_domain_gate'
-/** `denied`: the caller cannot manage billing. `failed`: not recorded, can be retried. */
+/** `denied`: the caller cannot manage billing. `failed`: delivery could not be confirmed, can be retried. */
 export type AddonEnableRequestResult = 'delivered' | 'denied' | 'failed'
 
 interface PostHogFeatureFlagClient {
-  getFeatureFlag?: (flag: string) => string | boolean | undefined
+  getFeatureFlag?: (flag: string, options?: { send_event?: boolean }) => string | boolean | undefined
   onFeatureFlags?: (callback: () => void) => (() => void) | void
 }
 
@@ -84,24 +84,27 @@ export function usePricingModularExperiment() {
   let disposed = false
 
   function syncFromPostHog() {
-    if (disposed)
+    if (disposed || isNativeAppStore)
       return
     const client = getPostHogClient()
-    const rawFlag = client?.getFeatureFlag?.(FEATURE_FLAG_KEY)
+    const rawFlag = client?.getFeatureFlag?.(FEATURE_FLAG_KEY, { send_event: false })
     posthogFlagValue.value = rawFlag
     if (rawFlag !== undefined)
       posthogFlagsLoaded.value = true
   }
 
-  syncFromPostHog()
-
-  const client = getPostHogClient()
-  const unsubscribe = client?.onFeatureFlags?.(() => {
-    if (disposed)
-      return
-    posthogFlagsLoaded.value = true
+  let unsubscribe: (() => void) | void
+  if (!isNativeAppStore) {
     syncFromPostHog()
-  })
+
+    const client = getPostHogClient()
+    unsubscribe = client?.onFeatureFlags?.(() => {
+      if (disposed)
+        return
+      posthogFlagsLoaded.value = true
+      syncFromPostHog()
+    })
+  }
 
   onBeforeUnmount(() => {
     disposed = true

@@ -136,12 +136,13 @@ describe('usePricingModularExperiment', () => {
     unmount()
   })
 
-  it('reactively updates when PostHog feature flags finish loading asynchronously', async () => {
+  it('reactively updates when PostHog feature flags finish loading asynchronously without emitting unguarded flag events', async () => {
     let flagValue: string | undefined
     const listeners: Array<() => void> = []
     const unsubscribeMock = vi.fn()
+    const getFeatureFlagMock = vi.fn(() => flagValue)
     ;(globalThis as Record<string, unknown>).posthog = {
-      getFeatureFlag: vi.fn(() => flagValue),
+      getFeatureFlag: getFeatureFlagMock,
       onFeatureFlags: vi.fn((cb: () => void) => {
         listeners.push(cb)
         return unsubscribeMock
@@ -151,6 +152,7 @@ describe('usePricingModularExperiment', () => {
     const { api, unmount } = await mountExperiment()
     expect(api.variant.value).toBe('control')
     expect(api.flagsReady.value).toBe(false)
+    expect(getFeatureFlagMock).toHaveBeenCalledWith('pricing-modular-addons-exp', { send_event: false })
 
     flagValue = 'modular_addons'
     for (const cb of listeners)
@@ -159,6 +161,7 @@ describe('usePricingModularExperiment', () => {
     expect(api.variant.value).toBe('modular_addons')
     expect(api.flagsReady.value).toBe(true)
     expect(api.canShowModularAddons.value).toBe(true)
+    expect(getFeatureFlagMock).toHaveBeenLastCalledWith('pricing-modular-addons-exp', { send_event: false })
 
     unmount()
     expect(unsubscribeMock).toHaveBeenCalledTimes(1)
@@ -258,13 +261,25 @@ describe('usePricingModularExperiment', () => {
     unmount()
   })
 
-  it('blocks modular add-ons and events in native app store context', async () => {
+  it('blocks modular add-ons, PostHog flag lookups, and events in native app store context', async () => {
     isNativeMock.mockReturnValue(true)
+    const getFeatureFlagMock = vi.fn(() => 'modular_addons')
+    const onFeatureFlagsMock = vi.fn()
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: getFeatureFlagMock,
+      onFeatureFlags: onFeatureFlagsMock,
+    }
     routeState.query.pricing_exp = 'modular_addons'
 
     const { api, unmount } = await mountExperiment()
     expect(api.variant.value).toBe('modular_addons')
     expect(api.canShowModularAddons.value).toBe(false)
+    expect(getFeatureFlagMock).not.toHaveBeenCalled()
+    expect(onFeatureFlagsMock).not.toHaveBeenCalled()
+
+    routeState.query.pricing_exp = undefined
+    await nextTick()
+    expect(getFeatureFlagMock).not.toHaveBeenCalled()
 
     api.trackExposure({ orgId: 'org-native', currentPlan: 'Maker', surface: 'plans_page' })
     api.trackAddonToggled({
@@ -394,15 +409,16 @@ describe('usePricingModularExperiment', () => {
   })
 })
 
-async function mountCard(initialInterval: 'month' | 'year' = 'month') {
+async function mountCard(initialInterval: 'month' | 'year' = 'month', initialOrgId = 'org-demo') {
   routeState.query.pricing_exp = 'modular_addons'
+  const orgId = ref(initialOrgId)
   const interval = ref(initialInterval)
   const onBillingAccessRequired = vi.fn()
   const root = document.createElement('div')
   document.body.appendChild(root)
   const app = createApp({
     render: () => h(ModularAddonsCard, {
-      orgId: 'org-demo',
+      orgId: orgId.value,
       currentPlanName: 'Maker',
       surface: 'plans_page',
       initialInterval: interval.value,
@@ -414,6 +430,7 @@ async function mountCard(initialInterval: 'month' | 'year' = 'month') {
   const find = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-test="${name}"]`)
   return {
     root,
+    orgId,
     interval,
     onBillingAccessRequired,
     find,
@@ -489,23 +506,105 @@ describe('ModularAddonsCard', () => {
     card.unmount()
   })
 
-  it('confirms the acknowledged amount when the interval prop changes while the request is in flight', async () => {
-    let acknowledge!: (delivered: boolean) => void
+  it('ignores a late yearly completion when initialInterval changes to monthly while the request is in flight', async () => {
+    let acknowledgeYearly!: (delivered: boolean) => void
     sendEventWithStatusMock.mockImplementationOnce(() => new Promise<boolean>((done) => {
-      acknowledge = done
+      acknowledgeYearly = done
     }))
-    const card = await mountCard()
+    const card = await mountCard('year')
     await card.selectSso()
     await card.submit()
-    card.interval.value = 'year'
-    await flushPromises()
-    acknowledge(true)
+
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
+
+    card.interval.value = 'month'
     await flushPromises()
 
-    const confirmation = card.find('modular-addons-requested')?.textContent
-    expect(confirmation).toContain('modular-addons-price-monthly')
-    expect(confirmation).not.toContain('modular-addons-price-yearly')
+    expect(card.find('modular-addons-requested')).toBeNull()
+    expect(card.find('modular-addons-final-total')?.textContent).toContain('$99')
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(false)
+
+    acknowledgeYearly(true)
+    await flushPromises()
+
+    expect(card.find('modular-addons-requested')).toBeNull()
+    expect(card.find('modular-addons-final-total')?.textContent).toContain('$99')
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(false)
+    expect(toastSuccessMock).not.toHaveBeenCalled()
+    expect(toastErrorMock).not.toHaveBeenCalled()
     card.unmount()
+  })
+
+  it('prevents an in-flight A1 request from clobbering A2 submitting state or confirmation after an A -> B -> A org switch', async () => {
+    const pending: Array<(delivered: boolean) => void> = []
+    sendEventWithStatusMock.mockImplementation(() => new Promise<boolean>((done) => {
+      pending.push(done)
+    }))
+
+    const card = await mountCard('month', 'org-a')
+    await card.selectSso()
+    await card.submit()
+    expect(pending).toHaveLength(1)
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
+
+    // Switch A -> B -> A while A1 is still pending.
+    card.orgId.value = 'org-b'
+    await flushPromises()
+    card.orgId.value = 'org-a'
+    await flushPromises()
+
+    // Start request A2 on org-a while A1 is still pending.
+    await card.selectSso()
+    await card.submit()
+    expect(pending).toHaveLength(2)
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
+
+    // A1 fails while A2 is still in flight: must NOT clear A2's submitting state or fire an error toast.
+    pending[0]!(false)
+    await flushPromises()
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
+    expect(card.find('modular-addons-requested')).toBeNull()
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(toastSuccessMock).not.toHaveBeenCalled()
+
+    // A2 succeeds -> confirms cleanly.
+    pending[1]!(true)
+    await flushPromises()
+    expect(card.find('modular-addons-requested')?.textContent).toContain('$99')
+    expect(toastSuccessMock).toHaveBeenCalledTimes(1)
+
+    // Also cover A1 failing late after A2 has already confirmed (start A3 -> B -> A -> A4 succeeds -> A3 fails).
+    card.find('modular-addons-edit')!.click()
+    await flushPromises()
+    await card.submit()
+    expect(pending).toHaveLength(3)
+
+    card.orgId.value = 'org-b'
+    await flushPromises()
+    card.orgId.value = 'org-a'
+    await flushPromises()
+    await card.selectSso()
+    await card.submit()
+    expect(pending).toHaveLength(4)
+
+    pending[3]!(true)
+    await flushPromises()
+    expect(card.find('modular-addons-requested')?.textContent).toContain('$99')
+    expect(toastSuccessMock).toHaveBeenCalledTimes(2)
+
+    pending[2]!(false)
+    await flushPromises()
+    expect(card.find('modular-addons-requested')?.textContent).toContain('$99')
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    card.unmount()
+  })
+
+  it('uses accurate English toast copy without promising a 24-hour SLA or claiming lost acknowledgements were not recorded', () => {
+    const enMessages = JSON.parse(readFileSync(resolve(process.cwd(), 'messages/en.json'), 'utf8')) as Record<string, string>
+    expect(enMessages['modular-addons-request-toast']).not.toMatch(/24\s*hours?/i)
+    expect(enMessages['modular-addons-request-toast']).toMatch(/recorded/i)
+    expect(enMessages['modular-addons-request-error-toast']).toMatch(/couldn't confirm/i)
+    expect(enMessages['modular-addons-request-error-toast']).not.toMatch(/was not recorded/i)
   })
 
   it('uses shared inline Tabs for billing interval, updates live quote, awaits delivery, and shows what was requested', async () => {

@@ -50,22 +50,30 @@ const acknowledgedRequest = ref<{
   billingInterval: ModularAddonBillingInterval
 } | null>(null)
 const submitError = ref(false)
+let requestGeneration = 0
 const billingIntervalTabs: Tab[] = [
   { key: 'month', label: 'monthly-plan' },
   { key: 'year', label: 'yearly', badge: 'yearly-two-months-free' },
 ]
 
 watch(() => props.initialInterval, (nextInterval) => {
+  requestGeneration += 1
   billingInterval.value = nextInterval
+  submitting.value = false
+  acknowledgedRequest.value = null
+  submitError.value = false
 })
 
 // Covers the selector and the initialInterval prop: a new interval is a new request.
 watch(billingInterval, () => {
+  requestGeneration += 1
+  submitting.value = false
   acknowledgedRequest.value = null
   submitError.value = false
 })
 
 watch(() => props.orgId, () => {
+  requestGeneration += 1
   selectedKeys.value = []
   submitting.value = false
   acknowledgedRequest.value = null
@@ -154,6 +162,7 @@ function toggleAddon(key: ModularAddonKey, requestedSelected?: boolean) {
     selectedKeys.value = selectedKeys.value.filter(item => item !== key)
   }
 
+  requestGeneration += 1
   acknowledgedRequest.value = null
   submitError.value = false
 
@@ -171,6 +180,7 @@ async function requestEnableAddons() {
   if (selectedKeys.value.length === 0 || submitting.value)
     return
 
+  const generation = requestGeneration
   const requestOrgId = props.orgId
   const requestedAddons = [...selectedKeys.value]
   const requestedInterval = billingInterval.value
@@ -189,7 +199,7 @@ async function requestEnableAddons() {
       surface: props.surface,
     })
 
-    if (props.orgId !== requestOrgId)
+    if (generation !== requestGeneration || props.orgId !== requestOrgId)
       return
 
     if (result === 'delivered') {
@@ -215,14 +225,15 @@ async function requestEnableAddons() {
         action: {
           label: t('retry'),
           onClick: () => {
-            void requestEnableAddons()
+            if (generation === requestGeneration)
+              void requestEnableAddons()
           },
         },
       })
     }
   }
   finally {
-    if (props.orgId === requestOrgId)
+    if (generation === requestGeneration)
       submitting.value = false
   }
 }
