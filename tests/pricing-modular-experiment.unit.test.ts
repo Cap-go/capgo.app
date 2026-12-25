@@ -346,6 +346,8 @@ describe('usePricingModularExperiment', () => {
       event: 'pricing_addon_enable_requested',
       org_id: 'org-123',
       tracking_version: 2,
+      client_event_id: expect.any(String),
+      timestamp: expect.any(Number),
       nonPersonTags: {
         addons: ['sso_rbac', 'compliance_legal'],
         addon_count: 2,
@@ -373,6 +375,32 @@ describe('usePricingModularExperiment', () => {
     unmount()
   })
 
+  it('retries an unacknowledged request as the same event, and starts a new one for another request', async () => {
+    const { api, unmount } = await mountExperiment()
+    const request = (billingInterval: 'month' | 'year') => api.trackEnableRequested({
+      orgId: 'org-123',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], billingInterval),
+      billingInterval,
+      currentPlan: 'Team',
+      surface: 'plans_page',
+    })
+    sendEventWithStatusMock.mockResolvedValueOnce(false)
+    await request('month')
+    await request('year')
+    await request('month')
+    await request('month')
+
+    const [lost, other, retried, repeated] = (sendEventWithStatusMock.mock.calls as unknown as [{ client_event_id: string, timestamp: number }][])
+      .map(([event]) => event)
+    expect(retried.client_event_id).toBe(lost.client_event_id)
+    expect(retried.timestamp).toBe(lost.timestamp)
+    expect(other.client_event_id).not.toBe(lost.client_event_id)
+    // Once acknowledged, asking again is a new request.
+    expect(repeated.client_event_id).not.toBe(lost.client_event_id)
+    unmount()
+  })
+
   it.each([
     ['denied', 'denied'],
     ['error', 'failed'],
@@ -397,12 +425,13 @@ describe('usePricingModularExperiment', () => {
 async function mountCard(initialInterval: 'month' | 'year' = 'month') {
   routeState.query.pricing_exp = 'modular_addons'
   const interval = ref(initialInterval)
+  const orgId = ref('org-demo')
   const onBillingAccessRequired = vi.fn()
   const root = document.createElement('div')
   document.body.appendChild(root)
   const app = createApp({
     render: () => h(ModularAddonsCard, {
-      orgId: 'org-demo',
+      orgId: orgId.value,
       currentPlanName: 'Maker',
       surface: 'plans_page',
       initialInterval: interval.value,
@@ -415,6 +444,7 @@ async function mountCard(initialInterval: 'month' | 'year' = 'month') {
   return {
     root,
     interval,
+    orgId,
     onBillingAccessRequired,
     find,
     selectSso: async () => {
@@ -489,22 +519,50 @@ describe('ModularAddonsCard', () => {
     card.unmount()
   })
 
-  it('confirms the acknowledged amount when the interval prop changes while the request is in flight', async () => {
-    let acknowledge!: (delivered: boolean) => void
+  it.each([true, false])('keeps the new interval controls when the interval prop changes while the request is in flight (delivered: %s)', async (delivered) => {
+    let settle!: (delivered: boolean) => void
     sendEventWithStatusMock.mockImplementationOnce(() => new Promise<boolean>((done) => {
-      acknowledge = done
+      settle = done
     }))
+    const card = await mountCard('year')
+    await card.selectSso()
+    await card.submit()
+    card.interval.value = 'month'
+    await flushPromises()
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
+    settle(delivered)
+    await flushPromises()
+
+    expect(card.find('modular-addons-requested')).toBeNull()
+    expect(card.find('modular-addons-final-total')?.textContent).toContain('$99')
+    expect(card.find('modular-addons-submit')?.textContent).toContain('modular-addons-enable-cta')
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(false)
+    expect(delivered ? toastSuccessMock : toastErrorMock).toHaveBeenCalledOnce()
+    card.unmount()
+  })
+
+  it('ignores a request sent before switching to another organization and back', async () => {
+    const settle: Array<(delivered: boolean) => void> = []
+    sendEventWithStatusMock.mockImplementation(() => new Promise<boolean>(done => settle.push(done)))
     const card = await mountCard()
     await card.selectSso()
     await card.submit()
-    card.interval.value = 'year'
-    await flushPromises()
-    acknowledge(true)
-    await flushPromises()
+    for (const org of ['org-other', 'org-demo']) {
+      card.orgId.value = org
+      await flushPromises()
+    }
+    await card.selectSso()
+    await card.submit()
+    expect(settle).toHaveLength(2)
 
-    const confirmation = card.find('modular-addons-requested')?.textContent
-    expect(confirmation).toContain('modular-addons-price-monthly')
-    expect(confirmation).not.toContain('modular-addons-price-yearly')
+    settle[0](false)
+    await flushPromises()
+    expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(true)
+    expect(toastErrorMock).not.toHaveBeenCalled()
+
+    settle[1](true)
+    await flushPromises()
+    expect(card.find('modular-addons-requested')).not.toBeNull()
     card.unmount()
   })
 
@@ -572,6 +630,8 @@ describe('ModularAddonsCard', () => {
       event: 'pricing_addon_enable_requested',
       org_id: 'org-demo',
       tracking_version: 2,
+      client_event_id: expect.any(String),
+      timestamp: expect.any(Number),
       nonPersonTags: {
         addons: ['sso_rbac', 'compliance_legal'],
         addon_count: 2,

@@ -119,6 +119,8 @@ const ssoAddon = getModularAddonByKey('sso_rbac')
 const ssoAddonSubmitting = ref(false)
 const ssoAddonRequested = ref(false)
 const ssoAddonError = ref(false)
+// Bumped on organization change: comparing ids alone accepts a stale completion after A -> B -> A.
+let ssoAddonRequestGeneration = 0
 const showBillingAccessModal = ref(false)
 
 async function requestSsoModularAddon() {
@@ -126,6 +128,8 @@ async function requestSsoModularAddon() {
   if (!orgId || !showSsoModularAddon.value || ssoAddonSubmitting.value)
     return
 
+  const generation = ssoAddonRequestGeneration
+  const isCurrentOrg = () => generation === ssoAddonRequestGeneration && currentOrganization.value?.gid === orgId
   ssoAddonSubmitting.value = true
   ssoAddonError.value = false
 
@@ -139,7 +143,7 @@ async function requestSsoModularAddon() {
       surface: 'security_sso_gate',
     })
 
-    if (currentOrganization.value?.gid !== orgId)
+    if (!isCurrentOrg())
       return
 
     if (result === 'delivered') {
@@ -157,7 +161,7 @@ async function requestSsoModularAddon() {
     }
   }
   finally {
-    if (currentOrganization.value?.gid === orgId)
+    if (isCurrentOrg())
       ssoAddonSubmitting.value = false
   }
 }
@@ -1108,6 +1112,7 @@ async function saveApikeyPolicy() {
 watch(() => currentOrganization.value?.gid, () => {
   currentPlanName.value = null
   currentPlanOrgId.value = null
+  ssoAddonRequestGeneration++
   ssoAddonSubmitting.value = false
   ssoAddonRequested.value = false
   ssoAddonError.value = false

@@ -176,6 +176,9 @@ export function usePricingModularExperiment() {
     })
   }
 
+  /** Requests without an acknowledgement: they may still be recorded, so a retry must be the same event. */
+  const unacknowledgedRequests = new Map<string, { client_event_id: string, timestamp: number }>()
+
   async function trackEnableRequested(params: {
     orgId: string
     addons: readonly ModularAddonKey[]
@@ -193,6 +196,21 @@ export function usePricingModularExperiment() {
     if (permission !== 'allowed')
       return permission === 'denied' ? 'denied' : 'failed'
 
+    const nonPersonTags = {
+      addons: [...params.addons],
+      addon_count: params.addons.length,
+      raw_monthly_usd: params.quote.rawMonthlyUsd,
+      final_monthly_usd: params.quote.finalMonthlyUsd,
+      bundle_applied: params.quote.appliedBundle,
+      billing_interval: params.billingInterval,
+      current_plan: params.currentPlan,
+      surface: params.surface,
+      variant: variant.value,
+    }
+    const requestKey = JSON.stringify([params.orgId, nonPersonTags])
+    const identity = unacknowledgedRequests.get(requestKey) ?? { client_event_id: crypto.randomUUID(), timestamp: Date.now() }
+    unacknowledgedRequests.set(requestKey, identity)
+
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
     const delivered = await sendEventWithStatus({
@@ -200,19 +218,13 @@ export function usePricingModularExperiment() {
       event: 'pricing_addon_enable_requested',
       org_id: params.orgId,
       tracking_version: 2,
-      nonPersonTags: {
-        addons: [...params.addons],
-        addon_count: params.addons.length,
-        raw_monthly_usd: params.quote.rawMonthlyUsd,
-        final_monthly_usd: params.quote.finalMonthlyUsd,
-        bundle_applied: params.quote.appliedBundle,
-        billing_interval: params.billingInterval,
-        current_plan: params.currentPlan,
-        surface: params.surface,
-        variant: variant.value,
-      },
+      ...identity,
+      nonPersonTags,
     })
-    return delivered ? 'delivered' : 'failed'
+    if (!delivered)
+      return 'failed'
+    unacknowledgedRequests.delete(requestKey)
+    return 'delivered'
   }
 
   return {

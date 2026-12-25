@@ -283,6 +283,8 @@ describe('Security.vue modular SSO add-on experiment', () => {
       event: 'pricing_addon_enable_requested',
       org_id: 'org-security-1',
       tracking_version: 2,
+      client_event_id: expect.any(String),
+      timestamp: expect.any(Number),
       nonPersonTags: {
         addons: ['sso_rbac'],
         addon_count: 1,
@@ -295,6 +297,35 @@ describe('Security.vue modular SSO add-on experiment', () => {
         variant: 'modular_addons',
       },
     })
+  })
+
+  it('ignores an add-on request sent before switching to another organization and back', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    const settle: Array<(delivered: boolean) => void> = []
+    mocks.sendEventWithStatus.mockImplementation(() => new Promise<boolean>(done => settle.push(done)))
+    const host = mountSecurityPage()
+    await flushUi()
+    const cta = () => host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!
+
+    cta().click()
+    await flushUi()
+    for (const gid of ['org-security-2', 'org-security-1']) {
+      currentOrganization.value = { gid }
+      await flushUi()
+    }
+    cta().click()
+    await flushUi()
+    expect(settle).toHaveLength(2)
+
+    // The old completion must not release or fail the request in flight.
+    settle[0](false)
+    await flushUi()
+    expect(cta().disabled).toBe(true)
+    expect(mocks.toastError).not.toHaveBeenCalled()
+
+    settle[1](true)
+    await flushUi()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
   })
 
   it('shows who can manage billing instead of sending the request when org.update_billing is denied', async () => {

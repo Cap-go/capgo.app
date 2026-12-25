@@ -50,6 +50,8 @@ const acknowledgedRequest = ref<{
   billingInterval: ModularAddonBillingInterval
 } | null>(null)
 const submitError = ref(false)
+// Bumped on organization change: comparing ids alone accepts a stale completion after A -> B -> A.
+let requestGeneration = 0
 const billingIntervalTabs: Tab[] = [
   { key: 'month', label: 'monthly-plan' },
   { key: 'year', label: 'yearly', badge: 'yearly-two-months-free' },
@@ -66,6 +68,7 @@ watch(billingInterval, () => {
 })
 
 watch(() => props.orgId, () => {
+  requestGeneration++
   selectedKeys.value = []
   submitting.value = false
   acknowledgedRequest.value = null
@@ -172,6 +175,8 @@ async function requestEnableAddons() {
     return
 
   const requestOrgId = props.orgId
+  const generation = requestGeneration
+  const isCurrentOrg = () => generation === requestGeneration && props.orgId === requestOrgId
   const requestedAddons = [...selectedKeys.value]
   const requestedInterval = billingInterval.value
   const requestedQuote = quote.value
@@ -189,14 +194,19 @@ async function requestEnableAddons() {
       surface: props.surface,
     })
 
-    if (props.orgId !== requestOrgId)
+    if (!isCurrentOrg())
       return
 
+    // The toast still reports the result after an interval change, but the
+    // controls belong to the interval now on screen.
+    const intervalUnchanged = billingInterval.value === requestedInterval
     if (result === 'delivered') {
-      acknowledgedRequest.value = {
-        addons: requestedAddons,
-        quote: requestedQuote,
-        billingInterval: requestedInterval,
+      if (intervalUnchanged) {
+        acknowledgedRequest.value = {
+          addons: requestedAddons,
+          quote: requestedQuote,
+          billingInterval: requestedInterval,
+        }
       }
       toast.success(t('modular-addons-request-toast'))
     }
@@ -204,12 +214,12 @@ async function requestEnableAddons() {
       emit('billingAccessRequired')
     }
     else {
-      submitError.value = true
+      submitError.value = intervalUnchanged
       toast.error(t('modular-addons-request-error-toast'))
     }
   }
   finally {
-    if (props.orgId === requestOrgId)
+    if (isCurrentOrg())
       submitting.value = false
   }
 }
