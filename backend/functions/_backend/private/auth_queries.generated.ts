@@ -283,6 +283,29 @@ export declare namespace checkRbacPermissionNoPasswordPolicy {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
 }
 
+export const claimInvitedUserId = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH claimed AS (\n  SELECT id, future_uuid\n  FROM public.tmp_users\n  WHERE invite_magic_string = :magicInviteString\n    AND cancelled_at IS NULL\n  LIMIT 1\n  FOR UPDATE\n)\nUPDATE public.tmp_users\nSET future_uuid = gen_random_uuid()\nFROM claimed\nWHERE tmp_users.id = claimed.id\nRETURNING claimed.future_uuid AS user_id\n",
+  params: ["magicInviteString"],
+  cardinality: "maybeOne",
+  text: "WITH claimed AS (\n  SELECT id, future_uuid\n  FROM public.tmp_users\n  WHERE invite_magic_string = $1\n    AND cancelled_at IS NULL\n  LIMIT 1\n  FOR UPDATE\n)\nUPDATE public.tmp_users\nSET future_uuid = gen_random_uuid()\nFROM claimed\nWHERE tmp_users.id = claimed.id\nRETURNING claimed.future_uuid AS user_id",
+  order: ["magicInviteString"],
+  marks: [[97,99]],
+  inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["user_id","text"]],
+  row: (v) => ({ "user_id": v[0] }),
+  source: "backend/functions/_backend/private/auth_queries/invitations/claim_invited_user_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<claimInvitedUserId.Params, claimInvitedUserId.Row, "maybeOne", "postgres", claimInvitedUserId.QueryError> & QueryColumns<claimInvitedUserId.Row> & {
+  readonly source: string;
+  readonly "~standard": claimInvitedUserId.StandardQuery;
+};
+export declare namespace claimInvitedUserId {
+  type Params = { magicInviteString: string };
+  type Row = { user_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "user_id"; decode(value: string): string }] } }
+}
+
 export const clearInvitedUserRollback = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.clear_invited_user_rollback(:userId::uuid, :leaseToken::uuid) AS clear_invited_user_rollback\n",
   params: ["userId","leaseToken"],
@@ -2333,28 +2356,30 @@ export declare namespace lockOrgUserMembership {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "is_invite"; decode(value: string): boolean }, { readonly name: "rbac_role_name"; decode(value: string): string }] } }
 }
 
-export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE",
-  params: ["magicInviteString","userId"],
+export const lockPendingInvitation = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\nFOR UPDATE\n",
+  params: ["magicInviteString"],
   cardinality: "many",
-  text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
-  order: ["magicInviteString","userId"],
-  marks: [[69,71],[92,94]],
-  inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["future_uuid","text"]],
-  row: (v) => ({ "future_uuid": v[0] }),
+  text: "SELECT id\nFROM public.tmp_users\nWHERE invite_magic_string = $1\nFOR UPDATE",
+  order: ["magicInviteString"],
+  marks: [[60,62]],
+  inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "id": v[0] }),
+  key: ["id"],
   outer: {"lock":true},
-  source: "backend/functions/_backend/private/auth_queries/invitations/lock_pending_invitation_for_user.sql",
+  source: "backend/functions/_backend/private/auth_queries/invitations/lock_pending_invitation.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockPendingInvitationForUser.Params, lockPendingInvitationForUser.Row, "many", "postgres", lockPendingInvitationForUser.QueryError> & QueryColumns<lockPendingInvitationForUser.Row> & {
+}) as Query<lockPendingInvitation.Params, lockPendingInvitation.Row, "many", "postgres", lockPendingInvitation.QueryError> & QueryColumns<lockPendingInvitation.Row> & {
   readonly source: string;
-  readonly "~standard": lockPendingInvitationForUser.StandardQuery;
+  readonly "~standard": lockPendingInvitation.StandardQuery;
 };
-export declare namespace lockPendingInvitationForUser {
-  type Params = { magicInviteString: string; userId: string };
-  type Row = { future_uuid: string };
+export declare namespace lockPendingInvitation {
+  type Params = { magicInviteString: string };
+  type Row = { id: number };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "future_uuid"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): number }] } }
 }
 
 export const lockSsoProviderCheckUpdatedAt = /*#__PURE__*/ reylo.definePostgresQuery({

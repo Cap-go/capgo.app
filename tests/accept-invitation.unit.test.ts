@@ -75,6 +75,7 @@ function buildPgClient(options: {
   acceptStatuses?: string[]
   existingUserId?: string
   invitationConsumed?: boolean
+  invitationGoneAtClaim?: boolean
   invitationCancelledAtRollback?: boolean
   adoptedElsewhere?: boolean
   rollbackState?: string
@@ -106,8 +107,10 @@ function buildPgClient(options: {
       return { rows: [{ id: FUTURE_USER_ID }], rowCount: 1 }
     if (query.includes('DELETE FROM'))
       return { rows: [], rowCount: 1 }
+    if (query.includes('claimed.future_uuid AS user_id'))
+      return { rows: options.invitationGoneAtClaim ? [] : [{ user_id: FUTURE_USER_ID }], rowCount: options.invitationGoneAtClaim ? 0 : 1 }
     if (query.includes('FROM public.tmp_users')) {
-      const isPendingLock = query.includes('future_uuid') && query.includes('FOR UPDATE')
+      const isPendingLock = query.includes('FOR UPDATE')
       if (isPendingLock && options.invitationConsumed)
         return { rows: [] }
       if (isPendingLock && options.invitationCancelledAtRollback) {
@@ -481,6 +484,8 @@ describe('magic-link invitation acceptance telemetry', () => {
       }
       if (query.includes('DELETE FROM'))
         return { rows: [], rowCount: 1 }
+      if (query.includes('claimed.future_uuid AS user_id'))
+        return { rows: [{ user_id: FUTURE_USER_ID }], rowCount: 1 }
       if (query.includes('FROM public.tmp_users'))
         return { rows: invitationPending ? [invitation] : [] }
       if (query.includes('FROM public.orgs'))
@@ -616,6 +621,8 @@ describe('magic-link invitation acceptance telemetry', () => {
         return { rows: [{ check_invited_user_rollback_lease: 'ACTIVE' }], rowCount: 1 }
       if (query.includes('clear_invited_user_rollback'))
         return { rows: [{ clear_invited_user_rollback: 'OK' }], rowCount: 1 }
+      if (query.includes('claimed.future_uuid AS user_id'))
+        return { rows: [{ user_id: FUTURE_USER_ID }], rowCount: 1 }
       if (query.includes('FROM public.tmp_users'))
         return { rows: [invitation] }
       if (query.includes('FROM public.orgs'))
@@ -665,5 +672,167 @@ describe('magic-link invitation acceptance telemetry', () => {
 
     expect(response.status).toBe(409)
     expect(deleteUserMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the account of a later retry when a delayed cleaner deletes after losing its lease', async () => {
+    const NEXT_USER_ID = '7a1f0c52-3a55-4a51-9f0e-0c7f6c1d2e3f'
+    const authUsers = new Set<string>()
+    const publicUsers = new Set<string>()
+    const orgMemberships = new Set<string>()
+    const leases = new Map<string, { expired: boolean, token: string }>()
+    // Request B also claims an ID, but GoTrue rejects its createUser: the email is taken.
+    const futureUserIds = [FUTURE_USER_ID, '0b9d6a44-6c1e-4d0b-8a57-3f1f5b0c9e21', NEXT_USER_ID]
+    let leaseCount = 0
+    let invitationPending = true
+    const newLease = (userId: string) => {
+      leaseCount += 1
+      const token = `44444444-4444-4444-8444-${String(leaseCount).padStart(12, '0')}`
+      leases.set(userId, { expired: false, token })
+      return token
+    }
+    const deleteAccount = (userId: string) => {
+      // public.users.id references the GoTrue user with ON DELETE CASCADE.
+      authUsers.delete(userId)
+      publicUsers.delete(userId)
+      orgMemberships.delete(userId)
+    }
+
+    const querySpy = vi.fn(async (query: string, values?: readonly unknown[]) => {
+      const userId = String(values?.[0] ?? '')
+      if (query.includes('lock_rbac_orgs'))
+        return { rows: [{ lock_rbac_orgs: null }], rowCount: 1 }
+      if (query.includes('lock_invited_user_rollback')) {
+        const lease = leases.get(userId)
+        let state = lease ? 'PENDING' : 'NONE'
+        if (lease?.expired && values?.[1])
+          state = `CLAIMED:${newLease(userId)}`
+        return { rows: [{ lock_invited_user_rollback: state }], rowCount: 1 }
+      }
+      if (query.includes('mark_invited_user_rollback_pending'))
+        return { rows: [{ mark_invited_user_rollback_pending: newLease(userId) }], rowCount: 1 }
+      if (query.includes('check_invited_user_rollback_lease')) {
+        const lease = leases.get(userId)
+        const active = lease?.token === values?.[1] && !lease?.expired
+        return { rows: [{ check_invited_user_rollback_lease: active ? 'ACTIVE' : 'EXPIRED' }], rowCount: 1 }
+      }
+      if (query.includes('clear_invited_user_rollback')) {
+        if (leases.get(userId)?.token === values?.[1])
+          leases.delete(userId)
+        return { rows: [{ clear_invited_user_rollback: 'OK' }], rowCount: 1 }
+      }
+      if (query.includes('accept_tmp_user_invitation')) {
+        const acceptedUserId = String(values?.[1] ?? '')
+        if (leases.has(acceptedUserId))
+          return { rows: [{ accept_tmp_user_invitation: 'USER_ROLLBACK_IN_PROGRESS' }] }
+        orgMemberships.add(acceptedUserId)
+        invitationPending = false
+        return { rows: [{ accept_tmp_user_invitation: 'OK' }] }
+      }
+      if (query.includes('AS adopted'))
+        return { rows: [{ adopted: orgMemberships.has(userId) }] }
+      if (query.includes('claimed.future_uuid AS user_id'))
+        return { rows: [{ user_id: futureUserIds.shift() }], rowCount: 1 }
+      if (query.includes('DELETE FROM public.users')) {
+        publicUsers.delete(userId)
+        return { rows: [], rowCount: 1 }
+      }
+      // Always the original future_uuid, like a read served from the Hyperdrive cache.
+      if (query.includes('FROM public.tmp_users'))
+        return { rows: invitationPending ? [invitation] : [] }
+      if (query.includes('FROM public.orgs'))
+        return { rows: [{ id: ORG_ID, password_policy_config: null }] }
+      if (query.includes('INSERT INTO public.users')) {
+        publicUsers.add(userId)
+        return {
+          rows: [{
+            id: userId,
+            email: invitation.email,
+            first_name: invitation.first_name,
+            last_name: invitation.last_name,
+            country: null,
+            enable_notifications: true,
+            opt_for_newsletters: false,
+            created_via_invite: true,
+          }],
+        }
+      }
+      return { rows: [], rowCount: 0 }
+    })
+    getPgClientMock.mockImplementation(async () => mockPgClient(querySpy))
+
+    // GoTrue keeps one account per email, whatever ID the request asks for.
+    createUserMock.mockImplementation(async ({ id }: { id: string }) => {
+      if (authUsers.size > 0) {
+        return {
+          data: { user: null },
+          error: { status: 422, code: 'email_exists', message: 'User already registered' },
+        }
+      }
+      authUsers.add(id)
+      return { data: { user: { id } }, error: null }
+    })
+    signInMock.mockImplementation(async () => ({
+      data: {
+        session: { access_token: 'access-token', refresh_token: 'refresh-token' },
+        user: { id: [...authUsers][0] },
+      },
+      error: null,
+    }))
+    signInMock.mockImplementationOnce(async () => ({
+      data: { session: null, user: null },
+      error: { message: 'Temporary sign-in failure' },
+    }))
+
+    let signalDeleteStarted!: () => void
+    const deleteStarted = new Promise<void>((resolve) => {
+      signalDeleteStarted = resolve
+    })
+    let releaseDelayedDelete!: () => void
+    const delayedDelete = new Promise<void>((resolve) => {
+      releaseDelayedDelete = resolve
+    })
+    deleteUserMock.mockImplementation(async (userId: string) => {
+      deleteAccount(userId)
+      return { error: null }
+    })
+    deleteUserMock.mockImplementationOnce(async (userId: string) => {
+      signalDeleteStarted()
+      await delayedDelete
+      deleteAccount(userId)
+      return { error: null }
+    })
+
+    // Request A passes the lease check, then its deletion stalls until the lease expires.
+    const requestA = acceptRequest()
+    await Promise.race([deleteStarted, requestA])
+    expect(deleteUserMock).toHaveBeenCalledTimes(1)
+    leases.get(FUTURE_USER_ID)!.expired = true
+
+    // Request B takes over the stale rollback, deletes the account and clears the tombstone.
+    const responseB = await acceptRequest()
+    expect(responseB.status).toBe(409)
+    expect(authUsers.size).toBe(0)
+    expect(leases.size).toBe(0)
+
+    // Request C creates and adopts a new account from the same invitation.
+    const responseC = await acceptRequest()
+    expect(responseC.status).toBe(200)
+
+    // Request A resumes last. Its deletion must not reach the account of Request C.
+    releaseDelayedDelete()
+    expect((await requestA).status).toBe(400)
+    expect(deleteUserMock.mock.calls).toEqual([[FUTURE_USER_ID], [FUTURE_USER_ID]])
+    expect([...authUsers]).toEqual([NEXT_USER_ID])
+    expect([...publicUsers]).toEqual([NEXT_USER_ID])
+    expect([...orgMemberships]).toEqual([NEXT_USER_ID])
+  })
+
+  it('does not create an account when the invitation is gone before a user ID is claimed', async () => {
+    getPgClientMock.mockResolvedValue(buildPgClient({ invitationGoneAtClaim: true }))
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(404)
+    expect(createUserMock).not.toHaveBeenCalled()
   })
 })

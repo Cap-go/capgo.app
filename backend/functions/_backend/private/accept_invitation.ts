@@ -21,6 +21,7 @@ import {
   acceptTmpUserInvitation,
   checkInvitedUserAdopted,
   checkInvitedUserRollbackLease,
+  claimInvitedUserId,
   clearInvitedUserRollback,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
@@ -30,7 +31,7 @@ import {
   insertInvitedUserLegacy,
   lockInvitedUserForRollback,
   lockInvitedUserRollback,
-  lockPendingInvitationForUser,
+  lockPendingInvitation,
   markInvitedUserRollbackPending,
 } from './auth_queries.generated.ts'
 import { orgById } from './identity_queries.ts'
@@ -121,6 +122,9 @@ async function deleteAuthUserAndClearRollbackTombstone(c: Context, pg: PgClient,
   if (!leaseActive)
     return
 
+  // The lease only avoids duplicate work: it can expire between the check above and this
+  // call. A late deletion is still safe because claimInvitedUserId never gives out the
+  // same user ID twice, so it can only hit the account this rollback already doomed.
   let deletedInGoTrue = false
   try {
     const result = await gotrueAdmin(c).deleteUser(userId)
@@ -147,9 +151,8 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
       await lockRbacOrgsForInvitation(tx, [invitation.org_id])
       await lockInvitedUserRollback.run(tx, { claimStale: false, userId })
       await lockInvitedUserForRollback.run(tx, { userId })
-      const pending = await lockPendingInvitationForUser.run(tx, {
+      const pending = await lockPendingInvitation.run(tx, {
         magicInviteString: invitation.invite_magic_string,
-        userId,
       })
       if (pending.length === 0)
         return null
@@ -487,12 +490,26 @@ app.post('/', async (c) => {
     const { password: _pwd, captchaToken: _cap, magic_invite_string: _magicInviteString2, ...bodyWithoutSecrets } = body
     cloudlog({ requestId: c.get('requestId'), context: 'accept_invitation validated body', body: bodyWithoutSecrets })
 
+    // Take the invitation's user ID and store a new one for the next attempt, so no two
+    // attempts ever create the same GoTrue ID. A rollback deletes by ID and can run late:
+    // reusing the ID would let it delete the account of a later, successful attempt.
+    // The ID must come from this write, as invitation.future_uuid can be a cached read.
+    let claimedUserId: string | undefined
+    try {
+      claimedUserId = (await claimInvitedUserId.run(pg, { magicInviteString: body.magic_invite_string }))?.user_id
+    }
+    catch (claimError) {
+      return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation claim user id', { error: (claimError as Error).message })
+    }
+    if (!claimedUserId)
+      return quickError(404, 'failed_to_accept_invitation', 'Invitation not found', { error: 'Invitation not found' })
+
     // here the real magic happens
     const { data: user, error: userError } = await gotrueAdmin(c).createUser({
       email: invitation.email,
       password: body.password,
       email_confirm: true,
-      id: invitation.future_uuid,
+      id: claimedUserId,
     })
 
     if (userError || !user) {
