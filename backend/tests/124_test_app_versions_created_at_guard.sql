@@ -15,8 +15,9 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION tests.guard_probe_update_app_version_created_at(bigint, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tests.guard_probe_update_app_version_created_at(bigint, timestamptz) TO authenticated;
 
-SELECT plan(31);
+SELECT plan(33);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user(
@@ -259,7 +260,7 @@ SELECT cmp_ok(
   ),
   '>=',
   pg_catalog.now() - interval '2 minutes',
-  'client insert forces created_at near now, not client-chosen future'
+  'client insert with future chosen value is not backdated'
 );
 
 SELECT cmp_ok(
@@ -271,7 +272,7 @@ SELECT cmp_ok(
   ),
   '<=',
   pg_catalog.now() + interval '1 minute',
-  'client insert created_at is not in the future'
+  'client insert with future chosen value is not stored in the future'
 );
 
 SELECT lives_ok(
@@ -298,22 +299,24 @@ SELECT cmp_ok(
   (
     SELECT created_at
     FROM public.app_versions
-    WHERE name = '1.0.1-past-client-insert-guard'
+    WHERE app_id = 'com.test.appversions.createdat.guard'
+      AND name = '1.0.1-past-client-insert-guard'
   ),
   '>=',
   pg_catalog.now() - interval '2 minutes',
-  'client insert with past chosen value still stores near now'
+  'client insert with past chosen value is not backdated'
 );
 
 SELECT cmp_ok(
   (
     SELECT created_at
     FROM public.app_versions
-    WHERE name = '1.0.1-past-client-insert-guard'
+    WHERE app_id = 'com.test.appversions.createdat.guard'
+      AND name = '1.0.1-past-client-insert-guard'
   ),
   '<=',
   pg_catalog.now() + interval '1 minute',
-  'client insert with past chosen value is not backdated'
+  'client insert with past chosen value is not stored in the future'
 );
 
 SELECT lives_ok(
@@ -336,13 +339,15 @@ SELECT lives_ok(
   'client insert with null created_at succeeds'
 );
 
-SELECT ok(
+SELECT is(
   (
-    SELECT created_at IS NOT NULL
+    SELECT created_at
     FROM public.app_versions
-    WHERE name = '1.0.1-null-client-insert-guard'
+    WHERE app_id = 'com.test.appversions.createdat.guard'
+      AND name = '1.0.1-null-client-insert-guard'
   ),
-  'client insert with null created_at stores a timestamp'
+  pg_catalog.now(),
+  'client insert with null created_at stores the transaction timestamp'
 );
 
 SELECT lives_ok(
@@ -371,18 +376,20 @@ SELECT cmp_ok(
   (
     SELECT created_at
     FROM public.app_versions
-    WHERE name = '1.0.2-client-upsert-guard'
+    WHERE app_id = 'com.test.appversions.createdat.guard'
+      AND name = '1.0.2-client-upsert-guard'
   ),
   '>=',
   pg_catalog.now() - interval '2 minutes',
-  'client upsert insert branch forces created_at near now'
+  'client upsert insert branch created_at is not backdated'
 );
 
 SELECT cmp_ok(
   (
     SELECT created_at
     FROM public.app_versions
-    WHERE name = '1.0.2-client-upsert-guard'
+    WHERE app_id = 'com.test.appversions.createdat.guard'
+      AND name = '1.0.2-client-upsert-guard'
   ),
   '<=',
   pg_catalog.now() + interval '1 minute',
@@ -476,7 +483,7 @@ SELECT lives_ok(
     SET created_at = TIMESTAMPTZ '2026-06-01 12:00:00.123+00'
     WHERE id = 74007401
   $$,
-  'finer-precision client created_at rewrite is ignored without error'
+  'lower-precision client created_at rewrite is ignored without error'
 );
 
 SELECT is(
@@ -542,6 +549,37 @@ SELECT is(
   ),
   TIMESTAMPTZ '2026-03-01 00:00:00+00',
   'session_user fallback persists created_at changes'
+);
+
+SELECT lives_ok(
+  $$
+    INSERT INTO public.app_versions (
+      app_id,
+      name,
+      owner_org,
+      user_id,
+      created_at
+    )
+    VALUES (
+      'com.test.appversions.createdat.guard',
+      '1.0.3-internal-past-insert-guard',
+      '74000000-0000-4000-8000-000000000074'::uuid,
+      tests.get_supabase_uid('app_versions_created_at_guard_owner'),
+      TIMESTAMPTZ '2026-02-01 03:04:05.678901+00'
+    )
+  $$,
+  'internal session_user fallback without JWT can insert a past created_at'
+);
+
+SELECT is(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE app_id = 'com.test.appversions.createdat.guard'
+      AND name = '1.0.3-internal-past-insert-guard'
+  ),
+  TIMESTAMPTZ '2026-02-01 03:04:05.678901+00',
+  'session_user fallback insert preserves the exact past created_at'
 );
 
 RESET ROLE;
