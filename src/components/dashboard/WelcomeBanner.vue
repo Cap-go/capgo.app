@@ -11,7 +11,7 @@ const greetingKey = new Date().getHours() < 12 ? 'good-morning' : 'good-afternoo
   <div class="overflow-hidden relative p-4 mb-8 bg-blue-200 rounded-lg sm:p-6">
     <!-- Background illustration -->
     <div class="hidden absolute top-0 right-0 mr-16 -mt-4 pointer-events-none xl:block" aria-hidden="true">
-      <svg width="319" height="198" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <svg width="319" height="198">
         <defs>
           <path id="welcome-a" d="M64 0l64 128-64-20-64 20z" />
           <path id="welcome-e" d="M40 0l40 80-40-12.5L0 80z" />
@@ -28,23 +28,23 @@ const greetingKey = new Date().getHours() < 12 ? 'good-morning' : 'good-afternoo
         <g fill="none" fill-rule="evenodd">
           <g transform="rotate(64 36.592 105.604)">
             <mask id="welcome-d" fill="#fff">
-              <use xlink:href="#welcome-a" />
+              <use href="#welcome-a" />
             </mask>
-            <use fill="url(#welcome-b)" xlink:href="#welcome-a" />
+            <use fill="url(#welcome-b)" href="#welcome-a" />
             <path fill="url(#welcome-c)" mask="url(#welcome-d)" d="M64-24h80v152H64z" />
           </g>
           <g transform="rotate(-51 91.324 -105.372)">
             <mask id="welcome-f" fill="#fff">
-              <use xlink:href="#welcome-e" />
+              <use href="#welcome-e" />
             </mask>
-            <use fill="url(#welcome-b)" xlink:href="#welcome-e" />
+            <use fill="url(#welcome-b)" href="#welcome-e" />
             <path fill="url(#welcome-c)" mask="url(#welcome-f)" d="M40.333-15.147h50v95h-50z" />
           </g>
           <g transform="rotate(44 61.546 392.623)">
             <mask id="welcome-h" fill="#fff">
-              <use xlink:href="#welcome-g" />
+              <use href="#welcome-g" />
             </mask>
-            <use fill="url(#welcome-b)" xlink:href="#welcome-g" />
+            <use fill="url(#welcome-b)" href="#welcome-g" />
             <path fill="url(#welcome-c)" mask="url(#welcome-h)" d="M40.333-15.147h50v95h-50z" />
           </g>
         </g>

@@ -72,7 +72,7 @@ const impactedMembers = ref<MemberWithMfaStatus[]>([])
 
 // Password policy state
 const policyEnabled = ref(false)
-const minLength = ref(10)
+const minLength = ref<number | ''>(10)
 const requireUppercase = ref(true)
 const requireNumber = ref(true)
 const requireSpecial = ref(true)
@@ -86,7 +86,7 @@ const nonCompliantPasswordMembers = ref<MemberWithPasswordPolicyStatus[]>([])
 
 // API key expiration policy state
 const requireApikeyExpiration = ref(false)
-const maxApikeyExpirationDays = ref<number | null>(null)
+const maxApikeyExpirationDays = ref<number | '' | null>(null)
 
 // Current plan name for feature gating
 const currentPlanName = ref<string | null>(null)
@@ -954,7 +954,7 @@ async function updatePasswordPolicy() {
     return
   }
 
-  const sanitizedMinLength = Math.min(Math.max(minLength.value, 6), AUTH_MAX_PASSWORD_LENGTH)
+  const sanitizedMinLength = Math.min(Math.max(minLength.value === '' ? 6 : minLength.value, 6), AUTH_MAX_PASSWORD_LENGTH)
   minLength.value = sanitizedMinLength
 
   isSaving.value = true
@@ -1011,7 +1011,7 @@ async function saveApikeyPolicy() {
 
   const { error } = await updateOrganizationSecuritySettings({
     require_apikey_expiration: requireApikeyExpiration.value,
-    max_apikey_expiration_days: maxApikeyExpirationDays.value,
+    max_apikey_expiration_days: maxApikeyExpirationDays.value === '' ? null : maxApikeyExpirationDays.value,
   })
 
   isSaving.value = false

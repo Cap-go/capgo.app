@@ -2941,65 +2941,8 @@ DECLARE
   v_onboarding_progress_fields constant text[] := ARRAY['onboarding', 'updated_at'];
   v_fat_app_version_fields constant text[] := ARRAY['manifest', 'native_packages'];
 BEGIN
-  SELECT auth.uid() INTO v_actor_user_id;
-
-  IF v_actor_user_id IS NOT NULL THEN
-    v_actor_type := 'user';
-  ELSE
-    SELECT public.get_apikey_header() INTO v_api_key_text;
-
-    IF v_api_key_text IS NOT NULL THEN
-      SELECT *
-      INTO v_api_key
-      FROM public.find_apikey_by_value(v_api_key_text)
-      LIMIT 1;
-
-      IF v_api_key.id IS NOT NULL
-        AND NOT public.is_apikey_expired(v_api_key.expires_at)
-        AND (
-          public.is_allowed_capgkey(v_api_key_text, '{upload}'::text[])
-          OR public.is_allowed_capgkey(v_api_key_text, '{write}'::text[])
-          OR public.is_allowed_capgkey(v_api_key_text, '{all}'::text[])
-        ) THEN
-        v_actor_type := 'apikey';
-        v_actor_user_id := v_api_key.user_id;
-        v_actor_apikey_id := v_api_key.id;
-        v_actor_apikey_name := v_api_key.name;
-      END IF;
-    END IF;
-  END IF;
-
-  IF v_actor_user_id IS NOT NULL THEN
-    SELECT users.email
-    INTO v_actor_user_email
-    FROM public.users AS users
-    WHERE users.id = v_actor_user_id;
-  END IF;
-
-  v_user_id := v_actor_user_id;
-
-  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'app_versions' THEN
-    v_old_record := pg_catalog.to_jsonb(OLD);
-    v_new_record := pg_catalog.to_jsonb(NEW);
-    IF (
-      v_old_record
-        - 'manifest'
-        - 'updated_at'
-        - 'manifest_count'
-        - 'storage_provider'
-        - 'r2_path'
-    ) IS NOT DISTINCT FROM (
-      v_new_record
-        - 'manifest'
-        - 'updated_at'
-        - 'manifest_count'
-        - 'storage_provider'
-        - 'r2_path'
-    ) THEN
-      RETURN NEW;
-    END IF;
-  END IF;
-
+  -- Evaluate skip conditions before resolving actor identity so background
+  -- updates never invoke find_apikey_by_value or query public.users.
   IF TG_OP = 'DELETE' THEN
     v_old_record := pg_catalog.to_jsonb(OLD);
     v_new_record := NULL;
@@ -3009,6 +2952,25 @@ BEGIN
   ELSE
     v_old_record := pg_catalog.to_jsonb(OLD);
     v_new_record := pg_catalog.to_jsonb(NEW);
+
+    IF TG_TABLE_NAME = 'app_versions'
+      AND (
+        v_old_record
+          - 'manifest'
+          - 'updated_at'
+          - 'manifest_count'
+          - 'storage_provider'
+          - 'r2_path'
+      ) IS NOT DISTINCT FROM (
+        v_new_record
+          - 'manifest'
+          - 'updated_at'
+          - 'manifest_count'
+          - 'storage_provider'
+          - 'r2_path'
+      ) THEN
+      RETURN NEW;
+    END IF;
 
     FOR v_key IN SELECT pg_catalog.jsonb_object_keys(v_new_record)
     LOOP
@@ -3056,6 +3018,80 @@ BEGIN
       RETURN NEW;
     END IF;
   END IF;
+
+  SELECT auth.uid() INTO v_actor_user_id;
+
+  IF v_actor_user_id IS NOT NULL THEN
+    v_actor_type := 'user';
+  ELSE
+    SELECT public.get_apikey_header() INTO v_api_key_text;
+
+    IF v_api_key_text IS NOT NULL THEN
+      SELECT *
+      INTO v_api_key
+      FROM public.find_apikey_by_value(v_api_key_text)
+      LIMIT 1;
+
+      -- Reuse v_api_key.rbac_id directly instead of calling is_allowed_capgkey
+      -- three times (each of which re-ran find_apikey_by_value), traversing
+      -- role_hierarchy so inherited permissions retain API-key attribution.
+      IF v_api_key.id IS NOT NULL
+        AND NOT public.is_apikey_expired(v_api_key.expires_at)
+        AND EXISTS (
+          WITH RECURSIVE role_closure AS (
+            SELECT rb.role_id, rb.scope_type
+            FROM public.role_bindings rb
+            INNER JOIN public.roles r
+              ON r.id = rb.role_id
+              AND r.scope_type = rb.scope_type
+            WHERE rb.principal_type = public.rbac_principal_apikey()
+              AND rb.principal_id = v_api_key.rbac_id
+              AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+            UNION
+            SELECT rh.child_role_id, rc.scope_type
+            FROM role_closure rc
+            INNER JOIN public.role_hierarchy rh
+              ON rh.parent_role_id = rc.role_id
+            INNER JOIN public.roles child_role
+              ON child_role.id = rh.child_role_id
+              AND child_role.scope_type = rc.scope_type
+          )
+          SELECT 1
+          FROM role_closure rc
+          INNER JOIN public.role_permissions rp
+            ON rp.role_id = rc.role_id
+          INNER JOIN public.permissions p
+            ON p.id = rp.permission_id
+          WHERE p.key IN (
+            public.rbac_perm_app_upload_bundle(),
+            public.rbac_perm_channel_promote_bundle(),
+            public.rbac_perm_app_update_settings(),
+            public.rbac_perm_app_create_channel(),
+            public.rbac_perm_bundle_update(),
+            public.rbac_perm_channel_update_settings(),
+            public.rbac_perm_org_delete(),
+            public.rbac_perm_org_update_user_roles(),
+            public.rbac_perm_app_delete(),
+            public.rbac_perm_app_update_user_roles(),
+            public.rbac_perm_app_transfer()
+          )
+        ) THEN
+        v_actor_type := 'apikey';
+        v_actor_user_id := v_api_key.user_id;
+        v_actor_apikey_id := v_api_key.id;
+        v_actor_apikey_name := v_api_key.name;
+      END IF;
+    END IF;
+  END IF;
+
+  IF v_actor_user_id IS NOT NULL THEN
+    SELECT users.email
+    INTO v_actor_user_email
+    FROM public.users AS users
+    WHERE users.id = v_actor_user_id;
+  END IF;
+
+  v_user_id := v_actor_user_id;
 
   IF TG_TABLE_NAME = 'app_versions' THEN
     IF v_old_record IS NOT NULL THEN
@@ -4233,6 +4269,132 @@ COMMENT ON FUNCTION "public"."channel_forced_devices_denied_channel_ids"() IS 'R
 
 
 
+CREATE OR REPLACE FUNCTION "public"."channel_forced_devices_manageable_scopes"() RETURNS "text"[]
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_user_id uuid;
+  v_api_key_text text;
+  v_api_key public.apikeys%ROWTYPE;
+  v_principal_type text;
+  v_principal_id uuid;
+  v_perm_key text := public.rbac_perm_channel_manage_forced_devices();
+  v_allowed_orgs uuid[] := '{}'::uuid[];
+  v_allowed_apps character varying[] := '{}'::character varying[];
+  v_direct_channels bigint[] := '{}'::bigint[];
+  v_denied_channels bigint[] := '{}'::bigint[];
+  v_scopes text[] := '{}'::text[];
+BEGIN
+  SELECT auth.uid() INTO v_user_id;
+  v_api_key_text := NULLIF(pg_catalog.btrim(public.get_apikey_header()), '');
+
+  IF v_user_id IS NOT NULL THEN
+    v_principal_type := public.rbac_principal_user();
+    v_principal_id := v_user_id;
+  ELSIF v_api_key_text IS NOT NULL THEN
+    SELECT *
+    INTO v_api_key
+    FROM public.find_apikey_by_value(v_api_key_text)
+    LIMIT 1;
+
+    IF v_api_key.id IS NULL OR public.is_apikey_expired(v_api_key.expires_at) THEN
+      RETURN v_scopes;
+    END IF;
+
+    v_principal_type := public.rbac_principal_apikey();
+    v_principal_id := v_api_key.rbac_id;
+  ELSE
+    RETURN v_scopes;
+  END IF;
+
+  IF v_principal_id IS NULL THEN
+    RETURN v_scopes;
+  END IF;
+
+  -- Evaluate canonical RBAC hierarchically: O(#bound_orgs + #bound_apps + #direct_channels)
+  -- rather than once per channel in large organizations.
+  v_allowed_orgs := COALESCE(public.rbac_org_ids_for_permission(v_perm_key), '{}'::uuid[]);
+  v_direct_channels := COALESCE(public.rbac_direct_channel_ids_for_permission(v_perm_key), '{}'::bigint[]);
+  v_denied_channels := COALESCE(public.rbac_denied_channel_ids_for_permission(v_perm_key), '{}'::bigint[]);
+
+  WITH candidate_apps AS (
+    SELECT DISTINCT a.owner_org, a.app_id
+    FROM (
+      SELECT rb.org_id, rb.app_id
+      FROM public.role_bindings AS rb
+      WHERE rb.principal_type = v_principal_type
+        AND rb.principal_id = v_principal_id
+        AND rb.scope_type = public.rbac_scope_app()
+        AND rb.org_id IS NOT NULL
+        AND rb.app_id IS NOT NULL
+        AND rb.org_id <> ALL(v_allowed_orgs)
+        AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+
+      UNION
+
+      SELECT rb.org_id, rb.app_id
+      FROM public.group_members AS gm
+      INNER JOIN public.groups AS g
+        ON g.id = gm.group_id
+      INNER JOIN public.role_bindings AS rb
+        ON rb.principal_type = public.rbac_principal_group()
+        AND rb.principal_id = gm.group_id
+        AND rb.scope_type = public.rbac_scope_app()
+        AND rb.org_id = g.org_id
+      WHERE v_principal_type = public.rbac_principal_user()
+        AND gm.user_id = v_principal_id
+        AND rb.org_id IS NOT NULL
+        AND rb.app_id IS NOT NULL
+        AND rb.org_id <> ALL(v_allowed_orgs)
+        AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+    ) AS app_bindings
+    INNER JOIN public.apps AS a
+      ON a.id = app_bindings.app_id
+      AND a.owner_org = app_bindings.org_id
+  )
+  SELECT COALESCE(pg_catalog.array_agg(DISTINCT ca.app_id), '{}'::character varying[])
+  INTO v_allowed_apps
+  FROM candidate_apps AS ca
+  WHERE public.rbac_check_permission_request(v_perm_key, ca.owner_org, ca.app_id, NULL::bigint);
+
+  SELECT COALESCE(
+    pg_catalog.array_agg(DISTINCT (ch.id::text || '|' || ch.owner_org::text || '|' || ch.app_id::text)),
+    '{}'::text[]
+  )
+  INTO v_scopes
+  FROM (
+    SELECT c.id, c.owner_org, c.app_id
+    FROM public.channels AS c
+    WHERE c.owner_org = ANY(v_allowed_orgs)
+      AND NOT (c.id = ANY(v_denied_channels))
+
+    UNION
+
+    SELECT c.id, c.owner_org, c.app_id
+    FROM public.channels AS c
+    WHERE c.app_id = ANY(v_allowed_apps)
+      AND NOT (c.id = ANY(v_denied_channels))
+
+    UNION
+
+    SELECT c.id, c.owner_org, c.app_id
+    FROM public.channels AS c
+    WHERE c.id = ANY(v_direct_channels)
+  ) AS ch;
+
+  RETURN v_scopes;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."channel_forced_devices_manageable_scopes"() OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."channel_forced_devices_manageable_scopes"() IS 'Internal bounded candidate evaluator for channel_devices write RLS. Uses canonical org/channel helpers and one rbac_check_permission_request per non-org-allowed bound app.';
+
+
+
 CREATE OR REPLACE FUNCTION "public"."channel_forced_devices_readable_channel_ids"() RETURNS bigint[]
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -4504,7 +4666,7 @@ COMMENT ON COLUMN "public"."apikeys"."rbac_id" IS 'Stable UUID to bind RBAC role
 
 
 CREATE OR REPLACE FUNCTION "public"."check_apikey_hashed_key_enforcement"("apikey_row" "public"."apikeys") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -8218,12 +8380,15 @@ ALTER FUNCTION "public"."delta_enqueue_deleted_version_files_prune"() OWNER TO "
 
 
 CREATE OR REPLACE FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") RETURNS "bytea"
-    LANGUAGE "plpgsql" IMMUTABLE PARALLEL SAFE
+    LANGUAGE "sql" IMMUTABLE PARALLEL SAFE
     SET "search_path" TO ''
     AS $$
-BEGIN
-  RETURN pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.json_build_array(p_s3_path, p_file_name, p_file_hash)::text, 'UTF8'));
-END;
+  SELECT pg_catalog.sha256(
+    pg_catalog.convert_to(
+      pg_catalog.json_build_array(p_s3_path, p_file_name, p_file_hash)::text,
+      'UTF8'
+    )
+  )
 $$;
 
 
@@ -8516,6 +8681,22 @@ $_$;
 ALTER FUNCTION "public"."delta_files_compact_on_insert"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."delta_files_compact_on_insert_enabled"() RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  SELECT (
+    SELECT pg_catalog.count(*)
+    FROM private.settings AS s
+    WHERE s.name IN ('CAPGO_DELTA_FILES_COMPACT_ENABLED', 'CAPGO_DELTA_SESSIONS_ENABLED')
+      AND pg_catalog.lower(pg_catalog.btrim(s.value)) IN ('true', 'on', '1')
+  ) = 2
+$$;
+
+
+ALTER FUNCTION "public"."delta_files_compact_on_insert_enabled"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."delta_gc_begin_delete"("p_app_id" "text", "p_paths" "text"[], "p_lease_ms" integer DEFAULT 2000) RETURNS "text"[]
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -8793,27 +8974,34 @@ BEGIN
     LIMIT GREATEST(COALESCE(p_limit, 20), 1)
     FOR UPDATE SKIP LOCKED
   ),
-  claimed AS (
+  claimed AS MATERIALIZED (
     -- Re-checked by a later run if this one does not settle it.
     UPDATE public.delta_gc_unsettled_deletes AS u
     SET recorded_at = now()
     FROM due
     WHERE u.path = due.path
     RETURNING u.path, u.app_id
+  ),
+  unreferenced AS MATERIALIZED (
+    SELECT public.delta_gc_unreferenced_paths(
+      ARRAY(SELECT c.path FROM claimed AS c)
+    ) AS paths
   )
   -- An in-progress upload may already have skipped re-sending the object
   -- while its version_files row does not exist yet: treat it as referenced.
   -- A kept version's bundle zip at that key counts too.
-  SELECT claimed.path,
+  SELECT
+    claimed.path,
     public.delta_app_has_upload_in_progress(claimed.app_id)
-    OR NOT (claimed.path = ANY (public.delta_gc_unreferenced_paths(ARRAY[claimed.path])))
+    OR NOT (claimed.path = ANY (unreferenced.paths))
     OR EXISTS (
       SELECT 1 FROM public.app_versions AS av
       WHERE av.app_id = claimed.app_id
         AND av.r2_path = claimed.path
         AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
     )
-  FROM claimed;
+  FROM claimed
+  CROSS JOIN unreferenced;
 END;
 $$;
 
@@ -9102,35 +9290,152 @@ ALTER FUNCTION "public"."delta_gc_settle"("p_path" "text", "p_referenced" boolea
 
 
 CREATE OR REPLACE FUNCTION "public"."delta_gc_unreferenced_paths"("p_paths" "text"[]) RETURNS "text"[]
-    LANGUAGE "sql" STABLE
+    LANGUAGE "plpgsql" STABLE
     SET "search_path" TO ''
     SET "enable_mergejoin" TO 'off'
     AS $$
+DECLARE
+  v_hot_keys bytea[];
+  v_remaining_ids bigint[];
+  v_other_keys bytea[] := '{}'::bytea[];
+  v_result text[];
+BEGIN
+  IF p_paths IS NULL OR pg_catalog.cardinality(p_paths) = 0 THEN
+    RETURN '{}'::text[];
+  END IF;
+
+  -- Stage 1 checks each matched app's active channel versions and newest 3
+  -- non-deleted versions via version_files_pkey, eliminating live files without
+  -- touching the GIN index or unnesting matched versions across the whole table.
+  -- Stage 2 checks only surviving candidates: small sets (<= 32) use
+  -- short-circuiting EXISTS (@>) to stop on the first kept version; larger sets
+  -- run one batched GIN probe (&&) filtered by delta_version_keeps_files first.
   WITH input_paths (path, path_key) AS MATERIALIZED (
-    SELECT DISTINCT p.path, public.delta_path_key(p.path)
+    SELECT DISTINCT
+      p.path,
+      CASE
+        WHEN pg_catalog.strpos(p.path, '%') = 0
+          THEN pg_catalog.sha256(pg_catalog.convert_to(p.path, 'UTF8'))
+        ELSE public.delta_path_key(p.path)
+      END
     FROM pg_catalog.unnest(p_paths) AS p (path)
   ),
-  matched_df (id, path_key) AS MATERIALIZED (
-    SELECT df.id, df.path_key
+  matched_df (id, app_id, path_key) AS MATERIALIZED (
+    SELECT df.id, df.app_id, df.path_key
     FROM input_paths AS ip
     INNER JOIN public.delta_files AS df ON df.path_key = ip.path_key
   ),
-  referenced_keys (path_key) AS MATERIALIZED (
-    SELECT DISTINCT md.path_key
-    FROM public.version_files AS vf
-    INNER JOIN public.app_versions AS av ON av.id = vf.app_version_id
+  matched_apps (app_id) AS MATERIALIZED (
+    SELECT DISTINCT md.app_id
+    FROM matched_df AS md
+  ),
+  hot_version_ids (version_id) AS MATERIALIZED (
+    SELECT DISTINCT v.version_id
+    FROM (
+      SELECT c.version AS version_id
+      FROM matched_apps AS ma
+      INNER JOIN public.channels AS c ON c.app_id = ma.app_id
+      WHERE c.version IS NOT NULL
+      UNION ALL
+      SELECT c.rollout_version AS version_id
+      FROM matched_apps AS ma
+      INNER JOIN public.channels AS c ON c.app_id = ma.app_id
+      WHERE c.rollout_version IS NOT NULL
+      UNION ALL
+      SELECT recent.id AS version_id
+      FROM matched_apps AS ma
+      CROSS JOIN LATERAL (
+        SELECT av.id
+        FROM public.app_versions AS av
+        WHERE av.app_id = ma.app_id
+          AND av.deleted = false
+        ORDER BY av.created_at DESC, av.id DESC
+        LIMIT 3
+      ) AS recent
+    ) AS v
+    INNER JOIN public.app_versions AS av ON av.id = v.version_id
+    WHERE public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
+  ),
+  hot_referenced_ids (id) AS MATERIALIZED (
+    SELECT DISTINCT u.id
+    FROM hot_version_ids AS hv
+    INNER JOIN public.version_files AS vf ON vf.app_version_id = hv.version_id
     CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS u (id)
-    INNER JOIN matched_df AS md ON md.id = u.id
-    WHERE vf.file_ids && (SELECT pg_catalog.array_agg(DISTINCT id) FROM matched_df)
-      AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
+  ),
+  hot_referenced_keys (path_key) AS MATERIALIZED (
+    SELECT DISTINCT md.path_key
+    FROM matched_df AS md
+    INNER JOIN hot_referenced_ids AS hri ON hri.id = md.id
   )
+  SELECT
+    COALESCE((SELECT pg_catalog.array_agg(hrk.path_key) FROM hot_referenced_keys AS hrk), '{}'::bytea[]),
+    (
+      SELECT pg_catalog.array_agg(DISTINCT md.id)
+      FROM matched_df AS md
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM hot_referenced_keys AS hrk
+        WHERE hrk.path_key = md.path_key
+      )
+    )
+  INTO v_hot_keys, v_remaining_ids;
+
+  IF v_remaining_ids IS NOT NULL AND pg_catalog.cardinality(v_remaining_ids) > 0 THEN
+    IF pg_catalog.cardinality(v_remaining_ids) <= 32 THEN
+      SELECT COALESCE(pg_catalog.array_agg(DISTINCT df.path_key), '{}'::bytea[])
+      INTO v_other_keys
+      FROM pg_catalog.unnest(v_remaining_ids) AS r (id)
+      INNER JOIN public.delta_files AS df ON df.id = r.id
+      WHERE EXISTS (
+        SELECT 1
+        FROM public.version_files AS vf
+        INNER JOIN public.app_versions AS av ON av.id = vf.app_version_id
+        WHERE vf.file_ids @> ARRAY[r.id]
+          AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
+      );
+    ELSE
+      -- Keep the right-hand side of && inside an InitPlan subquery so PostgreSQL does not
+      -- peek at the PL/pgSQL parameter length and abandon version_files_file_ids_gin_idx.
+      WITH rem_ids (id) AS MATERIALIZED (
+        SELECT pg_catalog.unnest(v_remaining_ids) AS id
+      ),
+      kept_vf (file_ids) AS MATERIALIZED (
+        SELECT vf.file_ids
+        FROM public.version_files AS vf
+        INNER JOIN public.app_versions AS av ON av.id = vf.app_version_id
+        WHERE vf.file_ids && (SELECT pg_catalog.array_agg(r.id) FROM rem_ids AS r)
+          AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
+      ),
+      hit_ids (id) AS MATERIALIZED (
+        SELECT DISTINCT u.id
+        FROM kept_vf AS kv
+        CROSS JOIN LATERAL pg_catalog.unnest(kv.file_ids) AS u (id)
+        INNER JOIN rem_ids AS r ON r.id = u.id
+      )
+      SELECT COALESCE(pg_catalog.array_agg(DISTINCT df.path_key), '{}'::bytea[])
+      INTO v_other_keys
+      FROM hit_ids AS h
+      INNER JOIN public.delta_files AS df ON df.id = h.id;
+    END IF;
+  END IF;
+
   SELECT COALESCE(pg_catalog.array_agg(ip.path), '{}'::text[])
-  FROM input_paths AS ip
-  WHERE NOT EXISTS (
-    SELECT 1
-    FROM referenced_keys AS rk
-    WHERE rk.path_key = ip.path_key
-  )
+  INTO v_result
+  FROM (
+    SELECT DISTINCT
+      p.path,
+      CASE
+        WHEN pg_catalog.strpos(p.path, '%') = 0
+          THEN pg_catalog.sha256(pg_catalog.convert_to(p.path, 'UTF8'))
+        ELSE public.delta_path_key(p.path)
+      END AS path_key
+    FROM pg_catalog.unnest(p_paths) AS p (path)
+  ) AS ip
+  WHERE (ip.path_key = ANY (v_hot_keys)) IS NOT TRUE
+    AND (ip.path_key = ANY (v_other_keys)) IS NOT TRUE;
+
+  RETURN v_result;
+END;
 $$;
 
 
@@ -9170,12 +9475,15 @@ ALTER FUNCTION "public"."delta_gc_wait_for_lease"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."delta_path_key"("p_s3_path" "text") RETURNS "bytea"
-    LANGUAGE "plpgsql" IMMUTABLE PARALLEL RESTRICTED
+    LANGUAGE "sql" IMMUTABLE PARALLEL RESTRICTED
     SET "search_path" TO ''
     AS $$
-BEGIN
-  RETURN pg_catalog.sha256(pg_catalog.convert_to(public.delta_canonical_path(p_s3_path), 'UTF8'));
-END;
+  SELECT CASE
+    WHEN p_s3_path IS NULL THEN NULL::bytea
+    WHEN pg_catalog.strpos(p_s3_path, '%') = 0
+      THEN pg_catalog.sha256(pg_catalog.convert_to(p_s3_path, 'UTF8'))
+    ELSE pg_catalog.sha256(pg_catalog.convert_to(public.delta_canonical_path(p_s3_path), 'UTF8'))
+  END
 $$;
 
 
@@ -10347,7 +10655,19 @@ BEGIN
       FROM eligible_orgs eligible
       JOIN public.apps a ON a.owner_org = eligible.id
       LEFT JOIN public.app_onboarding state ON state.app_id = a.app_id
-      WHERE (state.refreshed_at IS NULL OR state.refreshed_at < pg_catalog.now() - interval '10 minutes')
+      WHERE (
+          state.refreshed_at IS NULL
+          OR state.refreshed_at < pg_catalog.now() - CASE
+            WHEN COALESCE(a.onboarding->'setup'->>'outcome', '') IN ('completed', 'skipped')
+              OR (
+                a.need_onboarding = false
+                AND a.onboarding->'features'->'ota'->>'stage' = 'store_live'
+                AND a.created_at < pg_catalog.now() - interval '7 days'
+              )
+            THEN interval '6 hours'
+            ELSE interval '10 minutes'
+          END
+        )
         AND (
           state.queued_refresh_at IS NULL
           OR state.queued_refresh_at <= state.refreshed_at
@@ -10856,14 +11176,8 @@ BEGIN
   ELSIF TG_TABLE_NAME = 'delta_files' THEN
     -- Entries can be shared by different apps. Resolve their actual owning
     -- manifests through the GIN index, never through delta_files.app_id.
-    -- Maintenance writers must batch their updates, as for the write itself;
-    -- large statements must not silently skip invalidating live manifests.
     IF TG_OP = 'INSERT' THEN
-      SELECT pg_catalog.array_agg(av.app_id::text), pg_catalog.array_agg(av.id::text)
-      INTO v_manifest_apps, v_manifest_refs
-      FROM public.version_files vf
-      JOIN public.app_versions av ON av.id = vf.app_version_id
-      WHERE vf.file_ids && (SELECT pg_catalog.array_agg(n.id) FROM new_rows n);
+      RETURN NULL;
     ELSIF TG_OP = 'DELETE' THEN
       SELECT pg_catalog.array_agg(av.app_id::text), pg_catalog.array_agg(av.id::text)
       INTO v_manifest_apps, v_manifest_refs
@@ -10871,29 +11185,33 @@ BEGIN
       JOIN public.app_versions av ON av.id = vf.app_version_id
       WHERE vf.file_ids && (SELECT pg_catalog.array_agg(o.id) FROM old_rows o);
     ELSE
+      IF NOT EXISTS (SELECT 1 FROM new_rows) THEN
+        RETURN NULL;
+      END IF;
       SELECT pg_catalog.array_agg(av.app_id::text), pg_catalog.array_agg(av.id::text)
       INTO v_manifest_apps, v_manifest_refs
       FROM public.version_files vf
       JOIN public.app_versions av ON av.id = vf.app_version_id
-      WHERE vf.file_ids && (
-        -- Compare what a manifest serves (name, size, rebuilt path and hash),
-        -- not how the row stores it: compaction and the session move rewrite
-        -- the columns of every new row without changing any published value.
-        SELECT pg_catalog.array_agg(n.id)
-        FROM old_rows o
-        JOIN new_rows n ON n.id = o.id
-        LEFT JOIN public.delta_sessions os ON os.id = o.path_session_id
-        LEFT JOIN public.delta_sessions ns ON ns.id = n.path_session_id
-        WHERE (o.file_size, o.file_name,
-               public.delta_file_hash(o.file_hash, o.file_hash_bin),
-               public.delta_file_s3_path(o.s3_path, o.app_id, o.file_name, o.path_org,
-                 COALESCE(o.path_session, os.session), o.path_sha))
-          IS DISTINCT FROM
-              (n.file_size, n.file_name,
-               public.delta_file_hash(n.file_hash, n.file_hash_bin),
-               public.delta_file_s3_path(n.s3_path, n.app_id, n.file_name, n.path_org,
-                 COALESCE(n.path_session, ns.session), n.path_sha))
-      );
+      WHERE NOT av.deleted
+        AND vf.file_ids && (
+          -- Compare what a manifest serves (name, size, rebuilt path and hash),
+          -- not how the row stores it: compaction and the session move rewrite
+          -- the columns of every new row without changing any published value.
+          SELECT pg_catalog.array_agg(n.id)
+          FROM old_rows o
+          JOIN new_rows n ON n.id = o.id
+          LEFT JOIN public.delta_sessions os ON os.id = o.path_session_id
+          LEFT JOIN public.delta_sessions ns ON ns.id = n.path_session_id
+          WHERE (o.file_size, o.file_name,
+                 public.delta_file_hash(o.file_hash, o.file_hash_bin),
+                 public.delta_file_s3_path(o.s3_path, o.app_id, o.file_name, o.path_org,
+                   COALESCE(o.path_session, os.session), o.path_sha))
+            IS DISTINCT FROM
+                (n.file_size, n.file_name,
+                 public.delta_file_hash(n.file_hash, n.file_hash_bin),
+                 public.delta_file_s3_path(n.s3_path, n.app_id, n.file_name, n.path_org,
+                   COALESCE(n.path_session, ns.session), n.path_sha))
+        );
     END IF;
   END IF;
 
@@ -11321,7 +11639,7 @@ ALTER FUNCTION "public"."expire_usage_credits"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."find_apikey_by_value"("key_value" "text") RETURNS SETOF "public"."apikeys"
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -15372,6 +15690,33 @@ $$;
 ALTER FUNCTION "public"."guard_apps_ownership_history"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."guard_channel_override_created_at"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  IF public.is_internal_request_role(public.current_request_role()) THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    NEW.created_at := pg_catalog.now();
+  ELSE
+    NEW.created_at := OLD.created_at;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."guard_channel_override_created_at"() OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."guard_channel_override_created_at"() IS 'Trigger: channel_permission_overrides.created_at is set by the database for client writes. Internal roles can still set it.';
+
+
+
 CREATE OR REPLACE FUNCTION "public"."guard_org_billing_columns"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -16390,7 +16735,7 @@ ALTER FUNCTION "public"."is_allowed_action_org_action"("orgid" "uuid", "actions"
 
 
 CREATE OR REPLACE FUNCTION "public"."is_allowed_capgkey"("apikey" "text", "keymode" "text"[]) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -16465,7 +16810,7 @@ COMMENT ON FUNCTION "public"."is_allowed_capgkey"("apikey" "text", "keymode" "te
 
 
 CREATE OR REPLACE FUNCTION "public"."is_allowed_capgkey"("apikey" "text", "keymode" "text"[], "appid" character varying) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -19468,6 +19813,27 @@ DECLARE
   v_new_role_priority integer;
   v_actor_id uuid;
 BEGIN
+  -- transfer_app cleanup: the app already moved and the transfer is authorized,
+  -- so bindings of orgs that do not own the app go away whatever the caller's
+  -- rank in those orgs. This runs before the org lock: transfer_app holds the
+  -- source and destination locks, and another one would break the lock order.
+  IF TG_OP = 'DELETE'
+    AND pg_catalog.current_setting('capgo.allow_owner_org_transfer', true) = 'true'
+    AND OLD.scope_type IN (
+      public.rbac_scope_app(),
+      public.rbac_scope_channel(),
+      public.rbac_scope_bundle()
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM public.apps
+      WHERE apps.id = OLD.app_id
+        AND apps.owner_org IS DISTINCT FROM OLD.org_id
+    )
+  THEN
+    RETURN OLD;
+  END IF;
+
   IF TG_OP = 'DELETE' THEN
     PERFORM public.lock_rbac_orgs(OLD.org_id);
   ELSIF TG_OP = 'INSERT' THEN
@@ -21635,7 +22001,7 @@ COMMENT ON FUNCTION "public"."rbac_caller_can_check_user_permission"("p_target_u
 
 
 CREATE OR REPLACE FUNCTION "public"."rbac_check_permission"("p_permission_key" "text", "p_org_id" "uuid" DEFAULT NULL::"uuid", "p_app_id" character varying DEFAULT NULL::character varying, "p_channel_id" bigint DEFAULT NULL::bigint) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -21663,7 +22029,7 @@ COMMENT ON FUNCTION "public"."rbac_check_permission"("p_permission_key" "text", 
 
 
 CREATE OR REPLACE FUNCTION "public"."rbac_check_permission_direct"("p_permission_key" "text", "p_user_id" "uuid", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint, "p_apikey" "text" DEFAULT NULL::"text") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -21926,7 +22292,7 @@ COMMENT ON FUNCTION "public"."rbac_check_permission_no_password_policy"("p_permi
 
 
 CREATE OR REPLACE FUNCTION "public"."rbac_check_permission_request"("p_permission_key" "text", "p_org_id" "uuid" DEFAULT NULL::"uuid", "p_app_id" character varying DEFAULT NULL::character varying, "p_channel_id" bigint DEFAULT NULL::bigint) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -27327,6 +27693,9 @@ CREATE OR REPLACE FUNCTION "public"."transfer_app"("p_app_id" character varying,
     AS $$
 DECLARE
     v_old_org_id uuid;
+    v_prelock_old_org_id uuid;
+    v_app_uuid uuid;
+    v_prelock_app_uuid uuid;
     v_user_id uuid;
     v_last_transfer jsonb;
     v_last_transfer_date timestamp;
@@ -27337,17 +27706,10 @@ DECLARE
     v_new_org_id_key constant text := 'new_org_id';
     v_uid_key constant text := 'uid';
 BEGIN
-  -- Lock the app before reading its owner and last transfer: a concurrent
-  -- transfer then waits, and this one checks permissions and the cooldown
-  -- against the committed owner (else A->B and A->C could both pass and
-  -- record A->C, attributing B's storage hours to A). A running storage
-  -- refresh of the owner holds a share lock on the app until it commits, so
-  -- the transfer time, taken after this lock, follows every hour it wrote.
-  SELECT owner_org, transfer_history[array_length(transfer_history, 1)]
-  INTO v_old_org_id, v_last_transfer
+  SELECT owner_org, transfer_history[array_length(transfer_history, 1)], apps.id
+  INTO v_old_org_id, v_last_transfer, v_app_uuid
   FROM public.apps
-  WHERE app_id = p_app_id
-  FOR UPDATE;
+  WHERE app_id = p_app_id;
 
   IF v_old_org_id IS NULL THEN
     RAISE EXCEPTION '%', v_transfer_error;
@@ -27399,6 +27761,90 @@ BEGIN
     RAISE EXCEPTION '%', v_transfer_error;
   END IF;
 
+  -- Authorized same-org calls are a no-op, even during the cooldown.
+  IF v_old_org_id = p_new_org_id THEN
+    RETURN;
+  END IF;
+
+  IF v_last_transfer IS NOT NULL THEN
+    v_last_transfer_date := (v_last_transfer->>'transferred_at')::timestamp;
+    IF v_last_transfer_date + interval '32 days' > now() THEN
+      RAISE EXCEPTION
+          'Cannot transfer app. Must wait at least 32 days '
+          'between transfers. Last transfer was on %',
+          v_last_transfer_date;
+    END IF;
+  END IF;
+
+  v_prelock_old_org_id := v_old_org_id;
+  v_prelock_app_uuid := v_app_uuid;
+
+  PERFORM public.lock_rbac_orgs(v_old_org_id, p_new_org_id);
+
+  -- Lock the app before mutating owner and transfer_history: a concurrent
+  -- transfer then waits, and this one checks the cooldown against the
+  -- committed owner. The org locks above serialize with role_bindings
+  -- writes that take the same locks before row locks.
+  SELECT owner_org, transfer_history[array_length(transfer_history, 1)], apps.id
+  INTO v_old_org_id, v_last_transfer, v_app_uuid
+  FROM public.apps
+  WHERE app_id = p_app_id
+  FOR UPDATE;
+
+  IF v_old_org_id IS NULL THEN
+    RAISE EXCEPTION '%', v_transfer_error;
+  END IF;
+
+  -- app_id can be used again after an app is deleted, and the new app gets a new
+  -- apps.id. If it was recreated while this transfer waited, it is another app.
+  IF v_app_uuid IS DISTINCT FROM v_prelock_app_uuid THEN
+    RAISE EXCEPTION '%', v_transfer_error;
+  END IF;
+
+  IF v_old_org_id = p_new_org_id THEN
+    RETURN;
+  END IF;
+
+  IF v_old_org_id IS DISTINCT FROM v_prelock_old_org_id THEN
+    RAISE EXCEPTION '%', v_transfer_error;
+  END IF;
+
+  IF NOT public.rbac_check_permission(
+      public.rbac_perm_app_transfer(),
+      v_old_org_id,
+      p_app_id,
+      NULL::bigint
+  ) THEN
+    PERFORM public.pg_log(
+      'deny: TRANSFER_OLD_ORG_RIGHTS',
+      jsonb_build_object(
+        v_app_id_key, p_app_id,
+        v_old_org_id_key, v_old_org_id,
+        v_new_org_id_key, p_new_org_id,
+        v_uid_key, v_user_id
+      )
+    );
+    RAISE EXCEPTION '%', v_transfer_error;
+  END IF;
+
+  IF NOT public.rbac_check_permission(
+      public.rbac_perm_app_transfer(),
+      p_new_org_id,
+      NULL::character varying,
+      NULL::bigint
+  ) THEN
+    PERFORM public.pg_log(
+      'deny: TRANSFER_NEW_ORG_RIGHTS',
+      jsonb_build_object(
+        v_app_id_key, p_app_id,
+        v_old_org_id_key, v_old_org_id,
+        v_new_org_id_key, p_new_org_id,
+        v_uid_key, v_user_id
+      )
+    );
+    RAISE EXCEPTION '%', v_transfer_error;
+  END IF;
+
   IF v_last_transfer IS NOT NULL THEN
     v_last_transfer_date := (v_last_transfer->>'transferred_at')::timestamp;
     IF v_last_transfer_date + interval '32 days' > now() THEN
@@ -27410,7 +27856,6 @@ BEGIN
   END IF;
 
   BEGIN
-    -- Allow the guarded owner_org cascade only inside the approved transfer path.
     PERFORM set_config('capgo.allow_owner_org_transfer', 'true', true);
 
     -- Storage is billed per owner up to transferred_at: taken after the lock
@@ -27441,6 +27886,55 @@ BEGIN
     UPDATE public.channel_devices
     SET owner_org = p_new_org_id
     WHERE app_id = p_app_id;
+
+    -- Override and role_bindings writes from API clients take the owner org
+    -- lock held here (see channel_override_principal_allowed_for_org and
+    -- channel_owner_unchanged_for_org), then check the owner again. So a write
+    -- either committed before this transfer got the lock and is covered by the
+    -- deletes below, or it waits for this transfer and changes nothing.
+    -- role_bindings cleanup drops every app-scoped row whose org_id is not the
+    -- new owner, including bindings left by earlier owners.
+    -- FOR UPDATE waits for in-flight foreign key checks on these channels. Two
+    -- sessions that wait on each other's row locks deadlock. So can a session
+    -- that holds a row lock while it waits for the org lock held here: an app
+    -- delete locks the app row before its cascade needs the org lock, and a
+    -- direct role_bindings UPDATE or DELETE locks the row before its trigger
+    -- does. API key locks are another pair: on a direct role_bindings write for
+    -- an API key, lock_rbac_apikey_principal_on_binding takes the key lock before
+    -- the org lock trigger runs, while this function holds the org locks and takes
+    -- key locks through that trigger in the delete below. In each case
+    -- PostgreSQL aborts one side and that caller may retry.
+    PERFORM channels.id
+    FROM public.channels AS channels
+    WHERE channels.app_id = p_app_id
+    ORDER BY channels.id
+    FOR UPDATE;
+
+    -- Every allow goes away, and so does every override of a principal outside
+    -- the new owner org. Denies of new-owner principals (users, groups and API
+    -- keys) stay, since removing one would widen access. The backfills of
+    -- already transferred apps keep the same denies.
+    DELETE FROM public.channel_permission_overrides AS overrides
+    USING public.channels AS channels
+    WHERE overrides.channel_id = channels.id
+      AND channels.app_id = p_app_id
+      AND (
+        overrides.is_allowed
+        OR NOT rbac_internal.channel_override_principal_in_org(
+          overrides.principal_type,
+          overrides.principal_id,
+          p_new_org_id
+        )
+      );
+
+    DELETE FROM public.role_bindings AS bindings
+    WHERE bindings.app_id = v_app_uuid
+      AND bindings.org_id IS DISTINCT FROM p_new_org_id
+      AND bindings.scope_type IN (
+        public.rbac_scope_app(),
+        public.rbac_scope_channel(),
+        public.rbac_scope_bundle()
+      );
 
     UPDATE public.channels
     SET owner_org = p_new_org_id
@@ -29184,6 +29678,79 @@ COMMENT ON FUNCTION "rbac_internal"."assert_invite_role_update_permission"("p_or
 
 
 
+CREATE OR REPLACE FUNCTION "rbac_internal"."channel_override_delete_allowed"("p_channel_id" bigint) RETURNS boolean
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_owner_org uuid;
+  v_app_id character varying;
+BEGIN
+  SELECT apps.owner_org, apps.app_id
+  INTO v_owner_org, v_app_id
+  FROM public.channels
+  INNER JOIN public.apps ON apps.app_id = channels.app_id
+  WHERE channels.id = p_channel_id;
+
+  IF v_owner_org IS NULL OR NOT public.rbac_check_permission(
+    public.rbac_perm_app_update_user_roles(),
+    v_owner_org,
+    v_app_id,
+    NULL::bigint
+  ) THEN
+    RETURN false;
+  END IF;
+
+  IF NOT rbac_internal.channel_owner_unchanged_for_org(p_channel_id, v_owner_org) THEN
+    RETURN false;
+  END IF;
+
+  RETURN public.rbac_check_permission(
+    public.rbac_perm_app_update_user_roles(),
+    v_owner_org,
+    v_app_id,
+    NULL::bigint
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "rbac_internal"."channel_override_delete_allowed"("p_channel_id" bigint) OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "rbac_internal"."channel_override_delete_allowed"("p_channel_id" bigint) IS 'RLS helper for channel_permission_overrides DELETE USING: caller permission, then the owner org and caller permission checks under the org lock. No principal check, so overrides of principals outside the org can be deleted. SECURITY INVOKER so apps/channels RLS still applies to the caller.';
+
+
+
+CREATE OR REPLACE FUNCTION "rbac_internal"."channel_override_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint, "p_org_id" "uuid") RETURNS boolean
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  PERFORM public.lock_rbac_orgs(p_org_id);
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.channels
+    INNER JOIN public.apps ON apps.app_id = channels.app_id
+    WHERE channels.id = p_channel_id
+      AND apps.owner_org = p_org_id
+  ) AND rbac_internal.channel_override_principal_in_org(
+    p_principal_type,
+    p_principal_id,
+    p_org_id
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "rbac_internal"."channel_override_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint, "p_org_id" "uuid") OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "rbac_internal"."channel_override_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint, "p_org_id" "uuid") IS 'RLS helper: under lock_rbac_orgs, the org still owns the channel app and the principal belongs to the org. Serializes channel_permission_overrides writes with transfer_app.';
+
+
+
 CREATE OR REPLACE FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") RETURNS boolean
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -29200,6 +29767,86 @@ ALTER FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_
 
 
 COMMENT ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") IS 'RLS helper: delegates to rbac_principal_has_org_binding (any scope binding, group membership, or group in org). Called from channel_permission_overrides INSERT/UPDATE policies and cleanup DELETE (once per written row, authenticated only). SECURITY DEFINER so app-scoped admins are not blocked by groups/role_bindings SELECT RLS. Lives in rbac_internal (not PostgREST-exposed).';
+
+
+
+CREATE OR REPLACE FUNCTION "rbac_internal"."channel_override_write_allowed"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint) RETURNS boolean
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_owner_org uuid;
+  v_app_id character varying;
+BEGIN
+  SELECT apps.owner_org, apps.app_id
+  INTO v_owner_org, v_app_id
+  FROM public.channels
+  INNER JOIN public.apps ON apps.app_id = channels.app_id
+  WHERE channels.id = p_channel_id;
+
+  IF v_owner_org IS NULL OR NOT public.rbac_check_permission(
+    public.rbac_perm_app_update_user_roles(),
+    v_owner_org,
+    v_app_id,
+    NULL::bigint
+  ) THEN
+    RETURN false;
+  END IF;
+
+  IF NOT rbac_internal.channel_override_principal_allowed_for_org(
+    p_principal_type,
+    p_principal_id,
+    p_channel_id,
+    v_owner_org
+  ) THEN
+    RETURN false;
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.channels
+    INNER JOIN public.apps ON apps.app_id = channels.app_id
+    WHERE channels.id = p_channel_id
+      AND public.rbac_check_permission(
+        public.rbac_perm_app_update_user_roles(),
+        apps.owner_org,
+        apps.app_id,
+        NULL::bigint
+      )
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "rbac_internal"."channel_override_write_allowed"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint) OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "rbac_internal"."channel_override_write_allowed"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint) IS 'RLS helper for channel_permission_overrides INSERT WITH CHECK and UPDATE USING/WITH CHECK: caller permission, then the owner org, principal and caller permission checks under the org lock. SECURITY INVOKER so apps/channels RLS still applies to the caller.';
+
+
+
+CREATE OR REPLACE FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_channel_id" bigint, "p_org_id" "uuid") RETURNS boolean
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  PERFORM public.lock_rbac_orgs(p_org_id);
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.channels
+    INNER JOIN public.apps ON apps.app_id = channels.app_id
+    WHERE channels.id = p_channel_id
+      AND apps.owner_org = p_org_id
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_channel_id" bigint, "p_org_id" "uuid") OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_channel_id" bigint, "p_org_id" "uuid") IS 'RLS helper: under lock_rbac_orgs, the org still owns the channel app. Serializes channel_permission_overrides deletes with transfer_app.';
 
 
 
@@ -35442,6 +36089,11 @@ CREATE INDEX "idx_capgo_credits_steps_org_id" ON "public"."capgo_credits_steps" 
 
 
 
+CREATE INDEX "idx_channel_devices_app_normalized_device_id" ON "public"."channel_devices" USING "btree" ("app_id", "lower"("btrim"("device_id", ' 	
+'::"text")));
+
+
+
 CREATE INDEX "idx_channel_devices_owner_org" ON "public"."channel_devices" USING "btree" ("owner_org");
 
 
@@ -35523,6 +36175,10 @@ CREATE INDEX "idx_devices_app_id_install_source" ON "public"."devices" USING "bt
 
 
 CREATE INDEX "idx_devices_app_id_plugin_version_production" ON "public"."devices" USING "btree" ("app_id", "plugin_version") WHERE (("is_prod" IS TRUE) AND ("is_emulator" IS NOT TRUE));
+
+
+
+CREATE INDEX "idx_devices_app_onboarding_signals_updated_at" ON "public"."devices" USING "btree" ("app_id", "updated_at" DESC) WHERE (("install_source" IS NOT NULL) OR (("is_prod" IS TRUE) AND ("is_emulator" IS NOT TRUE)));
 
 
 
@@ -36294,6 +36950,10 @@ CREATE OR REPLACE TRIGGER "guard_apps_ownership_history" BEFORE INSERT OR UPDATE
 
 
 
+CREATE OR REPLACE TRIGGER "guard_channel_override_created_at" BEFORE INSERT OR UPDATE OF "created_at" ON "public"."channel_permission_overrides" FOR EACH ROW EXECUTE FUNCTION "public"."guard_channel_override_created_at"();
+
+
+
 CREATE OR REPLACE TRIGGER "guard_org_billing_columns" BEFORE UPDATE OF "customer_id", "has_usage_credits", "auto_top_up_enabled", "auto_top_up_threshold", "auto_top_up_monthly_limit", "auto_top_up_last_attempt_at" ON "public"."orgs" FOR EACH ROW EXECUTE FUNCTION "public"."guard_org_billing_columns"();
 
 
@@ -36591,10 +37251,6 @@ CREATE OR REPLACE TRIGGER "plugin_state_sync_channels_upd" AFTER UPDATE ON "publ
 
 
 CREATE OR REPLACE TRIGGER "plugin_state_sync_delta_files_del" AFTER DELETE ON "public"."delta_files" REFERENCING OLD TABLE AS "old_rows" FOR EACH STATEMENT EXECUTE FUNCTION "public"."enqueue_plugin_state_sync"();
-
-
-
-CREATE OR REPLACE TRIGGER "plugin_state_sync_delta_files_ins" AFTER INSERT ON "public"."delta_files" REFERENCING NEW TABLE AS "new_rows" FOR EACH STATEMENT EXECUTE FUNCTION "public"."enqueue_plugin_state_sync"();
 
 
 
@@ -37712,15 +38368,15 @@ CREATE POLICY "Allow RBAC apps update" ON "public"."apps" FOR UPDATE TO "anon", 
 
 
 
-CREATE POLICY "Allow RBAC channel_devices delete" ON "public"."channel_devices" FOR DELETE TO "anon", "authenticated" USING ("public"."rbac_check_permission_request"("public"."rbac_perm_channel_manage_forced_devices"(), "owner_org", "app_id", "channel_id"));
+CREATE POLICY "Allow RBAC channel_devices delete" ON "public"."channel_devices" FOR DELETE TO "anon", "authenticated" USING ((((((("channel_id")::"text" || '|'::"text") || ("owner_org")::"text") || '|'::"text") || ("app_id")::"text") = ANY (COALESCE(( SELECT "public"."channel_forced_devices_manageable_scopes"() AS "channel_forced_devices_manageable_scopes"), '{}'::"text"[]))));
 
 
 
-CREATE POLICY "Allow RBAC channel_devices insert" ON "public"."channel_devices" FOR INSERT TO "anon", "authenticated" WITH CHECK ("public"."rbac_check_permission_request"("public"."rbac_perm_channel_manage_forced_devices"(), "owner_org", "app_id", "channel_id"));
+CREATE POLICY "Allow RBAC channel_devices insert" ON "public"."channel_devices" FOR INSERT TO "anon", "authenticated" WITH CHECK ((((((("channel_id")::"text" || '|'::"text") || ("owner_org")::"text") || '|'::"text") || ("app_id")::"text") = ANY (COALESCE(( SELECT "public"."channel_forced_devices_manageable_scopes"() AS "channel_forced_devices_manageable_scopes"), '{}'::"text"[]))));
 
 
 
-CREATE POLICY "Allow RBAC channel_devices update" ON "public"."channel_devices" FOR UPDATE TO "anon", "authenticated" USING ("public"."rbac_check_permission_request"("public"."rbac_perm_channel_manage_forced_devices"(), "owner_org", "app_id", "channel_id")) WITH CHECK ("public"."rbac_check_permission_request"("public"."rbac_perm_channel_manage_forced_devices"(), "owner_org", "app_id", "channel_id"));
+CREATE POLICY "Allow RBAC channel_devices update" ON "public"."channel_devices" FOR UPDATE TO "anon", "authenticated" USING ((((((("channel_id")::"text" || '|'::"text") || ("owner_org")::"text") || '|'::"text") || ("app_id")::"text") = ANY (COALESCE(( SELECT "public"."channel_forced_devices_manageable_scopes"() AS "channel_forced_devices_manageable_scopes"), '{}'::"text"[])))) WITH CHECK ((((((("channel_id")::"text" || '|'::"text") || ("owner_org")::"text") || '|'::"text") || ("app_id")::"text") = ANY (COALESCE(( SELECT "public"."channel_forced_devices_manageable_scopes"() AS "channel_forced_devices_manageable_scopes"), '{}'::"text"[]))));
 
 
 
@@ -38513,10 +39169,7 @@ ALTER TABLE "public"."channel_devices" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."channel_permission_overrides" ENABLE ROW LEVEL SECURITY;
 
 
-CREATE POLICY "channel_permission_overrides_admin_delete" ON "public"."channel_permission_overrides" FOR DELETE TO "authenticated" USING ((EXISTS ( SELECT 1
-   FROM ("public"."channels"
-     JOIN "public"."apps" ON ((("channels"."app_id")::"text" = ("apps"."app_id")::"text")))
-  WHERE (("channels"."id" = "channel_permission_overrides"."channel_id") AND "public"."rbac_check_permission"("public"."rbac_perm_app_update_user_roles"(), "apps"."owner_org", "apps"."app_id", NULL::bigint)))));
+CREATE POLICY "channel_permission_overrides_admin_delete" ON "public"."channel_permission_overrides" FOR DELETE TO "authenticated" USING ("rbac_internal"."channel_override_delete_allowed"("channel_id"));
 
 
 
@@ -38524,10 +39177,7 @@ COMMENT ON POLICY "channel_permission_overrides_admin_delete" ON "public"."chann
 
 
 
-CREATE POLICY "channel_permission_overrides_admin_insert" ON "public"."channel_permission_overrides" FOR INSERT TO "authenticated" WITH CHECK ((EXISTS ( SELECT 1
-   FROM ("public"."channels"
-     JOIN "public"."apps" ON ((("channels"."app_id")::"text" = ("apps"."app_id")::"text")))
-  WHERE (("channels"."id" = "channel_permission_overrides"."channel_id") AND "public"."rbac_check_permission"("public"."rbac_perm_app_update_user_roles"(), "apps"."owner_org", "apps"."app_id", NULL::bigint) AND "rbac_internal"."channel_override_principal_in_org"("channel_permission_overrides"."principal_type", "channel_permission_overrides"."principal_id", "apps"."owner_org")))));
+CREATE POLICY "channel_permission_overrides_admin_insert" ON "public"."channel_permission_overrides" FOR INSERT TO "authenticated" WITH CHECK ("rbac_internal"."channel_override_write_allowed"("principal_type", "principal_id", "channel_id"));
 
 
 
@@ -38539,13 +39189,7 @@ CREATE POLICY "channel_permission_overrides_admin_select" ON "public"."channel_p
 
 
 
-CREATE POLICY "channel_permission_overrides_admin_update" ON "public"."channel_permission_overrides" FOR UPDATE TO "authenticated" USING ((EXISTS ( SELECT 1
-   FROM ("public"."channels"
-     JOIN "public"."apps" ON ((("channels"."app_id")::"text" = ("apps"."app_id")::"text")))
-  WHERE (("channels"."id" = "channel_permission_overrides"."channel_id") AND "public"."rbac_check_permission"("public"."rbac_perm_app_update_user_roles"(), "apps"."owner_org", "apps"."app_id", NULL::bigint) AND "rbac_internal"."channel_override_principal_in_org"("channel_permission_overrides"."principal_type", "channel_permission_overrides"."principal_id", "apps"."owner_org"))))) WITH CHECK ((EXISTS ( SELECT 1
-   FROM ("public"."channels"
-     JOIN "public"."apps" ON ((("channels"."app_id")::"text" = ("apps"."app_id")::"text")))
-  WHERE (("channels"."id" = "channel_permission_overrides"."channel_id") AND "public"."rbac_check_permission"("public"."rbac_perm_app_update_user_roles"(), "apps"."owner_org", "apps"."app_id", NULL::bigint) AND "rbac_internal"."channel_override_principal_in_org"("channel_permission_overrides"."principal_type", "channel_permission_overrides"."principal_id", "apps"."owner_org")))));
+CREATE POLICY "channel_permission_overrides_admin_update" ON "public"."channel_permission_overrides" FOR UPDATE TO "authenticated" USING ("rbac_internal"."channel_override_write_allowed"("principal_type", "principal_id", "channel_id")) WITH CHECK ("rbac_internal"."channel_override_write_allowed"("principal_type", "principal_id", "channel_id"));
 
 
 
@@ -39407,6 +40051,13 @@ GRANT ALL ON FUNCTION "public"."channel_forced_devices_denied_channel_ids"() TO 
 
 
 
+REVOKE ALL ON FUNCTION "public"."channel_forced_devices_manageable_scopes"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."channel_forced_devices_manageable_scopes"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."channel_forced_devices_manageable_scopes"() TO "anon";
+GRANT ALL ON FUNCTION "public"."channel_forced_devices_manageable_scopes"() TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."channel_forced_devices_readable_channel_ids"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."channel_forced_devices_readable_channel_ids"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."channel_forced_devices_readable_channel_ids"() TO "anon";
@@ -39868,6 +40519,11 @@ GRANT ALL ON FUNCTION "public"."delta_files_compact"("p_batch_size" integer) TO 
 
 
 REVOKE ALL ON FUNCTION "public"."delta_files_compact_on_insert"() FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "public"."delta_files_compact_on_insert_enabled"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_files_compact_on_insert_enabled"() TO "service_role";
 
 
 
@@ -40676,6 +41332,11 @@ GRANT ALL ON FUNCTION "public"."guard_app_versions_created_at"() TO "service_rol
 
 REVOKE ALL ON FUNCTION "public"."guard_apps_ownership_history"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."guard_apps_ownership_history"() TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."guard_channel_override_created_at"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."guard_channel_override_created_at"() TO "service_role";
 
 
 
@@ -42669,9 +43330,33 @@ GRANT ALL ON FUNCTION "rbac_internal"."assert_invite_role_update_permission"("p_
 
 
 
+REVOKE ALL ON FUNCTION "rbac_internal"."channel_override_delete_allowed"("p_channel_id" bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION "rbac_internal"."channel_override_delete_allowed"("p_channel_id" bigint) TO "authenticated";
+GRANT ALL ON FUNCTION "rbac_internal"."channel_override_delete_allowed"("p_channel_id" bigint) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "rbac_internal"."channel_override_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint, "p_org_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "rbac_internal"."channel_override_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint, "p_org_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "rbac_internal"."channel_override_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint, "p_org_id" "uuid") TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "rbac_internal"."channel_override_write_allowed"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION "rbac_internal"."channel_override_write_allowed"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint) TO "authenticated";
+GRANT ALL ON FUNCTION "rbac_internal"."channel_override_write_allowed"("p_principal_type" "text", "p_principal_id" "uuid", "p_channel_id" bigint) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_channel_id" bigint, "p_org_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_channel_id" bigint, "p_org_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_channel_id" bigint, "p_org_id" "uuid") TO "service_role";
 
 
 

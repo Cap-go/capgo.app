@@ -5824,6 +5824,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number[]
       }
+      channel_forced_devices_manageable_scopes: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       channel_forced_devices_readable_channel_ids: {
         Args: Record<PropertyKey, never>
         Returns: number[]
@@ -6123,6 +6127,10 @@ export type Database = {
         Returns: string
       }
       delta_files_compact: { Args: { p_batch_size?: number }; Returns: number }
+      delta_files_compact_on_insert_enabled: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       delta_gc_begin_delete: {
         Args: { p_app_id: string; p_lease_ms?: number; p_paths: string[] }
         Returns: string[]
