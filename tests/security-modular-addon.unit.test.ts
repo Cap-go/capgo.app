@@ -262,7 +262,9 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(offer().querySelector('[role="alert"], [role="status"]')).toBeNull()
     expect(offer().textContent).not.toContain('modular-addons-request-error-toast')
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
-    expect(mocks.toastError).toHaveBeenCalledWith('modular-addons-request-error-toast')
+    expect(mocks.toastError).toHaveBeenCalledWith('modular-addons-request-error-toast', expect.objectContaining({
+      action: expect.objectContaining({ label: 'retry' }),
+    }))
 
     host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-support"]')!.click()
     expect(mocks.openSupport).toHaveBeenCalledTimes(1)
@@ -277,7 +279,10 @@ describe('Security.vue modular SSO add-on experiment', () => {
     expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
     expect(host.querySelector('[data-test="security-sso-modular-addon-support"]')?.textContent).toContain('modular-addons-chat-support')
     expect(offer().textContent).not.toContain('modular-addons-request-toast')
-    expect(mocks.toastSuccess).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('modular-addons-request-toast', expect.objectContaining({
+      description: expect.stringContaining('$99'),
+      action: expect.objectContaining({ label: 'modular-addons-chat-support' }),
+    }))
     expect(mocks.sendEventWithStatus).toHaveBeenLastCalledWith({
       channel: 'billing',
       event: 'pricing_addon_enable_requested',
@@ -297,6 +302,27 @@ describe('Security.vue modular SSO add-on experiment', () => {
         variant: 'modular_addons',
       },
     })
+  })
+
+  it('never resends a failed add-on request for another organization from its toast', async () => {
+    routeState.query.pricing_exp = 'modular_addons'
+    mocks.sendEventWithStatus.mockResolvedValue(false)
+    const host = mountSecurityPage()
+    await flushUi()
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
+    await flushUi()
+    const retryFromToast = async () => {
+      (mocks.toastError.mock.lastCall as [string, { action: { onClick: () => void } }])[1].action.onClick()
+      await flushUi()
+    }
+    await retryFromToast()
+    expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(2)
+
+    currentOrganization.value = { gid: 'org-security-2' }
+    await flushUi()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).not.toBeNull()
+    await retryFromToast()
+    expect(mocks.sendEventWithStatus).toHaveBeenCalledTimes(2)
   })
 
   it('ignores an add-on request sent before switching to another organization and back', async () => {

@@ -537,7 +537,30 @@ describe('ModularAddonsCard', () => {
     expect(card.find('modular-addons-final-total')?.textContent).toContain('$99')
     expect(card.find('modular-addons-submit')?.textContent).toContain('modular-addons-enable-cta')
     expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(false)
-    expect(delivered ? toastSuccessMock : toastErrorMock).toHaveBeenCalledOnce()
+    if (delivered)
+      expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast', expect.objectContaining({ description: expect.stringContaining('$990') }))
+    else
+      expect(toastErrorMock).toHaveBeenCalledWith('modular-addons-request-error-toast', undefined)
+    card.unmount()
+  })
+
+  it('retries from the toast only while its failed request is still on screen', async () => {
+    sendEventWithStatusMock.mockResolvedValue(false)
+    const card = await mountCard()
+    await card.selectSso()
+    await card.submit()
+    const retryFromToast = async () => {
+      (toastErrorMock.mock.lastCall as unknown as [string, { action: { onClick: () => void } }])[1].action.onClick()
+      await flushPromises()
+    }
+    await retryFromToast()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+
+    card.orgId.value = 'org-other'
+    await flushPromises()
+    await card.selectSso()
+    await retryFromToast()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
     card.unmount()
   })
 
@@ -624,7 +647,10 @@ describe('ModularAddonsCard', () => {
     await flushPromises()
 
     expect(root.querySelector('[data-test="modular-addons-requested"]')).not.toBeNull()
-    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast', expect.objectContaining({
+      description: expect.stringContaining('$149'),
+      action: expect.objectContaining({ label: 'modular-addons-chat-support' }),
+    }))
     expect(sendEventWithStatusMock).toHaveBeenLastCalledWith({
       channel: 'billing',
       event: 'pricing_addon_enable_requested',
@@ -678,7 +704,9 @@ describe('ModularAddonsCard', () => {
     const submit = () => root.querySelector<HTMLButtonElement>('[data-test="modular-addons-submit"]')
     expect(root.querySelector('[data-test="modular-addons-requested"]')).toBeNull()
     expect(toastSuccessMock).not.toHaveBeenCalled()
-    expect(toastErrorMock).toHaveBeenCalledWith('modular-addons-request-error-toast')
+    expect(toastErrorMock).toHaveBeenCalledWith('modular-addons-request-error-toast', expect.objectContaining({
+      action: expect.objectContaining({ label: 'retry' }),
+    }))
     // The toast is the only feedback: no alert box repeats its message.
     expect(root.querySelector('[role="alert"], [role="status"]')).toBeNull()
     expect(root.textContent).not.toContain('modular-addons-request-error-toast')
@@ -692,7 +720,10 @@ describe('ModularAddonsCard', () => {
     await flushPromises()
 
     expect(root.querySelector('[data-test="modular-addons-requested"]')).not.toBeNull()
-    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast', expect.objectContaining({
+      description: expect.stringContaining('$99'),
+      action: expect.objectContaining({ label: 'modular-addons-chat-support' }),
+    }))
     expect(root.textContent).not.toContain('modular-addons-request-toast')
     expect(submit()).toBeNull()
 

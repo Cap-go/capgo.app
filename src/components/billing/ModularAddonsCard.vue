@@ -22,6 +22,12 @@ import {
   MODULAR_ADDONS,
 } from '~/utils/modularAddonsCatalog'
 
+interface AddonRequest {
+  addons: ModularAddonKey[]
+  quote: ModularAddonsQuote
+  billingInterval: ModularAddonBillingInterval
+}
+
 const props = withDefaults(defineProps<{
   orgId: string
   currentPlanName?: string | null
@@ -44,11 +50,7 @@ const billingInterval = ref<ModularAddonBillingInterval>(props.initialInterval)
 const selectedKeys = ref<ModularAddonKey[]>([])
 const submitting = ref(false)
 /** Exactly what the API acknowledged, so the confirmation never drifts from the recorded request. */
-const acknowledgedRequest = ref<{
-  addons: ModularAddonKey[]
-  quote: ModularAddonsQuote
-  billingInterval: ModularAddonBillingInterval
-} | null>(null)
+const acknowledgedRequest = ref<AddonRequest | null>(null)
 const submitError = ref(false)
 // Bumped on organization change: comparing ids alone accepts a stale completion after A -> B -> A.
 let requestGeneration = 0
@@ -126,15 +128,12 @@ const savingsLabel = computed(() => {
   return t('modular-addons-savings-monthly', { amount: formatUsd(quote.value.savingsMonthlyUsd) })
 })
 
-const acknowledgedSummary = computed(() => {
-  const request = acknowledgedRequest.value
-  if (!request)
-    return ''
+function requestSummary(request: AddonRequest): string {
   return t('modular-addons-selected-summary', {
     addons: request.addons.map(key => t(getModularAddonByKey(key).nameKey)).join(', '),
     total: finalTotal(request.quote, request.billingInterval),
   })
-})
+}
 
 function isSelected(key: ModularAddonKey): boolean {
   return selectedKeySet.value.has(key)
@@ -201,21 +200,34 @@ async function requestEnableAddons() {
     // controls belong to the interval now on screen.
     const intervalUnchanged = billingInterval.value === requestedInterval
     if (result === 'delivered') {
-      if (intervalUnchanged) {
-        acknowledgedRequest.value = {
-          addons: requestedAddons,
-          quote: requestedQuote,
-          billingInterval: requestedInterval,
-        }
-      }
-      toast.success(t('modular-addons-request-toast'))
+      const request = { addons: requestedAddons, quote: requestedQuote, billingInterval: requestedInterval }
+      if (intervalUnchanged)
+        acknowledgedRequest.value = request
+      toast.success(t('modular-addons-request-toast'), {
+        description: requestSummary(request),
+        action: {
+          label: t('modular-addons-chat-support'),
+          onClick: () => openSupport(),
+        },
+      })
     }
     else if (result === 'denied') {
       emit('billingAccessRequired')
     }
     else {
       submitError.value = intervalUnchanged
-      toast.error(t('modular-addons-request-error-toast'))
+      toast.error(t('modular-addons-request-error-toast'), intervalUnchanged
+        ? {
+            action: {
+              label: t('retry'),
+              onClick: () => {
+                // The toast outlives the failed request: do nothing once it was replaced.
+                if (submitError.value && isCurrentOrg())
+                  void requestEnableAddons()
+              },
+            },
+          }
+        : undefined)
     }
   }
   finally {
@@ -237,7 +249,7 @@ async function requestEnableAddons() {
       help-test-prefix="modular-addons"
     >
       <template #badges>
-        <span class="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-200">
+        <span class="d-badge d-badge-sm border-0 bg-blue-50 font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-200">
           {{ t('modular-addons-early-access-badge') }}
         </span>
       </template>
@@ -257,7 +269,7 @@ async function requestEnableAddons() {
           <template #tab-badge="{ tab }">
             <span
               v-if="tab.badge"
-              class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+              class="d-badge d-badge-xs border-0 bg-emerald-100 font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
             >
               {{ t(tab.badge) }}
             </span>
@@ -298,7 +310,7 @@ async function requestEnableAddons() {
           <template #after-help>
             <span
               v-if="isSelected(addon.key) && appliedBundleCoveredSet.has(addon.key)"
-              class="mt-1.5 inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+              class="d-badge d-badge-xs mt-1.5 border-0 bg-emerald-100 font-medium text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
             >
               {{ t('modular-addons-covered-by-bundle') }}
             </span>
@@ -314,7 +326,7 @@ async function requestEnableAddons() {
     >
       <div class="min-w-0">
         <p v-if="acknowledgedRequest" data-test="modular-addons-requested" class="text-sm font-medium text-slate-900 dark:text-white">
-          {{ acknowledgedSummary }}
+          {{ requestSummary(acknowledgedRequest) }}
         </p>
         <p v-else-if="selectedKeys.length === 0" class="text-sm text-slate-600 dark:text-slate-300">
           {{ t('modular-addons-empty-prompt') }}
@@ -341,7 +353,7 @@ async function requestEnableAddons() {
           <div v-if="appliedBundleDefinition" class="mt-1.5 flex flex-wrap items-center gap-2">
             <span
               data-test="modular-addons-bundle-badge"
-              class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+              class="d-badge d-badge-sm h-auto border-0 bg-emerald-100 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
             >
               {{ t('modular-addons-bundle-applied-badge', { bundle: t(appliedBundleDefinition.nameKey), savings: savingsLabel }) }}
             </span>
