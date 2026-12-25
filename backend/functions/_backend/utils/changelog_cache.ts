@@ -805,6 +805,32 @@ function usableBackoff<T>(location: CacheLocation, fallback: CachedEnvelope<T> |
   return fallback
 }
 
+async function reconcileRefresh<T>(
+  c: Context<MiddlewareKeyVariables>,
+  options: ChangelogCacheOptions<T>,
+  location: CacheLocation,
+  staleFallback: T | null,
+  state: {
+    observed: number
+    initialSlot: RefreshSlot | undefined
+    overlapping: RefreshSlot | undefined
+    readers: InitialReads | undefined
+    fallback: CachedEnvelope<T> | null
+  },
+): Promise<T> {
+  const { observed, initialSlot, overlapping, readers } = state
+  const latest = readers?.slot
+  const candidate = latest !== initialSlot ? latest : overlapping
+  const captured = candidate?.completed && await availableOutcome(c, location, candidate)
+  if (candidate && options.staleTtl && options.refresh) {
+    const replacement = replacementRefresh(location.key.url, candidate, captured)
+    if (replacement)
+      return coordinatedLoad(c, options, location, staleFallback, observed, replacement)
+  }
+  const fallback = usableBackoff(location, state.fallback)
+  return finishLookup(c, options, location, staleFallback, { observed, captured, overlapping, fallback })
+}
+
 async function finishLookup<T>(
   c: Context<MiddlewareKeyVariables>,
   options: ChangelogCacheOptions<T>,
@@ -903,15 +929,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     checkReleaseFailure()
     if (fallback && !fallback.backoff)
       return fallback.value
-    const latest = readers?.slot
-    const candidate = latest !== initialSlot ? latest : overlapping
-    const captured = candidate?.completed && await availableOutcome(c, location, candidate)
-    if (candidate && options.staleTtl && options.refresh) {
-      const replacement = replacementRefresh(key.url, candidate, captured)
-      if (replacement)
-        return coordinatedLoad(c, options, location, staleFallback, observed, replacement)
-    }
-    return finishLookup(c, options, location, staleFallback, { observed, captured, overlapping, fallback: usableBackoff(location, fallback) })
+    return reconcileRefresh(c, options, location, staleFallback, { observed, initialSlot, overlapping, readers, fallback })
   }
   let pending = pendingByRequest.get(c)
   if (!pending) {
