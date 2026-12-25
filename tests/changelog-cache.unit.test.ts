@@ -1410,7 +1410,7 @@ describe('shared changelog caching', () => {
     const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old').mockImplementationOnce(async () => {
       fetching.resolve()
       await reject.promise
-      throw new HTTPException(404)
+      throw new HTTPException(404, { cause: { error: 'changelog_repo_not_found' } })
     })
     isolated.get('/', async c => c.json(await cachedChangelog(c, {
       path: '/test/late-main', params: {}, persistent: true, ttl: 900, staleTtl: 3600,
@@ -1455,12 +1455,38 @@ describe('shared changelog caching', () => {
     }
     const successor = request()
     await fetching.promise
+    const captured = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let reader: Promise<Response> | Response | undefined
     if (order === 'before') {
       release.resolve()
       await vi.advanceTimersByTimeAsync(1)
+      if (layer === 'KV') {
+        const get = kv.get.getMockImplementation()!
+        kv.get.mockImplementationOnce(async key => {
+          const snapshot = await get(key)
+          captured.resolve()
+          await resume.promise
+          return snapshot
+        })
+      }
+      else {
+        const match = cache.match
+        vi.spyOn(cache, 'match').mockImplementationOnce(async key => {
+          const snapshot = await match(key)
+          captured.resolve()
+          await resume.promise
+          return snapshot
+        })
+      }
+      reader = request()
+      await captured.promise
     }
     reject.resolve()
     expect((await successor).status).toBe(404)
+    resume.resolve()
+    if (reader)
+      expect((await reader).status).toBe(404)
     release.resolve()
     await vi.advanceTimersByTimeAsync(1)
     expect(await (await request()).json()).toBe('fresh')

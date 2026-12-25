@@ -651,9 +651,18 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       initialReads.set(key.url, readers)
     }
     const initialSlot = readers?.slot
+    // A successful deletion clears the write marker, but cannot retract a
+    // snapshot already taken by an overlapping edge or KV read.
+    const checkReleaseFailure = () => {
+      const current = readers?.slot
+      const result = availableOutcome(current !== initialSlot ? current : overlapping)
+      if (options.staleTtl && result && 'failure' in result && result.failure.status === 404)
+        completedResult<T>(result)
+    }
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
+    checkReleaseFailure()
     const hit = isInvalidated(key.url) ? null : freshEdgeValue<T>(edge, options.strictExpiry)
     if (hit !== null)
       return isCachedEnvelope<T>(edge) ? options.preferCurrent?.(edge.freshUntil, hit) ?? hit : hit
@@ -665,12 +674,14 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     let staleFallback: T | null = null
     if (kv) {
       const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version, options.preferCurrent)
+      checkReleaseFailure()
       if (shared.hit !== null)
         return shared.hit
       if (!options.strictExpiry)
         staleFallback = shared.stale
     }
     const fallback = await readFreshBackoff(c, options, location)
+    checkReleaseFailure()
     const latest = readers?.slot
     const captured = availableOutcome(latest !== initialSlot ? latest : overlapping)
     return finishLookup(c, options, location, staleFallback, { observed, captured, overlapping, fallback })

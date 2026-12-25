@@ -239,6 +239,20 @@ async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSourc
   }
 }
 
+async function loadReleasePage(c: Context, source: ChangelogSource, page: number, useAuth: boolean, renewLease: () => void) {
+  const url = `https://api.github.com/repos/${source.owner ?? GITHUB_ORG}/${encodeURIComponent(source.repo)}/releases?per_page=${GITHUB_PAGE_SIZE}&page=${page}`
+  renewLease()
+  const attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth)
+  if (page !== 1 || (attempt.response && !isTransientGithubStatus(attempt.response.status)))
+    return attempt
+  // Retry only the initial page, preserving any fallback to anonymous reads.
+  if (attempt.response)
+    await cancelResponseBody(attempt.response)
+  await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
+  renewLease()
+  return fetchGithubReleasesPage(c, url, source, page, attempt.authenticated)
+}
+
 /** Read bounded release history, preserving partial results if later pages fail or hit a rate limit. */
 async function fetchReleasesFromGithub(c: Context, source: ChangelogSource, renewLease: () => void): Promise<ReleasesFetchResult> {
   const maxPages = (source.tagPrefix || source.monorepo) ? MAX_PAGES_SHARED_REPO : MAX_PAGES_SINGLE_REPO
@@ -247,19 +261,8 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource, rene
   let useAuth = !source.owner && Boolean(getEnv(c, 'GITHUB_TOKEN'))
   // Pages are read one by one on purpose: we stop at the first short page instead of firing every request.
   for (let page = 1; page <= maxPages; page++) {
-    const url = `https://api.github.com/repos/${source.owner ?? GITHUB_ORG}/${encodeURIComponent(source.repo)}/releases?per_page=${GITHUB_PAGE_SIZE}&page=${page}`
-    renewLease()
-    let attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: sequential pagination, see above
-    useAuth = attempt.authenticated
-    // Retry a single transient upstream blip on page 1 before failing the whole request.
-    if (!raw.length && (!attempt.response || isTransientGithubStatus(attempt.response.status))) {
-      await attempt.response?.body?.cancel().catch(() => {})
-      await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
-      renewLease()
-      attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: bounded single retry
-      useAuth = attempt.authenticated
-    }
-    const { response } = attempt
+    const { response, authenticated } = await loadReleasePage(c, source, page, useAuth, renewLease) // NOSONAR: sequential pagination, see above
+    useAuth = authenticated
     if (!response?.ok)
       return await handleGithubReleasesError(c, source, page, useAuth, response, raw)
     const pageItems: unknown = await response.json().catch(() => null)
