@@ -10,6 +10,7 @@ import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { atMostOne } from '../utils/reylo_rows.ts'
+import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { setAppVersionR2Path } from './queries.generated.ts'
@@ -77,6 +78,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
     return quickError(404, 'error_version_not_found', 'Error App or Version not found', { errorVersion: lookup.errorVersion })
   }
   const version = lookup.version
+  await requirePreviewVersionOwnership(c, version.id)
 
   // orgs/046a36ac-e03c-4590-9257-bd6c9dba9ee8/apps/ee.forgr.capacitor_go/11.zip
   const filePath = `orgs/${app.owner_org}/apps/${app.app_id}/${version.name}.zip`

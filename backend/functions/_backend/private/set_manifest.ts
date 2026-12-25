@@ -12,6 +12,7 @@ import { checkPermission } from '../utils/rbac.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
+import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { checkVersionManifestExists, findSetManifestVersion } from './queries.generated.ts'
 import { orgBillingGate } from '../utils/org_billing_gate.ts'
@@ -83,6 +84,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
   const version = lookup.version
   if (!version)
     return quickError(404, 'error_version_not_found', 'Error Version not found', { errorVersion: lookup.errorVersion })
+  await requirePreviewVersionOwnership(c, version.id)
 
   const s3PathPrefix = `orgs/${appRow.owner_org}/apps/${appRow.app_id}/`
   const invalidEntry = body.manifest.find(entry =>

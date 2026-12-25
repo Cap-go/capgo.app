@@ -327,6 +327,31 @@ export declare namespace checkPermissionsBatch {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "idx"; decode(value: string): number }, { readonly name: "allowed"; decode(value: string): boolean }] } }
 }
 
+export const checkPreviewVersionOwnership = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT NOT EXISTS (\n  SELECT 1\n  FROM public.app_versions av\n  CROSS JOIN LATERAL (\n    SELECT public.current_app_preview_apikey_rbac_id(av.owner_org, av.app_id) AS rbac_id\n  ) caller\n  WHERE av.id = :versionId::int8\n    AND caller.rbac_id IS NOT NULL\n    AND av.created_by_apikey_rbac_id IS DISTINCT FROM caller.rbac_id\n) AS allowed\n",
+  params: ["versionId"],
+  cardinality: "one",
+  text: "SELECT NOT EXISTS (\n  SELECT 1\n  FROM public.app_versions av\n  CROSS JOIN LATERAL (\n    SELECT public.current_app_preview_apikey_rbac_id(av.owner_org, av.app_id) AS rbac_id\n  ) caller\n  WHERE av.id = $1::int8\n    AND caller.rbac_id IS NOT NULL\n    AND av.created_by_apikey_rbac_id IS DISTINCT FROM caller.rbac_id\n) AS allowed",
+  order: ["versionId"],
+  marks: [[200,202]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["allowed","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "allowed": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/utils/queries/rbac/check_preview_version_ownership.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkPreviewVersionOwnership.Params, checkPreviewVersionOwnership.Row, "one", "postgres", checkPreviewVersionOwnership.QueryError> & QueryColumns<checkPreviewVersionOwnership.Row> & {
+  readonly source: string;
+  readonly "~standard": checkPreviewVersionOwnership.StandardQuery;
+};
+export declare namespace checkPreviewVersionOwnership {
+  type Params = { versionId: number | bigint | string };
+  type Row = { allowed: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
+}
+
 export const checkUserDeletionScheduled = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.to_delete_accounts\n  WHERE account_id = :userId::uuid\n) AS deletion_scheduled\n",
   params: ["userId"],
