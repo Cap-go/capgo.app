@@ -338,8 +338,12 @@ async function invalidateRelease(c: Context<MiddlewareKeyVariables>, location: C
   if (refreshes.get(key.url) !== slot)
     return
   const failure = releaseFailure(error)
-  if (failure)
+  if (failure) {
     slot.completed = { failure }
+    const readers = initialReads.get(key.url)
+    if (readers)
+      readers.invalidation = failure
+  }
   slot.expires = Date.now() + WRITE_BUDGET_MS
 
   // A cache miss cannot rule out a late write or retained stale history.
@@ -445,6 +449,7 @@ const refreshes = new Map<string, RefreshSlot>()
 // started during its reads, even if that owner has already finished.
 interface InitialReads {
   count: number
+  invalidation?: RefreshFailure
   slot?: RefreshSlot
 }
 const initialReads = new Map<string, InitialReads>()
@@ -636,6 +641,18 @@ async function finishLookup<T>(
   return loadChangelog(c, options, location, staleFallback)
 }
 
+function releaseReadGuard(readers?: InitialReads, overlapping?: RefreshSlot) {
+  // A retry can replace the owner while a pre-deletion snapshot is
+  // pending. Track invalidation independently, scoped to existing readers.
+  const initialInvalidation = readers?.invalidation
+  const overlappingFailure = overlapping?.completed && 'failure' in overlapping.completed ? overlapping.completed.failure : undefined
+  return () => {
+    const failure = readers?.invalidation
+    if (failure && (failure !== initialInvalidation || failure === overlappingFailure))
+      completedResult({ failure })
+  }
+}
+
 /** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
 export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
@@ -651,14 +668,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       initialReads.set(key.url, readers)
     }
     const initialSlot = readers?.slot
-    // A successful deletion clears the write marker, but cannot retract a
-    // snapshot already taken by an overlapping edge or KV read.
-    const checkReleaseFailure = () => {
-      const current = readers?.slot
-      const result = availableOutcome(current !== initialSlot ? current : overlapping)
-      if (options.staleTtl && result && 'failure' in result && result.failure.status === 404)
-        completedResult<T>(result)
-    }
+    const checkReleaseFailure = releaseReadGuard(readers, overlapping)
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })

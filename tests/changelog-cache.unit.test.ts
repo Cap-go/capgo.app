@@ -1484,9 +1484,25 @@ describe('shared changelog caching', () => {
     }
     reject.resolve()
     expect((await successor).status).toBe(404)
-    resume.resolve()
-    if (reader)
-      expect((await reader).status).toBe(404)
+    if (reader) {
+      const claimed = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      load.mockImplementationOnce(async () => {
+        claimed.resolve()
+        await finish.promise
+        return 'fresh'
+      })
+      const recovery = request()
+      await claimed.promise
+      resume.resolve()
+      try {
+        expect((await reader).status).toBe(404)
+      }
+      finally {
+        finish.resolve()
+        await recovery
+      }
+    }
     release.resolve()
     await vi.advanceTimersByTimeAsync(1)
     expect(await (await request()).json()).toBe('fresh')
