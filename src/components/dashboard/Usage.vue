@@ -392,6 +392,26 @@ function startRefreshPolling() {
   }, CHART_REFRESH_POLL_MS)
 }
 
+function trackRequestedRefresh(appId: string | undefined, requestedAt: string | null, refreshCatalog: boolean) {
+  if (appId) {
+    localAppStatsRefreshRequestedAt.value = requestedAt
+    touchRefreshStateClock()
+  }
+  else {
+    syncLocalOrgRefreshState({
+      stats_updated_at: localOrgStatsUpdatedAt.value,
+      stats_refresh_requested_at: requestedAt,
+    })
+  }
+
+  if (!isCurrentScopeRefreshing.value)
+    return false
+
+  startRefreshPolling()
+  refreshAppCatalogAfterPoll = refreshCatalog
+  return true
+}
+
 async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
@@ -420,22 +440,8 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     if (auto)
       auto.retryAt = Date.now() + auto.delayMs
 
-    if (appId) {
-      localAppStatsRefreshRequestedAt.value = result.requested_at
-      touchRefreshStateClock()
-    }
-    else {
-      syncLocalOrgRefreshState({
-        stats_updated_at: localOrgStatsUpdatedAt.value,
-        stats_refresh_requested_at: result.requested_at,
-      })
-    }
-
-    if (isCurrentScopeRefreshing.value) {
-      startRefreshPolling()
-      refreshAppCatalogAfterPoll = !auto
+    if (trackRequestedRefresh(appId, result.requested_at, !auto))
       return true
-    }
 
     if (auto) {
       // The server skips recently updated apps and returns the original request,
