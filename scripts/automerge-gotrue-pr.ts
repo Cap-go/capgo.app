@@ -418,16 +418,16 @@ export function evaluateAutoMergeReadiness(input: AutoMergeInput): AutoMergeDeci
     findMatchingDeepSecRuns(input.workflowRuns, input),
     run => `${run.path}:${run.event}`,
   ).get(`${DEEPSEC_WORKFLOW_PATH}:pull_request_target`)
-  if (input.deepSecWorkflowPresent) {
-    if (!latestDeepSec) {
-      pending.push(`Required security workflow ${DEEPSEC_WORKFLOW_PATH} has not reported a matching run yet`)
-    }
-    else if (latestDeepSec.status !== 'completed') {
+  if (latestDeepSec) {
+    if (latestDeepSec.status !== 'completed') {
       pending.push(`Workflow ${DEEPSEC_WORKFLOW_PATH}:pull_request_target is ${latestDeepSec.status}`)
     }
     else if (!isAcceptableWorkflowConclusion(latestDeepSec)) {
       blocked.push(`Workflow ${DEEPSEC_WORKFLOW_PATH}:pull_request_target finished with ${latestDeepSec.conclusion ?? 'unknown'}`)
     }
+  }
+  else if (input.deepSecWorkflowPresent) {
+    pending.push(`Required security workflow ${DEEPSEC_WORKFLOW_PATH} has not reported a matching run yet`)
   }
 
   for (const [key, run] of latestRuns.entries()) {
@@ -496,7 +496,7 @@ function githubHeaders(token: string): HeadersInit {
   }
 }
 
-async function fetchJson(url: string, token: string, init: RequestInit = {}): Promise<{ data: unknown, response: Response }> {
+async function fetchGitHub(url: string, token: string, init: RequestInit = {}): Promise<Response> {
   let lastError: unknown
   for (let attempt = 1; attempt <= FETCH_MAX_ATTEMPTS; attempt++) {
     try {
@@ -508,9 +508,7 @@ async function fetchJson(url: string, token: string, init: RequestInit = {}): Pr
         await sleep(1000 * attempt)
         continue
       }
-      if (!response.ok)
-        throw new Error(`GitHub API ${url} failed: HTTP ${response.status} ${await response.text()}`)
-      return { data: await response.json(), response }
+      return response
     }
     catch (error) {
       lastError = error
@@ -520,6 +518,13 @@ async function fetchJson(url: string, token: string, init: RequestInit = {}): Pr
     }
   }
   throw lastError instanceof Error ? lastError : new Error(`Failed to fetch ${url}`)
+}
+
+async function fetchJson(url: string, token: string, init: RequestInit = {}): Promise<{ data: unknown, response: Response }> {
+  const response = await fetchGitHub(url, token, init)
+  if (!response.ok)
+    throw new Error(`GitHub API ${url} failed: HTTP ${response.status} ${await response.text()}`)
+  return { data: await response.json(), response }
 }
 
 async function fetchPaginated<T>(
@@ -564,6 +569,21 @@ function toPullRequestRefs(raw?: RawWorkflowRun['pull_requests']): WorkflowPullR
     }))
 }
 
+async function isWorkflowFilePresentAtBase(
+  repo: string,
+  path: string,
+  baseSha: string,
+  token: string,
+): Promise<boolean> {
+  const url = `${GITHUB_API_BASE}/repos/${repo}/contents/${path}?ref=${encodeURIComponent(baseSha)}`
+  const response = await fetchGitHub(url, token)
+  if (response.status === 404)
+    return false
+  if (response.ok)
+    return true
+  throw new Error(`GitHub API ${url} failed: HTTP ${response.status} ${await response.text()}`)
+}
+
 async function fetchDeepSecRunsForPr(
   repo: string,
   targetRef: { prNumber: number, baseRef: string, baseSha: string, headSha: string, baseRepoFullName: string },
@@ -592,8 +612,10 @@ async function fetchDeepSecRunsForPr(
     return { present: true, runs: matchedByHead }
   }
   catch (error) {
-    if (error instanceof Error && error.message.includes('HTTP 404'))
-      return { present: false, runs: [] }
+    if (error instanceof Error && error.message.includes('HTTP 404')) {
+      const presentAtBase = await isWorkflowFilePresentAtBase(repo, DEEPSEC_WORKFLOW_PATH, targetRef.baseSha, token)
+      return { present: presentAtBase, runs: [] }
+    }
     throw error
   }
 }
