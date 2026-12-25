@@ -94,9 +94,13 @@ const maxApikeyExpirationDays = ref<number | '' | null>(null)
 
 // Current plan name for feature gating
 const currentPlanName = ref<string | null>(null)
-// Organization currentPlanName was loaded for; unset when its plan lookup failed.
+// Organization currentPlanName was successfully loaded for; unset while loading or when plan lookup failed.
 const currentPlanOrgId = ref<string | null>(null)
-const isEnterprisePlan = computed(() => currentPlanName.value === 'Enterprise')
+const hasLoadedPlanForSelectedOrg = computed(() => {
+  const orgId = currentOrganization.value?.gid
+  return Boolean(orgId) && currentPlanOrgId.value === orgId
+})
+const isEnterprisePlan = computed(() => hasLoadedPlanForSelectedOrg.value && currentPlanName.value === 'Enterprise')
 
 const {
   canShowModularAddons,
@@ -105,6 +109,12 @@ const {
   trackExposure: trackModularExposure,
   trackEnableRequested: trackModularEnableRequested,
 } = usePricingModularExperiment()
+const showSsoModularAddon = computed(() => {
+  return canShowModularAddons.value
+    && !hideExternalPurchaseFlows
+    && hasLoadedPlanForSelectedOrg.value
+    && !isEnterprisePlan.value
+})
 const ssoAddon = getModularAddonByKey('sso_rbac')
 const ssoAddonSubmitting = ref(false)
 const ssoAddonRequested = ref(false)
@@ -113,7 +123,7 @@ const showBillingAccessModal = ref(false)
 
 async function requestSsoModularAddon() {
   const orgId = currentOrganization.value?.gid
-  if (!orgId || hideExternalPurchaseFlows || ssoAddonSubmitting.value)
+  if (!orgId || !showSsoModularAddon.value || ssoAddonSubmitting.value)
     return
 
   ssoAddonSubmitting.value = true
@@ -125,7 +135,7 @@ async function requestSsoModularAddon() {
       addons: ['sso_rbac'],
       quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
       billingInterval: 'month',
-      currentPlan: currentPlanName.value ?? 'none',
+      currentPlan: currentPlanName.value || 'none',
       surface: 'security_sso_gate',
     })
 
@@ -343,7 +353,7 @@ async function loadData() {
 
   try {
     // Independent reads, sent together instead of one after another.
-    const [orgResult, planName, members] = await Promise.all([
+    const [orgResult, planResult, members] = await Promise.all([
       // Load current org's security settings
       capgo
         .from('orgs')
@@ -351,10 +361,13 @@ async function loadData() {
         .eq('id', orgId)
         .single(),
       // Load current plan name for feature gating
-      getCurrentPlanNameOrg(orgId).catch((planError) => {
-        console.error('Error loading plan name:', planError)
-        return null
-      }),
+      getCurrentPlanNameOrg(orgId).then(
+        planName => ({ ok: true as const, planName: planName ?? null }),
+        (planError) => {
+          console.error('Error loading plan name:', planError)
+          return { ok: false as const, planName: null }
+        },
+      ),
       fetchOrgMembers(orgId).catch((membersError) => {
         console.error('Error loading members:', membersError)
         return null
@@ -382,8 +395,8 @@ async function loadData() {
     // Load API key expiration policy settings
     loadApikeyPolicyFromOrg()
 
-    currentPlanName.value = planName
-    currentPlanOrgId.value = planName === null ? null : orgId
+    currentPlanName.value = planResult.ok ? planResult.planName : null
+    currentPlanOrgId.value = planResult.ok ? orgId : null
 
     // Members with their 2FA and password policy compliance status
     await Promise.all([
@@ -1092,31 +1105,33 @@ async function saveApikeyPolicy() {
   await organizationStore.fetchOrganizations()
 }
 
-// Reload when the organization or a security setting it carries changes, not
-// when the store swaps in a refreshed copy (logo load, unrelated settings save).
-watch(() => organizationSecurityKey(currentOrganization.value), loadData)
 watch(() => currentOrganization.value?.gid, () => {
+  currentPlanName.value = null
+  currentPlanOrgId.value = null
   ssoAddonSubmitting.value = false
   ssoAddonRequested.value = false
   ssoAddonError.value = false
   showBillingAccessModal.value = false
 })
+// Reload when the organization or a security setting it carries changes, not
+// when the store swaps in a refreshed copy (logo load, unrelated settings save).
+watch(() => organizationSecurityKey(currentOrganization.value), loadData)
 watch(
   [
     () => currentOrganization.value?.gid,
     currentPlanName,
-    currentPlanOrgId,
+    hasLoadedPlanForSelectedOrg,
     hasOrgPerm,
     isLoading,
     modularFlagsReady,
     modularVariant,
   ],
-  ([orgId, planName, planOrgId, allowed, loading, flagsReady]) => {
-    if (hideExternalPurchaseFlows || loading || planOrgId !== orgId || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
+  ([orgId, planName, planLoaded, allowed, loading, flagsReady]) => {
+    if (hideExternalPurchaseFlows || loading || !planLoaded || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
       return
     trackModularExposure({
       orgId,
-      currentPlan: planName ?? 'none',
+      currentPlan: planName || 'none',
       surface: 'security_sso_gate',
     })
   },
@@ -1543,7 +1558,7 @@ onMounted(async () => {
               </div>
 
               <div
-                v-if="canShowModularAddons && !hideExternalPurchaseFlows"
+                v-if="showSsoModularAddon"
                 data-test="security-sso-modular-addon"
                 class="rounded-lg border p-4"
                 :class="ssoAddonRequested

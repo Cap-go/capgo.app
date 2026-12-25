@@ -229,4 +229,15 @@ describe('Plans.vue modular add-ons exposure across organization switches', () =
     expect(exposures()).toEqual([`${orgB}:Maker`])
     expect(card()).toBe(`${orgB}:Maker`)
   })
+
+  it('hides the modular add-ons card and skips exposure when the plan lookup fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.getCurrentPlanNameOrg.mockRejectedValue(new Error('plan lookup failed'))
+
+    await mountPlans()
+
+    expect(exposures()).toEqual([])
+    expect(card()).toBeUndefined()
+    consoleError.mockRestore()
+  })
 })
