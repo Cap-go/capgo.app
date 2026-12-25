@@ -22,6 +22,8 @@ interface CachedEnvelope<T> {
   value: T
 }
 
+type CacheRead<T> = T | CachedEnvelope<T> | null
+
 interface ChangelogKv {
   get: <R = unknown>(key: string, type: 'json') => Promise<R | null>
   put: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>
@@ -241,7 +243,7 @@ async function writeSharedCache<T>(
   }
 }
 
-function freshEdgeValue<T>(hit: T | CachedEnvelope<T> | null, strictExpiry = false): T | null {
+function freshEdgeValue<T>(hit: CacheRead<T>, strictExpiry = false): T | null {
   if (isCachedEnvelope<T>(hit))
     return hit.freshUntil > Date.now() ? hit.value : null
   return strictExpiry ? null : hit
@@ -269,7 +271,7 @@ interface ChangelogCacheOptions<T> {
   load: (renewLease: () => void) => Promise<T>
 }
 
-function freshSnapshot<T>(entry: T | CachedEnvelope<T> | null, strictExpiry: boolean) {
+function freshSnapshot<T>(entry: CacheRead<T>, strictExpiry: boolean) {
   const value = freshEdgeValue<T>(entry, strictExpiry)
   if (value === null)
     return null
@@ -797,7 +799,7 @@ function releaseReadGuard(readers?: InitialReads, overlapping?: RefreshSlot) {
   }
 }
 
-function resolveEdgeHit<T>(key: Request, catalogKey: string | undefined, edge: T | CachedEnvelope<T> | null, options: ChangelogCacheOptions<T>) {
+function resolveEdgeHit<T>(key: Request, catalogKey: string | undefined, edge: CacheRead<T>, options: ChangelogCacheOptions<T>) {
   if (isInvalidated(key.url, edge))
     return null
   const hit = freshEdgeValue<T>(edge, options.strictExpiry)
