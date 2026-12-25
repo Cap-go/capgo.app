@@ -747,22 +747,89 @@ describe('usePricingModularExperiment', () => {
     settle[0]('delivered')
     await expect(first).resolves.toBe('delivered')
 
-    // The first acknowledgement must not take the identity away from the second call.
+    // The first acknowledgement already recorded the shared event: an overlapping third call
+    // resolves delivered without sending a duplicate request, and the second call stays covered.
     const third = request()
-    await flushPromises()
+    await expect(third).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
     expect(new Set(ids()).size).toBe(1)
 
     // The same event is already recorded, so a lost acknowledgement is not a failure.
     settle[1]('failed')
     await expect(second).resolves.toBe('delivered')
-    settle[2]('delivered')
-    await expect(third).resolves.toBe('delivered')
 
     const next = request()
     await flushPromises()
-    expect(ids()[3]).not.toBe(ids()[0])
-    settle[3]('delivered')
+    expect(ids()[2]).not.toBe(ids()[0])
+    settle[2]('delivered')
     await next
+    unmount()
+  })
+
+  it('does not send a duplicate event if an in-flight request is acknowledged while a replacement awaits permission', async () => {
+    let settleSend!: (status: 'delivered' | 'denied' | 'failed') => void
+    let settleSecondPermission!: (status: string) => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
+      settleSend = done
+    }))
+    checkPermissionsWithStatusMock
+      .mockResolvedValueOnce('allowed')
+      .mockImplementationOnce(() => new Promise((done) => {
+        settleSecondPermission = done
+      }))
+
+    const { api, unmount } = await mountExperiment()
+    const first = requestSso(api)
+    await flushPromises()
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // Replacement starts while first is in flight and waits on its permission check.
+    const second = requestSso(api)
+    await flushPromises()
+
+    // First request is acknowledged and clears the map entry while replacement is still checking permission.
+    settleSend('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    // Once replacement's permission check passes, it sees the shared request was already recorded.
+    settleSecondPermission('allowed')
+    await expect(second).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+
+    // A later request started after acknowledgement begins a fresh event identity.
+    await expect(requestSso(api)).resolves.toBe('delivered')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(2)
+    expect(sentIds()[1]).not.toBe(sentIds()[0])
+    unmount()
+  })
+
+  it('fails instead of confirming delivered when another account signs in while an already-recorded replacement awaits permission', async () => {
+    let settleSend!: (status: 'delivered' | 'denied' | 'failed') => void
+    let settleSecondPermission!: (status: string) => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
+      settleSend = done
+    }))
+    checkPermissionsWithStatusMock
+      .mockResolvedValueOnce('allowed')
+      .mockImplementationOnce(() => new Promise((done) => {
+        settleSecondPermission = done
+      }))
+
+    const { api, unmount } = await mountExperiment()
+    const first = requestSso(api)
+    await flushPromises()
+
+    const second = requestSso(api)
+    await flushPromises()
+
+    settleSend('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    mainStore.auth = { id: 'user-2' }
+    mainStore.user = { id: 'user-2' }
+    settleSecondPermission('allowed')
+    await expect(second).resolves.toBe('failed')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
     unmount()
   })
 

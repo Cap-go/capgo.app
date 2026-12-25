@@ -251,7 +251,7 @@ async function requestEnableAddons() {
 <template>
   <section
     data-test="modular-addons-card"
-    class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-800/60"
+    class="rounded-xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-800/60"
   >
     <PageHeader
       size="section"

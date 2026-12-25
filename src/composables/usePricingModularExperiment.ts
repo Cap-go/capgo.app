@@ -44,7 +44,9 @@ const QUERY_OVERRIDE_PARAM = 'pricing_exp'
 const SESSION_EXPOSURE_PREFIX = 'capgo:pricing_modular_exp_exposed:'
 
 interface PendingAddonRequest {
-  event: Parameters<typeof sendEventWithStatus>[0]
+  event?: Parameters<typeof sendEventWithStatus>[0]
+  /** Identical calls waiting for the permission check. */
+  checking: number
   /** Identical calls in flight: they send the same event. */
   pending: number
   recorded: boolean
@@ -67,10 +69,17 @@ export function resetPricingModularExposureSession() {
 
 function findUnacknowledgedRequest(key: string): PendingAddonRequest | undefined {
   const request = unacknowledgedRequests.get(key)
-  if (!request || request.pending > 0 || Date.now() - request.createdAt <= UNACKNOWLEDGED_REQUEST_TTL_MS)
+  if (!request || request.pending > 0 || request.checking > 0 || Date.now() - request.createdAt <= UNACKNOWLEDGED_REQUEST_TTL_MS)
     return request
   unacknowledgedRequests.delete(key)
   return undefined
+}
+
+function cleanupRequest(key: string, request: PendingAddonRequest) {
+  if (unacknowledgedRequests.get(key) !== request)
+    return
+  if (request.pending === 0 && (request.recorded || (request.checking === 0 && !request.unconfirmed)))
+    unacknowledgedRequests.delete(key)
 }
 
 function deniedResult(request: PendingAddonRequest | undefined): AddonEnableRequestResult {
@@ -278,41 +287,65 @@ export function usePricingModularExperiment() {
     }
     // Neither attribution nor selection order is part of the key: both can change between a lost request and its retry.
     const requestKey = JSON.stringify([accountId, params.orgId, { ...requestedTags, addons: [...params.addons].sort((a, b) => a.localeCompare(b)) }])
-
-    // Reading plans only needs org.read_billing; requesting a paid add-on is a
-    // purchase action, so it needs the same permission as checkout.
-    const permission = await checkPermissionsWithStatus('org.update_billing', { orgId: params.orgId })
-    if (permission === 'denied')
-      return deniedResult(findUnacknowledgedRequest(requestKey))
-    if (permission !== 'allowed')
-      return 'failed'
-
+    // Look up and retain any active request before awaiting permissions so an overlapping
+    // acknowledgement during the check does not cause a replacement call to send a second event.
     const request = findUnacknowledgedRequest(requestKey) ?? {
-      event: {
-        channel: 'billing',
-        event: 'pricing_addon_enable_requested',
-        org_id: params.orgId,
-        tracking_version: 2,
-        client_event_id: crypto.randomUUID(),
-        timestamp: Date.now(),
-        nonPersonTags: { ...requestedTags, variant: variant.value, variant_source: variantSource.value },
-      },
+      checking: 0,
       pending: 0,
       recorded: false,
       unconfirmed: false,
       createdAt: Date.now(),
     }
     unacknowledgedRequests.set(requestKey, request)
+    request.checking += 1
+
+    // Reading plans only needs org.read_billing; requesting a paid add-on is a
+    // purchase action, so it needs the same permission as checkout.
+    let permission: Awaited<ReturnType<typeof checkPermissionsWithStatus>>
+    try {
+      permission = await checkPermissionsWithStatus('org.update_billing', { orgId: params.orgId })
+    }
+    catch (error) {
+      request.checking -= 1
+      cleanupRequest(requestKey, request)
+      throw error
+    }
+
+    if (permission === 'denied') {
+      request.checking -= 1
+      cleanupRequest(requestKey, request)
+      return deniedResult(request)
+    }
+    if (permission !== 'allowed') {
+      request.checking -= 1
+      cleanupRequest(requestKey, request)
+      return 'failed'
+    }
+    if (request.recorded) {
+      request.checking -= 1
+      cleanupRequest(requestKey, request)
+      return (main.auth?.id ?? main.user?.id) === accountId ? 'delivered' : 'failed'
+    }
+
+    request.event ??= {
+      channel: 'billing',
+      event: 'pricing_addon_enable_requested',
+      org_id: params.orgId,
+      tracking_version: 2,
+      client_event_id: crypto.randomUUID(),
+      timestamp: Date.now(),
+      nonPersonTags: { ...requestedTags, variant: variant.value, variant_source: variantSource.value },
+    }
 
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
     request.pending += 1
+    request.checking -= 1
     const status = await sendEventWithStatus(request.event, { accountId })
     request.pending -= 1
     request.recorded ||= status === 'delivered'
     request.unconfirmed ||= status === 'failed'
-    if (request.pending === 0 && (request.recorded || !request.unconfirmed))
-      unacknowledgedRequests.delete(requestKey)
+    cleanupRequest(requestKey, request)
     if (request.recorded)
       return 'delivered'
     return status === 'denied' ? deniedResult(request) : status
