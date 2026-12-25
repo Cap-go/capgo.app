@@ -9,6 +9,7 @@ import type {
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import FormCheckbox from '~/components/forms/FormCheckbox.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
@@ -138,13 +139,15 @@ function isSelected(key: ModularAddonKey): boolean {
   return selectedKeySet.value.has(key)
 }
 
-function toggleAddon(key: ModularAddonKey) {
+function toggleAddon(key: ModularAddonKey, requestedSelected?: boolean) {
   if (submitting.value)
     return
 
   const addon = getModularAddonByKey(key)
   const currentlySelected = selectedKeySet.value.has(key)
-  const nextSelected = !currentlySelected
+  const nextSelected = requestedSelected ?? !currentlySelected
+  if (nextSelected === currentlySelected)
+    return
 
   if (nextSelected) {
     selectedKeys.value = [...selectedKeys.value, key]
@@ -257,46 +260,43 @@ async function requestEnableAddons() {
 
     <!-- Add-on Grid -->
     <div class="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2">
-      <label
+      <div
         v-for="addon in MODULAR_ADDONS"
         :key="addon.key"
         :data-test="`modular-addon-item-${addon.key}`"
-        class="flex items-start gap-3 rounded-xl border p-3.5 transition-colors duration-150"
-        :class="[
-          submitting ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
-          isSelected(addon.key)
-            ? 'border-blue-500 bg-blue-50/50 dark:border-blue-400/70 dark:bg-blue-950/30'
-            : 'border-slate-200 bg-white hover:border-slate-300 dark:border-white/10 dark:bg-slate-900/40 dark:hover:border-white/20',
-        ]"
+        class="rounded-xl border transition-colors duration-150"
+        :class="isSelected(addon.key)
+          ? 'border-blue-500 bg-blue-50/50 dark:border-blue-400/70 dark:bg-blue-950/30'
+          : 'border-slate-200 bg-white hover:border-slate-300 dark:border-white/10 dark:bg-slate-900/40 dark:hover:border-white/20'"
       >
-        <input
-          type="checkbox"
-          class="d-checkbox d-checkbox-sm d-checkbox-primary mt-0.5 shrink-0"
-          :checked="isSelected(addon.key)"
+        <FormCheckbox
+          variant="card"
+          :model-value="isSelected(addon.key)"
           :disabled="submitting"
+          :help="t(addon.descriptionKey)"
           :aria-label="t(addon.nameKey)"
-          @change="toggleAddon(addon.key)"
+          @update:model-value="toggleAddon(addon.key, $event)"
         >
-        <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-            <span class="text-sm font-semibold text-slate-900 dark:text-white">
-              {{ t(addon.nameKey) }}
+          <template #label>
+            <span class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <span class="text-sm font-semibold text-slate-900 dark:text-white">
+                {{ t(addon.nameKey) }}
+              </span>
+              <span class="shrink-0 text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
+                {{ addonPriceLabel(addon.monthlyUsd, addon.yearlyUsd) }}
+              </span>
             </span>
-            <span class="shrink-0 text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
-              {{ addonPriceLabel(addon.monthlyUsd, addon.yearlyUsd) }}
+          </template>
+          <template #after-help>
+            <span
+              v-if="isSelected(addon.key) && appliedBundleCoveredSet.has(addon.key)"
+              class="mt-1.5 inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+            >
+              {{ t('modular-addons-covered-by-bundle') }}
             </span>
-          </div>
-          <p class="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
-            {{ t(addon.descriptionKey) }}
-          </p>
-          <span
-            v-if="isSelected(addon.key) && appliedBundleCoveredSet.has(addon.key)"
-            class="mt-1.5 inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-          >
-            {{ t('modular-addons-covered-by-bundle') }}
-          </span>
-        </div>
-      </label>
+          </template>
+        </FormCheckbox>
+      </div>
     </div>
 
     <!-- Confirmation State -->
