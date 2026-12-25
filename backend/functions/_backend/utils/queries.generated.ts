@@ -1378,6 +1378,32 @@ export declare namespace getUserIdFromApikey {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "get_user_id"; decode(value: string): string }] } }
 }
 
+export const getUserSessionsValidAfter = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT floor(extract(epoch FROM sessions_valid_after))::float8 AS valid_after\nFROM public.user_security\nWHERE user_id = :userId\n",
+  params: ["userId"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT floor(extract(epoch FROM sessions_valid_after))::float8 AS valid_after\nFROM public.user_security\nWHERE user_id = $1",
+  order: ["userId"],
+  marks: [[120,122]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["valid_after","float"]],
+  readers: { float: reylo.readNumber },
+  row: (v) => ({ "valid_after": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/utils/queries/hono_jwt/get_user_sessions_valid_after.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getUserSessionsValidAfter.Params, getUserSessionsValidAfter.Row, "maybeOne", "postgres", getUserSessionsValidAfter.QueryError> & QueryColumns<getUserSessionsValidAfter.Row> & {
+  readonly source: string;
+  readonly "~standard": getUserSessionsValidAfter.StandardQuery;
+};
+export declare namespace getUserSessionsValidAfter {
+  type Params = { userId: string };
+  type Row = { valid_after: number | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "valid_after"; decode(value: string): number }] } }
+}
+
 export const getWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT attempt_count\nFROM public.webhook_deliveries\nWHERE id = :deliveryId\nLIMIT 1\n",
   params: ["deliveryId"],

@@ -22,7 +22,7 @@
 import type { PostgresClient } from 'reylo'
 import { limit, where } from '../reylo_clauses.ts'
 import { orgsBilling, plansFull, stripeInfoRef } from './billing.generated.ts'
-import { usersRef } from './identity.generated.ts'
+import { listSsoUserIdsByEmail, usersRef } from './identity.generated.ts'
 import { appsRef, appVersionsRef, channelsRef } from './tenancy.generated.ts'
 
 /** Any client, transaction or connection a generated query runs on. */
@@ -103,8 +103,23 @@ export function userByEmail(email: string) {
   return usersRef.extend(where`${usersRef.$email} = ${email}`, limit(1))
 }
 
-/** The user with exactly this email, or `null`. */
+// Two accounts can share an email when one of them signs in through SSO.
+async function findUsersByEmail(pg: Pg, email: string) {
+  const users = await usersRef.extend(where`${usersRef.$email} = ${email}`, limit(10)).run(pg)
+  if (users.length < 2)
+    return { users, preferred: users[0] ?? null }
+  const ssoIds = new Set((await listSsoUserIdsByEmail.run(pg, { email })).map(row => row.id))
+  const ssoUsers = users.filter(user => ssoIds.has(user.id))
+  return { users, preferred: ssoUsers.length === 1 ? ssoUsers[0] : null }
+}
+
+/** The user with exactly this email, or `null`. An SSO account wins over a password account. */
 export async function findUserByEmail(pg: Pg, email: string): Promise<usersRef.Row | null> {
-  const [user] = await userByEmail(email).run(pg)
-  return user ?? null
+  const { users, preferred } = await findUsersByEmail(pg, email)
+  return preferred ?? users[0] ?? null
+}
+
+/** Same as `findUserByEmail`, but `null` when the email stays ambiguous. */
+export async function findUnambiguousUserByEmail(pg: Pg, email: string): Promise<usersRef.Row | null> {
+  return (await findUsersByEmail(pg, email)).preferred
 }

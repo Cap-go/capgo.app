@@ -4,6 +4,10 @@ import { decode, verifyWithJwks } from 'hono/jwt'
 import { gotrueFetch } from './gotrue_admin.ts'
 import { honoFactory, quickError, simpleError } from './hono.ts'
 import { cloudlog } from './logging.ts'
+import { closeClient, getPgClient } from './pg.ts'
+import { throwDatabaseLookupError } from './pg_auth_lookup.ts'
+import { withAuthPgRetry } from './pg_auth_retry.ts'
+import { getUserSessionsValidAfter } from './queries.generated.ts'
 import { getEnv } from './utils.ts'
 
 // Prod sessions are ES256 and verify locally against the cached JWKS. HS256
@@ -110,28 +114,63 @@ async function verifyToken(c: Context, token: string, admit?: () => Promise<bool
   return response.ok ? payload : null
 }
 
+// Signature and exp say nothing about a session and credential reset done after
+// the token was issued. Read once per token and claims cache window.
+async function isIssuedBeforeSessionReset(c: Context, claims: JWTClaims): Promise<boolean> {
+  if (!claims.sub)
+    return false
+  const row = await withAuthPgRetry(async () => {
+    const pgClient = await getPgClient(c, true)
+    try {
+      return await getUserSessionsValidAfter.run(pgClient, { userId: claims.sub })
+    }
+    finally {
+      await closeClient(c, pgClient)
+    }
+  })
+  const validAfter = row?.valid_after
+  if (validAfter === null || validAfter === undefined)
+    return false
+  // iat has second precision: a token of the same second may predate the reset.
+  return typeof claims.iat !== 'number' || claims.iat <= validAfter
+}
+
 /**
  * Verify a user JWT and return its claims, like Supabase Auth `getClaims()`.
  * Kept out of hono.ts so plugin workers do not load it.
+ *
+ * Tokens issued before the user's last session reset are refused too. A failed
+ * lookup of that reset throws a retryable 503 instead of refusing the token.
  */
 export async function getClaimsFromJWT(c: Context, jwt: string, admit?: () => Promise<boolean>): Promise<JWTClaims | null> {
+  const token = jwt.startsWith('Bearer ') ? jwt.slice(7) : jwt
+  if (!token)
+    return null
+  let claims: JWTClaims | null
   try {
-    const token = jwt.startsWith('Bearer ') ? jwt.slice(7) : jwt
-    if (!token)
-      return null
     const cached = readCachedClaims(token, Date.now())
     if (cached)
       return cached
 
-    const claims = await verifyToken(c, token, admit)
-    if (!claims)
-      return null
-    storeCachedClaims(token, claims, Date.now())
-    return { ...claims }
+    claims = await verifyToken(c, token, admit)
   }
   catch {
     return null
   }
+  if (!claims)
+    return null
+
+  let revoked: boolean
+  try {
+    revoked = await isIssuedBeforeSessionReset(c, claims)
+  }
+  catch (error) {
+    throwDatabaseLookupError(c, 'session_reset', error)
+  }
+  if (revoked)
+    return null
+  storeCachedClaims(token, claims, Date.now())
+  return { ...claims }
 }
 
 export const middlewareAuth = honoFactory.createMiddleware(async (c, next) => {

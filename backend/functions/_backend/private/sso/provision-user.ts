@@ -16,6 +16,8 @@ import {
   acquireSsoAdvisoryXactLock,
   countOtherOrgSuperAdmins as countOtherOrgSuperAdminsQuery,
   deleteAllUserOrgRoleBindings,
+  deleteApikeysForUser,
+  deleteAuthOneTimeTokensForUser,
   deleteAuthSessionsForUser,
   deleteNonSsoIdentitiesForUser,
   deleteOrgUserMembership,
@@ -32,10 +34,12 @@ import {
   insertSsoMappedOrgRoleBinding,
   insertSsoOrgRoleBinding,
   insertSsoPublicUser,
+  listApikeyOrgIdsForUser,
   listLinkedOrgTargetsForShare,
   lockOrgUserMembership,
   promoteOrgUserInvite,
   setAuthUserSsoOnlyMetadata,
+  setUserSessionsValidAfter,
   transferSsoIdentities as transferSsoIdentitiesQuery,
   updateOrgUserRoleById,
   updatePublicUserEmail,
@@ -199,12 +203,13 @@ async function provisionOrgsInTransaction(
   requestId: string,
   userId: string,
   targets: OrgAccessTarget[],
+  extraLockOrgIds: string[] = [],
 ): Promise<EnsureOrgMembershipResult> {
   // Targets are not in lock order (the provider's owner org is first). Take every
   // org lock up front, in the text order lock_rbac_orgs uses, so that this login
   // cannot deadlock with a transfer or another login that locks the same orgs.
   // It also waits for a running app transfer before app owners are read.
-  const orgIds = [...new Set(targets.map(target => target.orgId))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const orgIds = [...new Set([...targets.map(target => target.orgId), ...extraLockOrgIds])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   for (const orgId of orgIds)
     await lockRbacOrg.run(client, { orgId })
 
@@ -230,6 +235,15 @@ async function transferSsoIdentities(pgClient: PgExecutor, originalUserId: strin
   return rows.length
 }
 
+// Sessions stop refresh tokens; the timestamp stops access tokens already issued,
+// which are otherwise accepted on signature alone until they expire.
+async function resetUserSessions(pgClient: PgExecutor, userId: string): Promise<void> {
+  await deleteAuthSessionsForUser.run(pgClient, { userId })
+  await setUserSessionsValidAfter.run(pgClient, { userId })
+}
+
+// From here on the account signs in through SSO only, so every credential and
+// pending token issued before the conversion is reset with it.
 async function setAuthUserSsoOnly(pgClient: PgExecutor, userId: string, authorizedSsoProviders: string[]): Promise<void> {
   const primarySsoProvider = authorizedSsoProviders[0]
   if (!primarySsoProvider) {
@@ -247,7 +261,10 @@ async function setAuthUserSsoOnly(pgClient: PgExecutor, userId: string, authoriz
     authorizedSsoProviders,
   })
 
-  await deleteAuthSessionsForUser.run(pgClient, { userId })
+  await deleteAuthOneTimeTokensForUser.run(pgClient, { userId })
+  // The delete trigger removes the role bindings of each key.
+  await deleteApikeysForUser.run(pgClient, { userId })
+  await resetUserSessions(pgClient, userId)
 }
 
 function buildPublicUserSeed(c: Context, userId: string, email: string, userMetadata: Record<string, unknown> | undefined): PublicUserSeed {
@@ -547,7 +564,16 @@ async function mergeSsoIdentityWithExistingAccount(
       }
 
       await ensurePublicUserRowExistsInTransaction(pgClient, requestId, params.publicUser)
-      const membership = await provisionOrgsInTransaction(pgClient, requestId, params.originalUserId, await params.resolveTargets(pgClient))
+      // Removing a key's bindings takes the lock of its organization: include
+      // those in the sorted lock pass.
+      const apikeyOrgs = await listApikeyOrgIdsForUser.run(pgClient, { userId: params.originalUserId })
+      const membership = await provisionOrgsInTransaction(
+        pgClient,
+        requestId,
+        params.originalUserId,
+        await params.resolveTargets(pgClient),
+        apikeyOrgs.flatMap(row => row.org_id ? [row.org_id] : []),
+      )
 
       try {
         await setAuthUserSsoOnly(pgClient, params.originalUserId, params.authorizedSsoProviders)
@@ -629,8 +655,9 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
     //
     // Security note: never resolve the merge candidate from public.users.email. That profile
     // column is user-editable; only auth_cf.users.email and the current verified SSO session are
-    // trusted identity sources for account linking. Unconfirmed auth_cf.users rows are ignored
-    // so a pre-signup cannot become the merge target.
+    // trusted identity sources for account linking. Unconfirmed auth_cf.users rows are ignored.
+    // Signups are auto-confirmed, so the match may be a pre-signup whose mailbox was never
+    // checked: the merge resets every credential of the account (setAuthUserSsoOnly).
     let resolvedExistingUserId: string | null = null
     try {
       resolvedExistingUserId = await findCanonicalAuthUserIdByEmail(await getSharedPgClient(), userEmail, userId, trustedSsoProviders)
@@ -717,6 +744,16 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
       if (deleteError) {
         cloudlogErr({ requestId, message: 'Failed to delete duplicate SSO user after identity transfer', userId, originalUserId, error: deleteError })
         // Identity already transferred — log but still return merged so frontend redirects to login
+      }
+
+      // A password sign-in that was already in flight can add a session right
+      // after the merge commits. The SSO user only signs in again after this response.
+      try {
+        const pgPool = await getSharedPgClient()
+        await withPgTransaction(pgPool, client => resetUserSessions(client, originalUserId))
+      }
+      catch (resetError) {
+        cloudlogErr({ requestId, message: 'Failed to repeat the session reset after SSO merge', originalUserId, error: resetError })
       }
 
       if (mergeResult.noAccess)

@@ -127,7 +127,7 @@ async function validateInvite(c: Context, rawBody: any) {
     }
 
     // Create the invitation record in the database
-    if (existingUserCount === 1 && !userError) {
+    if (existingUserCount > 0 && !userError) {
       return { message: 'Failed to invite user', error: 'User already exists', status: 500 }
     }
 

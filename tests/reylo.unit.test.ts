@@ -4,7 +4,7 @@ import { buildReyloRuntime, checkConsoleRpcs, checkGeneratedModule, checkSharedB
 import { listChannelsByApp } from '../backend/functions/_backend/plugin_runtime/queries.generated.ts'
 import { count, limit, offset, orderBy, sql, where } from '../backend/functions/_backend/utils/reylo_clauses.ts'
 import { sharedExtendProfiles } from '../backend/functions/_backend/utils/shared_queries/extend_profiles.ts'
-import { findUserByEmail, getAppOwnerOrg, getOrgCustomerId, getPlanByName, getUserEmailById } from '../backend/functions/_backend/utils/shared_queries/lookups.ts'
+import { findUnambiguousUserByEmail, findUserByEmail, getAppOwnerOrg, getOrgCustomerId, getPlanByName, getUserEmailById } from '../backend/functions/_backend/utils/shared_queries/lookups.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 describe('Reylo query verification', () => {
@@ -464,7 +464,26 @@ describe('shared query bases', () => {
       [') reylo_query where (reylo_query."id" = $1) limit $2', ['org-1', 1]],
       [') reylo_query where (reylo_query."name" = $1) limit $2', ['Missing', 1]],
       [') reylo_query where (reylo_query."id" = $1) limit $2', ['user-1', 1]],
-      [') reylo_query where (reylo_query."email" = $1) limit $2', ['a@example.com', 1]],
+      [') reylo_query where (reylo_query."email" = $1) limit $2', ['a@example.com', 10]],
     ])
+  })
+
+  it('prefers the SSO account when accounts share an email', async () => {
+    const sharedBy = (ids: string[], ssoIds: string[]) => mockPgClient(async (text: string) => ({
+      rows: text.includes('auth_cf.identities')
+        ? ssoIds.map(id => ({ id }))
+        : ids.map(id => ({ id, email: 'a@example.com' })),
+    })) as unknown as Parameters<typeof findUserByEmail>[0]
+    const first = '00000000-0000-4000-8000-000000000001'
+    const second = '00000000-0000-4000-8000-000000000002'
+
+    await expect(findUserByEmail(sharedBy([first, second], [second]), 'a@example.com')).resolves.toMatchObject({ id: second })
+    await expect(findUnambiguousUserByEmail(sharedBy([first, second], [second]), 'a@example.com')).resolves.toMatchObject({ id: second })
+    // Still ambiguous without exactly one SSO account.
+    await expect(findUserByEmail(sharedBy([first, second], []), 'a@example.com')).resolves.toMatchObject({ id: first })
+    await expect(findUnambiguousUserByEmail(sharedBy([first, second], []), 'a@example.com')).resolves.toBeNull()
+    await expect(findUnambiguousUserByEmail(sharedBy([first, second], [first, second]), 'a@example.com')).resolves.toBeNull()
+    await expect(findUnambiguousUserByEmail(sharedBy([first], []), 'a@example.com')).resolves.toMatchObject({ id: first })
+    await expect(findUnambiguousUserByEmail(sharedBy([], []), 'a@example.com')).resolves.toBeNull()
   })
 })

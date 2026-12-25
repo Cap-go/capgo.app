@@ -8,10 +8,8 @@ import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../../../utils/rbac.ts'
-import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
-import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
-import { orgBillingById } from '../../../utils/shared_queries/lookups.ts'
+import { findUnambiguousUserByEmail, orgBillingById } from '../../../utils/shared_queries/lookups.ts'
 import {
   getOrgRoleByName,
   getUserOrgRoleBinding,
@@ -54,11 +52,11 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     pgClient = await getPgClient(c)
     const pgSession = getPgExecutor(pgClient)
 
-    // single(): a missing or ambiguous email is not found.
-    const targetUsers = await usersRef.extend(where`${usersRef.$email} = ${body.email}`, limit(2)).run(pgSession)
-    if (targetUsers.length !== 1)
+    // A missing or ambiguous email is not found.
+    const targetUser = await findUnambiguousUserByEmail(pgSession, body.email)
+    if (!targetUser)
       throw quickError(404, 'user_not_found', 'User not found')
-    targetUserId = targetUsers[0].id
+    targetUserId = targetUser.id
     if (targetUserId === auth.userId)
       throw simpleError('cannot_change_own_role', 'You cannot change your own role')
 
