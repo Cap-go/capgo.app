@@ -951,6 +951,39 @@ describe('shared changelog caching', () => {
     expect(await (await request('recovered')).json()).toBe('recovered')
   })
 
+  it('prefers completed AI data over a late fallback during the main write', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const writing = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    ai.run.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return { response: '' }
+    })
+    const first = digest()
+    await started.promise
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+    const put = kv.put.getMockImplementation()!
+    kv.put.mockImplementationOnce(async (...args) => {
+      writing.resolve()
+      await finish.promise
+      await put(...args)
+    })
+    const successor = digest()
+    try {
+      await writing.promise
+      release.resolve()
+      expect(await (await first).json()).toMatchObject({ aiGenerated: false })
+      expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
+      expect(ai.run).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      finish.resolve()
+      await successor
+    }
+  })
+
   it('keeps the successful digest on edge and KV when a late AI call fails', async () => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -1266,7 +1299,7 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toBe('fresh')
   })
 
-  it('rejects a captured backoff when a concurrent owner misses both caches and returns 404', async () => {
+  it.each(['before', 'after'])('rejects backoff captured %s the 404 owner claims the refresh', async (order) => {
     const fetching = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
     const checking = Promise.withResolvers<void>()
@@ -1289,20 +1322,39 @@ describe('shared changelog caching', () => {
     const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
     expect(await (await request()).json()).toBe('old')
     vi.setSystemTime(Date.now() + 61_000)
-    expect(await (await request()).json()).toBe('old')
+    const published = Promise.withResolvers<void>()
+    const settle = Promise.withResolvers<void>()
+    const cache = await globalThis.caches.open('test')
+    const put = cache.put
+    vi.spyOn(cache, 'put').mockImplementationOnce(async (key, response) => {
+      await put(key, response)
+      published.resolve()
+      await settle.promise
+    })
+    vi.stubGlobal('caches', { open: async () => cache })
+    const prior = request()
+    await published.promise
+    const startFollower = () => {
+      const read = kv.get.getMockImplementation()!
+      kv.get.mockImplementationOnce(read).mockImplementationOnce(async () => {
+        checking.resolve()
+        await resume.promise
+        return null
+      })
+      return request()
+    }
+    const early = order === 'before' ? startFollower() : undefined
+    if (early)
+      await checking.promise
+    settle.resolve()
+    expect(await (await prior).json()).toBe('old')
     expect(await (await request()).json()).toBe('old')
     expect(load).toHaveBeenCalledTimes(2)
     kv.get.mockResolvedValueOnce(null)
     vi.spyOn(edge, 'get').mockReturnValueOnce(undefined).mockReturnValueOnce(undefined)
     const owner = request()
     await fetching.promise
-    const read = kv.get.getMockImplementation()!
-    kv.get.mockImplementationOnce(read).mockImplementationOnce(async () => {
-      checking.resolve()
-      await resume.promise
-      return null
-    })
-    const follower = request()
+    const follower = early ?? startFollower()
     await checking.promise
     finish.resolve()
     expect((await owner).status).toBe(404)

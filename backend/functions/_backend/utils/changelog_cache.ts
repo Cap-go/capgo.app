@@ -385,9 +385,9 @@ interface RefreshSlot {
   completed?: { value: unknown, freshUntil: number } | { failure: RefreshFailure }
 }
 const refreshes = new Map<string, RefreshSlot>()
-// Readers can start before any caller has claimed the refresh. Give those
-// readers a reference to the next slot, detached as soon as it is claimed.
-// No later caller can discover a completed failure or partial result here.
+// Track ownership changes during cache reads. Slot identity is the version:
+// each reader ignores prior completions and follows the newest refresh that
+// started during its reads, even if that owner has already finished.
 interface InitialReads {
   count: number
   slot?: RefreshSlot
@@ -497,10 +497,8 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   const slot: RefreshSlot = { expires: Date.now() + refresh.leaseMs }
   refreshes.set(key.url, slot)
   const readers = initialReads.get(key.url)
-  if (readers) {
+  if (readers)
     readers.slot = slot
-    initialReads.delete(key.url)
-  }
   try {
     // Claim first, so concurrent rechecks cannot both become publishers.
     if (observed !== completedRefreshes) {
@@ -559,11 +557,12 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     // A publisher can finish and remove its slot during the initial cache
     // reads. Keep only the slot observed by this caller, never its promise.
     const overlapping = options.refresh ? activeRefresh(key.url) : undefined
-    if (options.refresh && !overlapping) {
+    if (options.refresh) {
       readers = initialReads.get(key.url) ?? { count: 0 }
       readers.count++
       initialReads.set(key.url, readers)
     }
+    const initialSlot = readers?.slot
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
@@ -584,11 +583,12 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
         staleFallback = shared.stale
     }
     const fallback = await readFreshBackoff(c, options, location)
-    const captured = availableOutcome(overlapping ?? readers?.slot)
+    const latest = readers?.slot
+    const captured = availableOutcome(latest !== initialSlot ? latest : overlapping)
     if (fallback !== null) {
-      // A completed terminal refresh supersedes a previously read backoff,
-      // but never discard a fresh main value found during the recheck.
-      if (fallback.backoff && captured && 'failure' in captured)
+      // A terminal refresh or completed AI result can supersede a backoff
+      // before publication. A fresh main hit still takes precedence.
+      if (fallback.backoff && captured && ('failure' in captured || options.backoffValue?.(captured.value as T) === false))
         return completedResult<T>(captured)
       return fallback.value
     }
