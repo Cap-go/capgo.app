@@ -1322,7 +1322,13 @@ describe('shared changelog caching', () => {
       expect(failure.cause).toEqual(failures[0].cause)
     if (status === 429)
       expect(failures[0].cause).toMatchObject({ moreInfo: { retryAfterSeconds: 120 } })
-    expect(kv.put).not.toHaveBeenCalled()
+    if (status === 404) {
+      expect(kv.put).toHaveBeenCalledOnce()
+      expect(kv.put).toHaveBeenCalledWith(expect.stringMatching(/:rejected-through$/), expect.stringMatching(/^\d+$/), { expirationTtl: 604800 })
+    }
+    else {
+      expect(kv.put).not.toHaveBeenCalled()
+    }
     expect(edge.size).toBe(0)
     fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
     expect((await request()).status).toBe(200)
@@ -2060,6 +2066,43 @@ describe('release fetch reliability', () => {
     expect((await publisher).status).toBe(404)
     expect((await follower).status).toBe(404)
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares a 404 cutoff across isolates when the rejecting worker missed the generation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.resetModules()
+    const other = await import('../backend/functions/_backend/utils/changelog_cache.ts')
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    const load = vi.fn(async () => 'old')
+    isolated.get('/:colo', async (c) => {
+      const lookup = c.req.param('colo') === 'a' ? cachedChangelog : other.cachedChangelog
+      return c.json(await lookup(c, {
+        path: '/test/remote-cutoff', params: {}, persistent: true, ttl: 60, staleTtl: 600,
+        refresh: { leaseMs: 1000, busy: () => 'busy' },
+        shouldUseStaleOnError: error => error instanceof HTTPException && error.status === 502,
+        load,
+      }))
+    })
+    const request = (colo = 'a') => isolated.request('/' + colo, {}, { CHANNEL_SELF_STORE: kv })
+    expect(await (await request()).json()).toBe('old')
+    vi.setSystemTime(Date.now() + 61_000)
+    load.mockRejectedValueOnce(new HTTPException(502))
+    expect(await (await request()).json()).toBe('old')
+    const previous = new Map(edge)
+    edge.clear()
+    kv.get.mockRejectedValueOnce(new Error('KV read unavailable'))
+    load.mockRejectedValueOnce(new HTTPException(404))
+    expect((await request('b')).status).toBe(404)
+    for (const [key, record] of previous)
+      edge.set(key, record)
+    load.mockRejectedValueOnce(new HTTPException(502))
+    expect((await request()).status).toBe(502)
+    vi.setSystemTime(Date.now() + 1000)
+    load.mockResolvedValueOnce('new')
+    expect(await (await request()).json()).toBe('new')
+    vi.setSystemTime(Date.now() + 61_000)
+    load.mockRejectedValueOnce(new HTTPException(502))
+    expect(await (await request()).json()).toBe('new')
   })
 
   it.each(['rejected', 'unavailable'])('rechecks a stale backoff when its generation marker is %s', async (state) => {
