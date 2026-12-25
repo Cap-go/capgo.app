@@ -274,6 +274,9 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
 // success finishes between the last read and the fallback write.
 async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string): Promise<CachedEnvelope<T> | null> {
   const retryKey = backoffRequest(key)
+  // An old put can become visible while its ordered deletion is pending.
+  if (pendingWrites.get(retryKey.url)?.latest.payload === DELETE_EDGE)
+    return null
   const version = promotionVersion(retryKey)
   const retry = await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 })
   if (isCachedEnvelope<T>(retry) && retry.freshUntil > Date.now())
@@ -290,9 +293,9 @@ async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, { cache, key, 
   const main = await readFreshMainValue<T>(c, kv, kvKey, cache, key, strictExpiry)
   const expires = Date.now() + WRITE_BUDGET_MS
   if (main !== null)
-    return { value: main, expires, freshUntil: expires }
+    return { value: main, expires, freshUntil: expires, backoff: false }
   if (retry && retry.freshUntil > Date.now())
-    return { value: retry.value, freshUntil: retry.freshUntil, expires: Math.min(expires, retry.freshUntil) }
+    return { value: retry.value, backoff: true, freshUntil: retry.freshUntil, expires: Math.min(expires, retry.freshUntil) }
   return null
 }
 
@@ -309,6 +312,10 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
       // A stale put can settle after its caller timed out, even during this
       // lookup. Order a deletion after it so late repairs also miss.
       if (options.staleTtl && slot && refreshes.get(key.url) === slot) {
+        // Readers may already hold a backoff while deletion is in flight.
+        const failure = releaseFailure(error)
+        if (failure)
+          slot.completed = { failure }
         // A transient miss does not prove that the backoff key is empty.
         slot.expires = Date.now() + WRITE_BUDGET_MS
         await publishEdge(c, cache, backoffRequest(key), DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS)
@@ -540,8 +547,7 @@ async function readFreshBackoff<T>(c: Context<MiddlewareKeyVariables>, options: 
   const retry = await readBackoff(c, options, cache, key, kv, kvKey)
   if (retry === null)
     return null
-  const current = await recheckMain(c, location, !!options.strictExpiry, retry)
-  return current?.value ?? null
+  return recheckMain(c, location, !!options.strictExpiry, retry)
 }
 
 /** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
@@ -578,9 +584,14 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
         staleFallback = shared.stale
     }
     const fallback = await readFreshBackoff(c, options, location)
-    if (fallback !== null)
-      return fallback
     const captured = availableOutcome(overlapping ?? readers?.slot)
+    if (fallback !== null) {
+      // A completed terminal refresh supersedes a previously read backoff,
+      // but never discard a fresh main value found during the recheck.
+      if (fallback.backoff && captured && 'failure' in captured)
+        return completedResult<T>(captured)
+      return fallback.value
+    }
     // A fallback published during these reads can already have been
     // superseded. Preserve the main-key recheck for that case.
     if (captured && (overlapping || 'failure' in captured || !options.backoffValue?.(captured.value as T)))

@@ -1266,12 +1266,20 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toBe('fresh')
   })
 
-  it('invalidates a stored backoff even when the 404 caller misses both caches', async () => {
+  it('rejects a captured backoff when a concurrent owner misses both caches and returns 404', async () => {
+    const fetching = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const checking = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
     vi.useFakeTimers({ toFake: ['Date'] })
     const isolated = new Hono<MiddlewareKeyVariables>()
     const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old')
       .mockRejectedValueOnce(new HTTPException(502))
-      .mockRejectedValueOnce(new HTTPException(404))
+      .mockImplementationOnce(async () => {
+        fetching.resolve()
+        await finish.promise
+        throw new HTTPException(404, { cause: { error: 'changelog_not_found' } })
+      })
     isolated.get('/', async c => c.json(await cachedChangelog(c, {
       path: '/test/missed-backoff', params: {}, persistent: true, ttl: 60, staleTtl: 600,
       refresh: { leaseMs: 1000, busy: () => 'busy' },
@@ -1286,7 +1294,21 @@ describe('shared changelog caching', () => {
     expect(load).toHaveBeenCalledTimes(2)
     kv.get.mockResolvedValueOnce(null)
     vi.spyOn(edge, 'get').mockReturnValueOnce(undefined).mockReturnValueOnce(undefined)
-    expect((await request()).status).toBe(404)
+    const owner = request()
+    await fetching.promise
+    const read = kv.get.getMockImplementation()!
+    kv.get.mockImplementationOnce(read).mockImplementationOnce(async () => {
+      checking.resolve()
+      await resume.promise
+      return null
+    })
+    const follower = request()
+    await checking.promise
+    finish.resolve()
+    expect((await owner).status).toBe(404)
+    resume.resolve()
+    expect((await follower).status).toBe(404)
+    expect(load).toHaveBeenCalledTimes(3)
     expect(await (await request()).json()).toBe('fresh')
   })
 
@@ -1315,6 +1337,14 @@ describe('shared changelog caching', () => {
       return put(key, response)
     })
     vi.stubGlobal('caches', { open: async () => cache })
+    const repairing = Promise.withResolvers<void>()
+    const finishRepair = Promise.withResolvers<void>()
+    const remove = cache.delete
+    vi.spyOn(cache, 'delete').mockImplementationOnce(remove).mockImplementationOnce(async key => {
+      repairing.resolve()
+      await finishRepair.promise
+      return remove(key)
+    })
     const delayed = request()
     try {
       await started.promise
@@ -1324,6 +1354,14 @@ describe('shared changelog caching', () => {
     }
     finally {
       release.resolve()
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    await repairing.promise
+    try {
+      expect(await (await request()).json()).toBe('fresh')
+    }
+    finally {
+      finishRepair.resolve()
       await vi.advanceTimersByTimeAsync(1)
     }
     expect(await (await request()).json()).toBe('fresh')
