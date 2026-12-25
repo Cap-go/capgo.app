@@ -330,7 +330,7 @@ function stopPollingForRetry() {
   stopRefreshPolling()
 }
 
-async function pollRefreshState() {
+async function pollRefreshState(keepPolling = true) {
   const signal = pollController?.signal
   if (!signal || signal.aborted)
     return
@@ -358,17 +358,25 @@ async function pollRefreshState() {
     console.error('Error polling chart refresh state:', error)
   }
 
+  if (!keepPolling) {
+    stopPollingForRetry()
+    return
+  }
+
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
   }, CHART_REFRESH_POLL_MS)
 }
 
-function startRefreshPolling() {
-  touchRefreshStateClock()
+function openPollWindow() {
   stopRefreshPolling()
   isRefreshPolling.value = true
   pollController = new AbortController()
   pollDeadline = setTimeout(stopPollingForRetry, CHART_REFRESH_TIMEOUT_MS)
+}
+
+function startRefreshPolling() {
+  openPollWindow()
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
   }, CHART_REFRESH_POLL_MS)
@@ -391,6 +399,10 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     if (disposed || generation !== refreshScopeGeneration)
       return false
 
+    // Active polling blocks retries, so a finite time is safe whatever the request returned.
+    if (auto)
+      auto.retryAt = Date.now() + auto.delayMs
+
     if (appId) {
       localAppStatsRefreshRequestedAt.value = result.requested_at
       touchRefreshStateClock()
@@ -408,7 +420,13 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
       return true
     }
 
-    if (!auto) {
+    if (auto) {
+      // The server skips recently updated apps and returns the original request,
+      // so a refresh that finished after polling stopped is only visible here.
+      openPollWindow()
+      await pollRefreshState(false)
+    }
+    else {
       await reloadChartsAfterRefresh({ refreshAppCatalog: true })
     }
     return false
