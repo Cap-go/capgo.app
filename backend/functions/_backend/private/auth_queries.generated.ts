@@ -1880,6 +1880,31 @@ export declare namespace insertTmpUserInvitation {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const listActiveApikeyRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT rb.role_id, r.priority_rank AS role_priority_rank, rb.scope_type, rb.org_id, rb.app_id, rb.bundle_id::float8 AS bundle_id, rb.channel_id\nFROM public.role_bindings AS rb\nINNER JOIN public.roles AS r\n  ON r.id = rb.role_id\n  AND r.scope_type = rb.scope_type\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  -- clock_timestamp(): the transaction may have waited for locks since now().\n  AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.clock_timestamp())\n  -- As in rbac_has_permission, channel_preview grants nothing once its app_preview parent expired.\n  AND (\n    r.name <> 'channel_preview'\n    OR EXISTS (\n      SELECT 1\n      FROM public.role_bindings AS parent_binding\n      WHERE parent_binding.id = rb.parent_binding_id\n        AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.clock_timestamp())\n    )\n  )\n",
+  params: ["apikeyRbacId"],
+  cardinality: "many",
+  text: "SELECT rb.role_id, r.priority_rank AS role_priority_rank, rb.scope_type, rb.org_id, rb.app_id, rb.bundle_id::float8 AS bundle_id, rb.channel_id\nFROM public.role_bindings AS rb\nINNER JOIN public.roles AS r\n  ON r.id = rb.role_id\n  AND r.scope_type = rb.scope_type\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  -- clock_timestamp(): the transaction may have waited for locks since now().\n  AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.clock_timestamp())\n  -- As in rbac_has_permission, channel_preview grants nothing once its app_preview parent expired.\n  AND (\n    r.name <> 'channel_preview'\n    OR EXISTS (\n      SELECT 1\n      FROM public.role_bindings AS parent_binding\n      WHERE parent_binding.id = rb.parent_binding_id\n        AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.clock_timestamp())\n    )\n  )",
+  order: ["apikeyRbacId"],
+  marks: [[344,346]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["role_id","text"],["role_priority_rank","int"],["scope_type","text"],["org_id","text"],["app_id","text"],["bundle_id","float"],["channel_id","text"]],
+  readers: { float: reylo.readNumber, int: reylo.readNumber },
+  row: (v) => ({ "role_id": v[0], "role_priority_rank": v[1], "scope_type": v[2], "org_id": v[3], "app_id": v[4], "bundle_id": v[5], "channel_id": v[6] }),
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/rbac/list_active_apikey_role_bindings.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listActiveApikeyRoleBindings.Params, listActiveApikeyRoleBindings.Row, "many", "postgres", listActiveApikeyRoleBindings.QueryError> & QueryColumns<listActiveApikeyRoleBindings.Row> & {
+  readonly source: string;
+  readonly "~standard": listActiveApikeyRoleBindings.StandardQuery;
+};
+export declare namespace listActiveApikeyRoleBindings {
+  type Params = { apikeyRbacId: string };
+  type Row = { role_id: string; role_priority_rank: number; scope_type: string; org_id: string | null; app_id: string | null; bundle_id: number | null; channel_id: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_id"; decode(value: string): string }, { readonly name: "role_priority_rank"; decode(value: string): number }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "bundle_id"; decode(value: string): number }, { readonly name: "channel_id"; decode(value: string): string }] } }
+}
+
 export const listActiveOrgSsoRoleMappings = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :orgId::uuid AS org_id\n)\nSELECT p.provider_id, p.role_mapping\nFROM input\nINNER JOIN public.sso_providers p ON p.org_id = input.org_id\nWHERE p.status = 'active'\n  AND p.provider_id IS NOT NULL\n  AND p.role_mapping IS NOT NULL\nUNION ALL\nSELECT p.provider_id, l.role_mapping\nFROM input\nINNER JOIN public.sso_provider_org_links l ON l.org_id = input.org_id\nJOIN public.sso_providers p ON p.id = l.sso_provider_id\nWHERE p.status = 'active'\n  AND p.provider_id IS NOT NULL\n  AND l.role_mapping IS NOT NULL\n",
   params: ["orgId"],

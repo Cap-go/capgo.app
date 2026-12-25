@@ -28,13 +28,13 @@ import {
   getApikeyMaxPriorityRank,
   getUserMaxPriorityRank,
   insertRoleBinding,
+  listActiveApikeyRoleBindings,
   listAppChannelRoleBindings,
   listOrgAssignablePrincipals,
   listOrgRoleBindings,
   updateRoleBindingRole as updateRoleBindingRoleQuery,
 } from './auth_queries.generated.ts'
 import {
-  activeApikeyRoleBindings,
   activeUserOrgRoleBinding,
   appByUuid,
   appByUuidInOrg,
@@ -44,7 +44,6 @@ import {
   roleBindingById,
   roleById,
   roleByName,
-  rolesByIds,
   rolesByNames,
   toRoleBindingRow,
 } from './identity_queries.ts'
@@ -772,8 +771,9 @@ export interface ApikeyBindingsContainmentCaller {
  * createRoleBindingForPrincipal, without writing anything. Used when an update
  * keeps the bindings but makes the key valid for longer.
  *
- * The caller must hold the advisory locks of lockedOrgIds in this transaction.
- * A binding in any other org was added after they were chosen, so the update is
+ * The caller must hold the advisory locks of lockedOrgIds and of the API key
+ * principal in this transaction, so no binding can be added meanwhile. A binding
+ * in any other org was added after the org locks were chosen, so the update is
  * refused with 409 and can be retried. A key without active bindings passes.
  */
 export async function checkCallerCanGrantApikeyBindings(
@@ -782,23 +782,14 @@ export async function checkCallerCanGrantApikeyBindings(
   lockedOrgIds: string[],
   caller: ApikeyBindingsContainmentCaller,
 ): Promise<ValidationResult<null>> {
-  const bindings = await activeApikeyRoleBindings(apikeyRbacId).run(pgSession)
-  if (bindings.length === 0)
-    return { ok: true, data: null }
+  const bindings = await listActiveApikeyRoleBindings.run(pgSession, { apikeyRbacId })
 
   const lockedOrgs = new Set(lockedOrgIds.map(orgId => orgId.toLowerCase()))
-  const roles = new Map((await rolesByIds([...new Set(bindings.map(binding => binding.role_id))]).run(pgSession))
-    .map(role => [role.id, role]))
   const callerMaxRankByOrg = new Map<string, number>()
 
-  for (const row of bindings) {
-    const { role_id, scope_type, org_id, app_id, channel_id, bundle_id } = toRoleBindingRow(row)
+  for (const { role_id, role_priority_rank, scope_type, org_id, app_id, channel_id, bundle_id } of bindings) {
     if (!org_id || !lockedOrgs.has(org_id.toLowerCase()))
       return { ok: false, status: 409, error: 'API key bindings changed during the update, please retry' }
-
-    const role = roles.get(role_id)
-    if (!role)
-      return { ok: false, status: 404, error: 'Role not found' }
 
     let callerMaxRank = callerMaxRankByOrg.get(org_id)
     if (callerMaxRank === undefined) {
@@ -808,7 +799,7 @@ export async function checkCallerCanGrantApikeyBindings(
       callerMaxRank = await getCallerMaxPriorityRank(pgSession, caller.authType, caller.principalId, org_id)
       callerMaxRankByOrg.set(org_id, callerMaxRank)
     }
-    if (role.priority_rank > callerMaxRank)
+    if (role_priority_rank > callerMaxRank)
       return { ok: false, status: 403, error: 'Cannot assign a role with higher privileges than your own' }
 
     const scope = await validateScopedAppOwnership(pgSession, scope_type as ScopeType, org_id, app_id, channel_id, bundle_id)
@@ -818,7 +809,7 @@ export async function checkCallerCanGrantApikeyBindings(
     const holdsAllPermissions = await callerHoldsAllRolePermissions(
       pgSession,
       caller.userId,
-      role.id,
+      role_id,
       { orgId: org_id, publicAppId: scope.data.publicAppId, channelId: scope.data.legacyChannelId },
       caller.callerApikey,
     )

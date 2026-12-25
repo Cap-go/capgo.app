@@ -23,6 +23,7 @@ import {
   getOwnedApikeyPublic,
   listApikeyRoleBindingGrants,
   listAppsByUuids,
+  lockApikeyPrincipal,
   lockOwnedApikeyForUpdate,
   regenerateHashedApikeyForUser,
   regeneratePlainApikey,
@@ -136,6 +137,10 @@ async function replaceApiKeyBindings(
       if (!lockedApikey) {
         throw quickError(404, 'api_key_not_found_or_access_denied', 'API key not found or access denied', { requestId: c.get('requestId'), apikeyId: apikey.id })
       }
+
+      // Bindings added by another transaction wait for this lock, so the replacement
+      // below sees every binding of the key. See updateLockedApikeyFields for the order.
+      await lockApikeyPrincipal.run(tx, { apikeyRbacId: apikey.rbac_id })
 
       const updateExpiresAt = updateData?.expires_at !== undefined
       const expiryWidened = isApikeyExpiryWidened(
@@ -255,6 +260,7 @@ async function replaceApiKeyBindings(
  * row is locked before expires_at is compared, and an update that extends or
  * clears it needs the caller to be able to grant every binding of the key.
  * The caller must already hold the advisory locks of lockedOrgIds.
+ * Returns the updated row.
  */
 async function updateLockedApikeyFields(
   c: Context<MiddlewareKeyVariables>,
@@ -263,7 +269,7 @@ async function updateLockedApikeyFields(
   apikey: { id: number, rbac_id: string },
   lockedOrgIds: string[],
   updateData: ApiKeyUpdateData,
-) {
+): Promise<ApiKeyPublicSelectRow> {
   const requestId = c.get('requestId')
   const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: apikey.id, userId: auth.userId })
   if (!lockedApikey) {
@@ -276,6 +282,10 @@ async function updateLockedApikeyFields(
     if (!principalId) {
       throw quickError(403, 'not_authorized', 'API key is missing RBAC bindings', { requestId })
     }
+    // The lock every binding write takes (lock_rbac_apikey_principal_on_binding), held until
+    // commit so no binding is added after the check. Order: orgs, key row, then principal,
+    // like key rotation (regenerate_hashed_apikey) and key deletion.
+    await lockApikeyPrincipal.run(tx, { apikeyRbacId: apikey.rbac_id })
     const result = await checkCallerCanGrantApikeyBindings(
       tx as unknown as ReturnType<typeof getPgExecutor>,
       apikey.rbac_id,
@@ -297,6 +307,7 @@ async function updateLockedApikeyFields(
   if (!updated) {
     throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId, apikeyId: apikey.id })
   }
+  return { ...updated, id: Number(updated.id) }
 }
 
 /** Updates expires_at (and name when given) of a key without touching its bindings or permissions. */
@@ -306,13 +317,13 @@ async function updateApiKeyExpiry(
   apikey: { id: number, rbac_id: string },
   currentBindingOrgIds: string[],
   updateData: ApiKeyUpdateData,
-) {
+): Promise<ApiKeyPublicSelectRow> {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    await getPgExecutor(pgClient).transaction(async (tx) => {
+    return await getPgExecutor(pgClient).transaction(async (tx) => {
       await lockRbacOrgs(tx as unknown as ReturnType<typeof getPgExecutor>, currentBindingOrgIds)
-      await updateLockedApikeyFields(c, auth, tx, apikey, currentBindingOrgIds, updateData)
+      return await updateLockedApikeyFields(c, auth, tx, apikey, currentBindingOrgIds, updateData)
     })
   }
   catch (error: unknown) {
@@ -611,17 +622,10 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)
   }
   else if (updateData.expires_at !== undefined) {
-    await updateApiKeyExpiry(c, auth, {
+    updatedApikey = toApiKeyPublicRow(await updateApiKeyExpiry(c, auth, {
       id: existingApikey.id,
       rbac_id: existingApikey.rbac_id,
-    }, currentBindingOrgIds, updateData)
-
-    const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, apiKeyManagerPrincipal(c, auth), existingApikey.id, auth.userId)
-
-    if (fetchUpdatedError || !updatedData) {
-      throw quickError(500, 'failed_to_update_apikey', 'Failed to load updated API key', { requestId, supabaseError: fetchUpdatedError })
-    }
-    updatedApikey = toApiKeyPublicRow(updatedData)
+    }, currentBindingOrgIds, updateData))
   }
   else if (hasUpdates) {
     // Use the fetched ID to ensure we update the correct record

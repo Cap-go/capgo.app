@@ -616,7 +616,12 @@ describe('api key update authorization recheck', () => {
     lockRbacOrgsMock.mockImplementation(async () => {
       steps.push('lock orgs')
     })
-    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql) => {
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql, params) => {
+      if (sql.includes('public.lock_rbac_apikey_principal(')) {
+        expect(params).toEqual([APIKEY_RBAC_ID])
+        steps.push('lock principal')
+        return { rows: [{ lock_rbac_apikey_principal: '' }] }
+      }
       steps.push(sql.includes('FOR UPDATE') ? 'lock key' : sql)
       return { rows: [{ expires_at: '2029-01-01T00:00:00.000Z' }] }
     }))
@@ -634,7 +639,7 @@ describe('api key update authorization recheck', () => {
     }))
 
     expect(response.status).toBe(409)
-    expect(steps).toEqual(['lock orgs', 'lock key', 'check bindings'])
+    expect(steps).toEqual(['lock orgs', 'lock key', 'lock principal', 'check bindings'])
     expect(isApikeyExpiryWidenedMock).toHaveBeenCalledWith('2029-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z', true)
     expect(checkCallerCanGrantApikeyBindingsMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -643,6 +648,41 @@ describe('api key update authorization recheck', () => {
       { userId: USER_ID, authType: 'jwt', principalId: USER_ID, callerApikey: null },
     )
     expect(replaceApiKeyGlobalPermissionsMock).not.toHaveBeenCalled()
+  })
+
+  it('answers an expires_at update with the row returned by the write transaction', async () => {
+    parseApiKeyGlobalPermissionsMock.mockReturnValue(undefined)
+    getPgClientMock.mockResolvedValue({ id: 'no reads outside the transaction' })
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql) => {
+      if (sql.includes('FOR UPDATE'))
+        return { rows: [{ expires_at: null }] }
+      expect(sql).toContain('UPDATE public.apikeys')
+      return {
+        rows: [{
+          created_at: '2026-01-01T00:00:00.000Z',
+          expires_at: '2030-01-01T00:00:00.000Z',
+          id: 41,
+          key_hash: 'hash',
+          name: 'Updated Key',
+          rbac_id: APIKEY_RBAC_ID,
+          updated_at: '2026-01-02T00:00:00.000Z',
+          user_id: USER_ID,
+        }],
+      }
+    }))
+
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 41, expires_at: '2030-01-01' }),
+    }))
+
+    expect(response.status).toBe(200)
+    const data = await response.json()
+    expect(data).toMatchObject({ id: 41, name: 'Updated Key', rbac_id: APIKEY_RBAC_ID, is_hashed_key: true })
+    expect(data).not.toHaveProperty('key_hash')
+    expect(getPgClientMock).toHaveBeenCalledTimes(1)
   })
 
   it('checks live app and org billing on PUT /apikey without callerAuthorized and asserts 403 for unauthorized callers', async () => {
