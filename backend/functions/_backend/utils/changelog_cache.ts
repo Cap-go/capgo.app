@@ -204,7 +204,7 @@ interface ChangelogCacheOptions<T> {
   refresh?: { leaseMs: number, waitForResult?: boolean, busy: () => T }
   ownsPublication?: () => boolean
   /** Skip both cache writes for results obtained from a failed upstream request. */
-  shouldCache?: (value: T) => boolean
+  shouldCache?: (value: T, ttl: number) => boolean
   /** Store short-lived failures on a separate KV key so they never overwrite a fresher main entry. */
   backoffValue?: (value: T) => boolean
   /** Decide whether an error thrown by `load` may fall back to a stale KV entry. */
@@ -246,9 +246,9 @@ function backoffRequest(key: Request) {
 }
 
 async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, value: T): Promise<void> {
-  if (options.shouldCache && !options.shouldCache(value))
-    return
   const ttl = typeof options.ttl === 'function' ? options.ttl(value) : options.ttl
+  if (options.shouldCache && !options.shouldCache(value, ttl))
+    return
   const kvTtl = options.strictExpiry ? ttl : Math.max(ttl, options.staleTtl ?? ttl)
   const payload = options.strictExpiry || kvTtl > ttl
     ? { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
@@ -287,9 +287,9 @@ async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, { cache, key, 
   const main = await readFreshMainValue<T>(c, kv, kvKey, cache, key, strictExpiry)
   const expires = Date.now() + WRITE_BUDGET_MS
   if (main !== null)
-    return { value: main, expires }
+    return { value: main, expires, freshUntil: expires }
   if (retry && retry.freshUntil > Date.now())
-    return { value: retry.value, expires: Math.min(expires, retry.freshUntil) }
+    return { value: retry.value, freshUntil: retry.freshUntil, expires: Math.min(expires, retry.freshUntil) }
   return null
 }
 
@@ -322,7 +322,7 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
       error: serializeError(error),
     })
     if (slot) {
-      slot.completed = { value: staleFallback }
+      slot.completed = { value: staleFallback, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000 }
       slot.expires = Date.now() + WRITE_BUDGET_MS
     }
     const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
@@ -362,7 +362,7 @@ function releaseFailure(error: unknown): RefreshFailure | undefined {
 
 interface RefreshSlot {
   expires: number
-  completed?: { value: unknown } | { failure: RefreshFailure }
+  completed?: { value: unknown, freshUntil: number } | { failure: RefreshFailure }
 }
 const refreshes = new Map<string, RefreshSlot>()
 // A lookup can start before publication and return a miss after slot removal.
@@ -396,17 +396,24 @@ function completedResult<T>(outcome: NonNullable<RefreshSlot['completed']>): T {
   })
 }
 
+// The lease controls who can join. A caller already holding a slot uses
+// the result's own freshness deadline, even when cache reads are slow.
+function activeRefresh(url: string) {
+  const slot = refreshes.get(url)
+  return slot && slot.expires > Date.now() ? slot : undefined
+}
+
 // A terminal failure belongs to callers that captured this slot, even if
 // their own reads ran past the write deadline. New callers cannot see it.
 function availableOutcome(slot: RefreshSlot | undefined) {
   const result = slot?.completed
-  return result && ('failure' in result || slot.expires > Date.now()) ? result : undefined
+  return result && ('failure' in result || result.freshUntil > Date.now()) ? result : undefined
 }
 
 async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, location: CacheLocation, stale: T | null, observed: number): Promise<T> {
   const { cache, key, kv, kvKey } = location
   pruneRefreshes(Date.now())
-  let peer = refreshes.get(key.url)
+  let peer = activeRefresh(key.url)
   const delays = options.staleTtl || options.refresh?.waitForResult ? RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
   for (const delay of delays) {
     if (!peer || peer.expires <= Date.now() || peer.completed)
@@ -415,7 +422,7 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
     // Existing waiters retain their result even after the publisher removes
     // the slot. Later requests must be able to retry terminal failures.
     if (!peer.completed)
-      peer = refreshes.get(key.url)
+      peer = activeRefresh(key.url)
   }
   const outcome = availableOutcome(peer)
   if (outcome)
@@ -437,13 +444,14 @@ function publicationOptions<T>(options: ChangelogCacheOptions<T>, key: Request, 
   return {
     ...options,
     ownsPublication,
-    shouldCache: (value) => {
-      if (options.shouldCache && !options.shouldCache(value))
+    shouldCache: (value, ttl) => {
+      if (options.shouldCache && !options.shouldCache(value, ttl))
         return false
       if (!ownsPublication())
         return !!options.backoffValue?.(value)
-      slot.completed = { value }
-      slot.expires = Date.now() + WRITE_BUDGET_MS
+      const now = Date.now()
+      slot.completed = { value, freshUntil: now + ttl * 1000 }
+      slot.expires = Math.min(now + WRITE_BUDGET_MS, slot.completed.freshUntil)
       return true
     },
   }
@@ -461,7 +469,7 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
       const retry = await readBackoff(c, options, cache, key, kv, kvKey)
       const current = await recheckMain(c, location, !!options.strictExpiry, retry)
       if (current) {
-        slot.completed = { value: current.value }
+        slot.completed = { value: current.value, freshUntil: current.freshUntil }
         slot.expires = current.expires
         return current.value
       }
@@ -471,8 +479,8 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
     // Stale-on-error and concurrent recovery bypass storeChangelog. Give
     // existing waiters the completed response before removing their slot.
     if (!slot.completed && refreshes.get(key.url) === slot) {
-      slot.completed = { value: result }
       slot.expires = Date.now() + WRITE_BUDGET_MS
+      slot.completed = { value: result, freshUntil: slot.expires }
     }
     return result
   }
@@ -511,7 +519,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   const run = async () => {
     // A publisher can finish and remove its slot during the initial cache
     // reads. Keep only the slot observed by this caller, never its promise.
-    const overlapping = options.refresh ? refreshes.get(key.url) : undefined
+    const overlapping = options.refresh ? activeRefresh(key.url) : undefined
     const observed = completedRefreshes
     const version = promotionVersion(key)
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })

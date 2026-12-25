@@ -601,7 +601,8 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledOnce()
   })
 
-  it('reuses a completed digest after both cache writes fail during an overlapping read', async () => {
+  it.each([[0, 1], [2500, 1], [7 * 86_400_000, 2]])('checks captured digest freshness after a %i ms miss when both writes fail', async (delay, calls) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const reading = Promise.withResolvers<void>()
@@ -625,9 +626,10 @@ describe('shared changelog caching', () => {
     vi.spyOn(edge, 'set').mockImplementation(() => { throw new Error('edge unavailable') })
     release.resolve()
     expect(await (await first).json()).toMatchObject({ aiGenerated: true })
+    vi.setSystemTime(Date.now() + delay)
     resume.resolve()
     expect(await (await second).json()).toMatchObject({ aiGenerated: true })
-    expect(ai.run).toHaveBeenCalledOnce()
+    expect(ai.run).toHaveBeenCalledTimes(calls)
   })
 
   it('keeps the completed result when the publisher finishes during a follower sleep', async () => {
