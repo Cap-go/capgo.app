@@ -108,15 +108,13 @@ services:
       timeout: 3s
       retries: 30
 
-  # Stock GoTrue (cloudflare_workers/gotrue/Dockerfile: supabase/gotrue:v2.200.0).
+  # Stock GoTrue (same version as cloudflare_workers/gotrue/cloudflare.config.ts).
   # Internal: clients reach it through the API Worker's relay at /auth/v1.
   # Same layout as Capgo Cloud: it connects as gotrue_cf and keeps its tables in auth_cf.
   # `setup-db` creates both before it starts; `setup` runs the other migrations after it.
   auth:
     <<: *restart
-    image: capgo-auth:local
-    build:
-      context: ../cloudflare_workers/gotrue
+    image: supabase/gotrue:v2.200.0
     depends_on:
       setup-db:
         condition: service_completed_successfully

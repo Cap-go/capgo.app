@@ -1,6 +1,6 @@
 # Self-hosted GoTrue on Cloudflare (auth migration, PR 2)
 
-GoTrue v2.200.0 (stock `supabase/gotrue:v2.200.0`) in a Cloudflare container, on the production database in schema `auth_cf` as role
+Stock GoTrue (`supabase/gotrue`, pinned in `cloudflare_workers/gotrue/cloudflare.config.ts`, `selfhost/compose.yml`, and `backend/local-db.compose.yml`) in a Cloudflare container, on the production database in schema `auth_cf` as role
 `gotrue_cf`. The GoTrue Worker has no route: the production API binds it, and
 `sb.capgo.app/auth/v1/*` reaches it through the API relay (see Cutover).
 
@@ -10,7 +10,7 @@ console → API relay /private/console/auth/* → GOTRUE service binding
         → Postgres (auth_cf, as gotrue_cf)
 ```
 
-- Worker: `cloudflare_workers/gotrue/` (Dockerfile, `index.ts`, `cloudflare.config.ts`).
+- Worker: `cloudflare_workers/gotrue/` (`index.ts`, `cloudflare.config.ts`).
 - Non-secret settings: the string values of `env` in `cloudflare_workers/gotrue/cloudflare.config.ts`, mirroring the hosted Auth config.
 - Relay: `backend/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue through the `GOTRUE` binding; without it, it answers 503.
 - Backend calls (JWKS and `/user` for JWT checks, admin API): `gotrueFetch` in `backend/functions/_backend/utils/gotrue_admin.ts`. The binding is the only way to GoTrue: an environment without it (preprod today) fails instead of calling a URL.
@@ -22,13 +22,39 @@ With the wrong name it silently uses `auth`.
 
 ## Image: stock `supabase/gotrue`
 
-`cloudflare_workers/gotrue/Dockerfile` uses stock `supabase/gotrue:<version>` directly
-plus `supabase-ca.crt`. The deploy pushes the image to Cloudflare's registry, so there is
-no other registry.
+`cloudflare_workers/gotrue/cloudflare.config.ts` references the public Docker Hub image
+directly (`docker.io/supabase/gotrue:<version>`), and `selfhost/compose.yml` and
+`backend/local-db.compose.yml` pin the matching `supabase/gotrue:<version>` tag with no
+wrapper Dockerfile or local image build.
 
-To bump GoTrue, update the `FROM` tag and `capgo.config-rev` label in
-`cloudflare_workers/gotrue/Dockerfile` (and `GOTRUE_IMAGE` in
-`selfhost/capgo-setup/test/two-phase.sh`).
+To bump GoTrue manually, update the pinned tag in all three files:
+`cloudflare_workers/gotrue/cloudflare.config.ts`, `selfhost/compose.yml`, and
+`backend/local-db.compose.yml`. `selfhost/capgo-setup/test/two-phase.sh` reads its default
+`GOTRUE_IMAGE` directly from `cloudflare_workers/gotrue/cloudflare.config.ts`.
+
+Automated upgrades run via `.github/workflows/upgrade_gotrue.yml` every hour: it checks
+`supabase/auth` releases, verifies the Docker Hub `linux/amd64` manifest is published, and
+opens or updates `chore/upgrade-gotrue`. Its `automerge` job (sharing one concurrency group
+with `upgrade`) runs from `main` when required workflows complete for `chore/upgrade-gotrue`
+and squash-merges same-major upgrades automatically once the mandatory workflows (`Run tests`
+including Cloudflare Workers and Playwright E2E, `Self-host end-to-end`, `Self-host images`,
+and `DeepSec` when configured) and all other reported checks and commit statuses succeed
+(aside from narrow documented exceptions such as `CodeQL` `neutral`, `Supabase Preview`
+`skipped`, `retry_transient_ci.yml` `skipped`, and zero-job `deepsec.yml` `startup_failure`).
+The hourly `upgrade` run also refreshes PRs whose branch is behind `main` and checks any open `chore/upgrade-gotrue`
+PR even while a newer release is still waiting for its image. Major upgrades require manual
+review; same-major upgrades with upstream SQL migrations (or an unavailable/truncated upstream compare)
+are labeled `manual-review` so `auth_cf` schema changes are reviewed before auto-merge (remove
+that label to allow auto-merge). Adding the `DO NOT MERGE`, `do-not-merge`, `hold`, or `manual-review` label
+(or requesting reviewers / converting to draft) is re-checked along with full CI readiness,
+exact base ancestry (`behind_by === 0`), immutable run `head_sha` attribution, `base.ref`, and `base.sha` right before merge; because GitHub's merge API enforces only
+`head.sha` atomically, apply a hold while CI is running rather than racing merge submission.
+`scripts/upgrade-gotrue.ts` also stamps every PR body with a version-bound marker
+(`gotrue-auto-upgrade-verified` or `gotrue-manual-review-required`) that `automerge` requires
+to match the actual three-file image-tag diff across `cloudflare_workers/gotrue/cloudflare.config.ts`,
+`selfhost/compose.yml`, and `backend/local-db.compose.yml`, and `automerge` intentionally allows
+GitHub's `mergeable_state: blocked` (caused by `Protect main branch` ruleset `18424248` requiring
+1 human approval) because `PERSONAL_ACCESS_TOKEN` bypasses only that approval once every automated gate passes.
 
 ## Secrets: `internal/cloudflare_gotrue_auth/.env.prod`
 
@@ -39,7 +65,8 @@ Not in the repository yet. Encrypt it with git-secret like `internal/cloudflare/
 then push it with `bun run deploy:cloudflare_env:gotrue:prod`.
 
 - `DATABASE_URL`: Supavisor session mode,
-  `postgres://gotrue_cf.<project-ref>:<password>@<pooler-host>:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ssl/certs/supabase-ca.crt`.
+  `postgres://gotrue_cf.<project-ref>:<password>@<pooler-host>:5432/postgres?sslmode=verify-full`
+  (standard public root CAs; the stock image does not bundle a custom CA certificate).
   Copy the pooler host from the dashboard's Connect dialog. Transaction mode (6543)
   breaks GoTrue's prepared statements.
 - `GOTRUE_JWT_SECRET`: hosted Auth HS256 secret, required by GoTrue.
@@ -157,7 +184,7 @@ that window may need to be requested again.
 
 1. Before merging:
    - push `SUPABASE_SERVICE_ROLE_KEY` to `capgo_gotrue-prod` (see Secrets);
-   - check that GoTrue's `health` reports the version in the `Dockerfile`: CI deploys
+   - check that GoTrue's `health` reports the version in `cloudflare_workers/gotrue/cloudflare.config.ts`: CI deploys
      `capgo_gotrue-prod` only on releases that touch `cloudflare_workers/gotrue/`, so it
      ships ahead in its own release, and the API must not switch to an older GoTrue;
    - turn hosted sign-ups off before the copy. The release no longer touches the Supabase

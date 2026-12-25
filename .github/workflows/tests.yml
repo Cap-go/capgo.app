@@ -204,6 +204,7 @@ jobs:
               - 'backend/functions/**'
               - 'cloudflare_workers/api/**'
               - 'cloudflare_workers/console/**'
+              - 'cloudflare_workers/gotrue/**'
               - 'cloudflare_workers/.env.local'
             db:
               - '.reylo.yaml'
@@ -448,28 +449,15 @@ jobs:
         uses: actions/checkout@v6 # v6
         with:
           fetch-depth: 2
-      - parallel:
-          - name: Setup Node.js
-            uses: actions/setup-node@v6
-            with:
-              node-version: 24.x
-          - name: Set up Docker Buildx
-            uses: docker/setup-buildx-action@v3
-      - parallel:
-          # Wraps stock supabase/gotrue with supabase-ca.crt.
-          - name: Build GoTrue image
-            uses: docker/build-push-action@v6
-            with:
-              context: cloudflare_workers/gotrue
-              load: true
-              tags: capgo-auth:local
-              cache-from: type=gha,scope=capgo-auth
-              cache-to: type=gha,mode=max,scope=capgo-auth
-          - name: Setup bun and install dependencies
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Setup bun and install dependencies
+        run: |
+          bash scripts/setup-bun.sh
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install
       - id: playwright_version
         name: Resolve Playwright version
         run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
@@ -923,28 +911,16 @@ jobs:
           - name: Fetch published CLI tags
             if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
             run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-          - name: Set up Docker Buildx
-            uses: docker/setup-buildx-action@v3
-      - parallel:
-          # Wraps stock supabase/gotrue with supabase-ca.crt.
-          - name: Build GoTrue image
-            uses: docker/build-push-action@v6
-            with:
-              context: cloudflare_workers/gotrue
-              load: true
-              tags: capgo-auth:local
-              cache-from: type=gha,scope=capgo-auth
-              cache-to: type=gha,mode=max,scope=capgo-auth
-          - name: Setup bun and install dependencies
-            env:
-              BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
-              if [ "$BUILD_CLI" = "true" ]; then
-                bun run cli:build
-              fi
+      - name: Setup bun and install dependencies
+        env:
+          BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
+        run: |
+          bash scripts/setup-bun.sh
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install
+          if [ "$BUILD_CLI" = "true" ]; then
+            bun run cli:build
+          fi
       - name: Verify published CLI tag exists
         if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
         run: |
@@ -1444,23 +1420,12 @@ jobs:
               node-version: 24.x
           - name: Fetch published CLI tags
             run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-          - name: Set up Docker Buildx
-            uses: docker/setup-buildx-action@v3
-      - parallel:
-          - name: Build GoTrue image
-            uses: docker/build-push-action@v6
-            with:
-              context: cloudflare_workers/gotrue
-              load: true
-              tags: capgo-auth:local
-              cache-from: type=gha,scope=capgo-auth
-              cache-to: type=gha,mode=max,scope=capgo-auth
-          - name: Setup bun, install dependencies, and build CLI
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
-              bun run cli:build
+      - name: Setup bun, install dependencies, and build CLI
+        run: |
+          bash scripts/setup-bun.sh
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install
+          bun run cli:build
       - name: Verify published CLI tag exists
         run: |
           if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then

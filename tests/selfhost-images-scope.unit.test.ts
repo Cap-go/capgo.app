@@ -13,6 +13,7 @@ const REPRESENTATIVE_FILES = [
   'backend/seed.sql',
   'scripts/selfhost-setup.ts',
   'selfhost/capgo-setup/Dockerfile',
+  'cloudflare_workers/gotrue/cloudflare.config.ts',
   'selfhost/capgo-workers/render-config.ts',
   'selfhost/r2-shim/src/index.ts',
   'scripts/selfhost/workers-plan.ts',
@@ -57,6 +58,7 @@ describe('self-host images scope', () => {
     expect(keys(['backend/functions/_backend/public/app/get.ts'])).toEqual(['workers'])
     expect(keys(['cloudflare_workers/plugin/index.ts'])).toEqual(['workers'])
     expect(keys(['selfhost/capgo-setup/Dockerfile'])).toEqual(['setup'])
+    expect(keys(['cloudflare_workers/gotrue/cloudflare.config.ts'])).toEqual(['setup'])
     // The smoke test applies the migrations too.
     expect(keys(['backend/migrations/20261203000000_example.sql'])).toEqual(['setup', 'workers'])
     expect(keys(['selfhost/capgo-proxy/Caddyfile'])).toEqual(['proxy'])

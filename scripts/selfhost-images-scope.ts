@@ -33,7 +33,14 @@ const setupMatchers = [
 ]
 
 export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
-  { key: 'setup', name: 'capgo-setup', matchers: setupMatchers },
+  {
+    key: 'setup',
+    name: 'capgo-setup',
+    matchers: [
+      ...setupMatchers,
+      /^cloudflare_workers\/gotrue\/cloudflare\.config\.ts$/,
+    ],
+  },
   {
     key: 'workers',
     name: 'capgo-workers',
