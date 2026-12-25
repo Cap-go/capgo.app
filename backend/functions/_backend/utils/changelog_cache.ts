@@ -61,6 +61,23 @@ interface CacheLocation {
   checkReleaseFailure?: () => void
 }
 
+// A newer remote catalog can arrive while a local put is already in
+// flight. Let that writer repair either layer with the adopted snapshot,
+// preserving its absolute authorization deadline without starting a new put.
+function adoptCatalog<T>(key: Request, kvKey: string, snapshot: CachedEnvelope<T>, preferCurrent: NonNullable<ChangelogCacheOptions<T>['preferCurrent']>) {
+  const current = preferCurrent(snapshot.freshUntil, snapshot.value)
+  if (current !== undefined)
+    return current
+  for (const id of [key.url, kvKey]) {
+    const writes = pendingWrites.get(id)
+    if (!writes)
+      continue
+    const previous = writes.latest.payload
+    if (isCachedEnvelope(previous) && previous.freshUntil < snapshot.freshUntil)
+      writes.latest = { payload: snapshot, expires: snapshot.freshUntil }
+  }
+}
+
 async function readSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
   { cache, key, kv, kvKey }: CacheLocation & { kv: ChangelogKv },
@@ -88,7 +105,7 @@ async function readSharedCache<T>(
       if (remainingMs <= 0)
         return { hit: null, stale: shared.value }
 
-      const current = preferCurrent?.(shared.freshUntil, shared.value)
+      const current = preferCurrent && adoptCatalog(key, kvKey, shared, preferCurrent)
       const snapshot = current === undefined ? shared : { ...shared, value: current }
       await promote(strictExpiry ? snapshot : snapshot.value, Math.max(1, Math.ceil(remainingMs / 1000)))
       if (strictExpiry && shared.freshUntil <= Date.now())
@@ -657,6 +674,20 @@ function releaseReadGuard(readers?: InitialReads, overlapping?: RefreshSlot) {
   }
 }
 
+function resolveEdgeHit<T>(key: Request, catalogKey: string | undefined, edge: T | CachedEnvelope<T> | null, options: ChangelogCacheOptions<T>) {
+  if (isInvalidated(key.url))
+    return null
+  const hit = freshEdgeValue<T>(edge, options.strictExpiry)
+  if (hit !== null && catalogKey && options.preferCurrent && isCachedEnvelope<T>(edge))
+    return adoptCatalog(key, catalogKey, edge, options.preferCurrent) ?? hit
+  return hit
+}
+
+async function sharedCacheKey(key: Request) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
+  return `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
 /** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
 export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
@@ -675,15 +706,15 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const checkReleaseFailure = releaseReadGuard(readers, overlapping)
     const observed = completedRefreshes
     const version = promotionVersion(key)
+    const catalogKey = options.preferCurrent ? await sharedCacheKey(key) : undefined
     const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
     checkReleaseFailure()
-    const hit = isInvalidated(key.url) ? null : freshEdgeValue<T>(edge, options.strictExpiry)
+    const hit = resolveEdgeHit(key, catalogKey, edge, options)
     if (hit !== null)
-      return isCachedEnvelope<T>(edge) ? options.preferCurrent?.(edge.freshUntil, hit) ?? hit : hit
+      return hit
     // Reuse the existing KV binding with a separate prefix. No plugin keys are read or changed.
     const kv = options.persistent ? c.env?.CHANNEL_SELF_STORE : undefined
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
-    const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
+    const kvKey = catalogKey ?? await sharedCacheKey(key)
     const location = { cache, key, kv, kvKey, checkReleaseFailure }
     let staleFallback: T | null = null
     if (kv) {

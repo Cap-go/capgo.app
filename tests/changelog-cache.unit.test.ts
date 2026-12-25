@@ -298,6 +298,42 @@ describe('plugin catalog', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['KV', 'edge'])('repairs a late local catalog put after observing a newer %s snapshot', async (layer) => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<string>()
+    const release = Promise.withResolvers<void>()
+    const store = kv.put.getMockImplementation()!
+    kv.put.mockImplementationOnce(async (key, value, options) => {
+      started.resolve(key)
+      await release.promise
+      await store(key, value, options)
+    })
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+    const local = request()
+    const key = await started.promise
+    const newer = {
+      __changelogCacheV: 1,
+      freshUntil: Date.now() + 6 * 3600000 + 1000,
+      value: [{ name: '@capgo/remote', repo: 'capacitor-remote' }],
+    }
+    await store(key, JSON.stringify(newer), { expirationTtl: 21601 })
+    if (layer === 'edge') {
+      const cache = await globalThis.caches.open('test')
+      vi.spyOn(cache, 'match').mockResolvedValueOnce(Response.json(newer))
+      vi.stubGlobal('caches', { open: async () => cache })
+    }
+    try {
+      expect(await (await request()).text()).toContain('capacitor-remote')
+    }
+    finally {
+      release.resolve()
+      await vi.advanceTimersByTimeAsync(1200)
+      await local
+    }
+    expect(JSON.parse(shared.get(key)!.value)).toEqual(newer)
+    expect(kv.put).toHaveBeenCalledTimes(2)
+  })
+
   it('uses the newer remote catalog for a displaced npm lookup', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
