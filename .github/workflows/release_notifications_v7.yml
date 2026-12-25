@@ -9,6 +9,9 @@ on:
       - notifications-v7
     paths:
       - 'packages/capacitor-notifications/**'
+      - 'scripts/setup-bun.sh'
+      - '.github/workflows/release_notifications_v7.yml'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}
