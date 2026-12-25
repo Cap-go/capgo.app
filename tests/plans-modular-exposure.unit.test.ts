@@ -277,4 +277,51 @@ describe('Plans.vue modular add-ons exposure and card visibility', () => {
     expect(card()).toBe(`${orgA}:Team`)
     expect(exposures()).toEqual([])
   })
+
+  /** Every lookup in call order, settled by hand. */
+  function holdLookups() {
+    const lookups: Array<{ orgId: string, resolve: (plan: string) => void, reject: (error: Error) => void }> = []
+    mocks.getCurrentPlanNameOrg.mockImplementation(orgId => new Promise((resolve, reject) => {
+      lookups.push({ orgId, resolve, reject })
+    }))
+    return lookups
+  }
+
+  it.each(['rejects', 'resolves with another plan'])('ignores an older lookup of the same organization that %s after the newer one', async (outcome) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await mountPlans()
+    await answerPlan(orgA, 'Team')
+
+    const lookups = holdLookups()
+    await switchTo(orgB)
+    const older = lookups.filter(lookup => lookup.orgId === orgB)
+    await switchTo(orgA)
+    await switchTo(orgB)
+    const newer = lookups.filter(lookup => lookup.orgId === orgB).slice(older.length)
+    expect(older.length).toBeGreaterThan(0)
+    expect(newer.length).toBeGreaterThan(0)
+
+    newer.forEach(lookup => lookup.resolve('Maker'))
+    await flushUi()
+    expect(card()).toBe(`${orgB}:Maker`)
+
+    older.forEach(lookup => outcome === 'rejects' ? lookup.reject(new Error('late failure')) : lookup.resolve('Enterprise'))
+    await flushUi()
+    expect(card()).toBe(`${orgB}:Maker`)
+  })
+
+  it.each([false, true])('loads the selected organization when the first lookup of the previous one fails (?oid link: %s)', async (oidLink) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    if (oidLink)
+      routeState.query.oid = orgA
+    const lookups = holdLookups()
+    await mountPlans()
+    await switchTo(orgB)
+
+    lookups.filter(lookup => lookup.orgId === orgA).forEach(lookup => lookup.reject(new Error('plan lookup failed')))
+    await flushUi()
+    lookups.filter(lookup => lookup.orgId === orgB).forEach(lookup => lookup.resolve('Maker'))
+    await flushUi()
+    expect(card()).toBe(`${orgB}:Maker`)
+  })
 })

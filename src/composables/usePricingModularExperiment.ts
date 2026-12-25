@@ -214,7 +214,12 @@ export function usePricingModularExperiment() {
   }
 
   /** Requests without an acknowledgement: they may still be recorded, so a retry must be the same event. */
-  const unacknowledgedRequests = new Map<string, { client_event_id: string, timestamp: number }>()
+  const unacknowledgedRequests = new Map<string, {
+    event: Parameters<typeof sendEventWithStatus>[0]
+    /** Identical calls in flight: they send the same event. */
+    pending: number
+    recorded: boolean
+  }>()
 
   async function trackEnableRequested(params: {
     orgId: string
@@ -233,7 +238,7 @@ export function usePricingModularExperiment() {
     if (permission !== 'allowed')
       return permission === 'denied' ? 'denied' : 'failed'
 
-    const nonPersonTags = {
+    const requestedTags = {
       addons: [...params.addons],
       addon_count: params.addons.length,
       raw_monthly_usd: params.quote.rawMonthlyUsd,
@@ -242,27 +247,33 @@ export function usePricingModularExperiment() {
       billing_interval: params.billingInterval,
       current_plan: params.currentPlan,
       surface: params.surface,
-      variant: variant.value,
-      variant_source: variantSource.value,
     }
-    const requestKey = JSON.stringify([params.orgId, nonPersonTags])
-    const identity = unacknowledgedRequests.get(requestKey) ?? { client_event_id: crypto.randomUUID(), timestamp: Date.now() }
-    unacknowledgedRequests.set(requestKey, identity)
+    // Attribution is not part of the key: it can change between a lost request and its retry.
+    const requestKey = JSON.stringify([params.orgId, requestedTags])
+    const request = unacknowledgedRequests.get(requestKey) ?? {
+      event: {
+        channel: 'billing',
+        event: 'pricing_addon_enable_requested',
+        org_id: params.orgId,
+        tracking_version: 2,
+        client_event_id: crypto.randomUUID(),
+        timestamp: Date.now(),
+        nonPersonTags: { ...requestedTags, variant: variant.value, variant_source: variantSource.value },
+      },
+      pending: 0,
+      recorded: false,
+    }
+    unacknowledgedRequests.set(requestKey, request)
 
     // Persist through the first-party Capgo API so ad-blockers or PostHog opt-out
     // never cause unrecorded requests to be confirmed to the user.
-    const delivered = await sendEventWithStatus({
-      channel: 'billing',
-      event: 'pricing_addon_enable_requested',
-      org_id: params.orgId,
-      tracking_version: 2,
-      ...identity,
-      nonPersonTags,
-    })
-    if (!delivered)
-      return 'failed'
-    unacknowledgedRequests.delete(requestKey)
-    return 'delivered'
+    request.pending += 1
+    const delivered = await sendEventWithStatus(request.event)
+    request.pending -= 1
+    request.recorded ||= delivered
+    if (request.recorded && request.pending === 0)
+      unacknowledgedRequests.delete(requestKey)
+    return request.recorded ? 'delivered' : 'failed'
   }
 
   return {

@@ -329,6 +329,37 @@ describe('Security.vue modular SSO add-on experiment', () => {
     }))
   })
 
+  it.each(['rejects', 'resolves with another plan'])('ignores an older plan lookup of the same organization that %s after the newer one', async (outcome) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    routeState.query.pricing_exp = 'modular_addons'
+    const orgA = `org-generation-a-${outcome}`
+    const lookups: Array<{ orgId: string, resolve: (plan: string) => void, reject: (error: Error) => void }> = []
+    mocks.getCurrentPlanNameOrg.mockImplementation(((orgId: string) => new Promise<string>((resolve, reject) => {
+      lookups.push({ orgId, resolve, reject })
+    })) as never)
+    currentOrganization.value = { gid: orgA }
+    const host = mountSecurityPage()
+    await flushUi()
+    const older = lookups.filter(lookup => lookup.orgId === orgA)
+    currentOrganization.value = { gid: 'org-generation-b' }
+    await flushUi()
+    currentOrganization.value = { gid: orgA }
+    await flushUi()
+    const newer = lookups.filter(lookup => lookup.orgId === orgA).slice(older.length)
+    expect(older.length).toBeGreaterThan(0)
+    expect(newer.length).toBeGreaterThan(0)
+    const offer = () => host.querySelector('[data-test="security-sso-modular-addon"]')
+
+    newer.forEach(lookup => lookup.resolve('Maker'))
+    await flushUi()
+    expect(offer()).not.toBeNull()
+
+    older.forEach(lookup => outcome === 'rejects' ? lookup.reject(new Error('late failure')) : lookup.resolve('Enterprise'))
+    await flushUi()
+    expect(offer()).not.toBeNull()
+    vi.mocked(console.error).mockRestore()
+  })
+
   it('shows who can manage billing instead of sending the request when org.update_billing is denied', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     mocks.checkPermissionsWithStatus.mockResolvedValue('denied')

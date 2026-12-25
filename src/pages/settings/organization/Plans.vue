@@ -843,6 +843,9 @@ async function redirectWhenNoOrg() {
   router.push('/apps')
 }
 
+let startedPlanLoads = 0
+let settledPlanLoad = 0
+
 async function loadData(initial: boolean) {
   if (!initialLoad.value && !initial)
     return
@@ -859,13 +862,11 @@ async function loadData(initial: boolean) {
     return
   }
 
-  const res = await getCurrentPlanNameOrg(orgId).catch((error) => {
-    // The plan on screen may have just changed: stop treating it as this organization's.
-    if (currentOrganization.value?.gid === orgId)
-      currentPlanOrgId.value = undefined
-    throw error
-  })
-  console.log('getCurrentPlanNameOrg', res)
+  const load = ++startedPlanLoads
+  const lookup = await getCurrentPlanNameOrg(orgId).then(
+    planName => ({ ok: true as const, planName }),
+    (error: unknown) => ({ ok: false as const, error }),
+  )
   if (currentOrganization.value?.gid !== orgId) {
     // Another organization was selected meanwhile: its own load applies, except
     // that the organization watcher skips loading until a first load completed.
@@ -873,7 +874,17 @@ async function loadData(initial: boolean) {
       await loadData(true)
     return
   }
-  currentPlan.value = main.plans.find(plan => plan.name === res)
+  // A newer load of this organization already answered (A -> B -> A, billing change).
+  if (load < settledPlanLoad)
+    return
+  settledPlanLoad = load
+  if (!lookup.ok) {
+    // The plan on screen may have just changed: stop treating it as this organization's.
+    currentPlanOrgId.value = undefined
+    throw lookup.error
+  }
+  console.log('getCurrentPlanNameOrg', lookup.planName)
+  currentPlan.value = main.plans.find(plan => plan.name === lookup.planName)
   currentPlanOrgId.value = orgId
   initialLoad.value = true
   loadEnterpriseScale(orgId).catch(error => console.error('Failed to load Enterprise scale', error))

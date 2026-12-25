@@ -369,11 +369,15 @@ async function fetchOrgMembers(orgId: string): Promise<OrgMembers | null> {
   return members ?? []
 }
 
+let latestLoad = 0
+
 async function loadData() {
   const orgId = currentOrganization.value?.gid
   if (!orgId)
     return
 
+  // Comparing organizations alone accepts an older load after A -> B -> A.
+  const load = ++latestLoad
   isLoading.value = true
 
   try {
@@ -399,8 +403,8 @@ async function loadData() {
       }),
     ])
     const { data: orgData, error: orgError } = orgResult
-    // Another organization was selected meanwhile: its own load applies.
-    if (currentOrganization.value?.gid !== orgId)
+    // A newer load started or another organization was selected meanwhile: its own load applies.
+    if (load !== latestLoad || currentOrganization.value?.gid !== orgId)
       return
 
     if (orgError) {
@@ -434,8 +438,8 @@ async function loadData() {
     toast.error(t('error-loading-settings'))
   }
   finally {
-    // A superseded load must not end the loading state of the organization selected since.
-    if ((currentOrganization.value?.gid ?? orgId) === orgId)
+    // A superseded load must not end the loading state of the newer one.
+    if (load === latestLoad && (currentOrganization.value?.gid ?? orgId) === orgId)
       isLoading.value = false
   }
 }

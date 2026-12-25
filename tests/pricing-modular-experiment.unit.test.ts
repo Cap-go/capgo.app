@@ -525,6 +525,72 @@ describe('usePricingModularExperiment', () => {
     unmount()
   })
 
+  it('retries the same event, attribution included, after the ?pricing_exp override is removed', async () => {
+    ;(globalThis as Record<string, unknown>).posthog = {
+      getFeatureFlag: vi.fn(() => 'modular_addons'),
+      onFeatureFlags: vi.fn(),
+    }
+    routeState.query.pricing_exp = 'modular_addons'
+    const { api, unmount } = await mountExperiment()
+    const request = () => api.trackEnableRequested({
+      orgId: 'org-123',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Team',
+      surface: 'plans_page',
+    })
+    sendEventWithStatusMock.mockResolvedValueOnce(false)
+    await request()
+    delete routeState.query.pricing_exp
+    await nextTick()
+    expect(api.variantSource.value).toBe('flag')
+    await request()
+
+    const [lost, retried] = sendEventWithStatusMock.mock.calls as unknown as [unknown][]
+    expect(retried).toEqual(lost)
+    unmount()
+  })
+
+  it('keeps one identity for overlapping identical requests until all of them settled', async () => {
+    const settle: Array<(delivered: boolean) => void> = []
+    sendEventWithStatusMock.mockImplementation(() => new Promise<boolean>(done => settle.push(done)))
+    const { api, unmount } = await mountExperiment()
+    const request = () => api.trackEnableRequested({
+      orgId: 'org-123',
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: 'Team',
+      surface: 'plans_page',
+    })
+    const ids = () => (sendEventWithStatusMock.mock.calls as unknown as [{ client_event_id: string }][]).map(([event]) => event.client_event_id)
+
+    const first = request()
+    const second = request()
+    await flushPromises()
+    settle[0](true)
+    await expect(first).resolves.toBe('delivered')
+
+    // The first acknowledgement must not take the identity away from the second call.
+    const third = request()
+    await flushPromises()
+    expect(new Set(ids()).size).toBe(1)
+
+    // The same event is already recorded, so a lost acknowledgement is not a failure.
+    settle[1](false)
+    await expect(second).resolves.toBe('delivered')
+    settle[2](true)
+    await expect(third).resolves.toBe('delivered')
+
+    const next = request()
+    await flushPromises()
+    expect(ids()[3]).not.toBe(ids()[0])
+    settle[3](true)
+    await next
+    unmount()
+  })
+
   it.each([
     ['denied', 'denied'],
     ['error', 'failed'],
