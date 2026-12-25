@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 
-$BunVersion = '1.3.11'
+$BunVersion = '1.5.0'
 $AssetName = 'bun-windows-x64.zip'
-$AssetSha256 = '066f8694f8b7d8df592452746d18f01710d4053e93030922dbc6e8c34a8c4b9f'
+$AssetSha256 = 'a0d14cdac6a3b97cb232fa0786fd371f2634241067e3e6b7f0ed73dcb3054511'
 
 $TempDir = Join-Path $env:RUNNER_TEMP "bun-$BunVersion"
 $ArchivePath = Join-Path $TempDir $AssetName

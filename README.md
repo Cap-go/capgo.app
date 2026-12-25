@@ -414,7 +414,7 @@ You will need to start each local server in separate terminals.
 Before continuing, ensure you have the following installed:
 
 - [Docker](https://www.docker.com/)
-- [bun](https://bun.sh/)
+- [bun](https://bun.sh/) (>= 1.5.0; install via the [official Bun installer](https://bun.sh/docs/installation), or run `bun upgrade` if already installed)
 
 #### Start the local stack
 
