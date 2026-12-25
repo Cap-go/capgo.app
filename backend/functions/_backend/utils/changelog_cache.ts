@@ -33,10 +33,13 @@ function isCachedEnvelope<T>(value: unknown): value is CachedEnvelope<T> {
 // caller but must not promote the old snapshot. Skipping a promotion is safe.
 let cachePublications = 0
 
+// Order deletions with puts so either operation can repair a late predecessor.
+const DELETE_EDGE = Symbol('delete-edge')
 async function publishEdge(c: Context<MiddlewareKeyVariables>, cache: CacheHelper, key: Request, payload: unknown, ttl: number) {
   cachePublications++
   try {
-    await awaitPublication(c, key.url, payload, ttl, (data, seconds) => cache.putJson(key, data, seconds))
+    await awaitPublication(c, key.url, payload, ttl, (data, seconds) =>
+      data === DELETE_EDGE ? cache.delete(key) : cache.putJson(key, data, seconds))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog edge cache write failed', error: serializeError(error) })
@@ -304,13 +307,11 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
   catch (error) {
     if (options.shouldUseStaleOnError && !options.shouldUseStaleOnError(error)) {
       // A stale put can settle after its caller timed out, even during this
-      // lookup. Order an expired envelope after it so late repairs also miss.
+      // lookup. Order a deletion after it so late repairs also miss.
       if (options.staleTtl && slot && refreshes.get(key.url) === slot) {
-        const retryKey = backoffRequest(key)
-        if (staleFallback !== null || pendingWrites.has(retryKey.url)) {
-          slot.expires = Date.now() + WRITE_BUDGET_MS
-          await publishEdge(c, cache, retryKey, { __changelogCacheV: 1, freshUntil: 0, value: null }, STALE_ERROR_EDGE_TTL_SECONDS)
-        }
+        // A transient miss does not prove that the backoff key is empty.
+        slot.expires = Date.now() + WRITE_BUDGET_MS
+        await publishEdge(c, cache, backoffRequest(key), DELETE_EDGE, STALE_ERROR_EDGE_TTL_SECONDS)
       }
       throw error
     }
@@ -465,8 +466,14 @@ function publicationOptions<T>(options: ChangelogCacheOptions<T>, key: Request, 
     ...options,
     ownsPublication,
     shouldCache: (value, ttl) => {
-      if (options.shouldCache && !options.shouldCache(value, ttl))
+      if (options.shouldCache && !options.shouldCache(value, ttl)) {
+        // Partial history belongs to readers already admitted to this slot.
+        // Its delivery deadline is independent of the cache write budget.
+        // The slot is removed on return so subsequent callers can retry.
+        if (ownsPublication() && options.staleTtl)
+          slot.completed = { value, freshUntil: Date.now() + ttl * 1000 }
         return false
+      }
       if (!ownsPublication())
         return !!options.backoffValue?.(value)
       const now = Date.now()

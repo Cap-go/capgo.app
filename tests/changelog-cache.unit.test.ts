@@ -79,6 +79,7 @@ beforeEach(() => {
         const hit = edge.get(key.url)
         return hit && hit.expires > Date.now() ? hit.response.clone() : undefined
       },
+      delete: async (key: Request) => edge.delete(key.url),
       put: async (key: Request, response: Response) => {
         const ttl = Number(/s-maxage=(\d+)/.exec(response.headers.get('Cache-Control') ?? '')?.[1])
         edge.set(key.url, { response: response.clone(), expires: Date.now() + ttl * 1000 })
@@ -1265,6 +1266,30 @@ describe('shared changelog caching', () => {
     expect(await (await request()).json()).toBe('fresh')
   })
 
+  it('invalidates a stored backoff even when the 404 caller misses both caches', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    const load = vi.fn(async () => 'fresh').mockResolvedValueOnce('old')
+      .mockRejectedValueOnce(new HTTPException(502))
+      .mockRejectedValueOnce(new HTTPException(404))
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/missed-backoff', params: {}, persistent: true, ttl: 60, staleTtl: 600,
+      refresh: { leaseMs: 1000, busy: () => 'busy' },
+      shouldUseStaleOnError: error => error instanceof HTTPException && error.status === 502,
+      load,
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    expect(await (await request()).json()).toBe('old')
+    vi.setSystemTime(Date.now() + 61_000)
+    expect(await (await request()).json()).toBe('old')
+    expect(await (await request()).json()).toBe('old')
+    expect(load).toHaveBeenCalledTimes(2)
+    kv.get.mockResolvedValueOnce(null)
+    vi.spyOn(edge, 'get').mockReturnValueOnce(undefined).mockReturnValueOnce(undefined)
+    expect((await request()).status).toBe(404)
+    expect(await (await request()).json()).toBe('fresh')
+  })
+
   it('invalidates an already dispatched stale backoff when a later refresh returns 404', async () => {
     vi.useFakeTimers()
     const isolated = new Hono<MiddlewareKeyVariables>()
@@ -1802,7 +1827,8 @@ describe('public dependency sources', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['dependency', 'releases'])('shares uncached %s outcomes with reads started before publication', async (kind) => {
+  it.each(['dependency', 'releases', 'slow releases'])('shares uncached %s outcomes with reads started before publication', async (kind) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const started = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
     const cache = await globalThis.caches.open('test')
@@ -1822,6 +1848,8 @@ describe('public dependency sources', () => {
     const slow = request()
     await started.promise
     const fast = await request()
+    if (kind === 'slow releases')
+      vi.setSystemTime(Date.now() + 2550)
     resume.resolve()
     const result = await slow
     expect(fast.status).toBe(dependency ? 404 : 200)
