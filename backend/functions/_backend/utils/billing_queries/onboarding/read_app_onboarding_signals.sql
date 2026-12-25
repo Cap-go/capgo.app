@@ -7,27 +7,88 @@ SELECT batch.app_id,
 FROM pg_catalog.unnest(:dueIds::varchar[]) AS batch(app_id)
 LEFT JOIN LATERAL (
   SELECT
-    bool_or(install_source = 'app_store') AS has_app_store,
-    bool_or(install_source = 'testflight') AS has_testflight,
-    bool_or(install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')) AS has_play_unknown,
-    bool_or(is_prod IS TRUE AND is_emulator IS NOT TRUE) AS has_native,
-    bool_or(install_source IS NOT NULL) AS has_install_source,
-    max(updated_at) AS last_device_at
-  FROM public.devices
-  WHERE app_id = batch.app_id
-    AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))
+    EXISTS (
+      SELECT 1 FROM public.devices
+      WHERE app_id = batch.app_id AND install_source = 'app_store'
+    ) AS has_app_store,
+    EXISTS (
+      SELECT 1 FROM public.devices
+      WHERE app_id = batch.app_id AND install_source = 'testflight'
+    ) AS has_testflight,
+    EXISTS (
+      SELECT 1 FROM public.devices
+      WHERE app_id = batch.app_id
+        AND install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')
+    ) AS has_play_unknown,
+    EXISTS (
+      SELECT 1 FROM public.devices
+      WHERE app_id = batch.app_id AND is_prod IS TRUE AND is_emulator IS NOT TRUE
+    ) AS has_native,
+    EXISTS (
+      SELECT 1 FROM public.devices
+      WHERE app_id = batch.app_id AND install_source IS NOT NULL
+    ) AS has_install_source,
+    (
+      SELECT updated_at FROM public.devices
+      WHERE app_id = batch.app_id
+        AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))
+      ORDER BY updated_at DESC
+      LIMIT 1
+    ) AS last_device_at
 ) d ON true
 LEFT JOIN LATERAL (
-  SELECT min(created_at) AS first_bundle_at, max(created_at) AS last_bundle_at
-  FROM public.app_versions
-  WHERE app_id = batch.app_id AND deleted IS NOT TRUE
-    AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+  SELECT
+    LEAST(
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted = false
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at ASC
+        LIMIT 1
+      ),
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted IS NULL
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at ASC
+        LIMIT 1
+      )
+    ) AS first_bundle_at,
+    GREATEST(
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted = false
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at DESC
+        LIMIT 1
+      ),
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted IS NULL
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at DESC
+        LIMIT 1
+      )
+    ) AS last_bundle_at
 ) v ON true
 LEFT JOIN LATERAL (
-  SELECT min(date)::timestamptz AS first_install_at,
-    max(date)::timestamptz AS last_install_at
-  FROM public.daily_version
-  WHERE app_id = batch.app_id AND COALESCE(install, 0) > 0
+  SELECT
+    (
+      SELECT date::timestamptz FROM public.daily_version
+      WHERE app_id = batch.app_id AND install > 0
+      ORDER BY date ASC
+      LIMIT 1
+    ) AS first_install_at,
+    (
+      SELECT date::timestamptz FROM public.daily_version
+      WHERE app_id = batch.app_id AND install > 0
+      ORDER BY date DESC
+      LIMIT 1
+    ) AS last_install_at
 ) dv ON true
 LEFT JOIN LATERAL (
   SELECT min(created_at) AS first_build_at,
