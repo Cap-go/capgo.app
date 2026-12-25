@@ -9,12 +9,8 @@ const bindings = { GOTRUE: { fetch: goTrueFetch } }
 const ENV: Record<string, string> = { SUPABASE_URL: 'https://auth.example.co/', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', ENV_NAME: 'capgo_api-local', WEBAPP_URL: 'https://console.example/' }
 const USER_JWT = 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.sig'
 let env = ENV
-const { checkTokens, TX } = vi.hoisted(() => ({ checkTokens: vi.fn(), TX: { transaction: true } }))
-vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({}),
-  closeClient: async () => {},
-  withPgTransaction: async (_client: unknown, run: (tx: unknown) => unknown) => run(TX),
-}))
+const { checkTokens } = vi.hoisted(() => ({ checkTokens: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), closeClient: async () => {} }))
 vi.mock('../backend/functions/_backend/private/auth_queries.generated.ts', () => ({ checkEmailChangeTokens: { run: checkTokens } }))
 vi.mock('../backend/functions/_backend/utils/pg_auth_lookup.ts', () => ({
   throwDatabaseLookupError: () => {
@@ -164,7 +160,7 @@ describe('email-change verification order', () => {
     expect(response.status).toBe(303)
     const location = response.headers.get('location') ?? ''
     expect(location).toMatch(/^https:\/\/console\.example\/login#message=/)
-    expect(checkTokens).toHaveBeenCalledWith(TX, { tokenHashes: ['current-hash'] })
+    expect(checkTokens).toHaveBeenCalledWith({}, { tokenHashes: ['current-hash'] })
 
     const posted = await post(JSON.stringify({ type: 'email_change', token_hash: 'current-hash' }))
     expect(posted.response.status).toBe(409)
@@ -180,7 +176,7 @@ describe('email-change verification order', () => {
   it('forwards exactly the type and token it checked', async () => {
     const query = await relay('verify?token=first&token=second&type=email_change&Type=signup&other=1')
     expect(query.url).toBe('https://gotrue/verify?token=first&type=email_change')
-    expect(checkTokens).toHaveBeenLastCalledWith(TX, { tokenHashes: ['first'] })
+    expect(checkTokens).toHaveBeenLastCalledWith({}, { tokenHashes: ['first'] })
 
     goTrueFetch.mockClear()
     const body = await post('{"type":"signup","token_hash":"a","Type":"email_change","TOKEN_HASH":"b"}')

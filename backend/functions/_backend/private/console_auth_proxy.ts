@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { quickError } from '../utils/hono.ts'
-import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgClient } from '../utils/pg.ts'
 import { throwDatabaseLookupError } from '../utils/pg_auth_lookup.ts'
 import { getEnv } from '../utils/utils.ts'
 import { checkEmailChangeTokens } from './auth_queries.generated.ts'
@@ -142,8 +142,9 @@ async function readEmailChangeLink(c: Context<MiddlewareKeyVariables>, tokenHash
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    // In a transaction so Hyperdrive never answers it from its query cache.
-    const { awaits_new_address, confirmable_tokens } = await withPgTransaction(pgClient, tx => checkEmailChangeTokens.run(tx, { tokenHashes }))
+    // A cached answer is safe: a late "not found" refuses the link, and GoTrue
+    // checks a confirmable token again.
+    const { awaits_new_address, confirmable_tokens } = await checkEmailChangeTokens.run(pgClient, { tokenHashes })
     if (awaits_new_address)
       return 'awaits_new_address'
     return tokenHashes.length > 0 && confirmable_tokens === tokenHashes.length ? 'confirmable' : 'unknown'
