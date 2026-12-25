@@ -150,6 +150,74 @@ describe('preview key version ownership on private upload routes', () => {
   })
 })
 
+describe('preview key version ownership on attachment uploads', () => {
+  const content = new TextEncoder().encode('bundle content')
+  const tusHeaders = { 'Tus-Resumable': '1.0.0', 'Content-Type': 'application/offset+octet-stream' }
+  const bundlePath = (version: TestVersion) => `orgs/${ORG_ID}/apps/${APP_ID}/${version.name}.zip`
+
+  function create(caller: KeyName, path: string) {
+    return fetch(getEndpointUrl('/files/upload/attachments'), {
+      method: 'POST',
+      headers: { ...tusHeaders, 'Authorization': keys[caller].key, 'Upload-Length': String(content.byteLength), 'Upload-Metadata': `filename ${btoa(path)}` },
+    })
+  }
+
+  function patch(caller: KeyName, location: string) {
+    return fetch(location, {
+      method: 'PATCH',
+      headers: { ...tusHeaders, 'Authorization': keys[caller].key, 'Upload-Offset': '0' },
+      body: content,
+    })
+  }
+
+  async function expectNotOwned(response: Response) {
+    const text = await response.text()
+    expect(response.status, text).toBe(403)
+    expect(JSON.parse(text).error).toBe('preview_version_not_owned')
+  }
+
+  async function expectUpload(caller: KeyName, path: string) {
+    const created = await create(caller, path)
+    expect(created.status, await created.clone().text()).toBe(201)
+    const patched = await patch(caller, created.headers.get('Location')!)
+    expect(patched.status, await patched.clone().text()).toBe(204)
+    expect(patched.headers.get('Upload-Offset')).toBe(String(content.byteLength))
+  }
+
+  describe.each([['NULL', false], ['set', true]] as const)('with r2_path %s', (_label, hasR2Path) => {
+    async function createBundle(creator: KeyName) {
+      const version = await createVersion(creator)
+      if (hasR2Path)
+        await executeSQL('UPDATE public.app_versions SET r2_path = $1 WHERE id = $2', [bundlePath(version), version.id])
+      return bundlePath(version)
+    }
+
+    it.each(['admin', 'otherPreview'] as const)('returns 403 to a preview key on POST for a bundle created by the %s key', async (creator) => {
+      await expectNotOwned(await create('preview', await createBundle(creator)))
+    })
+
+    it.each(['admin', 'otherPreview'] as const)('returns 403 to a preview key on PATCH for a bundle created by the %s key', async (creator) => {
+      const created = await create(creator, await createBundle(creator))
+      expect(created.status).toBe(201)
+      const location = created.headers.get('Location')!
+      await expectNotOwned(await patch('preview', location))
+      expect((await patch(creator, location)).status).toBe(204)
+    })
+
+    it('accepts a preview key for its own bundle', async () => {
+      await expectUpload('preview', await createBundle('preview'))
+    })
+
+    it.each(['admin', 'preview'] as const)('accepts an app_admin key for a bundle created by the %s key', async (creator) => {
+      await expectUpload('admin', await createBundle(creator))
+    })
+  })
+
+  it.each(['preview', 'admin'] as const)('keeps shared delta uploads available to the %s key', async (caller) => {
+    await expectUpload(caller, `orgs/${ORG_ID}/apps/${APP_ID}/delta/${randomUUID()}_index.js`)
+  })
+})
+
 async function expectRouteEffect(route: keyof typeof routes, version: TestVersion, data: Record<string, any>) {
   const state = await versionState(version)
   switch (route) {
