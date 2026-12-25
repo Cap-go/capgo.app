@@ -459,8 +459,8 @@ describe('ModularAddonsCard', () => {
 
     expect(card.onBillingAccessRequired).toHaveBeenCalledOnce()
     expect(sendEventWithStatusMock).not.toHaveBeenCalled()
-    expect(card.find('modular-addons-confirmation')).toBeNull()
-    expect(card.find('modular-addons-error')).toBeNull()
+    expect(card.find('modular-addons-requested')).toBeNull()
+    expect(card.find('modular-addons-support')).toBeNull()
     expect(card.find<HTMLButtonElement>('modular-addons-submit')!.disabled).toBe(false)
     expect(toastSuccessMock).not.toHaveBeenCalled()
     card.unmount()
@@ -470,7 +470,7 @@ describe('ModularAddonsCard', () => {
     const card = await mountCard()
     await card.selectSso()
     await card.submit()
-    expect(card.find('modular-addons-confirmation')?.textContent).toContain('$99')
+    expect(card.find('modular-addons-requested')?.textContent).toContain('$99')
 
     if (source === 'selector')
       card.root.querySelector<HTMLButtonElement>('button[data-tab="year"]')!.click()
@@ -478,14 +478,14 @@ describe('ModularAddonsCard', () => {
       card.interval.value = 'year'
     await flushPromises()
 
-    expect(card.find('modular-addons-confirmation')).toBeNull()
+    expect(card.find('modular-addons-requested')).toBeNull()
     expect(card.find('modular-addons-final-total')?.textContent).toContain('$990')
 
     await card.submit()
     expect(sendEventWithStatusMock).toHaveBeenLastCalledWith(expect.objectContaining({
       nonPersonTags: expect.objectContaining({ billing_interval: 'year' }),
     }))
-    expect(card.find('modular-addons-confirmation')?.textContent).toContain('$990')
+    expect(card.find('modular-addons-requested')?.textContent).toContain('$990')
     card.unmount()
   })
 
@@ -502,13 +502,13 @@ describe('ModularAddonsCard', () => {
     acknowledge(true)
     await flushPromises()
 
-    const confirmation = card.find('modular-addons-confirmation')?.textContent
+    const confirmation = card.find('modular-addons-requested')?.textContent
     expect(confirmation).toContain('modular-addons-price-monthly')
     expect(confirmation).not.toContain('modular-addons-price-yearly')
     card.unmount()
   })
 
-  it('uses shared inline Tabs for billing interval, updates live quote, awaits delivery, and confirms inline', async () => {
+  it('uses shared inline Tabs for billing interval, updates live quote, awaits delivery, and shows what was requested', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     const root = document.createElement('div')
     document.body.appendChild(root)
@@ -565,8 +565,7 @@ describe('ModularAddonsCard', () => {
     submitBtn.click()
     await flushPromises()
 
-    expect(root.querySelector('[data-test="modular-addons-confirmation"]')).not.toBeNull()
-    expect(root.querySelector('[data-test="modular-addons-error"]')).toBeNull()
+    expect(root.querySelector('[data-test="modular-addons-requested"]')).not.toBeNull()
     expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
     expect(sendEventWithStatusMock).toHaveBeenLastCalledWith({
       channel: 'billing',
@@ -590,7 +589,7 @@ describe('ModularAddonsCard', () => {
     root.remove()
   })
 
-  it('does not confirm on failed delivery, shows error toast + inline retry & support fallback, and confirms when retry succeeds', async () => {
+  it('does not confirm on failed delivery, shows only a toast, keeps retry and support as buttons, and confirms when retry succeeds', async () => {
     routeState.query.pricing_exp = 'modular_addons'
     sendEventWithStatusMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
 
@@ -615,20 +614,34 @@ describe('ModularAddonsCard', () => {
     root.querySelector<HTMLButtonElement>('[data-test="modular-addons-submit"]')!.click()
     await flushPromises()
 
-    expect(root.querySelector('[data-test="modular-addons-confirmation"]')).toBeNull()
-    expect(root.querySelector('[data-test="modular-addons-error"]')).not.toBeNull()
+    const support = () => root.querySelector<HTMLButtonElement>('[data-test="modular-addons-support"]')!
+    const submit = () => root.querySelector<HTMLButtonElement>('[data-test="modular-addons-submit"]')
+    expect(root.querySelector('[data-test="modular-addons-requested"]')).toBeNull()
     expect(toastSuccessMock).not.toHaveBeenCalled()
     expect(toastErrorMock).toHaveBeenCalledWith('modular-addons-request-error-toast')
+    // The toast is the only feedback: no alert box repeats its message.
+    expect(root.querySelector('[role="alert"], [role="status"]')).toBeNull()
+    expect(root.textContent).not.toContain('modular-addons-request-error-toast')
 
-    root.querySelector<HTMLButtonElement>('[data-test="modular-addons-error-support"]')!.click()
+    expect(support().textContent).toContain('contact-support')
+    support().click()
     expect(openSupportMock).toHaveBeenCalledTimes(1)
 
-    root.querySelector<HTMLButtonElement>('[data-test="modular-addons-retry"]')!.click()
+    expect(submit()!.textContent).toContain('retry')
+    submit()!.click()
     await flushPromises()
 
-    expect(root.querySelector('[data-test="modular-addons-error"]')).toBeNull()
-    expect(root.querySelector('[data-test="modular-addons-confirmation"]')).not.toBeNull()
+    expect(root.querySelector('[data-test="modular-addons-requested"]')).not.toBeNull()
     expect(toastSuccessMock).toHaveBeenCalledWith('modular-addons-request-toast')
+    expect(root.textContent).not.toContain('modular-addons-request-toast')
+    expect(submit()).toBeNull()
+
+    support().click()
+    expect(openSupportMock).toHaveBeenCalledTimes(2)
+    root.querySelector<HTMLButtonElement>('[data-test="modular-addons-edit"]')!.click()
+    await nextTick()
+    expect(submit()!.textContent).toContain('modular-addons-enable-cta')
+    expect(root.querySelector('[data-test="modular-addons-support"]')).toBeNull()
 
     app.unmount()
     root.remove()

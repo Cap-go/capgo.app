@@ -252,24 +252,31 @@ describe('Security.vue modular SSO add-on experiment', () => {
     })
     expect(host.querySelector('[data-test="security-sso-modular-addon"]')).not.toBeNull()
 
-    // First attempt fails delivery -> must NOT show confirmation; must show error + retry + support.
+    // First attempt fails delivery -> must NOT show confirmation; must toast the error and keep retry + support.
     host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!.click()
     await flushUi()
 
-    expect(host.querySelector('[data-test="security-sso-modular-addon-confirmation"]')).toBeNull()
-    expect(host.querySelector('[data-test="security-sso-modular-addon-error"]')).not.toBeNull()
+    const offer = () => host.querySelector('[data-test="security-sso-modular-addon"]')!
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).toBeNull()
+    // The toast is the only feedback: no alert box repeats its message.
+    expect(offer().querySelector('[role="alert"], [role="status"]')).toBeNull()
+    expect(offer().textContent).not.toContain('modular-addons-request-error-toast')
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
     expect(mocks.toastError).toHaveBeenCalledWith('modular-addons-request-error-toast')
 
-    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-error-support"]')!.click()
+    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-support"]')!.click()
     expect(mocks.openSupport).toHaveBeenCalledTimes(1)
 
     // Retry succeeds -> confirms cleanly.
-    host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-retry"]')!.click()
+    const retry = host.querySelector<HTMLButtonElement>('[data-test="security-sso-modular-addon-cta"]')!
+    expect(retry.textContent).toContain('retry')
+    retry.click()
     await flushUi()
 
-    expect(host.querySelector('[data-test="security-sso-modular-addon-error"]')).toBeNull()
-    expect(host.querySelector('[data-test="security-sso-modular-addon-confirmation"]')).not.toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-cta"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).not.toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-support"]')?.textContent).toContain('modular-addons-chat-support')
+    expect(offer().textContent).not.toContain('modular-addons-request-toast')
     expect(mocks.toastSuccess).toHaveBeenCalledWith('modular-addons-request-toast')
     expect(mocks.sendEventWithStatus).toHaveBeenLastCalledWith({
       channel: 'billing',
@@ -301,8 +308,8 @@ describe('Security.vue modular SSO add-on experiment', () => {
 
     expect(mocks.checkPermissionsWithStatus).toHaveBeenCalledWith('org.update_billing', { orgId: 'org-security-1' })
     expect(mocks.sendEventWithStatus).not.toHaveBeenCalled()
-    expect(host.querySelector('[data-test="security-sso-modular-addon-confirmation"]')).toBeNull()
-    expect(host.querySelector('[data-test="security-sso-modular-addon-error"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-requested"]')).toBeNull()
+    expect(host.querySelector('[data-test="security-sso-modular-addon-support"]')).toBeNull()
     const modal = host.querySelector<HTMLButtonElement>('[data-test="billing-access-modal"]')!
     expect(modal.dataset.permission).toBe('org.update_billing')
 

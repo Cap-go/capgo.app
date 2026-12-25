@@ -14,8 +14,6 @@ import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
 import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
-import IconWarning from '~/icons/alert-triangle.svg?component'
-import IconCheckCircle from '~/icons/check-circle.svg?component'
 import { openSupport } from '~/services/support'
 import {
   calculateModularAddonsQuote,
@@ -299,124 +297,69 @@ async function requestEnableAddons() {
       </div>
     </div>
 
-    <!-- Confirmation State -->
+    <!-- Summary / CTA bar. Toasts report the result; the next steps stay here as buttons. -->
     <div
-      v-if="acknowledgedRequest"
-      data-test="modular-addons-confirmation"
-      role="status"
-      aria-live="polite"
-      class="mt-5 flex flex-col gap-4 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 dark:border-emerald-800/60 dark:bg-emerald-950/30 sm:flex-row sm:items-center sm:justify-between"
+      data-test="modular-addons-summary"
+      class="mt-5 flex flex-col gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-slate-900/50 sm:flex-row sm:items-center sm:justify-between"
     >
-      <div class="flex items-start gap-3 min-w-0">
-        <IconCheckCircle class="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-        <div class="min-w-0">
-          <p class="text-sm font-semibold text-emerald-950 dark:text-emerald-100">
-            {{ t('modular-addons-request-toast') }}
-          </p>
-          <p class="mt-1 text-xs text-emerald-800 dark:text-emerald-200">
-            {{ acknowledgedSummary }}
-          </p>
-        </div>
+      <div class="min-w-0">
+        <p v-if="acknowledgedRequest" data-test="modular-addons-requested" class="text-sm font-medium text-slate-900 dark:text-white">
+          {{ acknowledgedSummary }}
+        </p>
+        <p v-else-if="selectedKeys.length === 0" class="text-sm text-slate-600 dark:text-slate-300">
+          {{ t('modular-addons-empty-prompt') }}
+        </p>
+        <template v-else>
+          <div class="flex flex-wrap items-baseline gap-2">
+            <span class="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {{ t('modular-addons-total-label', { count: selectedKeys.length }) }}
+            </span>
+            <span
+              v-if="appliedBundleDefinition"
+              data-test="modular-addons-raw-total"
+              class="text-sm font-medium text-slate-400 line-through tabular-nums dark:text-slate-500"
+            >
+              {{ rawTotalLabel }}
+            </span>
+            <span
+              data-test="modular-addons-final-total"
+              class="text-lg font-bold tabular-nums text-slate-900 dark:text-white"
+            >
+              {{ finalTotalLabel }}
+            </span>
+          </div>
+          <div v-if="appliedBundleDefinition" class="mt-1.5 flex flex-wrap items-center gap-2">
+            <span
+              data-test="modular-addons-bundle-badge"
+              class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+            >
+              {{ t('modular-addons-bundle-applied-badge', { bundle: t(appliedBundleDefinition.nameKey), savings: savingsLabel }) }}
+            </span>
+          </div>
+        </template>
       </div>
-      <div class="flex shrink-0 flex-wrap items-center gap-2">
+
+      <div class="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center">
         <button
+          v-if="acknowledgedRequest || submitError"
           type="button"
-          data-test="modular-addons-chat-support"
-          class="d-btn d-btn-sm d-btn-outline"
+          data-test="modular-addons-support"
+          class="d-btn d-btn-sm d-btn-outline min-h-10"
           @click="openSupport()"
         >
-          {{ t('modular-addons-chat-support') }}
+          {{ acknowledgedRequest ? t('modular-addons-chat-support') : t('contact-support') }}
         </button>
         <button
+          v-if="acknowledgedRequest"
           type="button"
-          class="d-btn d-btn-sm d-btn-ghost"
+          data-test="modular-addons-edit"
+          class="d-btn d-btn-sm d-btn-ghost min-h-10"
           @click="acknowledgedRequest = null"
         >
           {{ t('modular-addons-edit-selection') }}
         </button>
-      </div>
-    </div>
-
-    <!-- Error & Live Summary / CTA Bar -->
-    <div v-else class="mt-5 space-y-3">
-      <div
-        v-if="submitError"
-        data-test="modular-addons-error"
-        role="alert"
-        class="flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50/80 p-4 dark:border-red-800/60 dark:bg-red-950/30 sm:flex-row sm:items-center sm:justify-between"
-      >
-        <div class="flex items-start gap-3 min-w-0">
-          <IconWarning class="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
-          <div class="min-w-0">
-            <p class="text-sm font-semibold text-red-950 dark:text-red-100">
-              {{ t('modular-addons-request-error-toast') }}
-            </p>
-            <p class="mt-1 text-xs text-red-800 dark:text-red-200">
-              {{ t('modular-addons-request-error-detail') }}
-            </p>
-          </div>
-        </div>
-        <div class="flex shrink-0 flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-test="modular-addons-retry"
-            class="d-btn d-btn-sm d-btn-primary"
-            :disabled="submitting"
-            @click="requestEnableAddons"
-          >
-            <Spinner v-if="submitting" inline class="size-4" />
-            {{ t('retry') }}
-          </button>
-          <button
-            type="button"
-            data-test="modular-addons-error-support"
-            class="d-btn d-btn-sm d-btn-outline"
-            @click="openSupport()"
-          >
-            {{ t('contact-support') }}
-          </button>
-        </div>
-      </div>
-
-      <div
-        data-test="modular-addons-summary"
-        class="flex flex-col gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-slate-900/50 sm:flex-row sm:items-center sm:justify-between"
-      >
-        <div class="min-w-0">
-          <p v-if="selectedKeys.length === 0" class="text-sm text-slate-600 dark:text-slate-300">
-            {{ t('modular-addons-empty-prompt') }}
-          </p>
-          <template v-else>
-            <div class="flex flex-wrap items-baseline gap-2">
-              <span class="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {{ t('modular-addons-total-label', { count: selectedKeys.length }) }}
-              </span>
-              <span
-                v-if="appliedBundleDefinition"
-                data-test="modular-addons-raw-total"
-                class="text-sm font-medium text-slate-400 line-through tabular-nums dark:text-slate-500"
-              >
-                {{ rawTotalLabel }}
-              </span>
-              <span
-                data-test="modular-addons-final-total"
-                class="text-lg font-bold tabular-nums text-slate-900 dark:text-white"
-              >
-                {{ finalTotalLabel }}
-              </span>
-            </div>
-            <div v-if="appliedBundleDefinition" class="mt-1.5 flex flex-wrap items-center gap-2">
-              <span
-                data-test="modular-addons-bundle-badge"
-                class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-              >
-                {{ t('modular-addons-bundle-applied-badge', { bundle: t(appliedBundleDefinition.nameKey), savings: savingsLabel }) }}
-              </span>
-            </div>
-          </template>
-        </div>
-
         <button
+          v-else
           type="button"
           data-test="modular-addons-submit"
           class="d-btn d-btn-primary d-btn-sm h-auto min-h-10 w-full shrink-0 gap-2 px-4 text-xs font-semibold sm:w-auto"
@@ -424,7 +367,7 @@ async function requestEnableAddons() {
           @click="requestEnableAddons"
         >
           <Spinner v-if="submitting" inline class="size-4" />
-          {{ t('modular-addons-enable-cta') }}
+          {{ submitError ? t('retry') : t('modular-addons-enable-cta') }}
         </button>
       </div>
     </div>
