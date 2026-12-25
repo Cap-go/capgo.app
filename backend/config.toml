@@ -159,7 +159,7 @@ otp_expiry = 3600
 # sender_name = "Admin"
 
 # Paths below are resolved by the Supabase CLI relative to --workdir, where
-# scripts/push-release-migrations.sh symlinks `supabase -> backend`.
+# scripts/push-release-migrations.sh copies config.toml, migrations, and templates into --workdir/supabase.
 [auth.email.template.confirmation]
 subject = "[Capgo]: Confirm your Signup to Capgo.app"
 content_path = "./supabase/templates/confirmation.html"
