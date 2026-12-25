@@ -9394,6 +9394,8 @@ BEGIN
           AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
       );
     ELSE
+      -- Keep the right-hand side of && inside an InitPlan subquery so PostgreSQL does not
+      -- peek at the PL/pgSQL parameter length and abandon version_files_file_ids_gin_idx.
       WITH rem_ids (id) AS MATERIALIZED (
         SELECT pg_catalog.unnest(v_remaining_ids) AS id
       ),
@@ -9401,7 +9403,7 @@ BEGIN
         SELECT vf.file_ids
         FROM public.version_files AS vf
         INNER JOIN public.app_versions AS av ON av.id = vf.app_version_id
-        WHERE vf.file_ids && v_remaining_ids
+        WHERE vf.file_ids && (SELECT pg_catalog.array_agg(r.id) FROM rem_ids AS r)
           AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
       ),
       hit_ids (id) AS MATERIALIZED (
