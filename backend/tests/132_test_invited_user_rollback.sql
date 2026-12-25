@@ -1,7 +1,7 @@
 -- Rollback tombstones for invited accounts: access, leases, and accounts that come back.
 BEGIN;
 
-SELECT plan(35);
+SELECT plan(30);
 
 SELECT tests.create_supabase_user('rollback_inviter', 'rollback_inviter@test.local');
 SELECT tests.create_supabase_user('rollback_invitee', 'rollback_invitee@test.local');
@@ -35,52 +35,43 @@ SELECT ok(
 
 SELECT function_privs_are('public', fn.name, fn.args, role.name, ARRAY[]::text[], role.name || ' cannot execute ' || fn.name)
 FROM (VALUES
-  ('lock_invited_user_rollback', ARRAY['uuid', 'boolean']),
+  ('lock_invited_user_rollback', ARRAY['uuid']),
   ('mark_invited_user_rollback_pending', ARRAY['uuid']),
-  ('check_invited_user_rollback_lease', ARRAY['uuid', 'uuid']),
-  ('clear_invited_user_rollback', ARRAY['uuid', 'uuid'])
+  ('delete_rolled_back_invited_user', ARRAY['uuid', 'uuid'])
 ) AS fn (name, args)
 CROSS JOIN (VALUES ('anon'), ('authenticated')) AS role (name);
 
--- Leases, while the account is gone from public.users --------------------------
-SELECT is(public.lock_invited_user_rollback(user_id, true), 'NONE', 'no tombstone: nothing blocks the user') FROM ctx;
+-- Someone uses the account again: it is kept ------------------------------------
+SELECT is(public.lock_invited_user_rollback(user_id), 'NONE', 'no tombstone: nothing blocks the user') FROM ctx;
 
 UPDATE ctx SET token = public.mark_invited_user_rollback_pending(user_id);
-SELECT is(public.lock_invited_user_rollback(user_id, true), 'PENDING', 'a fresh tombstone cannot be claimed') FROM ctx;
-SELECT is(public.check_invited_user_rollback_lease(user_id, token::uuid), 'ACTIVE', 'the lease owner may delete the account') FROM ctx;
-SELECT is(public.check_invited_user_rollback_lease(user_id, gen_random_uuid()), 'EXPIRED', 'another token has no lease') FROM ctx;
+SELECT is(public.lock_invited_user_rollback(user_id), 'PENDING', 'a fresh tombstone blocks adoption') FROM ctx;
+SELECT is(public.delete_rolled_back_invited_user(user_id, gen_random_uuid()), 'EXPIRED', 'another token has no lease') FROM ctx;
+SELECT is(public.lock_invited_user_rollback(user_id), 'PENDING', 'and does not end the rollback') FROM ctx;
 
-UPDATE public.invited_user_rollbacks SET created_at = now() - interval '6 minutes' WHERE user_id = (SELECT user_id FROM ctx);
-SELECT is(public.check_invited_user_rollback_lease(user_id, token::uuid), 'EXPIRED', 'a lease expires after 5 minutes') FROM ctx;
-SELECT is(public.lock_invited_user_rollback(user_id, false), 'PENDING', 'a stale tombstone still blocks while the account is gone') FROM ctx;
-
-CREATE TEMP TABLE claim AS SELECT public.lock_invited_user_rollback(user_id, true) AS state FROM ctx;
-SELECT matches(state, '^CLAIMED:[0-9a-f-]{36}$', 'a stale tombstone can be claimed') FROM claim;
-SELECT isnt(split_part(state, ':', 2), token, 'claiming rotates the token') FROM claim, ctx;
-SELECT is(public.lock_invited_user_rollback(user_id, true), 'PENDING', 'only one caller can claim it') FROM ctx;
-SELECT is(public.check_invited_user_rollback_lease(user_id, token::uuid), 'EXPIRED', 'the previous owner lost the lease') FROM ctx;
-SELECT is(public.check_invited_user_rollback_lease(user_id, split_part(state, ':', 2)::uuid), 'ACTIVE', 'the new owner holds the lease') FROM claim, ctx;
-
-SELECT public.clear_invited_user_rollback(user_id, token::uuid) FROM ctx;
-SELECT is((SELECT count(*)::int FROM public.invited_user_rollbacks r JOIN ctx USING (user_id)), 1, 'the previous owner cannot clear the tombstone');
-SELECT public.clear_invited_user_rollback(user_id, split_part(state, ':', 2)::uuid) FROM claim, ctx;
-SELECT is((SELECT count(*)::int FROM public.invited_user_rollbacks r JOIN ctx USING (user_id)), 0, 'the owner can clear the tombstone');
-
--- A dashboard login recreates public.users -------------------------------------
-UPDATE ctx SET token = public.mark_invited_user_rollback_pending(user_id);
 INSERT INTO public.users (id, email) SELECT user_id, 'rollback_invitee@test.local' FROM ctx;
+SELECT is(public.lock_invited_user_rollback(user_id), 'PENDING', 'a fresh tombstone still blocks a recreated account') FROM ctx;
+SELECT is(public.delete_rolled_back_invited_user(user_id, token::uuid), 'ADOPTED', 'an account with a profile is kept') FROM ctx;
+SELECT is(public.lock_invited_user_rollback(user_id), 'NONE', 'and its tombstone is gone') FROM ctx;
+DELETE FROM public.users WHERE id = (SELECT user_id FROM ctx);
 
-SELECT is(public.lock_invited_user_rollback(user_id, true), 'PENDING', 'a fresh tombstone still blocks a recreated account') FROM ctx;
-SELECT is(public.check_invited_user_rollback_lease(user_id, gen_random_uuid()), 'EXPIRED', 'a caller without the lease cannot end the rollback') FROM ctx;
-SELECT is((SELECT count(*)::int FROM public.invited_user_rollbacks r JOIN ctx USING (user_id)), 1, 'and the tombstone stays');
-SELECT is(public.check_invited_user_rollback_lease(user_id, token::uuid), 'ADOPTED', 'the lease owner must keep a recreated account') FROM ctx;
-SELECT is((SELECT count(*)::int FROM public.invited_user_rollbacks r JOIN ctx USING (user_id)), 0, 'and the tombstone is gone');
+UPDATE ctx SET token = public.mark_invited_user_rollback_pending(user_id);
+UPDATE auth_cf.users SET last_sign_in_at = now() WHERE id = (SELECT user_id FROM ctx);
+SELECT is(public.delete_rolled_back_invited_user(user_id, token::uuid), 'ADOPTED', 'an account with a login since the rollback started is kept') FROM ctx;
+SELECT is((SELECT count(*)::int FROM auth_cf.users WHERE id = user_id), 1, 'the GoTrue account is still there') FROM ctx;
 
-SELECT public.mark_invited_user_rollback_pending(user_id) FROM ctx;
+-- A rollback that died loses its lease ------------------------------------------
+UPDATE ctx SET token = public.mark_invited_user_rollback_pending(user_id);
 UPDATE public.invited_user_rollbacks SET created_at = now() - interval '6 minutes' WHERE user_id = (SELECT user_id FROM ctx);
-SELECT is(public.lock_invited_user_rollback(user_id, true), 'NONE', 'a stale tombstone of a recreated account is dropped, not claimed') FROM ctx;
+SELECT is(public.lock_invited_user_rollback(user_id), 'NONE', 'a stale tombstone does not block') FROM ctx;
+SELECT is(public.delete_rolled_back_invited_user(user_id, token::uuid), 'EXPIRED', 'its owner can no longer delete the account') FROM ctx;
 
--- Accepting the invitation with the recreated account ---------------------------
+UPDATE ctx SET token = public.mark_invited_user_rollback_pending(user_id);
+SELECT isnt(public.mark_invited_user_rollback_pending(user_id), token, 'a new rollback rotates the token') FROM ctx;
+SELECT is(public.delete_rolled_back_invited_user(user_id, token::uuid), 'EXPIRED', 'the previous owner lost the lease') FROM ctx;
+
+-- Accepting the invitation with a recreated account -----------------------------
+INSERT INTO public.users (id, email) SELECT user_id, 'rollback_invitee@test.local' FROM ctx;
 INSERT INTO public.orgs (id, created_by, name, management_email)
 VALUES ('13200000-0000-4000-8000-000000000132', tests.get_supabase_uid('rollback_inviter'), 'Rollback org', 'rollback@test.local');
 INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
@@ -100,6 +91,16 @@ SELECT is(public.accept_tmp_user_invitation('pgtap-rollback-magic', user_id), 'U
 UPDATE public.invited_user_rollbacks SET created_at = now() - interval '30 days' WHERE user_id = (SELECT user_id FROM ctx);
 SELECT is(public.accept_tmp_user_invitation('pgtap-rollback-magic', user_id), 'OK', 'an old tombstone does not lock the user out') FROM ctx;
 SELECT is((SELECT count(*)::int FROM public.invited_user_rollbacks r JOIN ctx USING (user_id)), 0, 'accepting drops the old tombstone');
+
+-- Nobody uses the account: it is deleted -----------------------------------------
+SELECT tests.create_supabase_user('rollback_unused', 'rollback_unused@test.local');
+UPDATE auth_cf.users SET last_sign_in_at = now() WHERE id = tests.get_supabase_uid('rollback_unused');
+CREATE TEMP TABLE unused AS
+SELECT id AS user_id, public.mark_invited_user_rollback_pending(id) AS token
+FROM (SELECT tests.get_supabase_uid('rollback_unused') AS id) AS account;
+SELECT is(public.delete_rolled_back_invited_user(user_id, token::uuid), 'DELETED', 'a login from before the rollback does not keep the account') FROM unused;
+SELECT is((SELECT count(*)::int FROM auth_cf.users WHERE id = user_id), 0, 'the GoTrue account is gone') FROM unused;
+SELECT is(public.lock_invited_user_rollback(user_id), 'NONE', 'and so is the tombstone') FROM unused;
 
 SELECT * FROM finish();
 ROLLBACK;

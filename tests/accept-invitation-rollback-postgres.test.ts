@@ -1,12 +1,13 @@
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { PgClient, PgQueryClient } from '../backend/functions/_backend/utils/pg.ts'
-import type { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getPostgresClient, USER_ID } from './test-utils.ts'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { POSTGRES_URL, USER_ID } from './test-utils.ts'
 
 // The invitation rollback against real Postgres, with GoTrue mocked. A dashboard login can
-// recreate public.users while the rollback is unfinished: that account must be kept, and
-// the invitation must stay acceptable.
+// come at any point of an unfinished rollback: an account that someone logged in to must be
+// kept, and the invitation must stay acceptable.
 const mocks = vi.hoisted(() => ({
   pool: undefined as Pool | undefined,
   afterTransaction: undefined as (() => Promise<void>) | undefined,
@@ -49,10 +50,13 @@ describe('invitation rollback and dashboard logins', () => {
   let email: string
   let magic: string
 
-  beforeAll(async () => {
-    pool = await getPostgresClient()
+  // Not the shared test pool: it has one connection, and these tests need concurrent sessions.
+  beforeAll(() => {
+    pool = new Pool({ connectionString: POSTGRES_URL, max: 4 })
     mocks.pool = pool
   })
+
+  afterAll(() => pool.end())
 
   beforeEach(async () => {
     vi.resetAllMocks()
@@ -80,10 +84,10 @@ describe('invitation rollback and dashboard logins', () => {
       await pool.query('DELETE FROM auth.users WHERE id = $1::uuid', [id])
       return { error: null }
     })
-    mocks.signIn.mockImplementation(async () => ({
-      data: { session: { access_token: 'access', refresh_token: 'refresh' }, user: { id: await authUserId() } },
-      error: null,
-    }))
+    mocks.signIn.mockImplementation(async () => {
+      await signInToGotrue()
+      return { data: { session: { access_token: 'access', refresh_token: 'refresh' }, user: { id: await authUserId() } }, error: null }
+    })
   })
 
   afterEach(async () => {
@@ -94,6 +98,8 @@ describe('invitation rollback and dashboard logins', () => {
   })
 
   const createAuthUser = (id: string) => pool.query('INSERT INTO auth.users (id, email) VALUES ($1::uuid, $2)', [id, email])
+  const signInToGotrue = () => pool.query('UPDATE auth.users SET last_sign_in_at = clock_timestamp() WHERE email = $1', [email])
+  // The console creates the missing profile right after the GoTrue login.
   const loginToDashboard = (id: string) => pool.query('INSERT INTO public.users (id, email) VALUES ($1::uuid, $2)', [id, email])
 
   async function authUserId() {
@@ -112,19 +118,31 @@ describe('invitation rollback and dashboard logins', () => {
     return rows[0]
   }
 
-  // Logs in right after the transaction that wrote or claimed the tombstone commits.
-  function loginOnceRollbackIsPending() {
+  // Runs `action` once, after the given transaction of the rollback has committed:
+  // 1 wrote the tombstone and removed public.users, 2 decided about the GoTrue account.
+  function onRollbackTransaction(step: number, action: (userId: string) => Promise<unknown>) {
+    let userId: string | undefined
+    let transactions = 0
     mocks.afterTransaction = async () => {
-      const { rows } = await pool.query<{ user_id: string }>(
-        `SELECT r.user_id FROM public.invited_user_rollbacks r JOIN auth.users a ON a.id = r.user_id
-         WHERE a.email = $1 AND r.created_at > now() - interval '5 minutes'`,
+      userId ??= (await pool.query<{ user_id: string }>(
+        'SELECT r.user_id FROM public.invited_user_rollbacks r JOIN auth.users a ON a.id = r.user_id WHERE a.email = $1',
         [email],
-      )
-      if (!rows[0])
+      )).rows[0]?.user_id
+      if (!userId || ++transactions !== step)
         return
       mocks.afterTransaction = undefined
-      await loginToDashboard(rows[0].user_id)
+      await action(userId)
     }
+  }
+
+  const failFirstSignIn = () => mocks.signIn.mockImplementationOnce(async () => ({ data: { session: null, user: null }, error: { message: 'Temporary failure' } }))
+
+  async function waitUntilBlocking(client: PoolClient) {
+    const { rows: [{ pid }] } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+    await vi.waitFor(async () => {
+      const { rows } = await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))', [pid])
+      expect(rows).toHaveLength(1)
+    }, { interval: 20, timeout: 5000 })
   }
 
   async function accountWithTombstone(age: string) {
@@ -145,7 +163,6 @@ describe('invitation rollback and dashboard logins', () => {
     await loginToDashboard(userId)
 
     expect((await accept()).status).toBe(200)
-    expect(mocks.deleteUser).not.toHaveBeenCalled()
     expect(await state(userId)).toEqual({ account: true, profile: true, tombstone: false, member: true })
   })
 
@@ -158,37 +175,111 @@ describe('invitation rollback and dashboard logins', () => {
   })
 
   it('keeps an account that logged in between the rollback commit and the deletion', async () => {
-    mocks.signIn.mockImplementationOnce(async () => ({ data: { session: null, user: null }, error: { message: 'Temporary failure' } }))
-    loginOnceRollbackIsPending()
+    failFirstSignIn()
+    onRollbackTransaction(1, loginToDashboard)
 
     expect((await accept()).status).toBe(400)
     const userId = (await authUserId())!
-    expect(mocks.deleteUser).not.toHaveBeenCalled()
     expect(await state(userId)).toEqual({ account: true, profile: true, tombstone: false, member: false })
 
     expect((await accept()).status).toBe(200)
     expect((await state(userId)).member).toBe(true)
   })
 
-  it('keeps an account that logged in after a stale tombstone was claimed', async () => {
-    const userId = await accountWithTombstone('30 days')
-    loginOnceRollbackIsPending()
+  it('never deletes an account whose dashboard login succeeded after the rollback checked it', async () => {
+    failFirstSignIn()
+    let login: { userId: string, succeeded: boolean } | undefined
+    onRollbackTransaction(2, async (userId) => {
+      login = { userId, succeeded: await loginToDashboard(userId).then(() => true, () => false) }
+    })
 
-    expect((await accept()).status).toBe(409)
-    expect(mocks.deleteUser).not.toHaveBeenCalled()
-    expect(await state(userId)).toEqual({ account: true, profile: true, tombstone: false, member: false })
+    expect((await accept()).status).toBe(400)
+    expect(login).toBeDefined()
+    // Either the login was refused because the account is gone, or the account is still there.
+    const { account, profile } = await state(login!.userId)
+    expect({ account, profile }).toEqual({ account: login!.succeeded, profile: login!.succeeded })
 
     expect((await accept()).status).toBe(200)
-    expect((await state(userId)).member).toBe(true)
   })
 
-  it('still deletes a stale account that nobody logged in to', async () => {
-    const userId = await accountWithTombstone('30 days')
+  it('waits for a dashboard login that has not committed yet, then keeps the account', async () => {
+    failFirstSignIn()
+    const login = await pool.connect()
+    let committed: Promise<unknown> | undefined
+    try {
+      onRollbackTransaction(1, async (userId) => {
+        await login.query('BEGIN')
+        await login.query('INSERT INTO public.users (id, email) VALUES ($1::uuid, $2)', [userId, email])
+        committed = waitUntilBlocking(login).finally(() => login.query('COMMIT'))
+      })
 
-    expect((await accept()).status).toBe(409)
-    expect(mocks.deleteUser).toHaveBeenCalledWith(userId)
+      expect((await accept()).status).toBe(400)
+      await committed
+    }
+    finally {
+      login.release()
+    }
+    const userId = (await authUserId())!
+    expect(await state(userId)).toEqual({ account: true, profile: true, tombstone: false, member: false })
+  })
+
+  it('refuses a dashboard login that waited for the deletion', async () => {
+    const userId = await accountWithTombstone('1 minute')
+    const cleaner = await pool.connect()
+    try {
+      await cleaner.query('BEGIN')
+      const { rows } = await cleaner.query<{ status: string }>(
+        'SELECT public.delete_rolled_back_invited_user(user_id, lease_token) AS status FROM public.invited_user_rollbacks WHERE user_id = $1::uuid',
+        [userId],
+      )
+      expect(rows[0].status).toBe('DELETED')
+      const login = loginToDashboard(userId).then(() => 'succeeded', (error: { code?: string }) => error.code)
+      await waitUntilBlocking(cleaner).finally(() => cleaner.query('COMMIT'))
+      expect(await login).toBe('23503')
+    }
+    finally {
+      cleaner.release()
+    }
     expect(await state(userId)).toEqual({ account: false, profile: false, tombstone: false, member: false })
+  })
+
+  it('keeps an account with a GoTrue login whose profile is not created yet', async () => {
+    failFirstSignIn()
+    onRollbackTransaction(1, signInToGotrue)
+
+    expect((await accept()).status).toBe(400)
+    const userId = (await authUserId())!
+    expect(await state(userId)).toEqual({ account: true, profile: false, tombstone: false, member: false })
 
     expect((await accept()).status).toBe(200)
+    expect((await state(userId)).member).toBe(true)
+  })
+
+  it('still deletes the account when only the failed attempt itself signed in', async () => {
+    await pool.query('UPDATE public.tmp_users SET invited_by_user_id = NULL WHERE invite_magic_string = $1', [magic])
+
+    expect((await accept()).status).toBe(403)
+    expect(await authUserId()).toBeUndefined()
+    const { rows } = await pool.query('SELECT 1 FROM public.users WHERE email = $1', [email])
+    expect(rows).toHaveLength(0)
+  })
+
+  it('refuses an account without a profile while its rollback is in flight', async () => {
+    const userId = await accountWithTombstone('1 minute')
+
+    expect((await accept()).status).toBe(409)
+    expect(await state(userId)).toEqual({ account: true, profile: false, tombstone: true, member: false })
+  })
+
+  it('adopts the account of a rollback that died, which can then no longer delete it', async () => {
+    const userId = await accountWithTombstone('30 days')
+    const { rows: [{ lease_token }] } = await pool.query<{ lease_token: string }>('SELECT lease_token FROM public.invited_user_rollbacks WHERE user_id = $1::uuid', [userId])
+
+    expect((await accept()).status).toBe(200)
+    expect(await state(userId)).toEqual({ account: true, profile: true, tombstone: false, member: true })
+
+    const { rows } = await pool.query('SELECT public.delete_rolled_back_invited_user($1::uuid, $2::uuid) AS status', [userId, lease_token])
+    expect(rows).toEqual([{ status: 'EXPIRED' }])
+    expect(await state(userId)).toEqual({ account: true, profile: true, tombstone: false, member: true })
   })
 })
