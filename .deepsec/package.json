@@ -5,7 +5,7 @@
   "description": "deepsec scanning workspace",
   "type": "module",
   "workspaces": [],
-  "packageManager": "bun@1.3.11",
+  "packageManager": "bun@1.5.0",
   "dependencies": {
     "deepsec": "^2.0.8"
   }

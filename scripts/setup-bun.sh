@@ -2,24 +2,24 @@
 
 set -euo pipefail
 
-BUN_VERSION="1.3.11"
+BUN_VERSION="1.5.0"
 
 case "$(uname -s):$(uname -m)" in
   "Darwin:arm64")
     asset_name="bun-darwin-aarch64.zip"
-    asset_sha256="6f5a3467ed9caec4795bf78cd476507d9f870c7d57b86c945fcb338126772ffc"
+    asset_sha256="f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67"
     ;;
   "Darwin:x86_64")
     asset_name="bun-darwin-x64.zip"
-    asset_sha256="c4fe2b9247218b0295f24e895aaec8fee62e74452679a9026b67eacbd611a286"
+    asset_sha256="02fc11bf84ae4fc0ff8b63e744f4e25599a277109e144f65b0e2f491bc9e29d5"
     ;;
   "Linux:aarch64" | "Linux:arm64")
     asset_name="bun-linux-aarch64.zip"
-    asset_sha256="d13944da12a53ecc74bf6a720bd1d04c4555c038dfe422365356a7be47691fdf"
+    asset_sha256="24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159"
     ;;
   "Linux:x86_64")
     asset_name="bun-linux-x64.zip"
-    asset_sha256="8611ba935af886f05a6f38740a15160326c15e5d5d07adef966130b4493607ed"
+    asset_sha256="a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e"
     ;;
   *)
     echo "Unsupported Bun platform: $(uname -s) $(uname -m)" >&2
@@ -68,7 +68,9 @@ fi
 
 install -m 755 "$bun_binary_path" "$HOME/.bun/bin/bun"
 ln -sf "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
-echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+if [ -n "${GITHUB_PATH:-}" ]; then
+  echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+fi
 export PATH="$HOME/.bun/bin:$PATH"
 
 bun --version

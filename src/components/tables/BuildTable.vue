@@ -943,7 +943,6 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
           :columns="columns"
           :element-list="elements"
           :is-loading="isTableLoading"
-          :search-function="(e: Element, s: string) => e.platform.toLowerCase().includes(s.toLowerCase()) || e.status.toLowerCase().includes(s.toLowerCase())"
           :search-placeholder="t('search-builds')"
           :show-add="!isMobile"
           :total="total"
