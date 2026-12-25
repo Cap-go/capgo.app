@@ -83,7 +83,7 @@ function cleanupRequest(key: string, request: PendingAddonRequest) {
 }
 
 function deniedResult(request: PendingAddonRequest | undefined): AddonEnableRequestResult {
-  return request && (request.unconfirmed || request.pending > 0) ? 'denied_unconfirmed' : 'denied'
+  return request && (request.recorded || request.unconfirmed || request.pending > 0) ? 'denied_unconfirmed' : 'denied'
 }
 
 function getPostHogClient(): PostHogFeatureFlagClient | undefined {

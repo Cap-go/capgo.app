@@ -833,6 +833,34 @@ describe('usePricingModularExperiment', () => {
     unmount()
   })
 
+  it('returns denied_unconfirmed when an in-flight request is acknowledged before a replacement permission check is denied', async () => {
+    let settleSend!: (status: 'delivered' | 'denied' | 'failed') => void
+    let settleSecondPermission!: (status: string) => void
+    sendEventWithStatusMock.mockImplementationOnce(() => new Promise<'delivered' | 'denied' | 'failed'>((done) => {
+      settleSend = done
+    }))
+    checkPermissionsWithStatusMock
+      .mockResolvedValueOnce('allowed')
+      .mockImplementationOnce(() => new Promise((done) => {
+        settleSecondPermission = done
+      }))
+
+    const { api, unmount } = await mountExperiment()
+    const first = requestSso(api)
+    await flushPromises()
+
+    const second = requestSso(api)
+    await flushPromises()
+
+    settleSend('delivered')
+    await expect(first).resolves.toBe('delivered')
+
+    settleSecondPermission('denied')
+    await expect(second).resolves.toBe('denied_unconfirmed')
+    expect(sendEventWithStatusMock).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
   it.each([
     ['denied', 'denied'],
     ['error', 'failed'],
