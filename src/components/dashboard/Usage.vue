@@ -306,14 +306,18 @@ let pendingPublication: { requestedAt: string, recheckAt: number, publishedThrou
 function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
   if (!requestedAt)
     return 'pending'
+  // Recomputing a completed app is only a last resort if publication fails.
+  const waitMs = props.appId ? PUBLICATION_WAIT_MS : CHART_REFRESH_TIMEOUT_MS
   if (!expiredOrg || parseDashboardRefreshTimestamp(expiredOrg.requestedAt) !== parseDashboardRefreshTimestamp(requestedAt)) {
-    expiredOrg = { requestedAt, updatedAt, retryAt: Date.now() + CHART_REFRESH_TIMEOUT_MS }
+    expiredOrg = { requestedAt, updatedAt, retryAt: Date.now() + waitMs }
   }
   else if (expiredOrg.updatedAt !== updatedAt) {
     expiredOrg.updatedAt = updatedAt
-    expiredOrg.retryAt = Date.now() + CHART_REFRESH_TIMEOUT_MS
+    expiredOrg.retryAt = Date.now() + waitMs
   }
-  return Date.now() >= expiredOrg.retryAt ? 'retry-org' : 'pending'
+  if (Date.now() < expiredOrg.retryAt)
+    return 'pending'
+  return props.appId ? 'retry-app' : 'retry-org'
 }
 
 function observeReplacement(observed: string | null) {
@@ -360,11 +364,14 @@ function replacementProgress(orgState: OrgChartRefreshState) {
 function appRefreshProgress(app: AppChartRefreshState, org: OrgChartRefreshState) {
   // App calculation and organization publication finish independently.
   const requestedAt = app.stats_refresh_requested_at
-  if (isChartRefreshInProgress(requestedAt, app.stats_updated_at))
-    return 'pending'
-  if (!isOrgCacheReadyForRefresh(app.stats_updated_at, requestedAt))
-    return 'expired'
-  return isOrgCacheReadyForRefresh(org.stats_updated_at, requestedAt) ? 'ready' : 'pending'
+  if (isOrgCacheReadyForRefresh(app.stats_updated_at, requestedAt))
+    return isOrgCacheReadyForRefresh(org.stats_updated_at, requestedAt) ? 'ready' : orgPublicationProgress(requestedAt, org.stats_updated_at)
+
+  const displayed = parseDashboardRefreshTimestamp(localAppStatsUpdatedAt.value) ?? 0
+  const calculated = parseDashboardRefreshTimestamp(app.stats_updated_at) ?? 0
+  if (reconcileBeforeRequest && calculated > displayed && isOrgCacheReadyForRefresh(org.stats_updated_at, app.stats_updated_at))
+    return 'partial'
+  return isChartRefreshInProgress(requestedAt, app.stats_updated_at) ? 'pending' : 'expired'
 }
 
 function orgRefreshProgress(org: OrgChartRefreshState) {
@@ -377,10 +384,8 @@ function orgRefreshProgress(org: OrgChartRefreshState) {
   // Show completed work now and reconcile the later request separately.
   const displayed = parseDashboardRefreshTimestamp(localOrgStatsUpdatedAt.value) ?? 0
   const published = parseDashboardRefreshTimestamp(org.stats_updated_at) ?? 0
-  if (replacement === 'published' || (reconcileBeforeRequest && published > displayed)) {
-    syncLocalOrgRefreshState(org)
+  if (replacement === 'published' || (reconcileBeforeRequest && published > displayed))
     return 'partial'
-  }
   if (isChartRefreshInProgress(requestedAt, org.stats_updated_at))
     return 'pending'
   return orgPublicationProgress(requestedAt, org.stats_updated_at)
@@ -400,7 +405,7 @@ async function readRefreshProgress(signal: AbortSignal) {
   if (signal.aborted)
     return false
   const progress = appState ? appRefreshProgress(appState, orgState) : orgRefreshProgress(orgState)
-  if (progress !== 'ready')
+  if (progress !== 'ready' && progress !== 'partial')
     return progress
 
   // A failed submission may have reached the server. Retry on this backoff
@@ -415,10 +420,12 @@ async function readRefreshProgress(signal: AbortSignal) {
     localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
   }
 
-  expiredOrg = undefined
-  unconfirmedReplacementFor = undefined
+  if (progress === 'ready') {
+    expiredOrg = undefined
+    unconfirmedReplacementFor = undefined
+  }
   syncLocalOrgRefreshState(orgState)
-  return 'ready'
+  return progress
 }
 
 function stopPollingForRetry() {
@@ -1050,7 +1057,8 @@ watch(() => ({
     const progress = await pollRefreshState(false)
     if (autoRefresh !== attempt || disposed)
       return
-    if (progress === 'unrequested') {
+    if (progress === 'unrequested' || progress === 'retry-app') {
+      expiredOrg = undefined
       await queueScopeRefresh(attempt)
     }
     else if (progress === 'retry-org' && expiredOrg) {

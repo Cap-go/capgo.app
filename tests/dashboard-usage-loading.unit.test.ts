@@ -82,6 +82,13 @@ async function flush() {
   }
 }
 
+async function advanceToNextStatusRead() {
+  const reads = mocks.poll.mock.calls.length
+  for (let tick = 0; tick < 48 && mocks.poll.mock.calls.length === reads; tick++)
+    await vi.advanceTimersByTimeAsync(10_000)
+  expect(mocks.poll.mock.calls.length).toBeGreaterThan(reads)
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers()
@@ -268,6 +275,28 @@ describe('independent global usage loading', () => {
     await vi.advanceTimersByTimeAsync(440_000)
     expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(mocks.poll).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries only the selected app after an hour of stalled organization publication', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const requested = new Date().toISOString()
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString(), queued_count: 1 }))
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: requested })
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
+    mountUsage(true, true, 'com.example.app')
+    await flush()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    expect(mocks.refresh).toHaveBeenLastCalledWith('com.example.app')
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+    mocks.poll.mockImplementation(async () => ({ stats_updated_at: new Date().toISOString() }))
+    mocks.appPoll.mockImplementation(async () => ({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: new Date().toISOString() }))
+    await advanceToNextStatusRead()
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
   })
 
   it('does not reload an expired app calculation just because the organization published', async () => {
@@ -533,9 +562,7 @@ describe('independent global usage loading', () => {
         expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
         mocks.poll.mockImplementation(async () => ({ ...state, stats_updated_at: new Date().toISOString() }))
         // Stop at the next read, before its fresh data can become stale again.
-        const beforePublication = mocks.poll.mock.calls.length
-        for (let tick = 0; tick < 48 && mocks.poll.mock.calls.length === beforePublication; tick++)
-          await vi.advanceTimersByTimeAsync(10_000)
+        await advanceToNextStatusRead()
         expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 2)
         expect(mocks.refresh).toHaveBeenCalledTimes(2)
         return
@@ -690,14 +717,20 @@ describe('independent global usage loading', () => {
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
   })
 
-  it.each([false, true])('reloads a lost initial submission before retrying (later request: %s)', async (laterRequest) => {
+  it.each([
+    { scope: 'org', laterRequest: false },
+    { scope: 'org', laterRequest: true },
+    { scope: 'app', laterRequest: false },
+    { scope: 'app', laterRequest: true },
+  ])('reloads a lost initial $scope submission before retrying (later request: $laterRequest)', async ({ scope, laterRequest }) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
       mocks.refresh.mockRejectedValue(new TypeError('Connection lost'))
       const state = { stats_refresh_requested_at: new Date().toISOString(), stats_updated_at: '2026-10-29T12:00:00Z' }
       mocks.poll.mockImplementation(async () => ({ ...state }))
-      mountUsage()
+      mocks.appPoll.mockImplementation(async () => ({ ...state, owner_org: 'org-first' }))
+      mountUsage(true, true, scope === 'app' ? 'com.example.app' : undefined)
       await flush()
       const reloads = mocks.updateDashboard.mock.calls.length
       if (laterRequest) {
@@ -715,6 +748,32 @@ describe('independent global usage loading', () => {
       state.stats_updated_at = new Date().toISOString()
       await vi.advanceTimersByTimeAsync(laterRequest ? 240_000 : 120_000)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + (laterRequest ? 2 : 1))
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('waits for organization publication before showing an intermediate app calculation', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      mocks.refresh.mockRejectedValue(new TypeError('Connection lost'))
+      mocks.appPoll.mockResolvedValue({
+        owner_org: 'org-first',
+        stats_updated_at: '2026-10-29T12:15:20Z',
+        stats_refresh_requested_at: '2026-10-29T12:15:40Z',
+      })
+      mocks.poll.mockResolvedValueOnce({ stats_updated_at: '2026-10-29T12:15:10Z' })
+        .mockResolvedValue({ stats_updated_at: '2026-10-29T12:15:30Z' })
+      mountUsage(true, true, 'com.example.app')
+      await flush()
+      const reloads = mocks.updateDashboard.mock.calls.length
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
       expect(mocks.refresh).toHaveBeenCalledOnce()
     }
     finally {
