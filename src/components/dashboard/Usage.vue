@@ -125,6 +125,7 @@ const refreshStateClock = ref(Date.now())
 const isRefreshPolling = ref(false)
 const INITIAL_RETRY_MS = 60_000
 const MAX_RETRY_MS = 8 * INITIAL_RETRY_MS
+const UNCONFIRMED_PUBLICATION_WAIT_MS = 60 * 60_000
 interface AutoRefreshAttempt {
   delayMs: number
   retryAt: number
@@ -299,7 +300,7 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 // replacement only after another full timeout with no observed progress.
 let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
 let unconfirmedReplacementFor: string | undefined
-let acceptedReplacementAt: string | undefined
+let pendingPublication: { requestedAt: string, inferredUntil?: number } | undefined
 
 function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
   if (!requestedAt)
@@ -312,6 +313,30 @@ function orgPublicationProgress(requestedAt: string | null, updatedAt: string | 
     expiredOrg.retryAt = Date.now() + CHART_REFRESH_TIMEOUT_MS
   }
   return Date.now() >= expiredOrg.retryAt ? 'retry-org' : 'pending'
+}
+
+function waitingForReplacement(orgState: Awaited<ReturnType<typeof fetchOrgChartRefreshState>>) {
+  // The server can commit a replacement even if its response was lost.
+  if (unconfirmedReplacementFor) {
+    const observed = orgState.stats_refresh_requested_at
+    if (!observed || !isOrgCacheReadyForRefresh(observed, unconfirmedReplacementFor))
+      return true
+    if (parseDashboardRefreshTimestamp(observed) !== parseDashboardRefreshTimestamp(unconfirmedReplacementFor)) {
+      // Status combines scheduled and manual requests. Only an RPC response
+      // confirms acceptance, so limit how long an inferred request blocks retries.
+      pendingPublication = { requestedAt: observed, inferredUntil: Date.now() + UNCONFIRMED_PUBLICATION_WAIT_MS }
+      expiredOrg = undefined
+      unconfirmedReplacementFor = undefined
+    }
+  }
+  // Another tab can advance the request timestamp without publishing our replacement.
+  if (pendingPublication) {
+    const { requestedAt, inferredUntil } = pendingPublication
+    if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, requestedAt) && (inferredUntil === undefined || Date.now() < inferredUntil))
+      return true
+    pendingPublication = undefined
+  }
+  return false
 }
 
 async function readRefreshProgress(signal: AbortSignal) {
@@ -327,32 +352,16 @@ async function readRefreshProgress(signal: AbortSignal) {
   const orgState = await fetchOrgChartRefreshState(orgId, signal)
   if (signal.aborted)
     return false
-  // The server can commit a replacement even if its response was lost.
-  if (!appState && unconfirmedReplacementFor) {
-    const observed = orgState.stats_refresh_requested_at
-    if (!observed || !isOrgCacheReadyForRefresh(observed, unconfirmedReplacementFor))
-      return 'pending'
-    if (parseDashboardRefreshTimestamp(observed) !== parseDashboardRefreshTimestamp(unconfirmedReplacementFor)) {
-      acceptedReplacementAt = observed
-      expiredOrg = undefined
-      unconfirmedReplacementFor = undefined
-    }
-  }
-  // Another tab can advance the request timestamp without publishing our replacement.
-  if (!appState && acceptedReplacementAt) {
-    if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, acceptedReplacementAt))
-      return 'pending'
-    acceptedReplacementAt = undefined
-  }
+  if (!appState && waitingForReplacement(orgState))
+    return 'pending'
   const scope = appState ?? orgState
   if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
     return 'pending'
-  if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)) {
-    // App calculation and organization publication finish independently.
-    if (!appState)
-      return orgPublicationProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
-    return isOrgCacheReadyForRefresh(appState.stats_updated_at, appState.stats_refresh_requested_at) ? 'pending' : 'expired'
-  }
+  // App calculation and organization publication finish independently.
+  if (appState && !isOrgCacheReadyForRefresh(appState.stats_updated_at, appState.stats_refresh_requested_at))
+    return 'expired'
+  if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at))
+    return appState ? 'pending' : orgPublicationProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
 
   // Keep the pending timestamps until the organization can serve the charts.
   if (appState) {
@@ -473,7 +482,7 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
 function acknowledgeSubmission(requestedAt: string | null, auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
   submission = undefined
   if (replacement)
-    acceptedReplacementAt = requestedAt ?? replacement.requestedAt
+    pendingPublication = { requestedAt: requestedAt ?? replacement.requestedAt }
   unconfirmedReplacementFor = undefined
   reconcileBeforeRequest = false
   // Active polling blocks retries, so a finite time is safe whatever the request returned.
@@ -942,7 +951,7 @@ watch(currentScopeKey, () => {
   cancelSubmission()
   expiredOrg = undefined
   unconfirmedReplacementFor = undefined
-  acceptedReplacementAt = undefined
+  pendingPublication = undefined
   catalogRefreshPending = false
   reconcileBeforeRequest = false
   autoRefresh = undefined

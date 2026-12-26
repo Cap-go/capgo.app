@@ -270,6 +270,22 @@ describe('independent global usage loading', () => {
     expect(mocks.poll).toHaveBeenCalledTimes(3)
   })
 
+  it('does not reload an expired app calculation just because the organization published', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const requested = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: '2026-10-29T12:00:00Z' })
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockResolvedValue({ stats_updated_at: '2026-10-29T12:19:00Z' })
+    mountUsage(true, true, 'com.example.app')
+    await flush()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    await vi.advanceTimersByTimeAsync(320_000)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+    await vi.advanceTimersByTimeAsync(110_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+  })
+
   it('reloads completed work before requesting another refresh when recovered data is already stale', async () => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
@@ -462,7 +478,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['rejected', 'stalled', 'published', 'no-op', 'lost response', 'lost timeout'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
+  it.each(['rejected', 'stalled', 'published', 'no-op', 'lost response', 'lost timeout', 'scheduled request'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
@@ -485,11 +501,16 @@ describe('independent global usage loading', () => {
       const reloads = mocks.updateDashboard.mock.calls.length
       await vi.advanceTimersByTimeAsync(310_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
-      if (outcome === 'lost response' || outcome === 'lost timeout') {
+      if (outcome === 'lost response' || outcome === 'lost timeout' || outcome === 'scheduled request') {
         state.stats_refresh_requested_at = '2026-10-29T12:26:20Z'
         await vi.advanceTimersByTimeAsync(40 * 60_000)
         expect(mocks.poll.mock.calls.length).toBeGreaterThan(reads)
         expect(mocks.refresh).toHaveBeenCalledTimes(2)
+        if (outcome === 'scheduled request') {
+          mocks.refresh.mockResolvedValue({ requested_at: new Date().toISOString(), queued_count: 1 })
+          await vi.advanceTimersByTimeAsync(50 * 60_000)
+          expect(mocks.refresh).toHaveBeenCalledTimes(3)
+        }
         return
       }
       if (outcome === 'published') {
