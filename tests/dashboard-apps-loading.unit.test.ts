@@ -18,6 +18,7 @@ vi.mock('~/services/console', () => ({
     from: () => ({ select: () => ({
       eq: (...filters: unknown[]) => ({
         order: () => ({
+          abortSignal() { return this },
           range: async (from: number, to: number) => {
             const response = await mocks.eq(...filters)
             return { ...response, data: response.data?.slice(from, to + 1) ?? null }
@@ -70,6 +71,29 @@ describe('global dashboard shared app loading', () => {
     expect(await Promise.all([ordinary, ...forced])).toEqual([true, true, true])
     expect(mocks.eq).toHaveBeenCalledTimes(2)
     expect(store.appIds).toEqual(['com.example.new'])
+  })
+
+  it('releases a forced refresh when the ordinary query stalls and ignores late rows', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = Promise.withResolvers<unknown>()
+      mocks.eq.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: [{ app_id: 'com.example.new', name: 'New' }], error: null })
+      const store = useDashboardAppsStore()
+      const ordinary = store.fetchApps()
+      await vi.advanceTimersByTimeAsync(0)
+      const forced = store.fetchApps(true)
+      await vi.advanceTimersByTimeAsync(310_000)
+      expect(mocks.eq).toHaveBeenCalledTimes(2)
+      expect(await ordinary).toBe(false)
+      expect(await forced).toBe(true)
+      first.resolve({ data: [], error: null })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.appIds).toEqual(['com.example.new'])
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 
   it('abandons a queued forced query when the organization changes', async () => {

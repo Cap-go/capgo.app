@@ -458,7 +458,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['rejected', 'stalled', 'published', 'no-op'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
+  it.each(['rejected', 'stalled', 'published', 'no-op', 'lost response', 'lost timeout'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
@@ -469,7 +469,7 @@ describe('independent global usage loading', () => {
         .mockImplementation(async () => ({ ...state }))
       mountUsage()
       await flush()
-      if (outcome === 'stalled')
+      if (outcome === 'stalled' || outcome === 'lost timeout')
         mocks.refresh.mockReturnValueOnce(new Promise(() => {}))
       else if (outcome === 'no-op')
         mocks.refresh.mockResolvedValueOnce({ requested_at: requestedAt, queued_count: 0 })
@@ -481,6 +481,13 @@ describe('independent global usage loading', () => {
       const reloads = mocks.updateDashboard.mock.calls.length
       await vi.advanceTimersByTimeAsync(310_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      if (outcome === 'lost response' || outcome === 'lost timeout') {
+        state.stats_refresh_requested_at = '2026-10-29T12:26:20Z'
+        await vi.advanceTimersByTimeAsync(40 * 60_000)
+        expect(mocks.poll.mock.calls.length).toBeGreaterThan(reads)
+        expect(mocks.refresh).toHaveBeenCalledTimes(2)
+        return
+      }
       if (outcome === 'published') {
         state.stats_updated_at = new Date().toISOString()
         await vi.advanceTimersByTimeAsync(180_000)

@@ -23,6 +23,7 @@ import {
   isChartDataStale,
   isChartRefreshInProgress,
   isOrgCacheReadyForRefresh,
+  parseDashboardRefreshTimestamp,
   requestAppChartRefresh,
   requestOrgChartRefresh,
   shouldAutoRequestChartRefresh,
@@ -297,11 +298,12 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 // An expired org request can still be waiting for publication. Allow one
 // replacement only after another full timeout with no observed progress.
 let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
+let unconfirmedReplacementFor: string | undefined
 
 function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
   if (!requestedAt)
     return 'pending'
-  if (expiredOrg?.requestedAt !== requestedAt) {
+  if (!expiredOrg || parseDashboardRefreshTimestamp(expiredOrg.requestedAt) !== parseDashboardRefreshTimestamp(requestedAt)) {
     expiredOrg = { requestedAt, updatedAt, retryAt: Date.now() + CHART_REFRESH_TIMEOUT_MS }
   }
   else if (expiredOrg.updatedAt !== updatedAt) {
@@ -324,6 +326,16 @@ async function readRefreshProgress(signal: AbortSignal) {
   const orgState = await fetchOrgChartRefreshState(orgId, signal)
   if (signal.aborted)
     return false
+  // The server can commit a replacement even if its response was lost.
+  if (!appState && unconfirmedReplacementFor) {
+    const observed = orgState.stats_refresh_requested_at
+    if (!observed || !isOrgCacheReadyForRefresh(observed, unconfirmedReplacementFor))
+      return 'pending'
+    if (parseDashboardRefreshTimestamp(observed) !== parseDashboardRefreshTimestamp(unconfirmedReplacementFor)) {
+      expiredOrg = { requestedAt: observed, updatedAt: orgState.stats_updated_at, retryAt: Number.POSITIVE_INFINITY }
+      unconfirmedReplacementFor = undefined
+    }
+  }
   // A stale read can show publication of the original request alone.
   if (!appState && expiredOrg?.retryAt === Number.POSITIVE_INFINITY
     && !isOrgCacheReadyForRefresh(orgState.stats_updated_at, expiredOrg.requestedAt)
@@ -347,6 +359,7 @@ async function readRefreshProgress(signal: AbortSignal) {
   }
 
   expiredOrg = undefined
+  unconfirmedReplacementFor = undefined
   syncLocalOrgRefreshState(orgState)
   return 'ready'
 }
@@ -458,7 +471,8 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
 function acknowledgeSubmission(requestedAt: string | null, auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
   submission = undefined
   if (replacement)
-    expiredOrg = { ...replacement, requestedAt: requestedAt ?? replacement.requestedAt, retryAt: Number.POSITIVE_INFINITY }
+    expiredOrg = { updatedAt: replacement.updatedAt, requestedAt: requestedAt ?? replacement.requestedAt, retryAt: Number.POSITIVE_INFINITY }
+  unconfirmedReplacementFor = undefined
   reconcileBeforeRequest = false
   // Active polling blocks retries, so a finite time is safe whatever the request returned.
   if (auto)
@@ -925,6 +939,7 @@ watch(currentScopeKey, () => {
   refreshScopeGeneration++
   cancelSubmission()
   expiredOrg = undefined
+  unconfirmedReplacementFor = undefined
   catalogRefreshPending = false
   reconcileBeforeRequest = false
   autoRefresh = undefined
@@ -967,6 +982,7 @@ watch(() => ({
       // A lost response may hide accepted work. Start a fresh observation
       // window unless the server confirms it queued work.
       const replacement = expiredOrg
+      unconfirmedReplacementFor = replacement.requestedAt
       expiredOrg = undefined
       await queueScopeRefresh(attempt, replacement)
     }

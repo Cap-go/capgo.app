@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { useConsole } from '~/services/console'
 import { readAllConsoleRows } from '~/services/consoleRows'
+import { CHART_REFRESH_TIMEOUT_MS } from '~/services/dashboardRefresh'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from './organization'
 
@@ -92,8 +93,9 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     isLoading.value = true
 
     const capgo = useConsole()
+    const controller = new AbortController()
     const generation = loadGeneration
-    const isCurrent = () => generation === loadGeneration && organizationStore.currentOrganization?.gid === orgId
+    const isCurrent = () => !controller.signal.aborted && generation === loadGeneration && organizationStore.currentOrganization?.gid === orgId
     const request = (async () => {
       // Publish the queued forced load before waiting so other callers join it.
       if (previous) {
@@ -101,8 +103,16 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
         if (!isCurrent())
           return false
       }
+      // Bound the entire paginated read, including transports that ignore abort.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort()
+          resolve(null)
+        }, CHART_REFRESH_TIMEOUT_MS)
+      })
       try {
-        const { data, error } = await readAllConsoleRows<{ app_id: string, name: string | null }>((from, to) => {
+        const rows = readAllConsoleRows<{ app_id: string, name: string | null }>((from, to) => {
           if (!isCurrent())
             return Promise.resolve({ data: [], error: null })
           return capgo
@@ -110,11 +120,14 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
             .select('app_id, name')
             .eq('owner_org', orgId)
             .order('app_id')
+            .abortSignal(controller.signal)
             .range(from, to)
         })
 
-        if (!isCurrent())
+        const result = await Promise.race([rows, timeout])
+        if (!result || !isCurrent())
           return false
+        const { data, error } = result
         if (error)
           throw error
 
@@ -128,6 +141,9 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
         if (isCurrent())
           console.error('Error fetching apps:', error)
         return false
+      }
+      finally {
+        clearTimeout(timer)
       }
     })()
 
