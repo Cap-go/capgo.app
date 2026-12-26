@@ -712,6 +712,28 @@ jobs:
           files="$(bun scripts/unit-shard-files.ts ${{ matrix.shard }})"
           bun run test:unit -- $files
 
+  terminal_git_sync_capgo:
+    needs: changes
+    if: needs.changes.outputs.run_unit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Terminal git sync (root and capgo user)
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install
+      - name: Run root and capgo git sync integration tests
+        run: sudo bash scripts/terminal-git-sync-capgo-ci.sh
+
   # Local Postgres 17 container (no full Supabase stack): runs migrations + idempotency,
   # batched pgTAP (129 files), plpgsql_check SQL lint,
   # and all ~97 SQL-only / DB-auth integration tests (parallel isolated + serial global).
@@ -1538,6 +1560,7 @@ jobs:
       - notifications_package
       - lint_typecheck
       - test_unit
+      - terminal_git_sync_capgo
       - test_local_db
       - test_cloudflare
       - test_cloudflare_plugin
