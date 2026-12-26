@@ -324,6 +324,12 @@ async function readRefreshProgress(signal: AbortSignal) {
   const orgState = await fetchOrgChartRefreshState(orgId, signal)
   if (signal.aborted)
     return false
+  // A stale read can show publication of the original request alone.
+  if (!appState && expiredOrg?.retryAt === Number.POSITIVE_INFINITY
+    && !isOrgCacheReadyForRefresh(orgState.stats_updated_at, expiredOrg.requestedAt)
+    && !isOrgCacheReadyForRefresh(orgState.stats_refresh_requested_at, expiredOrg.requestedAt)) {
+    return 'pending'
+  }
   const scope = appState ?? orgState
   if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
     return 'pending'
@@ -449,10 +455,10 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
   return controller
 }
 
-function acknowledgeSubmission(auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
+function acknowledgeSubmission(requestedAt: string | null, auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
   submission = undefined
   if (replacement)
-    expiredOrg = { ...replacement, retryAt: Number.POSITIVE_INFINITY }
+    expiredOrg = { ...replacement, requestedAt: requestedAt ?? replacement.requestedAt, retryAt: Number.POSITIVE_INFINITY }
   reconcileBeforeRequest = false
   // Active polling blocks retries, so a finite time is safe whatever the request returned.
   if (auto)
@@ -476,7 +482,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
     if (controller.signal.aborted)
       return false
 
-    acknowledgeSubmission(auto, result.queued_count > 0 ? replacement : undefined)
+    acknowledgeSubmission(result.requested_at, auto, result.queued_count > 0 ? replacement : undefined)
 
     if (trackRequestedRefresh(appId, result.requested_at))
       return true
