@@ -2586,6 +2586,31 @@ export declare namespace tryCompletePendingOnboarding {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "completed"; decode(value: string): boolean }] } }
 }
 
+export const tryLockApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- The lock of public.lock_rbac_apikey_principal (same keys), without waiting for it.\nSELECT pg_catalog.pg_try_advisory_xact_lock(\n  pg_catalog.hashtext('rbac_apikey_principal'),\n  pg_catalog.hashtext(:apikeyRbacId::uuid::text)\n) AS locked\n",
+  params: ["apikeyRbacId"],
+  cardinality: "one",
+  text: "-- The lock of public.lock_rbac_apikey_principal (same keys), without waiting for it.\nSELECT pg_catalog.pg_try_advisory_xact_lock(\n  pg_catalog.hashtext('rbac_apikey_principal'),\n  pg_catalog.hashtext($1::uuid::text)\n) AS locked",
+  order: ["apikeyRbacId"],
+  marks: [[201,203]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["locked","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "locked": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/try_lock_apikey_principal.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<tryLockApikeyPrincipal.Params, tryLockApikeyPrincipal.Row, "one", "postgres", tryLockApikeyPrincipal.QueryError> & QueryColumns<tryLockApikeyPrincipal.Row> & {
+  readonly source: string;
+  readonly "~standard": tryLockApikeyPrincipal.StandardQuery;
+};
+export declare namespace tryLockApikeyPrincipal {
+  type Params = { apikeyRbacId: string };
+  type Row = { locked: boolean | null };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "locked"; decode(value: string): boolean }] } }
+}
+
 export const updateAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.apps\nSET onboarding = :onboarding::jsonb,\n    updated_at = now()\nWHERE app_id = :appId\nRETURNING *\n",
   params: ["onboarding","appId"],
@@ -2794,16 +2819,16 @@ export declare namespace updateOtaKeyVaultCas {
 }
 
 export const updateOwnedApikeyFields = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.apikeys\nSET name = COALESCE(:name::nullable(text), name),\n    expires_at = CASE WHEN :updateExpiresAt::boolean THEN :expiresAt::nullable(timestamptz) ELSE expires_at END\nWHERE apikeys.id = :apikeyId::bigint AND apikeys.user_id = :userId::uuid\nRETURNING apikeys.id\n",
+  sql: "UPDATE public.apikeys\nSET name = COALESCE(:name::nullable(text), name),\n    expires_at = CASE WHEN :updateExpiresAt::boolean THEN :expiresAt::nullable(timestamptz) ELSE expires_at END\nWHERE apikeys.id = :apikeyId::bigint AND apikeys.user_id = :userId::uuid\nRETURNING created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id\n",
   params: ["name","updateExpiresAt","expiresAt","apikeyId","userId"],
   cardinality: "maybeOne",
-  text: "UPDATE public.apikeys\nSET name = COALESCE($1::text, name),\n    expires_at = CASE WHEN $2::boolean THEN $3::timestamptz ELSE expires_at END\nWHERE apikeys.id = $4::bigint AND apikeys.user_id = $5::uuid\nRETURNING apikeys.id",
+  text: "UPDATE public.apikeys\nSET name = COALESCE($1::text, name),\n    expires_at = CASE WHEN $2::boolean THEN $3::timestamptz ELSE expires_at END\nWHERE apikeys.id = $4::bigint AND apikeys.user_id = $5::uuid\nRETURNING created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id",
   order: ["name","updateExpiresAt","expiresAt","apikeyId","userId"],
   marks: [[42,44],[86,88],[103,105],[158,160],[191,193]],
   inputs: {"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"updateExpiresAt":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"expiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "id": v[0] }),
+  columns: [["created_at","timestamptz"],["expires_at","timestamptz"],["id","int8"],["key_hash","text"],["name","text"],["rbac_id","text"],["updated_at","timestamptz"],["user_id","text"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "created_at": v[0], "expires_at": v[1], "id": v[2], "key_hash": v[3], "name": v[4], "rbac_id": v[5], "updated_at": v[6], "user_id": v[7] }),
   valueChecks: { time: reylo.timeCheck },
   source: "backend/functions/_backend/public/app_queries/apikey/update_owned_apikey_fields.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -2813,9 +2838,21 @@ export const updateOwnedApikeyFields = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace updateOwnedApikeyFields {
   type Params = { name?: string | null; updateExpiresAt: boolean; expiresAt?: string | null; apikeyId: number | bigint | string; userId: string };
-  type Row = { id: bigint };
+  type Row = {
+    created_at: string | null;
+    /** When this API key expires. NULL means never expires. */
+    expires_at: string | null;
+    id: bigint;
+    /** SHA-256 hash of the API key. When set, the key column is cleared to null for security. */
+    key_hash: string | null;
+    name: string;
+    /** Stable UUID to bind RBAC roles to api keys. */
+    rbac_id: string;
+    updated_at: string | null;
+    user_id: string;
+  };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "id"; decode(value: string): bigint }, { readonly name: "key_hash"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "rbac_id"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }] } }
 }
 
 export const upsertAiReleaseUsageRequest = /*#__PURE__*/ reylo.definePostgresQuery({
