@@ -294,6 +294,23 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
   await reloadAllCharts(options)
 }
 
+// An expired org request can still be waiting for publication. Allow one
+// replacement only after another full timeout with no observed progress.
+let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
+
+function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
+  if (!requestedAt)
+    return 'pending'
+  if (expiredOrg?.requestedAt !== requestedAt) {
+    expiredOrg = { requestedAt, updatedAt, retryAt: Date.now() + CHART_REFRESH_TIMEOUT_MS }
+  }
+  else if (expiredOrg.updatedAt !== updatedAt) {
+    expiredOrg.updatedAt = updatedAt
+    expiredOrg.retryAt = Math.max(expiredOrg.retryAt, Date.now() + CHART_REFRESH_TIMEOUT_MS)
+  }
+  return Date.now() >= expiredOrg.retryAt ? 'retry-org' : 'pending'
+}
+
 async function readRefreshProgress(signal: AbortSignal) {
   const appId = props.appId
   const appState = appId ? await fetchAppChartRefreshState(appId, signal) : null
@@ -313,7 +330,7 @@ async function readRefreshProgress(signal: AbortSignal) {
   if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)) {
     // App calculation and organization publication finish independently.
     if (!appState)
-      return 'pending'
+      return orgPublicationProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
     return isOrgCacheReadyForRefresh(appState.stats_updated_at, appState.stats_refresh_requested_at) ? 'pending' : 'expired'
   }
 
@@ -323,6 +340,7 @@ async function readRefreshProgress(signal: AbortSignal) {
     localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
   }
 
+  expiredOrg = undefined
   syncLocalOrgRefreshState(orgState)
   return 'ready'
 }
@@ -350,11 +368,11 @@ async function pollRefreshState(keepPolling = true) {
       await reloadChartsAfterRefresh()
       return
     }
-    if (!keepPolling && progress === 'expired') {
-      // Only a successful read confirming expired, unfinished work permits another submission.
+    if (!keepPolling) {
       stopPollingForRetry()
-      reconcileBeforeRequest = false
-      return
+      // Only a confirmed unfinished app can be queued on the next clock tick.
+      reconcileBeforeRequest = progress !== 'expired'
+      return progress
     }
   }
   catch (error) {
@@ -367,11 +385,10 @@ async function pollRefreshState(keepPolling = true) {
       return
     }
     console.error('Error polling chart refresh state:', error)
-  }
-
-  if (!keepPolling) {
-    stopPollingForRetry()
-    return
+    if (!keepPolling) {
+      stopPollingForRetry()
+      return
+    }
   }
 
   refreshPollTimer = setTimeout(() => {
@@ -895,6 +912,7 @@ watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
   cancelSubmission()
+  expiredOrg = undefined
   catalogRefreshPending = false
   reconcileBeforeRequest = false
   autoRefresh = undefined
@@ -931,7 +949,12 @@ watch(() => ({
   if (reconcileBeforeRequest) {
     autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
     openPollWindow()
-    await pollRefreshState(false)
+    const attempt = autoRefresh
+    const progress = await pollRefreshState(false)
+    if (progress === 'retry-org' && expiredOrg && autoRefresh === attempt && !disposed) {
+      expiredOrg.retryAt = Number.POSITIVE_INFINITY
+      await queueScopeRefresh(attempt)
+    }
     return
   }
   await queueScopeRefresh(autoRefresh)

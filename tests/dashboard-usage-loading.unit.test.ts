@@ -413,6 +413,38 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it.each(['unchanged', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockImplementation(async () => ({ ...state }))
+    mountUsage()
+    await flush()
+    await vi.advanceTimersByTimeAsync(440_000)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(mocks.poll).toHaveBeenCalledTimes(3)
+    const reloads = mocks.updateDashboard.mock.calls.length
+    if (outcome === 'new request')
+      state.stats_refresh_requested_at = '2026-10-29T12:16:00Z'
+    if (outcome === 'publication progress')
+      state.stats_updated_at = '2026-10-29T12:14:00Z'
+    if (outcome === 'published')
+      state.stats_updated_at = '2026-10-29T12:26:00Z'
+    await vi.advanceTimersByTimeAsync(240_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(outcome === 'unchanged' ? 2 : 1)
+    if (outcome === 'published')
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    if (outcome === 'unchanged') {
+      await vi.advanceTimersByTimeAsync(20 * 60_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      state.stats_updated_at = new Date().toISOString()
+      await vi.advanceTimersByTimeAsync(250_000)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    }
+  })
+
   it.each(['response', 'rejection'])('ignores a late status %s after switching organizations', async (late) => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
