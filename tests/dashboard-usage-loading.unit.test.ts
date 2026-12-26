@@ -417,7 +417,7 @@ describe('independent global usage loading', () => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requestedAt = '2026-10-29T12:15:00Z'
     const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
-    mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt, queued_count: 1 })
     mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
       .mockImplementation(async () => ({ ...state }))
     mountUsage()
@@ -445,19 +445,21 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['rejected', 'stalled', 'published'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
+  it.each(['rejected', 'stalled', 'published', 'no-op'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
       const requestedAt = '2026-10-29T12:15:00Z'
       const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
-      mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+      mocks.refresh.mockResolvedValue({ requested_at: requestedAt, queued_count: 1 })
       mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
         .mockImplementation(async () => ({ ...state }))
       mountUsage()
       await flush()
       if (outcome === 'stalled')
         mocks.refresh.mockReturnValueOnce(new Promise(() => {}))
+      else if (outcome === 'no-op')
+        mocks.refresh.mockResolvedValueOnce({ requested_at: requestedAt, queued_count: 0 })
       else
         mocks.refresh.mockRejectedValueOnce(new TypeError('Connection lost'))
       await vi.advanceTimersByTimeAsync(680_000)

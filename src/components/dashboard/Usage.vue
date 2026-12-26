@@ -476,7 +476,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
     if (controller.signal.aborted)
       return false
 
-    acknowledgeSubmission(auto, replacement)
+    acknowledgeSubmission(auto, result.queued_count > 0 ? replacement : undefined)
 
     if (trackRequestedRefresh(appId, result.requested_at))
       return true
@@ -959,7 +959,7 @@ watch(() => ({
     const progress = await pollRefreshState(false)
     if (progress === 'retry-org' && expiredOrg && autoRefresh === attempt && !disposed) {
       // A lost response may hide accepted work. Start a fresh observation
-      // window on failure or timeout and consume the retry only on acknowledgment.
+      // window unless the server confirms it queued work.
       const replacement = expiredOrg
       expiredOrg = undefined
       await queueScopeRefresh(attempt, replacement)
