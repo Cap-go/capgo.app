@@ -445,6 +445,45 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it.each(['rejected', 'stalled', 'published'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      const requestedAt = '2026-10-29T12:15:00Z'
+      const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
+      mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+      mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+        .mockImplementation(async () => ({ ...state }))
+      mountUsage()
+      await flush()
+      if (outcome === 'stalled')
+        mocks.refresh.mockReturnValueOnce(new Promise(() => {}))
+      else
+        mocks.refresh.mockRejectedValueOnce(new TypeError('Connection lost'))
+      await vi.advanceTimersByTimeAsync(680_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      const reads = mocks.poll.mock.calls.length
+      const reloads = mocks.updateDashboard.mock.calls.length
+      await vi.advanceTimersByTimeAsync(310_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      if (outcome === 'published') {
+        state.stats_updated_at = new Date().toISOString()
+        await vi.advanceTimersByTimeAsync(180_000)
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+        expect(mocks.refresh).toHaveBeenCalledTimes(2)
+        return
+      }
+      await vi.advanceTimersByTimeAsync(720_000)
+      expect(mocks.poll.mock.calls.length).toBeGreaterThan(reads)
+      expect(mocks.refresh).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(960_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
   it.each(['response', 'rejection'])('ignores a late status %s after switching organizations', async (late) => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

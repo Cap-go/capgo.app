@@ -449,7 +449,17 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
   return controller
 }
 
-async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
+function acknowledgeSubmission(auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
+  submission = undefined
+  if (replacement)
+    expiredOrg = { ...replacement, retryAt: Number.POSITIVE_INFINITY }
+  reconcileBeforeRequest = false
+  // Active polling blocks retries, so a finite time is safe whatever the request returned.
+  if (auto)
+    auto.retryAt = Date.now() + auto.delayMs
+}
+
+async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
 
@@ -466,11 +476,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     if (controller.signal.aborted)
       return false
 
-    submission = undefined
-    reconcileBeforeRequest = false
-    // Active polling blocks retries, so a finite time is safe whatever the request returned.
-    if (auto)
-      auto.retryAt = Date.now() + auto.delayMs
+    acknowledgeSubmission(auto, replacement)
 
     if (trackRequestedRefresh(appId, result.requested_at))
       return true
@@ -952,8 +958,11 @@ watch(() => ({
     const attempt = autoRefresh
     const progress = await pollRefreshState(false)
     if (progress === 'retry-org' && expiredOrg && autoRefresh === attempt && !disposed) {
-      expiredOrg.retryAt = Number.POSITIVE_INFINITY
-      await queueScopeRefresh(attempt)
+      // A lost response may hide accepted work. Start a fresh observation
+      // window on failure or timeout and consume the retry only on acknowledgment.
+      const replacement = expiredOrg
+      expiredOrg = undefined
+      await queueScopeRefresh(attempt, replacement)
     }
     return
   }
