@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Plan } from '~/services/console'
+import type { AppChartRefreshState, OrgChartRefreshState } from '~/services/dashboardRefresh'
 import { storeToRefs } from 'pinia'
 import colors from 'tailwindcss/colors'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -330,7 +331,7 @@ function observeReplacement(observed: string | null) {
   return true
 }
 
-function replacementProgress(orgState: Awaited<ReturnType<typeof fetchOrgChartRefreshState>>) {
+function replacementProgress(orgState: OrgChartRefreshState) {
   // The server can commit a replacement even if its response was lost.
   if (unconfirmedReplacementFor && !observeReplacement(orgState.stats_refresh_requested_at))
     return 'pending'
@@ -348,6 +349,33 @@ function replacementProgress(orgState: Awaited<ReturnType<typeof fetchOrgChartRe
   return 'none'
 }
 
+function appRefreshProgress(app: AppChartRefreshState, org: OrgChartRefreshState) {
+  // App calculation and organization publication finish independently.
+  const requestedAt = app.stats_refresh_requested_at
+  if (isChartRefreshInProgress(requestedAt, app.stats_updated_at))
+    return 'pending'
+  if (!isOrgCacheReadyForRefresh(app.stats_updated_at, requestedAt))
+    return 'expired'
+  return isOrgCacheReadyForRefresh(org.stats_updated_at, requestedAt) ? 'ready' : 'pending'
+}
+
+function orgRefreshProgress(org: OrgChartRefreshState) {
+  const replacement = replacementProgress(org)
+  if (replacement === 'pending')
+    return 'pending'
+  const requestedAt = org.stats_refresh_requested_at
+  if (isOrgCacheReadyForRefresh(org.stats_updated_at, requestedAt))
+    return 'ready'
+  // Show completed work now and reconcile the later request separately.
+  if (replacement === 'published') {
+    syncLocalOrgRefreshState(org)
+    return 'partial'
+  }
+  if (isChartRefreshInProgress(requestedAt, org.stats_updated_at))
+    return 'pending'
+  return orgPublicationProgress(requestedAt, org.stats_updated_at)
+}
+
 async function readRefreshProgress(signal: AbortSignal) {
   const appId = props.appId
   const appState = appId ? await fetchAppChartRefreshState(appId, signal) : null
@@ -361,24 +389,9 @@ async function readRefreshProgress(signal: AbortSignal) {
   const orgState = await fetchOrgChartRefreshState(orgId, signal)
   if (signal.aborted)
     return false
-  if (!appState) {
-    const replacement = replacementProgress(orgState)
-    if (replacement === 'pending')
-      return 'pending'
-    // Show completed work now and reconcile the later request separately.
-    if (replacement === 'published' && !isOrgCacheReadyForRefresh(orgState.stats_updated_at, orgState.stats_refresh_requested_at)) {
-      syncLocalOrgRefreshState(orgState)
-      return 'partial'
-    }
-  }
-  const scope = appState ?? orgState
-  if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
-    return 'pending'
-  // App calculation and organization publication finish independently.
-  if (appState && !isOrgCacheReadyForRefresh(appState.stats_updated_at, appState.stats_refresh_requested_at))
-    return 'expired'
-  if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at))
-    return appState ? 'pending' : orgPublicationProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
+  const progress = appState ? appRefreshProgress(appState, orgState) : orgRefreshProgress(orgState)
+  if (progress !== 'ready')
+    return progress
 
   // Keep the pending timestamps until the organization can serve the charts.
   if (appState) {
