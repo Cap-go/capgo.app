@@ -375,7 +375,9 @@ function orgRefreshProgress(org: OrgChartRefreshState) {
   if (isOrgCacheReadyForRefresh(org.stats_updated_at, requestedAt))
     return 'ready'
   // Show completed work now and reconcile the later request separately.
-  if (replacement === 'published') {
+  const displayed = parseDashboardRefreshTimestamp(localOrgStatsUpdatedAt.value) ?? 0
+  const published = parseDashboardRefreshTimestamp(org.stats_updated_at) ?? 0
+  if (replacement === 'published' || (reconcileBeforeRequest && published > displayed)) {
     syncLocalOrgRefreshState(org)
     return 'partial'
   }

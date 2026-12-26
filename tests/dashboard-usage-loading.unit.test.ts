@@ -690,7 +690,7 @@ describe('independent global usage loading', () => {
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
   })
 
-  it('checks status before retrying a lost initial submission and reloads its publication', async () => {
+  it.each([false, true])('reloads a lost initial submission before retrying (later request: %s)', async (laterRequest) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
@@ -700,12 +700,21 @@ describe('independent global usage loading', () => {
       mountUsage()
       await flush()
       const reloads = mocks.updateDashboard.mock.calls.length
+      if (laterRequest) {
+        state.stats_updated_at = '2026-10-29T12:15:20Z'
+        state.stats_refresh_requested_at = '2026-10-29T12:15:40Z'
+      }
       await vi.advanceTimersByTimeAsync(60_000)
       expect(mocks.poll).toHaveBeenCalledOnce()
       expect(mocks.refresh).toHaveBeenCalledOnce()
+      if (laterRequest) {
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+      }
       state.stats_updated_at = new Date().toISOString()
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+      await vi.advanceTimersByTimeAsync(laterRequest ? 240_000 : 120_000)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + (laterRequest ? 2 : 1))
       expect(mocks.refresh).toHaveBeenCalledOnce()
     }
     finally {
