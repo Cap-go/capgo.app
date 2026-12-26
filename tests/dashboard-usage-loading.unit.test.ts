@@ -495,7 +495,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['rejected', 'stalled', 'published', 'no-op', 'lost response', 'lost timeout', 'scheduled request', 'advanced no-op'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
+  it.each(['rejected', 'stalled', 'published', 'no-op', 'lost response', 'lost timeout', 'scheduled request', 'advanced no-op', 'intermediate publication'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
@@ -524,6 +524,22 @@ describe('independent global usage loading', () => {
       const reloads = mocks.updateDashboard.mock.calls.length
       await vi.advanceTimersByTimeAsync(310_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      if (outcome === 'intermediate publication') {
+        state.stats_refresh_requested_at = '2026-10-29T12:30:00Z'
+        state.stats_updated_at = '2026-10-29T12:27:00Z'
+        await vi.advanceTimersByTimeAsync(480_000)
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+        await vi.advanceTimersByTimeAsync(480_000)
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+        mocks.poll.mockImplementation(async () => ({ ...state, stats_updated_at: new Date().toISOString() }))
+        // Stop at the next read, before its fresh data can become stale again.
+        const beforePublication = mocks.poll.mock.calls.length
+        for (let tick = 0; tick < 48 && mocks.poll.mock.calls.length === beforePublication; tick++)
+          await vi.advanceTimersByTimeAsync(10_000)
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 2)
+        expect(mocks.refresh).toHaveBeenCalledTimes(2)
+        return
+      }
       if (['lost response', 'lost timeout', 'scheduled request', 'advanced no-op'].includes(outcome)) {
         state.stats_refresh_requested_at = '2026-10-29T12:26:20Z'
         await vi.advanceTimersByTimeAsync(40 * 60_000)

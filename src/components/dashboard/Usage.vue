@@ -301,7 +301,7 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 // replacement only after another full timeout with no observed progress.
 let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
 let unconfirmedReplacementFor: string | undefined
-let pendingPublication: { requestedAt: string, recheckAt: number } | undefined
+let pendingPublication: { requestedAt: string, recheckAt: number, publishedThrough?: number } | undefined
 
 function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
   if (!requestedAt)
@@ -324,7 +324,7 @@ function observeReplacement(observed: string | null) {
   if (current > previous) {
     // Scheduled and manual requests share a timestamp. An advance alone
     // can defer recovery, but cannot confirm that we queued work.
-    pendingPublication = { requestedAt: observed, recheckAt: Date.now() + PUBLICATION_WAIT_MS }
+    pendingPublication = { requestedAt: observed, recheckAt: Date.now() + PUBLICATION_WAIT_MS, publishedThrough: previous }
     expiredOrg = undefined
     unconfirmedReplacementFor = undefined
   }
@@ -340,6 +340,13 @@ function replacementProgress(orgState: OrgChartRefreshState) {
     const { requestedAt, recheckAt } = pendingPublication
     if (isOrgCacheReadyForRefresh(orgState.stats_updated_at, requestedAt)) {
       pendingPublication = undefined
+      return 'published'
+    }
+    // A lost response can hide an intermediate request. Show each new
+    // publication once without dropping the later request we inferred.
+    const updated = parseDashboardRefreshTimestamp(orgState.stats_updated_at)
+    if (updated !== null && pendingPublication.publishedThrough !== undefined && updated > pendingPublication.publishedThrough) {
+      pendingPublication.publishedThrough = updated
       return 'published'
     }
     // A positive queue count can reuse a job that never publishes. After
