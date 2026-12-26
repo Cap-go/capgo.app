@@ -270,6 +270,8 @@ export interface IosStepCtx {
   // never returns 'error', so a resume always re-enters the failing phase fresh.
   /** Human-readable error message the error view renders (failing step's message). */
   error?: string
+  /** HTTP status of the failure when it came from an API call. Telemetry only. */
+  errorStatus?: number
   /** The step to re-run when the user picks "Try again" (absent = no retry offered). */
   retryStep?: OnboardingStep
 
@@ -1987,16 +1989,27 @@ export function applyIosInput(
 // EXIT-sink branches (cert-limit / duplicate-profile / export-warning 'exit'),
 // which are user-initiated exits, not recoverable failures — so the error view
 // offers only Restart / Exit, exactly as the TUI shows no retry without a retryStep.
+//
+// Pass the caught error itself (not its message) when there is one: its HTTP
+// status rides along as transient.errorStatus so the telemetry keeps it even
+// when the message was rewritten into a user-facing one that has no status.
 function iosError(
   progress: OnboardingProgress,
-  message: string,
+  failure: unknown,
   retryStep?: OnboardingStep,
   extraTransient?: Partial<IosStepCtx>,
 ): IosEffectResult {
+  const message = failure instanceof Error ? failure.message : String(failure)
+  const status = (failure as { status?: unknown } | null)?.status
   return {
     progress,
     next: 'error',
-    transient: { error: message, ...(retryStep ? { retryStep } : {}), ...extraTransient },
+    transient: {
+      error: message,
+      ...(typeof status === 'number' ? { errorStatus: status } : {}),
+      ...(retryStep ? { retryStep } : {}),
+      ...extraTransient,
+    },
   }
 }
 
@@ -2171,7 +2184,7 @@ export async function runIosEffect(
         // NO onLog echo — the bespoke TUI (main) routes this to handleError only;
         // the error screen renders the message, so a log echo would paint the
         // multi-line advice twice on the same frame (live e2e catch 2026-06-11).
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2494,7 +2507,7 @@ export async function runIosEffect(
           return { progress, next: 'cert-limit-prompt', transient: { existingCerts } }
         }
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2576,7 +2589,7 @@ export async function runIosEffect(
           }
         }
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2616,7 +2629,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2659,7 +2672,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2709,7 +2722,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2772,7 +2785,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
     // ── import-pick-identity (resolver effect, EPHEMERAL-dep) ─────────────────
@@ -2904,7 +2917,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 

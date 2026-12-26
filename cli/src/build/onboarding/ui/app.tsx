@@ -506,6 +506,9 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   // useEffect can pass it through without re-mapping a reconstructed Error
   // (which would have lost the .status / .phase / instanceof discriminators).
   const errorCategoryRef = useRef<OnboardingErrorCategory | undefined>(undefined)
+  // Telemetry tags built from the real error in handleError, keyed by the
+  // message they describe so a later, unrelated error screen never reuses them.
+  const errorDetailsRef = useRef<{ message: string, details: Record<string, string> } | null>(null)
 
   useEffect(() => {
     if (resolvedApiKeyRef.current)
@@ -760,9 +763,13 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
       durationMs,
       durationStep,
       errorCategory: step === 'error' ? errorCategoryRef.current : undefined,
-      // Built from the displayed message, so it also covers the transitions to
-      // 'error' that do not go through handleError.
-      errorDetails: step === 'error' ? describeOnboardingError(error, retryStep) : undefined,
+      // handleError saw the real error (HTTP status included). Transitions to
+      // 'error' that skip it fall back to the displayed message.
+      errorDetails: step !== 'error'
+        ? undefined
+        : errorDetailsRef.current?.message === error
+          ? errorDetailsRef.current.details
+          : describeOnboardingError(error, retryStep),
     }
 
     stepTimingRef.current = { step, startedAt: now }
@@ -1587,7 +1594,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const handleError = useCallback((err: unknown, failedStep: OnboardingStep) => {
+  const handleError = useCallback((err: unknown, failedStep: OnboardingStep, engineStatus?: number) => {
     // If we need the .p8 file, redirect to the input step
     if (err instanceof NeedP8Error) {
       addLog('ℹ️  We need your .p8 key file to continue.', 'yellow')
@@ -1599,6 +1606,12 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // reconstructed `new Error(message)` (which has no discriminators).
     errorCategoryRef.current = mapIosOnboardingError(err, failedStep)
     const message = err instanceof Error ? err.message : String(err)
+    // The engine hands over a message plus the status it kept aside; the
+    // status is used for telemetry only, the category above is unchanged.
+    errorDetailsRef.current = {
+      message,
+      details: describeOnboardingError(engineStatus === undefined ? err : Object.assign(new Error(message), { status: engineStatus }), failedStep),
+    }
     const nextRetryCount = retryCount + 1
     const bundlePath = writeOnboardingSupportBundle({
       kind: 'build-init',
@@ -2463,7 +2476,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         // ── error route: surface through the TUI's handleError so the support
         // bundle + retryCount + telemetry UX is identical to the bespoke catch ──
         if (result.next === 'error') {
-          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step)
+          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step, t?.errorStatus)
           return
         }
 
@@ -2781,7 +2794,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         // ── error route: surface through handleError so the support bundle +
         // retryCount + telemetry UX is identical to the bespoke catch ──
         if (result.next === 'error') {
-          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step)
+          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step, t?.errorStatus)
           return
         }
 
