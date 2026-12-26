@@ -126,7 +126,7 @@ const refreshStateClock = ref(Date.now())
 const isRefreshPolling = ref(false)
 const INITIAL_RETRY_MS = 60_000
 const MAX_RETRY_MS = 8 * INITIAL_RETRY_MS
-const UNCONFIRMED_PUBLICATION_WAIT_MS = 60 * 60_000
+const PUBLICATION_WAIT_MS = 60 * 60_000
 interface AutoRefreshAttempt {
   delayMs: number
   retryAt: number
@@ -301,7 +301,7 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 // replacement only after another full timeout with no observed progress.
 let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
 let unconfirmedReplacementFor: string | undefined
-let pendingPublication: { requestedAt: string, inferredUntil?: number } | undefined
+let pendingPublication: { requestedAt: string, recheckAt: number } | undefined
 
 function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
   if (!requestedAt)
@@ -324,7 +324,7 @@ function observeReplacement(observed: string | null) {
   if (current > previous) {
     // Scheduled and manual requests share a timestamp. An advance alone
     // can defer recovery, but cannot confirm that we queued work.
-    pendingPublication = { requestedAt: observed, inferredUntil: Date.now() + UNCONFIRMED_PUBLICATION_WAIT_MS }
+    pendingPublication = { requestedAt: observed, recheckAt: Date.now() + PUBLICATION_WAIT_MS }
     expiredOrg = undefined
     unconfirmedReplacementFor = undefined
   }
@@ -337,14 +337,15 @@ function replacementProgress(orgState: OrgChartRefreshState) {
     return 'pending'
   // Another tab can advance the request timestamp without publishing our replacement.
   if (pendingPublication) {
-    const { requestedAt, inferredUntil } = pendingPublication
+    const { requestedAt, recheckAt } = pendingPublication
     if (isOrgCacheReadyForRefresh(orgState.stats_updated_at, requestedAt)) {
       pendingPublication = undefined
       return 'published'
     }
-    if (inferredUntil === undefined || Date.now() < inferredUntil)
+    // A positive queue count can reuse a job that never publishes. After
+    // the wait, require fresh evidence of stalled work before resubmitting.
+    if (Date.now() < recheckAt || !isOrgCacheReadyForRefresh(orgState.stats_refresh_requested_at, requestedAt))
       return 'pending'
-    pendingPublication = undefined
   }
   return 'none'
 }
@@ -521,7 +522,7 @@ function acknowledgeSubmission(result: Awaited<ReturnType<typeof requestOrgChart
   }
   else {
     if (replacement)
-      pendingPublication = { requestedAt: result.requested_at ?? replacement.requestedAt }
+      pendingPublication = { requestedAt: result.requested_at ?? replacement.requestedAt, recheckAt: Date.now() + PUBLICATION_WAIT_MS }
     unconfirmedReplacementFor = undefined
   }
   reconcileBeforeRequest = false

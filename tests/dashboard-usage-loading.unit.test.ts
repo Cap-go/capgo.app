@@ -429,7 +429,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['unchanged', 'accepted replacement', 'later request', 'older status', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
+  it.each(['unchanged', 'accepted replacement', 'failed publication', 'later request', 'older status', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requestedAt = '2026-10-29T12:15:00Z'
     const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
@@ -442,7 +442,7 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(mocks.poll).toHaveBeenCalledTimes(3)
     const reloads = mocks.updateDashboard.mock.calls.length
-    const accepted = ['accepted replacement', 'later request', 'older status'].includes(outcome)
+    const accepted = ['accepted replacement', 'failed publication', 'later request', 'older status'].includes(outcome)
     if (accepted) {
       mocks.refresh.mockImplementationOnce(async () => {
         const acceptedAt = new Date().toISOString()
@@ -473,6 +473,16 @@ describe('independent global usage loading', () => {
       await vi.advanceTimersByTimeAsync(40 * 60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+      if (outcome === 'failed publication') {
+        const reads = mocks.poll.mock.calls.length
+        await vi.advanceTimersByTimeAsync(20 * 60_000)
+        expect(mocks.refresh).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(20 * 60_000)
+        expect(mocks.poll.mock.calls.length).toBeGreaterThan(reads + 1)
+        expect(mocks.refresh).toHaveBeenCalledTimes(3)
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+        return
+      }
       if (outcome === 'later request') {
         state.stats_updated_at = replacementAt
         await vi.advanceTimersByTimeAsync(480_000)
