@@ -4419,31 +4419,6 @@ export type Database = {
         }
         Relationships: []
       }
-      storage_usage: {
-        Row: {
-          app_id: string
-          device_id: string
-          file_size: number
-          id: number
-          timestamp: string
-        }
-        ComputedFields: never
-        Insert: {
-          app_id: string
-          device_id: string
-          file_size: number
-          id?: number
-          timestamp?: string
-        }
-        Update: {
-          app_id?: string
-          device_id?: string
-          file_size?: number
-          id?: number
-          timestamp?: string
-        }
-        Relationships: []
-      }
       stripe_info: {
         Row: {
           bandwidth_exceeded: boolean | null
@@ -5925,10 +5900,6 @@ export type Database = {
           user_id: string
         }[]
       }
-      check_revert_to_builtin_version: {
-        Args: { appid: string }
-        Returns: number
-      }
       claim_legacy_onboarding_demo_data: {
         Args: { p_app_uuid: string }
         Returns: undefined
@@ -6059,26 +6030,9 @@ export type Database = {
         }
         Returns: boolean
       }
-      convert_bytes_to_gb: { Args: { bytes_value: number }; Returns: number }
-      convert_bytes_to_mb: { Args: { bytes_value: number }; Returns: number }
-      convert_gb_to_bytes: { Args: { gb: number }; Returns: number }
-      convert_mb_to_bytes: { Args: { gb: number }; Returns: number }
       convert_number_to_percent: {
         Args: { max_val: number; val: number }
         Returns: number
-      }
-      count_active_users: { Args: { app_ids: string[] }; Returns: number }
-      count_all_need_upgrade: {
-        Args: Record<PropertyKey, never>
-        Returns: number
-      }
-      count_all_onboarded: { Args: Record<PropertyKey, never>; Returns: number }
-      count_all_plans_v2: {
-        Args: Record<PropertyKey, never>
-        Returns: {
-          count: number
-          plan_name: string
-        }[]
       }
       count_non_compliant_bundles: {
         Args: { org_id: string; required_key?: string }
