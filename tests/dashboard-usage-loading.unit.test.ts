@@ -485,7 +485,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['rejected', 'stalled', 'published', 'no-op', 'lost response', 'lost timeout', 'scheduled request'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
+  it.each(['rejected', 'stalled', 'published', 'no-op', 'lost response', 'lost timeout', 'scheduled request', 'advanced no-op'])('rechecks status after an ambiguous replacement submission (%s)', async (outcome) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
@@ -498,6 +498,12 @@ describe('independent global usage loading', () => {
       await flush()
       if (outcome === 'stalled' || outcome === 'lost timeout')
         mocks.refresh.mockReturnValueOnce(new Promise(() => {}))
+      else if (outcome === 'advanced no-op') {
+        mocks.refresh.mockImplementationOnce(async () => {
+          state.stats_refresh_requested_at = '2026-10-29T12:26:20Z'
+          return { requested_at: state.stats_refresh_requested_at, queued_count: 0 }
+        })
+      }
       else if (outcome === 'no-op')
         mocks.refresh.mockResolvedValueOnce({ requested_at: requestedAt, queued_count: 0 })
       else
@@ -508,12 +514,12 @@ describe('independent global usage loading', () => {
       const reloads = mocks.updateDashboard.mock.calls.length
       await vi.advanceTimersByTimeAsync(310_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
-      if (outcome === 'lost response' || outcome === 'lost timeout' || outcome === 'scheduled request') {
+      if (['lost response', 'lost timeout', 'scheduled request', 'advanced no-op'].includes(outcome)) {
         state.stats_refresh_requested_at = '2026-10-29T12:26:20Z'
         await vi.advanceTimersByTimeAsync(40 * 60_000)
         expect(mocks.poll.mock.calls.length).toBeGreaterThan(reads)
         expect(mocks.refresh).toHaveBeenCalledTimes(2)
-        if (outcome === 'scheduled request') {
+        if (outcome === 'scheduled request' || outcome === 'advanced no-op') {
           mocks.refresh.mockResolvedValue({ requested_at: new Date().toISOString(), queued_count: 1 })
           await vi.advanceTimersByTimeAsync(50 * 60_000)
           expect(mocks.refresh).toHaveBeenCalledTimes(3)

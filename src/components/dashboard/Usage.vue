@@ -315,20 +315,25 @@ function orgPublicationProgress(requestedAt: string | null, updatedAt: string | 
   return Date.now() >= expiredOrg.retryAt ? 'retry-org' : 'pending'
 }
 
+function observeReplacement(observed: string | null) {
+  const previous = parseDashboardRefreshTimestamp(unconfirmedReplacementFor)
+  const current = parseDashboardRefreshTimestamp(observed)
+  if (!observed || previous === null || current === null || current < previous)
+    return false
+  if (current > previous) {
+    // Scheduled and manual requests share a timestamp. An advance alone
+    // can defer recovery, but cannot confirm that we queued work.
+    pendingPublication = { requestedAt: observed, inferredUntil: Date.now() + UNCONFIRMED_PUBLICATION_WAIT_MS }
+    expiredOrg = undefined
+    unconfirmedReplacementFor = undefined
+  }
+  return true
+}
+
 function replacementProgress(orgState: Awaited<ReturnType<typeof fetchOrgChartRefreshState>>) {
   // The server can commit a replacement even if its response was lost.
-  if (unconfirmedReplacementFor) {
-    const observed = orgState.stats_refresh_requested_at
-    if (!observed || !isOrgCacheReadyForRefresh(observed, unconfirmedReplacementFor))
-      return 'pending'
-    if (parseDashboardRefreshTimestamp(observed) !== parseDashboardRefreshTimestamp(unconfirmedReplacementFor)) {
-      // Status combines scheduled and manual requests. Only an RPC response
-      // confirms acceptance, so limit how long an inferred request blocks retries.
-      pendingPublication = { requestedAt: observed, inferredUntil: Date.now() + UNCONFIRMED_PUBLICATION_WAIT_MS }
-      expiredOrg = undefined
-      unconfirmedReplacementFor = undefined
-    }
-  }
+  if (unconfirmedReplacementFor && !observeReplacement(orgState.stats_refresh_requested_at))
+    return 'pending'
   // Another tab can advance the request timestamp without publishing our replacement.
   if (pendingPublication) {
     const { requestedAt, inferredUntil } = pendingPublication
@@ -496,11 +501,16 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
   return controller
 }
 
-function acknowledgeSubmission(requestedAt: string | null, auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
+function acknowledgeSubmission(result: Awaited<ReturnType<typeof requestOrgChartRefresh>>, auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
   submission = undefined
-  if (replacement)
-    pendingPublication = { requestedAt: requestedAt ?? replacement.requestedAt }
-  unconfirmedReplacementFor = undefined
+  if (replacement && result.queued_count === 0) {
+    observeReplacement(result.requested_at)
+  }
+  else {
+    if (replacement)
+      pendingPublication = { requestedAt: result.requested_at ?? replacement.requestedAt }
+    unconfirmedReplacementFor = undefined
+  }
   reconcileBeforeRequest = false
   // Active polling blocks retries, so a finite time is safe whatever the request returned.
   if (auto)
@@ -524,7 +534,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
     if (controller.signal.aborted)
       return false
 
-    acknowledgeSubmission(result.requested_at, auto, result.queued_count > 0 ? replacement : undefined)
+    acknowledgeSubmission(result, auto, replacement)
 
     if (trackRequestedRefresh(appId, result.requested_at))
       return true
