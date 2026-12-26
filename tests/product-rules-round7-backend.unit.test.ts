@@ -236,6 +236,8 @@ describe('product rules round 7 backend guards', () => {
         vi.fn()
           .mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] })
           .mockResolvedValueOnce({ rows: [{ id: ORG_UUID, created_by: USER_UUID }] })
+          // No session reset recorded.
+          .mockResolvedValueOnce({ rows: [] })
           .mockResolvedValueOnce({ rows: [{ id: ROLE_UUID, name: 'org_admin', scope_type: 'org', priority_rank: 50, is_assignable: true }] })
           .mockResolvedValueOnce({ rows: [{ id: BINDING_UUID, principal_id: TARGET_UUID, org_id: ORG_UUID, reason }] }),
       ))

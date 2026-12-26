@@ -12,6 +12,7 @@ import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
+import { isSessionReset } from '../utils/session_reset.ts'
 import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
 import { orgBillingGate, peekJsonBody, withServicePg } from '../utils/org_billing_gate.ts'
 import { version } from '../utils/version.ts'
@@ -1020,6 +1021,8 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, roleBindingsBillingGate, async 
     const result = await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as PgSession
       await lockRbacOrgs(txPgSession, [org_id])
+      if (await isSessionReset(tx, auth))
+        return { ok: false as const, status: 401, error: 'Invalid JWT' }
 
       if (!(await canManageRoleBindingScope(c, txPgSession, {
         scope_type,
@@ -1130,6 +1133,8 @@ app.patch(
       const result = await pgSession.transaction(async (tx) => {
         const txPgSession = tx as unknown as PgSession
         await lockRbacOrgs(txPgSession, [lockOrgId])
+        if (await isSessionReset(tx, auth))
+          return { ok: false as const, response: c.json({ error: 'Invalid JWT' }, 401) }
 
         const bindingResult = await loadManagedBinding(c, txPgSession, bindingId)
         if (!bindingResult.ok) {

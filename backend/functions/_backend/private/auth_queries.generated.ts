@@ -133,6 +133,32 @@ export declare namespace checkDomainSso {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_sso"; decode(value: string): boolean }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
+export const checkEmailChangeTokens = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- confirmable_tokens: tokens known to be the link of the new address, or the link\n-- of the current address once the new one is confirmed.\nSELECT\n  coalesce(bool_or(\n    ott.token_type::text = 'email_change_token_current'\n    AND coalesce(au.email_change_confirm_status, 0) = 0\n  ), false) AS awaits_new_address,\n  (count(DISTINCT ott.token_hash) FILTER (\n    WHERE ott.token_type::text = 'email_change_token_new'\n      OR (ott.token_type::text = 'email_change_token_current' AND au.email_change_confirm_status = 1)\n  ))::int AS confirmable_tokens\nFROM auth_cf.one_time_tokens ott\nINNER JOIN auth_cf.users au\n  ON au.id = ott.user_id\nWHERE ott.token_hash = ANY(:tokenHashes::text[])\n",
+  params: ["tokenHashes"],
+  cardinality: "one",
+  readOnly: true,
+  text: "-- confirmable_tokens: tokens known to be the link of the new address, or the link\n-- of the current address once the new one is confirmed.\nSELECT\n  coalesce(bool_or(\n    ott.token_type::text = 'email_change_token_current'\n    AND coalesce(au.email_change_confirm_status, 0) = 0\n  ), false) AS awaits_new_address,\n  (count(DISTINCT ott.token_hash) FILTER (\n    WHERE ott.token_type::text = 'email_change_token_new'\n      OR (ott.token_type::text = 'email_change_token_current' AND au.email_change_confirm_status = 1)\n  ))::int AS confirmable_tokens\nFROM auth_cf.one_time_tokens ott\nINNER JOIN auth_cf.users au\n  ON au.id = ott.user_id\nWHERE ott.token_hash = ANY($1::text[])",
+  order: ["tokenHashes"],
+  marks: [[662,664]],
+  inputs: {"tokenHashes":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
+  columns: [["awaits_new_address","bool"],["confirmable_tokens","int"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber },
+  row: (v) => ({ "awaits_new_address": v[0], "confirmable_tokens": v[1] }),
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/auth/check_email_change_tokens.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkEmailChangeTokens.Params, checkEmailChangeTokens.Row, "one", "postgres", checkEmailChangeTokens.QueryError> & QueryColumns<checkEmailChangeTokens.Row> & {
+  readonly source: string;
+  readonly "~standard": checkEmailChangeTokens.StandardQuery;
+};
+export declare namespace checkEmailChangeTokens {
+  type Params = { tokenHashes: string[] };
+  type Row = { awaits_new_address: boolean; confirmable_tokens: number };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "awaits_new_address"; decode(value: string): boolean }, { readonly name: "confirmable_tokens"; decode(value: string): number }] } }
+}
+
 export const checkInvitedUserAdopted = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.users\n  WHERE users.id = :userId\n    AND (\n      EXISTS (\n        SELECT 1\n        FROM public.org_users\n        WHERE org_users.user_id = users.id\n      )\n      OR EXISTS (\n        SELECT 1\n        FROM public.role_bindings\n        WHERE role_bindings.principal_type = 'user'\n          AND role_bindings.principal_id = users.id\n      )\n    )\n) AS adopted\n",
   params: ["userId"],
@@ -260,6 +286,32 @@ export declare namespace checkRbacPermissionNoPasswordPolicy {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
 }
 
+export const checkSsoAccountInUse = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- True when deleting the account would lose something that provisioning cannot\n-- give back. grantedRoles maps each organization this login provisions to the\n-- role it grants there.\nWITH input AS (\n  SELECT :userId::uuid AS user_id,\n         :grantedRoles::jsonb AS granted_roles\n)\nSELECT (\n  EXISTS (SELECT 1 FROM public.orgs o WHERE o.created_by = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.apps a WHERE a.user_id = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.deploy_history dh WHERE dh.created_by = input.user_id)\n  -- Every new user gets the default keys (create_default_api_keys.sql). Unchanged\n  -- ones do not count.\n  OR EXISTS (\n    SELECT 1\n    FROM public.apikeys ak\n    WHERE ak.user_id = input.user_id\n      AND (\n        ak.name NOT IN ('default org admin', 'default app uploader', 'default app reader')\n        OR ak.updated_at IS DISTINCT FROM ak.created_at\n      )\n  )\n  OR EXISTS (SELECT 1 FROM auth_cf.mfa_factors mf WHERE mf.user_id = input.user_id AND mf.status::text = 'verified')\n  OR EXISTS (\n    SELECT 1\n    FROM public.org_users ou\n    WHERE ou.user_id = input.user_id\n      AND ou.rbac_role_name IS DISTINCT FROM input.granted_roles ->> ou.org_id::text\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.role_bindings rb\n    INNER JOIN public.roles r\n      ON r.id = rb.role_id\n    WHERE rb.principal_type = public.rbac_principal_user()\n      AND rb.principal_id = input.user_id\n      AND CASE WHEN rb.scope_type = public.rbac_scope_org()\n        THEN r.name IS DISTINCT FROM input.granted_roles ->> rb.org_id::text\n        ELSE rb.reason IS DISTINCT FROM 'SSO role mapping'\n      END\n  )\n  -- The role mapping adds a user to its groups on the user's own behalf.\n  OR EXISTS (\n    SELECT 1\n    FROM public.group_members gm\n    WHERE gm.user_id = input.user_id\n      AND gm.added_by IS DISTINCT FROM input.user_id\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.channel_permission_overrides cpo\n    WHERE cpo.principal_type = public.rbac_principal_user()\n      AND cpo.principal_id = input.user_id\n  )\n)::boolean AS in_use\nFROM input\n",
+  params: ["userId","grantedRoles"],
+  cardinality: "one",
+  text: "-- True when deleting the account would lose something that provisioning cannot\n-- give back. grantedRoles maps each organization this login provisions to the\n-- role it grants there.\nWITH input AS (\n  SELECT $1::uuid AS user_id,\n         $2::jsonb AS granted_roles\n)\nSELECT (\n  EXISTS (SELECT 1 FROM public.orgs o WHERE o.created_by = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.apps a WHERE a.user_id = input.user_id)\n  OR EXISTS (SELECT 1 FROM public.deploy_history dh WHERE dh.created_by = input.user_id)\n  -- Every new user gets the default keys (create_default_api_keys.sql). Unchanged\n  -- ones do not count.\n  OR EXISTS (\n    SELECT 1\n    FROM public.apikeys ak\n    WHERE ak.user_id = input.user_id\n      AND (\n        ak.name NOT IN ('default org admin', 'default app uploader', 'default app reader')\n        OR ak.updated_at IS DISTINCT FROM ak.created_at\n      )\n  )\n  OR EXISTS (SELECT 1 FROM auth_cf.mfa_factors mf WHERE mf.user_id = input.user_id AND mf.status::text = 'verified')\n  OR EXISTS (\n    SELECT 1\n    FROM public.org_users ou\n    WHERE ou.user_id = input.user_id\n      AND ou.rbac_role_name IS DISTINCT FROM input.granted_roles ->> ou.org_id::text\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.role_bindings rb\n    INNER JOIN public.roles r\n      ON r.id = rb.role_id\n    WHERE rb.principal_type = public.rbac_principal_user()\n      AND rb.principal_id = input.user_id\n      AND CASE WHEN rb.scope_type = public.rbac_scope_org()\n        THEN r.name IS DISTINCT FROM input.granted_roles ->> rb.org_id::text\n        ELSE rb.reason IS DISTINCT FROM 'SSO role mapping'\n      END\n  )\n  -- The role mapping adds a user to its groups on the user's own behalf.\n  OR EXISTS (\n    SELECT 1\n    FROM public.group_members gm\n    WHERE gm.user_id = input.user_id\n      AND gm.added_by IS DISTINCT FROM input.user_id\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.channel_permission_overrides cpo\n    WHERE cpo.principal_type = public.rbac_principal_user()\n      AND cpo.principal_id = input.user_id\n  )\n)::boolean AS in_use\nFROM input",
+  order: ["userId","grantedRoles"],
+  marks: [[209,211],[239,241]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedRoles":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [["in_use","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "in_use": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/sso/check_sso_account_in_use.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkSsoAccountInUse.Params, checkSsoAccountInUse.Row, "one", "postgres", checkSsoAccountInUse.QueryError> & QueryColumns<checkSsoAccountInUse.Row> & {
+  readonly source: string;
+  readonly "~standard": checkSsoAccountInUse.StandardQuery;
+};
+export declare namespace checkSsoAccountInUse {
+  type Params = { userId: string; grantedRoles: JsonInput };
+  type Row = { in_use: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "in_use"; decode(value: string): boolean }] } }
+}
+
 export const clearOrgUserRbacRole = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.org_users\nSET rbac_role_name = NULL,\n    is_invite = false,\n    updated_at = now()\nWHERE org_users.user_id = :userId\n  AND org_users.org_id = :orgId\n  AND org_users.app_id IS NULL\n  AND org_users.channel_id IS NULL\n  AND org_users.is_invite = false\n",
   params: ["userId","orgId"],
@@ -329,6 +381,28 @@ export declare namespace deleteAllUserOrgRoleBindings {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const deleteApikeysForUser = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.apikeys\nWHERE user_id = :userId\n",
+  params: ["userId"],
+  cardinality: "none",
+  text: "DELETE FROM public.apikeys\nWHERE user_id = $1",
+  order: ["userId"],
+  marks: [[43,45]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/private/auth_queries/sso/delete_apikeys_for_user.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteApikeysForUser.Params, deleteApikeysForUser.Row, "none", "postgres", deleteApikeysForUser.QueryError> & QueryColumns<deleteApikeysForUser.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteApikeysForUser.StandardQuery;
+};
+export declare namespace deleteApikeysForUser {
+  type Params = { userId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
 export const deleteAppChannelPermissionOverrides = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :bindingId::uuid AS binding_id,\n         :appId::uuid AS app_id,\n         :principalType::text AS principal_type,\n         :principalId::uuid AS principal_id\n)\nDELETE FROM public.channel_permission_overrides AS overrides\nUSING input,\n      public.channels AS channels\nINNER JOIN public.apps AS apps\n  ON apps.app_id = channels.app_id\nWHERE overrides.channel_id = channels.id\n  AND apps.id = input.app_id\n  AND overrides.principal_type = input.principal_type\n  AND overrides.principal_id = input.principal_id\n  AND NOT EXISTS (\n    SELECT 1\n    FROM public.role_bindings AS remaining_bindings\n    WHERE remaining_bindings.id <> input.binding_id\n      AND remaining_bindings.principal_type = input.principal_type\n      AND remaining_bindings.principal_id = input.principal_id\n      AND remaining_bindings.app_id = input.app_id\n      AND (remaining_bindings.expires_at IS NULL OR remaining_bindings.expires_at > now())\n      AND (\n        remaining_bindings.scope_type = 'app'\n        OR (\n          remaining_bindings.scope_type = 'channel'\n          AND remaining_bindings.channel_id = channels.rbac_id\n        )\n      )\n  )\n",
   params: ["bindingId","appId","principalType","principalId"],
@@ -348,6 +422,31 @@ export declare namespace deleteAppChannelPermissionOverrides {
   type Params = { bindingId: string; appId: string; principalType: string; principalId: string };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteAuthOneTimeTokensForUser = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM auth_cf.one_time_tokens\nWHERE user_id = :userId\n",
+  params: ["userId"],
+  cardinality: "none",
+  text: "DELETE FROM auth_cf.one_time_tokens\nWHERE user_id = $1",
+  order: ["userId"],
+  marks: [[52,54]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/private/auth_queries/sso/delete_auth_one_time_tokens_for_user.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteAuthOneTimeTokensForUser.Params, deleteAuthOneTimeTokensForUser.Row, "none", "postgres", deleteAuthOneTimeTokensForUser.QueryError> & QueryColumns<deleteAuthOneTimeTokensForUser.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteAuthOneTimeTokensForUser.StandardQuery;
+};
+export declare namespace deleteAuthOneTimeTokensForUser {
+  type Params = { userId: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { table: "one_time_tokens" };
+    "23514": { table: "one_time_tokens" };
+  }>;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
@@ -373,6 +472,28 @@ export declare namespace deleteAuthSessionsForUser {
     "23502": { table: "sessions" };
     "23514": { table: "sessions" };
   }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteAuthUserById = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM auth_cf.users\nWHERE id = :userId\n",
+  params: ["userId"],
+  cardinality: "none",
+  text: "DELETE FROM auth_cf.users\nWHERE id = $1",
+  order: ["userId"],
+  marks: [[37,39]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/private/auth_queries/sso/delete_auth_user_by_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteAuthUserById.Params, deleteAuthUserById.Row, "none", "postgres", deleteAuthUserById.QueryError> & QueryColumns<deleteAuthUserById.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteAuthUserById.StandardQuery;
+};
+export declare namespace deleteAuthUserById {
+  type Params = { userId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
@@ -483,6 +604,28 @@ export const deleteGroupRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace deleteGroupRoleBindings {
   type Params = { groupId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteMfaFactorsWithoutEmailVerification = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM auth_cf.mfa_factors mf\nWHERE mf.user_id = :userId\n  AND NOT EXISTS (\n    SELECT 1\n    FROM public.user_security us\n    WHERE us.user_id = mf.user_id\n      AND us.email_otp_verified_at IS NOT NULL\n  )\n",
+  params: ["userId"],
+  cardinality: "none",
+  text: "DELETE FROM auth_cf.mfa_factors mf\nWHERE mf.user_id = $1\n  AND NOT EXISTS (\n    SELECT 1\n    FROM public.user_security us\n    WHERE us.user_id = mf.user_id\n      AND us.email_otp_verified_at IS NOT NULL\n  )",
+  order: ["userId"],
+  marks: [[54,56]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/private/auth_queries/sso/delete_mfa_factors_without_email_verification.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteMfaFactorsWithoutEmailVerification.Params, deleteMfaFactorsWithoutEmailVerification.Row, "none", "postgres", deleteMfaFactorsWithoutEmailVerification.QueryError> & QueryColumns<deleteMfaFactorsWithoutEmailVerification.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteMfaFactorsWithoutEmailVerification.StandardQuery;
+};
+export declare namespace deleteMfaFactorsWithoutEmailVerification {
+  type Params = { userId: string };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
@@ -966,12 +1109,12 @@ export declare namespace findAuthUserEmailByEmail {
 }
 
 export const findCanonicalAuthUserIdByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND au.id <> :excludedUserId\n  AND au.email_confirmed_at IS NOT NULL\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY(:trustedProviders::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1\n",
+  sql: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND au.id <> :excludedUserId\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in an organization that uses the SSO provider of the email domain:\n  -- the one that connected it, or one linked to it. Most members never ran\n  -- the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n          OR ou.org_id IN (\n            SELECT link.org_id\n            FROM public.sso_provider_org_links link\n            WHERE link.sso_provider_id = sp.id\n          )\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part(:email, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = :excludedUserId\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY(:trustedProviders::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1\n",
   params: ["email","excludedUserId","trustedProviders"],
   cardinality: "maybeOne",
-  text: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower($1)\n  AND au.id <> $2\n  AND au.email_confirmed_at IS NOT NULL\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY($3::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1",
+  text: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower($1)\n  AND au.id <> $2\n  AND au.email_confirmed_at IS NOT NULL\n  -- email_confirmed_at alone is not a mailbox verification check, because signups\n  -- are auto-confirmed. The account needs a mailbox verification, or an accepted\n  -- membership in an organization that uses the SSO provider of the email domain:\n  -- the one that connected it, or one linked to it. Most members never ran\n  -- the email verification, which only gates MFA and deletion.\n  AND (\n    EXISTS (\n      SELECT 1\n      FROM public.user_security us\n      WHERE us.user_id = au.id\n        AND us.email_otp_verified_at IS NOT NULL\n    )\n    OR (\n      EXISTS (\n        SELECT 1\n        FROM public.sso_providers sp\n        INNER JOIN public.org_users ou\n          ON ou.org_id = sp.org_id\n          OR ou.org_id IN (\n            SELECT link.org_id\n            FROM public.sso_provider_org_links link\n            WHERE link.sso_provider_id = sp.id\n          )\n        WHERE sp.status = 'active'\n          AND lower(sp.domain) = lower(split_part($1, '@', 2))\n          AND ou.user_id = au.id\n          AND ou.is_invite IS NOT TRUE\n      )\n      -- An SSO account that already belongs to an organization stays separate.\n      AND NOT EXISTS (\n        SELECT 1\n        FROM public.org_users ou\n        WHERE ou.user_id = $2\n          AND ou.is_invite IS NOT TRUE\n      )\n    )\n  )\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY($3::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1",
   order: ["email","excludedUserId","trustedProviders"],
-  marks: [[110,112],[129,131],[352,354]],
+  marks: [[110,112],[129,131],[1124,1126],[1397,1399],[1637,1639]],
   inputs: {"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"excludedUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"trustedProviders":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
@@ -1907,6 +2050,31 @@ export declare namespace listActiveOrgSsoRoleMappings {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "provider_id"; decode(value: string): string }, { readonly name: "role_mapping"; decode(value: string): Json }] } }
 }
 
+export const listApikeyOrgIdsForUser = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT DISTINCT rb.org_id\nFROM public.apikeys ak\nINNER JOIN public.role_bindings rb\n  ON rb.principal_id = ak.rbac_id\n AND rb.principal_type = public.rbac_principal_apikey()\nWHERE ak.user_id = :userId\n  AND rb.org_id IS NOT NULL\n",
+  params: ["userId"],
+  cardinality: "many",
+  text: "SELECT DISTINCT rb.org_id\nFROM public.apikeys ak\nINNER JOIN public.role_bindings rb\n  ON rb.principal_id = ak.rbac_id\n AND rb.principal_type = public.rbac_principal_apikey()\nWHERE ak.user_id = $1\n  AND rb.org_id IS NOT NULL",
+  order: ["userId"],
+  marks: [[193,195]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["org_id","text"]],
+  row: (v) => ({ "org_id": v[0] }),
+  key: ["org_id"],
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/sso/list_apikey_org_ids_for_user.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyOrgIdsForUser.Params, listApikeyOrgIdsForUser.Row, "many", "postgres", listApikeyOrgIdsForUser.QueryError> & QueryColumns<listApikeyOrgIdsForUser.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyOrgIdsForUser.StandardQuery;
+};
+export declare namespace listApikeyOrgIdsForUser {
+  type Params = { userId: string };
+  type Row = { org_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }] } }
+}
+
 export const listAppChannelRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT role_bindings.id,\n       role_bindings.principal_type,\n       role_bindings.principal_id,\n       role_bindings.role_id,\n       roles.name AS \"role_name\",\n       roles.description AS \"role_description\",\n       role_bindings.scope_type,\n       role_bindings.org_id,\n       role_bindings.app_id,\n       role_bindings.channel_id,\n       role_bindings.granted_at,\n       role_bindings.granted_by,\n       role_bindings.expires_at,\n       role_bindings.reason,\n       role_bindings.is_direct,\n       CASE\n         WHEN role_bindings.principal_type = 'user' THEN users.email\n         WHEN role_bindings.principal_type = 'group' THEN groups.name\n         ELSE role_bindings.principal_id::text\n       END AS \"principal_name\"\nFROM public.role_bindings\nINNER JOIN public.roles ON role_bindings.role_id = roles.id\nLEFT JOIN public.users ON (role_bindings.principal_type = 'user' AND role_bindings.principal_id = users.id)\nLEFT JOIN public.groups ON (role_bindings.principal_type = 'group' AND role_bindings.principal_id = groups.id)\nWHERE role_bindings.scope_type = 'channel'\n  AND role_bindings.app_id = :appId\n  AND role_bindings.org_id = :orgId\nORDER BY role_bindings.granted_at\n",
   params: ["appId","orgId"],
@@ -2210,6 +2378,56 @@ export declare namespace listSharedSsoProviderLinks {
   type Row = { provider_id: string; org_id: string; org_name: string; has_role_mapping: boolean; created_at: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_name"; decode(value: string): string }, { readonly name: "has_role_mapping"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }] } }
+}
+
+export const listUserOrgIds = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT ou.org_id\nFROM public.org_users ou\nWHERE ou.user_id = :userId\nUNION\nSELECT rb.org_id\nFROM public.role_bindings rb\nWHERE rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = :userId\n  AND rb.org_id IS NOT NULL\n",
+  params: ["userId"],
+  cardinality: "many",
+  text: "SELECT ou.org_id\nFROM public.org_users ou\nWHERE ou.user_id = $1\nUNION\nSELECT rb.org_id\nFROM public.role_bindings rb\nWHERE rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = $1\n  AND rb.org_id IS NOT NULL",
+  order: ["userId"],
+  marks: [[61,63],[195,197]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["org_id","text"]],
+  row: (v) => ({ "org_id": v[0] }),
+  key: ["org_id"],
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/sso/list_user_org_ids.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listUserOrgIds.Params, listUserOrgIds.Row, "many", "postgres", listUserOrgIds.QueryError> & QueryColumns<listUserOrgIds.Row> & {
+  readonly source: string;
+  readonly "~standard": listUserOrgIds.StandardQuery;
+};
+export declare namespace listUserOrgIds {
+  type Params = { userId: string };
+  type Row = { org_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }] } }
+}
+
+export const lockAuthUserForDelete = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH auth_user AS (\n  SELECT au.id\n  FROM auth_cf.users au\n  WHERE au.id = :userId\n  FOR UPDATE\n), public_user AS (\n  SELECT pu.id\n  FROM public.users pu\n  WHERE pu.id = :userId\n  FOR UPDATE\n)\nSELECT\n  (SELECT count(*)::int FROM auth_user) AS auth_rows,\n  (SELECT count(*)::int FROM public_user) AS public_rows\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "WITH auth_user AS (\n  SELECT au.id\n  FROM auth_cf.users au\n  WHERE au.id = $1\n  FOR UPDATE\n), public_user AS (\n  SELECT pu.id\n  FROM public.users pu\n  WHERE pu.id = $1\n  FOR UPDATE\n)\nSELECT\n  (SELECT count(*)::int FROM auth_user) AS auth_rows,\n  (SELECT count(*)::int FROM public_user) AS public_rows",
+  order: ["userId"],
+  marks: [[75,77],[165,167]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["auth_rows","int"],["public_rows","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "auth_rows": v[0], "public_rows": v[1] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/private/auth_queries/sso/lock_auth_user_for_delete.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockAuthUserForDelete.Params, lockAuthUserForDelete.Row, "one", "postgres", lockAuthUserForDelete.QueryError> & QueryColumns<lockAuthUserForDelete.Row> & {
+  readonly source: string;
+  readonly "~standard": lockAuthUserForDelete.StandardQuery;
+};
+export declare namespace lockAuthUserForDelete {
+  type Params = { userId: string };
+  type Row = { auth_rows: number; public_rows: number };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "auth_rows"; decode(value: string): number }, { readonly name: "public_rows"; decode(value: string): number }] } }
 }
 
 export const lockInvitedUserForRollback = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2558,12 +2776,12 @@ export declare namespace revokeUnmappedSsoGroupMembers {
 }
 
 export const setAuthUserSsoOnlyMetadata = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE auth_cf.users\nSET is_sso_user = true,\n    encrypted_password = NULL,\n    raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)\n      || jsonb_build_object(\n        'provider', :primarySsoProvider::text,\n        'providers', to_jsonb(:authorizedSsoProviders::text[])\n      ),\n    updated_at = now()\nWHERE id = :userId\n",
+  sql: "UPDATE auth_cf.users\nSET is_sso_user = true,\n    encrypted_password = NULL,\n    raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)\n      || jsonb_build_object(\n        'provider', :primarySsoProvider::text,\n        'providers', to_jsonb(:authorizedSsoProviders::text[])\n      ),\n    confirmation_token = '',\n    recovery_token = '',\n    reauthentication_token = '',\n    email_change = '',\n    email_change_token_new = '',\n    email_change_token_current = '',\n    email_change_confirm_status = 0,\n    updated_at = now()\nWHERE id = :userId\n",
   params: ["primarySsoProvider","authorizedSsoProviders","userId"],
   cardinality: "none",
-  text: "UPDATE auth_cf.users\nSET is_sso_user = true,\n    encrypted_password = NULL,\n    raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)\n      || jsonb_build_object(\n        'provider', $1::text,\n        'providers', to_jsonb($2::text[])\n      ),\n    updated_at = now()\nWHERE id = $3",
+  text: "UPDATE auth_cf.users\nSET is_sso_user = true,\n    encrypted_password = NULL,\n    raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)\n      || jsonb_build_object(\n        'provider', $1::text,\n        'providers', to_jsonb($2::text[])\n      ),\n    confirmation_token = '',\n    recovery_token = '',\n    reauthentication_token = '',\n    email_change = '',\n    email_change_token_new = '',\n    email_change_token_current = '',\n    email_change_confirm_status = 0,\n    updated_at = now()\nWHERE id = $3",
   order: ["primarySsoProvider","authorizedSsoProviders","userId"],
-  marks: [[190,192],[230,232],[285,287]],
+  marks: [[190,192],[230,232],[502,504]],
   inputs: {"primarySsoProvider":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"authorizedSsoProviders":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
   source: "backend/functions/_backend/private/auth_queries/sso/set_auth_user_sso_only_metadata.sql",
@@ -2580,12 +2798,12 @@ export declare namespace setAuthUserSsoOnlyMetadata {
 }
 
 export const setDomainUsersSsoOnly = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE auth_cf.users\nSET is_sso_user = :isSsoOnly\nWHERE email IS NOT NULL\n  AND lower(split_part(email, '@', 2)) = lower(:domain)\n",
+  sql: "UPDATE auth_cf.users u\nSET is_sso_user = :isSsoOnly\nWHERE u.email IS NOT NULL\n  AND lower(split_part(u.email, '@', 2)) = lower(:domain)\n  -- Only one account per email can sign in with a password. Accounts sharing an\n  -- email keep one: the one without an SSO identity, then the oldest.\n  AND (\n    :isSsoOnly\n    OR u.id IN (\n      SELECT DISTINCT ON (lower(au.email)) au.id\n      FROM auth_cf.users au\n      WHERE lower(split_part(au.email, '@', 2)) = lower(:domain)\n      ORDER BY\n        lower(au.email),\n        au.is_sso_user,\n        EXISTS (\n          SELECT 1\n          FROM auth_cf.identities ai\n          WHERE ai.user_id = au.id\n            AND ai.provider LIKE 'sso:%'\n        ),\n        au.created_at,\n        au.id\n    )\n  )\n",
   params: ["isSsoOnly","domain"],
   cardinality: "none",
-  text: "UPDATE auth_cf.users\nSET is_sso_user = $1\nWHERE email IS NOT NULL\n  AND lower(split_part(email, '@', 2)) = lower($2)",
+  text: "UPDATE auth_cf.users u\nSET is_sso_user = $1\nWHERE u.email IS NOT NULL\n  AND lower(split_part(u.email, '@', 2)) = lower($2)\n  -- Only one account per email can sign in with a password. Accounts sharing an\n  -- email keep one: the one without an SSO identity, then the oldest.\n  AND (\n    $1\n    OR u.id IN (\n      SELECT DISTINCT ON (lower(au.email)) au.id\n      FROM auth_cf.users au\n      WHERE lower(split_part(au.email, '@', 2)) = lower($2)\n      ORDER BY\n        lower(au.email),\n        au.is_sso_user,\n        EXISTS (\n          SELECT 1\n          FROM auth_cf.identities ai\n          WHERE ai.user_id = au.id\n            AND ai.provider LIKE 'sso:%'\n        ),\n        au.created_at,\n        au.id\n    )\n  )",
   order: ["isSsoOnly","domain"],
-  marks: [[39,41],[113,115]],
+  marks: [[41,43],[119,121],[287,289],[440,442]],
   inputs: {"isSsoOnly":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"domain":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
   source: "backend/functions/_backend/private/auth_queries/sso/set_domain_users_sso_only.sql",
@@ -2618,6 +2836,28 @@ export const setSsoProviderExternalId = /*#__PURE__*/ reylo.definePostgresQuery(
 };
 export declare namespace setSsoProviderExternalId {
   type Params = { externalProviderId?: string | null; id: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const setUserSessionsValidAfter = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.user_security (user_id, sessions_valid_after)\nVALUES (:userId, clock_timestamp())\nON CONFLICT (user_id) DO UPDATE\nSET sessions_valid_after = EXCLUDED.sessions_valid_after,\n    updated_at = now()\n",
+  params: ["userId"],
+  cardinality: "none",
+  text: "INSERT INTO public.user_security (user_id, sessions_valid_after)\nVALUES ($1, clock_timestamp())\nON CONFLICT (user_id) DO UPDATE\nSET sessions_valid_after = EXCLUDED.sessions_valid_after,\n    updated_at = now()",
+  order: ["userId"],
+  marks: [[73,75]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/private/auth_queries/sso/set_user_sessions_valid_after.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<setUserSessionsValidAfter.Params, setUserSessionsValidAfter.Row, "none", "postgres", setUserSessionsValidAfter.QueryError> & QueryColumns<setUserSessionsValidAfter.Row> & {
+  readonly source: string;
+  readonly "~standard": setUserSessionsValidAfter.StandardQuery;
+};
+export declare namespace setUserSessionsValidAfter {
+  type Params = { userId: string };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }

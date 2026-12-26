@@ -1,3 +1,4 @@
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app, consoleAuthPath } from '../backend/functions/_backend/private/console_auth_proxy'
 
@@ -5,9 +6,17 @@ import { app, consoleAuthPath } from '../backend/functions/_backend/private/cons
 const fetchMock = vi.fn()
 const goTrueFetch = vi.fn()
 const bindings = { GOTRUE: { fetch: goTrueFetch } }
-const ENV: Record<string, string> = { SUPABASE_URL: 'https://auth.example.co/', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', ENV_NAME: 'capgo_api-local' }
+const ENV: Record<string, string> = { SUPABASE_URL: 'https://auth.example.co/', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', ENV_NAME: 'capgo_api-local', WEBAPP_URL: 'https://console.example/' }
 const USER_JWT = 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.sig'
 let env = ENV
+const { checkTokens } = vi.hoisted(() => ({ checkTokens: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), closeClient: async () => {} }))
+vi.mock('../backend/functions/_backend/private/auth_queries.generated.ts', () => ({ checkEmailChangeTokens: { run: checkTokens } }))
+vi.mock('../backend/functions/_backend/utils/pg_auth_lookup.ts', () => ({
+  throwDatabaseLookupError: () => {
+    throw new HTTPException(503)
+  },
+}))
 vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   quickError: (status: number, error: string) => Response.json({ error }, { status }),
 }))
@@ -20,6 +29,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   fetchMock.mockReset()
   goTrueFetch.mockReset()
+  checkTokens.mockReset().mockResolvedValue({ awaits_new_address: false, confirmable_tokens: 1 })
   goTrueFetch.mockResolvedValue(new Response('{"access_token":"t"}', { status: 200, headers: { 'content-type': 'application/json', 'set-cookie': 'leak=1' } }))
 })
 afterEach(() => {
@@ -138,5 +148,75 @@ describe('console auth relay', () => {
       expect(response.status, envName).toBe(503)
       expect(await response.json(), envName).toEqual({ error: 'gotrue_unavailable' })
     }
+  })
+})
+
+describe('email-change verification order', () => {
+  const post = (body: string) => relay('verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+
+  it('holds the link of the current address until the new address is confirmed', async () => {
+    checkTokens.mockResolvedValue({ awaits_new_address: true, confirmable_tokens: 0 })
+    const { response } = await relay('verify?token=current-hash&type=email_change&redirect_to=https%3A%2F%2Felsewhere.example')
+    expect(response.status).toBe(303)
+    const location = response.headers.get('location') ?? ''
+    expect(location).toMatch(/^https:\/\/console\.example\/login#message=/)
+    expect(checkTokens).toHaveBeenCalledWith({}, { tokenHashes: ['current-hash'] })
+
+    const posted = await post(JSON.stringify({ type: 'email_change', token_hash: 'current-hash' }))
+    expect(posted.response.status).toBe(409)
+    expect(goTrueFetch).not.toHaveBeenCalled()
+  })
+
+  it('relays the link of the new address, and the current one after it', async () => {
+    const { response, url } = await relay('verify?token=new-hash&type=email_change&redirect_to=https%3A%2F%2Fconsole.example%2Flogin')
+    expect(response.status).toBe(200)
+    expect(url).toBe('https://gotrue/verify?token=new-hash&type=email_change&redirect_to=https%3A%2F%2Fconsole.example%2Flogin')
+  })
+
+  it('forwards exactly the type and token it checked', async () => {
+    const query = await relay('verify?token=first&token=second&type=email_change&Type=signup&other=1')
+    expect(query.url).toBe('https://gotrue/verify?token=first&type=email_change')
+    expect(checkTokens).toHaveBeenLastCalledWith({}, { tokenHashes: ['first'] })
+
+    goTrueFetch.mockClear()
+    const body = await post('{"type":"signup","token_hash":"a","Type":"email_change","TOKEN_HASH":"b"}')
+    expect(JSON.parse(Buffer.from(body.init?.body as ArrayBuffer).toString())).toEqual({ type: 'signup', token_hash: 'a' })
+  })
+
+  it('accepts only the link, not a code, for an email change', async () => {
+    const { response } = await post(JSON.stringify({ type: 'email_change', email: 'a@example.com', token: '123456' }))
+    expect(response.status).toBe(400)
+    expect((await post('not json')).response.status).toBe(400)
+    expect(goTrueFetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps other verifications free of the lookup', async () => {
+    const { init } = await post(JSON.stringify({ type: 'email', email: 'a@example.com', token: '123456' }))
+    expect(JSON.parse(Buffer.from(init?.body as ArrayBuffer).toString())).toEqual({ type: 'email', token: '123456', email: 'a@example.com' })
+    expect(checkTokens).not.toHaveBeenCalled()
+  })
+
+  it('refuses a token the lookup does not find', async () => {
+    checkTokens.mockResolvedValue({ awaits_new_address: false, confirmable_tokens: 0 })
+    const { response } = await relay('verify?token=missing-hash&type=email_change')
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('https://console.example/login#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired')
+    expect((await post(JSON.stringify({ type: 'email_change', token_hash: 'missing-hash' }))).response.status).toBe(403)
+    expect(goTrueFetch).not.toHaveBeenCalled()
+  })
+
+  it('refuses a request where only one of two tokens is known, or without a token', async () => {
+    expect((await relay('verify?token=new-hash&token_hash=missing-hash&type=email_change')).response.status).toBe(303)
+    checkTokens.mockResolvedValue({ awaits_new_address: false, confirmable_tokens: 0 })
+    expect((await relay('verify?type=email_change')).response.status).toBe(303)
+    expect(goTrueFetch).not.toHaveBeenCalled()
+  })
+
+  it('does not relay when the lookup fails', async () => {
+    checkTokens.mockRejectedValue(new Error('Connection terminated unexpectedly'))
+    const { response } = await relay('verify?token=new-hash&type=email_change')
+    expect(response.status).toBe(503)
+    expect((await post(JSON.stringify({ type: 'email_change', token_hash: 'new-hash' }))).response.status).toBe(503)
+    expect(goTrueFetch).not.toHaveBeenCalled()
   })
 })

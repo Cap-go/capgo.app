@@ -9,6 +9,7 @@ import { LEGACY_CLI_REST_RPCS, LEGACY_CLI_REST_TABLES } from '../utils/legacy_cl
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { readPgErrorField } from '../utils/pg_errors.ts'
+import { isSessionReset } from '../utils/session_reset.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { compileConsoleQuery, ConsoleQueryError, consoleQueryFailure, functionFromCatalogRow, shapeConsoleQueryResult } from './console_query_sql.ts'
 import { readConsoleQueryCatalog as readConsoleQueryCatalogQuery } from './queries.generated.ts'
@@ -257,6 +258,32 @@ async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeo
   return finishConsoleQuery(shapeConsoleQueryResult(compiled, rowsOf(result)))
 }
 
+// RPCs that give someone access or schedule the account's deletion. Reads stay on
+// the middleware check alone.
+const LASTING_RPCS = new Set([
+  'accept_invitation_to_org',
+  'delete_user',
+  'invite_user_to_org_rbac',
+  'transfer_app',
+  'update_org_invite_role_rbac',
+  'update_org_member_role',
+  'update_tmp_invite_role_rbac',
+])
+const MUTATION_METHODS = new Set(['insert', 'update', 'upsert', 'delete'])
+
+function outlivesSession(request: ConsoleQueryRequest): boolean {
+  return request.kind === 'rpc'
+    ? LASTING_RPCS.has(request.name)
+    : request.operations.some(operation => MUTATION_METHODS.has(operation.method))
+}
+
+async function assertConsoleSessionNotReset(client: PgQueryClient, request: ConsoleQueryRequest, session: ConsoleQuerySession): Promise<void> {
+  if (session.role !== 'authenticated' || !outlivesSession(request))
+    return
+  if (await isSessionReset(client, { authType: 'jwt', userId: session.claims.sub, claims: session.claims }))
+    throw new ConsoleQueryRollback({ data: null, error: { message: 'Invalid JWT', code: 'PGRST301', details: null }, count: null, status: 401 })
+}
+
 async function tryWarmCatalogFromCache(cacheTarget: ReturnType<typeof catalogCacheHelper>): Promise<boolean> {
   if (activeCachedCatalog())
     return true
@@ -289,6 +316,7 @@ async function executeWithFreshCatalog(
   c: Context,
   pool: Awaited<ReturnType<typeof getPgClient>>,
   request: ConsoleQueryRequest,
+  session: ConsoleQuerySession,
   setupSql: string,
   cacheTarget: ReturnType<typeof catalogCacheHelper>,
   forceRefresh: boolean,
@@ -300,6 +328,7 @@ async function executeWithFreshCatalog(
       if (existingCatalog && !forceRefresh) {
         const compiled = compileConsoleQuery(existingCatalog, request)
         await client.query(setupSql)
+        await assertConsoleSessionNotReset(client, request, session)
         return executeCompiled(client, compiled)
       }
       loadedRow = await readConsoleQueryCatalogRow(client)
@@ -308,6 +337,7 @@ async function executeWithFreshCatalog(
       setCachedCatalog(catalog)
       const compiled = compileConsoleQuery(catalog, request)
       await client.query(setupSql)
+      await assertConsoleSessionNotReset(client, request, session)
       return executeCompiled(client, compiled)
     })
   }
@@ -341,7 +371,10 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
     if (activeCatalog) {
       try {
         const compiled = compileConsoleQuery(activeCatalog, request)
-        return await withPgTransaction(pool, client => executeCompiled(client, compiled), { appendSql: setupSql })
+        return await withPgTransaction(pool, async (client) => {
+          await assertConsoleSessionNotReset(client, request, session)
+          return executeCompiled(client, compiled)
+        }, { appendSql: setupSql })
       }
       catch (compileError) {
         if (!shouldRefreshCachedCatalog(compileError, usedCachedCatalog))
@@ -352,7 +385,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
         forceRefreshCatalog = true
       }
     }
-    return await executeWithFreshCatalog(c, pool, request, setupSql, cacheTarget, forceRefreshCatalog)
+    return await executeWithFreshCatalog(c, pool, request, session, setupSql, cacheTarget, forceRefreshCatalog)
   }
   catch (error) {
     if (error instanceof ConsoleQueryRollback)

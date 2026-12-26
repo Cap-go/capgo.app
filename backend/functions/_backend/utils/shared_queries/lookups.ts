@@ -20,9 +20,9 @@
  * one of them against the migrated database through `extend_profiles.ts`.
  */
 import type { PostgresClient } from 'reylo'
-import { limit, where } from '../reylo_clauses.ts'
+import { limit, orderBy, where } from '../reylo_clauses.ts'
 import { orgsBilling, plansFull, stripeInfoRef } from './billing.generated.ts'
-import { usersRef } from './identity.generated.ts'
+import { listOrgMemberIdsByEmail, listSsoUserIdsByEmail, usersRef } from './identity.generated.ts'
 import { appsRef, appVersionsRef, channelsRef } from './tenancy.generated.ts'
 
 /** Any client, transaction or connection a generated query runs on. */
@@ -103,8 +103,39 @@ export function userByEmail(email: string) {
   return usersRef.extend(where`${usersRef.$email} = ${email}`, limit(1))
 }
 
-/** The user with exactly this email, or `null`. */
+// Two accounts can share an email when one of them signs in through SSO.
+async function findUsersByEmail(pg: Pg, email: string) {
+  const users = await usersRef.extend(
+    where`${usersRef.$email} = ${email}`,
+    orderBy`${usersRef.$created_at}, ${usersRef.$id}`,
+    limit(10),
+  ).run(pg)
+  if (users.length < 2)
+    return { users, preferred: users[0] ?? null }
+  const ssoIds = new Set((await listSsoUserIdsByEmail.run(pg, { email })).map(row => row.id))
+  const ssoUsers = users.filter(user => ssoIds.has(user.id))
+  return { users, preferred: ssoUsers.length === 1 ? ssoUsers[0] : null }
+}
+
+/**
+ * The user with exactly this email, or `null`. When accounts share it, the SSO
+ * account wins, else the oldest one.
+ */
 export async function findUserByEmail(pg: Pg, email: string): Promise<usersRef.Row | null> {
-  const [user] = await userByEmail(email).run(pg)
-  return user ?? null
+  const { users, preferred } = await findUsersByEmail(pg, email)
+  return preferred ?? users[0] ?? null
+}
+
+/**
+ * The user with exactly this email, for an action on a member of the org. When
+ * accounts share it, the only member (or invitee) of the org wins, then the SSO
+ * account. `null` when the email stays ambiguous.
+ */
+export async function findOrgMemberByEmail(pg: Pg, email: string, orgId: string): Promise<usersRef.Row | null> {
+  const { users, preferred } = await findUsersByEmail(pg, email)
+  if (users.length < 2)
+    return preferred
+  const memberIds = new Set((await listOrgMemberIdsByEmail.run(pg, { email, orgId })).map(row => row.id))
+  const members = users.filter(user => memberIds.has(user.id))
+  return members.length === 1 ? members[0] : preferred
 }

@@ -3,6 +3,7 @@ import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { middlewareAuth } from '../backend/functions/_backend/utils/hono_middleware.ts'
 import { onError } from '../backend/functions/_backend/utils/on_error.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   getClaimsFromJWT: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', async original =>
 vi.mock('../backend/functions/_backend/utils/pg.ts', async original => ({
   ...await original<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: mocks.getPgClient,
+  closeClient: async () => {},
 }))
 
 vi.mock('../backend/functions/_backend/utils/utils.ts', async original => ({
@@ -123,6 +125,8 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
     vi.setSystemTime(start)
     const real = await vi.importActual<typeof import('../backend/functions/_backend/utils/hono_jwt.ts')>('../backend/functions/_backend/utils/hono_jwt.ts')
     mocks.getClaimsFromJWT.mockImplementation(real.getClaimsFromJWT)
+    // The session reset lookup of a verified token: no reset recorded.
+    mocks.getPgClient.mockResolvedValue(mockPgClient(async () => ({ rows: [] })))
     mocks.gotrueFetch.mockResolvedValueOnce(new Response('{}')).mockResolvedValue(new Response(null, { status: 401 }))
     const app = createApp()
     const token = (sub: string) => sign({ sub, exp: Math.floor(Date.now() / 1000) + 3600 }, 'fixture', 'HS256')

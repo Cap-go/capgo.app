@@ -112,6 +112,10 @@ ALTER TABLE auth.identities
   ADD COLUMN IF NOT EXISTS created_at timestamptz,
   ADD COLUMN IF NOT EXISTS updated_at timestamptz;
 CREATE TABLE IF NOT EXISTS auth.one_time_tokens (id uuid);
+ALTER TABLE auth.one_time_tokens
+  ADD COLUMN IF NOT EXISTS user_id uuid,
+  ADD COLUMN IF NOT EXISTS token_type text,
+  ADD COLUMN IF NOT EXISTS token_hash text;
 CREATE TABLE IF NOT EXISTS auth.sessions (id uuid);
 ALTER TABLE auth.sessions ADD COLUMN IF NOT EXISTS user_id uuid;
 CREATE TABLE IF NOT EXISTS auth.mfa_amr_claims (id uuid);

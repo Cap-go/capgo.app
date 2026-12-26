@@ -11,6 +11,7 @@ import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { partitionOrgIdsByBilling, throwOrgBillingRequired } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import { lockAndAssertSessionNotReset } from '../../utils/session_reset.ts'
 import { isStripeConfigured } from '../../utils/utils.ts'
 import {
   insertApikey,
@@ -209,6 +210,7 @@ app.post('/', middlewareAuth(), async (c) => {
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
       await lockRbacOrgs(txPgSession, allOrgIds)
+      await lockAndAssertSessionNotReset(tx, auth)
 
       await assertCanManageApiKeyBindingsPg(c, txPgSession, auth.userId, apikeyString, resolvedBindings)
       await assertApiKeyManagerCanAssignBindings(c, auth, resolvedBindings, txPgSession)
