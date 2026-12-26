@@ -51,6 +51,7 @@ interface Props {
   exportable?: boolean
   exportLoading?: boolean
   search?: string
+  syncUrl?: boolean
   total: number
   /** Fixed page size used for last-page / next calculations. Prefer this over inferring from the current page length. */
   offset?: number
@@ -64,6 +65,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   autoReload: true,
+  syncUrl: true,
   mobileFixedPagination: true,
   extraFilterCount: 0,
   exportable: false,
@@ -247,6 +249,8 @@ function sameValues(a: string[], b: string[]) {
 }
 
 function updateUrlParams() {
+  if (!props.syncUrl)
+    return
   if (tablePath !== window.location.pathname) {
     tableWrites.clear()
     tablePath = window.location.pathname
@@ -289,6 +293,8 @@ const isSelectAllEnabled = computed(() => {
 })
 
 function loadFromUrlParams() {
+  if (!props.syncUrl)
+    return
   const params = new URLSearchParams(window.location.search)
   const searchParam = params.get('search')
   if (searchParam && searchParam !== searchVal.value) {

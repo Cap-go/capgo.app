@@ -29,6 +29,7 @@ import {
   checkPermissionDirect,
   checkPermissionInMemberOrgs as checkPermissionInMemberOrgsQuery,
   checkPermissionsBatch as checkPermissionsBatchQuery,
+  listActiveGroupRoleBindingScopes,
   listDeniedChannelIdsForPermission,
 } from './queries.generated.ts'
 import { limit, where } from './reylo_clauses.ts'
@@ -791,6 +792,45 @@ export async function callerHoldsAllRolePermissions(
   })
 
   return result.missing_permission !== true
+}
+
+export function isStaleGroupBinding(binding: listActiveGroupRoleBindingScopes.Row) {
+  return (binding.scope_type === 'app' && binding.public_app_id == null)
+    || (binding.scope_type === 'bundle' && (binding.public_app_id == null || binding.resolved_bundle_id == null))
+    || (binding.scope_type === 'channel' && (binding.public_app_id == null || binding.legacy_channel_id == null))
+}
+
+export async function getGroupRolePermissionError(
+  pgDb: ReturnType<typeof getPgExecutor>,
+  callerUserId: string,
+  groupId: string,
+  orgId: string,
+  callerApikey: string | null = null,
+): Promise<string | null> {
+  const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId, orgId, callerUserId, callerApikey })
+  const permissionError = 'Cannot assign a role whose permissions exceed your own'
+  for (const binding of bindings) {
+    if (isStaleGroupBinding(binding)) {
+      return 'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.'
+    }
+    if (binding.has_channel_denial)
+      return permissionError
+
+    const holdsAll = await callerHoldsAllRolePermissions(
+      pgDb,
+      callerUserId,
+      binding.role_id,
+      {
+        orgId,
+        publicAppId: binding.public_app_id,
+        channelId: binding.legacy_channel_id == null ? null : Number(binding.legacy_channel_id),
+      },
+      callerApikey,
+    )
+    if (!holdsAll)
+      return permissionError
+  }
+  return null
 }
 
 /**

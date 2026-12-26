@@ -2,9 +2,9 @@
 import type { Ref } from 'vue'
 import type { Tab, TableColumn } from '~/components/comp_def'
 import type { SsoManagedAccess } from '~/services/ssoManaged'
-import { computedAsync } from '@vueuse/core'
+import { computedAsync, until } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -18,8 +18,9 @@ import IconLock from '~/icons/lock.svg?component'
 import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
+import { getCapgoApiErrorName, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
-import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
+import { assertRoleBindingWritten, groupAppBindingsReplaced, hasConcurrentGroupBindingDrift, hasSuspendedEdit, isSameAppGrant, RoleBindingConflictError, shouldMarkGroupBindingsStale, suspendedAppEditLost, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -49,6 +50,8 @@ interface RoleBinding {
   principal_id: string
   role_id: string
   role_name: string
+  stale: boolean
+  suspendedRole?: string | null
   scope_type: string
   app_id: string | null
 }
@@ -109,6 +112,11 @@ const isUpdatingMembers = ref(false)
 // Set when bindings changed under a save and could not be reloaded: Save then
 // only reloads them, so a retry never diffs against a stale form.
 const bindingsStale = ref(false)
+const staleLookupFailed = ref(false)
+// The lookup failed and some app role could not be verified: the app editor stays closed.
+const appBindingsUnresolved = ref(false)
+// The operator changed the app selections, which a reload must not drop.
+const unsavedAppEdits = ref(false)
 const showAppDropdown = ref(false)
 let loadGeneration = 0
 
@@ -165,8 +173,41 @@ const groupOrgBinding = computed(() =>
   groupBindings.value.find((b: RoleBinding) => b.scope_type === 'org'),
 )
 
+const staleBindings = computed(() => groupBindings.value.filter(binding => binding.stale))
+const staleSearch = ref('')
+const filteredStaleBindings = computed(() => {
+  const search = staleSearch.value.trim().toLowerCase()
+  return staleBindings.value.filter(binding =>
+    !search || [getRoleDisplayName(binding.role_name), binding.scope_type, binding.id].some(value => value.toLowerCase().includes(search)),
+  )
+})
+const staleColumns = computed<TableColumn<RoleBinding>[]>(() => [
+  {
+    key: 'role_name',
+    label: t('role'),
+    head: true,
+    mobile: true,
+    renderFunction: binding => [
+      h('div', `${getRoleDisplayName(binding.role_name)} · ${binding.scope_type}`),
+      h('div', { class: 'break-all whitespace-normal font-mono text-xs text-slate-500' }, binding.id),
+    ],
+  },
+  {
+    key: 'actions',
+    label: t('actions'),
+    mobile: true,
+    actions: [{
+      icon: IconTrash,
+      title: t('remove'),
+      testId: binding => `remove-stale-${binding.id}`,
+      disabled: () => isSaving.value,
+      onClick: removeStaleBinding,
+    }],
+  },
+])
+
 const groupAppBindings = computed(() =>
-  groupBindings.value.filter((b: RoleBinding) => b.scope_type === 'app' && !!b.app_id),
+  groupBindings.value.filter((b: RoleBinding) => b.scope_type === 'app' && !!b.app_id && !b.stale),
 )
 
 const ssoManaged = ref<SsoManagedAccess>(new Map())
@@ -239,9 +280,17 @@ watch(memberDynamicColumns, (cols: TableColumn[]) => {
   memberColumns.value = cols
 }, { immediate: true })
 
+const GROUP_MEMBER_PERMISSION_MESSAGES = new Set([
+  'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.',
+  'Cannot assign a role whose permissions exceed your own',
+])
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 
 watch(groupId, async (id: string) => {
+  staleSearch.value = ''
+  staleLookupFailed.value = false
+  appBindingsUnresolved.value = false
+  unsavedAppEdits.value = false
   if (!id)
     return
   if (id === 'new') {
@@ -396,6 +445,140 @@ async function fetchRoles(generation?: number) {
   roles.value = (data || []) as Role[]
 }
 
+async function staleBindingIds(id: string) {
+  const { data, error } = await invokeCapgoApi<string[]>(`private/groups/${id}/stale-bindings`, { method: 'GET' })
+  if (error)
+    throw error
+  return new Set(data)
+}
+
+// Suspends the pending role of an app binding that became stale, and restores it
+// when the binding is live again, so Save never takes it for a removal.
+function setBindingStale(binding: RoleBinding, stale: boolean) {
+  const wasStale = binding.stale
+  binding.stale = stale
+  if (binding.scope_type !== 'app' || !binding.app_id || wasStale === stale)
+    return
+
+  if (stale) {
+    // null records an explicit removal. Initially stale roles have no pending edit.
+    binding.suspendedRole = pendingAppBindings.value[binding.app_id] ?? null
+    delete pendingAppBindings.value[binding.app_id]
+  }
+  else {
+    if (binding.suspendedRole !== null)
+      pendingAppBindings.value[binding.app_id] ??= binding.suspendedRole ?? binding.role_name
+    if (hasSuspendedEdit(binding))
+      unsavedAppEdits.value = true
+  }
+}
+
+let staleRefreshSequence = 0
+async function refreshStaleBindings() {
+  const sequence = ++staleRefreshSequence
+  const bindings = roleBindings.value
+  try {
+    const stale = await staleBindingIds(groupId.value)
+    // A running save works from a snapshot: an edit restored under it would be
+    // dropped by its reload. That reload replaces these bindings and this result.
+    await until(isSaving).toBe(false)
+    if (sequence === staleRefreshSequence && bindings === roleBindings.value) {
+      for (const binding of bindings)
+        setBindingStale(binding, stale.has(binding.id))
+    }
+  }
+  catch (error) {
+    if (sequence !== staleRefreshSequence || bindings !== roleBindings.value)
+      return
+    console.error('Error refreshing stale group bindings:', error)
+    toast.error(t('group-bindings-refresh-failed'))
+  }
+}
+
+async function removeStaleBinding(binding: RoleBinding) {
+  if (isSaving.value)
+    return
+  const generation = loadGeneration
+  dialogStore.openDialog({
+    title: t('remove-role'),
+    description: t('remove-stale-group-role', { role: getRoleDisplayName(binding.role_name), id: binding.id }),
+    buttons: [
+      { text: t('button-cancel'), role: 'cancel' },
+      { text: t('remove'), role: 'danger' },
+    ],
+  })
+  const canceled = await dialogStore.onDialogDismiss()
+  if (canceled || dialogStore.lastButtonRole !== 'danger' || generation !== loadGeneration || isSaving.value)
+    return
+
+  isSaving.value = true
+  try {
+    const stale = await staleBindingIds(binding.principal_id)
+    if (generation !== loadGeneration)
+      return
+    if (!stale.has(binding.id)) {
+      await reloadAfterRefusedRemoval(binding)
+      return
+    }
+    // A server without this path refuses the request instead of deleting a live grant.
+    const { error } = await invokeCapgoApi(`private/role_bindings/${binding.id}/stale`, { method: 'DELETE' })
+    if (error)
+      throw error
+    if (generation === loadGeneration) {
+      roleBindings.value = roleBindings.value.filter(row => row.id !== binding.id)
+      // A refresh can have restored the selection meanwhile: Save would insert the role again.
+      if (binding.scope_type === 'app' && binding.app_id)
+        delete pendingAppBindings.value[binding.app_id]
+      toast.success(t('role-removed'))
+    }
+  }
+  catch (error) {
+    // The scope can come back, or the binding expire, between the recheck and the delete.
+    const notStale = await getCapgoApiErrorName(error) === 'role_binding_not_stale'
+    if (generation !== loadGeneration)
+      return
+    if (notStale)
+      await reloadAfterRefusedRemoval(binding)
+    else
+      toast.error(t('error-removing-role'))
+  }
+  finally {
+    isSaving.value = false
+  }
+}
+
+async function reloadAfterRefusedRemoval(binding: RoleBinding) {
+  if (!group.value)
+    return
+  const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id }
+  const generation = loadGeneration
+  const refreshed = await reloadBindings(target, async () => {
+    // The app can have come back to this organization since the page loaded.
+    if (binding.scope_type === 'app')
+      await fetchApps(target.org_id, generation)
+  })
+  if (refreshed && generation === loadGeneration)
+    toast.warning(t('group-bindings-changed-refreshed'))
+}
+
+// Without the stale lookup, an app role is still known to be live when this
+// organization owns its app.
+async function ownsEveryApp(orgId: string, appIds: string[]) {
+  if (!appIds.length)
+    return true
+  const { data, error } = await capgo
+    .from('apps')
+    .select('id')
+    .eq('owner_org', orgId)
+    .in('id', appIds)
+  if (error) {
+    console.error('Error checking group app ownership:', error)
+    return false
+  }
+  const owned = new Set((data ?? []).map(app => app.id))
+  return appIds.every(id => owned.has(id))
+}
+
 async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.value?.id ?? groupId.value, generation?: number, keepPending = false) {
   const orgId = explicitOrgId ?? group.value?.org_id ?? currentOrganization.value?.gid
   if (!orgId || !targetGroupId)
@@ -411,11 +594,30 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
   if (error)
     throw error
 
+  let stale = new Set<string>()
+  let lookupFailed = false
+  let unresolved = false
+  if (data?.some(row => row.scope_type !== 'org')) {
+    try {
+      stale = await staleBindingIds(targetGroupId)
+    }
+    catch (error) {
+      lookupFailed = true
+      console.error('Error loading stale group bindings:', error)
+      const appIds = data.flatMap(row => row.scope_type === 'app' && row.app_id ? [row.app_id] : [])
+      unresolved = !(await ownsEveryApp(orgId, appIds))
+      if (generation === undefined || generation === loadGeneration)
+        toast.error(t('error-fetching-role-bindings'))
+    }
+  }
   if (generation !== undefined && generation !== loadGeneration)
     return
 
+  staleLookupFailed.value = lookupFailed
+  appBindingsUnresolved.value = unresolved
   roleBindings.value = ((data || []) as any[]).map(row => ({
     id: row.id,
+    stale: stale.has(row.id),
     principal_type: row.principal_type,
     principal_id: row.principal_id,
     scope_type: row.scope_type,
@@ -425,14 +627,24 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
   }))
 
   // A reconcile after a failed save keeps what the operator has selected.
-  if (keepPending)
-    return
+  if (!keepPending)
+    resetRoleForm()
+}
 
+function resetRoleForm() {
   selectedOrgRole.value = groupOrgBinding.value?.role_name ?? ''
   bindingsStale.value = false
+  resetPendingAppBindings()
+}
 
-  // Reset pending app bindings to match current DB state
+// Reset pending app bindings to match current DB state
+function resetPendingAppBindings() {
+  unsavedAppEdits.value = false
   const map: Record<string, string> = {}
+  if (appBindingsUnresolved.value) {
+    pendingAppBindings.value = {}
+    return
+  }
   groupAppBindings.value.forEach((b: RoleBinding) => {
     if (b.app_id)
       map[b.app_id] = b.role_name
@@ -544,6 +756,7 @@ function getRoleIdByName(roleName: string) {
 }
 
 function toggleApp(appId: string) {
+  unsavedAppEdits.value = true
   if (appId in pendingAppBindings.value) {
     const updated = { ...pendingAppBindings.value }
     delete updated[appId]
@@ -555,6 +768,7 @@ function toggleApp(appId: string) {
 }
 
 function setAppRole(appId: string, roleName: string) {
+  unsavedAppEdits.value = true
   pendingAppBindings.value = { ...pendingAppBindings.value, [appId]: roleName }
 }
 
@@ -654,6 +868,10 @@ async function saveGroup() {
   const orgRoleName = selectedOrgRole.value
   const pendingApps = { ...pendingAppBindings.value }
 
+  // Save never writes a suspended edit, even when its app is live again by the end.
+  const suspendedEditsSkipped = groupAppRows().some(binding => binding.stale && hasSuspendedEdit(binding))
+
+  const canSyncApps = !appBindingsUnresolved.value
   if (bindingsStale.value) {
     isSaving.value = true
     try {
@@ -679,8 +897,12 @@ async function saveGroup() {
     // Save org role
     await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
 
-    // Save app bindings (diff)
-    await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
+    // An empty selection during a failed lookup must never revoke app roles.
+    const appEditsSkipped = !canSyncApps && unsavedAppEdits.value
+    if (canSyncApps)
+      await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
+    else
+      await refreshAfterSave(target, () => appEditsSkipped ? reloadKeepingEdits(target, orgRoleName) : reloadAfterSave(target))
 
     if (group.value?.id === target.id) {
       group.value.name = name
@@ -688,7 +910,10 @@ async function saveGroup() {
       displayStore.NavTitle = name
     }
     displayStore.setGroupName(target.id, name)
-    toast.success(t('group-updated'))
+    if (appEditsSkipped || suspendedEditsSkipped)
+      toast.error(t('group-app-roles-not-saved'))
+    else
+      toast.success(t('group-updated'))
   }
   catch (error) {
     console.error('Error saving group:', error)
@@ -826,6 +1051,7 @@ async function syncAppBindings(
   pending: Readonly<Record<string, string>>,
 ) {
   const snapshotOrgRole = snapshotOrgBinding?.role_name ?? ''
+  const snapshotStaleApps = groupAppRows().filter(binding => binding.stale)
   try {
     // Grants first, removals last, so a refused grant revokes nothing.
     await syncGroupAppBindingChanges(existing, pending, {
@@ -842,30 +1068,42 @@ async function syncAppBindings(
     const generation = loadGeneration
     const stillCurrent = () => group.value?.id === target.id && groupId.value === target.id && generation === loadGeneration
     let reloadAfterFailure = true
+    const previous = groupAppRows()
     await reconcileRoleBindings(target, true).catch((reconcileError) => {
       reloadAfterFailure = false
       console.error('Error refreshing role bindings:', reconcileError)
     })
-    if (!reloadAfterFailure && stillCurrent())
-      bindingsStale.value = true
+    if (stillCurrent()) {
+      unsavedAppEdits.value = true
+      if (reloadAfterFailure)
+        carryStaleState(previous)
+      else
+        bindingsStale.value = true
+    }
     if (
       group.value?.id === target.id
-      && hasConcurrentGroupBindingDrift({
+      && (hasConcurrentGroupBindingDrift({
         snapshotOrgRole,
         selectedOrgRole: orgRoleAtSave,
         refreshedOrgRole: groupOrgBinding.value?.role_name ?? '',
         snapshotApps: existing,
-        refreshedApps: groupAppBindings.value,
+        snapshotStaleApps,
+        // Stale rows count too: a pending selection must not move to a new stale grant.
+        refreshedApps: groupAppRows(),
         pending,
-      })
+      }) || suspendedAppEditLost(previous, groupAppRows()))
     ) {
       await refreshAfterConflict(target)
     }
     throw error
   }
+  await refreshAfterSave(target, () => reloadAfterSave(target))
+}
+
+async function refreshAfterSave(target: SaveTarget, refresh: () => Promise<unknown>) {
   const generation = loadGeneration
   try {
-    await reconcileRoleBindings(target, false)
+    await refresh()
   }
   catch (reconcileError) {
     console.error('Error refreshing role bindings after save:', reconcileError)
@@ -888,6 +1126,113 @@ async function reconcileRoleBindings(target: SaveTarget, keepPending: boolean) {
   // The load that is current now: a reload of the same group still gets the
   // refresh, and a load started after this request drops it.
   await fetchRoleBindings(target.org_id, target.id, loadGeneration, keepPending)
+}
+
+function groupAppRows() {
+  return groupBindings.value.filter(binding => binding.scope_type === 'app')
+}
+
+// After a reload that kept the pending selections: suspends the edits of bindings
+// that became stale, and keeps or restores the ones suspended before.
+function carryStaleState(previous: readonly RoleBinding[]) {
+  for (const binding of groupAppRows()) {
+    const known = previous.find(row => isSameAppGrant(row, binding))
+    if (!known && !(binding.app_id && binding.app_id in pendingAppBindings.value))
+      continue
+    const stale = binding.stale
+    binding.stale = known?.stale ?? false
+    binding.suspendedRole = known?.suspendedRole
+    // An unresolved lookup says nothing new about this binding.
+    if (!appBindingsUnresolved.value)
+      setBindingStale(binding, stale)
+  }
+}
+
+// After a reload that reset the form: a suspended edit was never written, so it
+// stays suspended, or becomes pending again when its binding is live.
+function keepSuspendedEdits(previous: readonly RoleBinding[]) {
+  for (const binding of groupAppRows()) {
+    const known = previous.find(row => row.stale && row.suspendedRole !== undefined && isSameAppGrant(row, binding))
+    if (!known || !binding.app_id)
+      continue
+    const stale = binding.stale
+    binding.stale = true
+    binding.suspendedRole = known.suspendedRole
+    if (appBindingsUnresolved.value || stale)
+      continue
+    // The reset selected the server role; the suspended edit replaces it.
+    delete pendingAppBindings.value[binding.app_id]
+    setBindingStale(binding, false)
+  }
+}
+
+async function reloadAfterSave(target: SaveTarget) {
+  const generation = loadGeneration
+  const previous = groupAppRows()
+  await reconcileRoleBindings(target, false)
+  if (group.value?.id === target.id && groupId.value === target.id && generation === loadGeneration)
+    keepSuspendedEdits(previous)
+}
+
+// Reloads the bindings under unsaved edits. Edits never stay on top of another
+// operator's change: the form is then reset to what the server holds now, and
+// the result is false. Pass the organization binding ID when an organization role
+// edit may be pending: a replacement with the same role is another grant.
+async function reloadKeepingEdits(target: SaveTarget, expectedOrgRole: string, expectedOrgBindingId?: string) {
+  const generation = loadGeneration
+  // While app roles are unresolved the empty selection is a placeholder, not an edit.
+  const keepApps = !appBindingsUnresolved.value || unsavedAppEdits.value
+  const previous = groupAppRows()
+  await reconcileRoleBindings(target, true)
+  if (group.value?.id !== target.id || groupId.value !== target.id || generation !== loadGeneration)
+    return false
+
+  if (
+    (groupOrgBinding.value?.role_name ?? '') !== expectedOrgRole
+    || (expectedOrgBindingId && groupOrgBinding.value?.id !== expectedOrgBindingId)
+    || suspendedAppEditLost(previous, groupAppRows())
+    || (keepApps && groupAppBindingsReplaced(previous, groupAppRows(), pendingAppBindings.value))
+  ) {
+    resetRoleForm()
+    toast.error(t('group-bindings-changed-refreshed'))
+    return false
+  }
+
+  if (!keepApps) {
+    resetPendingAppBindings()
+    keepSuspendedEdits(previous)
+    return true
+  }
+  carryStaleState(previous)
+  return true
+}
+
+// Returns whether the bindings were reloaded with the operator's edits in place.
+// Every other outcome has already been reported.
+async function reloadBindings(target: SaveTarget, before?: () => Promise<void>) {
+  const generation = loadGeneration
+  try {
+    await before?.()
+    // Bindings known to be outdated cannot be compared with the server.
+    if (!bindingsStale.value)
+      return await reloadKeepingEdits(target, groupOrgBinding.value?.role_name ?? '', groupOrgBinding.value?.id)
+    await refreshAfterConflict(target)
+  }
+  catch (error) {
+    console.error('Error reloading role bindings:', error)
+    if (generation === loadGeneration)
+      toast.error(t('error-fetching-role-bindings'))
+  }
+  return false
+}
+
+async function retryRoleBindings() {
+  if (isSaving.value || !group.value)
+    return
+  const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id }
+  isSaving.value = true
+  await reloadBindings(target)
+  isSaving.value = false
 }
 
 function openAddMembersModal() {
@@ -930,6 +1275,10 @@ async function addSelectedMembersToGroup() {
       .from('group_members')
       .upsert(rows, { onConflict: 'group_id,user_id', ignoreDuplicates: true })
 
+    if (error?.code === '42501' && GROUP_MEMBER_PERMISSION_MESSAGES.has(error.message)) {
+      toast.error(error.message)
+      return false
+    }
     if (error)
       throw error
 
@@ -1015,6 +1364,34 @@ async function removeMemberFromGroup(userId: string) {
             class="mb-6"
             :title="isCreateMode ? t('create-group') : group!.name"
           />
+
+          <EmptyState v-if="staleLookupFailed" compact role="alert" :title="t('error-fetching-role-bindings')" data-test="group-bindings-error">
+            <template #action>
+              <button type="button" class="d-btn d-btn-sm d-btn-outline" :disabled="isSaving" @click="retryRoleBindings">
+                {{ t('retry') }}
+              </button>
+            </template>
+          </EmptyState>
+          <section v-else-if="staleBindings.length" class="mb-8 rounded-md border border-amber-400 p-4">
+            <h2 class="font-semibold">
+              {{ t('stale-group-roles') }}
+            </h2>
+            <p class="mb-2 text-sm">
+              {{ t('stale-group-roles-help') }}
+            </p>
+            <DataTable
+              v-model:search="staleSearch"
+              :sync-url="false"
+              :columns="staleColumns"
+              :element-list="filteredStaleBindings"
+              :total="filteredStaleBindings.length"
+              :current-page="1"
+              :auto-reload="false"
+              :mobile-fixed-pagination="false"
+              :is-loading="isSaving"
+              @reset="refreshStaleBindings"
+            />
+          </section>
 
           <!-- Group information -->
           <section class="mb-8">
@@ -1117,7 +1494,7 @@ async function removeMemberFromGroup(userId: string) {
           </div>
 
           <!-- App access tab -->
-          <div v-if="activeSection === 'access'" class="pt-6 pb-2">
+          <div v-if="activeSection === 'access' && !appBindingsUnresolved" class="pt-6 pb-2">
             <div v-if="!showAppAccessForm" class="py-8 text-center text-sm text-slate-500">
               {{ t('app-access-member-only') }}
             </div>

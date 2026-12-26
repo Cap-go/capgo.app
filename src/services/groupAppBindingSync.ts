@@ -1,7 +1,14 @@
 export interface GroupAppBindingRow {
   id: string
   app_id: string | null
+  role_id?: string
   role_name?: string
+}
+
+interface GroupAppBindingState extends GroupAppBindingRow {
+  role_id: string
+  stale: boolean
+  suspendedRole?: string | null
 }
 
 export interface GroupAppBindingOps<T extends GroupAppBindingRow = GroupAppBindingRow> {
@@ -37,24 +44,20 @@ function snapshotRoleForApp(
   return snapshot.find(binding => binding.app_id === appId)?.role_name ?? ''
 }
 
-function intendedAppRoleChange(
-  appId: string,
-  snapshot: readonly GroupAppBindingRow[],
-  pending: Readonly<Record<string, string>>,
-): boolean {
-  return pendingRoleForApp(appId, pending) !== snapshotRoleForApp(appId, snapshot)
-}
-
 /**
  * After a partial app sync failure, bindings were reloaded with keepPending so
  * the form still shows this save's selections. Another operator may have changed
- * org or app bindings this save did not touch; retrying would overwrite them.
+ * org or app bindings meanwhile; retrying would overwrite them. The next Save uses
+ * the reloaded rows as its baseline, so an app this save meant to change must
+ * still hold its original grant, or already be in the requested state.
+ * A stale grant of the snapshot that is live again is the same grant, not a new one.
  */
 export function hasConcurrentGroupBindingDrift(params: {
   snapshotOrgRole: string
   selectedOrgRole: string
   refreshedOrgRole: string
   snapshotApps: readonly GroupAppBindingRow[]
+  snapshotStaleApps?: readonly GroupAppBindingRow[]
   refreshedApps: readonly GroupAppBindingRow[]
   pending: Readonly<Record<string, string>>
 }): boolean {
@@ -63,6 +66,7 @@ export function hasConcurrentGroupBindingDrift(params: {
     selectedOrgRole,
     refreshedOrgRole,
     snapshotApps,
+    snapshotStaleApps = [],
     refreshedApps,
     pending,
   } = params
@@ -71,37 +75,65 @@ export function hasConcurrentGroupBindingDrift(params: {
   if (!intendedOrgChange && refreshedOrgRole !== snapshotOrgRole)
     return true
 
-  const snapshotAppIds = new Set(
-    snapshotApps.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
-  )
-  const refreshedAppIds = new Set(
-    refreshedApps.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
-  )
+  const appIds = new Set([...snapshotApps, ...refreshedApps].flatMap(binding => binding.app_id ? [binding.app_id] : []))
+  for (const appId of appIds) {
+    const onApp = (binding: GroupAppBindingRow) => binding.app_id === appId
+    const original = snapshotApps.find(onApp) ?? snapshotStaleApps.find(onApp)
+    const current = refreshedApps.find(onApp)
+    if (original && current && isSameAppGrant(original, current) && original.role_name === current.role_name)
+      continue
 
-  for (const snapshotAppId of snapshotAppIds) {
-    if (intendedAppRoleChange(snapshotAppId, snapshotApps, pending))
-      continue
-    if (!refreshedAppIds.has(snapshotAppId))
-      return true
-  }
-
-  for (const binding of refreshedApps) {
-    if (!binding.app_id)
-      continue
-    const appId = binding.app_id
-    if (!intendedAppRoleChange(appId, snapshotApps, pending)) {
-      const refreshedRole = binding.role_name ?? ''
-      if (refreshedRole !== snapshotRoleForApp(appId, snapshotApps))
-        return true
-    }
-    if (appId in pending)
-      continue
-    if (snapshotAppIds.has(appId))
+    const requestedRole = pendingRoleForApp(appId, pending)
+    const intendedChange = requestedRole !== snapshotRoleForApp(appId, snapshotApps)
+    if (intendedChange && (current?.role_name ?? '') === requestedRole)
       continue
     return true
   }
 
   return false
+}
+
+/** The same binding still granting the same role on the same app. */
+export function isSameAppGrant(
+  a: Pick<GroupAppBindingRow, 'id' | 'app_id' | 'role_id'>,
+  b: Pick<GroupAppBindingRow, 'id' | 'app_id' | 'role_id'>,
+): boolean {
+  return a.id === b.id && a.app_id === b.app_id && a.role_id === b.role_id
+}
+
+/** The selection suspended with a stale binding differs from the role the server holds. */
+export function hasSuspendedEdit(binding: Pick<GroupAppBindingState, 'role_name' | 'suspendedRole'>): boolean {
+  return binding.suspendedRole !== undefined && binding.suspendedRole !== binding.role_name
+}
+
+/**
+ * A reload no longer holds the grant a suspended edit was made on, so the edit cannot be kept.
+ * Only a stale binding suspends its edit. Once live again the edit is an ordinary pending
+ * selection that Save can write, so its new role or removal is not a lost edit.
+ */
+export function suspendedAppEditLost(
+  before: readonly GroupAppBindingState[],
+  after: readonly GroupAppBindingState[],
+): boolean {
+  return before.some(binding => binding.stale && hasSuspendedEdit(binding) && !after.some(row => isSameAppGrant(row, binding)))
+}
+
+/**
+ * Strict comparison for reloads that follow no app write: any other operator's
+ * change counts, also under a pending edit. A binding that only became stale or
+ * live again is the same grant, and a stale one that is gone was not editable.
+ * A new stale binding counts when its app has a pending selection: that selection
+ * was not made on this grant and must not be applied to it once it is live.
+ */
+export function groupAppBindingsReplaced(
+  before: readonly GroupAppBindingState[],
+  after: readonly GroupAppBindingState[],
+  pending: Readonly<Record<string, string>> = {},
+): boolean {
+  const missingFrom = (rows: readonly GroupAppBindingState[], binding: GroupAppBindingState) =>
+    !rows.some(row => isSameAppGrant(row, binding))
+  return before.some(binding => !binding.stale && missingFrom(after, binding))
+    || after.some(binding => (!binding.stale || (!!binding.app_id && binding.app_id in pending)) && missingFrom(before, binding))
 }
 
 /** True when a failed post-save refresh may still mark the visible group page stale. */

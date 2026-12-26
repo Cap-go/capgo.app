@@ -6,7 +6,8 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
+import { listActiveGroupRoleBindingScopes } from '../utils/queries.generated.ts'
+import { checkPermission, checkPermissionPg, getGroupRolePermissionError, getRequestApikeyString, isStaleGroupBinding } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import {
   checkPrincipalCanManageGroupRank,
@@ -394,6 +395,26 @@ app.delete('/:group_id', validateParam(groupIdParamSchema, invalidGroupIdHook), 
   }
 })
 
+app.get('/:group_id/stale-bindings', validateParam(groupIdParamSchema, invalidGroupIdHook), groupsBillingGate, async (c) => {
+  const { group_id: groupId } = c.req.valid('param')
+  const auth = c.get('auth')
+  if (!auth?.userId)
+    throw quickError(401, 'unauthorized', 'Unauthorized')
+
+  return withServicePg(c, async (pg) => {
+    const session = getPgExecutor(pg)
+    const orgId = await loadGroupLockOrgId(session, groupId)
+    if (!orgId || !(await canManageGroupRoles(c, session, orgId)))
+      throw quickError(403, 'forbidden', 'Forbidden')
+
+    await requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })
+    const bindings = await listActiveGroupRoleBindingScopes.run(session, {
+      groupId, orgId, callerUserId: auth.userId, callerApikey: getRequestApikeyString(c),
+    })
+    return c.json(bindings.filter(isStaleGroupBinding).map(binding => binding.id))
+  })
+})
+
 // GET /private/groups/:group_id/members - Group members
 app.get('/:group_id/members', validateParam(groupIdParamSchema, invalidGroupIdHook), groupsBillingGate, async (c) => {
   const { group_id: groupId } = c.req.valid('param')
@@ -489,13 +510,32 @@ app.post(
           return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
         }
 
+        const [existingMember] = await groupMember(groupId, targetUserId).run(txPgSession)
+        if (existingMember) {
+          return { ok: true as const, data: { message: 'User already in group' } }
+        }
+
+        const permissionError = await getGroupRolePermissionError(txPgSession, userId, groupId, group.org_id, getRequestApikeyString(c))
+        if (permissionError) {
+          throw quickError(403, 'group_member_permission_denied', permissionError)
+        }
+
         const member = await insertGroupMember.run(txPgSession, {
           groupId,
           userId: targetUserId,
           addedBy: userId,
         })
 
-        return { ok: true as const, data: member || { message: 'User already in group' } }
+        if (member) {
+          return { ok: true as const, data: member }
+        }
+
+        const [memberAfterInsert] = await groupMember(groupId, targetUserId).run(txPgSession)
+        if (memberAfterInsert) {
+          return { ok: true as const, data: { message: 'User already in group' } }
+        }
+
+        throw quickError(500, 'group_member_add_failed', 'Failed to add group member')
       })
 
       if (!result) {
@@ -508,6 +548,9 @@ app.post(
       return c.json(result.data)
     }
     catch (error) {
+      if (error instanceof HTTPException) {
+        throw error
+      }
       cloudlogErr({
         requestId: c.get('requestId'),
         message: 'group_member_add_failed',

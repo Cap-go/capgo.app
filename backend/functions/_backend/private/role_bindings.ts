@@ -3,13 +3,15 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
 import type { RoleBindingRow } from './identity_queries.ts'
+import { HTTPException } from 'hono/http-exception'
 import { getErrorCode } from '../utils/errors.ts'
-import { createHono, useCors } from '../utils/hono.ts'
+import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
+import { listActiveGroupRoleBindingScopes } from '../utils/queries.generated.ts'
+import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString, isStaleGroupBinding } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
 import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
@@ -31,6 +33,7 @@ import {
   listAppChannelRoleBindings,
   listOrgAssignablePrincipals,
   listOrgRoleBindings,
+  lockRoleBindingApp,
   updateRoleBindingRole as updateRoleBindingRoleQuery,
 } from './auth_queries.generated.ts'
 import {
@@ -134,7 +137,7 @@ function createRequireAuthAndGuardLimitedKeys(requireMfa: boolean) {
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** The app and/or org a role binding route acts on: `:app_id` (as public app id), `:binding_id` (app if scoped), `:org_id`, or body `app_id`/`org_id`. */
-async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<OrgBillingTarget[]> {
+export async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<OrgBillingTarget[]> {
   const orgId = c.req.param('org_id')
   if (orgId)
     return [{ orgId }]
@@ -166,6 +169,8 @@ async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Pro
       const [binding] = await roleBindingById(bindingId).run(pgSession)
       if (binding?.app_id) {
         const appRow = await loadRoleBindingApp(pgSession, binding.app_id)
+        if (c.req.method === 'DELETE' && binding.org_id && appRow && appRow.ownerOrg !== binding.org_id)
+          return [{ orgId: binding.org_id }]
         if (appRow)
           return [{ appId: appRow.publicAppId }]
       }
@@ -1230,9 +1235,15 @@ app.patch(
 )
 
 // DELETE /private/role_bindings/:binding_id - Remove a role
-app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bindingIdParamSchema, invalidBindingIdHook), roleBindingsBillingGate, async (c) => {
-  const { binding_id: bindingId } = c.req.valid('param')
+app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bindingIdParamSchema, invalidBindingIdHook), roleBindingsBillingGate, c =>
+  removeRoleBinding(c, c.req.valid('param').binding_id, false))
 
+// DELETE /private/role_bindings/:binding_id/stale - Remove a group role only while its scope is stale.
+// A path rather than a query flag: a version without it answers 404 instead of deleting a live role.
+app.delete('/:binding_id/stale', requireAuthMfaAndGuardLimitedKeys, validateParam(bindingIdParamSchema, invalidBindingIdHook), roleBindingsBillingGate, c =>
+  removeRoleBinding(c, c.req.valid('param').binding_id, true))
+
+async function removeRoleBinding(c: Context<MiddlewareKeyVariables>, bindingId: string, staleOnly: boolean) {
   const auth = c.get('auth')!
 
   let pgClient
@@ -1261,7 +1272,24 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
         return { ok: false as const, response: c.json({ error: 'Cannot delete a binding for a role with higher privileges than your own' }, 403) }
       }
 
-      await deleteChannelPermissionOverridesForBinding(tx, binding)
+      // Serialize with transfer_app until both the scope check and delete commit.
+      const app = binding.app_id ? await lockRoleBindingApp.run(tx, { appId: binding.app_id }) : null
+      if (staleOnly) {
+        const scopes = binding.principal_type === 'group' && binding.org_id
+          ? await listActiveGroupRoleBindingScopes.run(tx, {
+              groupId: binding.principal_id,
+              orgId: binding.org_id,
+              callerUserId: auth.userId,
+              callerApikey: getRequestApikeyString(c),
+            })
+          : []
+        if (!scopes.some(scope => scope.id === bindingId.toLowerCase() && isStaleGroupBinding(scope)))
+          throw quickError(409, 'role_binding_not_stale', 'Binding is no longer stale')
+      }
+
+      // A former owner can remove its binding, but cannot change the new owner's overrides.
+      if (!binding.app_id || app?.owner_org === binding.org_id)
+        await deleteChannelPermissionOverridesForBinding(tx, binding)
       await deleteRoleBindingById.run(tx, { bindingId })
 
       if (binding.principal_type === 'user' && binding.scope_type === 'org' && binding.org_id) {
@@ -1295,6 +1323,8 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
     return c.json({ success: true })
   }
   catch (error) {
+    if (error instanceof HTTPException)
+      throw error
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'role_binding_delete_failed',
@@ -1311,4 +1341,4 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
       await closeClient(c, pgClient)
     }
   }
-})
+}
