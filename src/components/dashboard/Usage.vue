@@ -287,13 +287,14 @@ function stopRefreshPolling() {
     refreshPollTimer = null
   }
   isRefreshPolling.value = false
-  // A manual catalog refresh applies to the poll it started only.
-  refreshAppCatalogAfterPoll = false
 }
 
 async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean } = {}) {
+  // The intent belongs to this scope and survives retries until charts reload.
+  const refreshAppCatalog = options.refreshAppCatalog || refreshAppCatalogAfterPoll
+  refreshAppCatalogAfterPoll = false
   clearUsageCaches()
-  await reloadAllCharts(options)
+  await reloadAllCharts({ refreshAppCatalog })
 }
 
 async function readRefreshProgress(signal: AbortSignal) {
@@ -344,9 +345,8 @@ async function pollRefreshState(keepPolling = true) {
       return
     if (progress === 'ready') {
       reconcileBeforeRequest = false
-      const refreshAppCatalog = refreshAppCatalogAfterPoll
       stopRefreshPolling()
-      await reloadChartsAfterRefresh({ refreshAppCatalog })
+      await reloadChartsAfterRefresh()
       return
     }
     if (!keepPolling && progress === 'expired') {
@@ -408,7 +408,7 @@ function trackRequestedRefresh(appId: string | undefined, requestedAt: string | 
     return false
 
   startRefreshPolling()
-  refreshAppCatalogAfterPoll = refreshCatalog
+  refreshAppCatalogAfterPoll ||= refreshCatalog
   return true
 }
 
@@ -873,6 +873,7 @@ watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
   manualRequestPending = false
+  refreshAppCatalogAfterPoll = false
   reconcileBeforeRequest = false
   autoRefresh = undefined
   stopRefreshPolling()

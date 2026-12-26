@@ -174,6 +174,30 @@ describe('independent global usage loading', () => {
     expect(mocks.fetchApps).toHaveBeenCalledWith(true)
   })
 
+  it.each(['denial', 'timeout'])('preserves a manual catalog reload once across a polling %s', async (stop) => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    mocks.refresh.mockReturnValueOnce(new Promise(() => {}))
+      .mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    if (stop === 'denial')
+      mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+    else
+      mocks.poll.mockReturnValueOnce(new Promise(() => {}))
+    mocks.poll.mockImplementation(async () => ({
+      stats_refresh_requested_at: new Date(Date.now() - 10_000).toISOString(),
+      stats_updated_at: new Date().toISOString(),
+    }))
+    mountUsage()
+    await flush()
+    container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    await flush()
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(mocks.fetchApps).not.toHaveBeenCalledWith(true)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.fetchApps).toHaveBeenLastCalledWith(true)
+    await vi.advanceTimersByTimeAsync(330_000)
+    expect(mocks.fetchApps).toHaveBeenLastCalledWith(false)
+  })
+
   it('reloads completed work before requesting another refresh when recovered data is already stale', async () => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
