@@ -10,7 +10,7 @@ on:
     paths:
       - .github/workflows/selfhost_e2e.yml
       - selfhost/**
-      - cloudflare_workers/gotrue/Dockerfile
+      - cloudflare_workers/gotrue/cloudflare.config.ts
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

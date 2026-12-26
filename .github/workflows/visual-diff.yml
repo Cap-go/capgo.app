@@ -116,19 +116,6 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           bunx playwright install --with-deps --only-shell chromium
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # Stock GoTrue with supabase-ca.crt for the local stack (scripts/local-db.ts).
-      - name: Build GoTrue image
-        uses: docker/build-push-action@v6
-        with:
-          context: cloudflare_workers/gotrue
-          load: true
-          tags: capgo-auth:local
-          cache-from: type=gha,scope=capgo-auth
-          cache-to: type=gha,mode=max,scope=capgo-auth
-
       - name: Capture screenshots
         timeout-minutes: 20
         env:

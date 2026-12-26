@@ -15,8 +15,15 @@ set -euo pipefail
 
 IMAGE="${1:-capgo-setup:test}"
 POSTGRES_IMAGE="${POSTGRES_IMAGE:-supabase/postgres:17.6.1.143}"
-# Same release as stock GoTrue (cloudflare_workers/gotrue/Dockerfile), so the same migrations.
-GOTRUE_IMAGE="${GOTRUE_IMAGE:-supabase/gotrue:v2.200.0}"
+# Same release as stock GoTrue (cloudflare_workers/gotrue/cloudflare.config.ts), so the same migrations.
+if [[ -z "${GOTRUE_IMAGE:-}" ]]; then
+  GOTRUE_CONFIG="$(dirname "${BASH_SOURCE[0]}")/../../../cloudflare_workers/gotrue/cloudflare.config.ts"
+  GOTRUE_IMAGE="$(awk -F"'" '/^[[:space:]]*image:[[:space:]]*\{[[:space:]]*reference:[[:space:]]*'\''docker\.io\/supabase\/gotrue:v[0-9]+\.[0-9]+\.[0-9]+'\''[[:space:]]*\},?[[:space:]]*$/ { sub(/^docker\.io\//, "", $2); print $2; exit }' "$GOTRUE_CONFIG")"
+  if [[ -z "$GOTRUE_IMAGE" ]]; then
+    echo "::error::Could not determine GOTRUE_IMAGE from $GOTRUE_CONFIG"
+    exit 1
+  fi
+fi
 # Unique per run: two runs at once never share (or clean up) each other's containers.
 PREFIX="capgo-setup-test-$(openssl rand -hex 3)"
 NET="$PREFIX-net"
