@@ -465,6 +465,7 @@ describe('independent global usage loading', () => {
     if (outcome === 'published')
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     if (replaced) {
+      const replacementAt = state.stats_refresh_requested_at
       if (outcome === 'later request') {
         await vi.advanceTimersByTimeAsync(60_000)
         state.stats_refresh_requested_at = new Date().toISOString()
@@ -472,9 +473,15 @@ describe('independent global usage loading', () => {
       await vi.advanceTimersByTimeAsync(40 * 60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+      if (outcome === 'later request') {
+        state.stats_updated_at = replacementAt
+        await vi.advanceTimersByTimeAsync(480_000)
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+        expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      }
       mocks.poll.mockImplementation(async () => ({ ...state, stats_updated_at: new Date().toISOString() }))
       await vi.advanceTimersByTimeAsync(480_000)
-      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + (outcome === 'later request' ? 2 : 1))
     }
   })
 

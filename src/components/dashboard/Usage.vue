@@ -315,12 +315,12 @@ function orgPublicationProgress(requestedAt: string | null, updatedAt: string | 
   return Date.now() >= expiredOrg.retryAt ? 'retry-org' : 'pending'
 }
 
-function waitingForReplacement(orgState: Awaited<ReturnType<typeof fetchOrgChartRefreshState>>) {
+function replacementProgress(orgState: Awaited<ReturnType<typeof fetchOrgChartRefreshState>>) {
   // The server can commit a replacement even if its response was lost.
   if (unconfirmedReplacementFor) {
     const observed = orgState.stats_refresh_requested_at
     if (!observed || !isOrgCacheReadyForRefresh(observed, unconfirmedReplacementFor))
-      return true
+      return 'pending'
     if (parseDashboardRefreshTimestamp(observed) !== parseDashboardRefreshTimestamp(unconfirmedReplacementFor)) {
       // Status combines scheduled and manual requests. Only an RPC response
       // confirms acceptance, so limit how long an inferred request blocks retries.
@@ -332,11 +332,15 @@ function waitingForReplacement(orgState: Awaited<ReturnType<typeof fetchOrgChart
   // Another tab can advance the request timestamp without publishing our replacement.
   if (pendingPublication) {
     const { requestedAt, inferredUntil } = pendingPublication
-    if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, requestedAt) && (inferredUntil === undefined || Date.now() < inferredUntil))
-      return true
+    if (isOrgCacheReadyForRefresh(orgState.stats_updated_at, requestedAt)) {
+      pendingPublication = undefined
+      return 'published'
+    }
+    if (inferredUntil === undefined || Date.now() < inferredUntil)
+      return 'pending'
     pendingPublication = undefined
   }
-  return false
+  return 'none'
 }
 
 async function readRefreshProgress(signal: AbortSignal) {
@@ -352,8 +356,16 @@ async function readRefreshProgress(signal: AbortSignal) {
   const orgState = await fetchOrgChartRefreshState(orgId, signal)
   if (signal.aborted)
     return false
-  if (!appState && waitingForReplacement(orgState))
-    return 'pending'
+  if (!appState) {
+    const replacement = replacementProgress(orgState)
+    if (replacement === 'pending')
+      return 'pending'
+    // Show completed work now and reconcile the later request separately.
+    if (replacement === 'published' && !isOrgCacheReadyForRefresh(orgState.stats_updated_at, orgState.stats_refresh_requested_at)) {
+      syncLocalOrgRefreshState(orgState)
+      return 'partial'
+    }
+  }
   const scope = appState ?? orgState
   if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
     return 'pending'
@@ -392,6 +404,11 @@ async function pollRefreshState(keepPolling = true) {
     const progress = await readRefreshProgress(signal)
     if (signal.aborted || !isRefreshPolling.value)
       return
+    if (progress === 'partial') {
+      stopPollingForRetry()
+      await reloadChartsAfterRefresh()
+      return
+    }
     if (progress === 'ready') {
       reconcileBeforeRequest = false
       stopRefreshPolling()
