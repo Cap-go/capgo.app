@@ -109,10 +109,12 @@ export async function requestOrgChartRefresh(orgId: string): Promise<ChartRefres
   }
 }
 
-export async function fetchAppChartRefreshState(appId: string): Promise<AppChartRefreshState> {
-  const { data, error } = await useConsole()
+export async function fetchAppChartRefreshState(appId: string, signal?: AbortSignal): Promise<AppChartRefreshState> {
+  const query = useConsole()
     .rpc('get_app_stats_refresh_state', { p_app_id: appId })
-    .single()
+  if (signal)
+    query.abortSignal(signal)
+  const { data, error } = await query.single()
 
   if (error || !data)
     throw error ?? new Error('App refresh state not found')
@@ -120,10 +122,12 @@ export async function fetchAppChartRefreshState(appId: string): Promise<AppChart
   return data
 }
 
-export async function fetchOrgChartRefreshState(orgId: string): Promise<OrgChartRefreshState> {
-  const { data, error } = await useConsole()
+export async function fetchOrgChartRefreshState(orgId: string, signal?: AbortSignal): Promise<OrgChartRefreshState> {
+  const query = useConsole()
     .rpc('get_org_stats_refresh_state', { p_org_id: orgId })
-    .single()
+  if (signal)
+    query.abortSignal(signal)
+  const { data, error } = await query.single()
 
   if (error || !data)
     throw error ?? new Error('Org refresh state not found')

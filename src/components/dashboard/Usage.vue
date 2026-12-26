@@ -130,8 +130,11 @@ interface AutoRefreshAttempt {
 }
 let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
+let reconcileBeforeRequest = false
+let manualRequestPending = false
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
-let refreshPollStartedAt = 0
+let pollDeadline: ReturnType<typeof setTimeout> | null = null
+let pollController: AbortController | undefined
 let refreshClockTimer: ReturnType<typeof setInterval> | null = null
 const effectiveOrganization = computed(() => {
   if (props.appId)
@@ -272,6 +275,12 @@ function clearUsageCaches() {
 let refreshAppCatalogAfterPoll = false
 
 function stopRefreshPolling() {
+  pollController?.abort()
+  pollController = undefined
+  if (pollDeadline !== null) {
+    clearTimeout(pollDeadline)
+    pollDeadline = null
+  }
   touchRefreshStateClock()
   if (refreshPollTimer !== null) {
     clearTimeout(refreshPollTimer)
@@ -287,52 +296,80 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
   await reloadAllCharts(options)
 }
 
-async function pollRefreshState() {
+async function readRefreshProgress(signal: AbortSignal) {
+  const appId = props.appId
+  const appState = appId ? await fetchAppChartRefreshState(appId, signal) : null
+  if (signal.aborted)
+    return false
+  const orgId = appState ? appState.owner_org : effectiveOrganization.value?.gid
+  if (!orgId) {
+    stopRefreshPolling()
+    return false
+  }
+  const orgState = await fetchOrgChartRefreshState(orgId, signal)
+  if (signal.aborted)
+    return false
+  const scope = appState ?? orgState
+  if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
+    return 'pending'
+  if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at))
+    return 'expired'
+
+  // Keep the pending timestamps until the organization can serve the charts.
+  if (appState) {
+    localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
+    localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
+  }
+
+  syncLocalOrgRefreshState(orgState)
+  return 'ready'
+}
+
+function stopPollingForRetry() {
+  reconcileBeforeRequest = true
+  // The clock also waits for the pending request to expire before retrying.
+  if (autoRefresh)
+    autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
+  stopRefreshPolling()
+}
+
+async function pollRefreshState(keepPolling = true) {
+  const signal = pollController?.signal
+  if (!signal || signal.aborted)
+    return
   touchRefreshStateClock()
   try {
-    if (props.appId) {
-      const appState = await fetchAppChartRefreshState(props.appId)
-      localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
-      localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
-
-      const orgState = await fetchOrgChartRefreshState(appState.owner_org)
-      syncLocalOrgRefreshState(orgState)
-
-      const appSettled = !isChartRefreshInProgress(appState.stats_refresh_requested_at, appState.stats_updated_at)
-      const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, appState.stats_refresh_requested_at)
-      if (appSettled && orgCacheReady) {
-        const refreshAppCatalog = refreshAppCatalogAfterPoll
-        stopRefreshPolling()
-        await reloadChartsAfterRefresh({ refreshAppCatalog })
-        return
-      }
+    const progress = await readRefreshProgress(signal)
+    if (signal.aborted || !isRefreshPolling.value)
+      return
+    if (progress === 'ready') {
+      reconcileBeforeRequest = false
+      const refreshAppCatalog = refreshAppCatalogAfterPoll
+      stopRefreshPolling()
+      await reloadChartsAfterRefresh({ refreshAppCatalog })
+      return
     }
-    else {
-      const orgId = effectiveOrganization.value?.gid
-      if (!orgId) {
-        stopRefreshPolling()
-        return
-      }
-
-      const orgState = await fetchOrgChartRefreshState(orgId)
-      syncLocalOrgRefreshState(orgState)
-
-      const orgSettled = !isChartRefreshInProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
-      const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, orgState.stats_refresh_requested_at)
-      if (orgSettled && orgCacheReady) {
-        const refreshAppCatalog = refreshAppCatalogAfterPoll
-        stopRefreshPolling()
-        await reloadChartsAfterRefresh({ refreshAppCatalog })
-        return
-      }
+    if (!keepPolling && progress === 'expired') {
+      // Only a successful read confirming expired, unfinished work permits another submission.
+      stopPollingForRetry()
+      reconcileBeforeRequest = false
+      return
     }
   }
   catch (error) {
+    if (signal.aborted)
+      return
+
+    // A billing denial cannot be resolved by polling the same refresh every ten seconds.
+    if (error instanceof Error && 'code' in error && error.code === 'CAPGO402') {
+      stopPollingForRetry()
+      return
+    }
     console.error('Error polling chart refresh state:', error)
   }
 
-  if (Date.now() - refreshPollStartedAt >= CHART_REFRESH_TIMEOUT_MS) {
-    stopRefreshPolling()
+  if (!keepPolling) {
+    stopPollingForRetry()
     return
   }
 
@@ -341,25 +378,56 @@ async function pollRefreshState() {
   }, CHART_REFRESH_POLL_MS)
 }
 
-function startRefreshPolling() {
-  touchRefreshStateClock()
+function openPollWindow() {
   stopRefreshPolling()
   isRefreshPolling.value = true
-  refreshPollStartedAt = Date.now()
+  pollController = new AbortController()
+  pollDeadline = setTimeout(stopPollingForRetry, CHART_REFRESH_TIMEOUT_MS)
+}
+
+function startRefreshPolling() {
+  openPollWindow()
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
   }, CHART_REFRESH_POLL_MS)
+}
+
+function trackRequestedRefresh(appId: string | undefined, requestedAt: string | null, refreshCatalog: boolean) {
+  if (appId) {
+    localAppStatsRefreshRequestedAt.value = requestedAt
+    touchRefreshStateClock()
+  }
+  else {
+    syncLocalOrgRefreshState({
+      stats_updated_at: localOrgStatsUpdatedAt.value,
+      stats_refresh_requested_at: requestedAt,
+    })
+  }
+
+  if (!isCurrentScopeRefreshing.value)
+    return false
+
+  startRefreshPolling()
+  refreshAppCatalogAfterPoll = refreshCatalog
+  return true
 }
 
 async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
 
-  const generation = refreshScopeGeneration
   const appId = props.appId
   const targetId = appId || effectiveOrganization.value?.gid
   if (!targetId)
     return false
+
+  if (!auto) {
+    // A manual reload supersedes an outstanding automatic submission.
+    refreshScopeGeneration++
+    manualRequestPending = true
+    autoRefresh = undefined
+  }
+  const generation = refreshScopeGeneration
 
   try {
     const result = appId
@@ -368,24 +436,20 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     if (disposed || generation !== refreshScopeGeneration)
       return false
 
-    if (appId) {
-      localAppStatsRefreshRequestedAt.value = result.requested_at
-      touchRefreshStateClock()
+    // Active polling blocks retries, so a finite time is safe whatever the request returned.
+    if (auto)
+      auto.retryAt = Date.now() + auto.delayMs
+
+    if (trackRequestedRefresh(appId, result.requested_at, !auto))
+      return true
+
+    if (auto) {
+      // The server skips recently updated apps and returns the original request,
+      // so a refresh that finished after polling stopped is only visible here.
+      openPollWindow()
+      await pollRefreshState(false)
     }
     else {
-      syncLocalOrgRefreshState({
-        stats_updated_at: localOrgStatsUpdatedAt.value,
-        stats_refresh_requested_at: result.requested_at,
-      })
-    }
-
-    if (isCurrentScopeRefreshing.value) {
-      refreshAppCatalogAfterPoll = !auto
-      startRefreshPolling()
-      return true
-    }
-
-    if (!auto) {
       await reloadChartsAfterRefresh({ refreshAppCatalog: true })
     }
     return false
@@ -395,6 +459,10 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     if (auto && auto === autoRefresh)
       auto.retryAt = Date.now() + auto.delayMs
     return false
+  }
+  finally {
+    if (!auto && generation === refreshScopeGeneration)
+      manualRequestPending = false
   }
 }
 
@@ -804,6 +872,8 @@ watch(() => [
 watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
+  manualRequestPending = false
+  reconcileBeforeRequest = false
   autoRefresh = undefined
   stopRefreshPolling()
 }, { flush: 'sync' })
@@ -827,13 +897,19 @@ watch(() => ({
 }), async (state) => {
   if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)
     return
-  if (isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
+  if (manualRequestPending || isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
     return
 
   // Keep the existing clock, but only retry failed requests after 1, 2, 4, then 8 minutes.
   autoRefresh = {
     delayMs: autoRefresh ? Math.min(autoRefresh.delayMs * 2, MAX_RETRY_MS) : INITIAL_RETRY_MS,
     retryAt: Number.POSITIVE_INFINITY,
+  }
+  if (reconcileBeforeRequest) {
+    autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
+    openPollWindow()
+    await pollRefreshState(false)
+    return
   }
   await queueScopeRefresh(autoRefresh)
 }, { immediate: true })
