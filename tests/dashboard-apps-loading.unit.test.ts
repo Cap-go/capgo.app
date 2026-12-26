@@ -32,6 +32,7 @@ vi.mock('~/stores/display', () => ({ useDisplayStore: () => ({ setAppNameResolve
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.eq.mockReset()
   mocks.organization.currentOrganization = { gid: 'org-many-apps' }
   mocks.eq.mockResolvedValue({
     data: Array.from({ length: 999 }, (_, index) => ({ app_id: `com.example.app${index}`, name: `App ${index}` })),
@@ -54,6 +55,35 @@ describe('global dashboard shared app loading', () => {
       releaseIndex?.()
       await request
     }
+  })
+
+  it('shares a fresh forced query after a pending ordinary load', async () => {
+    const first = Promise.withResolvers<unknown>()
+    mocks.eq.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: [{ app_id: 'com.example.new', name: 'New' }], error: null })
+    const store = useDashboardAppsStore()
+    const ordinary = store.fetchApps()
+    await vi.waitFor(() => expect(mocks.eq).toHaveBeenCalledOnce())
+    const forced = [store.fetchApps(true), store.fetchApps(true)]
+    await Promise.resolve()
+    expect(mocks.eq).toHaveBeenCalledOnce()
+    first.resolve({ data: [], error: null })
+    expect(await Promise.all([ordinary, ...forced])).toEqual([true, true, true])
+    expect(mocks.eq).toHaveBeenCalledTimes(2)
+    expect(store.appIds).toEqual(['com.example.new'])
+  })
+
+  it('abandons a queued forced query when the organization changes', async () => {
+    const first = Promise.withResolvers<unknown>()
+    mocks.eq.mockReturnValueOnce(first.promise)
+    const store = useDashboardAppsStore()
+    const ordinary = store.fetchApps()
+    await vi.waitFor(() => expect(mocks.eq).toHaveBeenCalledOnce())
+    const forced = store.fetchApps(true)
+    await Promise.resolve()
+    mocks.organization.currentOrganization = { gid: 'org-next' }
+    first.resolve({ data: [], error: null })
+    expect(await Promise.all([ordinary, forced])).toEqual([false, false])
+    expect(mocks.eq).toHaveBeenCalledOnce()
   })
 
   it('shares one forced app load across cards mounting for the same organization', async () => {

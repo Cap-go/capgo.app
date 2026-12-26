@@ -29,15 +29,17 @@ describe('dashboard refresh helpers', () => {
     expect(single).toHaveBeenCalledTimes(1)
   })
 
-  it('passes the poll cancellation signal to both status reads', async () => {
+  it('passes cancellation to refresh submissions and status reads', async () => {
     const abortSignal = vi.fn()
     const single = vi.fn().mockResolvedValue({ data: { owner_org: 'org-id' }, error: null })
     mocks.useConsole.mockReturnValue({ rpc: () => ({ abortSignal, single }) })
-    const { fetchAppChartRefreshState, fetchOrgChartRefreshState } = await import('../src/services/dashboardRefresh.ts')
+    const { fetchAppChartRefreshState, fetchOrgChartRefreshState, requestAppChartRefresh, requestOrgChartRefresh } = await import('../src/services/dashboardRefresh.ts')
     const { signal } = new AbortController()
     await fetchAppChartRefreshState('com.example.app', signal)
     await fetchOrgChartRefreshState('org-id', signal)
-    expect(abortSignal.mock.calls).toEqual([[signal], [signal]])
+    await requestAppChartRefresh('com.example.app', signal)
+    await requestOrgChartRefresh('org-id', signal)
+    expect(abortSignal.mock.calls).toEqual([[signal], [signal], [signal], [signal]])
   })
 
   it.concurrent('detects stale and in-progress refresh states from timestamp strings without timezone suffixes', async () => {

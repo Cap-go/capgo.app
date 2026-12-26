@@ -131,7 +131,7 @@ interface AutoRefreshAttempt {
 let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
 let reconcileBeforeRequest = false
-let manualRequestPending = false
+let submission: { controller: AbortController, deadline: number } | undefined
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let pollDeadline: ReturnType<typeof setTimeout> | null = null
 let pollController: AbortController | undefined
@@ -312,8 +312,9 @@ async function readRefreshProgress(signal: AbortSignal) {
     return 'pending'
   if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)) {
     // App calculation and organization publication finish independently.
-    const appFinished = appState && isOrgCacheReadyForRefresh(appState.stats_updated_at, appState.stats_refresh_requested_at)
-    return appFinished ? 'pending' : 'expired'
+    if (!appState)
+      return 'pending'
+    return isOrgCacheReadyForRefresh(appState.stats_updated_at, appState.stats_refresh_requested_at) ? 'pending' : 'expired'
   }
 
   // Keep the pending timestamps until the organization can serve the charts.
@@ -411,6 +412,26 @@ function trackRequestedRefresh(appId: string | undefined, requestedAt: string | 
   return true
 }
 
+function cancelSubmission() {
+  submission?.controller.abort()
+  submission = undefined
+}
+
+function beginSubmission(auto?: AutoRefreshAttempt) {
+  if (!auto) {
+    // A competing request may already have reached the queue.
+    reconcileBeforeRequest ||= !!autoRefresh
+    catalogRefreshPending = true
+    refreshScopeGeneration++
+    autoRefresh = undefined
+  }
+
+  cancelSubmission()
+  const controller = new AbortController()
+  submission = { controller, deadline: Date.now() + CHART_REFRESH_TIMEOUT_MS }
+  return controller
+}
+
 async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
@@ -420,23 +441,15 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!targetId)
     return false
 
-  if (!auto) {
-    // If submission fails, read the status of any work the older request accepted.
-    reconcileBeforeRequest ||= !!autoRefresh
-    catalogRefreshPending = true
-    refreshScopeGeneration++
-    manualRequestPending = true
-    autoRefresh = undefined
-  }
-  const generation = refreshScopeGeneration
-
+  const controller = beginSubmission(auto)
   try {
     const result = appId
-      ? await requestAppChartRefresh(appId)
-      : await requestOrgChartRefresh(targetId)
-    if (disposed || generation !== refreshScopeGeneration)
+      ? await requestAppChartRefresh(appId, controller.signal)
+      : await requestOrgChartRefresh(targetId, controller.signal)
+    if (controller.signal.aborted)
       return false
 
+    submission = undefined
     reconcileBeforeRequest = false
     // Active polling blocks retries, so a finite time is safe whatever the request returned.
     if (auto)
@@ -457,14 +470,16 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     return false
   }
   catch (error) {
+    if (controller.signal.aborted)
+      return false
     console.error('Error requesting chart refresh:', error)
     if (auto && auto === autoRefresh)
       auto.retryAt = Date.now() + auto.delayMs
     return false
   }
   finally {
-    if (!auto && generation === refreshScopeGeneration)
-      manualRequestPending = false
+    if (submission?.controller === controller)
+      submission = undefined
   }
 }
 
@@ -879,7 +894,7 @@ watch(() => [
 watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
-  manualRequestPending = false
+  cancelSubmission()
   catalogRefreshPending = false
   reconcileBeforeRequest = false
   autoRefresh = undefined
@@ -905,7 +920,7 @@ watch(() => ({
 }), async (state) => {
   if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)
     return
-  if (manualRequestPending || isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
+  if (submission || isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
     return
 
   // Keep the existing clock, but only retry failed requests after 1, 2, 4, then 8 minutes.
@@ -935,6 +950,11 @@ watch(() => ({
 
 onMounted(() => {
   refreshClockTimer = setInterval(() => {
+    if (submission && Date.now() >= submission.deadline) {
+      cancelSubmission()
+      reconcileBeforeRequest = true
+      autoRefresh = undefined
+    }
     touchRefreshStateClock()
   }, CHART_REFRESH_POLL_MS)
 
@@ -951,6 +971,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  cancelSubmission()
   if (refreshClockTimer !== null) {
     clearInterval(refreshClockTimer)
     refreshClockTimer = null

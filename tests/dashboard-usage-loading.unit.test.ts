@@ -213,6 +213,26 @@ describe('independent global usage loading', () => {
     expect(mocks.fetchApps).toHaveBeenLastCalledWith(false)
   })
 
+  it('recovers accepted automatic work when manual submission stalls and ignores the late reply', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const automatic = Promise.withResolvers<unknown>()
+    const manual = Promise.withResolvers<unknown>()
+    mocks.refresh.mockReturnValueOnce(automatic.promise).mockReturnValueOnce(manual.promise)
+    mocks.poll.mockImplementation(async () => ({ stats_refresh_requested_at: '2026-10-29T12:15:00Z', stats_updated_at: new Date().toISOString() }))
+    mountUsage()
+    await flush()
+    container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    await flush()
+    automatic.resolve({ requested_at: '2026-10-29T12:15:00Z' })
+    await vi.advanceTimersByTimeAsync(320_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    expect(mocks.poll).toHaveBeenCalledOnce()
+    expect(mocks.fetchApps).toHaveBeenCalledWith(true)
+    manual.resolve({ requested_at: new Date(Date.now() + 1000).toISOString() })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(mocks.poll).toHaveBeenCalledOnce()
+  })
+
   it('reads accepted automatic work after a competing manual request fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
@@ -384,7 +404,7 @@ describe('independent global usage loading', () => {
 
       // The second attempt backs off for two minutes, after the read deadline when it stalls.
       await vi.advanceTimersByTimeAsync(outcome === 'stalled' ? 430_000 : 120_000)
-      expect(mocks.refresh).toHaveBeenCalledTimes(outcome === 'pending' ? 2 : 1)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
       expect(mocks.poll).toHaveBeenCalledTimes(3)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     }

@@ -20,7 +20,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
   const isLoading = ref(false)
   const isLoaded = ref(false)
   const currentOrgId = ref<string | null>(null)
-  let loadPromise: Promise<boolean> | null = null
+  let activeLoad: { promise: Promise<boolean>, forced: boolean } | null = null
   let loadGeneration = 0
 
   const appNames = computed(() => {
@@ -57,8 +57,14 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
       return false
     }
 
-    if (currentOrgId.value === orgId && loadPromise)
-      return loadPromise
+    return loadCatalog(orgId, force)
+  }
+
+  async function loadCatalog(orgId: string, force: boolean) {
+    const organizationStore = useOrganizationStore()
+    const previous = currentOrgId.value === orgId ? activeLoad : null
+    if (previous && (!force || previous.forced))
+      return previous.promise
 
     if (!force && isLoaded.value && currentOrgId.value === orgId)
       return true
@@ -89,6 +95,12 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     const generation = loadGeneration
     const isCurrent = () => generation === loadGeneration && organizationStore.currentOrganization?.gid === orgId
     const request = (async () => {
+      // Publish the queued forced load before waiting so other callers join it.
+      if (previous) {
+        await previous.promise
+        if (!isCurrent())
+          return false
+      }
       try {
         const { data, error } = await readAllConsoleRows<{ app_id: string, name: string | null }>((from, to) => {
           if (!isCurrent())
@@ -119,14 +131,14 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
       }
     })()
 
-    loadPromise = request
+    activeLoad = { promise: request, forced: force }
     try {
       return await request
     }
     finally {
-      if (loadPromise === request) {
+      if (activeLoad?.promise === request) {
         isLoading.value = false
-        loadPromise = null
+        activeLoad = null
       }
     }
   }
@@ -151,7 +163,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
 
   function reset() {
     loadGeneration += 1
-    loadPromise = null
+    activeLoad = null
     apps.value = []
     isLoaded.value = false
     isLoading.value = false

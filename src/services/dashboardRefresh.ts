@@ -77,10 +77,12 @@ export function isOrgCacheReadyForRefresh(
   return orgUpdatedMs !== null && orgUpdatedMs >= requestStartedMs
 }
 
-export async function requestAppChartRefresh(appId: string): Promise<ChartRefreshRequestResult> {
-  const { data, error } = await useConsole()
+export async function requestAppChartRefresh(appId: string, signal?: AbortSignal): Promise<ChartRefreshRequestResult> {
+  const query = useConsole()
     .rpc('request_app_chart_refresh', { app_id: appId })
-    .single()
+  if (signal)
+    query.abortSignal(signal)
+  const { data, error } = await query.single()
 
   if (error)
     throw error
@@ -93,10 +95,12 @@ export async function requestAppChartRefresh(appId: string): Promise<ChartRefres
   }
 }
 
-export async function requestOrgChartRefresh(orgId: string): Promise<ChartRefreshRequestResult> {
-  const { data, error } = await useConsole()
+export async function requestOrgChartRefresh(orgId: string, signal?: AbortSignal): Promise<ChartRefreshRequestResult> {
+  const query = useConsole()
     .rpc('request_org_chart_refresh', { org_id: orgId })
-    .single()
+  if (signal)
+    query.abortSignal(signal)
+  const { data, error } = await query.single()
 
   if (error)
     throw error
