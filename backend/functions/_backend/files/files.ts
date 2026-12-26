@@ -16,6 +16,7 @@ import { MANIFEST_UPLOAD_CAPABILITY_HEADER, verifyManifestUploadCapability } fro
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { throwDatabaseLookupError } from '../utils/pg_auth_lookup.ts'
 import { getAppPlanStatePg, getUserIdFromApikey, withFreshPgRetry } from '../utils/pg_files.ts'
+import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPgFreshRetry } from '../utils/rbac.ts'
@@ -27,7 +28,7 @@ import { enforceFileServingPolicy, withFileServingHeaders } from './file_serving
 import { FILES_SNIPPET_HEADER } from './files_edge_fill.ts'
 import { app as files_config } from './files_config.ts'
 import { parseUploadMetadata } from './parse.ts'
-import { findReadyBundleByPath } from './queries.generated.ts'
+import { findReadyBundleByPath, listBundleVersionsByUploadPath } from './queries.generated.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
 import { buildDoPromotionCreateRequest, buildStatelessTusHeadFallbackResponse, resolveStatelessTusSession, STATELESS_TUS_SESSION_HEADER, stripStatelessTusTokenFromUrl, tryStatelessTusCompletedHead, tryStatelessTusCreate, tryStatelessTusPatch } from './statelessTusUpload.ts'
 import type { StatelessPromoteToDo } from './statelessTusUpload.ts'
@@ -1367,6 +1368,28 @@ async function checkWriteAppAccess(c: Context, next: Next) {
           moreInfo: { app_id, requestId: c.get('requestId') },
         }),
       })
+    }
+
+    // r2_path can still be NULL while a bundle uploads, so match its default <name>.zip path too.
+    // Delta files are shared between versions and have no single creator.
+    const fileName = requestId.slice(`orgs/${owner_org}/apps/${app_id}/`.length)
+    if (!fileName.startsWith('delta/')) {
+      try {
+        const versions = await withFreshPgRetry(c, 'checkWriteAppAccess.bundleVersions', pgClient, client =>
+          listBundleVersionsByUploadPath.run(client, {
+            ownerOrg: owner_org,
+            appId: app_id,
+            bundleName: fileName.endsWith('.zip') ? fileName.slice(0, -'.zip'.length) : '',
+            r2Path: requestId,
+          }))
+        for (const version of versions)
+          await requirePreviewVersionOwnership(c, Number(version.id), pgClient)
+      }
+      catch (error) {
+        if (error instanceof HTTPException)
+          throw error
+        throwDatabaseLookupError(c, 'checkWriteAppAccess.bundleVersions', error, { app_id })
+      }
     }
 
     cloudlog({

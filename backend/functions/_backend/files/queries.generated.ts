@@ -212,3 +212,29 @@ export declare namespace getPreviewBundlePayload {
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "session_key"; decode(value: string): string }, { readonly name: "manifest_count"; decode(value: string): number }, { readonly name: "r2_path"; decode(value: string): string }, { readonly name: "external_url"; decode(value: string): string }] } }
 }
+
+export const listBundleVersionsByUploadPath = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.app_versions\nWHERE owner_org = :ownerOrg\n  AND app_id = :appId\n  AND (name = :bundleName OR r2_path = :r2Path)\n  AND COALESCE(deleted, false) = false\n",
+  params: ["ownerOrg","appId","bundleName","r2Path"],
+  cardinality: "many",
+  text: "SELECT id\nFROM public.app_versions\nWHERE owner_org = $1\n  AND app_id = $2\n  AND (name = $3 OR r2_path = $4)\n  AND COALESCE(deleted, false) = false",
+  order: ["ownerOrg","appId","bundleName","r2Path"],
+  marks: [[53,55],[71,73],[88,90],[104,106]],
+  inputs: {"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"bundleName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"r2Path":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  key: ["id"],
+  outer: {},
+  source: "backend/functions/_backend/files/queries/list_bundle_versions_by_upload_path.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listBundleVersionsByUploadPath.Params, listBundleVersionsByUploadPath.Row, "many", "postgres", listBundleVersionsByUploadPath.QueryError> & QueryColumns<listBundleVersionsByUploadPath.Row> & {
+  readonly source: string;
+  readonly "~standard": listBundleVersionsByUploadPath.StandardQuery;
+};
+export declare namespace listBundleVersionsByUploadPath {
+  type Params = { ownerOrg: string; appId: string; bundleName: string; r2Path: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}

@@ -14,6 +14,7 @@ import { getAppPlanStatePg } from '../utils/pg_files.ts'
 import { chinaApiOriginForRequest } from '../utils/publicApiUrl.ts'
 import { onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPg } from '../utils/rbac.ts'
+import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { getEnv } from '../utils/utils.ts'
 import { getManifestUploadVersion } from './queries.generated.ts'
 import { requireOrgBillingActive } from '../utils/org_billing_gate.ts'
@@ -61,6 +62,7 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
     const apikey = c.get('capgkey') ?? null
     if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, pgDb, auth.userId, apikey)))
       return quickError(404, 'error_version_not_found', 'Version not found')
+    await requirePreviewVersionOwnership(c, request.version_id, pgClient)
     // Paywall (no-op without Stripe), after app.upload_bundle: new storage needs a fitting plan.
     await requireOrgBillingActive(c, { appId: version.appId }, { mode: 'good_plan', callerAuthorized: true })
 
