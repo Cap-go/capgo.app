@@ -1650,7 +1650,11 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       uploadFailIncompatible()
 
     const hasCredentials = (await loadSavedCredentials(appid)) !== null
-    const builderAction = await maybePromptBuilderCta({ incompatible, interactive, hasCredentials, appId: appid, orgId, apikey, incompatibleCount })
+    // A key that can upload but not build (an upload-only role) would accept the
+    // offer and then be refused. If the check itself fails, still offer Builder:
+    // the build commands run their own permission check.
+    const canBuild = await hasCliPermission(client, apikey, 'app.build_native', { appId: appid }, true).catch(() => true)
+    const builderAction = await maybePromptBuilderCta({ incompatible, interactive, hasCredentials, canBuild, appId: appid, orgId, apikey, incompatibleCount })
     if (builderAction === 'abort')
       uploadCancel()
 
