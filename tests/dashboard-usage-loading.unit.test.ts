@@ -413,7 +413,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['unchanged', 'accepted replacement', 'older status', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
+  it.each(['unchanged', 'accepted replacement', 'later request', 'older status', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requestedAt = '2026-10-29T12:15:00Z'
     const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
@@ -426,7 +426,7 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(mocks.poll).toHaveBeenCalledTimes(3)
     const reloads = mocks.updateDashboard.mock.calls.length
-    const accepted = outcome === 'accepted replacement' || outcome === 'older status'
+    const accepted = ['accepted replacement', 'later request', 'older status'].includes(outcome)
     if (accepted) {
       mocks.refresh.mockImplementationOnce(async () => {
         const acceptedAt = new Date().toISOString()
@@ -449,6 +449,10 @@ describe('independent global usage loading', () => {
     if (outcome === 'published')
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     if (replaced) {
+      if (outcome === 'later request') {
+        await vi.advanceTimersByTimeAsync(60_000)
+        state.stats_refresh_requested_at = new Date().toISOString()
+      }
       await vi.advanceTimersByTimeAsync(40 * 60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)

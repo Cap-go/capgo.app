@@ -299,6 +299,7 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 // replacement only after another full timeout with no observed progress.
 let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
 let unconfirmedReplacementFor: string | undefined
+let acceptedReplacementAt: string | undefined
 
 function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
   if (!requestedAt)
@@ -308,7 +309,7 @@ function orgPublicationProgress(requestedAt: string | null, updatedAt: string | 
   }
   else if (expiredOrg.updatedAt !== updatedAt) {
     expiredOrg.updatedAt = updatedAt
-    expiredOrg.retryAt = Math.max(expiredOrg.retryAt, Date.now() + CHART_REFRESH_TIMEOUT_MS)
+    expiredOrg.retryAt = Date.now() + CHART_REFRESH_TIMEOUT_MS
   }
   return Date.now() >= expiredOrg.retryAt ? 'retry-org' : 'pending'
 }
@@ -332,15 +333,16 @@ async function readRefreshProgress(signal: AbortSignal) {
     if (!observed || !isOrgCacheReadyForRefresh(observed, unconfirmedReplacementFor))
       return 'pending'
     if (parseDashboardRefreshTimestamp(observed) !== parseDashboardRefreshTimestamp(unconfirmedReplacementFor)) {
-      expiredOrg = { requestedAt: observed, updatedAt: orgState.stats_updated_at, retryAt: Number.POSITIVE_INFINITY }
+      acceptedReplacementAt = observed
+      expiredOrg = undefined
       unconfirmedReplacementFor = undefined
     }
   }
-  // A stale read can show publication of the original request alone.
-  if (!appState && expiredOrg?.retryAt === Number.POSITIVE_INFINITY
-    && !isOrgCacheReadyForRefresh(orgState.stats_updated_at, expiredOrg.requestedAt)
-    && !isOrgCacheReadyForRefresh(orgState.stats_refresh_requested_at, expiredOrg.requestedAt)) {
-    return 'pending'
+  // Another tab can advance the request timestamp without publishing our replacement.
+  if (!appState && acceptedReplacementAt) {
+    if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, acceptedReplacementAt))
+      return 'pending'
+    acceptedReplacementAt = undefined
   }
   const scope = appState ?? orgState
   if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
@@ -471,7 +473,7 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
 function acknowledgeSubmission(requestedAt: string | null, auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
   submission = undefined
   if (replacement)
-    expiredOrg = { updatedAt: replacement.updatedAt, requestedAt: requestedAt ?? replacement.requestedAt, retryAt: Number.POSITIVE_INFINITY }
+    acceptedReplacementAt = requestedAt ?? replacement.requestedAt
   unconfirmedReplacementFor = undefined
   reconcileBeforeRequest = false
   // Active polling blocks retries, so a finite time is safe whatever the request returned.
@@ -940,6 +942,7 @@ watch(currentScopeKey, () => {
   cancelSubmission()
   expiredOrg = undefined
   unconfirmedReplacementFor = undefined
+  acceptedReplacementAt = undefined
   catalogRefreshPending = false
   reconcileBeforeRequest = false
   autoRefresh = undefined
