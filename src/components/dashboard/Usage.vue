@@ -272,7 +272,7 @@ function clearUsageCaches() {
 
 // Set when the user asked for the refresh (Reload button): the app list is
 // refetched too, so apps created elsewhere show up. Automatic refreshes keep it.
-let refreshAppCatalogAfterPoll = false
+let catalogRefreshPending = false
 
 function stopRefreshPolling() {
   pollController?.abort()
@@ -290,11 +290,8 @@ function stopRefreshPolling() {
 }
 
 async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean } = {}) {
-  // The intent belongs to this scope and survives retries until charts reload.
-  const refreshAppCatalog = options.refreshAppCatalog || refreshAppCatalogAfterPoll
-  refreshAppCatalogAfterPoll = false
   clearUsageCaches()
-  await reloadAllCharts({ refreshAppCatalog })
+  await reloadAllCharts(options)
 }
 
 async function readRefreshProgress(signal: AbortSignal) {
@@ -313,8 +310,11 @@ async function readRefreshProgress(signal: AbortSignal) {
   const scope = appState ?? orgState
   if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at))
     return 'pending'
-  if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at))
-    return 'expired'
+  if (!isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)) {
+    // App calculation and organization publication finish independently.
+    const appFinished = appState && isOrgCacheReadyForRefresh(appState.stats_updated_at, appState.stats_refresh_requested_at)
+    return appFinished ? 'pending' : 'expired'
+  }
 
   // Keep the pending timestamps until the organization can serve the charts.
   if (appState) {
@@ -392,7 +392,7 @@ function startRefreshPolling() {
   }, CHART_REFRESH_POLL_MS)
 }
 
-function trackRequestedRefresh(appId: string | undefined, requestedAt: string | null, refreshCatalog: boolean) {
+function trackRequestedRefresh(appId: string | undefined, requestedAt: string | null) {
   if (appId) {
     localAppStatsRefreshRequestedAt.value = requestedAt
     touchRefreshStateClock()
@@ -408,7 +408,6 @@ function trackRequestedRefresh(appId: string | undefined, requestedAt: string | 
     return false
 
   startRefreshPolling()
-  refreshAppCatalogAfterPoll ||= refreshCatalog
   return true
 }
 
@@ -422,7 +421,9 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     return false
 
   if (!auto) {
-    // A manual reload supersedes an outstanding automatic submission.
+    // If submission fails, read the status of any work the older request accepted.
+    reconcileBeforeRequest ||= !!autoRefresh
+    catalogRefreshPending = true
     refreshScopeGeneration++
     manualRequestPending = true
     autoRefresh = undefined
@@ -436,11 +437,12 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     if (disposed || generation !== refreshScopeGeneration)
       return false
 
+    reconcileBeforeRequest = false
     // Active polling blocks retries, so a finite time is safe whatever the request returned.
     if (auto)
       auto.retryAt = Date.now() + auto.delayMs
 
-    if (trackRequestedRefresh(appId, result.requested_at, !auto))
+    if (trackRequestedRefresh(appId, result.requested_at))
       return true
 
     if (auto) {
@@ -489,11 +491,16 @@ async function reloadAllCharts(options: { refreshAppCatalog?: boolean } = {}) {
   const orgId = effectiveOrganization.value?.gid
   const scopeKey = currentScopeKey.value
   const request = usageLoading.start()
+  const generation = refreshScopeGeneration
+  catalogRefreshPending ||= options.refreshAppCatalog === true
+  const forceCatalog = catalogRefreshPending
   try {
     await Promise.all([
       // Only an explicit refresh (?refresh=true, e.g. after creating an app)
       // refetches the app list; a usage stats refresh does not change it.
-      dashboardAppsStore.fetchApps(options.refreshAppCatalog === true).then(() => {
+      dashboardAppsStore.fetchApps(forceCatalog).then((loaded) => {
+        if (forceCatalog && loaded && generation === refreshScopeGeneration)
+          catalogRefreshPending = false
         if (!disposed && scopeKey === currentScopeKey.value)
           reloadTrigger.value++
       }),
@@ -873,7 +880,7 @@ watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
   manualRequestPending = false
-  refreshAppCatalogAfterPoll = false
+  catalogRefreshPending = false
   reconcileBeforeRequest = false
   autoRefresh = undefined
   stopRefreshPolling()

@@ -118,10 +118,10 @@ describe('global dashboard shared app loading', () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const store = useDashboardAppsStore()
-      await store.fetchApps()
+      expect(await store.fetchApps()).toBe(true)
       const previous = store.apps
       mocks.eq.mockResolvedValueOnce({ data: null, error: { message: 'Temporary failure' } })
-      await store.fetchApps(true)
+      expect(await store.fetchApps(true)).toBe(false)
 
       expect(store.apps).toBe(previous)
       expect(store.isLoaded).toBe(true)

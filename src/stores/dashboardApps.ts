@@ -20,7 +20,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
   const isLoading = ref(false)
   const isLoaded = ref(false)
   const currentOrgId = ref<string | null>(null)
-  let loadPromise: Promise<void> | null = null
+  let loadPromise: Promise<boolean> | null = null
   let loadGeneration = 0
 
   const appNames = computed(() => {
@@ -39,7 +39,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
 
     // Quick check: if already loaded for the SAME org and not forcing, return immediately
     if (!force && isLoaded.value && currentOrgId.value === targetOrgId) {
-      return
+      return true
     }
 
     try {
@@ -47,21 +47,21 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     }
     catch (error) {
       console.error('Error preparing organization data for apps fetch:', error)
-      return
+      return false
     }
     const orgId = organizationStore.currentOrganization?.gid
 
     if (!orgId) {
       reset()
       isLoaded.value = true
-      return
+      return false
     }
 
     if (currentOrgId.value === orgId && loadPromise)
       return loadPromise
 
     if (!force && isLoaded.value && currentOrgId.value === orgId)
-      return
+      return true
 
     // Reset if organization changed
     if (currentOrgId.value !== orgId) {
@@ -80,7 +80,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
       isLoaded.value = true
       const display = useDisplayStore()
       display.setAppNameResolver(appId => appNames.value[appId])
-      return
+      return true
     }
 
     isLoading.value = true
@@ -102,7 +102,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
         })
 
         if (!isCurrent())
-          return
+          return false
         if (error)
           throw error
 
@@ -110,17 +110,18 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
         isLoaded.value = true
         const display = useDisplayStore()
         display.setAppNameResolver(appId => appNames.value[appId])
+        return true
       }
       catch (error) {
-        if (!isCurrent())
-          return
-        console.error('Error fetching apps:', error)
+        if (isCurrent())
+          console.error('Error fetching apps:', error)
+        return false
       }
     })()
 
     loadPromise = request
     try {
-      await request
+      return await request
     }
     finally {
       if (loadPromise === request) {

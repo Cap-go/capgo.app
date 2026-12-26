@@ -88,7 +88,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-10-29T12:00:00Z'))
   mocks.plans.mockImplementation(() => new Promise(() => {}))
   mocks.updateDashboard.mockResolvedValue(undefined)
-  mocks.fetchApps.mockResolvedValue(undefined)
+  mocks.fetchApps.mockResolvedValue(true)
   mocks.query = {}
   container = document.createElement('div')
   window.history.replaceState({}, '', '/')
@@ -196,6 +196,58 @@ describe('independent global usage loading', () => {
     expect(mocks.fetchApps).toHaveBeenLastCalledWith(true)
     await vi.advanceTimersByTimeAsync(330_000)
     expect(mocks.fetchApps).toHaveBeenLastCalledWith(false)
+  })
+
+  it('retries a failed manual catalog fetch on the next chart reload', async () => {
+    mountUsage()
+    await flush()
+    mocks.fetchApps.mockResolvedValueOnce(false)
+    container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    await flush()
+    expect(mocks.fetchApps).toHaveBeenLastCalledWith(true)
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mocks.poll.mockImplementation(async () => ({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() }))
+    await vi.advanceTimersByTimeAsync(340_000)
+    expect(mocks.fetchApps.mock.calls.slice(-2)).toEqual([[true], [true]])
+    await vi.advanceTimersByTimeAsync(340_000)
+    expect(mocks.fetchApps).toHaveBeenLastCalledWith(false)
+  })
+
+  it('reads accepted automatic work after a competing manual request fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      const automatic = Promise.withResolvers<unknown>()
+      mocks.refresh.mockReturnValueOnce(automatic.promise).mockRejectedValue(new Error('Unavailable'))
+      mocks.poll.mockImplementation(async () => ({ stats_refresh_requested_at: '2026-10-29T12:15:00Z', stats_updated_at: new Date().toISOString() }))
+      mountUsage()
+      await flush()
+      container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+      await flush()
+      automatic.resolve({ requested_at: '2026-10-29T12:15:00Z' })
+      await vi.advanceTimersByTimeAsync(80_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      expect(mocks.poll).toHaveBeenCalledOnce()
+      expect(mocks.fetchApps).toHaveBeenCalledWith(true)
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('waits for organization publication without resubmitting completed app work', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const requested = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requested })
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: requested })
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockResolvedValueOnce({ stats_updated_at: '2026-10-29T12:00:00Z' })
+      .mockResolvedValue({ stats_updated_at: '2026-10-29T12:21:00Z' })
+    mountUsage(true, true, 'com.example.app')
+    await flush()
+    await vi.advanceTimersByTimeAsync(440_000)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(mocks.poll).toHaveBeenCalledTimes(3)
   })
 
   it('reloads completed work before requesting another refresh when recovered data is already stale', async () => {
