@@ -2,12 +2,14 @@
 import type { Database } from '~/types/database.types'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import SsoConfiguration from '~/components/organizations/SsoConfiguration.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
+import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
 import IconWarning from '~/icons/alert-triangle.svg?component'
 import IconCheck from '~/icons/check-circle.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
@@ -17,9 +19,11 @@ import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { organizationSecurityKey } from '~/services/organizationWatchKeys'
 import { checkPermissions } from '~/services/permissions'
 import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
+import { openSupport } from '~/services/support'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
+import { calculateModularAddonsQuote, getModularAddonByKey } from '~/utils/modularAddonsCatalog'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface MemberWithMfaStatus {
@@ -90,7 +94,100 @@ const maxApikeyExpirationDays = ref<number | '' | null>(null)
 
 // Current plan name for feature gating
 const currentPlanName = ref<string | null>(null)
-const isEnterprisePlan = computed(() => currentPlanName.value === 'Enterprise')
+// Organization currentPlanName was successfully loaded for; unset while loading or when plan lookup failed.
+const currentPlanOrgId = ref<string | null>(null)
+const hasLoadedPlanForSelectedOrg = computed(() => {
+  const orgId = currentOrganization.value?.gid
+  return Boolean(orgId) && currentPlanOrgId.value === orgId
+})
+const isEnterprisePlan = computed(() => hasLoadedPlanForSelectedOrg.value && currentPlanName.value === 'Enterprise')
+
+const {
+  canShowModularAddons,
+  flagsReady: modularFlagsReady,
+  variant: modularVariant,
+  variantSource: modularVariantSource,
+  trackExposure: trackModularExposure,
+  trackEnableRequested: trackModularEnableRequested,
+} = usePricingModularExperiment()
+const showSsoModularAddon = computed(() => {
+  return canShowModularAddons.value
+    && !hideExternalPurchaseFlows
+    && hasLoadedPlanForSelectedOrg.value
+    && !isEnterprisePlan.value
+})
+const ssoAddon = getModularAddonByKey('sso_rbac')
+const ssoAddonPriceLabel = computed(() => t('modular-addons-price-monthly', { amount: `$${ssoAddon.monthlyUsd.toLocaleString('en-US')}` }))
+const ssoAddonSummary = computed(() => t('modular-addons-selected-summary', {
+  addons: t(ssoAddon.nameKey),
+  total: ssoAddonPriceLabel.value,
+}))
+const ssoAddonSubmitting = ref(false)
+const ssoAddonRequested = ref(false)
+const ssoAddonError = ref(false)
+const showBillingAccessModal = ref(false)
+let ssoRequestGeneration = 0
+
+async function requestSsoModularAddon() {
+  const orgId = currentOrganization.value?.gid
+  if (!orgId || !showSsoModularAddon.value || ssoAddonSubmitting.value)
+    return
+
+  const generation = ssoRequestGeneration
+  const requestOrgId = orgId
+
+  ssoAddonSubmitting.value = true
+  ssoAddonError.value = false
+
+  try {
+    const result = await trackModularEnableRequested({
+      orgId: requestOrgId,
+      addons: ['sso_rbac'],
+      quote: calculateModularAddonsQuote(['sso_rbac'], 'month'),
+      billingInterval: 'month',
+      currentPlan: currentPlanName.value || 'none',
+      surface: 'security_sso_gate',
+    })
+
+    if (generation !== ssoRequestGeneration || currentOrganization.value?.gid !== requestOrgId)
+      return
+
+    if (result === 'delivered') {
+      ssoAddonRequested.value = true
+      ssoAddonError.value = false
+      toast.success(t('modular-addons-request-toast'), {
+        description: ssoAddonSummary.value,
+        action: {
+          label: t('modular-addons-chat-support'),
+          onClick: () => openSupport(),
+        },
+      })
+    }
+    else if (result === 'denied' || result === 'denied_unconfirmed') {
+      // An earlier attempt may have been recorded: keep its retry and support actions.
+      ssoAddonError.value = result === 'denied_unconfirmed'
+      showBillingAccessModal.value = true
+    }
+    else {
+      ssoAddonRequested.value = false
+      ssoAddonError.value = true
+      toast.error(t('modular-addons-request-error-toast'), {
+        action: {
+          label: t('retry'),
+          onClick: () => {
+            // The toast outlives the failure: a later retry may have already succeeded.
+            if (ssoAddonError.value && generation === ssoRequestGeneration)
+              void requestSsoModularAddon()
+          },
+        },
+      })
+    }
+  }
+  finally {
+    if (generation === ssoRequestGeneration)
+      ssoAddonSubmitting.value = false
+  }
+}
 
 const hasOrgPerm = computedAsync(async () => {
   const orgId = currentOrganization.value?.gid
@@ -274,16 +371,20 @@ async function fetchOrgMembers(orgId: string): Promise<OrgMembers | null> {
   return members ?? []
 }
 
+let latestLoad = 0
+
 async function loadData() {
   const orgId = currentOrganization.value?.gid
   if (!orgId)
     return
 
+  // Comparing organizations alone accepts an older load after A -> B -> A.
+  const load = ++latestLoad
   isLoading.value = true
 
   try {
     // Independent reads, sent together instead of one after another.
-    const [orgResult, planName, members] = await Promise.all([
+    const [orgResult, planResult, members] = await Promise.all([
       // Load current org's security settings
       capgo
         .from('orgs')
@@ -291,19 +392,26 @@ async function loadData() {
         .eq('id', orgId)
         .single(),
       // Load current plan name for feature gating
-      getCurrentPlanNameOrg(orgId).catch((planError) => {
-        console.error('Error loading plan name:', planError)
-        return null
-      }),
+      getCurrentPlanNameOrg(orgId).then(
+        planName => ({ ok: true as const, planName: planName ?? null }),
+        (planError) => {
+          console.error('Error loading plan name:', planError)
+          return { ok: false as const, planName: null }
+        },
+      ),
       fetchOrgMembers(orgId).catch((membersError) => {
         console.error('Error loading members:', membersError)
         return null
       }),
     ])
     const { data: orgData, error: orgError } = orgResult
-    // Another organization was selected meanwhile: its own load applies.
-    if (currentOrganization.value?.gid !== orgId)
+    // A newer load started or another organization was selected meanwhile: its own load applies.
+    if (load !== latestLoad || currentOrganization.value?.gid !== orgId)
       return
+
+    // Before the settings error below: the plan loaded, or failed to, on its own.
+    currentPlanName.value = planResult.ok ? planResult.planName : null
+    currentPlanOrgId.value = planResult.ok ? orgId : null
 
     if (orgError) {
       console.error('Error loading org settings:', orgError)
@@ -322,8 +430,6 @@ async function loadData() {
     // Load API key expiration policy settings
     loadApikeyPolicyFromOrg()
 
-    currentPlanName.value = planName
-
     // Members with their 2FA and password policy compliance status
     await Promise.all([
       loadMembersWithMfaStatus(members, orgId),
@@ -335,7 +441,9 @@ async function loadData() {
     toast.error(t('error-loading-settings'))
   }
   finally {
-    isLoading.value = false
+    // A superseded load must not end the loading state of the newer one.
+    if (load === latestLoad && (currentOrganization.value?.gid ?? orgId) === orgId)
+      isLoading.value = false
   }
 }
 
@@ -1029,9 +1137,44 @@ async function saveApikeyPolicy() {
   await organizationStore.fetchOrganizations()
 }
 
+// Toasts outlive the page: a late result or an old Retry must not act after leaving it.
+onBeforeUnmount(() => {
+  ssoRequestGeneration += 1
+})
+watch(() => currentOrganization.value?.gid, () => {
+  ssoRequestGeneration += 1
+  currentPlanName.value = null
+  currentPlanOrgId.value = null
+  ssoAddonSubmitting.value = false
+  ssoAddonRequested.value = false
+  ssoAddonError.value = false
+  showBillingAccessModal.value = false
+})
 // Reload when the organization or a security setting it carries changes, not
 // when the store swaps in a refreshed copy (logo load, unrelated settings save).
 watch(() => organizationSecurityKey(currentOrganization.value), loadData)
+watch(
+  [
+    () => currentOrganization.value?.gid,
+    currentPlanName,
+    hasLoadedPlanForSelectedOrg,
+    hasOrgPerm,
+    isLoading,
+    modularFlagsReady,
+    modularVariant,
+    modularVariantSource,
+  ],
+  ([orgId, planName, planLoaded, allowed, loading, flagsReady]) => {
+    if (hideExternalPurchaseFlows || loading || !planLoaded || !allowed || !flagsReady || !orgId || planName === 'Enterprise')
+      return
+    trackModularExposure({
+      orgId,
+      currentPlan: planName || 'none',
+      surface: 'security_sso_gate',
+    })
+  },
+  { immediate: true },
+)
 // loadData can run before the permission check resolves (members are skipped
 // then): load them once access is granted.
 watch(hasOrgPerm, (allowed, wasAllowed) => {
@@ -1433,22 +1576,71 @@ onMounted(async () => {
               <SsoConfiguration v-if="currentOrganization?.gid" :org-id="currentOrganization.gid" />
             </template>
 
-            <div v-else class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div class="min-w-0">
-                <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
-                  {{ t('sso-configuration') }}
-                </h2>
-                <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                  {{ t('sso-enterprise-upgrade-description') }}
-                </p>
+            <div v-else class="space-y-4">
+              <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0">
+                  <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                    {{ t('sso-configuration') }}
+                  </h2>
+                  <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                    {{ showSsoModularAddon ? t('modular-addons-security-sso-description') : t('sso-enterprise-upgrade-description') }}
+                  </p>
+                </div>
+                <a
+                  :href="resolveRouterHref(router, '/settings/organization/plans')"
+                  class="d-btn d-btn-primary d-btn-sm shrink-0"
+                  @click="handleNavigationClick($event, () => router.push('/settings/organization/plans'))"
+                >
+                  {{ t('sso-upgrade-to-enterprise') }}
+                </a>
               </div>
-              <a
-                :href="resolveRouterHref(router, '/settings/organization/plans')"
-                class="d-btn d-btn-primary d-btn-sm shrink-0"
-                @click="handleNavigationClick($event, () => router.push('/settings/organization/plans'))"
+
+              <div
+                v-if="showSsoModularAddon"
+                data-test="security-sso-modular-addon"
+                class="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-slate-900/50 sm:flex-row sm:items-center sm:justify-between"
               >
-                {{ t('sso-upgrade-to-enterprise') }}
-              </a>
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="d-badge d-badge-xs border-0 bg-blue-100 font-semibold text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
+                      {{ t('modular-addons-early-access-badge') }}
+                    </span>
+                    <p v-if="ssoAddonRequested" data-test="security-sso-modular-addon-requested" class="text-sm font-medium text-slate-900 dark:text-white">
+                      {{ ssoAddonSummary }}
+                    </p>
+                    <p v-else class="text-sm font-medium text-slate-900 dark:text-white">
+                      {{ t('modular-addons-security-sso-alt-prompt', { addon: t(ssoAddon.nameKey), price: ssoAddonPriceLabel }) }}
+                    </p>
+                  </div>
+                  <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                    {{ t(ssoAddon.descriptionKey) }}
+                  </p>
+                </div>
+                <!-- Toasts report the result; the next steps stay here as buttons. -->
+                <div class="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    v-if="ssoAddonRequested || ssoAddonError"
+                    type="button"
+                    data-test="security-sso-modular-addon-support"
+                    class="d-btn d-btn-sm d-btn-outline"
+                    @click="openSupport()"
+                  >
+                    {{ ssoAddonRequested ? t('modular-addons-chat-support') : t('contact-support') }}
+                  </button>
+                  <button
+                    v-if="!ssoAddonRequested"
+                    type="button"
+                    data-test="security-sso-modular-addon-cta"
+                    class="d-btn d-btn-sm gap-2"
+                    :class="ssoAddonError ? 'd-btn-primary' : 'd-btn-outline'"
+                    :disabled="ssoAddonSubmitting"
+                    @click="requestSsoModularAddon"
+                  >
+                    <Spinner v-if="ssoAddonSubmitting" inline class="size-4" />
+                    {{ ssoAddonError ? t('retry') : t('modular-addons-security-sso-cta', { price: ssoAddonPriceLabel }) }}
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
         </template>
@@ -1553,6 +1745,14 @@ onMounted(async () => {
         </p>
       </div>
     </Teleport>
+
+    <!-- Shown when a settings admin without billing access requests a paid add-on -->
+    <RbacPermissionOnlyModal
+      v-if="showBillingAccessModal"
+      :title="t('billing-access-required')"
+      permission="org.update_billing"
+      @close="showBillingAccessModal = false"
+    />
   </div>
 </template>
 

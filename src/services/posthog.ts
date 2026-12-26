@@ -383,12 +383,12 @@ export function posthogLoader(apiHost: string) {
 }
 
 type JsonPrimitive = string | number | boolean | null
-type PostHogProperties = Record<string, JsonPrimitive>
+type PostHogProperties = Record<string, JsonPrimitive | readonly string[]>
 
 export function pushEvent(nameEvent: string, apiHost: string, properties?: PostHogProperties): void {
   if (isLocal(apiHost))
     return
-  posthog.capture(nameEvent, properties)
+  globalThis.posthog?.capture?.(nameEvent, properties)
 }
 
 export function pushEventForUser(nameEvent: string, uuid: string, apiHost: string, properties?: PostHogProperties): void {

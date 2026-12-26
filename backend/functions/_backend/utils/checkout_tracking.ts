@@ -1,6 +1,8 @@
 import type { BentoTrackingPayload } from './tracking.ts'
 
 export const PLAN_CHECKOUT_STARTED_EVENT = 'Checkout Started'
+/** Console request to activate paid add-ons; staff act on it, so only billing managers may send it. */
+export const PRICING_ADDON_ENABLE_REQUESTED_EVENT = 'pricing_addon_enable_requested'
 
 export interface PlanCheckoutStartedBentoInput {
   event: string
