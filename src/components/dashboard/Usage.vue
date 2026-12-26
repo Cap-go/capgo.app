@@ -553,6 +553,16 @@ function acknowledgeSubmission(result: Awaited<ReturnType<typeof requestOrgChart
     auto.retryAt = Date.now() + auto.delayMs
 }
 
+function handleSubmissionFailure(error: unknown, controller: AbortController, auto?: AutoRefreshAttempt) {
+  if (controller.signal.aborted)
+    return
+  console.error('Error requesting chart refresh:', error)
+  if (submission?.controller === controller)
+    reconcileBeforeRequest = true
+  if (auto && auto === autoRefresh)
+    auto.retryAt = Date.now() + auto.delayMs
+}
+
 async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
@@ -587,13 +597,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
     return false
   }
   catch (error) {
-    if (controller.signal.aborted)
-      return false
-    console.error('Error requesting chart refresh:', error)
-    if (submission?.controller === controller)
-      reconcileBeforeRequest = true
-    if (auto && auto === autoRefresh)
-      auto.retryAt = Date.now() + auto.delayMs
+    handleSubmissionFailure(error, controller, auto)
     return false
   }
   finally {
