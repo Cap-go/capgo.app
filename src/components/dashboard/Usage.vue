@@ -572,15 +572,18 @@ function acknowledgeSubmission(result: Awaited<ReturnType<typeof requestOrgChart
     auto.retryAt = Date.now() + auto.delayMs
 }
 
+function reconcileFailedSubmission() {
+  if (!unconfirmedReplacementFor && !pendingPublication)
+    retryWithoutStatusAt = Date.now() + PUBLICATION_WAIT_MS
+  reconcileBeforeRequest = true
+}
+
 function handleSubmissionFailure(error: unknown, controller: AbortController, auto?: AutoRefreshAttempt) {
   if (controller.signal.aborted)
     return
   console.error('Error requesting chart refresh:', error)
-  if (submission?.controller === controller) {
-    if (!unconfirmedReplacementFor && !pendingPublication)
-      retryWithoutStatusAt = Date.now() + PUBLICATION_WAIT_MS
-    reconcileBeforeRequest = true
-  }
+  if (submission?.controller === controller)
+    reconcileFailedSubmission()
   if (auto && auto === autoRefresh)
     auto.retryAt = Date.now() + auto.delayMs
 }
@@ -1117,7 +1120,7 @@ onMounted(() => {
   refreshClockTimer = setInterval(() => {
     if (submission && Date.now() >= submission.deadline) {
       cancelSubmission()
-      reconcileBeforeRequest = true
+      reconcileFailedSubmission()
       autoRefresh = undefined
     }
     touchRefreshStateClock()

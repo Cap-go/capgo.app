@@ -798,12 +798,22 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['offline', 'billing', 'hung'])('bounds status-only outages after a failed submission (%s)', async (reason) => {
+  it.each([
+    ['rejected', 'offline'],
+    ['rejected', 'billing'],
+    ['rejected', 'hung'],
+    ['timed out', 'offline'],
+    ['timed out', 'billing'],
+    ['timed out', 'hung'],
+  ])('bounds status-only outages after a %s submission (%s)', async (submission, reason) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
-      mocks.refresh.mockRejectedValueOnce(new TypeError('Connection lost'))
-        .mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+      if (submission === 'timed out')
+        mocks.refresh.mockImplementationOnce(() => new Promise(() => {}))
+      else
+        mocks.refresh.mockRejectedValueOnce(new TypeError('Connection lost'))
+      mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
       if (reason === 'hung')
         mocks.poll.mockImplementation(() => new Promise(() => {}))
       else
