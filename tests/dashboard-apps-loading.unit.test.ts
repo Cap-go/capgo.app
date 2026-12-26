@@ -58,11 +58,11 @@ describe('global dashboard shared app loading', () => {
     }
   })
 
-  it('shares a fresh forced query after a pending ordinary load', async () => {
+  it.each([false, true])('shares a fresh query after an older read (forced: %s)', async (force) => {
     const first = Promise.withResolvers<unknown>()
     mocks.eq.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: [{ app_id: 'com.example.new', name: 'New' }], error: null })
     const store = useDashboardAppsStore()
-    const ordinary = store.fetchApps()
+    const ordinary = store.fetchApps(force)
     await vi.waitFor(() => expect(mocks.eq).toHaveBeenCalledOnce())
     const forced = [store.fetchApps(true), store.fetchApps(true)]
     await Promise.resolve()
@@ -82,13 +82,33 @@ describe('global dashboard shared app loading', () => {
       const ordinary = store.fetchApps()
       await vi.advanceTimersByTimeAsync(0)
       const forced = store.fetchApps(true)
-      await vi.advanceTimersByTimeAsync(310_000)
+      await vi.advanceTimersByTimeAsync(1_000)
       expect(mocks.eq).toHaveBeenCalledTimes(2)
       expect(await ordinary).toBe(false)
       expect(await forced).toBe(true)
       first.resolve({ data: [], error: null })
       await vi.advanceTimersByTimeAsync(0)
       expect(store.appIds).toEqual(['com.example.new'])
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('allows a progressing paginated catalog to exceed the chart timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const data = Array.from({ length: 1001 }, (_, i) => ({ app_id: String(i), name: null }))
+      mocks.eq.mockImplementation(async () => {
+        await new Promise(resolve => setTimeout(resolve, 160_000))
+        return { data, error: null }
+      })
+      const store = useDashboardAppsStore()
+      const result = store.fetchApps()
+      await vi.advanceTimersByTimeAsync(320_000)
+      expect(await result).toBe(true)
+      expect(store.apps).toHaveLength(1001)
       expect(vi.getTimerCount()).toBe(0)
     }
     finally {

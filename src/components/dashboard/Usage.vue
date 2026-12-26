@@ -134,6 +134,7 @@ interface AutoRefreshAttempt {
 let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
 let reconcileBeforeRequest = false
+let retryWithoutStatusAt: number | undefined
 let submission: { controller: AbortController, deadline: number } | undefined
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let pollDeadline: ReturnType<typeof setTimeout> | null = null
@@ -301,7 +302,7 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 // replacement only after another full timeout with no observed progress.
 let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
 let unconfirmedReplacementFor: string | undefined
-let pendingPublication: { requestedAt: string, recheckAt: number, publishedThrough?: number } | undefined
+let pendingPublication: { requestedAt: string, recheckAt: number, publishedThrough: number } | undefined
 
 function orgPublicationProgress(requestedAt: string | null, updatedAt: string | null) {
   if (!requestedAt)
@@ -339,25 +340,30 @@ function replacementProgress(orgState: OrgChartRefreshState) {
   // The server can commit a replacement even if its response was lost.
   if (unconfirmedReplacementFor && !observeReplacement(orgState.stats_refresh_requested_at))
     return 'pending'
-  // Another tab can advance the request timestamp without publishing our replacement.
-  if (pendingPublication) {
-    const { requestedAt, recheckAt } = pendingPublication
-    if (isOrgCacheReadyForRefresh(orgState.stats_updated_at, requestedAt)) {
-      pendingPublication = undefined
-      return 'published'
-    }
-    // A lost response can hide an intermediate request. Show each new
-    // publication once without dropping the later request we inferred.
-    const updated = parseDashboardRefreshTimestamp(orgState.stats_updated_at)
-    if (updated !== null && pendingPublication.publishedThrough !== undefined && updated > pendingPublication.publishedThrough) {
-      pendingPublication.publishedThrough = updated
-      return 'published'
-    }
-    // A positive queue count can reuse a job that never publishes. After
-    // the wait, require fresh evidence of stalled work before resubmitting.
-    if (Date.now() < recheckAt || !isOrgCacheReadyForRefresh(orgState.stats_refresh_requested_at, requestedAt))
-      return 'pending'
+  if (!pendingPublication)
+    return 'none'
+
+  const request = parseDashboardRefreshTimestamp(orgState.stats_refresh_requested_at)
+  const target = parseDashboardRefreshTimestamp(pendingPublication.requestedAt)
+  if (request !== null && target !== null && request > target && orgState.stats_refresh_requested_at) {
+    pendingPublication.requestedAt = orgState.stats_refresh_requested_at
+    pendingPublication.recheckAt = Date.now() + PUBLICATION_WAIT_MS
+    expiredOrg = undefined
   }
+  const { requestedAt, recheckAt, publishedThrough } = pendingPublication
+  if (isOrgCacheReadyForRefresh(orgState.stats_updated_at, requestedAt)) {
+    pendingPublication = undefined
+    return 'published'
+  }
+  if (!isOrgCacheReadyForRefresh(orgState.stats_refresh_requested_at, requestedAt))
+    return 'pending'
+  const updated = parseDashboardRefreshTimestamp(orgState.stats_updated_at)
+  if (updated !== null && updated > publishedThrough) {
+    pendingPublication.publishedThrough = updated
+    return 'published'
+  }
+  if (Date.now() < recheckAt)
+    return 'pending'
   return 'none'
 }
 
@@ -404,6 +410,7 @@ async function readRefreshProgress(signal: AbortSignal) {
   const orgState = await fetchOrgChartRefreshState(orgId, signal)
   if (signal.aborted)
     return false
+  retryWithoutStatusAt = undefined
   const progress = appState ? appRefreshProgress(appState, orgState) : orgRefreshProgress(orgState)
   if (progress !== 'ready' && progress !== 'partial')
     return progress
@@ -469,13 +476,14 @@ async function pollRefreshState(keepPolling = true) {
 
     // A billing denial cannot be resolved by polling the same refresh every ten seconds.
     if (error instanceof Error && 'code' in error && error.code === 'CAPGO402') {
+      retryWithoutStatusAt = undefined
       stopPollingForRetry()
       return
     }
     console.error('Error polling chart refresh state:', error)
     if (!keepPolling) {
       stopPollingForRetry()
-      return
+      return 'unavailable'
     }
   }
 
@@ -488,7 +496,12 @@ function openPollWindow() {
   stopRefreshPolling()
   isRefreshPolling.value = true
   pollController = new AbortController()
-  pollDeadline = setTimeout(stopPollingForRetry, CHART_REFRESH_TIMEOUT_MS)
+  pollDeadline = setTimeout(() => {
+    stopPollingForRetry()
+    // A hung status transport cannot return the normal outage result.
+    if (retryWithoutStatusAt !== undefined && Date.now() >= retryWithoutStatusAt)
+      reconcileBeforeRequest = false
+  }, CHART_REFRESH_TIMEOUT_MS)
 }
 
 function startRefreshPolling() {
@@ -543,10 +556,16 @@ function acknowledgeSubmission(result: Awaited<ReturnType<typeof requestOrgChart
     observeReplacement(result.requested_at)
   }
   else {
-    if (replacement)
-      pendingPublication = { requestedAt: result.requested_at ?? replacement.requestedAt, recheckAt: Date.now() + PUBLICATION_WAIT_MS }
+    if (replacement) {
+      pendingPublication = {
+        requestedAt: result.requested_at ?? replacement.requestedAt,
+        recheckAt: Date.now() + PUBLICATION_WAIT_MS,
+        publishedThrough: parseDashboardRefreshTimestamp(replacement.updatedAt) ?? 0,
+      }
+    }
     unconfirmedReplacementFor = undefined
   }
+  retryWithoutStatusAt = undefined
   reconcileBeforeRequest = false
   // Active polling blocks retries, so a finite time is safe whatever the request returned.
   if (auto)
@@ -557,8 +576,11 @@ function handleSubmissionFailure(error: unknown, controller: AbortController, au
   if (controller.signal.aborted)
     return
   console.error('Error requesting chart refresh:', error)
-  if (submission?.controller === controller)
+  if (submission?.controller === controller) {
+    if (!unconfirmedReplacementFor && !pendingPublication)
+      retryWithoutStatusAt = Date.now() + PUBLICATION_WAIT_MS
     reconcileBeforeRequest = true
+  }
   if (auto && auto === autoRefresh)
     auto.retryAt = Date.now() + auto.delayMs
 }
@@ -1022,6 +1044,7 @@ watch(currentScopeKey, () => {
   unconfirmedReplacementFor = undefined
   pendingPublication = undefined
   catalogRefreshPending = false
+  retryWithoutStatusAt = undefined
   reconcileBeforeRequest = false
   autoRefresh = undefined
   stopRefreshPolling()
@@ -1061,7 +1084,8 @@ watch(() => ({
     const progress = await pollRefreshState(false)
     if (autoRefresh !== attempt || disposed)
       return
-    if (progress === 'unrequested' || progress === 'retry-app') {
+    const outage = progress === 'unavailable' && retryWithoutStatusAt !== undefined && Date.now() >= retryWithoutStatusAt
+    if (progress === 'unrequested' || progress === 'retry-app' || outage) {
       expiredOrg = undefined
       await queueScopeRefresh(attempt)
     }

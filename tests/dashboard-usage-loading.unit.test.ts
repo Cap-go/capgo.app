@@ -458,7 +458,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it.each(['unchanged', 'accepted replacement', 'failed publication', 'later request', 'older status', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
+  it.each(['unchanged', 'accepted replacement', 'failed publication', 'late advance', 'intermediate result', 'later request', 'older status', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requestedAt = '2026-10-29T12:15:00Z'
     const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
@@ -471,7 +471,7 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(mocks.poll).toHaveBeenCalledTimes(3)
     const reloads = mocks.updateDashboard.mock.calls.length
-    const accepted = ['accepted replacement', 'failed publication', 'later request', 'older status'].includes(outcome)
+    const accepted = ['accepted replacement', 'failed publication', 'late advance', 'intermediate result', 'later request', 'older status'].includes(outcome)
     if (accepted) {
       mocks.refresh.mockImplementationOnce(async () => {
         const acceptedAt = new Date().toISOString()
@@ -502,6 +502,23 @@ describe('independent global usage loading', () => {
       await vi.advanceTimersByTimeAsync(40 * 60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+      if (outcome === 'late advance') {
+        state.stats_refresh_requested_at = new Date().toISOString()
+        await vi.advanceTimersByTimeAsync(50 * 60_000)
+        expect(mocks.refresh).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(40 * 60_000)
+        expect(mocks.refresh).toHaveBeenCalledTimes(3)
+        return
+      }
+      if (outcome === 'intermediate result') {
+        state.stats_updated_at = '2026-10-29T12:19:00Z'
+        await advanceToNextStatusRead()
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+        await advanceToNextStatusRead()
+        expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+        expect(mocks.refresh).toHaveBeenCalledTimes(2)
+        return
+      }
       if (outcome === 'failed publication') {
         const reads = mocks.poll.mock.calls.length
         await vi.advanceTimersByTimeAsync(20 * 60_000)
@@ -775,6 +792,28 @@ describe('independent global usage loading', () => {
       await vi.advanceTimersByTimeAsync(120_000)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
       expect(mocks.refresh).toHaveBeenCalledOnce()
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it.each(['offline', 'billing', 'hung'])('bounds status-only outages after a failed submission (%s)', async (reason) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      mocks.refresh.mockRejectedValueOnce(new TypeError('Connection lost'))
+        .mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+      if (reason === 'hung')
+        mocks.poll.mockImplementation(() => new Promise(() => {}))
+      else
+        mocks.poll.mockRejectedValue(reason === 'billing' ? Object.assign(new Error('Billing'), { code: 'CAPGO402' }) : new TypeError('Unavailable'))
+      mountUsage()
+      await flush()
+      await vi.advanceTimersByTimeAsync(50 * 60_000)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(35 * 60_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(reason === 'billing' ? 1 : 2)
     }
     finally {
       log.mockRestore()

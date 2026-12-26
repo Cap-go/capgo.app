@@ -21,7 +21,8 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
   const isLoading = ref(false)
   const isLoaded = ref(false)
   const currentOrgId = ref<string | null>(null)
-  let activeLoad: { promise: Promise<boolean>, forced: boolean } | null = null
+  let activeLoad: { promise: Promise<boolean>, controller: AbortController, started: number } | null = null
+  let querySequence = 0
   let loadGeneration = 0
 
   const appNames = computed(() => {
@@ -35,6 +36,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
   const appIds = computed(() => apps.value.map(app => app.app_id))
 
   async function fetchApps(force = false) {
+    const intent = querySequence
     const organizationStore = useOrganizationStore()
     const targetOrgId = organizationStore.currentOrganization?.gid
 
@@ -58,13 +60,13 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
       return false
     }
 
-    return loadCatalog(orgId, force)
+    return loadCatalog(orgId, force, intent)
   }
 
-  async function loadCatalog(orgId: string, force: boolean) {
+  async function loadCatalog(orgId: string, force: boolean, intent: number) {
     const organizationStore = useOrganizationStore()
     const previous = currentOrgId.value === orgId ? activeLoad : null
-    if (previous && (!force || previous.forced))
+    if (previous && (!force || previous.started > intent))
       return previous.promise
 
     if (!force && isLoaded.value && currentOrgId.value === orgId)
@@ -96,25 +98,32 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     const controller = new AbortController()
     const generation = loadGeneration
     const isCurrent = () => !controller.signal.aborted && generation === loadGeneration && organizationStore.currentOrganization?.gid === orgId
-    const request = (async () => {
-      // Publish the queued forced load before waiting so other callers join it.
+    const load = { controller, started: Number.POSITIVE_INFINITY, promise: Promise.resolve(false) }
+    load.promise = (async () => {
+      // A newer intent can share a queued query, never one already reading rows.
       if (previous) {
-        await previous.promise
+        const grace = setTimeout(() => previous.controller.abort(), 1000)
+        try {
+          await previous.promise
+        }
+        finally {
+          clearTimeout(grace)
+        }
         if (!isCurrent())
           return false
       }
-      // Bound the entire paginated read, including transports that ignore abort.
+      load.started = ++querySequence
       let timer: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<null>((resolve) => {
-        timer = setTimeout(() => {
-          controller.abort()
-          resolve(null)
-        }, CHART_REFRESH_TIMEOUT_MS)
+      const cancelled = new Promise<null>((resolve) => {
+        controller.signal.addEventListener('abort', () => resolve(null), { once: true })
       })
       try {
         const rows = readAllConsoleRows<{ app_id: string, name: string | null }>((from, to) => {
           if (!isCurrent())
             return Promise.resolve({ data: [], error: null })
+          // Limit inactivity per page so large catalogs can make progress.
+          clearTimeout(timer)
+          timer = setTimeout(() => controller.abort(), CHART_REFRESH_TIMEOUT_MS)
           return capgo
             .from('apps')
             .select('app_id, name')
@@ -124,7 +133,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
             .range(from, to)
         })
 
-        const result = await Promise.race([rows, timeout])
+        const result = await Promise.race([rows, cancelled])
         if (!result || !isCurrent())
           return false
         const { data, error } = result
@@ -147,12 +156,12 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
       }
     })()
 
-    activeLoad = { promise: request, forced: force }
+    activeLoad = load
     try {
-      return await request
+      return await load.promise
     }
     finally {
-      if (activeLoad?.promise === request) {
+      if (activeLoad === load) {
         isLoading.value = false
         activeLoad = null
       }
@@ -179,6 +188,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
 
   function reset() {
     loadGeneration += 1
+    activeLoad?.controller.abort()
     activeLoad = null
     apps.value = []
     isLoaded.value = false
