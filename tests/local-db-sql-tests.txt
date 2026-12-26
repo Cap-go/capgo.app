@@ -1,3 +1,4 @@
+tests/accept-invitation-rollback-postgres.test.ts
 tests/ai-onboarding-agent-postgres.test.ts
 tests/app-onboarding-builder-v4.db.test.ts
 tests/app-onboarding-double-intent.test.ts

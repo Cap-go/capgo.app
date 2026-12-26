@@ -7,7 +7,7 @@ import { isLeakedPasswordError, isWeakPasswordError, LEAKED_PASSWORD_MESSAGE } f
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
-import { cloudlog } from '../utils/logging.ts'
+import { cloudlog, serializeError } from '../utils/logging.ts'
 import { captureOrganizationInvitationPosthogEvent, sanitizeOrganizationInvitationFailureReason } from '../utils/organization_invitation_posthog.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
@@ -20,14 +20,18 @@ import { getEnv } from '../utils/utils.ts'
 import {
   acceptTmpUserInvitation,
   checkInvitedUserAdopted,
+  claimInvitedUserId,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
+  deleteRolledBackInvitedUser,
   deleteUserById,
   findTmpUserByMagicString,
   insertInvitedUser,
   insertInvitedUserLegacy,
   lockInvitedUserForRollback,
-  lockPendingInvitationForUser,
+  lockInvitedUserRollback,
+  lockPendingInvitation,
+  markInvitedUserRollbackPending,
 } from './auth_queries.generated.ts'
 import { orgById } from './identity_queries.ts'
 
@@ -104,44 +108,62 @@ async function lockRbacOrgsForInvitation(pg: PgClient, orgIds: string[]) {
   }
 }
 
+function logRollbackError(c: Context, step: string, userId: string, error: unknown) {
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: `accept_invitation rollback: ${step} failed`,
+    userId,
+    error: serializeError(error),
+  })
+}
+
 async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, invitation: InvitationRow) {
   // Best-effort rollback so users can retry the invite flow if something fails mid-way.
   // This request only owns the account while the invitation is still pending. The row is
   // locked like accept_tmp_user_invitation locks it, and a retry that adopted the account
   // has consumed it, so nothing is deleted once the invitation is gone, or once the
   // account belongs to another organization.
-  let owned = false
+  let leaseToken: string | null = null
   try {
-    owned = await withPgTransaction(pg, async (tx) => {
+    leaseToken = await withPgTransaction(pg, async (tx) => {
       await lockRbacOrgsForInvitation(tx, [invitation.org_id])
+      await lockInvitedUserRollback.run(tx, { userId })
       await lockInvitedUserForRollback.run(tx, { userId })
-      const pending = await lockPendingInvitationForUser.run(tx, {
+      const pending = await lockPendingInvitation.run(tx, {
         magicInviteString: invitation.invite_magic_string,
-        userId,
       })
       if (pending.length === 0)
-        return false
+        return null
       // A separate statement after the lock is held, so its snapshot includes an
       // acceptance that committed while this transaction waited for the lock.
       const { adopted } = await checkInvitedUserAdopted.run(tx, { userId })
       if (adopted)
-        return false
+        return null
+      // Persist a leased tombstone before committing so concurrent retries cannot
+      // adopt the GoTrue account in the window before it is deleted below.
+      const { mark_invited_user_rollback_pending: token } = await markInvitedUserRollbackPending.run(tx, { userId })
       await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
       await deleteOrgUsersForUser.run(tx, { userId })
       await deleteUserById.run(tx, { userId })
-      return true
+      return token
     })
   }
-  catch {}
-  if (!owned)
-    return
-  // DB row is gone before GoTrue cleanup; a concurrent retry may recreate auth
-  // until deleteUser finishes. checkInvitedUserAdopted prevents deleting adopted
-  // public.users rows when the invitation was consumed elsewhere.
-  try {
-    await gotrueAdmin(c).deleteUser(userId)
+  catch (error) {
+    logRollbackError(c, 'claim', userId, error)
   }
-  catch {}
+  if (!leaseToken)
+    return
+
+  // Not GoTrue's deleteUser: that runs outside our transaction, so a dashboard login could
+  // commit between a check here and the deletion. This checks and deletes under one row lock,
+  // and keeps the account if someone logged in since the rollback started.
+  const lease = { leaseToken, userId }
+  try {
+    await withPgTransaction(pg, tx => deleteRolledBackInvitedUser.run(tx, lease))
+  }
+  catch (error) {
+    logRollbackError(c, 'account deletion', userId, error)
+  }
 }
 
 async function insertUserRow(pg: PgClient, payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean }): Promise<UserRow> {
@@ -163,6 +185,27 @@ async function insertUserRow(pg: PgClient, payload: { id: string, email: string,
   return insertInvitedUserLegacy.run(pg, baseParams)
 }
 
+type EnsurePublicUserOutcome
+  = | { status: 'ready' }
+    | { status: 'rollback_in_progress' }
+
+async function tryEnsurePublicUserRowInTransaction(
+  pg: PgClient,
+  userId: string,
+  payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean },
+): Promise<EnsurePublicUserOutcome> {
+  return withPgTransaction(pg, async (tx) => {
+    const { lock_invited_user_rollback: rollbackState } = await lockInvitedUserRollback.run(tx, { userId })
+    if (rollbackState !== 'NONE')
+      return { status: 'rollback_in_progress' }
+    const existingRow = (await userById(userId).run(tx))[0] ?? null
+    if (existingRow)
+      return { status: 'ready' }
+    await insertUserRow(tx, payload)
+    return { status: 'ready' }
+  })
+}
+
 async function ensurePublicUserRowExists(
   c: Context,
   pg: PgClient,
@@ -170,17 +213,6 @@ async function ensurePublicUserRowExists(
   invitation: InvitationRow,
   optForNewsletters: boolean,
 ) {
-  let existingRow: { id: string } | null
-  try {
-    existingRow = (await userById(userId).run(pg))[0] ?? null
-  }
-  catch (existingError) {
-    return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing user row', { error: (existingError as Error).message })
-  }
-
-  if (existingRow)
-    return
-
   const insertPayload = {
     id: userId,
     email: invitation.email,
@@ -192,9 +224,10 @@ async function ensurePublicUserRowExists(
     created_via_invite: true,
   }
 
+  let outcome: EnsurePublicUserOutcome | null = null
   let insertError: { message: string } | null = null
   try {
-    await insertUserRow(pg, insertPayload)
+    outcome = await tryEnsurePublicUserRowInTransaction(pg, userId, insertPayload)
   }
   catch (error) {
     insertError = error as Error
@@ -218,7 +251,7 @@ async function ensurePublicUserRowExists(
     const { created_via_invite: _createdViaInvite, ...fallbackPayload } = insertPayload
     insertError = null
     try {
-      await insertUserRow(pg, fallbackPayload)
+      outcome = await tryEnsurePublicUserRowInTransaction(pg, userId, fallbackPayload)
     }
     catch (error) {
       insertError = error as Error
@@ -227,6 +260,12 @@ async function ensurePublicUserRowExists(
 
   if (insertError) {
     return quickError(500, 'failed_to_accept_invitation', 'Failed to create user row', { error: insertError.message })
+  }
+
+  if (outcome?.status === 'rollback_in_progress') {
+    return quickError(409, 'account_rollback_in_progress', 'Account setup is still being cleaned up, please retry', {
+      error: 'User rollback in progress',
+    })
   }
 }
 
@@ -262,6 +301,12 @@ async function ensureOrgMembership(
 
   if (status === 'OK')
     return
+
+  if (status === 'USER_ROLLBACK_IN_PROGRESS') {
+    return quickError(409, 'account_rollback_in_progress', 'Account setup is still being cleaned up, please retry', {
+      error: 'User rollback in progress',
+    })
+  }
 
   if (status === 'NO_INVITE') {
     return quickError(404, 'failed_to_accept_invitation', 'Invitation not found', { error: 'Invitation not found' })
@@ -428,12 +473,27 @@ app.post('/', async (c) => {
     const { password: _pwd, captchaToken: _cap, magic_invite_string: _magicInviteString2, ...bodyWithoutSecrets } = body
     cloudlog({ requestId: c.get('requestId'), context: 'accept_invitation validated body', body: bodyWithoutSecrets })
 
+    // Take the invitation's user ID and store a new one for the next attempt, so no two
+    // attempts ever create the same GoTrue ID. A rollback deletes by ID and can run late:
+    // reusing the ID would let it delete the account of a later, successful attempt.
+    // The ID must come from this write, as invitation.future_uuid can be a cached read.
+    let claimedUserId: string | undefined
+    try {
+      claimedUserId = (await claimInvitedUserId.run(pg, { magicInviteString: body.magic_invite_string }))?.user_id
+    }
+    catch (claimError) {
+      return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation claim user id', { error: (claimError as Error).message })
+    }
+    if (!claimedUserId)
+      return quickError(404, 'failed_to_accept_invitation', 'Invitation not found', { error: 'Invitation not found' })
+    telemetryUserId = claimedUserId
+
     // here the real magic happens
     const { data: user, error: userError } = await gotrueAdmin(c).createUser({
       email: invitation.email,
       password: body.password,
       email_confirm: true,
-      id: invitation.future_uuid,
+      id: claimedUserId,
     })
 
     if (userError || !user) {
