@@ -1,7 +1,7 @@
 import { effectiveBillingCurrency } from './billing_currency.ts'
-import type Stripe from 'stripe'
 import type { BillingDetails, BillingProfile, BillingTaxId } from '../../shared/billing-profile.ts'
 import type { InAppBillingContext } from './stripe_in_app.ts'
+import Stripe from 'stripe'
 import { z } from 'zod'
 import { BILLING_COUNTRIES, BILLING_TAX_ID_TYPES } from '../../shared/billing-profile.ts'
 import { simpleError } from './hono.ts'
@@ -70,8 +70,16 @@ export async function addBillingTaxId(ctx: InAppBillingContext, value: unknown):
   if (!result.success)
     throw simpleError('invalid_tax_id', 'Enter a supported tax ID type and value')
   // The customer-scoped API prevents access to another organization's tax IDs.
-  const taxId = await ctx.stripe.customers.createTaxId(ctx.customerId, result.data)
-  return toTaxId(taxId)
+  try {
+    const taxId = await ctx.stripe.customers.createTaxId(ctx.customerId, result.data)
+    return toTaxId(taxId)
+  }
+  catch (error) {
+    if (error instanceof Stripe.errors.StripeInvalidRequestError
+      && (error.code === 'tax_id_invalid' || error.param === 'value' || error.message === `Invalid value for ${result.data.type}.`))
+      throw simpleError('invalid_tax_id', 'Enter a supported tax ID type and value')
+    throw error
+  }
 }
 
 export async function removeBillingTaxId(ctx: InAppBillingContext, id: unknown) {
