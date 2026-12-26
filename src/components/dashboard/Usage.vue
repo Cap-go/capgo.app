@@ -394,6 +394,12 @@ async function readRefreshProgress(signal: AbortSignal) {
   if (progress !== 'ready')
     return progress
 
+  // A failed submission may have reached the server. Retry on this backoff
+  // tick only when status shows no request and the data is still stale.
+  const scope = appState ?? orgState
+  if (reconcileBeforeRequest && !scope.stats_refresh_requested_at && isChartDataStale(scope.stats_updated_at))
+    return 'unrequested'
+
   // Keep the pending timestamps until the organization can serve the charts.
   if (appState) {
     localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
@@ -568,6 +574,8 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
     if (controller.signal.aborted)
       return false
     console.error('Error requesting chart refresh:', error)
+    if (submission?.controller === controller)
+      reconcileBeforeRequest = true
     if (auto && auto === autoRefresh)
       auto.retryAt = Date.now() + auto.delayMs
     return false
@@ -1031,7 +1039,12 @@ watch(() => ({
     openPollWindow()
     const attempt = autoRefresh
     const progress = await pollRefreshState(false)
-    if (progress === 'retry-org' && expiredOrg && autoRefresh === attempt && !disposed) {
+    if (autoRefresh !== attempt || disposed)
+      return
+    if (progress === 'unrequested') {
+      await queueScopeRefresh(attempt)
+    }
+    else if (progress === 'retry-org' && expiredOrg) {
       // A lost response may hide accepted work. Start a fresh observation
       // window unless the server confirms it queued work.
       const replacement = expiredOrg

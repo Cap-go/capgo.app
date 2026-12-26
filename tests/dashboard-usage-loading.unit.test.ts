@@ -674,16 +674,42 @@ describe('independent global usage loading', () => {
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
   })
 
+  it('checks status before retrying a lost initial submission and reloads its publication', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      mocks.refresh.mockRejectedValue(new TypeError('Connection lost'))
+      const state = { stats_refresh_requested_at: new Date().toISOString(), stats_updated_at: '2026-10-29T12:00:00Z' }
+      mocks.poll.mockImplementation(async () => ({ ...state }))
+      mountUsage()
+      await flush()
+      const reloads = mocks.updateDashboard.mock.calls.length
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocks.poll).toHaveBeenCalledOnce()
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      state.stats_updated_at = new Date().toISOString()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
   it('caps automatic refresh backoff and stops retrying after success', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       mocks.refresh.mockRejectedValue(new TypeError('Failed to fetch'))
+      mocks.poll.mockResolvedValue({ stats_refresh_requested_at: null, stats_updated_at: '2026-10-29T12:00:00Z' })
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
       mountUsage()
       await flush()
       // The first five attempts happen at minutes 0, 1, 3, 7 and 15.
       await vi.advanceTimersByTimeAsync(22 * 60_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(5)
+      expect(mocks.poll).toHaveBeenCalledTimes(4)
+      mocks.poll.mockResolvedValueOnce({ stats_refresh_requested_at: null, stats_updated_at: '2026-10-29T12:00:00Z' })
       mocks.refresh.mockResolvedValue({ requested_at: null })
       mocks.poll.mockImplementation(async () => ({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() }))
       await vi.advanceTimersByTimeAsync(60_000)
@@ -728,6 +754,7 @@ describe('independent global usage loading', () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       mocks.refresh.mockRejectedValue(new TypeError('Failed to fetch'))
+      mocks.poll.mockResolvedValue({ stats_refresh_requested_at: null, stats_updated_at: '2026-10-29T12:00:00Z' })
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
       const org = useOrganizationStore(mountUsage())
       await flush()
