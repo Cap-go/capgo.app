@@ -458,6 +458,40 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it.each(['calculated', 'unfinished', 'multiple', 'mixed', 'published'])('checks queued work before repeating an organization refresh (%s)', async (outcome) => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    vi.setSystemTime(new Date(requestedAt))
+    const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
+    const ids = outcome === 'multiple' ? ['com.example.first', 'com.example.second'] : ['com.example.first']
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt, queued_count: ids.length, queued_app_ids: ids, skipped_count: outcome === 'mixed' ? 1 : 0 })
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockImplementation(async () => ({ ...state }))
+    mocks.appPoll.mockResolvedValue({
+      ...state,
+      owner_org: 'org-first',
+      stats_updated_at: outcome === 'unfinished' ? state.stats_updated_at : '2026-10-29T12:17:00Z',
+    })
+    mountUsage()
+    await flush()
+    await vi.advanceTimersByTimeAsync(680_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(outcome === 'unfinished' ? 2 : 1)
+    expect(mocks.appPoll).toHaveBeenCalledTimes(['multiple', 'mixed'].includes(outcome) ? 0 : 1)
+    if (outcome === 'unfinished')
+      return
+    if (outcome === 'published') {
+      const reloads = mocks.updateDashboard.mock.calls.length
+      state.stats_updated_at = new Date().toISOString()
+      await advanceToNextStatusRead()
+      expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      return
+    }
+    await vi.advanceTimersByTimeAsync(40 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(35 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['unchanged', 'accepted replacement', 'failed publication', 'late advance', 'intermediate result', 'later request', 'older status', 'new request', 'publication progress', 'published'])('bounds replacement work for an expired organization refresh (%s)', async (outcome) => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requestedAt = '2026-10-29T12:15:00Z'

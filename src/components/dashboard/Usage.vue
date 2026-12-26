@@ -301,6 +301,7 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 // An expired org request can still be waiting for publication. Allow one
 // replacement only after another full timeout with no observed progress.
 let expiredOrg: { requestedAt: string, updatedAt: string | null, retryAt: number } | undefined
+let queuedOrgWork: { requestedAt: string, appId?: string, fallbackAt: number } | undefined
 let unconfirmedReplacementFor: string | undefined
 let pendingPublication: { requestedAt: string, recheckAt: number, publishedThrough: number } | undefined
 
@@ -397,6 +398,39 @@ function orgRefreshProgress(org: OrgChartRefreshState) {
   return orgPublicationProgress(requestedAt, org.stats_updated_at)
 }
 
+async function checkOrgReplacement(orgId: string, signal: AbortSignal) {
+  const work = queuedOrgWork
+  const candidate = expiredOrg
+  if (!work || !candidate)
+    return 'retry-org'
+  const requested = parseDashboardRefreshTimestamp(candidate.requestedAt)
+  const tracked = parseDashboardRefreshTimestamp(work.requestedAt)
+  if (requested === null || tracked === null || requested < tracked)
+    return 'pending'
+  if (requested > tracked) {
+    queuedOrgWork = { requestedAt: candidate.requestedAt, fallbackAt: Date.now() + PUBLICATION_WAIT_MS }
+    return 'pending'
+  }
+  if (Date.now() >= work.fallbackAt)
+    return 'retry-org'
+
+  // Avoid a status request per app. Only a single, demonstrably unfinished
+  // calculation can justify an early retry of the whole organization.
+  if (!work.appId)
+    return 'pending'
+  const app = await fetchAppChartRefreshState(work.appId, signal)
+  if (signal.aborted || !isUnfinishedCalculation(app, orgId, work.requestedAt))
+    return 'pending'
+  return 'retry-org'
+}
+
+function isUnfinishedCalculation(app: AppChartRefreshState, orgId: string, requestedAt: string) {
+  return app.owner_org === orgId
+    && !isOrgCacheReadyForRefresh(app.stats_updated_at, requestedAt)
+    && isOrgCacheReadyForRefresh(app.stats_refresh_requested_at, requestedAt)
+    && !isChartRefreshInProgress(app.stats_refresh_requested_at, app.stats_updated_at)
+}
+
 async function readRefreshProgress(signal: AbortSignal) {
   const appId = props.appId
   const appState = appId ? await fetchAppChartRefreshState(appId, signal) : null
@@ -412,6 +446,8 @@ async function readRefreshProgress(signal: AbortSignal) {
     return false
   retryWithoutStatusAt = undefined
   const progress = appState ? appRefreshProgress(appState, orgState) : orgRefreshProgress(orgState)
+  if (progress === 'retry-org')
+    return checkOrgReplacement(orgId, signal)
   if (progress !== 'ready' && progress !== 'partial')
     return progress
 
@@ -428,6 +464,7 @@ async function readRefreshProgress(signal: AbortSignal) {
   }
 
   if (progress === 'ready') {
+    queuedOrgWork = undefined
     expiredOrg = undefined
     unconfirmedReplacementFor = undefined
   }
@@ -552,6 +589,13 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
 
 function acknowledgeSubmission(result: Awaited<ReturnType<typeof requestOrgChartRefresh>>, auto?: AutoRefreshAttempt, replacement?: typeof expiredOrg) {
   submission = undefined
+  if (!props.appId && result.requested_at && result.queued_app_ids?.length) {
+    queuedOrgWork = {
+      requestedAt: result.requested_at,
+      appId: result.queued_count === 1 && result.skipped_count === 0 ? result.queued_app_ids[0] : undefined,
+      fallbackAt: Date.now() + PUBLICATION_WAIT_MS,
+    }
+  }
   if (replacement && result.queued_count === 0) {
     observeReplacement(result.requested_at)
   }
@@ -1043,6 +1087,7 @@ watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
   cancelSubmission()
+  queuedOrgWork = undefined
   expiredOrg = undefined
   unconfirmedReplacementFor = undefined
   pendingPublication = undefined
