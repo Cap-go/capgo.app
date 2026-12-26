@@ -324,10 +324,12 @@ app.post('/permissions', middlewareKey(), versionedRoute<CliContext>({
     assertValidAppId(body.app_id)
     const scope = permissionScope(body)
     const permissions = [...new Set(body.permissions)]
+    // This route only reports permissions, so an evaluation failure must not
+    // read as "denied": the CLI would hide what the key is allowed to do.
     const allowed = await checkPermissionsBatch(c, permissions.map(permission => ({
       permission: permission as Permission,
       scope,
-    })))
+    })), { failOnEvaluationError: true })
     const entries = permissions.map((permission, idx) => [permission, allowed[idx]] as const)
     return c.json({ permissions: Object.fromEntries(entries) })
   },
