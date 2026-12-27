@@ -216,7 +216,9 @@ describe('cloudflare snippet edge answers per KV cohort', () => {
     expect(cache.match).toHaveBeenCalledTimes(1)
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
 
-    // On /stats (no IP limit lookup), partial-KV canary still reads both entries and hits in 2 lookups.
+    // On /stats (no IP limit lookup), partial-KV canary reads both keys and hits via the
+    // fill-free 2-lookup path within 3 subrequests (teaching a KV stats fill exceeds budget,
+    // so no /edge-v4-kv/ stats entry is written).
     // Use action: 'set' on the teaching calls so entry.miss sampling never bypasses the worker.
     const dbStatsFill = fillHeader({ ks: 5000, e: 'stats', actions: ['install'] })
     const kvStatsFill = fillHeader({ v: 4, kv: true, ks: 5000, e: 'stats', actions: ['install'], tags: 'capgo-updates-com.edge.app,capgo-plugin-state-com.edge.app' })
@@ -225,6 +227,7 @@ describe('cloudflare snippet edge answers per KV cohort', () => {
     const statsFetch = workerAnswer(kvStatsFill, true)
     installFetch(statsFetch)
     await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE, action: 'set' })))
+    expect([...cache.store.keys()].some(key => key.includes('/edge-v4-kv/') && key.includes('/stats/'))).toBe(false)
     cache.match.mockClear()
     cache.put.mockClear()
     statsFetch.mockClear()
@@ -744,14 +747,37 @@ describe('cloudflare snippet edge answers', () => {
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
     expect(cache.put).not.toHaveBeenCalled()
 
-    failPrimary = false
+    // Immediately send a matching /updates request from the same IP while primary is still down:
+    // the in-isolate IP limit prevents serving the cached edge answer, the in-isolate circuit
+    // skips the unhealthy primary, and the spare subrequest persists the marker to Cache API.
     cache.match.mockClear()
     cache.put.mockClear()
     fetchMock.mockClear()
-    const direct = await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '0.0.1' })))
-    expect(direct.status).toBe(429)
+    const matchingAfterFailover = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(matchingAfterFailover.status).toBe(429)
+    expect(matchingAfterFailover.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.na.capgo.app'])
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
     expect([...cache.store.keys()].some(key => key.includes('/edge-ip-limit-v1/'))).toBe(true)
+
+    // A second isolate sharing cache.store (empty in-isolate WeakMap state) honors the persisted marker.
+    failPrimary = false
+    const keyOf = (key: RequestInfo | URL) => key instanceof Request ? key.url : new URL(String(key)).href
+    const secondIsolateCache = {
+      store: cache.store,
+      match: vi.fn(async (key: RequestInfo | URL) => cache.store.get(keyOf(key))?.clone()),
+      put: vi.fn(async (key: RequestInfo | URL, response: Response) => {
+        cache.store.set(keyOf(key), response.clone())
+      }),
+      delete: vi.fn(async (key: RequestInfo | URL) => cache.store.delete(keyOf(key))),
+    }
+    vi.stubGlobal('caches', { default: secondIsolateCache })
+    fetchMock.mockClear()
+    const fromSecondIsolate = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(fromSecondIsolate.status).toBe(429)
+    expect(fromSecondIsolate.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(subrequests(secondIsolateCache, fetchMock)).toBeLessThanOrEqual(3)
   })
 
   it('fails over within 3 subrequests and reaches the third worker when no edge entry is read', async () => {
@@ -763,9 +789,9 @@ describe('cloudflare snippet edge answers', () => {
     expect(allFail.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.hk.capgo.app', 'https://plugin.jp.capgo.app'])
     expect(subrequests(cache, allFail)).toBeLessThanOrEqual(3)
 
-    // Non-cacheable request (defaultChannel too long -> edgeKey is null): reaches the third worker in 3 subrequests.
-    cache.match.mockClear()
-    cache.put.mockClear()
+    // Non-cacheable request on a cold isolate (defaultChannel too long -> edgeKey is null): reaches the third worker in 3 subrequests.
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
     const thirdOk = vi.fn(async (url: unknown) => new URL(String(url)).origin === 'https://plugin.as.capgo.app'
       ? noNewWithFill()
       : new Response('upstream error', { status: 500 }))
@@ -774,6 +800,39 @@ describe('cloudflare snippet edge answers', () => {
     expect(response.status).toBe(200)
     expect(thirdOk.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.hk.capgo.app', 'https://plugin.jp.capgo.app', 'https://plugin.as.capgo.app'])
     expect(subrequests(cache, thirdOk)).toBeLessThanOrEqual(3)
+  })
+
+  it('skips an unhealthy primary on subsequent cacheable requests via the in-isolate circuit breaker and probes again after reset', async () => {
+    let euHealthy = false
+    const fetchMock = vi.fn(async (url: unknown) => {
+      if (!euHealthy && new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
+        return new Response('upstream error', { status: 502 })
+      return noNewWithFill()
+    })
+    installFetch(fetchMock)
+
+    const first = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
+    expect(first.status).toBe(200)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
+
+    cache.match.mockClear()
+    cache.put.mockClear()
+    fetchMock.mockClear()
+    const second = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
+    expect(second.status).toBe(200)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.na.capgo.app'])
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(2)
+
+    vi.advanceTimersByTime(5 * 60 * 1000)
+    euHealthy = true
+    cache.match.mockClear()
+    cache.put.mockClear()
+    fetchMock.mockClear()
+    const third = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
+    expect(third.status).toBe(200)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app'])
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
   })
 
   it('answers only the paths Logpush ships', async () => {
@@ -1562,7 +1621,8 @@ describe('cloudflare snippet on a regional worker host', () => {
     expect(seen[0].url).toBe(request.url)
     expect(seen[0].headers.get('x-capgo-snippet-forward')).toBe('1')
 
-    // Cacheable request (edgeKey lookup spends 1): 2 worker fails exhaust the 3-subrequest budget -> 503.
+    // Cacheable request on a cold isolate (edgeKey lookup spends 1): 2 worker fails exhaust the 3-subrequest budget -> 503.
+    vi.stubGlobal('caches', { default: buildCache() })
     const cacheable = new Request('https://plugin.eu.capgo.app/channel_self?app_id=com.edge.app&device_id=x', { method: 'GET' })
     Object.defineProperty(cacheable, 'cf', { value: { colo: 'CDG', asn: 3215 } })
     expect((await snippet.fetch(cacheable)).status).toBe(503)
@@ -2032,18 +2092,43 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
   })
 
   it('rejects legacy of.ro/of.ob fills and never writes v9 offer entries under 3 subrequests', async () => {
+    const edgeKey = `https://plugin.capgo.app/__internal__/edge-v4/${encodeURIComponent(APP_ID)}/updates/POST/ios/production`
+
+    // Control: valid pre-seeded v9 fill passes isOfferRule and answers up-to-date requests at the edge.
+    const validFill = JSON.parse(decodeURIComponent(offerFill()))
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+    await cache.put(edgeKey, new Response(JSON.stringify({ fill: { ...validFill, exp: Date.now() + 60_000 } }), {
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60', 'X-Edge-Kind': 'answers' },
+    }))
+    const controlWorker = offerWorker()
+    installFetch(controlWorker)
+    const control = await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '2.0.0' })))
+    expect(control.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(controlWorker).not.toHaveBeenCalled()
+
+    // Legacy of.ro and of.ob fields must be rejected by isOfferRule even when pre-seeded at edgeKey.
     for (const badOf of [
       { ro: { rid: 'rollout-1', rvid: 201, rver: '2.1.0', pct: 5000, sel: false } },
       { ob: true },
     ]) {
       cache = buildCache()
       vi.stubGlobal('caches', { default: cache })
+      const legacyFill = JSON.parse(decodeURIComponent(offerFill({}, badOf)))
+      await cache.put(edgeKey, new Response(JSON.stringify({ fill: { ...legacyFill, exp: Date.now() + 60_000 } }), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60', 'X-Edge-Kind': 'answers' },
+      }))
+      cache.put.mockClear()
       const legacyWorker = offerWorker(
         { version: '2.0.0', url: 'https://cdn.example.com/2.0.0.zip', session_key: '', checksum: 'sum200' },
         offerFill({}, badOf),
       )
       installFetch(legacyWorker)
-      await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '1.0.0', version_build: '1.0.0' })))
+      const first = await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '2.0.0' })))
+      expect(first.headers.get('X-Capgo-Edge')).toBeNull()
+      expect(legacyWorker).toHaveBeenCalledTimes(1)
+      expect(cache.put).not.toHaveBeenCalled()
+
       const second = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: '1.0.0', version_build: '1.0.0' })))
       expect(second.headers.get('X-Capgo-Edge')).toBeNull()
       expect(legacyWorker).toHaveBeenCalledTimes(2)

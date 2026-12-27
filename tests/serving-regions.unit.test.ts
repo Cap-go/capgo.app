@@ -708,5 +708,15 @@ describe('snippet serving policy from its edge entries', () => {
       epoch ? 'https://plugin.hk.capgo.app/updates' : 'https://plugin.eu.capgo.app/updates',
     ])
     expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
+
+    // Subsequent request in the same isolate skips the unhealthy primary via the in-isolate circuit breaker.
+    fetcher.mockClear()
+    cache.match.mockClear()
+    cache.put.mockClear()
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      epoch ? 'https://plugin.hk.capgo.app/updates' : 'https://plugin.eu.capgo.app/updates',
+    ])
+    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
   })
 })

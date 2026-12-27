@@ -308,6 +308,82 @@ function onPremBatchAnswer(cached, events) {
 // Endpoints that should be checked for on-prem caching
 const ONPREM_CACHEABLE_ENDPOINTS = ['/updates', '/stats', '/channel_self']
 
+// Bounded in-isolate state (0 subrequests) keyed per Cache instance so Cloudflare
+// isolates share it across requests while each test's fresh Cache stays isolated.
+const MAX_LOCAL_CIRCUITS = 128
+const MAX_LOCAL_IP_LIMITS = 512
+const localStates = new WeakMap()
+let fallbackLocalState = null
+
+function getLocalState() {
+  const cacheObj = typeof caches === 'undefined' ? null : caches?.default
+  if (cacheObj && (typeof cacheObj === 'object' || typeof cacheObj === 'function')) {
+    let state = localStates.get(cacheObj)
+    if (!state) {
+      state = { circuits: new Map(), ipLimits: new Map() }
+      localStates.set(cacheObj, state)
+    }
+    return state
+  }
+  if (!fallbackLocalState)
+    fallbackLocalState = { circuits: new Map(), ipLimits: new Map() }
+  return fallbackLocalState
+}
+
+function setBounded(map, key, value, maxSize) {
+  if (map.has(key))
+    map.delete(key)
+  else if (map.size >= maxSize)
+    map.delete(map.keys().next().value)
+  map.set(key, value)
+}
+
+function localCircuitKey(hostname, colo, workerUrl) {
+  return `${cacheHost(hostname)}|${colo ?? ''}|${workerUrl}`
+}
+
+function isLocalCircuitOpen(hostname, colo, workerUrl) {
+  const { circuits } = getLocalState()
+  const key = localCircuitKey(hostname, colo, workerUrl)
+  const unhealthyAt = circuits.get(key)
+  if (unhealthyAt === undefined)
+    return false
+  if (Date.now() - unhealthyAt >= CIRCUIT_RESET_MS) {
+    circuits.delete(key)
+    return false
+  }
+  return true
+}
+
+function markLocalCircuitOpen(hostname, colo, workerUrl) {
+  setBounded(getLocalState().circuits, localCircuitKey(hostname, colo, workerUrl), Date.now(), MAX_LOCAL_CIRCUITS)
+}
+
+function clearLocalCircuit(hostname, colo, workerUrl) {
+  getLocalState().circuits.delete(localCircuitKey(hostname, colo, workerUrl))
+}
+
+function localIpLimitKey(hostname, ip) {
+  return `${cacheHost(hostname)}|${ip}`
+}
+
+function rememberLocalIpLimit(hostname, ip, resetAtMs) {
+  setBounded(getLocalState().ipLimits, localIpLimitKey(hostname, ip), resetAtMs, MAX_LOCAL_IP_LIMITS)
+}
+
+function isLocalIpLimited(hostname, ip) {
+  const { ipLimits } = getLocalState()
+  const key = localIpLimitKey(hostname, ip)
+  const resetAtMs = ipLimits.get(key)
+  if (resetAtMs === undefined)
+    return false
+  if (Date.now() >= resetAtMs) {
+    ipLimits.delete(key)
+    return false
+  }
+  return true
+}
+
 async function markUnhealthy(budget, hostname, colo, workerUrl) {
   const response = new Response(JSON.stringify({ unhealthyAt: Date.now() }), {
     headers: {
@@ -1005,12 +1081,14 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     if (!isLiveEdgeFill(fill, appId, body?.device_id))
       return null
     const ip = request.headers.get('cf-connecting-ip')
+    if (!ip || isLocalIpLimited(url.hostname, ip))
+      return null
     if (fill.v === 9) {
       if (!isOfferRule(fill.of, fill.n, fill.k))
         return null
       if (isAnswerableUpdatesBody(body, appId, fill)) {
         const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.n })
-        if (!ip || !statHeader || !canSpend(budget, 1, 1))
+        if (!statHeader || !canSpend(budget, 1, 1))
           return null
         if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
           return null
@@ -1019,7 +1097,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
       if (!doc.edgeKey || !isAnswerableOfferBody(body, appId, fill))
         return null
       const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.of.ver, k: 'offer', ci: fill.of.chId, cn: fill.of.chName })
-      if (!ip || !statHeader || !canSpend(budget, 2, 1))
+      if (!statHeader || !canSpend(budget, 2, 1))
         return null
       if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
         return null
@@ -1033,7 +1111,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     if (!isStr(fill.r) || !isAnswerableUpdatesBody(body, appId, fill))
       return null
     const statHeader = edgeStatHeader(fill.bl !== undefined ? { e: 'updates', b: rawBody, n: fill.n, a: fill.bl.a } : { e: 'updates', b: rawBody, n: fill.n })
-    if (!ip || !statHeader || !canSpend(budget, 1, 1))
+    if (!statHeader || !canSpend(budget, 1, 1))
       return null
     if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
       return null
@@ -1130,6 +1208,9 @@ async function storeEdgeFill(budget, edgeKey, appId, endpoint, fill, responseTex
 async function storeIpLimit(budget, hostname, ip, resetAtSec) {
   const ttl = Math.min(3600, resetAtSec - Math.floor(Date.now() / 1000))
   if (!ip || !Number.isFinite(ttl) || ttl <= 0)
+    return
+  rememberLocalIpLimit(hostname, ip, Date.now() + ttl * 1000)
+  if (!canSpend(budget))
     return
   await cachePut(budget, getIpLimitCacheKey(hostname, ip), new Response('1', {
     headers: { [CC]: `public, max-age=${ttl}` },
@@ -1255,7 +1336,7 @@ async function handleEdgeHints(budget, response, request, ctx) {
   headers.delete(EDGE_IP_LIMIT_HEADER)
   headers.delete(EDGE_INVALID_HEADER)
 
-  if (ipLimitHeader && canSpend(budget))
+  if (ipLimitHeader)
     await storeIpLimit(budget, ctx.hostname, request.headers.get('cf-connecting-ip'), Number.parseInt(ipLimitHeader, 10))
 
   const invalidResponse = await maybeStoreInvalidHint(budget, response, headers, invalidHeader, ctx)
@@ -1412,8 +1493,14 @@ export default {
       const fetchesLeft = fallbackUrls.length - index
       // A restricted app's only allowed worker has no fallback to skip to; keep
       // the spare subrequest so a newer policy generation can still be stored.
+      const canSkipWorker = !servingRegions || fetchesLeft > 1
+      if (canSkipWorker && isLocalCircuitOpen(hostname, colo, workerUrl)) {
+        fallbackFailure = true
+        console.log(`Skipping ${workerUrl} (circuit open for ${colo})`)
+        continue
+      }
       const retryHintReserve = index > 0 ? hintReserve : 0
-      const circuit = (!servingRegions || fetchesLeft > 1) && canSpend(budget, 1, fetchesLeft + retryHintReserve + fallbackReserve)
+      const circuit = canSkipWorker && canSpend(budget, 1, fetchesLeft + retryHintReserve + fallbackReserve)
         ? await readCircuit(budget, hostname, colo, workerUrl)
         : { healthy: true, hasEntry: false }
       // Skip unhealthy workers (circuit is open)
@@ -1459,12 +1546,14 @@ export default {
         if (response.status >= 500) {
           fallbackFailure = true
           console.log(`${workerUrl} returned ${response.status}, marking unhealthy`)
+          markLocalCircuitOpen(hostname, colo, workerUrl)
           if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
             await markUnhealthy(budget, hostname, colo, workerUrl)
           continue // try fallback
         }
 
         // Success (2xx, 3xx, 4xx) - worker is healthy
+        clearLocalCircuit(hostname, colo, workerUrl)
         if (circuit.hasEntry && canSpend(budget, 1, hintReserve + fallbackReserve))
           await cacheDelete(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl))
         console.log(`Request served by ${workerUrl}`)
@@ -1537,6 +1626,7 @@ export default {
         // Network failure or timeout - mark unhealthy
         fallbackFailure = true
         console.log(`${workerUrl} failed: ${error.message}, marking unhealthy`)
+        markLocalCircuitOpen(hostname, colo, workerUrl)
         if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
           await markUnhealthy(budget, hostname, colo, workerUrl)
         // continue to next fallback
