@@ -12,6 +12,7 @@ import {
   USER_EMAIL,
   USER_EMAIL_NONMEMBER,
   USER_ID,
+  USER_ID_NONMEMBER,
   USER_PASSWORD,
   USER_PASSWORD_NONMEMBER,
 } from './test-utils.ts'
@@ -271,6 +272,29 @@ describe('chart refresh RPCs', () => {
       .maybeSingle()
     expect(unauthorizedError).toBeNull()
     expect(unauthorizedState).toBeNull()
+  })
+
+  it('exposes only published app timestamps to an app-only reader', async () => {
+    const read = () => unauthorizedClient.rpc('get_app_chart_publication', { p_app_id: staleAppId }).maybeSingle().throwOnError()
+    expect((await read()).data).toBeNull()
+    await executeSQL(`INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+      SELECT public.rbac_principal_user(), $1, r.id, public.rbac_scope_app(), a.owner_org, a.id, $2, 'Chart reader test', true
+      FROM public.apps a CROSS JOIN public.roles r
+      WHERE a.app_id = $3 AND r.name = 'app_reader' AND r.scope_type = public.rbac_scope_app()`, [USER_ID_NONMEMBER, USER_ID, staleAppId])
+    try {
+      const org = await unauthorizedClient.rpc('get_org_stats_refresh_state', { p_org_id: orgId }).maybeSingle().throwOnError()
+      expect(org.data).toBeNull()
+      await executeSQL(`UPDATE public.app_stats_refresh_state SET stats_refresh_requested_at = '2026-01-01 10:01', stats_updated_at = '2026-01-01 10:02' WHERE app_id = $1`, [staleAppId])
+      expect((await read()).data).toEqual({ published_through: null })
+      await executeSQL(`UPDATE public.org_stats_refresh_state SET stats_updated_at = '2026-01-01 10:05' WHERE org_id = $1`, [orgId])
+      const published = (await read()).data?.published_through
+      expect(published).toMatch(/^2026-01-01[T ]10:02:00/)
+      const [grant] = await executeSQL<{ allowed: boolean }>(`SELECT pg_catalog.has_function_privilege('anon', 'public.get_app_chart_publication(character varying)', 'EXECUTE') AS allowed`)
+      expect(grant.allowed).toBe(false)
+    }
+    finally {
+      await executeSQL('DELETE FROM public.role_bindings WHERE org_id = $1 AND principal_id = $2', [orgId, USER_ID_NONMEMBER])
+    }
   })
 
   it('request_app_chart_refresh queues once when stale and rejects users without access', async () => {

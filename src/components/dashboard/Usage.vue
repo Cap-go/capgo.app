@@ -118,6 +118,7 @@ const main = useMainStore()
 const organizationStore = useOrganizationStore()
 const dashboardAppsStore = useDashboardAppsStore()
 const dialogStore = useDialogV2Store()
+let appOnlyRefresh = false
 const localOrgStatsUpdatedAt = ref<string | null>(null)
 const localOrgStatsRefreshRequestedAt = ref<string | null>(null)
 const localAppStatsUpdatedAt = ref<string | null>(props.appStatsUpdatedAt ?? null)
@@ -451,6 +452,10 @@ async function readRefreshProgress(signal: AbortSignal) {
     return false
   if (appState) {
     const decision = appSubmissionState(appState)
+    // An expired request supersedes the older calculation whose publication
+    // we were waiting for. Keep the displayed timestamp until it publishes.
+    if (decision === 'expired' && isOrgCacheReadyForRefresh(appState.stats_refresh_requested_at, localAppStatsRefreshRequestedAt.value))
+      localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at
     if (decision)
       return decision
   }
@@ -459,7 +464,7 @@ async function readRefreshProgress(signal: AbortSignal) {
     stopRefreshPolling()
     return false
   }
-  const orgState = await fetchOrgChartRefreshState(orgId, signal)
+  const orgState = await fetchOrgChartRefreshState(orgId, signal, appId)
   if (signal.aborted)
     return false
   retryWithoutStatusAt = undefined
@@ -486,7 +491,11 @@ async function readRefreshProgress(signal: AbortSignal) {
     expiredOrg = undefined
     unconfirmedReplacementFor = undefined
   }
-  syncLocalOrgRefreshState(orgState)
+  appOnlyRefresh = !!orgState.appOnly
+  if (appOnlyRefresh)
+    localOrgStatsUpdatedAt.value = orgState.stats_updated_at
+  else
+    syncLocalOrgRefreshState(orgState)
   return progress
 }
 
@@ -718,6 +727,11 @@ async function reloadAllCharts(options: { refreshAppCatalog?: boolean } = {}) {
 
   const orgId = effectiveOrganization.value?.gid
   const scopeKey = currentScopeKey.value
+  if (props.appId && appOnlyRefresh) {
+    reloadTrigger.value++
+    await loadData(true)
+    return
+  }
   const request = usageLoading.start()
   const generation = refreshScopeGeneration
   if (options.refreshAppCatalog)
@@ -792,7 +806,7 @@ const storageLimits = computed(() => {
 async function getAppStats(rangeStart: Date, rangeEnd: Date) {
   if (props.appId) {
     const cached = main.dashboardOrgId === effectiveOrganization.value?.gid ? main.filterDashboard(props.appId) : []
-    if (!needsForceRefresh.value && cached.length > 0) {
+    if (!appOnlyRefresh && !needsForceRefresh.value && cached.length > 0) {
       return {
         global: cached,
         byApp: {},
@@ -1109,6 +1123,7 @@ watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
   cancelSubmission()
+  appOnlyRefresh = false
   queuedOrgWork = undefined
   expiredOrg = undefined
   unconfirmedReplacementFor = undefined

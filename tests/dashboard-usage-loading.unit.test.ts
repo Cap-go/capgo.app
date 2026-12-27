@@ -12,7 +12,7 @@ import { useOrganizationStore } from '../src/stores/organization'
 
 const mocks = vi.hoisted(() => {
   const query: Record<string, string> = {}
-  return { appPoll: vi.fn(), poll: vi.fn(), refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
+  return { appStats: vi.fn(), appPoll: vi.fn(), poll: vi.fn(), refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
 })
 vi.mock('~/stores/main', () => ({
   useMainStore: defineStore('usage-loading-main', {
@@ -56,7 +56,7 @@ vi.mock('~/services/dashboardRefresh', async (importOriginal) => ({
   requestOrgChartRefresh: (orgId: string) => mocks.refresh(orgId),
 }))
 vi.mock('~/services/console', () => ({ getPlans: () => mocks.plans() }))
-vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: vi.fn() }))
+vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: mocks.appStats }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: mocks.query }), useRouter: () => ({ replace: mocks.replace }) }))
 vi.mock('../src/components/dashboard/UsageCard.vue', async () => {
   const { defineComponent, h } = await import('vue')
@@ -220,6 +220,35 @@ describe('independent global usage loading', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app')
     expect(mocks.poll).not.toHaveBeenCalled()
+  })
+
+  it('reloads published app charts without reading organization charts or changing org timestamps', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    const requestedAt = '2026-10-29T12:28:00Z'
+    const updatedAt = '2026-10-29T12:29:00Z'
+    mocks.appStats.mockResolvedValue({ data: [], error: null })
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requestedAt, stats_updated_at: updatedAt })
+    mocks.poll.mockResolvedValueOnce({ appOnly: true, stats_updated_at: null })
+      .mockResolvedValue({ appOnly: true, stats_updated_at: updatedAt })
+    const pinia = mountUsage(true, true, 'com.example.app', requestedAt, updatedAt)
+    await flush()
+    const reads = mocks.appStats.mock.calls.length
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(mocks.appStats).toHaveBeenCalledTimes(reads + 1)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+    expect(useOrganizationStore(pinia).currentOrganization?.stats_updated_at).toBe('2026-10-29T12:00:00Z')
+    expect(mocks.refresh).not.toHaveBeenCalled()
+  })
+
+  it('replaces a newer expired calculation while awaiting an older app publication', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    const updatedAt = '2026-10-29T12:12:00Z'
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: '2026-10-29T12:15:00Z', stats_updated_at: updatedAt })
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mountUsage(true, true, 'com.example.app', '2026-10-29T12:10:00Z', updatedAt)
+    await flush()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app')
   })
 
   it('observes organization publication before a fresh app calculation goes stale', async () => {

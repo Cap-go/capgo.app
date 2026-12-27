@@ -18,6 +18,7 @@ export interface AppChartRefreshState {
 }
 
 export interface OrgChartRefreshState {
+  appOnly?: boolean
   stats_refresh_requested_at: string | null
   stats_updated_at: string | null
 }
@@ -126,15 +127,26 @@ export async function fetchAppChartRefreshState(appId: string, signal?: AbortSig
   return data
 }
 
-export async function fetchOrgChartRefreshState(orgId: string, signal?: AbortSignal): Promise<OrgChartRefreshState> {
+export async function fetchOrgChartRefreshState(orgId: string, signal?: AbortSignal, appId?: string): Promise<OrgChartRefreshState> {
   const query = useConsole()
     .rpc('get_org_stats_refresh_state', { p_org_id: orgId })
   if (signal)
     query.abortSignal(signal)
-  const { data, error } = await query.single()
+  const { data, error } = appId ? await query.maybeSingle() : await query.single()
+  if (error)
+    throw error
+  if (data)
+    return data
+  if (!appId)
+    throw new Error('Org refresh state not found')
 
-  if (error || !data)
-    throw error ?? new Error('Org refresh state not found')
-
-  return data
+  // An app reader may have no organization row. Only fall back on an empty
+  // result, never on a billing denial or an error from the first request.
+  const publication = useConsole().rpc('get_app_chart_publication', { p_app_id: appId })
+  if (signal)
+    publication.abortSignal(signal)
+  const result = await publication.single()
+  if (result.error || !result.data)
+    throw result.error ?? new Error('App publication state not found')
+  return { appOnly: true, stats_refresh_requested_at: null, stats_updated_at: result.data.published_through }
 }
