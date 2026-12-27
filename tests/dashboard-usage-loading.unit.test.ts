@@ -161,6 +161,23 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it('lets manual reload interrupt a hung automatic status check', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const status = Promise.withResolvers<unknown>()
+    mocks.refresh.mockResolvedValueOnce({ requested_at: null }).mockResolvedValueOnce({ requested_at: new Date().toISOString() })
+    mocks.poll.mockReturnValueOnce(status.promise)
+    mountUsage()
+    await flush()
+    const signal = mocks.poll.mock.calls[0][1]
+    container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    await flush()
+    expect(signal.aborted).toBe(true)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    status.resolve({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() })
+    await flush()
+    expect(mocks.fetchApps).not.toHaveBeenCalledWith(true)
+  })
+
   it.each([null, '2026-10-29T12:15:00Z'])('keeps manual polling and reloads the catalog after a late automatic response (%s)', async (requestedAt) => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const automatic = Promise.withResolvers<unknown>()
@@ -205,11 +222,23 @@ describe('independent global usage loading', () => {
     expect(mocks.fetchApps).toHaveBeenLastCalledWith(false)
   })
 
-  it('retries a failed manual catalog fetch on the next chart reload', async () => {
+  it.each([false, true])('retries a failed manual catalog fetch on the next chart reload (overlap %s)', async (overlap) => {
     mountUsage()
     await flush()
-    mocks.fetchApps.mockResolvedValueOnce(false)
-    container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    const reload = container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!
+    const older = Promise.withResolvers<boolean>()
+    if (overlap) {
+      mocks.fetchApps.mockReturnValueOnce(older.promise)
+      reload.click()
+      await flush()
+    }
+    const latest = Promise.withResolvers<boolean>()
+    mocks.fetchApps.mockReturnValueOnce(latest.promise)
+    reload.click()
+    await flush()
+    older.resolve(true)
+    await flush()
+    latest.resolve(false)
     await flush()
     expect(mocks.fetchApps).toHaveBeenLastCalledWith(true)
     mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))

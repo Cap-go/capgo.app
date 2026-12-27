@@ -21,7 +21,13 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
   const isLoading = ref(false)
   const isLoaded = ref(false)
   const currentOrgId = ref<string | null>(null)
-  let activeLoad: { promise: Promise<boolean>, controller: AbortController, started: number } | null = null
+  interface CatalogLoad {
+    promise: Promise<boolean>
+    controller: AbortController
+    started: number
+    replacement?: CatalogLoad
+  }
+  let activeLoad: CatalogLoad | null = null
   let querySequence = 0
   let loadGeneration = 0
 
@@ -63,11 +69,18 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     return loadCatalog(orgId, force, intent)
   }
 
+  // Callers follow superseded reads. The replacement itself waits only for
+  // the raw query, so it never waits on its own result.
+  async function catalogResult(load: CatalogLoad): Promise<boolean> {
+    const loaded = await load.promise
+    return load.replacement ? catalogResult(load.replacement) : loaded
+  }
+
   async function loadCatalog(orgId: string, force: boolean, intent: number) {
     const organizationStore = useOrganizationStore()
     const previous = currentOrgId.value === orgId ? activeLoad : null
     if (previous && (!force || previous.started > intent))
-      return previous.promise
+      return catalogResult(previous)
 
     if (!force && isLoaded.value && currentOrgId.value === orgId)
       return true
@@ -98,11 +111,15 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     const controller = new AbortController()
     const generation = loadGeneration
     const isCurrent = () => !controller.signal.aborted && generation === loadGeneration && organizationStore.currentOrganization?.gid === orgId
-    const load = { controller, started: Number.POSITIVE_INFINITY, promise: Promise.resolve(false) }
+    const load: CatalogLoad = { controller, started: Number.POSITIVE_INFINITY, promise: Promise.resolve(false) }
     load.promise = (async () => {
       // A newer intent can share a queued query, never one already reading rows.
       if (previous) {
-        const grace = setTimeout(() => previous.controller.abort(), 1000)
+        const grace = setTimeout(() => {
+          if (isCurrent())
+            previous.replacement = load
+          previous.controller.abort()
+        }, 1000)
         try {
           await previous.promise
         }
@@ -158,7 +175,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
 
     activeLoad = load
     try {
-      return await load.promise
+      return await catalogResult(load)
     }
     finally {
       if (activeLoad === load) {

@@ -84,7 +84,7 @@ describe('global dashboard shared app loading', () => {
       const forced = store.fetchApps(true)
       await vi.advanceTimersByTimeAsync(1_000)
       expect(mocks.eq).toHaveBeenCalledTimes(2)
-      expect(await ordinary).toBe(false)
+      expect(await ordinary).toBe(true)
       expect(await forced).toBe(true)
       first.resolve({ data: [], error: null })
       await vi.advanceTimersByTimeAsync(0)

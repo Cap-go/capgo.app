@@ -124,6 +124,7 @@ const localAppStatsUpdatedAt = ref<string | null>(props.appStatsUpdatedAt ?? nul
 const localAppStatsRefreshRequestedAt = ref<string | null>(props.appStatsRefreshRequestedAt ?? null)
 const refreshStateClock = ref(Date.now())
 const isRefreshPolling = ref(false)
+const isAutomaticCheck = ref(false)
 const INITIAL_RETRY_MS = 60_000
 const MAX_RETRY_MS = 8 * INITIAL_RETRY_MS
 const PUBLICATION_WAIT_MS = 60 * 60_000
@@ -276,7 +277,7 @@ function clearUsageCaches() {
 
 // Set when the user asked for the refresh (Reload button): the app list is
 // refetched too, so apps created elsewhere show up. Automatic refreshes keep it.
-let catalogRefreshPending = false
+let pendingCatalogRefresh: symbol | undefined
 
 function stopRefreshPolling() {
   pollController?.abort()
@@ -290,6 +291,7 @@ function stopRefreshPolling() {
     clearTimeout(refreshPollTimer)
     refreshPollTimer = null
   }
+  isAutomaticCheck.value = false
   isRefreshPolling.value = false
 }
 
@@ -529,8 +531,9 @@ async function pollRefreshState(keepPolling = true) {
   }, CHART_REFRESH_POLL_MS)
 }
 
-function openPollWindow() {
+function openPollWindow(automaticCheck = false) {
   stopRefreshPolling()
+  isAutomaticCheck.value = automaticCheck
   isRefreshPolling.value = true
   pollController = new AbortController()
   pollDeadline = setTimeout(() => {
@@ -576,7 +579,7 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
   if (!auto) {
     // A competing request may already have reached the queue.
     reconcileBeforeRequest ||= !!autoRefresh
-    catalogRefreshPending = true
+    pendingCatalogRefresh = Symbol('catalog refresh')
     refreshScopeGeneration++
     autoRefresh = undefined
   }
@@ -657,7 +660,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
     if (auto) {
       // The server skips recently updated apps and returns the original request,
       // so a refresh that finished after polling stopped is only visible here.
-      openPollWindow()
+      openPollWindow(true)
       await pollRefreshState(false)
     }
     else {
@@ -676,6 +679,8 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
 }
 
 async function handleReloadClick() {
+  if (isAutomaticCheck.value)
+    stopPollingForRetry()
   if (props.forceDemo || !hasRefreshableScope.value || (!isCurrentScopeStale.value && !isCurrentScopeRefreshing.value)) {
     await reloadChartsAfterRefresh({ refreshAppCatalog: true })
     return
@@ -699,15 +704,16 @@ async function reloadAllCharts(options: { refreshAppCatalog?: boolean } = {}) {
   const scopeKey = currentScopeKey.value
   const request = usageLoading.start()
   const generation = refreshScopeGeneration
-  catalogRefreshPending ||= options.refreshAppCatalog === true
-  const forceCatalog = catalogRefreshPending
+  if (options.refreshAppCatalog)
+    pendingCatalogRefresh = Symbol('catalog refresh')
+  const catalogRefresh = pendingCatalogRefresh
   try {
     await Promise.all([
       // Only an explicit refresh (?refresh=true, e.g. after creating an app)
       // refetches the app list; a usage stats refresh does not change it.
-      dashboardAppsStore.fetchApps(forceCatalog).then((loaded) => {
-        if (forceCatalog && loaded && generation === refreshScopeGeneration)
-          catalogRefreshPending = false
+      dashboardAppsStore.fetchApps(!!catalogRefresh).then((loaded) => {
+        if (loaded && catalogRefresh === pendingCatalogRefresh && generation === refreshScopeGeneration)
+          pendingCatalogRefresh = undefined
         if (!disposed && scopeKey === currentScopeKey.value)
           reloadTrigger.value++
       }),
@@ -1091,7 +1097,7 @@ watch(currentScopeKey, () => {
   expiredOrg = undefined
   unconfirmedReplacementFor = undefined
   pendingPublication = undefined
-  catalogRefreshPending = false
+  pendingCatalogRefresh = undefined
   retryWithoutStatusAt = undefined
   reconcileBeforeRequest = false
   autoRefresh = undefined
@@ -1127,7 +1133,7 @@ watch(() => ({
   }
   if (reconcileBeforeRequest) {
     autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
-    openPollWindow()
+    openPollWindow(true)
     const attempt = autoRefresh
     const progress = await pollRefreshState(false)
     if (autoRefresh !== attempt || disposed)
@@ -1259,7 +1265,7 @@ onBeforeUnmount(() => {
         variant="surface"
         icon-only
         :label="t('reload')"
-        :loading="isCurrentScopeRefreshing || isRefreshPolling"
+        :loading="isCurrentScopeRefreshing || (isRefreshPolling && !isAutomaticCheck)"
         @click="handleReloadClick"
       />
 
