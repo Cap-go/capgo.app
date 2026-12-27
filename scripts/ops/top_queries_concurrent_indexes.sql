@@ -79,9 +79,10 @@ WHERE NOT EXISTS (
 ORDER BY items.ord
 \gexec
 
--- Guarded ANALYZE: retry independently of index creation when the expression index is valid
--- and has no planner statistics yet (skipping empty tables and completed rollouts).
-SELECT 'ANALYZE public.channel_devices;'
+-- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
+-- on public.channel_devices. Only when the expression index is valid and missing pg_stats
+-- do we emit the DO block to check non-emptiness and run ANALYZE.
+SELECT $do$DO $an$ BEGIN IF EXISTS (SELECT 1 FROM public.channel_devices LIMIT 1) THEN ANALYZE public.channel_devices; END IF; END $an$;$do$
 WHERE EXISTS (
   SELECT 1
   FROM pg_catalog.pg_index AS i
@@ -96,9 +97,6 @@ AND NOT EXISTS (
   FROM pg_catalog.pg_stats
   WHERE schemaname = 'public'
     AND tablename = 'idx_channel_devices_normalized_device_id_app'
-)
-AND EXISTS (
-  SELECT 1 FROM public.channel_devices LIMIT 1
 )
 \gexec
 

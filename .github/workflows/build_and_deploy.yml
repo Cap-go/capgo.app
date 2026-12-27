@@ -139,9 +139,9 @@ jobs:
   # snippets, or schema/types sync. Safe to rerun: guarded by an advisory lock and catalog checks.
   apply_concurrent_indexes:
     needs: [changes, supabase_deploy]
-    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.supabase == 'true' && needs.supabase_deploy.result == 'success' }}
+    if: ${{ always() && needs.changes.result == 'success' && ((needs.changes.outputs.supabase == 'true' && needs.supabase_deploy.result == 'success') || (github.run_attempt > 1 && needs.supabase_deploy.result == 'skipped')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     name: Apply concurrent production indexes
     permissions:
       contents: read
