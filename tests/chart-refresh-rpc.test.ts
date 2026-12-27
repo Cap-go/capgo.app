@@ -285,10 +285,9 @@ describe('chart refresh RPCs', () => {
       const org = await unauthorizedClient.rpc('get_org_stats_refresh_state', { p_org_id: orgId }).maybeSingle().throwOnError()
       expect(org.data).toBeNull()
       await executeSQL(`UPDATE public.app_stats_refresh_state SET stats_refresh_requested_at = '2026-01-01 10:01', stats_updated_at = '2026-01-01 10:02' WHERE app_id = $1`, [staleAppId])
-      expect((await read()).data).toEqual({ published_through: null })
+      expect((await read()).data).toEqual({ app_id: staleAppId, published_through: null })
       await executeSQL(`UPDATE public.org_stats_refresh_state SET stats_updated_at = '2026-01-01 10:05' WHERE org_id = $1`, [orgId])
-      const published = (await read()).data?.published_through
-      expect(published).toMatch(/^2026-01-01[T ]10:02:00/)
+      expect((await read()).data).toEqual({ app_id: staleAppId, published_through: expect.stringMatching(/^2026-01-01[T ]10:02:00/) })
       const [grant] = await executeSQL<{ allowed: boolean }>(`SELECT pg_catalog.has_function_privilege('anon', 'public.get_app_chart_publication(character varying)', 'EXECUTE') AS allowed`)
       expect(grant.allowed).toBe(false)
     }

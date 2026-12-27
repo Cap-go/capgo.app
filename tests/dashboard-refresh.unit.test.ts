@@ -31,7 +31,7 @@ describe('dashboard refresh helpers', () => {
 
   it('reads only app publication when organization status returns no row', async () => {
     const maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null })
-    const single = vi.fn().mockResolvedValue({ data: { published_through: '2026-04-22T12:10:00' }, error: null })
+    const single = vi.fn().mockResolvedValue({ data: { app_id: 'com.example.app', published_through: '2026-04-22T12:10:00' }, error: null })
     const rpc = vi.fn().mockReturnValue({ maybeSingle, single })
     mocks.useConsole.mockReturnValue({ rpc } as any)
     const { fetchOrgChartRefreshState } = await import('../src/services/dashboardRefresh.ts')

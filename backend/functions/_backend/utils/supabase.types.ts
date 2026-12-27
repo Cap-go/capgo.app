@@ -6407,6 +6407,7 @@ export type Database = {
       get_app_chart_publication: {
         Args: { p_app_id: string }
         Returns: {
+          app_id: string
           published_through: string
         }[]
       }

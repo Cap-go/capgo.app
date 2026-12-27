@@ -1,11 +1,13 @@
 CREATE OR REPLACE FUNCTION public.get_app_chart_publication(p_app_id character varying)
-RETURNS TABLE (published_through timestamp without time zone)
+RETURNS TABLE (app_id character varying, published_through timestamp without time zone)
 LANGUAGE sql SECURITY DEFINER ROWS 1
 SET search_path = ''
 AS $$
   -- Only return timestamps already visible to the app reader. Never expose
   -- the organization's own publication time or its other refresh activity.
-  SELECT CASE
+  -- A single output column becomes a scalar in the console. Echo the input
+  -- so a pending result stays a row even when its timestamp is null.
+  SELECT p_app_id, CASE
     WHEN o.stats_updated_at >= s.stats_updated_at THEN s.stats_updated_at
     WHEN o.stats_updated_at >= s.stats_refresh_requested_at THEN s.stats_refresh_requested_at
     ELSE NULL
