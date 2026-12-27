@@ -13,11 +13,20 @@
 --
 -- Only missing or invalid indexes are built, so steady-state deploys take zero table locks.
 -- Any INVALID index left behind by an earlier interrupted concurrent build is dropped
--- concurrently before retrying. Once the replacement indexes are valid, the superseded
--- indexes are dropped concurrently.
+-- concurrently before retrying. A 90s lock_timeout exceeds the 45s default statement_timeout
+-- during WaitForVirtualLocks while bounding stalls; reruns are safe and self-healing.
+-- An advisory lock prevents automated deploys and manual reruns from overlapping.
 
 SET statement_timeout = 0;
-SET lock_timeout = '30s';
+SET lock_timeout = '90s';
+
+DO $$
+BEGIN
+  IF NOT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('capgo:top_queries_concurrent_indexes', 0)) THEN
+    RAISE EXCEPTION 'Another top_queries_concurrent_indexes maintenance session is already running';
+  END IF;
+END
+$$;
 
 SELECT pg_catalog.format('DROP INDEX CONCURRENTLY public.%I;', c.relname)
 FROM pg_catalog.pg_index AS i
@@ -36,9 +45,9 @@ WHERE n.nspname = 'public'
 ORDER BY c.relname
 \gexec
 
--- Guarded creation: emit CREATE INDEX CONCURRENTLY (and ANALYZE for the new expression index)
--- only when the target index does not yet exist with indisvalid = true, avoiding table locks
--- on steady-state deploys. Each row executes as its own standalone statement via \gexec.
+-- Guarded creation: emit CREATE INDEX CONCURRENTLY only when the target index does not yet
+-- exist with indisvalid = true, avoiding table locks on steady-state deploys.
+-- Each row executes as its own standalone statement via \gexec.
 SELECT items.sql_stmt
 FROM (
   VALUES
@@ -56,9 +65,7 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
-    (6, 'idx_channel_devices_normalized_device_id_app',
-      'ANALYZE public.channel_devices;')
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
@@ -70,6 +77,29 @@ WHERE NOT EXISTS (
     AND i.indisvalid
 )
 ORDER BY items.ord
+\gexec
+
+-- Guarded ANALYZE: retry independently of index creation when the expression index is valid
+-- and has no planner statistics yet (skipping empty tables and completed rollouts).
+SELECT 'ANALYZE public.channel_devices;'
+WHERE EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_index AS i
+  JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relname = 'idx_channel_devices_normalized_device_id_app'
+    AND i.indisvalid
+)
+AND NOT EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_stats
+  WHERE schemaname = 'public'
+    AND tablename = 'idx_channel_devices_normalized_device_id_app'
+)
+AND EXISTS (
+  SELECT 1 FROM public.channel_devices LIMIT 1
+)
 \gexec
 
 -- Guarded cleanup: drop superseded indexes only when their replacement exists and is valid.
@@ -98,3 +128,5 @@ AND EXISTS (
 )
 ORDER BY pairs.old_idx
 \gexec
+
+SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('capgo:top_queries_concurrent_indexes', 0));
