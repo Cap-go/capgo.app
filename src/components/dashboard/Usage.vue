@@ -586,7 +586,7 @@ function openPollWindow(automaticCheck = false, manual = false) {
     // A hung status transport cannot return the normal outage result.
     if (retryWithoutStatusAt !== undefined && Date.now() >= retryWithoutStatusAt)
       reconcileBeforeRequest = false
-  }, CHART_REFRESH_TIMEOUT_MS)
+  }, manual && retryWithoutStatusAt !== undefined ? CHART_REFRESH_POLL_MS : CHART_REFRESH_TIMEOUT_MS)
 }
 
 function startRefreshPolling() {
@@ -644,19 +644,16 @@ function acknowledgeSubmission(result: Awaited<ReturnType<typeof requestOrgChart
       fallbackAt: Date.now() + PUBLICATION_WAIT_MS,
     }
   }
-  if (replacement && result.queued_count === 0) {
-    observeReplacement(result.requested_at)
-  }
-  else {
-    if (replacement) {
-      pendingPublication = {
-        requestedAt: result.requested_at ?? replacement.requestedAt,
-        recheckAt: Date.now() + PUBLICATION_WAIT_MS,
-        publishedThrough: parseDashboardRefreshTimestamp(replacement.updatedAt) ?? 0,
-      }
+  // Even a deduplicated replacement acknowledges the request. Start a
+  // fresh wait when the server returns the same timestamp and no new jobs.
+  if (replacement) {
+    pendingPublication = {
+      requestedAt: result.requested_at ?? replacement.requestedAt,
+      recheckAt: Date.now() + PUBLICATION_WAIT_MS,
+      publishedThrough: parseDashboardRefreshTimestamp(replacement.updatedAt) ?? 0,
     }
-    unconfirmedReplacementFor = undefined
   }
+  unconfirmedReplacementFor = undefined
   retryWithoutStatusAt = undefined
   reconcileBeforeRequest = false
   // Active polling blocks retries, so a finite time is safe whatever the request returned.
@@ -1269,6 +1266,11 @@ watch(() => ({
   if (!state.canRefresh || !state.refreshing || isRefreshPolling.value)
     return
 
+  // Work observed on entry has no local submission acknowledgment.
+  // Keep the publication grace period even if the first status read fails.
+  const requestedAt = scopeStatsRefreshRequestedAt.value
+  if (!props.appId && requestedAt && queuedOrgWork?.requestedAt !== requestedAt)
+    queuedOrgWork = { requestedAt, fallbackAt: Date.now() + PUBLICATION_WAIT_MS }
   startRefreshPolling()
 }, { immediate: true })
 

@@ -96,17 +96,25 @@ describe('global dashboard shared app loading', () => {
     }
   })
 
-  it('keeps an ordinary catalog read usable when its forced successor fails', async () => {
+  it.each([1, 2])('keeps the original read usable after %i failed forced loads', async (count) => {
     vi.useFakeTimers()
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const first = Promise.withResolvers<unknown>()
-      mocks.eq.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('Unavailable'))
+      mocks.eq.mockReturnValueOnce(first.promise)
+      if (count === 2)
+        mocks.eq.mockReturnValueOnce(new Promise(() => {}))
+      mocks.eq.mockRejectedValueOnce(new Error('Unavailable'))
       const store = useDashboardAppsStore()
       const ordinary = store.fetchApps()
       await vi.advanceTimersByTimeAsync(0)
       const forced = store.fetchApps(true)
       await vi.advanceTimersByTimeAsync(1000)
+      if (count === 2) {
+        const latest = store.fetchApps(true)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(await latest).toBe(false)
+      }
       expect(await forced).toBe(false)
       first.resolve({ data: [{ app_id: 'com.example.original', name: 'Original' }], error: null })
       expect(await ordinary).toBe(true)

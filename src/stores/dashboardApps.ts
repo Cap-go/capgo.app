@@ -140,8 +140,10 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
           return false
       }
       load.started = ++querySequence
-      // Retain at most one fallback even under repeated forced refreshes.
-      supersedeOlderReads(load, previous ?? undefined)
+      // Keep the original readers' fallback across successive forced loads.
+      // Intermediate forced calls follow the newest query.
+      const fallback = [...pendingLoads].find(candidate => candidate !== load && !candidate.controller.signal.aborted)
+      supersedeOlderReads(load, fallback)
       let timer: ReturnType<typeof setTimeout> | undefined
       const cancelled = new Promise<null>((resolve) => {
         controller.signal.addEventListener('abort', () => resolve(null), { once: true })
