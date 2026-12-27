@@ -714,28 +714,31 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
   }
 }
 
-async function recheckAppPublication() {
+async function recheckPublication() {
   pendingCatalogRefresh = Symbol('catalog refresh')
   reconcileBeforeRequest = true
   autoRefresh = { delayMs: INITIAL_RETRY_MS, retryAt: Number.POSITIVE_INFINITY }
   await reconcileRefresh(autoRefresh)
 }
 
-function shouldRecheckAppPublication() {
-  if (!props.appId || props.forceDemo || submission || isRefreshPolling.value || isCurrentScopeRefreshing.value)
+function shouldRecheckPublication() {
+  if (!hasRefreshableScope.value || submission || isRefreshPolling.value || isCurrentScopeRefreshing.value)
     return false
 
   // A denied or stalled read leaves the displayed timestamp behind the
   // request even when calculation has already finished on the server.
-  return reconcileBeforeRequest || !!expiredOrg || awaitingAppPublication.value
-    || !isOrgCacheReadyForRefresh(localAppStatsUpdatedAt.value, localAppStatsRefreshRequestedAt.value)
+  if (!isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, scopeStatsRefreshRequestedAt.value))
+    return true
+  if (props.appId)
+    return reconcileBeforeRequest || !!expiredOrg || awaitingAppPublication.value
+  return !!(expiredOrg || pendingPublication || unconfirmedReplacementFor || queuedOrgWork)
 }
 
 async function handleReloadClick() {
   if (isAutomaticCheck.value)
     stopPollingForRetry()
-  if (shouldRecheckAppPublication()) {
-    await recheckAppPublication()
+  if (shouldRecheckPublication()) {
+    await recheckPublication()
     return
   }
   if (props.forceDemo || !hasRefreshableScope.value || (!isCurrentScopeStale.value && !isCurrentScopeRefreshing.value)) {

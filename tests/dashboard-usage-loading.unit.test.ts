@@ -426,21 +426,29 @@ describe('independent global usage loading', () => {
     expect(mocks.poll).toHaveBeenCalledTimes(3)
   })
 
-  it.each(['pending', 'denied', 'hung'])('keeps a manual reload pending while the app awaits publication (%s)', async (status) => {
+  it.each([
+    ['app', 'pending'],
+    ['app', 'denied'],
+    ['app', 'hung'],
+    ['org', 'pending'],
+    ['org', 'denied'],
+    ['org', 'hung'],
+  ])('keeps a manual reload pending while the %s awaits publication (%s)', async (scope, status) => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requested = new Date().toISOString()
-    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    const pending = { stats_refresh_requested_at: requested, stats_updated_at: '2026-10-29T12:00:00Z' }
+    mocks.refresh.mockResolvedValue({ requested_at: requested, queued_count: 1, skipped_count: 0, queued_app_ids: ['com.example.app'] })
     mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: requested })
     if (status === 'denied')
       mocks.poll.mockRejectedValue(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
     else if (status === 'hung')
       mocks.poll.mockImplementation(() => new Promise(() => {}))
     else
-      mocks.poll.mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
-    mountUsage(true, true, 'com.example.app')
+      mocks.poll.mockResolvedValue(pending)
+    mountUsage(true, true, scope === 'app' ? 'com.example.app' : undefined)
     await flush()
     await vi.advanceTimersByTimeAsync(440_000)
-    mocks.poll.mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
+    mocks.poll.mockResolvedValue(pending)
     const reads = mocks.poll.mock.calls.length
     const reloads = mocks.updateDashboard.mock.calls.length
     container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
@@ -448,7 +456,7 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(mocks.poll).toHaveBeenCalledTimes(reads + 1)
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
-    mocks.poll.mockResolvedValue({ stats_updated_at: new Date().toISOString() })
+    mocks.poll.mockResolvedValue({ ...pending, stats_updated_at: new Date().toISOString() })
     await advanceToNextStatusRead()
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     expect(mocks.fetchApps).toHaveBeenLastCalledWith(true)
