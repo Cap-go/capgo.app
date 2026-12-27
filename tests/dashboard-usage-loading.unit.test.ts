@@ -955,11 +955,12 @@ describe('independent global usage loading', () => {
   })
 
   it.each([
+    { scope: 'org', laterRequest: false, manual: true },
     { scope: 'org', laterRequest: false },
     { scope: 'org', laterRequest: true },
     { scope: 'app', laterRequest: false },
     { scope: 'app', laterRequest: true },
-  ])('reloads a lost initial $scope submission before retrying (later request: $laterRequest)', async ({ scope, laterRequest }) => {
+  ])('reloads a lost initial $scope submission before retrying (later request: $laterRequest, manual: $manual)', async ({ scope, laterRequest, manual = false }) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
@@ -974,7 +975,13 @@ describe('independent global usage loading', () => {
         state.stats_updated_at = '2026-10-29T12:15:20Z'
         state.stats_refresh_requested_at = '2026-10-29T12:15:40Z'
       }
-      await vi.advanceTimersByTimeAsync(60_000)
+      if (manual) {
+        container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+        await flush()
+      }
+      else {
+        await vi.advanceTimersByTimeAsync(60_000)
+      }
       expect(mocks.poll).toHaveBeenCalledOnce()
       expect(mocks.refresh).toHaveBeenCalledOnce()
       if (laterRequest) {
@@ -985,6 +992,8 @@ describe('independent global usage loading', () => {
       state.stats_updated_at = new Date().toISOString()
       await vi.advanceTimersByTimeAsync(laterRequest ? 240_000 : 120_000)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + (laterRequest ? 2 : 1))
+      if (manual)
+        expect(mocks.fetchApps).toHaveBeenLastCalledWith(true)
       expect(mocks.refresh).toHaveBeenCalledOnce()
     }
     finally {

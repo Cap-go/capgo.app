@@ -727,16 +727,17 @@ function shouldRecheckPublication() {
 
   // A denied or stalled read leaves the displayed timestamp behind the
   // request even when calculation has already finished on the server.
-  if (!isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, scopeStatsRefreshRequestedAt.value))
+  if (reconcileBeforeRequest || !isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, scopeStatsRefreshRequestedAt.value))
     return true
   if (props.appId)
-    return reconcileBeforeRequest || !!expiredOrg || awaitingAppPublication.value
+    return !!expiredOrg || awaitingAppPublication.value
   return !!(expiredOrg || pendingPublication || unconfirmedReplacementFor || queuedOrgWork)
 }
 
 async function handleReloadClick() {
+  // Cancel the read without turning an acknowledged no-op into an unknown submission.
   if (isAutomaticCheck.value)
-    stopPollingForRetry()
+    stopRefreshPolling()
   if (shouldRecheckPublication()) {
     await recheckPublication()
     return
