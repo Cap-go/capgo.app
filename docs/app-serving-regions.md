@@ -272,7 +272,7 @@ subrequest, and no receipt is signed per request.
   but this is a mitigation, not a guarantee: a stale write that lands after
   the last re-purge stays until the next purge or the 24-hour TTL. This is an
   accepted residual risk. A compare-and-set would cost a subrequest of the
-  five-subrequest budget on every learn, the per-request cost this design
+  three-subrequest budget on every learn, the per-request cost this design
   removes. Before activation, the purge gate (rollout step 2) must show that
   an app-tag purge actually evicts entries on every deployed host and zone.
   Restricted apps never get learned answers (as before), so the policy entry
