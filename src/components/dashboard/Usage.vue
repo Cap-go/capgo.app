@@ -1110,6 +1110,17 @@ watch(isCurrentScopeStale, (isStale) => {
   }
 })
 
+function reconcileExistingRequest() {
+  // A returning dashboard may have missed calculation or publication while
+  // unmounted. It has no list of queued apps to justify an early replacement.
+  const requestedAt = scopeStatsRefreshRequestedAt.value
+  if (requestedAt && !isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, requestedAt)) {
+    reconcileBeforeRequest = true
+    if (!props.appId)
+      queuedOrgWork ??= { requestedAt, fallbackAt: Date.now() + PUBLICATION_WAIT_MS }
+  }
+}
+
 watch(() => ({
   canRefresh: hasRefreshableScope.value,
   forceDemo: !!props.forceDemo,
@@ -1125,6 +1136,9 @@ watch(() => ({
     return
   if (submission || isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
     return
+
+  if (!autoRefresh && !reconcileBeforeRequest)
+    reconcileExistingRequest()
 
   // Keep the existing clock, but only retry failed requests after 1, 2, 4, then 8 minutes.
   autoRefresh = {

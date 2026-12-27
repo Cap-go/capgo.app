@@ -106,7 +106,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function mountUsage(ready = true, planReady = true, appId?: string) {
+function mountUsage(ready = true, planReady = true, appId?: string, requestedAt?: string) {
   const pinia = createPinia()
   const main = useMainStore(pinia)
   if (!planReady)
@@ -116,7 +116,9 @@ function mountUsage(ready = true, planReady = true, appId?: string) {
     main.dashboardOrgId = null
     main.dashboard = []
   }
-  mounted = createApp(Usage, { appId, appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null })
+  if (requestedAt && !appId)
+    Object.assign(useOrganizationStore(pinia).currentOrganization!, { stats_refresh_requested_at: requestedAt })
+  mounted = createApp(Usage, { appId, appStatsRefreshRequestedAt: requestedAt, appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null })
   mounted.use(pinia)
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: {} } }))
   mounted.component('BundleUploadsCard', { props: ['reloadTrigger'], template: '<div data-test="independent-uploads" :data-reload="reloadTrigger" />' })
@@ -159,6 +161,40 @@ describe('independent global usage loading', () => {
     finally {
       errorLog.mockRestore()
     }
+  })
+
+  it.each(['app', 'org'])('reconciles an expired %s request already present on mount before submitting', async (scope) => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    const requestedAt = '2026-10-29T12:10:00Z'
+    const state = { stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' }
+    mocks.appPoll.mockResolvedValue({ ...state, owner_org: 'org-first', stats_updated_at: '2026-10-29T12:12:00Z' })
+    mocks.poll.mockImplementation(async () => ({ ...state }))
+    mountUsage(true, true, scope === 'app' ? 'com.example.app' : undefined, requestedAt)
+    await flush()
+    expect(mocks.refresh).not.toHaveBeenCalled()
+    expect(mocks.poll).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(mocks.refresh).not.toHaveBeenCalled()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    state.stats_updated_at = new Date().toISOString()
+    await advanceToNextStatusRead()
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    expect(mocks.refresh).not.toHaveBeenCalled()
+  })
+
+  it('rechecks expired work when returning to the same organization', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    const requestedAt = '2026-10-29T12:10:00Z'
+    mocks.poll.mockResolvedValue({ stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' })
+    const pinia = mountUsage(true, true, undefined, requestedAt)
+    await flush()
+    const organization = useOrganizationStore(pinia).currentOrganization!
+    organization.gid = 'org-second'
+    await flush()
+    organization.gid = 'org-first'
+    await flush()
+    expect(mocks.poll.mock.calls.map(([id]) => id)).toEqual(['org-first', 'org-second', 'org-first'])
+    expect(mocks.refresh).not.toHaveBeenCalled()
   })
 
   it('lets manual reload interrupt a hung automatic status check', async () => {
