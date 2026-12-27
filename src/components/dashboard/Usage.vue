@@ -160,7 +160,7 @@ const awaitingAppPublication = computed(() => {
   const requested = localAppStatsRefreshRequestedAt.value
   return !!props.appId && !!requested
     && isOrgCacheReadyForRefresh(localAppStatsUpdatedAt.value, requested)
-    && !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, requested)
+    && !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, localAppStatsUpdatedAt.value)
 })
 
 const isCurrentScopeRefreshing = computed(() => isChartRefreshInProgress(scopeStatsRefreshRequestedAt.value, scopeStatsUpdatedAt.value, refreshStateClock.value))
@@ -387,7 +387,7 @@ function appRefreshProgress(app: AppChartRefreshState, org: OrgChartRefreshState
   // App calculation and organization publication finish independently.
   const requestedAt = app.stats_refresh_requested_at
   if (isOrgCacheReadyForRefresh(app.stats_updated_at, requestedAt))
-    return isOrgCacheReadyForRefresh(org.stats_updated_at, requestedAt) ? 'ready' : orgPublicationProgress(requestedAt, org.stats_updated_at)
+    return isOrgCacheReadyForRefresh(org.stats_updated_at, app.stats_updated_at) ? 'ready' : orgPublicationProgress(app.stats_updated_at, org.stats_updated_at)
 
   if (reconcileBeforeRequest && hasNewAppCalculation(app) && isOrgCacheReadyForRefresh(org.stats_updated_at, app.stats_updated_at))
     return 'partial'
@@ -572,13 +572,17 @@ async function pollRefreshState(keepPolling = true) {
   }, CHART_REFRESH_POLL_MS)
 }
 
-function openPollWindow(automaticCheck = false) {
+function openPollWindow(automaticCheck = false, manual = false) {
   stopRefreshPolling()
   isAutomaticCheck.value = automaticCheck
   isRefreshPolling.value = true
   pollController = new AbortController()
   pollDeadline = setTimeout(() => {
     stopPollingForRetry()
+    if (manual && retryWithoutStatusAt !== undefined) {
+      void queueScopeRefresh()
+      return
+    }
     // A hung status transport cannot return the normal outage result.
     if (retryWithoutStatusAt !== undefined && Date.now() >= retryWithoutStatusAt)
       reconcileBeforeRequest = false
@@ -723,7 +727,7 @@ async function recheckPublication() {
   pendingCatalogRefresh = Symbol('catalog refresh')
   reconcileBeforeRequest = true
   autoRefresh = { delayMs: INITIAL_RETRY_MS, retryAt: Number.POSITIVE_INFINITY }
-  await reconcileRefresh(autoRefresh)
+  await reconcileRefresh(autoRefresh, true)
 }
 
 function shouldRecheckPublication() {
@@ -1194,7 +1198,7 @@ function reconcileExistingRequest() {
     // needs confirmation that the organization has published its result.
     reconcileBeforeRequest = !scopeStatsUpdatedAt.value
       || !isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, requestedAt)
-      || !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, requestedAt)
+      || !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, scopeStatsUpdatedAt.value)
     return
   }
   if (requestedAt && !isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, requestedAt)) {
@@ -1203,16 +1207,16 @@ function reconcileExistingRequest() {
   }
 }
 
-async function reconcileRefresh(attempt: AutoRefreshAttempt) {
+async function reconcileRefresh(attempt: AutoRefreshAttempt, manual = false) {
   attempt.retryAt = Date.now() + attempt.delayMs
-  openPollWindow(true)
+  openPollWindow(true, manual)
   const progress = await pollRefreshState(false)
   if (autoRefresh !== attempt || disposed)
     return
-  const outage = progress === 'unavailable' && retryWithoutStatusAt !== undefined && Date.now() >= retryWithoutStatusAt
+  const outage = progress === 'unavailable' && retryWithoutStatusAt !== undefined && (manual || Date.now() >= retryWithoutStatusAt)
   if (progress === 'unrequested' || progress === 'retry-app' || outage) {
     expiredOrg = undefined
-    await queueScopeRefresh(attempt)
+    await queueScopeRefresh(manual ? undefined : attempt)
   }
   else if (progress === 'retry-org' && expiredOrg) {
     // A lost response may hide accepted work. Start a fresh observation

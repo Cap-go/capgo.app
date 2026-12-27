@@ -1,9 +1,13 @@
+import { runSqlScript } from '../scripts/run-sql-script.ts'
 import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
+import { consoleRoleSetupSql, readConsoleQueryCatalog } from '../backend/functions/_backend/private/console_query_run.ts'
+import { compileConsoleQuery, shapeConsoleQueryResult } from '../backend/functions/_backend/private/console_query_sql.ts'
 import { createClient } from './sql-data-client'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
   executeSQL,
+  getPostgresClient,
   getSupabaseClient,
   resetAndSeedAppDataStats,
   resetAppDataStats,
@@ -124,6 +128,28 @@ async function getDateRangeMetrics(scope: 'app' | 'org', metricDateText: string)
     org_id: orgId,
     start_date: metricDateText,
   })
+}
+
+async function readPublicationThroughConsole() {
+  const client = await (await getPostgresClient()).connect()
+  try {
+    await client.query('BEGIN')
+    const request = {
+      kind: 'rpc' as const,
+      name: 'get_app_chart_publication',
+      args: [{ p_app_id: staleAppId }],
+      operations: [{ method: 'maybeSingle', args: [] }],
+    }
+    const compiled = compileConsoleQuery(await readConsoleQueryCatalog(client), request)
+    await runSqlScript(client, consoleRoleSetupSql({ role: 'authenticated', claims: { sub: USER_ID_NONMEMBER, role: 'authenticated' } }, request))
+    const result = shapeConsoleQueryResult(compiled, (await client.query(compiled.text, compiled.values)).rows)
+    expect(result.error).toBeNull()
+    return result.data
+  }
+  finally {
+    await client.query('ROLLBACK')
+    client.release()
+  }
 }
 
 describe('chart refresh RPCs', () => {
@@ -275,8 +301,8 @@ describe('chart refresh RPCs', () => {
   })
 
   it('exposes only published app timestamps to an app-only reader', async () => {
-    const read = () => unauthorizedClient.rpc('get_app_chart_publication', { p_app_id: staleAppId }).maybeSingle().throwOnError()
-    expect((await read()).data).toBeNull()
+    const direct = () => unauthorizedClient.rpc('get_app_chart_publication', { p_app_id: staleAppId }).maybeSingle().throwOnError()
+    expect(await readPublicationThroughConsole()).toBeNull()
     await executeSQL(`INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
       SELECT public.rbac_principal_user(), $1, r.id, public.rbac_scope_app(), a.owner_org, a.id, $2, 'Chart reader test', true
       FROM public.apps a CROSS JOIN public.roles r
@@ -285,9 +311,12 @@ describe('chart refresh RPCs', () => {
       const org = await unauthorizedClient.rpc('get_org_stats_refresh_state', { p_org_id: orgId }).maybeSingle().throwOnError()
       expect(org.data).toBeNull()
       await executeSQL(`UPDATE public.app_stats_refresh_state SET stats_refresh_requested_at = '2026-01-01 10:01', stats_updated_at = '2026-01-01 10:02' WHERE app_id = $1`, [staleAppId])
-      expect((await read()).data).toEqual({ app_id: staleAppId, published_through: null })
+      expect(await readPublicationThroughConsole()).toEqual({ app_id: staleAppId, published_through: null })
+      await executeSQL(`UPDATE public.org_stats_refresh_state SET stats_updated_at = '2026-01-01 10:01:30' WHERE org_id = $1`, [orgId])
+      expect(await readPublicationThroughConsole()).toEqual({ app_id: staleAppId, published_through: null })
       await executeSQL(`UPDATE public.org_stats_refresh_state SET stats_updated_at = '2026-01-01 10:05' WHERE org_id = $1`, [orgId])
-      expect((await read()).data).toEqual({ app_id: staleAppId, published_through: expect.stringMatching(/^2026-01-01[T ]10:02:00/) })
+      expect(await readPublicationThroughConsole()).toEqual({ app_id: staleAppId, published_through: expect.stringMatching(/^2026-01-01[T ]10:02:00/) })
+      expect((await direct()).data).toBeNull()
       const [grant] = await executeSQL<{ allowed: boolean }>(`SELECT pg_catalog.has_function_privilege('anon', 'public.get_app_chart_publication(character varying)', 'EXECUTE') AS allowed`)
       expect(grant.allowed).toBe(false)
     }

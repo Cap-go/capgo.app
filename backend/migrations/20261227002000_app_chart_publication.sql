@@ -9,11 +9,12 @@ AS $$
   -- so a pending result stays a row even when its timestamp is null.
   SELECT p_app_id, CASE
     WHEN o.stats_updated_at >= s.stats_updated_at THEN s.stats_updated_at
-    WHEN o.stats_updated_at >= s.stats_refresh_requested_at THEN s.stats_refresh_requested_at
     ELSE NULL
   END
   FROM public.get_app_stats_refresh_state(p_app_id) AS s
-  LEFT JOIN public.org_stats_refresh_state AS o ON o.org_id = s.owner_org;
+  LEFT JOIN public.org_stats_refresh_state AS o ON o.org_id = s.owner_org
+  -- PostgREST sessions have no console billing context.
+  WHERE pg_catalog.current_setting('capgo.chart_billing_checked', true) = 'on';
 $$;
 
 REVOKE ALL ON FUNCTION public.get_app_chart_publication(character varying) FROM PUBLIC, anon;

@@ -156,12 +156,14 @@ export function finishConsoleQuery(result: ConsoleQueryResult): ConsoleQueryResu
 // Claims are escaped literals in the same pipeline as BEGIN. A parameterized
 // multi-statement query is rejected by Postgres. The role word is one of the
 // two fixed roles, never a value from the token.
-export function consoleRoleSetupSql(session: ConsoleQuerySession): string {
+export function consoleRoleSetupSql(session: ConsoleQuerySession, request?: ConsoleQueryRequest): string {
   const claims = session.role === 'authenticated'
     ? { ...session.claims, sub: session.claims.sub, role: 'authenticated' }
     : { role: 'anon' }
   const role = session.role === 'anon' ? 'anon' : 'authenticated'
   const headers = session.role === 'anon' ? session.headers ?? {} : {}
+  // The authenticated console handler checks billing before dispatching this RPC.
+  const publication = session.role === 'authenticated' && request?.kind === 'rpc' && request.name === 'get_app_chart_publication'
   return `SELECT
     pg_catalog.set_config('request.jwt.claims', ${escapeLiteral(JSON.stringify(claims))}, true) AS setting_request_jwt_claims,
     pg_catalog.set_config('request.jwt.claim.sub', ${escapeLiteral(session.role === 'authenticated' ? session.claims.sub : '')}, true) AS setting_request_jwt_claim_sub,
@@ -170,7 +172,7 @@ export function consoleRoleSetupSql(session: ConsoleQuerySession): string {
     pg_catalog.set_config('request.jwt.claim.aal', ${escapeLiteral(session.role === 'authenticated' ? session.claims.aal ?? '' : '')}, true) AS setting_request_jwt_claim_aal,
     pg_catalog.set_config('request.headers', ${escapeLiteral(JSON.stringify(headers))}, true) AS setting_request_headers;
 SET LOCAL ROLE ${role};
-SET LOCAL row_security = on`
+SET LOCAL row_security = on${publication ? "; SET LOCAL capgo.chart_billing_checked = 'on'" : ''}`
 }
 
 async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeof compileConsoleQuery>): Promise<ConsoleQueryResult> {
@@ -186,7 +188,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
   // database already allows: it changes current_user and drops BYPASSRLS.
   // session_user stays the login role. The request role GUC above is what
   // user-facing checks must read. Fail closed if the role cannot be assumed.
-  const setupSql = consoleRoleSetupSql(session)
+  const setupSql = consoleRoleSetupSql(session, request)
   try {
     // Cold catalog reads need the transaction's database-side 10s timeout.
     // Do not replace this with a client-side timeout, which can leave SQL running.

@@ -27,6 +27,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     started: number
     replacement?: CatalogLoad
   }
+  const pendingLoads = new Set<CatalogLoad>()
   let activeLoad: CatalogLoad | null = null
   let querySequence = 0
   let loadGeneration = 0
@@ -76,6 +77,15 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     return load.replacement ? catalogResult(load.replacement) : loaded
   }
 
+  function supersedeOlderReads(load: CatalogLoad, keep?: CatalogLoad) {
+    for (const older of pendingLoads) {
+      if (older !== keep && older.started < load.started && !older.controller.signal.aborted) {
+        older.replacement = load
+        older.controller.abort()
+      }
+    }
+  }
+
   async function loadCatalog(orgId: string, force: boolean, intent: number) {
     const organizationStore = useOrganizationStore()
     const previous = currentOrgId.value === orgId ? activeLoad : null
@@ -115,13 +125,13 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
     load.promise = (async () => {
       // A newer intent can share a queued query, never one already reading rows.
       if (previous) {
-        const grace = setTimeout(() => {
-          if (isCurrent())
-            previous.replacement = load
-          previous.controller.abort()
-        }, 1000)
+        // Start the forced query after a bounded wait. Keep the older
+        // read usable until a newer query actually succeeds.
+        let grace: ReturnType<typeof setTimeout> | undefined
         try {
-          await previous.promise
+          await Promise.race([previous.promise, new Promise<void>((resolve) => {
+            grace = setTimeout(resolve, 1000)
+          })])
         }
         finally {
           clearTimeout(grace)
@@ -130,6 +140,8 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
           return false
       }
       load.started = ++querySequence
+      // Retain at most one fallback even under repeated forced refreshes.
+      supersedeOlderReads(load, previous ?? undefined)
       let timer: ReturnType<typeof setTimeout> | undefined
       const cancelled = new Promise<null>((resolve) => {
         controller.signal.addEventListener('abort', () => resolve(null), { once: true })
@@ -157,6 +169,7 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
         if (error)
           throw error
 
+        supersedeOlderReads(load)
         apps.value = data || []
         isLoaded.value = true
         const display = useDisplayStore()
@@ -173,14 +186,16 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
       }
     })()
 
+    pendingLoads.add(load)
     activeLoad = load
     try {
       return await catalogResult(load)
     }
     finally {
+      pendingLoads.delete(load)
       if (activeLoad === load) {
-        isLoading.value = false
-        activeLoad = null
+        activeLoad = [...pendingLoads].find(candidate => !candidate.controller.signal.aborted) ?? null
+        isLoading.value = !!activeLoad
       }
     }
   }
@@ -205,7 +220,9 @@ export const useDashboardAppsStore = defineStore('dashboardApps', () => {
 
   function reset() {
     loadGeneration += 1
-    activeLoad?.controller.abort()
+    for (const load of pendingLoads)
+      load.controller.abort()
+    pendingLoads.clear()
     activeLoad = null
     apps.value = []
     isLoaded.value = false

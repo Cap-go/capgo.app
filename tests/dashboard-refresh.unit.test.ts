@@ -39,9 +39,12 @@ describe('dashboard refresh helpers', () => {
       appOnly: true, stats_updated_at: '2026-04-22T12:10:00', stats_refresh_requested_at: null,
     })
     expect(rpc).toHaveBeenLastCalledWith('get_app_chart_publication', { p_app_id: 'com.example.app' })
+    single.mockResolvedValueOnce({ data: null, error: { code: 'CAPGO402' } })
+    await expect(fetchOrgChartRefreshState('org-id', undefined, 'com.example.app')).rejects.toMatchObject({ code: 'CAPGO402' })
+    single.mockClear()
     maybeSingle.mockResolvedValue({ data: null, error: { code: 'CAPGO402' } })
     await expect(fetchOrgChartRefreshState('org-id', undefined, 'com.example.app')).rejects.toMatchObject({ code: 'CAPGO402' })
-    expect(single).toHaveBeenCalledOnce()
+    expect(single).not.toHaveBeenCalled()
   })
 
   it('passes cancellation to refresh submissions and status reads', async () => {

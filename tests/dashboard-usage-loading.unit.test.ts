@@ -51,9 +51,9 @@ vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
 vi.mock('~/services/dashboardRefresh', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/services/dashboardRefresh')>(),
   fetchAppChartRefreshState: (appId: string, signal?: AbortSignal) => mocks.appPoll(appId, signal),
-  requestAppChartRefresh: (appId: string) => mocks.refresh(appId),
+  requestAppChartRefresh: (appId: string, signal?: AbortSignal) => mocks.refresh(appId, signal),
   fetchOrgChartRefreshState: (orgId: string, signal?: AbortSignal) => mocks.poll(orgId, signal),
-  requestOrgChartRefresh: (orgId: string) => mocks.refresh(orgId),
+  requestOrgChartRefresh: (orgId: string, signal?: AbortSignal) => mocks.refresh(orgId, signal),
 }))
 vi.mock('~/services/console', () => ({ getPlans: () => mocks.plans() }))
 vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: mocks.appStats }))
@@ -218,7 +218,7 @@ describe('independent global usage loading', () => {
     mountUsage(true, true, 'com.example.app', requestedAt ?? undefined, null)
     await flush()
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app')
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app', expect.any(AbortSignal))
     expect(mocks.poll).not.toHaveBeenCalled()
   })
 
@@ -261,7 +261,7 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(200_000)
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
-    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app')
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app', expect.any(AbortSignal))
   })
 
   it('replaces a newer expired calculation while awaiting an older app publication', async () => {
@@ -272,7 +272,7 @@ describe('independent global usage loading', () => {
     mountUsage(true, true, 'com.example.app', '2026-10-29T12:10:00Z', updatedAt)
     await flush()
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app')
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app', expect.any(AbortSignal))
   })
 
   it('observes organization publication before a fresh app calculation goes stale', async () => {
@@ -280,7 +280,7 @@ describe('independent global usage loading', () => {
     const requestedAt = '2026-10-29T12:28:00Z'
     const updatedAt = '2026-10-29T12:29:00Z'
     mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requestedAt, stats_updated_at: updatedAt })
-    mocks.poll.mockResolvedValueOnce({ stats_updated_at: '2026-10-29T12:00:00Z' })
+    mocks.poll.mockResolvedValueOnce({ stats_updated_at: '2026-10-29T12:28:30Z' })
       .mockResolvedValue({ stats_updated_at: '2026-10-29T12:30:10Z' })
     mountUsage(true, true, 'com.example.app', requestedAt, updatedAt)
     await flush()
@@ -422,8 +422,11 @@ describe('independent global usage loading', () => {
     await flush()
     container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
     await flush()
+    expect(mocks.refresh.mock.calls[0][1].aborted).toBe(true)
+    expect(mocks.refresh.mock.calls[1][1].aborted).toBe(false)
     automatic.resolve({ requested_at: '2026-10-29T12:15:00Z' })
     await vi.advanceTimersByTimeAsync(320_000)
+    expect(mocks.refresh.mock.calls[1][1].aborted).toBe(true)
     expect(mocks.refresh).toHaveBeenCalledTimes(2)
     expect(mocks.poll).toHaveBeenCalledOnce()
     expect(mocks.fetchApps).toHaveBeenCalledWith(true)
@@ -448,6 +451,30 @@ describe('independent global usage loading', () => {
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
       expect(mocks.poll).toHaveBeenCalledOnce()
       expect(mocks.fetchApps).toHaveBeenCalledWith(true)
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it.each(['offline', 'hung', 'billing'])('handles manual recovery after an unknown submission and %s status', async (reason) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      mocks.refresh.mockRejectedValueOnce(new TypeError('Connection lost'))
+        .mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+      if (reason === 'hung')
+        mocks.poll.mockImplementation(() => new Promise(() => {}))
+      else
+        mocks.poll.mockRejectedValue(reason === 'billing' ? Object.assign(new Error('Billing'), { code: 'CAPGO402' }) : new TypeError('Offline'))
+      mountUsage()
+      await flush()
+      container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+      await flush()
+      if (reason === 'hung')
+        await vi.advanceTimersByTimeAsync(310_000)
+      expect(mocks.poll).toHaveBeenCalledOnce()
+      expect(mocks.refresh).toHaveBeenCalledTimes(reason === 'billing' ? 1 : 2)
     }
     finally {
       log.mockRestore()
@@ -520,7 +547,7 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(20 * 60_000)
     expect(mocks.refresh).toHaveBeenCalledTimes(2)
-    expect(mocks.refresh).toHaveBeenLastCalledWith('com.example.app')
+    expect(mocks.refresh).toHaveBeenLastCalledWith('com.example.app', expect.any(AbortSignal))
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
     mocks.poll.mockImplementation(async () => ({ stats_updated_at: new Date().toISOString() }))
     mocks.appPoll.mockImplementation(async () => ({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: new Date().toISOString() }))
@@ -1137,17 +1164,17 @@ describe('independent global usage loading', () => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const org = useOrganizationStore(mountUsage())
     await flush()
-    expect(mocks.refresh).toHaveBeenCalledWith('org-first')
+    expect(mocks.refresh).toHaveBeenCalledWith('org-first', expect.any(AbortSignal))
     const organization = org.currentOrganization
     assert(organization)
     organization.gid = 'org-second'
     await flush()
-    expect(mocks.refresh).toHaveBeenLastCalledWith('org-second')
+    expect(mocks.refresh).toHaveBeenLastCalledWith('org-second', expect.any(AbortSignal))
 
     if (switchBack) {
       organization.gid = 'org-first'
       await flush()
-      expect(mocks.refresh).toHaveBeenLastCalledWith('org-first')
+      expect(mocks.refresh).toHaveBeenLastCalledWith('org-first', expect.any(AbortSignal))
     }
 
     finish({ requested_at: new Date().toISOString() })
@@ -1174,7 +1201,7 @@ describe('independent global usage loading', () => {
       assert.isDefined(org.currentOrganization)
       org.currentOrganization.gid = 'org-second'
       await flush()
-      expect(mocks.refresh).toHaveBeenLastCalledWith('org-second')
+      expect(mocks.refresh).toHaveBeenLastCalledWith('org-second', expect.any(AbortSignal))
       expect(mocks.refresh).toHaveBeenCalledTimes(3)
     }
     finally {

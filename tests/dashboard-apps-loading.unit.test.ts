@@ -96,6 +96,29 @@ describe('global dashboard shared app loading', () => {
     }
   })
 
+  it('keeps an ordinary catalog read usable when its forced successor fails', async () => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const first = Promise.withResolvers<unknown>()
+      mocks.eq.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('Unavailable'))
+      const store = useDashboardAppsStore()
+      const ordinary = store.fetchApps()
+      await vi.advanceTimersByTimeAsync(0)
+      const forced = store.fetchApps(true)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await forced).toBe(false)
+      first.resolve({ data: [{ app_id: 'com.example.original', name: 'Original' }], error: null })
+      expect(await ordinary).toBe(true)
+      expect(store.appIds).toEqual(['com.example.original'])
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      log.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('allows a progressing paginated catalog to exceed the chart timeout', async () => {
     vi.useFakeTimers()
     try {
