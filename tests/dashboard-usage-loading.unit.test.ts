@@ -210,6 +210,33 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).not.toHaveBeenCalled()
   })
 
+  it.each([null, '2026-10-29T12:10:00Z'])('allows app-only readers to refresh unfinished work without org access (%s)', async (requestedAt) => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requestedAt, stats_updated_at: '2026-10-29T12:00:00Z' })
+    mocks.poll.mockRejectedValue(new Error('Org refresh state not found'))
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mountUsage(true, true, 'com.example.app', requestedAt ?? undefined, null)
+    await flush()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app')
+    expect(mocks.poll).not.toHaveBeenCalled()
+  })
+
+  it('observes organization publication before a fresh app calculation goes stale', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    const requestedAt = '2026-10-29T12:28:00Z'
+    const updatedAt = '2026-10-29T12:29:00Z'
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requestedAt, stats_updated_at: updatedAt })
+    mocks.poll.mockResolvedValueOnce({ stats_updated_at: '2026-10-29T12:00:00Z' })
+      .mockResolvedValue({ stats_updated_at: '2026-10-29T12:30:10Z' })
+    mountUsage(true, true, 'com.example.app', requestedAt, updatedAt)
+    await flush()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    expect(mocks.refresh).not.toHaveBeenCalled()
+  })
+
   it('rechecks expired work when returning to the same organization', async () => {
     vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
     const requestedAt = '2026-10-29T12:10:00Z'

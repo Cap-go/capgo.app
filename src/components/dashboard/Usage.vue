@@ -433,11 +433,27 @@ function isUnfinishedCalculation(app: AppChartRefreshState, orgId: string, reque
     && !isChartRefreshInProgress(app.stats_refresh_requested_at, app.stats_updated_at)
 }
 
+// App readers can request unfinished work without organization read access.
+function appSubmissionState(app: AppChartRefreshState) {
+  const requested = app.stats_refresh_requested_at
+  if (!requested && isChartDataStale(app.stats_updated_at))
+    return reconcileBeforeRequest ? 'unrequested' : 'pending'
+  if (requested && !isOrgCacheReadyForRefresh(app.stats_updated_at, requested)
+    && !isChartRefreshInProgress(requested, app.stats_updated_at)) {
+    return 'expired'
+  }
+}
+
 async function readRefreshProgress(signal: AbortSignal) {
   const appId = props.appId
   const appState = appId ? await fetchAppChartRefreshState(appId, signal) : null
   if (signal.aborted)
     return false
+  if (appState) {
+    const decision = appSubmissionState(appState)
+    if (decision)
+      return decision
+  }
   const orgId = appState ? appState.owner_org : effectiveOrganization.value?.gid
   if (!orgId) {
     stopRefreshPolling()
@@ -1128,23 +1144,33 @@ function reconcileExistingRequest() {
   }
 }
 
+const awaitingAppPublication = computed(() => {
+  const requested = localAppStatsRefreshRequestedAt.value
+  return !!props.appId && !!requested
+    && isOrgCacheReadyForRefresh(localAppStatsUpdatedAt.value, requested)
+    && !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, requested)
+})
+
 watch(() => ({
   canRefresh: hasRefreshableScope.value,
   forceDemo: !!props.forceDemo,
   key: currentScopeKey.value,
   now: refreshStateClock.value,
+  awaitingPublication: awaitingAppPublication.value,
   shouldAutoRequest: shouldAutoRequestChartRefresh(
     scopeStatsUpdatedAt.value,
     scopeStatsRefreshRequestedAt.value,
     refreshStateClock.value,
   ),
 }), async (state) => {
-  if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)
+  if (!state.canRefresh || state.forceDemo || (!state.shouldAutoRequest && !state.awaitingPublication))
     return
   if (submission || isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
     return
 
-  if (!autoRefresh && !reconcileBeforeRequest)
+  if (state.awaitingPublication)
+    reconcileBeforeRequest = true
+  else if (!autoRefresh && !reconcileBeforeRequest)
     reconcileExistingRequest()
 
   // Keep the existing clock, but only retry failed requests after 1, 2, 4, then 8 minutes.
