@@ -426,15 +426,21 @@ describe('independent global usage loading', () => {
     expect(mocks.poll).toHaveBeenCalledTimes(3)
   })
 
-  it('keeps a manual reload pending after polling times out while the app awaits publication', async () => {
+  it.each(['pending', 'denied', 'hung'])('keeps a manual reload pending while the app awaits publication (%s)', async (status) => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requested = new Date().toISOString()
     mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
     mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: requested })
-    mocks.poll.mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
+    if (status === 'denied')
+      mocks.poll.mockRejectedValue(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+    else if (status === 'hung')
+      mocks.poll.mockImplementation(() => new Promise(() => {}))
+    else
+      mocks.poll.mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
     mountUsage(true, true, 'com.example.app')
     await flush()
     await vi.advanceTimersByTimeAsync(440_000)
+    mocks.poll.mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
     const reads = mocks.poll.mock.calls.length
     const reloads = mocks.updateDashboard.mock.calls.length
     container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()

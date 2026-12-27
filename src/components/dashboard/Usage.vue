@@ -721,10 +721,20 @@ async function recheckAppPublication() {
   await reconcileRefresh(autoRefresh)
 }
 
+function shouldRecheckAppPublication() {
+  if (!props.appId || props.forceDemo || submission || isRefreshPolling.value || isCurrentScopeRefreshing.value)
+    return false
+
+  // A denied or stalled read leaves the displayed timestamp behind the
+  // request even when calculation has already finished on the server.
+  return reconcileBeforeRequest || !!expiredOrg || awaitingAppPublication.value
+    || !isOrgCacheReadyForRefresh(localAppStatsUpdatedAt.value, localAppStatsRefreshRequestedAt.value)
+}
+
 async function handleReloadClick() {
   if (isAutomaticCheck.value)
     stopPollingForRetry()
-  if (props.appId && !props.forceDemo && !submission && !isRefreshPolling.value && (expiredOrg || awaitingAppPublication.value)) {
+  if (shouldRecheckAppPublication()) {
     await recheckAppPublication()
     return
   }
