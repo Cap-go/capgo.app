@@ -59,6 +59,15 @@
         "patch"
       ],
       "enabled": false
+    },
+    {
+      "description": "GoTrue is upgraded by .github/workflows/upgrade_gotrue.yml, which validates upstream releases, keeps cloudflare.config.ts and both compose files in sync, and gates auto-merge on full CI and migration checks.",
+      "matchPackageNames": [
+        "supabase/gotrue",
+        "docker.io/supabase/gotrue",
+        "public.ecr.aws/supabase/gotrue"
+      ],
+      "enabled": false
     }
   ]
 }
