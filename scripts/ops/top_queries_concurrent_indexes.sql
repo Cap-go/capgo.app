@@ -53,7 +53,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_version_app_id_date_installed
   WHERE (install > 0);
 
 -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
--- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECTs.
+-- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app
   ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);
 

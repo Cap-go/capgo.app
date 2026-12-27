@@ -1,7 +1,7 @@
 -- Replace idx_channel_devices_app_normalized_device_id (app_id, lower(btrim(device_id)))
 -- with idx_channel_devices_normalized_device_id_app (lower(btrim(device_id)), app_id).
 --
--- Reason: putting app_id first caused exact-match SELECTs
+-- Reason: putting app_id first caused exact-match SELECT queries
 -- (WHERE device_id = ANY($1) AND app_id = $2) to pick the expression index over
 -- channel_devices_app_id_device_id_key in production (58% of calls, p50 0.28ms -> 4.07ms).
 -- Flipping the column order prevents exact-match app_id+device_id queries from selecting
