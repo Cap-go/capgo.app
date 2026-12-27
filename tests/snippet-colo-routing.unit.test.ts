@@ -251,7 +251,6 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
       expect(failingFetcher.mock.calls.map(([url]) => String(url))).toEqual([
         'https://plugin.eu.capgo.app/updates',
         'https://plugin.af.capgo.app/updates',
-        'https://plugin.me.capgo.app/updates',
       ])
     }
     finally {

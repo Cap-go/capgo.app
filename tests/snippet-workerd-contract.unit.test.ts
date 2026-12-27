@@ -168,7 +168,7 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(upstreamCalls).toHaveLength(1)
   })
 
-  it('fails over cleanly from an unhealthy primary regional worker to the secondary within the 5-subrequest budget', async () => {
+  it('fails over cleanly from an unhealthy primary regional worker to the secondary within the 3-subrequest budget', async () => {
     upstreamCalls = []
     let failedOrigin = ''
     upstreamHandler = (url) => {

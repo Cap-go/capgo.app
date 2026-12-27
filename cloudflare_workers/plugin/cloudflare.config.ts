@@ -117,7 +117,7 @@ export const modes = {
   preprod: {
     ...base,
     name: 'capgo_plugin-eu-preprod',
-    observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
+    observability: { enabled: true, headSamplingRate: 0.1, issues: { enabled: true } },
     placement: EU_PLACEMENT,
     domains: ['plugin.preprod.capgo.app'],
     exports: regionStateDoExports,

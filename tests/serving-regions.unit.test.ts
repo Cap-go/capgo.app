@@ -512,8 +512,8 @@ describe('snippet serving policy from its edge entries', () => {
     const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
     vi.stubGlobal('fetch', fetcher)
     expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'CDG'))).status).toBe(200)
-    // Edge entry, circuit, worker: the same three with or without enforcement.
-    expect(subrequests(cache, fetcher)).toBe(3)
+    // Edge entry, worker (circuit read skipped under Business 3-subrequest budget).
+    expect(subrequests(cache, fetcher)).toBe(2)
     expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
   })
 
@@ -640,7 +640,7 @@ describe('snippet serving policy from its edge entries', () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 
-  it('filters every retry of an allowed ingress and never uses original origin, staying under five subrequests', async () => {
+  it('filters every retry of an allowed ingress and never uses original origin, staying under three subrequests', async () => {
     const cache = memoryCache()
     cache.store.set(edgeKey, storedPolicy(['NA']))
     vi.stubGlobal('caches', { default: cache })
@@ -653,7 +653,7 @@ describe('snippet serving policy from its edge entries', () => {
     expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'EWR'))).status).toBe(503)
     expect(targets.length).toBeGreaterThan(0)
     expect(targets.every(url => url.startsWith('https://plugin.na.capgo.app/'))).toBe(true)
-    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(5)
+    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
   })
 
   it('never answers a stored restricted app from the edge, even for /stats', async () => {
@@ -692,16 +692,21 @@ describe('snippet serving policy from its edge entries', () => {
     expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
   })
 
-  it.each([null, 'staging-test-epoch'])('preserves a fresh open circuit with reader epoch %s', async (epoch) => {
+  it.each([null, 'staging-test-epoch'])('fails over from an unhealthy primary under Business 3-subrequest budget (circuit read skipped) with reader epoch %s', async (epoch) => {
     rollout.epoch = epoch
     const cache = memoryCache()
     cache.store.set(edgeKey, storedPolicy(['NA', 'HK'], 'staging-test-epoch'))
     cache.store.set(`https://plugin.capgo.app/__internal__/circuit-breaker/IAD/${encodeURIComponent('https://plugin.na.capgo.app')}`, Response.json({ unhealthyAt: Date.now() }))
     vi.stubGlobal('caches', { default: cache })
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
+    const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => String(input).startsWith('https://plugin.na.capgo.app/')
+      ? Response.json({ error: 'bad_gateway' }, { status: 502 })
+      : Response.json({ status: 'ok' }))
     vi.stubGlobal('fetch', fetcher)
     expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([epoch ? 'https://plugin.hk.capgo.app/updates' : 'https://plugin.eu.capgo.app/updates'])
-    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(5)
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://plugin.na.capgo.app/updates',
+      epoch ? 'https://plugin.hk.capgo.app/updates' : 'https://plugin.eu.capgo.app/updates',
+    ])
+    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
   })
 })

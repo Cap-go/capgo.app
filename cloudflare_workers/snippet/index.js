@@ -18,11 +18,11 @@ import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugi
 const TIMEOUT_MS = 3000 // 3 seconds - matches plugin timeout
 const CIRCUIT_RESET_MS = 5 * 60 * 1000 // 5 minutes before retrying unhealthy worker
 
-// Enterprise snippets get 5 subrequests, and Cache API calls count: a single
-// extra confirm fetch on the on-prem path turned it into 1101 errors (#3575).
+// Business snippets get 3 subrequests (5 on Enterprise), and Cache API calls
+// count: exceeding the limit turns requests into 1101 errors (#3575).
 // Every fetch and cache call goes through the budget below; optional cache
-// writes are skipped instead of failing the request.
-const MAX_SUBREQUESTS = 5
+// writes and secondary lookups are skipped instead of failing the request.
+const MAX_SUBREQUESTS = 3
 
 // Regional serving policy (enforcing builds only, servingRegionRollout.js).
 // No policy request: a worker answer for a restricted app carries its allowed
@@ -1010,7 +1010,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
         return null
       if (isAnswerableUpdatesBody(body, appId, fill)) {
         const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.n })
-        if (!ip || !statHeader || !canSpend(budget, 1, 2))
+        if (!ip || !statHeader || !canSpend(budget, 1, 1))
           return null
         if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
           return null
@@ -1019,7 +1019,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
       if (!doc.edgeKey || !isAnswerableOfferBody(body, appId, fill))
         return null
       const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.of.ver, k: 'offer', ci: fill.of.chId, cn: fill.of.chName })
-      if (!ip || !statHeader || !canSpend(budget, 2, 2))
+      if (!ip || !statHeader || !canSpend(budget, 2, 1))
         return null
       if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
         return null
@@ -1033,7 +1033,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     if (!isStr(fill.r) || !isAnswerableUpdatesBody(body, appId, fill))
       return null
     const statHeader = edgeStatHeader(fill.bl !== undefined ? { e: 'updates', b: rawBody, n: fill.n, a: fill.bl.a } : { e: 'updates', b: rawBody, n: fill.n })
-    if (!ip || !statHeader || !canSpend(budget, 1, doc.kvRead ? 1 : 2))
+    if (!ip || !statHeader || !canSpend(budget, 1, 1))
       return null
     if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
       return null
@@ -1192,8 +1192,9 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
     return null
   const fill = parseEdgeFill(fillHeader, ctx.endpoint)
   // v7 answers live under the device values they were taught for, never at edgeKey.
+  // They require a 4-subrequest ceiling (app entry, blocked entry, IP limit, worker reserve).
   const fillKey = fill?.v === 7
-    ? (ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null)
+    ? (MAX_SUBREQUESTS >= 4 && ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null)
     : ctx.edgeKey
   // A KV canary answer may only fill the cohort's own slot, and only it may.
   if (!fill || !fillKey || (fill.kv === true) !== ctx.kvCanary)
@@ -1201,7 +1202,9 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
   const matchedExisting = fill.v === 7 ? ctx.blocked?.existingFill : ctx.existingFill
   const metaRedundant = isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint)
   if (fill.v === 9) {
-    if (metaRedundant && !ctx.offerBodyMissed)
+    // v9 offer reads need 4 subrequests (app entry, IP limit, offer body, worker reserve);
+    // skip caching (and single-put offer self-heals) when MAX_SUBREQUESTS < 4.
+    if (MAX_SUBREQUESTS < 4 || (metaRedundant && !ctx.offerBodyMissed))
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
     if (!canSpend(budget, metaRedundant ? 1 : 2))
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
@@ -1338,7 +1341,9 @@ export default {
         const mainFill = isPlainObject(entry.document) ? entry.document.fill : null
         const deviceId = Array.isArray(body) ? body[0]?.device_id : body?.device_id
         const kvRead = answerPath && isPlainObject(mainFill) && isKvCohort(mainFill, appId, deviceId)
-        const kvEntry = kvRead ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey)) : {}
+        // Partial-KV /updates needs 4 subrequests (app entry, KV entry, IP limit, worker reserve);
+        // skip the unreadable lookup on Business so kvRead falls straight through to the worker.
+        const kvEntry = kvRead && canSpend(budget, 1, endpoint === 'updates' ? 2 : 1) ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey)) : {}
         const kvDoc = isPlainObject(kvEntry.document) ? kvEntry.document : null
         existingMainFill = mainFill
         existingKvFill = kvDoc?.fill ?? null
@@ -1404,7 +1409,9 @@ export default {
     for (let index = 0; index < fallbackUrls.length; index++) {
       const workerUrl = fallbackUrls[index]
       const fetchesLeft = fallbackUrls.length - index
-      const circuit = canSpend(budget, 1, fetchesLeft + (index > 0 ? hintReserve : 0) + fallbackReserve)
+      // A restricted app's only allowed worker has no fallback to skip to; keep
+      // the spare subrequest so a newer policy generation can still be stored.
+      const circuit = (!servingRegions || fetchesLeft > 1) && canSpend(budget, 1, fetchesLeft + (index > 0 ? hintReserve : 0) + fallbackReserve)
         ? await readCircuit(budget, hostname, colo, workerUrl)
         : { healthy: true, hasEntry: false }
       // Skip unhealthy workers (circuit is open)
@@ -1413,7 +1420,7 @@ export default {
         console.log(`Skipping ${workerUrl} (circuit open for ${colo})`)
         continue
       }
-      if (!canSpend(budget, 1, fallbackReserve))
+      if (!canSpend(budget, 1, 0))
         break
 
       let timeoutId
@@ -1442,7 +1449,7 @@ export default {
           const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
           const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
           if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
-            && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, hintReserve))
+            && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, 0))
             await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
         }
 
@@ -1477,7 +1484,7 @@ export default {
               const responseBody = await response.clone().json()
 
               // Return on the first on-prem answer. Confirming with another worker costs
-              // extra subrequests and blows the Enterprise snippet limit (5), which turns
+              // extra subrequests and blows the Business snippet limit (3), which turns
               // every on-prem request into a 1101. Stale on-prem entries from replica lag
               // are purged by tag on app/version create. During a partial outage the answer is
               // served but not cached.
