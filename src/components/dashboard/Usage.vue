@@ -156,6 +156,13 @@ const { isLoading, isRefreshing, error: loadError } = usageLoading
 let disposed = false
 const scopeStatsUpdatedAt = computed(() => props.appId ? localAppStatsUpdatedAt.value : localOrgStatsUpdatedAt.value)
 const scopeStatsRefreshRequestedAt = computed(() => props.appId ? localAppStatsRefreshRequestedAt.value : localOrgStatsRefreshRequestedAt.value)
+const awaitingAppPublication = computed(() => {
+  const requested = localAppStatsRefreshRequestedAt.value
+  return !!props.appId && !!requested
+    && isOrgCacheReadyForRefresh(localAppStatsUpdatedAt.value, requested)
+    && !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, requested)
+})
+
 const isCurrentScopeRefreshing = computed(() => isChartRefreshInProgress(scopeStatsRefreshRequestedAt.value, scopeStatsUpdatedAt.value, refreshStateClock.value))
 const isCurrentScopeStale = computed(() => isChartDataStale(scopeStatsUpdatedAt.value, refreshStateClock.value))
 const hasRefreshableScope = computed(() => {
@@ -435,12 +442,16 @@ function isUnfinishedCalculation(app: AppChartRefreshState, orgId: string, reque
 }
 
 // App readers can request unfinished work without organization read access.
-function appSubmissionState(app: AppChartRefreshState) {
+function reconcileAppSubmission(app: AppChartRefreshState) {
   const requested = app.stats_refresh_requested_at
   if (!requested && isChartDataStale(app.stats_updated_at))
     return reconcileBeforeRequest ? 'unrequested' : 'pending'
   if (requested && !isOrgCacheReadyForRefresh(app.stats_updated_at, requested)
     && !isChartRefreshInProgress(requested, app.stats_updated_at)) {
+    // An expired request supersedes the older calculation whose publication
+    // we were waiting for. Keep the displayed timestamp until it publishes.
+    if (isOrgCacheReadyForRefresh(requested, localAppStatsRefreshRequestedAt.value))
+      localAppStatsRefreshRequestedAt.value = requested
     return 'expired'
   }
 }
@@ -451,11 +462,7 @@ async function readRefreshProgress(signal: AbortSignal) {
   if (signal.aborted)
     return false
   if (appState) {
-    const decision = appSubmissionState(appState)
-    // An expired request supersedes the older calculation whose publication
-    // we were waiting for. Keep the displayed timestamp until it publishes.
-    if (decision === 'expired' && isOrgCacheReadyForRefresh(appState.stats_refresh_requested_at, localAppStatsRefreshRequestedAt.value))
-      localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at
+    const decision = reconcileAppSubmission(appState)
     if (decision)
       return decision
   }
@@ -480,6 +487,11 @@ async function readRefreshProgress(signal: AbortSignal) {
   if (reconcileBeforeRequest && !scope.stats_refresh_requested_at && isChartDataStale(scope.stats_updated_at))
     return 'unrequested'
 
+  recordPublishedRefresh(appState, orgState, progress)
+  return progress
+}
+
+function recordPublishedRefresh(appState: AppChartRefreshState | null, orgState: OrgChartRefreshState, progress: 'ready' | 'partial') {
   // Keep the pending timestamps until the organization can serve the charts.
   if (appState) {
     localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
@@ -496,7 +508,6 @@ async function readRefreshProgress(signal: AbortSignal) {
     localOrgStatsUpdatedAt.value = orgState.stats_updated_at
   else
     syncLocalOrgRefreshState(orgState)
-  return progress
 }
 
 function stopPollingForRetry() {
@@ -703,9 +714,20 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt, replacement?: typeof
   }
 }
 
+async function recheckAppPublication() {
+  pendingCatalogRefresh = Symbol('catalog refresh')
+  reconcileBeforeRequest = true
+  autoRefresh = { delayMs: INITIAL_RETRY_MS, retryAt: Number.POSITIVE_INFINITY }
+  await reconcileRefresh(autoRefresh)
+}
+
 async function handleReloadClick() {
   if (isAutomaticCheck.value)
     stopPollingForRetry()
+  if (props.appId && !props.forceDemo && !submission && !isRefreshPolling.value && (expiredOrg || awaitingAppPublication.value)) {
+    await recheckAppPublication()
+    return
+  }
   if (props.forceDemo || !hasRefreshableScope.value || (!isCurrentScopeStale.value && !isCurrentScopeRefreshing.value)) {
     await reloadChartsAfterRefresh({ refreshAppCatalog: true })
     return
@@ -1159,12 +1181,26 @@ function reconcileExistingRequest() {
   }
 }
 
-const awaitingAppPublication = computed(() => {
-  const requested = localAppStatsRefreshRequestedAt.value
-  return !!props.appId && !!requested
-    && isOrgCacheReadyForRefresh(localAppStatsUpdatedAt.value, requested)
-    && !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, requested)
-})
+async function reconcileRefresh(attempt: AutoRefreshAttempt) {
+  attempt.retryAt = Date.now() + attempt.delayMs
+  openPollWindow(true)
+  const progress = await pollRefreshState(false)
+  if (autoRefresh !== attempt || disposed)
+    return
+  const outage = progress === 'unavailable' && retryWithoutStatusAt !== undefined && Date.now() >= retryWithoutStatusAt
+  if (progress === 'unrequested' || progress === 'retry-app' || outage) {
+    expiredOrg = undefined
+    await queueScopeRefresh(attempt)
+  }
+  else if (progress === 'retry-org' && expiredOrg) {
+    // A lost response may hide accepted work. Start a fresh observation
+    // window unless the server confirms it queued work.
+    const replacement = expiredOrg
+    unconfirmedReplacementFor = replacement.requestedAt
+    expiredOrg = undefined
+    await queueScopeRefresh(attempt, replacement)
+  }
+}
 
 watch(() => ({
   canRefresh: hasRefreshableScope.value,
@@ -1193,29 +1229,10 @@ watch(() => ({
     delayMs: autoRefresh ? Math.min(autoRefresh.delayMs * 2, MAX_RETRY_MS) : INITIAL_RETRY_MS,
     retryAt: Number.POSITIVE_INFINITY,
   }
-  if (reconcileBeforeRequest) {
-    autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
-    openPollWindow(true)
-    const attempt = autoRefresh
-    const progress = await pollRefreshState(false)
-    if (autoRefresh !== attempt || disposed)
-      return
-    const outage = progress === 'unavailable' && retryWithoutStatusAt !== undefined && Date.now() >= retryWithoutStatusAt
-    if (progress === 'unrequested' || progress === 'retry-app' || outage) {
-      expiredOrg = undefined
-      await queueScopeRefresh(attempt)
-    }
-    else if (progress === 'retry-org' && expiredOrg) {
-      // A lost response may hide accepted work. Start a fresh observation
-      // window unless the server confirms it queued work.
-      const replacement = expiredOrg
-      unconfirmedReplacementFor = replacement.requestedAt
-      expiredOrg = undefined
-      await queueScopeRefresh(attempt, replacement)
-    }
-    return
-  }
-  await queueScopeRefresh(autoRefresh)
+  if (reconcileBeforeRequest)
+    await reconcileRefresh(autoRefresh)
+  else
+    await queueScopeRefresh(autoRefresh)
 }, { immediate: true })
 
 watch(() => ({

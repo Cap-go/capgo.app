@@ -426,6 +426,29 @@ describe('independent global usage loading', () => {
     expect(mocks.poll).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps a manual reload pending after polling times out while the app awaits publication', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const requested = new Date().toISOString()
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requested, stats_updated_at: requested })
+    mocks.poll.mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
+    mountUsage(true, true, 'com.example.app')
+    await flush()
+    await vi.advanceTimersByTimeAsync(440_000)
+    const reads = mocks.poll.mock.calls.length
+    const reloads = mocks.updateDashboard.mock.calls.length
+    container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    await flush()
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(mocks.poll).toHaveBeenCalledTimes(reads + 1)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads)
+    mocks.poll.mockResolvedValue({ stats_updated_at: new Date().toISOString() })
+    await advanceToNextStatusRead()
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    expect(mocks.fetchApps).toHaveBeenLastCalledWith(true)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+  })
+
   it('retries only the selected app after an hour of stalled organization publication', async () => {
     vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
     const requested = new Date().toISOString()
