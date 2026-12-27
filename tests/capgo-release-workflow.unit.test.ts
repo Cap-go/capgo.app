@@ -397,5 +397,7 @@ describe('native-aware Capgo release workflow', () => {
     expect(indexIdx).toBeGreaterThan(migrateIdx)
     expect(supabaseSteps[indexIdx]?.run).toContain('psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql')
     expect(concurrentIndexSql).toContain('SET statement_timeout = 0;')
+    expect(concurrentIndexSql).toContain('SET lock_timeout = \'30s\';')
+    expect(concurrentIndexSql).toContain('WHERE NOT EXISTS (')
   })
 })
