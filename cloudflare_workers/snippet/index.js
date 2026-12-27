@@ -1488,15 +1488,24 @@ export default {
     // Its unfiltered original-origin fallback is forbidden too.
     const fallbackReserve = servingRegions ? 0 : 1
 
-    for (let index = 0; index < fallbackUrls.length; index++) {
-      const workerUrl = fallbackUrls[index]
-      const fetchesLeft = fallbackUrls.length - index
+    const queue = fallbackUrls.map(workerUrl => ({ workerUrl, probe: false }))
+    const skippedUrls = []
+    let attemptedWorker = false
+    for (let index = 0; index < queue.length; index++) {
+      const { workerUrl, probe } = queue[index]
+      const fetchesLeft = queue.length - index
+      const enqueueSkippedProbe = () => {
+        if (index === queue.length - 1 && attemptedWorker && skippedUrls.length > 0)
+          queue.push({ workerUrl: skippedUrls.shift(), probe: true })
+      }
       // A restricted app's only allowed worker has no fallback to skip to; keep
       // the spare subrequest so a newer policy generation can still be stored.
-      const canSkipWorker = !servingRegions || fetchesLeft > 1
+      const canSkipWorker = !probe && (!servingRegions || fetchesLeft > 1)
       if (canSkipWorker && isLocalCircuitOpen(hostname, colo, workerUrl)) {
         fallbackFailure = true
+        skippedUrls.push(workerUrl)
         console.log(`Skipping ${workerUrl} (circuit open for ${colo})`)
+        enqueueSkippedProbe()
         continue
       }
       const retryHintReserve = index > 0 ? hintReserve : 0
@@ -1506,11 +1515,14 @@ export default {
       // Skip unhealthy workers (circuit is open)
       if (!circuit.healthy) {
         fallbackFailure = true
+        skippedUrls.push(workerUrl)
         console.log(`Skipping ${workerUrl} (circuit open for ${colo})`)
+        enqueueSkippedProbe()
         continue
       }
       if (!canSpend(budget, 1, 0))
         break
+      attemptedWorker = true
 
       let timeoutId
       const abortController = new AbortController()
@@ -1537,8 +1549,9 @@ export default {
           // denies its deselected devices without a worker request.
           const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
           const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
+          const policyReserve = response.headers.has(EDGE_IP_LIMIT_HEADER) ? 1 : 0
           if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
-            && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, 0))
+            && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, policyReserve))
             await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
         }
 
@@ -1549,6 +1562,7 @@ export default {
           markLocalCircuitOpen(hostname, colo, workerUrl)
           if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
             await markUnhealthy(budget, hostname, colo, workerUrl)
+          enqueueSkippedProbe()
           continue // try fallback
         }
 
@@ -1629,6 +1643,7 @@ export default {
         markLocalCircuitOpen(hostname, colo, workerUrl)
         if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
           await markUnhealthy(budget, hostname, colo, workerUrl)
+        enqueueSkippedProbe()
         // continue to next fallback
       }
       finally {
@@ -1636,7 +1651,7 @@ export default {
       }
     }
 
-    if (servingRegions || !canSpend(budget, 1, 0)) {
+    if (servingRegions || edgeKey || !canSpend(budget, 1, 0)) {
       console.log('Subrequest budget exhausted, no worker answered')
       return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
         status: 503,

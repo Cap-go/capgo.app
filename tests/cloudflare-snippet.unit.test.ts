@@ -835,6 +835,24 @@ describe('cloudflare snippet edge answers', () => {
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
   })
 
+  it('returns 503 for a cacheable miss when all candidate workers have open local circuits instead of hitting original host', async () => {
+    const fetchMock = vi.fn(async (_url: unknown) => new Response('upstream error', { status: 502 }))
+    installFetch(fetchMock)
+
+    const first = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
+    expect(first.status).toBe(503)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
+
+    cache.match.mockClear()
+    cache.put.mockClear()
+    fetchMock.mockClear()
+    const second = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
+    expect(second.status).toBe(503)
+    expect(second.headers.get('Retry-After')).toBe('30')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(1)
+  })
+
   it('answers only the paths Logpush ships', async () => {
     const fetchMock = vi.fn(async () => noNewWithFill())
     installFetch( fetchMock)

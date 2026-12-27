@@ -719,4 +719,76 @@ describe('snippet serving policy from its edge entries', () => {
     ])
     expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
   })
+
+  it('prioritizes persisting X-Capgo-Edge-Ip-Limit over updating a newer serving policy within 3 subrequests', async () => {
+    rollout.epoch = 'staging-test-epoch'
+    const cache = memoryCache()
+    cache.store.set(edgeKey, storedPolicy(['NA'], rollout.epoch, '5'))
+    vi.stubGlobal('caches', { default: cache })
+    const resetAt = Math.floor(Date.now() / 1000) + 600
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json(
+      { error: 'rate_limited' },
+      {
+        status: 429,
+        headers: {
+          'X-Serving-Regions': 'NA,EU',
+          'X-Serving-Policy-Generation': '12',
+          'X-Capgo-Edge-Ip-Limit': String(resetAt),
+        },
+      },
+    ))
+    vi.stubGlobal('fetch', fetcher)
+
+    const res = await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'EWR'))
+    expect(res.status).toBe(429)
+    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
+    expect([...cache.store.keys()].some(key => key.includes('/edge-ip-limit-v1/'))).toBe(true)
+    expect(await cache.store.get(edgeKey)?.clone().json()).toEqual({ sp: { e: rollout.epoch, r: ['NA'], g: '5' } })
+  })
+
+  it('probes a skipped policy-permitted primary when the secondary fails so restricted apps do not strand', async () => {
+    rollout.epoch = 'staging-test-epoch'
+    const cache = memoryCache()
+    cache.store.set(edgeKey, storedPolicy(['NA', 'HK'], rollout.epoch))
+    vi.stubGlobal('caches', { default: cache })
+    let naHealthy = false
+    let hkHealthy = true
+    const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const origin = new URL(String(input)).origin
+      if (origin === 'https://plugin.na.capgo.app' && !naHealthy)
+        return Response.json({ error: 'bad_gateway' }, { status: 502 })
+      if (origin === 'https://plugin.hk.capgo.app' && !hkHealthy)
+        return Response.json({ error: 'bad_gateway' }, { status: 502 })
+      return Response.json({ status: 'ok' })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    // Request 1: NA fails (local circuit opens), HK answers.
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://plugin.na.capgo.app/updates',
+      'https://plugin.hk.capgo.app/updates',
+    ])
+
+    // Request 2: NA has recovered while HK fails -> HK is tried, then skipped NA is probed within 3 subrequests.
+    naHealthy = true
+    hkHealthy = false
+    fetcher.mockClear()
+    cache.match.mockClear()
+    cache.put.mockClear()
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://plugin.hk.capgo.app/updates',
+      'https://plugin.na.capgo.app/updates',
+    ])
+    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
+
+    // Request 3: NA circuit was cleared by the successful probe.
+    fetcher.mockClear()
+    cache.match.mockClear()
+    cache.put.mockClear()
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.na.capgo.app/updates'])
+    expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
+  })
 })
