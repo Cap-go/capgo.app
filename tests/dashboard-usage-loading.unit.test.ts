@@ -240,6 +240,30 @@ describe('independent global usage loading', () => {
     expect(mocks.refresh).not.toHaveBeenCalled()
   })
 
+  it('shows a published app result before replacing a newer expired request', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    mocks.appPoll.mockResolvedValue({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: '2026-10-29T12:15:00Z',
+      stats_updated_at: '2026-10-29T12:12:00Z',
+    })
+    const publication = Promise.withResolvers<unknown>()
+    mocks.poll.mockReturnValueOnce(publication.promise)
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mountUsage(true, true, 'com.example.app', '2026-10-29T12:10:00Z', '2026-10-29T12:00:00Z')
+    await flush()
+    expect(mocks.poll).toHaveBeenCalledOnce()
+    expect(mocks.refresh).not.toHaveBeenCalled()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    publication.resolve({ stats_updated_at: '2026-10-29T12:13:00Z' })
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    expect(mocks.refresh).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200_000)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith('com.example.app')
+  })
+
   it('replaces a newer expired calculation while awaiting an older app publication', async () => {
     vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
     const updatedAt = '2026-10-29T12:12:00Z'
@@ -367,6 +391,25 @@ describe('independent global usage loading', () => {
     expect(mocks.fetchApps.mock.calls.slice(-2)).toEqual([[true], [true]])
     await vi.advanceTimersByTimeAsync(340_000)
     expect(mocks.fetchApps).toHaveBeenLastCalledWith(false)
+  })
+
+  it('shares an outstanding manual refresh across repeated Reload clicks', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const manual = Promise.withResolvers<unknown>()
+    mocks.refresh.mockImplementationOnce(() => new Promise(() => {})).mockReturnValueOnce(manual.promise)
+    mountUsage()
+    await flush()
+    const reload = container.querySelector<HTMLButtonElement>('[aria-label="reload"]')!
+    reload.click()
+    await flush()
+    reload.click()
+    await flush()
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    manual.resolve({ requested_at: new Date().toISOString() })
+    mocks.poll.mockResolvedValue({ stats_refresh_requested_at: new Date().toISOString(), stats_updated_at: new Date().toISOString() })
+    await flush()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.fetchApps).toHaveBeenCalledWith(true)
   })
 
   it('recovers accepted automatic work when manual submission stalls and ignores the late reply', async () => {

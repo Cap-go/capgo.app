@@ -137,7 +137,7 @@ let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
 let reconcileBeforeRequest = false
 let retryWithoutStatusAt: number | undefined
-let submission: { controller: AbortController, deadline: number } | undefined
+let submission: { controller: AbortController, deadline: number, manual: boolean } | undefined
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let pollDeadline: ReturnType<typeof setTimeout> | null = null
 let pollController: AbortController | undefined
@@ -378,15 +378,18 @@ function replacementProgress(orgState: OrgChartRefreshState) {
   return 'none'
 }
 
+function hasNewAppCalculation(app: AppChartRefreshState) {
+  const displayed = parseDashboardRefreshTimestamp(localAppStatsUpdatedAt.value) ?? 0
+  return (parseDashboardRefreshTimestamp(app.stats_updated_at) ?? 0) > displayed
+}
+
 function appRefreshProgress(app: AppChartRefreshState, org: OrgChartRefreshState) {
   // App calculation and organization publication finish independently.
   const requestedAt = app.stats_refresh_requested_at
   if (isOrgCacheReadyForRefresh(app.stats_updated_at, requestedAt))
     return isOrgCacheReadyForRefresh(org.stats_updated_at, requestedAt) ? 'ready' : orgPublicationProgress(requestedAt, org.stats_updated_at)
 
-  const displayed = parseDashboardRefreshTimestamp(localAppStatsUpdatedAt.value) ?? 0
-  const calculated = parseDashboardRefreshTimestamp(app.stats_updated_at) ?? 0
-  if (reconcileBeforeRequest && calculated > displayed && isOrgCacheReadyForRefresh(org.stats_updated_at, app.stats_updated_at))
+  if (reconcileBeforeRequest && hasNewAppCalculation(app) && isOrgCacheReadyForRefresh(org.stats_updated_at, app.stats_updated_at))
     return 'partial'
   return isChartRefreshInProgress(requestedAt, app.stats_updated_at) ? 'pending' : 'expired'
 }
@@ -452,7 +455,9 @@ function reconcileAppSubmission(app: AppChartRefreshState) {
     // we were waiting for. Keep the displayed timestamp until it publishes.
     if (isOrgCacheReadyForRefresh(requested, localAppStatsRefreshRequestedAt.value))
       localAppStatsRefreshRequestedAt.value = requested
-    return 'expired'
+    // A previous calculation may have published while the tab was asleep.
+    if (!reconcileBeforeRequest || !localAppStatsUpdatedAt.value || !hasNewAppCalculation(app))
+      return 'expired'
   }
 }
 
@@ -622,7 +627,7 @@ function beginSubmission(auto?: AutoRefreshAttempt) {
 
   cancelSubmission()
   const controller = new AbortController()
-  submission = { controller, deadline: Date.now() + CHART_REFRESH_TIMEOUT_MS }
+  submission = { controller, manual: !auto, deadline: Date.now() + CHART_REFRESH_TIMEOUT_MS }
   return controller
 }
 
@@ -735,6 +740,9 @@ function shouldRecheckPublication() {
 }
 
 async function handleReloadClick() {
+  if (submission?.manual)
+    return
+
   // Cancel the read without turning an acknowledged no-op into an unknown submission.
   if (isAutomaticCheck.value)
     stopRefreshPolling()
