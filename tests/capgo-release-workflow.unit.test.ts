@@ -390,5 +390,12 @@ describe('native-aware Capgo release workflow', () => {
     expect(pushScript).toContain('supabase db push --workdir "$SUPABASE_WORKDIR" --remote="$db_url" --include-all --yes')
     expect(pushScript).toContain('push_migrations "$DATABASE_URL"')
     expect(pushScript).not.toContain('--db-url')
+
+    const concurrentIndexSql = await readFile(new URL('../scripts/ops/top_queries_concurrent_indexes.sql', import.meta.url), 'utf8')
+    const migrateIdx = supabaseSteps.findIndex(step => step.name === 'Apply Supabase Migrations')
+    const indexIdx = supabaseSteps.findIndex(step => step.name === 'Apply concurrent production indexes')
+    expect(indexIdx).toBeGreaterThan(migrateIdx)
+    expect(supabaseSteps[indexIdx]?.run).toContain('psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql')
+    expect(concurrentIndexSql).toContain('SET statement_timeout = 0;')
   })
 })

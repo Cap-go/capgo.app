@@ -10,8 +10,11 @@
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --
 -- Any INVALID index left behind by an earlier interrupted concurrent build is dropped
--- concurrently before retrying CREATE INDEX CONCURRENTLY IF NOT EXISTS. Once the covering
--- delta_files indexes are valid, the two superseded non-covering indexes are dropped concurrently.
+-- concurrently before retrying CREATE INDEX CONCURRENTLY IF NOT EXISTS. Once the replacement
+-- indexes are valid, the superseded indexes are dropped concurrently.
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
 
 SELECT pg_catalog.format('DROP INDEX CONCURRENTLY public.%I;', c.relname)
 FROM pg_catalog.pg_index AS i
@@ -24,6 +27,7 @@ WHERE n.nspname = 'public'
     'delta_files_path_key_cover_idx',
     'idx_devices_app_onboarding_signals_updated_at',
     'idx_daily_version_app_id_date_installed',
+    'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id'
   )
 ORDER BY c.relname
@@ -49,16 +53,17 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_version_app_id_date_installed
   WHERE (install > 0);
 
 -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_app_normalized_device_id
-  ON public.channel_devices USING btree (app_id, pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')));
+-- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECTs.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app
+  ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);
 
--- Guarded cleanup: drop superseded non-covering delta_files indexes only when their
--- covering replacement exists and is valid (indisvalid = true).
+-- Guarded cleanup: drop superseded indexes only when their replacement exists and is valid.
 SELECT pg_catalog.format('DROP INDEX CONCURRENTLY public.%I;', pairs.old_idx)
 FROM (
   VALUES
     ('delta_files_entry_key_idx', 'delta_files_entry_key_cover_idx'),
-    ('delta_files_path_key_idx', 'delta_files_path_key_cover_idx')
+    ('delta_files_path_key_idx', 'delta_files_path_key_cover_idx'),
+    ('idx_channel_devices_app_normalized_device_id', 'idx_channel_devices_normalized_device_id_app')
 ) AS pairs(old_idx, cover_idx)
 WHERE EXISTS (
   SELECT 1
@@ -78,3 +83,5 @@ AND EXISTS (
 )
 ORDER BY pairs.old_idx
 \gexec
+
+ANALYZE public.channel_devices;

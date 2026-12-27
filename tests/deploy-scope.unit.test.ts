@@ -52,6 +52,7 @@ describe('deploy scope matching', () => {
     ['database migrations run the Supabase deploy step', ['backend/migrations/20260910000000_example.sql'], { supabase: true }],
     ['Supabase config changes run the Supabase deploy step', ['backend/config.toml'], { supabase: true }],
     ['release migration push script runs the Supabase deploy step', ['scripts/push-release-migrations.sh'], { supabase: true }],
+    ['concurrent production index script runs the Supabase deploy step', ['scripts/ops/top_queries_concurrent_indexes.sql'], { supabase: true }],
     ['source messages deploy only the translation worker', ['messages/en.json'], { translation: true }],
     ['source message contexts deploy only the translation worker', ['messages/en.context.json'], { translation: true }],
     ['plugin endpoints deploy only the plugin workers', ['backend/functions/_backend/plugin_runtime/plugins/updates.ts'], { plugins: true }],

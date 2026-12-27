@@ -109,6 +109,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     /^backend\/config\.toml$/,
     /^backend\/migrations\//,
     /^scripts\/push-release-migrations\.sh$/,
+    /^scripts\/ops\/top_queries_concurrent_indexes\.sql$/,
   ],
   api: [
     ...workerDependencyMatchers,

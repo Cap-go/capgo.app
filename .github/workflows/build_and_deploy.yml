@@ -116,6 +116,16 @@ jobs:
             exit 1
           fi
           bash scripts/push-release-migrations.sh
+      - name: Apply concurrent production indexes
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Secret DATABASE_URL_PROD isn't configured"
+            exit 1
+          fi
+          command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 
   # Regenerating schema/types takes ~4 min and never gates the release, so it runs in its own
   # workflow. Dispatching from a separate job keeps a rejected dispatch out of the migrations result.

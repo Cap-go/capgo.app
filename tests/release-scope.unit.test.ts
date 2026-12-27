@@ -55,6 +55,7 @@ describe('release scope matching', () => {
 
   it.concurrent.each([
     'scripts/push-release-migrations.sh',
+    'scripts/ops/top_queries_concurrent_indexes.sql',
     'scripts/release-scope.ts',
   ] as const)('scopes %s to capgo only', (file) => {
     expect(matchesComponent('capgo', [file])).toBe(true)
