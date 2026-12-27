@@ -1114,10 +1114,17 @@ function reconcileExistingRequest() {
   // A returning dashboard may have missed calculation or publication while
   // unmounted. It has no list of queued apps to justify an early replacement.
   const requestedAt = scopeStatsRefreshRequestedAt.value
+  if (props.appId) {
+    // The parent can still be loading status. Even a finished calculation
+    // needs confirmation that the organization has published its result.
+    reconcileBeforeRequest = !scopeStatsUpdatedAt.value
+      || !isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, requestedAt)
+      || !isOrgCacheReadyForRefresh(localOrgStatsUpdatedAt.value, requestedAt)
+    return
+  }
   if (requestedAt && !isOrgCacheReadyForRefresh(scopeStatsUpdatedAt.value, requestedAt)) {
     reconcileBeforeRequest = true
-    if (!props.appId)
-      queuedOrgWork ??= { requestedAt, fallbackAt: Date.now() + PUBLICATION_WAIT_MS }
+    queuedOrgWork ??= { requestedAt, fallbackAt: Date.now() + PUBLICATION_WAIT_MS }
   }
 }
 

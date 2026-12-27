@@ -3,7 +3,7 @@
 import type { App } from 'vue'
 import { createPinia, defineStore } from 'pinia'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import Usage from '../src/components/dashboard/Usage.vue'
 import { useDashboardAppsStore } from '../src/stores/dashboardApps'
@@ -106,7 +106,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function mountUsage(ready = true, planReady = true, appId?: string, requestedAt?: string) {
+function mountUsage(ready = true, planReady = true, appId?: string, requestedAt?: string, updatedAt: string | null = '2026-10-29T12:00:00Z', pendingStatus?: Promise<{ requestedAt: string, updatedAt: string }>) {
   const pinia = createPinia()
   const main = useMainStore(pinia)
   if (!planReady)
@@ -118,7 +118,13 @@ function mountUsage(ready = true, planReady = true, appId?: string, requestedAt?
   }
   if (requestedAt && !appId)
     Object.assign(useOrganizationStore(pinia).currentOrganization!, { stats_refresh_requested_at: requestedAt })
-  mounted = createApp(Usage, { appId, appStatsRefreshRequestedAt: requestedAt, appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null })
+  const status = ref({ requestedAt, updatedAt })
+  void pendingStatus?.then((value) => { status.value = value })
+  mounted = createApp({ render: () => h(Usage, {
+    appId,
+    appStatsRefreshRequestedAt: status.value.requestedAt,
+    appStatsUpdatedAt: appId ? status.value.updatedAt : null,
+  }) })
   mounted.use(pinia)
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: {} } }))
   mounted.component('BundleUploadsCard', { props: ['reloadTrigger'], template: '<div data-test="independent-uploads" :data-reload="reloadTrigger" />' })
@@ -179,6 +185,28 @@ describe('independent global usage loading', () => {
     state.stats_updated_at = new Date().toISOString()
     await advanceToNextStatusRead()
     expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    expect(mocks.refresh).not.toHaveBeenCalled()
+  })
+
+  it.each(['deferred', 'hydrated'])('checks organization publication on app entry with %s parent status', async (mode) => {
+    vi.setSystemTime(new Date('2026-10-29T12:30:00Z'))
+    const requestedAt = '2026-10-29T12:10:00Z'
+    const updatedAt = '2026-10-29T12:12:00Z'
+    const parent = Promise.withResolvers<{ requestedAt: string, updatedAt: string }>()
+    const publication = Promise.withResolvers<unknown>()
+    mocks.appPoll.mockResolvedValue({ owner_org: 'org-first', stats_refresh_requested_at: requestedAt, stats_updated_at: updatedAt })
+    mocks.poll.mockReturnValueOnce(publication.promise).mockResolvedValue({ stats_updated_at: '2026-10-29T12:00:00Z' })
+    if (mode === 'deferred')
+      mountUsage(true, true, 'com.example.app', undefined, null, parent.promise)
+    else
+      mountUsage(true, true, 'com.example.app', requestedAt, updatedAt)
+    await flush()
+    expect(mocks.refresh).not.toHaveBeenCalled()
+    parent.resolve({ requestedAt, updatedAt })
+    await flush()
+    expect(mocks.poll).toHaveBeenCalledOnce()
+    publication.resolve({ stats_updated_at: '2026-10-29T12:00:00Z' })
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
     expect(mocks.refresh).not.toHaveBeenCalled()
   })
 
