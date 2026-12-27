@@ -1422,10 +1422,13 @@ export default {
         const mainFill = isPlainObject(entry.document) ? entry.document.fill : null
         const deviceId = Array.isArray(body) ? body[0]?.device_id : body?.device_id
         const kvRead = answerPath && isPlainObject(mainFill) && isKvCohort(mainFill, appId, deviceId)
-        // Partial-KV /updates needs 4 subrequests (app entry, KV entry, IP limit, worker reserve);
-        // skip the unreadable lookup on Business so kvRead falls straight through to the worker.
+        // Partial-KV /updates needs 4 subrequests (app entry, KV entry, IP limit, worker reserve)
+        // and /stats answers without reading fill; skip the 2nd lookup on both so unanswerable
+        // partial-KV /stats events (e.g. `set`, bundle `*_fail`) keep 2-worker failover on Business.
         const kvReadReserve = endpoint === 'updates' ? 2 : 1
-        const kvEntry = kvRead && canSpend(budget, 1, kvReadReserve) ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey)) : {}
+        const kvEntry = kvRead && endpoint !== 'stats' && canSpend(budget, 1, kvReadReserve)
+          ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey))
+          : {}
         const kvDoc = isPlainObject(kvEntry.document) ? kvEntry.document : null
         existingMainFill = mainFill
         existingKvFill = kvDoc?.fill ?? null
@@ -1490,12 +1493,11 @@ export default {
 
     const queue = fallbackUrls.map(workerUrl => ({ workerUrl, probe: false }))
     const skippedUrls = []
-    let attemptedWorker = false
     for (let index = 0; index < queue.length; index++) {
       const { workerUrl, probe } = queue[index]
       const fetchesLeft = queue.length - index
       const enqueueSkippedProbe = () => {
-        if (index === queue.length - 1 && attemptedWorker && skippedUrls.length > 0)
+        if (index === queue.length - 1 && skippedUrls.length > 0)
           queue.push({ workerUrl: skippedUrls.shift(), probe: true })
       }
       // A restricted app's only allowed worker has no fallback to skip to; keep
@@ -1522,7 +1524,6 @@ export default {
       }
       if (!canSpend(budget, 1, 0))
         break
-      attemptedWorker = true
 
       let timeoutId
       const abortController = new AbortController()

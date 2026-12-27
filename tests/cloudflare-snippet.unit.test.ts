@@ -216,27 +216,40 @@ describe('cloudflare snippet edge answers per KV cohort', () => {
     expect(cache.match).toHaveBeenCalledTimes(1)
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
 
-    // On /stats (no IP limit lookup), partial-KV canary reads both keys and hits via the
-    // fill-free 2-lookup path within 3 subrequests (teaching a KV stats fill exceeds budget,
-    // so no /edge-v4-kv/ stats entry is written).
+    // On /stats, partial-KV skips the 2nd lookup so unanswerable events (e.g. `set`)
+    // retain 2-worker failover and answerable events hit via the fill-free 1-lookup path.
     // Use action: 'set' on the teaching calls so entry.miss sampling never bypasses the worker.
     const dbStatsFill = fillHeader({ ks: 5000, e: 'stats', actions: ['install'] })
     const kvStatsFill = fillHeader({ v: 4, kv: true, ks: 5000, e: 'stats', actions: ['install'], tags: 'capgo-updates-com.edge.app,capgo-plugin-state-com.edge.app' })
     installFetch(workerAnswer(dbStatsFill, false))
     await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: DB_DEVICE, action: 'set' })))
-    const statsFetch = workerAnswer(kvStatsFill, true)
-    installFetch(statsFetch)
-    await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE, action: 'set' })))
-    expect([...cache.store.keys()].some(key => key.includes('/edge-v4-kv/') && key.includes('/stats/'))).toBe(false)
     cache.match.mockClear()
     cache.put.mockClear()
-    statsFetch.mockClear()
+    const statsFailoverFetch = vi.fn(async (url: unknown) => {
+      if (new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
+        return new Response('upstream error', { status: 502 })
+      return new Response(JSON.stringify(NO_NEW_BODY), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': kvStatsFill, 'X-Plugin-State': 'kv' },
+      })
+    })
+    installFetch(statsFailoverFetch)
+    const kvStatsFailover = await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE, action: 'set' })))
+    expect(kvStatsFailover.status).toBe(200)
+    expect(statsFailoverFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
+    expect(cache.match).toHaveBeenCalledTimes(1)
+    expect(subrequests(cache, statsFailoverFetch)).toBeLessThanOrEqual(3)
+    expect([...cache.store.keys()].some(key => key.includes('/edge-v4-kv/') && key.includes('/stats/'))).toBe(false)
+
+    cache.match.mockClear()
+    cache.put.mockClear()
+    statsFailoverFetch.mockClear()
     const kvStatsHit = await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE_2, action: 'ping' })))
     expect(kvStatsHit.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(statsFetch).not.toHaveBeenCalled()
-    expect(cache.match).toHaveBeenCalledTimes(2)
+    expect(statsFailoverFetch).not.toHaveBeenCalled()
+    expect(cache.match).toHaveBeenCalledTimes(1)
     expect(cache.put).not.toHaveBeenCalled()
-    expect(subrequests(cache, statsFetch)).toBeLessThanOrEqual(3)
+    expect(subrequests(cache, statsFailoverFetch)).toBeLessThanOrEqual(3)
   })
 
   it('refuses a KV canary response that carries a database fill', async () => {
@@ -835,22 +848,60 @@ describe('cloudflare snippet edge answers', () => {
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
   })
 
-  it('returns 503 for a cacheable miss when all candidate workers have open local circuits instead of hitting original host', async () => {
-    const fetchMock = vi.fn(async (_url: unknown) => new Response('upstream error', { status: 502 }))
+  it('probes skipped workers with timeout when all circuits open (no cross-app 503 blackout) and returns 503 instead of un-timed original host', async () => {
+    // App-specific 500 opens both local circuits, but a healthy app must recover before the 5-minute reset.
+    const originCalls: string[] = []
+    const fetchMock = vi.fn(async (input: Request | string, init?: RequestInit) => {
+      if (input instanceof Request)
+        throw new Error('Unexpected un-timed original-host fallback')
+      const origin = new URL(String(input)).origin
+      originCalls.push(origin)
+      const reqBody = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))
+      if (reqBody.app_id === 'com.poison.app')
+        return new Response('upstream error', { status: 500 })
+      return noNewWithFill()
+    })
     installFetch(fetchMock)
 
-    const first = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
-    expect(first.status).toBe(503)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
+    const poison = await snippet.fetch(buildRequest('/updates', updatesBody({ app_id: 'com.poison.app' }), {}, { colo: 'CDG' }))
+    expect(poison.status).toBe(503)
+    expect(originCalls).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
 
+    vi.advanceTimersByTime(1000)
+    originCalls.length = 0
     cache.match.mockClear()
     cache.put.mockClear()
     fetchMock.mockClear()
-    const second = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
-    expect(second.status).toBe(503)
-    expect(second.headers.get('Retry-After')).toBe('30')
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(1)
+    const healthy = await snippet.fetch(buildRequest('/updates', updatesBody({ app_id: 'com.healthy.app' }), {}, { colo: 'CDG' }))
+    expect(healthy.status).toBe(200)
+    expect(originCalls).toEqual(['https://plugin.eu.capgo.app'])
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
+
+    // True dual-region outage: probes both workers within 3 subrequests, returns 503, never hits original host.
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+    let sawOriginalRequest = false
+    const allDown = vi.fn(async (input: Request | string) => {
+      if (input instanceof Request)
+        sawOriginalRequest = true
+      return new Response('upstream error', { status: 502 })
+    })
+    installFetch(allDown)
+
+    const firstOutage = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
+    expect(firstOutage.status).toBe(503)
+    expect(sawOriginalRequest).toBe(false)
+
+    vi.advanceTimersByTime(1000)
+    cache.match.mockClear()
+    cache.put.mockClear()
+    allDown.mockClear()
+    const secondOutage = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
+    expect(secondOutage.status).toBe(503)
+    expect(secondOutage.headers.get('Retry-After')).toBe('30')
+    expect(allDown.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
+    expect(sawOriginalRequest).toBe(false)
+    expect(subrequests(cache, allDown)).toBeLessThanOrEqual(3)
   })
 
   it('answers only the paths Logpush ships', async () => {
