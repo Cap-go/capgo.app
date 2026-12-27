@@ -187,12 +187,14 @@ describe('cloudflare snippet edge answers per KV cohort', () => {
     await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE })))
     const fetchMock = workerAnswer(kvFill, true)
     installFetch(fetchMock)
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: KV_DEVICE })))
+    const kvTeach = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: KV_DEVICE })))
+    expect(kvTeach.headers.get('X-Capgo-Edge-Fill')).toBeNull()
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
     const tagsOf = (part: string) => [...cache.store.entries()].filter(([key]) => key.includes(part)).map(([, response]) => response.headers.get('Cache-Tag') ?? '')
-    // A snapshot publication evicts only the KV answer, never the database one.
-    expect(tagsOf('/edge-v4-kv/').join(',')).toContain('capgo-plugin-state-com.edge.app')
+    // Under the 3-subrequest Business budget, unread v4 partial-KV fills are skipped
+    // (never stored and never written into the database slot).
+    expect(tagsOf('/edge-v4-kv/')).toEqual([])
     expect(tagsOf('/edge-v4/').join(',')).not.toContain('capgo-plugin-state-com.edge.app')
 
     // Database /updates device hits in 2 lookups (app entry + IP limit);
@@ -902,6 +904,47 @@ describe('cloudflare snippet edge answers', () => {
     expect(allDown.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
     expect(sawOriginalRequest).toBe(false)
     expect(subrequests(cache, allDown)).toBeLessThanOrEqual(3)
+  })
+
+  it('rotates probes oldest-open-first so a healthy third worker recovers in 3-candidate zones', async () => {
+    let asHealthy = false
+    const fetchMock = vi.fn(async (input: Request | string) => {
+      if (input instanceof Request)
+        throw new Error('Unexpected un-timed original-host fallback')
+      const origin = new URL(String(input)).origin
+      if (origin === 'https://plugin.as.capgo.app' && asHealthy)
+        return noNewWithFill()
+      return new Response('upstream error', { status: 502 })
+    })
+    installFetch(fetchMock)
+
+    // Request 1: hk (seq 1) and jp (seq 2) fail.
+    expect((await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))).status).toBe(503)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.hk.capgo.app', 'https://plugin.jp.capgo.app'])
+
+    // Request 2: hk & jp skipped; as returns transient 502 (seq 3); oldest hk probed (seq 4).
+    fetchMock.mockClear()
+    expect((await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))).status).toBe(503)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.as.capgo.app', 'https://plugin.hk.capgo.app'])
+
+    // Request 3: as recovers; oldest jp (seq 2 -> 5) probed, then next-oldest as (seq 3 < 4) returns 200 and clears circuit.
+    asHealthy = true
+    vi.advanceTimersByTime(1000)
+    cache.match.mockClear()
+    cache.put.mockClear()
+    fetchMock.mockClear()
+    const recovered = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))
+    expect(recovered.status).toBe(200)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.jp.capgo.app', 'https://plugin.as.capgo.app'])
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
+
+    // Request 4: as stays clear and answers directly.
+    cache.match.mockClear()
+    cache.put.mockClear()
+    fetchMock.mockClear()
+    expect((await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))).status).toBe(200)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.as.capgo.app'])
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(2)
   })
 
   it('answers only the paths Logpush ships', async () => {

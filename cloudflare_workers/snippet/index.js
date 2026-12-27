@@ -320,13 +320,13 @@ function getLocalState() {
   if (cacheObj && (typeof cacheObj === 'object' || typeof cacheObj === 'function')) {
     let state = localStates.get(cacheObj)
     if (!state) {
-      state = { circuits: new Map(), ipLimits: new Map() }
+      state = { circuits: new Map(), ipLimits: new Map(), seq: 0 }
       localStates.set(cacheObj, state)
     }
     return state
   }
   if (!fallbackLocalState)
-    fallbackLocalState = { circuits: new Map(), ipLimits: new Map() }
+    fallbackLocalState = { circuits: new Map(), ipLimits: new Map(), seq: 0 }
   return fallbackLocalState
 }
 
@@ -342,21 +342,23 @@ function localCircuitKey(hostname, colo, workerUrl) {
   return `${cacheHost(hostname)}|${colo ?? ''}|${workerUrl}`
 }
 
-function isLocalCircuitOpen(hostname, colo, workerUrl) {
+function localCircuitSeq(hostname, colo, workerUrl) {
   const { circuits } = getLocalState()
   const key = localCircuitKey(hostname, colo, workerUrl)
-  const unhealthyAt = circuits.get(key)
-  if (unhealthyAt === undefined)
-    return false
-  if (Date.now() - unhealthyAt >= CIRCUIT_RESET_MS) {
+  const entry = circuits.get(key)
+  if (entry === undefined)
+    return 0
+  if (Date.now() - entry.at >= CIRCUIT_RESET_MS) {
     circuits.delete(key)
-    return false
+    return 0
   }
-  return true
+  return entry.seq
 }
 
 function markLocalCircuitOpen(hostname, colo, workerUrl) {
-  setBounded(getLocalState().circuits, localCircuitKey(hostname, colo, workerUrl), Date.now(), MAX_LOCAL_CIRCUITS)
+  const state = getLocalState()
+  state.seq++
+  setBounded(state.circuits, localCircuitKey(hostname, colo, workerUrl), { at: Date.now(), seq: state.seq }, MAX_LOCAL_CIRCUITS)
 }
 
 function clearLocalCircuit(hostname, colo, workerUrl) {
@@ -1280,6 +1282,10 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
   // A KV canary answer may only fill the cohort's own slot, and only it may.
   if (!fill || !fillKey || (fill.kv === true) !== ctx.kvCanary)
     return null
+  // Partial-KV fills (v4) are never read under the 3-subrequest Business budget;
+  // skip storing them while still stripping X-Capgo-Edge-Fill cleanly.
+  if (fill.v === 4 && MAX_SUBREQUESTS < 4)
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
   const matchedExisting = fill.v === 7 ? ctx.blocked?.existingFill : ctx.existingFill
   const metaRedundant = isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint)
   if (fill.v === 9) {
@@ -1497,15 +1503,23 @@ export default {
       const { workerUrl, probe } = queue[index]
       const fetchesLeft = queue.length - index
       const enqueueSkippedProbe = () => {
-        if (index === queue.length - 1 && skippedUrls.length > 0)
-          queue.push({ workerUrl: skippedUrls.shift(), probe: true })
+        if (index !== queue.length - 1 || skippedUrls.length === 0)
+          return
+        let oldest = 0
+        for (let i = 1; i < skippedUrls.length; i++) {
+          if (skippedUrls[i].seq < skippedUrls[oldest].seq)
+            oldest = i
+        }
+        const [next] = skippedUrls.splice(oldest, 1)
+        queue.push({ workerUrl: next.workerUrl, probe: true })
       }
       // A restricted app's only allowed worker has no fallback to skip to; keep
       // the spare subrequest so a newer policy generation can still be stored.
       const canSkipWorker = !probe && (!servingRegions || fetchesLeft > 1)
-      if (canSkipWorker && isLocalCircuitOpen(hostname, colo, workerUrl)) {
+      const localSeq = canSkipWorker ? localCircuitSeq(hostname, colo, workerUrl) : 0
+      if (localSeq > 0) {
         fallbackFailure = true
-        skippedUrls.push(workerUrl)
+        skippedUrls.push({ workerUrl, seq: localSeq })
         console.log(`Skipping ${workerUrl} (circuit open for ${colo})`)
         enqueueSkippedProbe()
         continue
@@ -1517,7 +1531,7 @@ export default {
       // Skip unhealthy workers (circuit is open)
       if (!circuit.healthy) {
         fallbackFailure = true
-        skippedUrls.push(workerUrl)
+        skippedUrls.push({ workerUrl, seq: 0 })
         console.log(`Skipping ${workerUrl} (circuit open for ${colo})`)
         enqueueSkippedProbe()
         continue
@@ -1561,9 +1575,10 @@ export default {
           fallbackFailure = true
           console.log(`${workerUrl} returned ${response.status}, marking unhealthy`)
           markLocalCircuitOpen(hostname, colo, workerUrl)
-          if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
-            await markUnhealthy(budget, hostname, colo, workerUrl)
           enqueueSkippedProbe()
+          const remainingFetches = queue.length - index - 1
+          if (canSpend(budget, 1, remainingFetches + hintReserve + fallbackReserve))
+            await markUnhealthy(budget, hostname, colo, workerUrl)
           continue // try fallback
         }
 
@@ -1642,9 +1657,10 @@ export default {
         fallbackFailure = true
         console.log(`${workerUrl} failed: ${error.message}, marking unhealthy`)
         markLocalCircuitOpen(hostname, colo, workerUrl)
-        if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
-          await markUnhealthy(budget, hostname, colo, workerUrl)
         enqueueSkippedProbe()
+        const remainingFetches = queue.length - index - 1
+        if (canSpend(budget, 1, remainingFetches + hintReserve + fallbackReserve))
+          await markUnhealthy(budget, hostname, colo, workerUrl)
         // continue to next fallback
       }
       finally {

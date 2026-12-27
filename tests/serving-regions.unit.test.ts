@@ -746,10 +746,14 @@ describe('snippet serving policy from its edge entries', () => {
     expect(await cache.store.get(edgeKey)?.clone().json()).toEqual({ sp: { e: rollout.epoch, r: ['NA'], g: '5' } })
   })
 
-  it('probes a skipped policy-permitted primary when the secondary fails so restricted apps do not strand', async () => {
+  it.each([
+    ['/updates', 'updates/POST/ios/production', updatesBody],
+    ['/stats', 'stats/POST', { ...updatesBody, action: 'set' }],
+    ['/channel_self', 'channel_self/POST', updatesBody],
+  ])('probes a skipped policy-permitted primary when the secondary fails on %s so restricted apps do not strand', async (path, variant, reqBody) => {
     rollout.epoch = 'staging-test-epoch'
     const cache = memoryCache()
-    cache.store.set(edgeKey, storedPolicy(['NA', 'HK'], rollout.epoch))
+    cache.store.set(`https://plugin.capgo.app/__internal__/edge-v4/${encodeURIComponent(appId)}/${variant}`, storedPolicy(['NA', 'HK'], rollout.epoch))
     vi.stubGlobal('caches', { default: cache })
     let naHealthy = false
     let hkHealthy = true
@@ -764,22 +768,22 @@ describe('snippet serving policy from its edge entries', () => {
     vi.stubGlobal('fetch', fetcher)
 
     // Request 1: NA fails (local circuit opens), HK answers.
-    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
+    expect((await snippet.fetch(snippetRequest(`https://plugin.capgo.app${path}`, 'IAD', reqBody))).status).toBe(200)
     expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
-      'https://plugin.na.capgo.app/updates',
-      'https://plugin.hk.capgo.app/updates',
+      `https://plugin.na.capgo.app${path}`,
+      `https://plugin.hk.capgo.app${path}`,
     ])
 
-    // Request 2: NA has recovered while HK fails -> HK is tried, then skipped NA is probed within 3 subrequests.
+    // Request 2: NA has recovered while HK fails -> HK is tried, probe is queued before markUnhealthy, NA answers within 3 subrequests.
     naHealthy = true
     hkHealthy = false
     fetcher.mockClear()
     cache.match.mockClear()
     cache.put.mockClear()
-    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
+    expect((await snippet.fetch(snippetRequest(`https://plugin.capgo.app${path}`, 'IAD', reqBody))).status).toBe(200)
     expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
-      'https://plugin.hk.capgo.app/updates',
-      'https://plugin.na.capgo.app/updates',
+      `https://plugin.hk.capgo.app${path}`,
+      `https://plugin.na.capgo.app${path}`,
     ])
     expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
 
@@ -787,8 +791,8 @@ describe('snippet serving policy from its edge entries', () => {
     fetcher.mockClear()
     cache.match.mockClear()
     cache.put.mockClear()
-    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'IAD'))).status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.na.capgo.app/updates'])
+    expect((await snippet.fetch(snippetRequest(`https://plugin.capgo.app${path}`, 'IAD', reqBody))).status).toBe(200)
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([`https://plugin.na.capgo.app${path}`])
     expect(subrequests(cache, fetcher)).toBeLessThanOrEqual(3)
   })
 })
