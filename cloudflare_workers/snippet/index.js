@@ -1193,9 +1193,9 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
   const fill = parseEdgeFill(fillHeader, ctx.endpoint)
   // v7 answers live under the device values they were taught for, never at edgeKey.
   // They require a 4-subrequest ceiling (app entry, blocked entry, IP limit, worker reserve).
-  const fillKey = fill?.v === 7
-    ? (MAX_SUBREQUESTS >= 4 && ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null)
-    : ctx.edgeKey
+  let fillKey = ctx.edgeKey
+  if (fill?.v === 7)
+    fillKey = MAX_SUBREQUESTS >= 4 && ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null
   // A KV canary answer may only fill the cohort's own slot, and only it may.
   if (!fill || !fillKey || (fill.kv === true) !== ctx.kvCanary)
     return null
@@ -1343,7 +1343,8 @@ export default {
         const kvRead = answerPath && isPlainObject(mainFill) && isKvCohort(mainFill, appId, deviceId)
         // Partial-KV /updates needs 4 subrequests (app entry, KV entry, IP limit, worker reserve);
         // skip the unreadable lookup on Business so kvRead falls straight through to the worker.
-        const kvEntry = kvRead && canSpend(budget, 1, endpoint === 'updates' ? 2 : 1) ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey)) : {}
+        const kvReadReserve = endpoint === 'updates' ? 2 : 1
+        const kvEntry = kvRead && canSpend(budget, 1, kvReadReserve) ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey)) : {}
         const kvDoc = isPlainObject(kvEntry.document) ? kvEntry.document : null
         existingMainFill = mainFill
         existingKvFill = kvDoc?.fill ?? null
@@ -1411,7 +1412,8 @@ export default {
       const fetchesLeft = fallbackUrls.length - index
       // A restricted app's only allowed worker has no fallback to skip to; keep
       // the spare subrequest so a newer policy generation can still be stored.
-      const circuit = (!servingRegions || fetchesLeft > 1) && canSpend(budget, 1, fetchesLeft + (index > 0 ? hintReserve : 0) + fallbackReserve)
+      const retryHintReserve = index > 0 ? hintReserve : 0
+      const circuit = (!servingRegions || fetchesLeft > 1) && canSpend(budget, 1, fetchesLeft + retryHintReserve + fallbackReserve)
         ? await readCircuit(budget, hostname, colo, workerUrl)
         : { healthy: true, hasEntry: false }
       // Skip unhealthy workers (circuit is open)
