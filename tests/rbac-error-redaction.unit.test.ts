@@ -53,6 +53,6 @@ describe('permission check error logging', () => {
     const run = (options?: { failOnEvaluationError?: boolean }) => checkPermissionsBatchPg(contextWith({ requestId: 'r1' }), checks, pgSession as any, 'user-1', KEY, options)
 
     expect(await run()).toEqual([false])
-    await expect(run({ failOnEvaluationError: true })).rejects.toMatchObject({ status: 500 })
+    await expect(run({ failOnEvaluationError: true })).rejects.toMatchObject({ status: 500, cause: { suppressDiscordAlert: true } })
   })
 })
