@@ -69,6 +69,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
   - `--auto-min-update-version`
   - `--ignore-metadata-check`
   - `--fail-on-incompatible` (fail the upload instead of uploading when the bundle is incompatible with a target channel's current native packages; cannot be combined with `--ignore-metadata-check` or `--accept-incompatible`)
+  - On an incompatible bundle the CLI offers Capgo Builder (interactive prompt, or a one-line notice in CI). The offer is skipped when the API key lacks `app.build_native` for the app (an upload-only key); with `--fail-on-incompatible` in an interactive terminal such a key gets the upload failed without a prompt.
   - `--accept-incompatible` (mark native-package incompatibility as handled: still checks and warns, continues the upload, skips the crash-warning email; cannot be combined with `--fail-on-incompatible` or `--ignore-metadata-check`)
   - `--ignore-checksum-check`
   - `--force-crc32-checksum`

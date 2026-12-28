@@ -345,12 +345,30 @@ export const MAX_PERMISSION_CHECKS_PER_QUERY = 500
  * Errors follow checkPermissionPg: transient database errors become 503,
  * other query failures deny every check of the batch.
  */
+export interface PermissionsBatchOptions {
+  /**
+   * Answer 500 when the checks could not be evaluated, instead of reporting
+   * every permission as denied. For callers that only report permissions (the
+   * CLI asks "may this key do X?" to decide what to offer): a denial and "we
+   * could not tell" must not look the same to them. Callers that enforce a
+   * permission keep the default, where an unevaluated check is a denial.
+   */
+  failOnEvaluationError?: boolean
+}
+
+function failedPermissionsBatch(checks: PermissionCheck[], options?: PermissionsBatchOptions): boolean[] {
+  if (options?.failOnEvaluationError)
+    quickError(500, 'permission_check_failed', 'Cannot evaluate permissions')
+  return checks.map(() => false)
+}
+
 export async function checkPermissionsBatchPg(
   c: Context<MiddlewareKeyVariables>,
   checks: PermissionCheck[],
   pgDb: Pick<ReturnType<typeof getPgExecutor>, 'query'>,
   userId: string,
   apikeyString?: string | null,
+  options?: PermissionsBatchOptions,
 ): Promise<boolean[]> {
   if (checks.length === 0)
     return []
@@ -391,7 +409,7 @@ export async function checkPermissionsBatchPg(
   catch (e) {
     const first = checks[0]
     handlePermissionCheckError(c, first.permission, first.scope, e, 'checkPermissionsBatch', apikeyString)
-    return checks.map(() => false)
+    return failedPermissionsBatch(checks, options)
   }
 
   cloudlog({
@@ -412,6 +430,7 @@ export async function checkPermissionsBatchPg(
 export async function checkPermissionsBatch(
   c: Context<MiddlewareKeyVariables>,
   checks: PermissionCheck[],
+  options?: PermissionsBatchOptions,
 ): Promise<boolean[]> {
   if (checks.length === 0)
     return []
@@ -430,12 +449,12 @@ export async function checkPermissionsBatch(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    return await checkPermissionsBatchPg(c, checks, getPgExecutor(pgClient), auth.userId, apikeyString)
+    return await checkPermissionsBatchPg(c, checks, getPgExecutor(pgClient), auth.userId, apikeyString, options)
   }
   catch (e) {
     const first = checks[0]
     handlePermissionCheckError(c, first.permission, first.scope, e, 'checkPermissionsBatch', apikeyString)
-    return checks.map(() => false)
+    return failedPermissionsBatch(checks, options)
   }
   finally {
     if (pgClient)

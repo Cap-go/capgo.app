@@ -46,4 +46,13 @@ describe('permission check error logging', () => {
     expect(mocks.cloudlogErr).toHaveBeenCalled()
     expect(JSON.stringify(mocks.cloudlogErr.mock.calls)).not.toContain(KEY)
   })
+
+  it('reports an evaluation failure as denied by default and as a 500 when asked to', async () => {
+    const pgSession = { execute: async () => { throw new Error('column "nope" does not exist') } }
+    const checks = [{ permission: 'app.build_native', scope: { appId: 'com.demo.app' } }] as any
+    const run = (options?: { failOnEvaluationError?: boolean }) => checkPermissionsBatchPg(contextWith({ requestId: 'r1' }), checks, pgSession as any, 'user-1', KEY, options)
+
+    expect(await run()).toEqual([false])
+    await expect(run({ failOnEvaluationError: true })).rejects.toMatchObject({ status: 500 })
+  })
 })
