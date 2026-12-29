@@ -1146,6 +1146,7 @@ export type Database = {
           created_at: string
           id: string
           ios_dependency_manager: string | null
+          is_trial: boolean
           last_error: string | null
           owner_org: string
           platform: string
@@ -1173,6 +1174,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org: string
           platform: string
@@ -1199,6 +1201,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org?: string
           platform?: string

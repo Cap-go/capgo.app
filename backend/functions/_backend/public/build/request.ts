@@ -14,7 +14,7 @@ import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
 import { appByAppId } from '../../utils/shared_queries/lookups.ts'
-import { checkOrgBuildTimeActionAllowed, insertBuildRequest } from '../queries.generated.ts'
+import { checkOrgBuildTimeActionAllowed, insertBuildRequest, insertTrialBuildRequest } from '../queries.generated.ts'
 import { assertNativeBuildConcurrencyAvailable, getPlansUpgradeUrl } from './concurrency.ts'
 import { loadStoredBuildCredentials } from './credentials.ts'
 import { resolveOrgNativeBuildQueuePriority } from './queue_priority.ts'
@@ -48,6 +48,11 @@ export interface RequestBuildBody {
    * so they only fill keys Capgo does not store. Ignored otherwise.
    */
   fallback_credentials?: Record<string, string>
+  /**
+   * Trial build: a free first build without signing credentials (Android debug APK, unsigned iOS).
+   * The backend sets the build options that matter itself and limits how many an app and an org get.
+   */
+  trial?: boolean
 }
 
 type IosDependencyManager = 'cocoapods' | 'spm'
@@ -95,6 +100,51 @@ interface ValidBuildRequestBody {
   use_stored_credentials: boolean
   playstore_upload?: boolean
   fallback_credentials: Record<string, string>
+  trial: boolean
+}
+
+/** Trial builds an app gets per platform, failed ones included, until one succeeds. */
+const TRIAL_MAX_ATTEMPTS = 3
+/** Apps of one org that can have trial builds. */
+const TRIAL_MAX_ORG_APPS = 3
+
+/** Build options a trial build may take from the request: where the project is, never what is signed or published. */
+const TRIAL_REQUEST_OPTIONS = [
+  'cliVersion',
+  'iosScheme',
+  'iosTarget',
+  'iosSourceDir',
+  'iosAppDir',
+  'iosProjectDir',
+  'iosXcodeVersion',
+  'iosMacosVersion',
+  'androidSourceDir',
+  'androidAppDir',
+  'androidProjectDir',
+  'androidFlavor',
+] as const
+
+/**
+ * The build options of a trial build. Everything that decides signing, store upload and
+ * output is set here, so a request cannot turn a free trial into a signed or published build.
+ */
+export function trialBuildOptions(platform: 'ios' | 'android', requested: Record<string, unknown>, buildMode: 'release' | 'debug'): Record<string, unknown> {
+  const options: Record<string, unknown> = {}
+  for (const key of TRIAL_REQUEST_OPTIONS) {
+    if (typeof requested[key] === 'string')
+      options[key] = requested[key]
+  }
+  return {
+    ...options,
+    platform,
+    buildMode,
+    ...(platform === 'ios' ? { iosDistribution: 'unsigned' } : {}),
+    outputUploadEnabled: true,
+    outputRetentionSeconds: 0,
+    skipBuildNumberBump: true,
+    skipMarketingVersionBump: true,
+    submitToStoreReview: false,
+  }
 }
 
 function throwBuilderUnavailable(message: string, moreInfo: Record<string, unknown> = {}, cause?: unknown): never {
@@ -177,6 +227,7 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
     use_stored_credentials,
     playstore_upload,
     fallback_credentials,
+    trial,
   } = body
 
   cloudlog({
@@ -247,6 +298,17 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
     throw simpleError('invalid_parameter', 'playstore_upload must be a boolean')
   }
 
+  if (trial !== undefined && typeof trial !== 'boolean') {
+    throw simpleError('invalid_parameter', 'trial must be a boolean')
+  }
+
+  if (trial === true) {
+    if (!build_options || typeof build_options !== 'object' || Array.isArray(build_options))
+      throw simpleError('invalid_parameter', 'build_options must be an object')
+    if (use_stored_credentials === true || (build_credentials && Object.keys(build_credentials).length > 0))
+      throw simpleError('invalid_parameter', 'A trial build takes no credentials: remove build_credentials and use_stored_credentials.')
+  }
+
   if (use_stored_credentials === true) {
     if (!build_options || typeof build_options !== 'object' || Array.isArray(build_options))
       throw simpleError('invalid_parameter', 'build_options must be an object')
@@ -269,6 +331,7 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
     use_stored_credentials: use_stored_credentials === true,
     playstore_upload,
     fallback_credentials: use_stored_credentials === true ? (fallback_credentials ?? {}) : {},
+    trial: trial === true,
   }
 }
 
@@ -603,6 +666,18 @@ export function buildConfigWithIosDistribution(
   }
 }
 
+/** Tells the caller which trial limit refused the build. Counts only: no data of another app or org. */
+function throwTrialBuildRefused(appId: string, platform: 'ios' | 'android', row: insertTrialBuildRequest.Row): never {
+  const refusal = !row.has_bundle
+    ? { status: 400 as const, code: 'trial_build_requires_bundle', message: 'A trial build needs an app that already has a Live Update bundle. Upload one first: npx @capgo/cli@latest bundle upload' }
+    : row.succeeded || row.attempts >= TRIAL_MAX_ATTEMPTS
+      ? { status: 409 as const, code: 'trial_build_used', message: `This app already used its ${platform} trial build. Set up signing credentials to keep building: npx @capgo/cli@latest build init` }
+      : row.other_trial_apps >= TRIAL_MAX_ORG_APPS
+        ? { status: 409 as const, code: 'trial_build_org_limit', message: `This organization already used trial builds on ${TRIAL_MAX_ORG_APPS} apps. Set up signing credentials to keep building: npx @capgo/cli@latest build init` }
+        : { status: 409 as const, code: 'trial_build_in_progress', message: `A ${platform} trial build is already in progress for this app. Wait for it to finish, or cancel it.` }
+  throw quickError(refusal.status, refusal.code, refusal.message, { app_id: appId, platform }, undefined, { alert: false })
+}
+
 async function persistBuildRequest(c: Context, input: {
   app_id: string
   org_id: string
@@ -618,6 +693,7 @@ async function persistBuildRequest(c: Context, input: {
   upload_expires_at: Date
   uses_stored_credentials: boolean
   queue_priority: number
+  trial: boolean
 }) {
   const {
     app_id,
@@ -634,14 +710,40 @@ async function persistBuildRequest(c: Context, input: {
     upload_expires_at,
     uses_stored_credentials,
     queue_priority,
+    trial,
   } = input
 
   let buildRequestRow: { id: string, status: string } | null = null
+  let trialRefusal: insertTrialBuildRequest.Row | null = null
   let insertError: unknown = null
   let pg: PgClient | null = null
   try {
     pg = await getPgClient(c)
-    buildRequestRow = await insertBuildRequest.run(pg, {
+    if (trial) {
+      // One statement checks the limits and inserts, so the check never reads a cached count.
+      const row = await insertTrialBuildRequest.run(pg, {
+        appId: app_id,
+        ownerOrg: org_id,
+        requestedBy: requested_by,
+        platform,
+        buildMode: build_mode,
+        buildConfig: build_config ?? null,
+        iosDependencyManager: ios_dependency_manager ?? null,
+        builderJobId: builder_job_id,
+        uploadSessionKey: upload_session_key,
+        uploadPath: upload_path,
+        uploadUrl: upload_url,
+        uploadExpiresAt: upload_expires_at.toISOString(),
+        queuePriority: queue_priority,
+        maxAttempts: TRIAL_MAX_ATTEMPTS,
+        maxOrgApps: TRIAL_MAX_ORG_APPS,
+      })
+      if (row.id && row.status)
+        buildRequestRow = { id: row.id, status: row.status }
+      else
+        trialRefusal = row
+    }
+    else buildRequestRow = await insertBuildRequest.run(pg, {
       appId: app_id,
       ownerOrg: org_id,
       requestedBy: requested_by,
@@ -666,6 +768,9 @@ async function persistBuildRequest(c: Context, input: {
       closeClient(c, pg)
   }
 
+  if (trialRefusal)
+    throwTrialBuildRefused(app_id, platform, trialRefusal)
+
   if (insertError || !buildRequestRow) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to persist build request', error: insertError })
     throw simpleError('internal_error', 'Unable to persist build request')
@@ -679,6 +784,7 @@ async function recordBuildRequestedTelemetry(c: Context, input: {
   org_id: string
   platform: 'ios' | 'android'
   build_mode: 'release' | 'debug'
+  trial: boolean
   user_id: string
 }) {
   // Telemetry MUST NOT break the build request. sendEventToTracking swallows
@@ -695,6 +801,7 @@ async function recordBuildRequestedTelemetry(c: Context, input: {
         org_id: input.org_id,
         platform: input.platform,
         build_mode: input.build_mode,
+        trial: String(input.trial),
       },
     })
   }
@@ -725,8 +832,11 @@ export async function requestBuild(
     use_stored_credentials,
     playstore_upload,
     fallback_credentials,
+    trial,
   } = validateBuildRequestBody(c, body, apikey.user_id)
 
+  // An Android trial is a debug build: Gradle signs it with its debug key, no keystore needed.
+  const buildMode = trial && platform === 'android' ? 'debug' : build_mode
   await ensureBuildPermission(c, app_id, apikey.user_id)
   if (use_stored_credentials)
     await ensureStoredCredentialsPermission(c, app_id, apikey.user_id)
@@ -741,12 +851,16 @@ export async function requestBuild(
         fallbackCredentials: fallback_credentials,
         playstoreUpload: playstore_upload,
       })
-    : { buildOptions: requested_build_options, buildCredentials: requested_build_credentials }
+    : trial
+      ? { buildOptions: trialBuildOptions(platform, requested_build_options, buildMode), buildCredentials: {} }
+      : { buildOptions: requested_build_options, buildCredentials: requested_build_credentials }
 
   // Use authenticated client for data queries - RLS will enforce access
   const principal = apikeyPrincipal(c, apikey.key)
   const org_id = await getBuildOwnerOrg(c, principal, app_id)
-  await ensureBuildTimePlanAllowed(c, principal, org_id, app_id)
+  // A trial build is free: it is not held to the plan's build time, and its time is not recorded.
+  if (!trial)
+    await ensureBuildTimePlanAllowed(c, principal, org_id, app_id)
   // Fail before creating a builder job / upload session when the org is already
   // at its plan concurrency. /build/start still enforces transactionally.
   await assertNativeBuildConcurrencyAvailable(c, {
@@ -756,7 +870,7 @@ export async function requestBuild(
   })
 
   // The builder cannot serve an empty Android credential set, even for debug builds.
-  if (platform === 'android' && (!build_credentials || Object.keys(build_credentials).length === 0)) {
+  if (!trial && platform === 'android' && (!build_credentials || Object.keys(build_credentials).length === 0)) {
     throw quickError(400, 'invalid_build_credentials', 'Android builds require signing credentials. Provide build_credentials or set use_stored_credentials to true.', {
       app_id,
       platform,
@@ -809,7 +923,7 @@ export async function requestBuild(
     org_id,
     requested_by: apikey.user_id,
     platform,
-    build_mode,
+    build_mode: buildMode,
     build_config: buildConfigWithIosDistribution(build_config, platform, build_options),
     ios_dependency_manager,
     builder_job_id: builderJob.jobId,
@@ -819,6 +933,7 @@ export async function requestBuild(
     upload_expires_at,
     queue_priority: queuePriority.priority,
     uses_stored_credentials: use_stored_credentials === true,
+    trial,
   })
 
   cloudlog({
@@ -837,7 +952,8 @@ export async function requestBuild(
     app_id,
     org_id,
     platform,
-    build_mode,
+    build_mode: buildMode,
+    trial,
     user_id: apikey.user_id,
   })
 
