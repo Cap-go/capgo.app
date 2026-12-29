@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(13);
+SELECT plan(17);
 
 SELECT ok(
   (
@@ -61,6 +61,9 @@ SELECT
 FROM test_stagger_ctx ctx
 CROSS JOIN pg_catalog.generate_series(1, 25) AS gs;
 
+CREATE TEMP TABLE first_org_before AS
+SELECT pg_catalog.clock_timestamp() AS called_at;
+
 CREATE TEMP TABLE first_org_refresh AS
 SELECT r.*
 FROM test_stagger_ctx ctx
@@ -83,13 +86,14 @@ WITH ordered AS (
   SELECT
     q.msg_id,
     q.vt,
-    EXTRACT(EPOCH FROM (q.vt - q.enqueued_at))::float AS delay_seconds,
+    EXTRACT(EPOCH FROM (q.vt - b.called_at))::float AS delay_seconds,
     EXTRACT(SECOND FROM q.vt)::float AS vt_second,
     EXTRACT(EPOCH FROM q.vt)::float AS vt_epoch,
     ((pg_catalog.row_number() OVER (ORDER BY q.msg_id) - 1) / 10)::int AS slot
   FROM pgmq.q_cron_stat_app q
   JOIN test_stagger_ctx ctx
     ON q.message->'payload'->>'orgId' = ctx.org_id::text
+  CROSS JOIN first_org_before b
 )
 SELECT * FROM ordered;
 
@@ -139,6 +143,91 @@ SELECT ok(
     WHERE after_q.vt IS DISTINCT FROM before_s.vt
   ),
   'immediate repeat request_org_chart_refresh preserves parked message visibility timestamps'
+);
+
+-- Simulate a long manual refresh > 5 minutes in:
+-- apps 01..10 already completed during this manual generation, while apps 11..25
+-- are still queued. An intervening process_cron_stats_jobs() run must not
+-- rewrite stats_refresh_requested_at on parked jobs, and a repeat org refresh
+-- must neither re-enqueue apps 01..10 nor pull forward apps 11..25.
+INSERT INTO public.app_versions (app_id, name, owner_org)
+SELECT a.app_id, '1.0.0', a.owner_org
+FROM public.apps a
+JOIN test_stagger_ctx ctx ON a.owner_org = ctx.org_id;
+
+UPDATE public.org_stats_refresh_state os
+SET manual_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '7 minutes'
+FROM test_stagger_ctx ctx
+WHERE os.org_id = ctx.org_id;
+
+UPDATE public.app_stats_refresh_state s
+SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '7 minutes',
+    stats_updated_at = CASE
+      WHEN s.app_id <= ctx.prefix || '.app10'
+      THEN pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '6 minutes'
+      ELSE NULL
+    END
+FROM test_stagger_ctx ctx
+WHERE s.owner_org = ctx.org_id;
+
+DELETE FROM pgmq.q_cron_stat_app q
+USING test_stagger_ctx ctx
+WHERE q.message->'payload'->>'orgId' = ctx.org_id::text
+  AND q.message->'payload'->>'appId' <= ctx.prefix || '.app10';
+
+CREATE TEMP TABLE parked_manual_before AS
+SELECT
+  q.msg_id,
+  q.vt,
+  s.app_id,
+  s.stats_refresh_requested_at
+FROM pgmq.q_cron_stat_app q
+JOIN public.app_stats_refresh_state s
+  ON s.app_id = q.message->'payload'->>'appId'
+JOIN test_stagger_ctx ctx
+  ON q.message->'payload'->>'orgId' = ctx.org_id::text;
+
+CREATE TEMP TABLE mid_stagger_org_refresh AS
+SELECT r.*
+FROM test_stagger_ctx ctx
+CROSS JOIN LATERAL public.request_org_chart_refresh(ctx.org_id) AS r;
+
+SELECT ok(
+  (
+    SELECT r.queued_count = 0
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_stat_app q
+        JOIN test_stagger_ctx ctx ON q.message->'payload'->>'orgId' = ctx.org_id::text
+        WHERE q.message->'payload'->>'appId' <= ctx.prefix || '.app10'
+      )
+    FROM mid_stagger_org_refresh r
+  ),
+  'repeat request_org_chart_refresh after TTL skips apps already finished in the active manual generation'
+);
+
+SELECT public.process_cron_stats_jobs();
+
+CREATE TEMP TABLE after_cron_org_refresh AS
+SELECT r.*
+FROM test_stagger_ctx ctx
+CROSS JOIN LATERAL public.request_org_chart_refresh(ctx.org_id) AS r;
+
+SELECT ok(
+  NOT EXISTS (
+    SELECT 1
+    FROM parked_manual_before b
+    JOIN public.app_stats_refresh_state s ON s.app_id = b.app_id
+    WHERE s.stats_refresh_requested_at IS DISTINCT FROM b.stats_refresh_requested_at
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM parked_manual_before b
+    JOIN pgmq.q_cron_stat_app q ON q.msg_id = b.msg_id
+    WHERE q.vt IS DISTINCT FROM b.vt
+  )
+  AND (SELECT queued_count = 0 FROM after_cron_org_refresh),
+  'process_cron_stats_jobs preserves parked manual request timestamps and repeat org refresh preserves their vt'
 );
 
 -- Cron-parked promotion: pull forward a far-future cron message without pushing
@@ -273,7 +362,7 @@ SELECT
 FROM test_stagger_ctx ctx
 CROSS JOIN pg_catalog.generate_series(1, 200) AS gs;
 
--- Park an unrelated unread job 20 minutes out before enqueueing 5 messages for test_day.
+-- Park an unrelated unread job 20 minutes out before enqueueing explicit backfill for test_day.
 CREATE TEMP TABLE existing_bw_parked AS
 SELECT
   pgmq.send(
@@ -322,6 +411,95 @@ SELECT ok(
     CROSS JOIN expected e
   ),
   'enqueue_zone_bandwidth_jobs appends 2/min minute-aligned slots after existing parked backlog'
+);
+
+-- Hourly run goes ahead of parked historical backfill and slides it forward.
+DELETE FROM pgmq.q_cron_bandwidth_zone;
+
+INSERT INTO public.daily_mau (app_id, date, mau)
+SELECT
+  ctx.prefix || '.bw001',
+  (pg_catalog.timezone('UTC', pg_catalog.now()))::date,
+  1
+FROM test_stagger_ctx ctx
+ON CONFLICT (app_id, date) DO NOTHING;
+
+CREATE TEMP TABLE hist_backfill_msg AS
+SELECT
+  pgmq.send(
+    'cron_bandwidth_zone',
+    pg_catalog.jsonb_build_object(
+      'function_name', 'cron_bandwidth_zone',
+      'function_type', 'cloudflare',
+      'payload', pg_catalog.jsonb_build_object(
+        'date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text,
+        'apps', '[]'::jsonb
+      )
+    ),
+    1200
+  ) AS msg_id;
+
+CREATE TEMP TABLE hist_backfill_before AS
+SELECT q.vt
+FROM pgmq.q_cron_bandwidth_zone q
+JOIN hist_backfill_msg h ON q.msg_id = h.msg_id;
+
+CREATE TEMP TABLE hourly_bw_before AS
+SELECT pg_catalog.clock_timestamp() AS called_at;
+
+CREATE TEMP TABLE hourly_bw_sent AS
+SELECT public.enqueue_zone_bandwidth_jobs() AS sent;
+
+SELECT ok(
+  (
+    SELECT
+      s.sent >= 1
+      AND EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_bandwidth_zone q
+        CROSS JOIN hourly_bw_before b
+        WHERE (q.message->'payload'->>'date') = (pg_catalog.timezone('UTC', pg_catalog.now()))::date::text
+          AND EXTRACT(EPOCH FROM (q.vt - b.called_at)) BETWEEN -1 AND 5
+      )
+      AND (
+        SELECT abs(EXTRACT(EPOCH FROM (q.vt - hb.vt)) - (pg_catalog.ceil(s.sent / 2.0) * 60)) <= 2
+        FROM pgmq.q_cron_bandwidth_zone q
+        JOIN hist_backfill_msg h ON q.msg_id = h.msg_id
+        CROSS JOIN hist_backfill_before hb
+      )
+    FROM hourly_bw_sent s
+  ),
+  'hourly enqueue_zone_bandwidth_jobs schedules today immediately and slides future parked backfill forward'
+);
+
+-- Overdue unread messages defer newly enqueued explicit backfill slots.
+DELETE FROM pgmq.q_cron_bandwidth_zone;
+
+SELECT pgmq.send_batch(
+  'cron_bandwidth_zone',
+  ARRAY[
+    pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', '2026-01-01', 'apps', '[]'::jsonb)),
+    pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', '2026-01-02', 'apps', '[]'::jsonb))
+  ],
+  -120
+);
+
+CREATE TEMP TABLE overdue_bw_before AS
+SELECT pg_catalog.clock_timestamp() AS called_at;
+
+SELECT public.enqueue_zone_bandwidth_jobs(test_day, test_day + 1) FROM test_stagger_ctx;
+
+SELECT ok(
+  (
+    SELECT bool_and(
+      EXTRACT(EPOCH FROM (q.vt - b.called_at)) >= 9
+      AND (EXTRACT(SECOND FROM q.vt) >= 58 OR EXTRACT(SECOND FROM q.vt) <= 2)
+    )
+    FROM pgmq.q_cron_bandwidth_zone q
+    JOIN test_stagger_ctx ctx ON q.message->'payload'->>'date' = ctx.test_day::text
+    CROSS JOIN overdue_bw_before b
+  ),
+  'enqueue_zone_bandwidth_jobs defers new slots behind overdue unread messages'
 );
 
 SELECT * FROM finish();

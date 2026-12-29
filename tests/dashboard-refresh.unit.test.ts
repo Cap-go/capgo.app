@@ -50,6 +50,31 @@ describe('dashboard refresh helpers', () => {
     expect(shouldAutoRequestChartRefresh('2026-04-22T11:59:59', '2026-04-22T12:00:00', Date.parse('2026-04-22T12:05:11.000Z'))).toBe(true)
   })
 
+  it.concurrent('scales the refresh completion timeout with staggered org app count', async () => {
+    const {
+      CHART_REFRESH_STALE_MS,
+      CHART_REFRESH_TIMEOUT_MS,
+      getChartRefreshTimeoutMs,
+      isChartRefreshInProgress,
+      shouldAutoRequestChartRefresh,
+    } = await import('../src/services/dashboardRefresh.ts')
+
+    expect(CHART_REFRESH_STALE_MS).toBe(5 * 60 * 1000)
+    expect(getChartRefreshTimeoutMs(1)).toBe(CHART_REFRESH_TIMEOUT_MS)
+    expect(getChartRefreshTimeoutMs(10)).toBe(CHART_REFRESH_TIMEOUT_MS)
+    expect(getChartRefreshTimeoutMs(11)).toBe(CHART_REFRESH_TIMEOUT_MS + 60_000)
+    expect(getChartRefreshTimeoutMs(70)).toBe(CHART_REFRESH_TIMEOUT_MS + 6 * 60_000)
+    expect(getChartRefreshTimeoutMs(100)).toBe(CHART_REFRESH_TIMEOUT_MS + 9 * 60_000)
+    expect(getChartRefreshTimeoutMs(150)).toBe(CHART_REFRESH_TIMEOUT_MS + 14 * 60_000)
+
+    const timeout100 = getChartRefreshTimeoutMs(100)
+    const requestedAt = '2026-04-22T12:00:00'
+    expect(isChartRefreshInProgress(requestedAt, null, Date.parse('2026-04-22T12:09:00.000Z'), timeout100)).toBe(true)
+    expect(shouldAutoRequestChartRefresh('2026-04-22T11:50:00', requestedAt, Date.parse('2026-04-22T12:09:00.000Z'), timeout100)).toBe(false)
+    expect(isChartRefreshInProgress(requestedAt, null, Date.parse('2026-04-22T12:14:11.000Z'), timeout100)).toBe(false)
+    expect(shouldAutoRequestChartRefresh('2026-04-22T11:50:00', requestedAt, Date.parse('2026-04-22T12:14:11.000Z'), timeout100)).toBe(true)
+  })
+
   it.concurrent('waits for the org cache timestamp to reach the refresh request timestamp', async () => {
     const { isOrgCacheReadyForRefresh } = await import('../src/services/dashboardRefresh.ts')
 

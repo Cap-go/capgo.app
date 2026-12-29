@@ -404,6 +404,9 @@ describe('chart refresh RPCs', () => {
     ).throwOnError()
 
     try {
+      const [{ before_epoch: beforeEpoch }] = await executeSQL<{ before_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())::float AS before_epoch`,
+      )
       const { data, error } = await authorizedClient.rpc('request_org_chart_refresh', {
         org_id: burstOrgId,
       }).single()
@@ -422,14 +425,14 @@ describe('chart refresh RPCs', () => {
       }>(
         `SELECT
           message->'payload'->>'appId' AS app_id,
-          EXTRACT(EPOCH FROM (vt - enqueued_at))::float AS delay_seconds,
+          EXTRACT(EPOCH FROM vt)::float - $2::float AS delay_seconds,
           vt::text AS vt,
           EXTRACT(EPOCH FROM vt)::float AS vt_epoch,
           EXTRACT(SECOND FROM vt)::float AS vt_second
         FROM pgmq.q_cron_stat_app
         WHERE message->'payload'->>'orgId' = $1
         ORDER BY msg_id`,
-        [burstOrgId],
+        [burstOrgId, beforeEpoch],
       )
 
       expect(rows).toHaveLength(25)
@@ -471,9 +474,84 @@ describe('chart refresh RPCs', () => {
         [burstOrgId],
       )
       expect(rowsAfter.slice(10)).toEqual(rows.slice(10).map(({ app_id, vt }) => ({ app_id, vt })))
+
+      // Simulate > 5 min elapsed during a long manual refresh: slot 0 finished
+      // inside this manual generation while slots 1 & 2 remain queued. Even
+      // after process_cron_stats_jobs() runs, a repeat org refresh must neither
+      // re-enqueue slot 0 nor shift parked manual jobs.
+      const finishedAppIds = appIds.slice(0, 10)
+      const parkedAppIds = appIds.slice(10)
+      await getSupabaseClient().from('app_versions').insert(
+        appIds.map(appId => ({ app_id: appId, name: '1.0.0', owner_org: burstOrgId })),
+      ).throwOnError()
+      await executeSQL(
+        `UPDATE public.org_stats_refresh_state
+         SET manual_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '7 minutes'
+         WHERE org_id = $1`,
+        [burstOrgId],
+      )
+      await executeSQL(
+        `UPDATE public.app_stats_refresh_state
+         SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '7 minutes',
+             stats_updated_at = CASE
+               WHEN app_id = ANY($2::varchar[])
+               THEN pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '6 minutes'
+               ELSE NULL
+             END
+         WHERE owner_org = $1`,
+        [burstOrgId, finishedAppIds],
+      )
+      await clearCronStatAppMessages(finishedAppIds)
+
+      const { data: midStaggerRepeat, error: midStaggerRepeatError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+      expect(midStaggerRepeatError).toBeNull()
+      expect(midStaggerRepeat?.queued_count).toBe(0)
+      expect(midStaggerRepeat?.skipped_count).toBe(25)
+      expect(await executeSQL(
+        `SELECT 1 FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`,
+        [finishedAppIds],
+      )).toEqual([])
+
+      const parkedStateBefore = await executeSQL<{ app_id: string, stats_refresh_requested_at: string }>(
+        `SELECT app_id, stats_refresh_requested_at::text AS stats_refresh_requested_at
+         FROM public.app_stats_refresh_state
+         WHERE app_id = ANY($1::varchar[])
+         ORDER BY app_id`,
+        [parkedAppIds],
+      )
+
+      await executeSQL(`SELECT public.process_cron_stats_jobs()`)
+
+      const parkedStateAfterCron = await executeSQL<{ app_id: string, stats_refresh_requested_at: string }>(
+        `SELECT app_id, stats_refresh_requested_at::text AS stats_refresh_requested_at
+         FROM public.app_stats_refresh_state
+         WHERE app_id = ANY($1::varchar[])
+         ORDER BY app_id`,
+        [parkedAppIds],
+      )
+      expect(parkedStateAfterCron).toEqual(parkedStateBefore)
+
+      const { data: postCronRepeat, error: postCronRepeatError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+      expect(postCronRepeatError).toBeNull()
+      expect(postCronRepeat?.queued_count).toBe(0)
+      expect(postCronRepeat?.skipped_count).toBe(25)
+
+      const rowsAfterCronRepeat = await executeSQL<{ app_id: string, vt: string }>(
+        `SELECT message->'payload'->>'appId' AS app_id, vt::text AS vt
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'appId' = ANY($1::varchar[])
+         ORDER BY msg_id`,
+        [parkedAppIds],
+      )
+      expect(rowsAfterCronRepeat).toEqual(rows.slice(10).map(({ app_id, vt }) => ({ app_id, vt })))
     }
     finally {
       await clearCronStatAppMessages(appIds)
+      await executeSQL(`DELETE FROM public.app_versions WHERE owner_org = $1`, [burstOrgId])
       await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE owner_org = $1`, [burstOrgId])
       await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [burstOrgId])
       await getSupabaseClient().from('audit_logs').delete().eq('org_id', burstOrgId)

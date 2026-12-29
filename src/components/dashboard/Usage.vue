@@ -20,6 +20,7 @@ import {
   CHART_REFRESH_TIMEOUT_MS,
   fetchAppChartRefreshState,
   fetchOrgChartRefreshState,
+  getChartRefreshTimeoutMs,
   isChartDataStale,
   isChartRefreshInProgress,
   isOrgCacheReadyForRefresh,
@@ -147,7 +148,16 @@ const { isLoading, isRefreshing, error: loadError } = usageLoading
 let disposed = false
 const scopeStatsUpdatedAt = computed(() => props.appId ? localAppStatsUpdatedAt.value : localOrgStatsUpdatedAt.value)
 const scopeStatsRefreshRequestedAt = computed(() => props.appId ? localAppStatsRefreshRequestedAt.value : localOrgStatsRefreshRequestedAt.value)
-const isCurrentScopeRefreshing = computed(() => isChartRefreshInProgress(scopeStatsRefreshRequestedAt.value, scopeStatsUpdatedAt.value, refreshStateClock.value))
+const scopeRefreshTimeoutMs = computed(() => {
+  if (props.appId)
+    return CHART_REFRESH_TIMEOUT_MS
+  const appCount = Math.max(
+    dashboardAppsStore.appIds.length,
+    effectiveOrganization.value?.app_count ?? 0,
+  )
+  return getChartRefreshTimeoutMs(appCount)
+})
+const isCurrentScopeRefreshing = computed(() => isChartRefreshInProgress(scopeStatsRefreshRequestedAt.value, scopeStatsUpdatedAt.value, refreshStateClock.value, scopeRefreshTimeoutMs.value))
 const isCurrentScopeStale = computed(() => isChartDataStale(scopeStatsUpdatedAt.value, refreshStateClock.value))
 const hasRefreshableScope = computed(() => {
   if (props.forceDemo)
@@ -317,7 +327,7 @@ async function pollRefreshState() {
       const orgState = await fetchOrgChartRefreshState(orgId)
       syncLocalOrgRefreshState(orgState)
 
-      const orgSettled = !isChartRefreshInProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
+      const orgSettled = !isChartRefreshInProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at, Date.now(), scopeRefreshTimeoutMs.value)
       const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, orgState.stats_refresh_requested_at)
       if (orgSettled && orgCacheReady) {
         const refreshAppCatalog = refreshAppCatalogAfterPoll
@@ -331,8 +341,10 @@ async function pollRefreshState() {
     console.error('Error polling chart refresh state:', error)
   }
 
-  if (Date.now() - refreshPollStartedAt >= CHART_REFRESH_TIMEOUT_MS) {
+  if (Date.now() - refreshPollStartedAt >= scopeRefreshTimeoutMs.value) {
+    const refreshAppCatalog = refreshAppCatalogAfterPoll
     stopRefreshPolling()
+    await reloadChartsAfterRefresh({ refreshAppCatalog })
     return
   }
 
@@ -823,6 +835,7 @@ watch(() => ({
     scopeStatsUpdatedAt.value,
     scopeStatsRefreshRequestedAt.value,
     refreshStateClock.value,
+    scopeRefreshTimeoutMs.value,
   ),
 }), async (state) => {
   if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)

@@ -3,6 +3,13 @@ import { useConsole } from '~/services/console'
 export const CHART_REFRESH_STALE_MS = 5 * 60 * 1000
 export const CHART_REFRESH_POLL_MS = 10 * 1000
 export const CHART_REFRESH_TIMEOUT_MS = CHART_REFRESH_STALE_MS + CHART_REFRESH_POLL_MS
+export const ORG_CHART_REFRESH_APPS_PER_MINUTE = 10
+
+export function getChartRefreshTimeoutMs(appCount: number = 1): number {
+  const normalizedCount = Number.isFinite(appCount) ? Math.max(1, Math.floor(appCount)) : 1
+  const extraStaggerMinutes = Math.max(0, Math.ceil(normalizedCount / ORG_CHART_REFRESH_APPS_PER_MINUTE) - 1)
+  return CHART_REFRESH_TIMEOUT_MS + extraStaggerMinutes * 60 * 1000
+}
 
 export interface ChartRefreshRequestResult {
   requested_at: string | null
@@ -35,11 +42,12 @@ export function isChartRefreshInProgress(
   requestedAt: string | null | undefined,
   updatedAt: string | null | undefined,
   now: number = Date.now(),
+  timeoutMs: number = CHART_REFRESH_TIMEOUT_MS,
 ): boolean {
   const requestedMs = parseDashboardRefreshTimestamp(requestedAt)
   if (requestedMs === null)
     return false
-  if (now - requestedMs >= CHART_REFRESH_TIMEOUT_MS)
+  if (now - requestedMs >= timeoutMs)
     return false
 
   const updatedMs = parseDashboardRefreshTimestamp(updatedAt)
@@ -61,8 +69,9 @@ export function shouldAutoRequestChartRefresh(
   updatedAt: string | null | undefined,
   requestedAt: string | null | undefined,
   now: number = Date.now(),
+  timeoutMs: number = CHART_REFRESH_TIMEOUT_MS,
 ): boolean {
-  return isChartDataStale(updatedAt, now) && !isChartRefreshInProgress(requestedAt, updatedAt, now)
+  return isChartDataStale(updatedAt, now) && !isChartRefreshInProgress(requestedAt, updatedAt, now, timeoutMs)
 }
 
 export function isOrgCacheReadyForRefresh(

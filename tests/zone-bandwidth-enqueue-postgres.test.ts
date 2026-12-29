@@ -97,6 +97,9 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       const boundary = appIds[39]!
       await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [boundary, otherOrg])
 
+      const { rows: [before] } = await client.query<{ before_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())::float AS before_epoch`,
+      )
       const { rows } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date) AS sent', [day, addDays(day, 2)])
       const jobs = await queuedJobs(client)
       expect(rows[0]!.sent).toBe(jobs.length)
@@ -126,15 +129,17 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       const slot0 = jobs.slice(0, 2)
       const slot1 = jobs.slice(2, 4)
       for (const job of slot0) {
-        expect(job.delaySeconds).toBeGreaterThanOrEqual(-1)
-        expect(job.delaySeconds).toBeLessThanOrEqual(5)
+        const immediateDelay = job.vtEpoch - before!.before_epoch
+        expect(immediateDelay).toBeGreaterThanOrEqual(-1)
+        expect(immediateDelay).toBeLessThanOrEqual(5)
       }
 
       const slot1Epochs = slot1.map(job => job.vtEpoch)
       expect(Math.max(...slot1Epochs) - Math.min(...slot1Epochs)).toBeLessThanOrEqual(1)
       for (const job of slot1) {
-        expect(job.delaySeconds).toBeGreaterThanOrEqual(9)
-        expect(job.delaySeconds).toBeLessThanOrEqual(75)
+        const slot1Delay = job.vtEpoch - before!.before_epoch
+        expect(slot1Delay).toBeGreaterThanOrEqual(9)
+        expect(slot1Delay).toBeLessThanOrEqual(75)
         expect(job.vtSecond >= 58 || job.vtSecond <= 2).toBe(true)
       }
 
@@ -189,6 +194,73 @@ describe('enqueue_zone_bandwidth_jobs', () => {
         expect(newJobs[i]!.vtSecond >= 58 || newJobs[i]!.vtSecond <= 2).toBe(true)
         expect(Math.abs(newJobs[i]!.vtEpoch - (parked!.expected_start_epoch + slot * 60))).toBeLessThanOrEqual(2)
       }
+    })
+  })
+
+  it('hourly run goes ahead of parked historical backfill, slides it forward, and defers behind overdue unread messages', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const orgId = await createOrg(client)
+      const appId = `com.test.zonebw.hourly.${randomUUID().slice(0, 8)}`
+      await createApp(client, orgId, appId)
+      await client.query(`INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1)`, [appId, today])
+
+      const { rows: [backfillSent] } = await client.query<{ msg_id: string }>(
+        `SELECT pgmq.send(
+           'cron_bandwidth_zone',
+           pg_catalog.jsonb_build_object(
+             'function_name', 'cron_bandwidth_zone',
+             'function_type', 'cloudflare',
+             'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb)
+           ),
+           1200
+         )::text AS msg_id`,
+        [addDays(today, -30)],
+      )
+      const { rows: [backfillBefore] } = await client.query<{ vt_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM vt)::float AS vt_epoch FROM pgmq.q_cron_bandwidth_zone WHERE msg_id = $1::bigint`,
+        [backfillSent!.msg_id],
+      )
+      const { rows: [beforeHourly] } = await client.query<{ before_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())::float AS before_epoch`,
+      )
+      const { rows: [hourlyResult] } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs() AS sent')
+      expect(hourlyResult!.sent).toBeGreaterThanOrEqual(1)
+
+      const todayJobs = (await queuedJobs(client)).filter(job => job.date === today)
+      expect(todayJobs.length).toBeGreaterThanOrEqual(1)
+      expect(todayJobs[0]!.vtEpoch - beforeHourly!.before_epoch).toBeGreaterThanOrEqual(-1)
+      expect(todayJobs[0]!.vtEpoch - beforeHourly!.before_epoch).toBeLessThanOrEqual(5)
+
+      const { rows: [backfillAfter] } = await client.query<{ vt_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM vt)::float AS vt_epoch FROM pgmq.q_cron_bandwidth_zone WHERE msg_id = $1::bigint`,
+        [backfillSent!.msg_id],
+      )
+      const expectedShiftSeconds = Math.ceil(hourlyResult!.sent / 2) * 60
+      expect(Math.abs((backfillAfter!.vt_epoch - backfillBefore!.vt_epoch) - expectedShiftSeconds)).toBeLessThanOrEqual(2)
+
+      // Overdue unread messages defer newly enqueued explicit backfill slots.
+      await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)
+      await client.query(
+        `SELECT pgmq.send_batch(
+           'cron_bandwidth_zone',
+           ARRAY[
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', '2026-01-01', 'apps', '[]'::jsonb)),
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', '2026-01-02', 'apps', '[]'::jsonb))
+           ],
+           -120
+         )`,
+      )
+      const day = addDays(today, -15)
+      await client.query(`INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1)`, [appId, day])
+      const { rows: [beforeOverdue] } = await client.query<{ before_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())::float AS before_epoch`,
+      )
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date)', [day, addDays(day, 1)])
+      const deferred = (await queuedJobs(client)).filter(job => job.date === day)
+      expect(deferred.length).toBeGreaterThanOrEqual(1)
+      expect(deferred[0]!.vtEpoch - beforeOverdue!.before_epoch).toBeGreaterThanOrEqual(9)
+      expect(deferred[0]!.vtSecond >= 58 || deferred[0]!.vtSecond <= 2).toBe(true)
     })
   })
 
