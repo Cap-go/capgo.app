@@ -234,4 +234,54 @@ describe('GET /queue_health alert webhook dispatch', () => {
     expect(closeClientMock).toHaveBeenCalledOnce()
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('routes unhealthy queue alerts through bot-hub and falls back to direct only when t3-queue-health is not queued', async () => {
+    const hubUrl = 'https://bot-hub.example.test/in/generic/'
+    const hubSecret = 'route-hub-secret-1234'
+    vi.stubEnv('BOT_HUB_INGEST_URL', hubUrl)
+    vi.stubEnv('BOT_HUB_INGEST_SECRET', hubSecret)
+
+    const makeClient = () => ({
+      query: vi.fn()
+        .mockResolvedValueOnce({
+          rows: [{
+            queue_count: '4',
+            never_read_count: '3',
+            never_read_stale_count: '2',
+            stuck_count: '0',
+            max_read_ct: '0',
+            oldest_message_age_seconds: '480',
+          }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{
+            archive_count: '0',
+            archive_stale_count: '0',
+            archive_recent_count: '0',
+            oldest_archive_age_seconds: null,
+          }],
+        }),
+    })
+
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      ok: true,
+      queued_subscribers: ['t3-queue-health'],
+    }), { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+    getPgClientMock.mockResolvedValue(makeClient())
+    listPgmqQueuesMock.mockResolvedValue([{ queue_name: 'cron_stat_app' }])
+
+    const hubOnlyRes = await queueHealthApp.request('/')
+    expect(hubOnlyRes.status).toBe(503)
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([hubUrl])
+
+    fetchMock.mockReset()
+    fetchMock.mockImplementation(async (input: string | URL | Request) =>
+      new Response(input === hubUrl ? JSON.stringify({ ok: true, queued_subscribers: [] }) : null, { status: 202 }))
+    getPgClientMock.mockResolvedValue(makeClient())
+
+    const fallbackRes = await queueHealthApp.request('/')
+    expect(fallbackRes.status).toBe(503)
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([hubUrl, webhookUrl])
+  })
 })

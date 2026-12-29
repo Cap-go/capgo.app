@@ -15,6 +15,12 @@ const MAX_PAYLOAD_QUEUES = 20
 const MAX_SUMMARY_LENGTH = 2500
 const MAX_ERROR_MESSAGE_LENGTH = 1000
 const MAX_ERROR_SUMMARY_LENGTH = 1200
+const MAX_DELIVERY_ID_FINGERPRINT_LENGTH = 160
+const MAX_DELIVERY_ID_PREFIX_LENGTH = 100
+
+export const QUEUE_HEALTH_HUB_EVENT_TYPE = 'capgo.queue_health'
+export const QUEUE_HEALTH_HUB_SUBSCRIBER_NAME = 't3-queue-health'
+export const QUEUE_HEALTH_HUB_DELIVERY_WINDOW_MS = 30 * 60 * 1000
 
 export interface QueueHealthWebhookQueueSummary {
   queue_name: string
@@ -198,6 +204,43 @@ function isValidHttpHeaderValue(value: string): boolean {
   return true
 }
 
+function isAsciiHeaderTokenSafe(value: string): boolean {
+  if (!value)
+    return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x21 || code > 0x7E)
+      return false
+  }
+  return true
+}
+
+function sanitizeAsciiTokenPrefix(value: string, maxLength: number): string {
+  let result = ''
+  const limit = Math.min(value.length, maxLength)
+  for (let i = 0; i < limit; i++) {
+    const code = value.charCodeAt(i)
+    result += code >= 0x21 && code <= 0x7E ? value[i]! : '_'
+  }
+  return result
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export async function buildQueueHealthDeliveryId(
+  payload: Pick<QueueHealthWebhookPayload, 'checkedAt' | 'fingerprint'>,
+): Promise<string> {
+  const parsedMs = Date.parse(payload.checkedAt)
+  const windowBucket = Math.floor((Number.isFinite(parsedMs) ? parsedMs : Date.now()) / QUEUE_HEALTH_HUB_DELIVERY_WINDOW_MS)
+  const compact = payload.fingerprint.length <= MAX_DELIVERY_ID_FINGERPRINT_LENGTH && isAsciiHeaderTokenSafe(payload.fingerprint)
+    ? payload.fingerprint
+    : `${sanitizeAsciiTokenPrefix(payload.fingerprint, MAX_DELIVERY_ID_PREFIX_LENGTH)}:${(await sha256Hex(payload.fingerprint)).slice(0, 16)}`
+  return `capgo-queue-health:${compact}:${windowBucket}`
+}
+
 async function signQueueHealthPayload(body: string, secret: string): Promise<string> {
   const encoder = new TextEncoder()
   const key = await crypto.subtle.importKey(
@@ -218,13 +261,84 @@ function shouldSkipWebhook(c: Context): boolean {
     || c.req.query('notify') === 'false'
 }
 
-export async function sendQueueHealthAlertWebhook(
-  c: Context,
-  payload: QueueHealthWebhookPayload,
-): Promise<boolean> {
-  if (shouldSkipWebhook(c))
+function hasQueuedSubscriber(responseText: string): boolean {
+  if (!responseText)
     return false
+  try {
+    const parsed = JSON.parse(responseText) as { queued_subscribers?: unknown }
+    return Boolean(
+      parsed
+      && typeof parsed === 'object'
+      && Array.isArray(parsed.queued_subscribers)
+      && parsed.queued_subscribers.includes(QUEUE_HEALTH_HUB_SUBSCRIBER_NAME),
+    )
+  }
+  catch {
+    return false
+  }
+}
 
+async function sendQueueHealthToBotHub(
+  c: Context,
+  serialized: string,
+  payload: QueueHealthWebhookPayload,
+): Promise<{ ok: boolean, hubQueuedSubscriber: boolean }> {
+  const rawUrl = getEnv(c, 'BOT_HUB_INGEST_URL').trim()
+  const secret = getEnv(c, 'BOT_HUB_INGEST_SECRET').trim()
+  if (!rawUrl && !secret)
+    return { ok: false, hubQueuedSubscriber: false }
+  if (!rawUrl || !secret) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Queue health bot-hub ingest is partially configured' })
+    return { ok: false, hubQueuedSubscriber: false }
+  }
+
+  const parsedUrl = parseAllowedWebhookUrl(rawUrl)
+  if (!parsedUrl) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Queue health bot-hub ingest URL is invalid' })
+    return { ok: false, hubQueuedSubscriber: false }
+  }
+
+  const controller = new AbortController()
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Event-Type': QUEUE_HEALTH_HUB_EVENT_TYPE,
+      'X-Hub-Signature-256': await signQueueHealthPayload(serialized, secret),
+      'X-Delivery-Id': await buildQueueHealthDeliveryId(payload),
+    }
+
+    timeoutId = setTimeout(() => controller.abort(), QUEUE_HEALTH_WEBHOOK_TIMEOUT_MS)
+    const response = await fetch(parsedUrl.toString(), {
+      method: 'POST',
+      headers,
+      body: serialized,
+      signal: controller.signal,
+    })
+
+    if (!response.ok) {
+      await response.text().catch(() => '')
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Queue health bot-hub ingest failed', status: response.status })
+      return { ok: false, hubQueuedSubscriber: false }
+    }
+
+    const text = await response.text().catch(() => '')
+    return { ok: true, hubQueuedSubscriber: hasQueuedSubscriber(text) }
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Queue health bot-hub ingest error', error })
+    return { ok: false, hubQueuedSubscriber: false }
+  }
+  finally {
+    if (timeoutId !== undefined)
+      clearTimeout(timeoutId)
+  }
+}
+
+async function sendDirectQueueHealthWebhook(
+  c: Context,
+  serialized: string,
+): Promise<boolean> {
   const rawWebhookUrl = getEnv(c, 'QUEUE_HEALTH_ALERT_WEBHOOK_URL').trim()
   if (!rawWebhookUrl)
     return false
@@ -238,7 +352,6 @@ export async function sendQueueHealthAlertWebhook(
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), QUEUE_HEALTH_WEBHOOK_TIMEOUT_MS)
   try {
-    const serialized = JSON.stringify(payload)
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     }
@@ -270,8 +383,25 @@ export async function sendQueueHealthAlertWebhook(
     return false
   }
   finally {
-    clearTimeout(timeoutId)
+    if (timeoutId !== undefined)
+      clearTimeout(timeoutId)
   }
+}
+
+export async function sendQueueHealthAlertWebhook(
+  c: Context,
+  payload: QueueHealthWebhookPayload,
+): Promise<boolean> {
+  if (shouldSkipWebhook(c))
+    return false
+
+  const serialized = JSON.stringify(payload)
+  const hubResult = await sendQueueHealthToBotHub(c, serialized, payload)
+  if (hubResult.ok && hubResult.hubQueuedSubscriber)
+    return true
+
+  const directSent = await sendDirectQueueHealthWebhook(c, serialized)
+  return directSent || hubResult.ok
 }
 
 export async function dispatchQueueHealthWebhook(
