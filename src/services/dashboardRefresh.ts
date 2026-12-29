@@ -25,13 +25,12 @@ export function getChartRefreshTimeoutMs(
 export function getChartRefreshPollDeadlineMs(
   pollStartedAt: number,
   timeoutMs: number,
-  scheduledUntil?: string | null,
+  requestedAt?: string | null,
 ): number {
-  const baseDeadline = pollStartedAt + timeoutMs
-  const scheduledUntilMs = parseDashboardRefreshTimestamp(scheduledUntil)
-  if (scheduledUntilMs === null)
-    return baseDeadline
-  return Math.max(baseDeadline, scheduledUntilMs + CHART_REFRESH_TIMEOUT_MS)
+  const requestedMs = parseDashboardRefreshTimestamp(requestedAt)
+  if (requestedMs === null)
+    return pollStartedAt + timeoutMs
+  return requestedMs + timeoutMs
 }
 
 export interface ChartRefreshRequestResult {

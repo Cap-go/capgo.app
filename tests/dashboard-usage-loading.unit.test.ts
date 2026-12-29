@@ -503,4 +503,38 @@ describe('independent global usage loading', () => {
     await flush()
     expect(mocks.updateDashboard).toHaveBeenCalled()
   })
+
+  it('does not double-count elapsed wait time when opening mid-wait for a job that never finishes', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:45:00Z'
+    mocks.refresh.mockResolvedValue({
+      requested_at: requestedAt,
+      scheduled_until: scheduledUntil,
+    })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+
+    // Page opens at 12:35, 20 minutes into a 30-minute wait.
+    vi.setSystemTime(new Date('2026-10-29T12:35:00Z'))
+    const pinia = mountUsage()
+    const org = useOrganizationStore(pinia)
+    assert(org.currentOrganization)
+    Object.assign(org.currentOrganization, {
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    // Deadline is requestedAt + 30m + 310s = 12:50:10Z (15m10s after mount), not 13:10:10Z.
+    await vi.advanceTimersByTimeAsync(14 * 60_000 + 50_000)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
 })

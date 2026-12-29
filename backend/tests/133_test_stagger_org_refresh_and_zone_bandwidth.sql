@@ -1207,8 +1207,9 @@ SELECT ok(
 );
 
 -- Test 31: a 1-app org parked behind a 60-app org returns and persists
--- scheduled_until reflecting the global wait, preserves it on repeat calls,
--- and clears stats_refresh_scheduled_until once stats catch up.
+-- scheduled_until reflecting the global wait and preserves it on repeat calls.
+-- Clearing stats_refresh_scheduled_until on completion is covered in
+-- tests/chart-refresh-rpc.test.ts (with an authenticated JWT).
 DELETE FROM pgmq.q_cron_stat_app;
 UPDATE private.manual_stat_app_refresh_cursor
 SET slot_minute = pg_catalog.to_timestamp(0),

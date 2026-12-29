@@ -88,12 +88,18 @@ describe('dashboard refresh helpers', () => {
     expect(getChartRefreshTimeoutMs(1, requestedAt, '2026-04-22T11:59:00')).toBe(CHART_REFRESH_TIMEOUT_MS)
     expect(getChartRefreshTimeoutMs(100, requestedAt, '2026-04-22T12:02:00')).toBe(CHART_REFRESH_TIMEOUT_MS + 9 * 60_000)
 
-    const pollStartedAt = Date.parse('2026-04-22T12:00:00.000Z')
-    expect(getChartRefreshPollDeadlineMs(pollStartedAt, CHART_REFRESH_TIMEOUT_MS, scheduled15m)).toBe(
+    const timeout15m = getChartRefreshTimeoutMs(1, requestedAt, scheduled15m)
+    const pollStartedMidWait = Date.parse('2026-04-22T12:10:00.000Z')
+    expect(getChartRefreshPollDeadlineMs(pollStartedMidWait, timeout15m, requestedAt)).toBe(
       Date.parse('2026-04-22T12:15:00.000Z') + CHART_REFRESH_TIMEOUT_MS,
     )
-    expect(getChartRefreshPollDeadlineMs(pollStartedAt, CHART_REFRESH_TIMEOUT_MS, null)).toBe(
-      pollStartedAt + CHART_REFRESH_TIMEOUT_MS,
+    expect(getChartRefreshPollDeadlineMs(pollStartedMidWait, CHART_REFRESH_TIMEOUT_MS, null)).toBe(
+      pollStartedMidWait + CHART_REFRESH_TIMEOUT_MS,
+    )
+    const scheduled30m = '2026-04-22T12:30:00'
+    const timeout30m = getChartRefreshTimeoutMs(1, requestedAt, scheduled30m)
+    expect(getChartRefreshPollDeadlineMs(Date.parse('2026-04-22T12:20:00.000Z'), timeout30m, requestedAt)).toBe(
+      Date.parse('2026-04-22T12:35:10.000Z'),
     )
   })
 
