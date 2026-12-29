@@ -64,12 +64,8 @@ never mixes the issued identity with the current one:
   details: issued name, address and tax IDs. The new tax ID is not added. The
   same applies when the issued or saved country is missing; it is never inferred.
 - **Different country, approved by staff.** The invoice prints the saved name and
-  address, and only the saved tax IDs that belong to the new country. Issued tax
-  IDs from the old country are not printed. If the saved name or street is
-  missing, the invoice stays entirely original. It also stays original when the
-  invoice or the profile has a tax ID but none is recognized for the new country,
-  so an issued tax ID is never dropped without a replacement. A customer with no
-  tax ID on either side can still be corrected.
+  address with the approved tax ID rules below. If the saved name or street is
+  missing, or an issued tax ID has no match, it stays entirely original.
 
 Tax IDs on a same-country correction:
 
@@ -84,6 +80,20 @@ Tax IDs on a same-country correction:
 - When the invoice has no tax IDs, saved IDs can be added only if they belong to
   its billing country.
 
+Tax IDs on an approved country change:
+
+- Each issued tax ID is replaced by the single saved ID of the same kind in the
+  new country. The kind is Stripe's tax ID type without its two-letter prefix, so
+  a UK `gb_vat` or a German `eu_vat` is replaced by an Italian `eu_vat`, but not
+  by an Italian `it_cf`. An ID that is already saved for the new country is kept.
+- If an issued ID has no replacement, or several issued or saved IDs of the same
+  kind make the match ambiguous, the invoice stays entirely original.
+- Saved IDs of another kind, such as an `it_cf` next to an `eu_vat`, are left out
+  and do not block the correction. Old-country IDs are never printed.
+- When the invoice has no tax IDs, all saved IDs of the new country are added. If
+  the profile only has IDs that are not recognized for it, the invoice stays
+  original. A customer with no tax ID on either side can still be corrected.
+
 ### Approving a country change
 
 Approval is per invoice and needs no migration or Capgo admin endpoint:
@@ -91,7 +101,9 @@ Approval is per invoice and needs no migration or Capgo admin endpoint:
 1. Check the customer's request, and that their saved billing profile has the
    right name, full address and tax ID for the new country. Tax IDs are matched
    to the country by their own prefix or type. A Monaco customer with an `FR` VAT
-   number is not matched, so that invoice stays original even when approved.
+   number is not matched, so that invoice stays original even when approved. The
+   same applies when the new country has no ID of the same kind, for example a UK
+   VAT number and a US EIN.
 2. In the Stripe account that issued the invoice (EE or US), open the invoice and
    add the metadata key `capgo_approved_billing_country` with the new two-letter
    country code, for example `IT`. Confirm the key is shown on the invoice
