@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { insertTrialBuildRequest } from '../backend/functions/_backend/public/queries.generated.ts'
-import { executeSQL, getPostgresClient, ORG_ID, resetAndSeedAppData, resetAppData, USER_ID } from './test-utils.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { insertTrialBuildRequest, lockOrgForUpdate } from '../backend/functions/_backend/public/queries.generated.ts'
+import { executeSQL, getPostgresClient, ORG_ID, POSTGRES_URL, resetAndSeedAppData, resetAppData, USER_ID } from './test-utils.ts'
 
 const suffix = randomUUID().slice(0, 8)
 const APP = `com.test.trial.${suffix}`
 const OTHER_APPS = [1, 2, 3].map(n => `com.test.trial.other${n}.${suffix}`)
 const NO_BUNDLE_APP = `com.test.trial.nobundle.${suffix}`
 
-async function requestTrial(appId: string, platform: 'ios' | 'android') {
+type TrialClient = Parameters<typeof insertTrialBuildRequest.run>[0]
+
+async function requestTrial(appId: string, platform: 'ios' | 'android', client?: TrialClient) {
   const key = randomUUID()
-  return insertTrialBuildRequest.run(await getPostgresClient(), {
+  return insertTrialBuildRequest.run(client ?? await getPostgresClient(), {
     appId,
     ownerOrg: ORG_ID,
     requestedBy: USER_ID,
@@ -34,11 +37,15 @@ async function finish(id: string | null, status: 'failed' | 'succeeded' | 'relea
 }
 
 describe('trial build limits', () => {
+  // Two connections of their own, for the cases where two transactions overlap.
+  const pool = new Pool({ connectionString: POSTGRES_URL, max: 2 })
+
   beforeAll(async () => {
     await Promise.all([APP, NO_BUNDLE_APP, ...OTHER_APPS].map(app => resetAndSeedAppData(app)))
   })
 
   afterAll(async () => {
+    await pool.end()
     await Promise.all([APP, NO_BUNDLE_APP, ...OTHER_APPS].map(app => resetAppData(app)))
   })
 
@@ -75,7 +82,18 @@ describe('trial build limits', () => {
     // The other platform has its own trial; a success ends it.
     const ios = await requestTrial(APP, 'ios')
     expect(ios.id).toEqual(expect.any(String))
-    await finish(ios.id, 'succeeded')
+    // A request that arrives while the success is being committed is refused too.
+    const completing = await pool.connect()
+    try {
+      await completing.query('BEGIN')
+      await completing.query(`UPDATE public.build_requests SET status = 'succeeded' WHERE id = $1`, [ios.id])
+      const overlapping = requestTrial(APP, 'ios')
+      await completing.query('COMMIT')
+      expect(await overlapping).toMatchObject({ id: null })
+    }
+    finally {
+      completing.release()
+    }
     expect(await requestTrial(APP, 'ios')).toMatchObject({ succeeded: true, id: null })
     // The index itself refuses a new trial after a success, whatever the request read before.
     await expect(executeSQL(
@@ -87,13 +105,33 @@ describe('trial build limits', () => {
     expect(await requestTrial(APP, 'ios')).toMatchObject({ succeeded: true, id: null })
   })
 
-  it('refuses a fourth app of the same org', async () => {
-    // APP used its trials in the test above: these two are the second and third apps.
-    for (const app of OTHER_APPS.slice(0, 2)) {
-      const row = await requestTrial(app, 'android')
-      expect(row.id).toEqual(expect.any(String))
-      await finish(row.id, 'failed')
+  it('admits only one of two apps that race for the last slot of the org', async () => {
+    // APP used its trials in the test above: this one is the second app, one slot is left.
+    const second = await requestTrial(OTHER_APPS[0], 'android')
+    expect(second.id).toEqual(expect.any(String))
+    await finish(second.id, 'failed')
+
+    // The admission of request.ts: lock the org row, then check and insert, in one transaction.
+    // The first transaction stays open after its insert, so the second one can only be right
+    // if it waits for the org lock: reading the count earlier would admit it as well.
+    const first = await pool.connect()
+    const other = await pool.connect()
+    try {
+      await first.query('BEGIN')
+      await lockOrgForUpdate.run(first, { orgId: ORG_ID })
+      const admitted = await requestTrial(OTHER_APPS[1], 'android', first)
+      expect(admitted.id).toEqual(expect.any(String))
+
+      await other.query('BEGIN')
+      const waiting = lockOrgForUpdate.run(other, { orgId: ORG_ID }).then(() => requestTrial(OTHER_APPS[2], 'android', other))
+      await new Promise(resolve => setTimeout(resolve, 200))
+      await first.query('COMMIT')
+      expect(await waiting).toMatchObject({ has_bundle: true, other_trial_apps: 3, id: null })
+      await other.query('COMMIT')
     }
-    expect(await requestTrial(OTHER_APPS[2], 'android')).toMatchObject({ has_bundle: true, other_trial_apps: 3, id: null })
+    finally {
+      first.release()
+      other.release()
+    }
   })
 })
