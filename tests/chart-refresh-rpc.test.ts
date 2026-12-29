@@ -548,6 +548,38 @@ describe('chart refresh RPCs', () => {
         [parkedAppIds],
       )
       expect(rowsAfterCronRepeat).toEqual(rows.slice(10).map(({ app_id, vt }) => ({ app_id, vt })))
+
+      // Adding and queueing a new app mid-stagger advances manual_refresh_requested_at;
+      // the active generation boundary must stay anchored to the oldest pending manual job.
+      const newAppId = `${prefix}.app99`
+      await clearCronStatAppMessages(finishedAppIds)
+      await getSupabaseClient().from('apps').insert({
+        app_id: newAppId,
+        created_at: new Date().toISOString(),
+        icon_url: '',
+        last_version: '1.0.0',
+        name: 'Joined Mid-Stagger App',
+        owner_org: burstOrgId,
+        updated_at: new Date().toISOString(),
+        user_id: USER_ID,
+      }).throwOnError()
+
+      const { data: joinData, error: joinError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+      expect(joinError).toBeNull()
+      expect(joinData?.queued_app_ids).toEqual([newAppId])
+
+      const { data: postJoinRepeat, error: postJoinRepeatError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+      expect(postJoinRepeatError).toBeNull()
+      expect(postJoinRepeat?.queued_count).toBe(0)
+      expect(await executeSQL(
+        `SELECT 1 FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`,
+        [finishedAppIds],
+      )).toEqual([])
+      await clearCronStatAppMessages([newAppId])
     }
     finally {
       await clearCronStatAppMessages(appIds)

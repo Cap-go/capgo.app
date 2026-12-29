@@ -384,4 +384,36 @@ describe('independent global usage loading', () => {
     await flush()
     expect(mocks.updateDashboard).toHaveBeenCalled()
   })
+
+  it('ignores an in-flight poll that resolves after switching organizations', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    let resolveFirstPoll!: (state: { stats_refresh_requested_at: string, stats_updated_at: string }) => void
+    mocks.refresh
+      .mockResolvedValueOnce({ requested_at: requestedAt })
+      .mockResolvedValue({ requested_at: null })
+    mocks.fetchOrgState.mockImplementationOnce(() => new Promise((resolve) => { resolveFirstPoll = resolve }))
+
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const pinia = mountUsage()
+    const org = useOrganizationStore(pinia)
+    assert(org.currentOrganization)
+    Object.assign(org.currentOrganization, { app_count: 100 })
+    await flush()
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.fetchOrgState).toHaveBeenCalledTimes(1)
+
+    // Switch to another org while the first org's poll request is still in flight.
+    org.currentOrganization.gid = 'org-second'
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    resolveFirstPoll({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:16:00Z',
+    })
+    await flush()
+
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+  })
 })

@@ -298,14 +298,19 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 }
 
 async function pollRefreshState() {
+  const generation = refreshScopeGeneration
   touchRefreshStateClock()
   try {
     if (props.appId) {
       const appState = await fetchAppChartRefreshState(props.appId)
+      if (disposed || generation !== refreshScopeGeneration)
+        return
       localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
       localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
 
       const orgState = await fetchOrgChartRefreshState(appState.owner_org)
+      if (disposed || generation !== refreshScopeGeneration)
+        return
       syncLocalOrgRefreshState(orgState)
 
       const appSettled = !isChartRefreshInProgress(appState.stats_refresh_requested_at, appState.stats_updated_at)
@@ -325,6 +330,8 @@ async function pollRefreshState() {
       }
 
       const orgState = await fetchOrgChartRefreshState(orgId)
+      if (disposed || generation !== refreshScopeGeneration)
+        return
       syncLocalOrgRefreshState(orgState)
 
       const orgSettled = !isChartRefreshInProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at, Date.now(), scopeRefreshTimeoutMs.value)
@@ -340,6 +347,9 @@ async function pollRefreshState() {
   catch (error) {
     console.error('Error polling chart refresh state:', error)
   }
+
+  if (disposed || generation !== refreshScopeGeneration)
+    return
 
   if (Date.now() - refreshPollStartedAt >= scopeRefreshTimeoutMs.value) {
     const refreshAppCatalog = refreshAppCatalogAfterPoll

@@ -43,7 +43,7 @@ DECLARE
   v_total_count integer := 0;
   v_org_requested_at_before timestamp without time zone;
   v_org_manual_requested_at timestamp without time zone;
-  v_has_pending_manual_refresh boolean := false;
+  v_pending_manual_since timestamp without time zone;
   v_send_start timestamp with time zone;
   v_base_minute timestamp with time zone;
   v_slot_target_vt timestamp with time zone;
@@ -97,24 +97,22 @@ BEGIN
 
   -- Treat an active staggered manual org refresh as a single generation so
   -- repeat visits after the 5-minute TTL do not re-enqueue apps that already
-  -- completed while later slots of that generation are still queued.
-  v_has_pending_manual_refresh := (
-    v_org_manual_requested_at IS NOT NULL
+  -- completed while later slots of that generation are still queued. Anchor to
+  -- the oldest still-pending manual request so adding a newly stale app does
+  -- not move the boundary forward.
+  SELECT pg_catalog.min(s.stats_refresh_requested_at)
+  INTO v_pending_manual_since
+  FROM public.apps a
+  INNER JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+  WHERE a.owner_org = request_org_chart_refresh.org_id
+    AND s.stats_refresh_requested_at IS NOT NULL
+    AND (s.stats_updated_at IS NULL OR s.stats_updated_at < s.stats_refresh_requested_at)
     AND EXISTS (
       SELECT 1
-      FROM public.apps a
-      INNER JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
-      WHERE a.owner_org = request_org_chart_refresh.org_id
-        AND s.stats_refresh_requested_at >= v_org_manual_requested_at
-        AND (s.stats_updated_at IS NULL OR s.stats_updated_at < s.stats_refresh_requested_at)
-        AND EXISTS (
-          SELECT 1
-          FROM pgmq.q_cron_stat_app q
-          WHERE q.message->'payload'->>'appId' = a.app_id
-            AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
-        )
-    )
-  );
+      FROM pgmq.q_cron_stat_app q
+      WHERE q.message->'payload'->>'appId' = a.app_id
+        AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+    );
 
   v_send_start := pg_catalog.clock_timestamp();
   v_base_minute := pg_catalog.date_trunc('minute', v_send_start + INTERVAL '10 seconds');
@@ -156,7 +154,7 @@ BEGIN
           s.stats_updated_at IS NULL
           OR (
             s.stats_updated_at < v_request_started_at - v_refresh_ttl
-            AND (NOT v_has_pending_manual_refresh OR s.stats_updated_at < v_org_manual_requested_at)
+            AND (v_pending_manual_since IS NULL OR s.stats_updated_at < v_pending_manual_since)
           )
         )
     ),
@@ -203,7 +201,7 @@ BEGIN
             s.stats_updated_at IS NULL
             OR (
               s.stats_updated_at < v_request_started_at - v_refresh_ttl
-              AND (NOT v_has_pending_manual_refresh OR s.stats_updated_at < v_org_manual_requested_at)
+              AND (v_pending_manual_since IS NULL OR s.stats_updated_at < v_pending_manual_since)
             )
           )
           AND (s.stats_refresh_requested_at IS NULL OR s.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
@@ -214,7 +212,7 @@ BEGIN
             public.app_stats_refresh_state.stats_updated_at IS NULL
             OR (
               public.app_stats_refresh_state.stats_updated_at < v_request_started_at - v_refresh_ttl
-              AND (NOT v_has_pending_manual_refresh OR public.app_stats_refresh_state.stats_updated_at < v_org_manual_requested_at)
+              AND (v_pending_manual_since IS NULL OR public.app_stats_refresh_state.stats_updated_at < v_pending_manual_since)
             )
           )
           AND (public.app_stats_refresh_state.stats_refresh_requested_at IS NULL
@@ -668,6 +666,7 @@ BEGIN
         AND (NOT v_skip_queued OR NOT EXISTS (
           SELECT 1 FROM pgmq.q_cron_bandwidth_zone queued_job
           WHERE queued_job.message->'payload'->>'date' = candidate.day::text
+            AND COALESCE((queued_job.message->'payload'->>'backfill')::boolean, false) = false
         ))
     ),
     numbered AS (
@@ -684,13 +683,23 @@ BEGIN
         pg_catalog.jsonb_build_object(
           'function_name', 'cron_bandwidth_zone',
           'function_type', 'cloudflare',
-          'payload', pg_catalog.jsonb_build_object(
-            'date', numbered.day::text,
-            'apps', pg_catalog.jsonb_agg(
-              pg_catalog.jsonb_build_object('app_id', numbered.app_id, 'owner_org', numbered.owner_org)
-              ORDER BY numbered.app_id, numbered.owner_org
+          'payload', CASE
+            WHEN v_skip_queued THEN pg_catalog.jsonb_build_object(
+              'date', numbered.day::text,
+              'apps', pg_catalog.jsonb_agg(
+                pg_catalog.jsonb_build_object('app_id', numbered.app_id, 'owner_org', numbered.owner_org)
+                ORDER BY numbered.app_id, numbered.owner_org
+              )
             )
-          )
+            ELSE pg_catalog.jsonb_build_object(
+              'date', numbered.day::text,
+              'apps', pg_catalog.jsonb_agg(
+                pg_catalog.jsonb_build_object('app_id', numbered.app_id, 'owner_org', numbered.owner_org)
+                ORDER BY numbered.app_id, numbered.owner_org
+              ),
+              'backfill', true
+            )
+          END
         ) AS message
       FROM numbered
       GROUP BY numbered.day, numbered.chunk
@@ -709,13 +718,20 @@ BEGIN
 
       -- Account for overdue unread messages (read_ct = 0, vt <= now) and
       -- delayed retries (vt > now + 150s). Hourly runs append only behind
-      -- recent days (today/yesterday) and slide future historical backfill
-      -- messages forward so current-day bandwidth keeps updating.
+      -- non-backfill recent days (today/yesterday) and overdue unread messages,
+      -- and slide future unread or delayed-retry backfill messages forward so
+      -- current-day bandwidth keeps updating without touching active 120s leases.
       SELECT
         pg_catalog.count(*) FILTER (WHERE q.read_ct = 0 AND q.vt <= v_send_start)::integer,
         pg_catalog.max(q.vt) FILTER (
           WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
-            AND (NOT v_skip_queued OR (q.message->'payload'->>'date') >= v_recent_cutoff)
+            AND (
+              NOT v_skip_queued
+              OR (
+                COALESCE((q.message->'payload'->>'backfill')::boolean, false) = false
+                AND (q.message->'payload'->>'date') >= v_recent_cutoff
+              )
+            )
         )
       INTO v_overdue_count, v_max_existing_vt
       FROM pgmq.q_cron_bandwidth_zone q;
@@ -739,8 +755,11 @@ BEGIN
       IF v_skip_queued AND v_slot.total_slots > 0 THEN
         UPDATE pgmq.q_cron_bandwidth_zone q
         SET vt = q.vt + pg_catalog.make_interval(mins => v_slot.total_slots)
-        WHERE q.read_ct = 0
-          AND (q.message->'payload'->>'date') < v_recent_cutoff
+        WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
+          AND (
+            COALESCE((q.message->'payload'->>'backfill')::boolean, false) = true
+            OR (q.message->'payload'->>'date') < v_recent_cutoff
+          )
           AND q.vt > v_send_start
           AND q.vt >= v_start_minute - INTERVAL '10 seconds';
       END IF;

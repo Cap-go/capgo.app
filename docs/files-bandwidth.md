@@ -100,12 +100,14 @@ The bytes of an app and day are the sum over zones and owner orgs of
   `'zone_bandwidth_queue'` (`batch_size = 2`, where
   `wake_cron_bandwidth_zone_queue()` dispatches one consumer call and
   `queue_consumer.ts` caps `cron_bandwidth_zone` at 2 messages per run with
-  concurrency 1). Explicit backfills append after parked unread/delayed-retry
-  and overdue unread messages; hourly runs (no arguments) append only behind
-  recent days (today/yesterday) and overdue unread messages while sliding
-  future parked historical backfill messages forward so current-day
-  `daily_bandwidth` keeps updating during a multi-day backfill without
-  exceeding 2 messages per minute. With one
+  concurrency 1). Explicit backfills tag payloads with `backfill: true` and
+  append after overdue unread messages, parked unread messages, and delayed
+  retries that still have more than 150 seconds remaining (so active 120-second
+  consumer leases are never altered). Hourly runs (no arguments) append only
+  behind non-backfill recent days (today/yesterday) and overdue unread messages,
+  while sliding future unread or delayed-retry (> 150s remaining) backfill
+  messages forward so current-day `daily_bandwidth` keeps updating even when an
+  explicit backfill is re-run, without exceeding 2 messages per minute. With one
   configured zone (`capgo.app`), 2 messages a minute issue 8 GraphQL data
   queries a minute (40 per 5 minutes) for standard 40-pair jobs — plus extra
   batches when apps have multiple owner pairs, cold-isolate settings queries,
@@ -156,7 +158,11 @@ roll `capgo_api-prod` back to a pre-retirement revision that still queries
 restore zone access first, and requeue any archived dates via
 `enqueue_zone_bandwidth_jobs`. Running a backfill again is safe either way. At
 2 messages a minute (120 messages an hour, up to 4,800 distinct apps an hour),
-90 days of 2,000–4,000 active apps take roughly 1.5–3 days to drain;
+hourly runs go ahead of parked backfill messages, leaving `120 - hourly_messages`
+backfill messages an hour during hours 03:00–23:59 UTC (hours 00:00–02:59 UTC
+also queue yesterday). At 40 apps per message, a 90-day backfill drains in
+roughly 3 days at 2,000 active apps (~70 backfill messages/h) and roughly 2–3
+weeks at 4,000 active apps (~20 backfill messages/h);
 `pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy
