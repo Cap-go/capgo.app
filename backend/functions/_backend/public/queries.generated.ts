@@ -1491,7 +1491,7 @@ export const insertOrganization = /*#__PURE__*/ reylo.definePostgresQuery({
   cardinality: "none",
   text: "INSERT INTO public.orgs (\n  id,\n  name,\n  created_by,\n  management_email,\n  website,\n  onboarding,\n  default_channels_enabled,\n  created_via_apikey_rbac_id\n)\nVALUES (\n  $1::uuid,\n  $2::varchar,\n  $3::uuid,\n  $4::varchar,\n  $5::varchar,\n  $6::jsonb,\n  true,\n  $7::uuid\n)",
   order: ["id","name","createdBy","managementEmail","website","onboarding","createdViaApikeyRbacId"],
-  marks: [[170,171],[183,186],[201,209],[221,235],[250,256],[281,290],[311,332]],
+  marks: [[169,171],[181,183],[196,198],[208,210],[223,225],[238,240],[259,261]],
   inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"createdBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"managementEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"website":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"createdViaApikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
@@ -1510,6 +1510,7 @@ export declare namespace insertOrganization {
     website?: string | null;
     /** Onboarding answers (extensible JSONB). Currently: {"intent": unknown|ota|builder|both|exploring|publish, "starting_out": boolean, "development_environment": hosted_builder|ai_assistant|hand_coded|other|local_project|exploring|skipped}. Used for segmentation and to tailor the org experience. */
     onboarding: JsonInput;
+    /** When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability. */
     createdViaApikeyRbacId?: string | null;
   };
   type Row = never;
@@ -2225,7 +2226,7 @@ export declare namespace lockOrgForUpdate {
 }
 
 export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)\n",
+  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)",
   params: ["rbacId"],
   cardinality: "one",
   value: true,
