@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(32);
+SELECT plan(33);
 
 SELECT ok(
   (
@@ -1340,6 +1340,71 @@ SELECT ok(
     JOIN private.manual_stat_app_refresh_cursor cur ON cur.id = true
   ),
   'request_org_chart_refresh tracks retained earlier cron jobs without delaying them or consuming manual cursor slots'
+);
+
+-- Test 33: already-due non-manual cron jobs for stale apps without prior
+-- refresh stamps still report active requested_at/queued_count without
+-- duplicating queue messages or advancing the global manual cursor.
+DELETE FROM pgmq.q_cron_stat_app;
+CREATE TEMP TABLE due_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000141'::uuid AS org_id,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  'com.test.due141'::text AS prefix,
+  pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp() + INTERVAL '10 seconds') + INTERVAL '10 minutes' AS cursor_target;
+
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = (SELECT cursor_target FROM due_ctx),
+    slot_used = 0
+WHERE id = true;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Due Cron Org 141', 'due141@example.com'
+FROM due_ctx;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT d.org_id, d.prefix || '.app' || gs::text, '', 'Due App ' || gs::text, d.user_id
+FROM due_ctx d
+CROSS JOIN pg_catalog.generate_series(1, 2) AS gs;
+
+SELECT pgmq.send(
+  'cron_stat_app',
+  pg_catalog.jsonb_build_object(
+    'function_name', 'cron_stat_app',
+    'function_type', 'cloudflare',
+    'payload', pg_catalog.jsonb_build_object('appId', d.prefix || '.app' || gs::text, 'orgId', d.org_id, 'todayOnly', false)
+  ),
+  0
+)
+FROM due_ctx d
+CROSS JOIN pg_catalog.generate_series(1, 2) AS gs;
+
+CREATE TEMP TABLE due_first AS
+SELECT res.requested_at, res.queued_count
+FROM due_ctx d
+CROSS JOIN LATERAL public.request_org_chart_refresh(d.org_id) AS res;
+
+CREATE TEMP TABLE due_repeat AS
+SELECT res.requested_at, res.queued_count
+FROM due_ctx d
+CROSS JOIN LATERAL public.request_org_chart_refresh(d.org_id) AS res;
+
+SELECT ok(
+  (
+    SELECT
+      f.queued_count = 2
+      AND f.requested_at IS NOT NULL
+      AND (SELECT pg_catalog.count(*)::int FROM pgmq.q_cron_stat_app q WHERE q.message->'payload'->>'orgId' = d.org_id::text) = 2
+      AND cur.slot_minute = d.cursor_target
+      AND cur.slot_used = 0
+      AND rep.queued_count = 0
+      AND rep.requested_at = f.requested_at
+    FROM due_ctx d
+    CROSS JOIN due_first f
+    CROSS JOIN due_repeat rep
+    JOIN private.manual_stat_app_refresh_cursor cur ON cur.id = true
+  ),
+  'request_org_chart_refresh tracks already-due non-manual cron jobs without duplicating messages or moving the manual cursor'
 );
 
 SELECT * FROM finish();

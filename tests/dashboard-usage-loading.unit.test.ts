@@ -572,4 +572,40 @@ describe('independent global usage loading', () => {
     await flush()
     expect(mocks.updateDashboard).toHaveBeenCalled()
   })
+
+  it('keeps app pages polling past 310s when an org stagger schedules the refresh further out', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.fetchAppState.mockImplementation(async () => ({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+    mocks.requestAppRefresh.mockClear()
+
+    // Past 310s: still polling without reloading stale charts or re-requesting.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    await flush()
+    expect(mocks.requestAppRefresh).not.toHaveBeenCalled()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    // Settles at minute 15 and reloads charts once.
+    await vi.advanceTimersByTimeAsync(9 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
 })

@@ -151,8 +151,13 @@ let disposed = false
 const scopeStatsUpdatedAt = computed(() => props.appId ? localAppStatsUpdatedAt.value : localOrgStatsUpdatedAt.value)
 const scopeStatsRefreshRequestedAt = computed(() => props.appId ? localAppStatsRefreshRequestedAt.value : localOrgStatsRefreshRequestedAt.value)
 const scopeRefreshTimeoutMs = computed(() => {
-  if (props.appId)
-    return CHART_REFRESH_TIMEOUT_MS
+  if (props.appId) {
+    return getChartRefreshTimeoutMs(
+      1,
+      localAppStatsRefreshRequestedAt.value,
+      localOrgStatsRefreshScheduledUntil.value,
+    )
+  }
   const appCount = Math.max(
     dashboardAppsStore.appIds.length,
     effectiveOrganization.value?.app_count ?? 0,
@@ -325,7 +330,7 @@ async function pollRefreshState() {
         return
       syncLocalOrgRefreshState(orgState)
 
-      const appSettled = !isChartRefreshInProgress(appState.stats_refresh_requested_at, appState.stats_updated_at)
+      const appSettled = !isChartRefreshInProgress(appState.stats_refresh_requested_at, appState.stats_updated_at, Date.now(), scopeRefreshTimeoutMs.value)
       const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, appState.stats_refresh_requested_at)
       if (appSettled && orgCacheReady) {
         const refreshAppCatalog = refreshAppCatalogAfterPoll
@@ -363,10 +368,13 @@ async function pollRefreshState() {
   if (disposed || generation !== refreshScopeGeneration)
     return
 
+  const pollRequestAnchor = props.appId
+    ? (scopeRefreshTimeoutMs.value > CHART_REFRESH_TIMEOUT_MS ? localAppStatsRefreshRequestedAt.value : null)
+    : scopeStatsRefreshRequestedAt.value
   const pollDeadlineMs = getChartRefreshPollDeadlineMs(
     refreshPollStartedAt,
     scopeRefreshTimeoutMs.value,
-    props.appId ? null : scopeStatsRefreshRequestedAt.value,
+    pollRequestAnchor,
   )
   if (Date.now() >= pollDeadlineMs) {
     const refreshAppCatalog = refreshAppCatalogAfterPoll

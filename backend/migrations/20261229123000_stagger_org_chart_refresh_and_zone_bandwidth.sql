@@ -107,6 +107,7 @@ DECLARE
   v_slot_delay_seconds integer;
   v_enqueued_app_ids character varying[];
   v_promoted_app_ids character varying[];
+  v_due_app_ids character varying[];
   v_slot_messages jsonb[];
   v_slot record;
 BEGIN
@@ -418,11 +419,19 @@ BEGIN
     END IF;
 
     IF v_slot.promote_app_ids IS NOT NULL THEN
-      WITH candidates_to_promote AS (
-        SELECT
-          queued_job.msg_id,
-          queued_job.vt AS old_vt
-        FROM pgmq.q_cron_stat_app queued_job
+      WITH promoted AS (
+        UPDATE pgmq.q_cron_stat_app queued_job
+        SET vt = LEAST(queued_job.vt, v_slot_target_vt),
+            message = pg_catalog.jsonb_set(
+              queued_job.message,
+              ARRAY['payload'],
+              COALESCE(queued_job.message->'payload', '{}'::jsonb) || pg_catalog.jsonb_build_object(
+                'manualOrgRefresh', true,
+                'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US'),
+                'retainedCronSlot', (queued_job.vt <= v_slot_target_vt)
+              ),
+              true
+            )
         WHERE queued_job.message->'payload'->>'appId' = ANY(v_slot.promote_app_ids)
           AND queued_job.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
           AND queued_job.read_ct = 0
@@ -434,25 +443,9 @@ BEGIN
             WHERE a.app_id = (queued_job.message->'payload'->>'appId')
               AND a.owner_org = request_org_chart_refresh.org_id
           )
-      ),
-      promoted AS (
-        UPDATE pgmq.q_cron_stat_app queued_job
-        SET vt = LEAST(queued_job.vt, v_slot_target_vt),
-            message = pg_catalog.jsonb_set(
-              queued_job.message,
-              ARRAY['payload'],
-              COALESCE(queued_job.message->'payload', '{}'::jsonb) || pg_catalog.jsonb_build_object(
-                'manualOrgRefresh', true,
-                'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US'),
-                'retainedCronSlot', (c.old_vt <= v_slot_target_vt)
-              ),
-              true
-            )
-        FROM candidates_to_promote c
-        WHERE queued_job.msg_id = c.msg_id
         RETURNING
           (queued_job.message->'payload'->>'appId')::character varying AS app_id,
-          (c.old_vt > v_slot_target_vt) AS moved_to_slot,
+          NOT COALESCE((queued_job.message->'payload'->>'retainedCronSlot')::boolean, false) AS moved_to_slot,
           queued_job.vt AS effective_vt
       ),
       distinct_promoted AS (
@@ -503,6 +496,60 @@ BEGIN
       v_last_cursor_used := v_slot_cursor_used;
     END IF;
   END LOOP;
+
+  -- Match baseline request_org_chart_refresh: if stale apps already have an
+  -- unread due or in-flight non-manual cron job whose app request stamp is
+  -- missing or past the 5-minute TTL, stamp app/org refresh state so the
+  -- dashboard polls without sending duplicate messages or consuming manual
+  -- cursor slots.
+  WITH stamped_due AS (
+    INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
+    SELECT a.app_id, a.owner_org, v_request_started_at
+    FROM public.apps a
+    LEFT JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+    WHERE a.owner_org = request_org_chart_refresh.org_id
+      AND (
+        s.stats_updated_at IS NULL
+        OR (
+          s.stats_updated_at < v_request_started_at - v_refresh_ttl
+          AND (v_pending_manual_since IS NULL OR s.stats_updated_at < v_pending_manual_since)
+        )
+      )
+      AND (s.stats_refresh_requested_at IS NULL OR s.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
+      AND EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_stat_app q
+        WHERE q.message->'payload'->>'appId' = a.app_id
+          AND q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+          AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
+          AND (q.read_ct > 0 OR q.vt <= v_send_start)
+      )
+    ON CONFLICT (app_id) DO UPDATE
+    SET owner_org = EXCLUDED.owner_org,
+        stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at
+    WHERE (
+        public.app_stats_refresh_state.stats_updated_at IS NULL
+        OR (
+          public.app_stats_refresh_state.stats_updated_at < v_request_started_at - v_refresh_ttl
+          AND (v_pending_manual_since IS NULL OR public.app_stats_refresh_state.stats_updated_at < v_pending_manual_since)
+        )
+      )
+      AND (public.app_stats_refresh_state.stats_refresh_requested_at IS NULL
+        OR public.app_stats_refresh_state.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
+    RETURNING app_id
+  )
+  SELECT pg_catalog.array_agg(stamped_due.app_id ORDER BY stamped_due.app_id)
+  INTO v_due_app_ids
+  FROM stamped_due;
+
+  IF v_due_app_ids IS NOT NULL THEN
+    v_queued_app_ids := v_queued_app_ids || v_due_app_ids;
+    v_queued_count := v_queued_count + pg_catalog.cardinality(v_due_app_ids);
+    v_max_effective_vt := GREATEST(
+      COALESCE(v_max_effective_vt, v_send_start),
+      v_send_start
+    );
+  END IF;
 
   SELECT pg_catalog.max(q.vt)
   INTO v_existing_org_max_vt
