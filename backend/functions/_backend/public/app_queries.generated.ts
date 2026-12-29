@@ -1484,6 +1484,30 @@ export declare namespace listApikeyBindingOrgIds {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "principal_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
+export const listApikeyCreatedOrgIds = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT o.id::text AS id\nFROM public.orgs AS o\nWHERE o.created_via_apikey_rbac_id = :apikeyRbacId::uuid",
+  params: ["apikeyRbacId"],
+  cardinality: "many",
+  text: "SELECT o.id::text AS id\nFROM public.orgs AS o\nWHERE o.created_via_apikey_rbac_id = $1::uuid",
+  order: ["apikeyRbacId"],
+  marks: [[83,85]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_apikey_created_org_ids.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyCreatedOrgIds.Params, listApikeyCreatedOrgIds.Row, "many", "postgres", listApikeyCreatedOrgIds.QueryError> & QueryColumns<listApikeyCreatedOrgIds.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyCreatedOrgIds.StandardQuery;
+};
+export declare namespace listApikeyCreatedOrgIds {
+  type Params = { apikeyRbacId: string };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
 export const listApikeyGlobalPermissions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT apikey_rbac_id::text AS apikey_rbac_id, permission_key\nFROM public.apikey_global_permissions\nWHERE apikey_rbac_id = ANY(:rbacIds::uuid[])\n",
   params: ["rbacIds"],

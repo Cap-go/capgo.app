@@ -21,6 +21,7 @@ import { isStripeConfigured } from '../../utils/utils.ts'
 import {
   deleteApikeyRoleBindings,
   getOwnedApikeyPublic,
+  listApikeyCreatedOrgIds,
   listApikeyRoleBindingGrants,
   listAppsByUuids,
   lockOwnedApikeyForUpdate,
@@ -543,8 +544,34 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)
   }
   else if (hasUpdates) {
-    // Use the fetched ID to ensure we update the correct record
-    const { data: updatedData, error: updateError } = await updateOwnedApiKey<ApiKeyPublicSelectRow>(c, existingApikey.id, auth.userId, updateData)
+  // Expiry-only updates run the bootstrap binding sync trigger; lock those orgs first (same order as binding replacement).
+    const { data: updatedData, error: updateError } = expires_at !== undefined
+      ? await runServiceQuery<ApiKeyPublicSelectRow>(c, async (pgClient) => withPgTransaction(pgClient, async (tx) => {
+          const txPgSession = getPgExecutor(tx as unknown as PgClient)
+          const createdOrgRows = await listApikeyCreatedOrgIds.run(tx, { apikeyRbacId: existingApikey.rbac_id })
+          if (createdOrgRows.length) {
+            await lockRbacOrgs(txPgSession, createdOrgRows.map(row => row.id))
+          }
+
+          const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: existingApikey.id, userId: auth.userId })
+          if (!lockedApikey) {
+            return null
+          }
+
+          const updated = await updateOwnedApikeyFields.run(tx, {
+            name: updateData.name ?? null,
+            updateExpiresAt: updateData.expires_at !== undefined,
+            expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
+            apikeyId: existingApikey.id,
+            userId: auth.userId,
+          })
+          if (!updated) {
+            return null
+          }
+
+          return await getOwnedApikeyPublic.run(tx, { apikeyId: existingApikey.id, userId: auth.userId }) as ApiKeyPublicSelectRow | null
+        }))
+      : await updateOwnedApiKey<ApiKeyPublicSelectRow>(c, existingApikey.id, auth.userId, updateData)
 
     if (updateError || !updatedData) {
       throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId, supabaseError: updateError })

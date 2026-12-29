@@ -7,16 +7,6 @@ ALTER TABLE public.orgs
 COMMENT ON COLUMN public.orgs.created_via_apikey_rbac_id IS
   'When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability.';
 
-UPDATE public.orgs AS o
-SET created_via_apikey_rbac_id = rb.principal_id
-FROM public.role_bindings AS rb
-WHERE rb.org_id = o.id
-  AND rb.principal_type = public.rbac_principal_apikey()
-  AND rb.scope_type = public.rbac_scope_org()
-  AND rb.reason = 'Auto-granted to API key on org creation'
-  AND rb.is_direct = true
-  AND o.created_via_apikey_rbac_id IS NULL;
-
 CREATE OR REPLACE FUNCTION public.apikey_has_current_org_create_capability(p_apikey_rbac_id uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO ''
