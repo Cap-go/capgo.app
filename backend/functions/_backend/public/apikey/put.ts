@@ -22,6 +22,7 @@ import {
   deleteApikeyRoleBindings,
   getOwnedApikeyPublic,
   listApikeyCreatedOrgIds,
+  listApikeyOrgCreateBootstrapOrgIds,
   listApikeyRoleBindingGrants,
   listAppsByUuids,
   lockOwnedApikeyForUpdate,
@@ -130,6 +131,7 @@ async function replaceApiKeyBindings(
 
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacApikeyPrincipal.run(tx, { rbacId: apikey.rbac_id })
       await lockRbacOrgs(txPgSession, affectedOrgIds)
 
       await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
@@ -458,12 +460,22 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
 
   // Validate expiration against org policies (only if expiration or scopes are changing)
   const currentBindingOrgIds = await getApiKeyBindingOrgIds(c, existingApikey.rbac_id)
-  const createdOrgIds = await withServicePg(c, async (pg) => {
-    const rows = await listApikeyCreatedOrgIds.run(pg, { apikeyRbacId: existingApikey.rbac_id })
-    return rows.map(row => row.id)
+  const { bootstrapOrgIds, createdOrgIds } = await withServicePg(c, async (pg) => {
+    const [bootstrapRows, createdRows] = await Promise.all([
+      listApikeyOrgCreateBootstrapOrgIds.run(pg, { apikeyRbacId: existingApikey.rbac_id }),
+      listApikeyCreatedOrgIds.run(pg, { apikeyRbacId: existingApikey.rbac_id }),
+    ])
+    return {
+      bootstrapOrgIds: bootstrapRows.map(row => row.id),
+      createdOrgIds: createdRows.map(row => row.id),
+    }
   })
-  const managementTargetOrgIds = [...new Set([...currentBindingOrgIds, ...createdOrgIds])]
-  await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, managementTargetOrgIds, 'cannot_update_apikey', { requestId })
+  const renewalScopeOrgIds = [...new Set([...currentBindingOrgIds, ...bootstrapOrgIds])]
+  await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, renewalScopeOrgIds, 'cannot_update_apikey', { requestId })
+  const touchesRenewalScope = expires_at !== undefined || regenerate
+  if (auth.authType === 'jwt' && touchesRenewalScope) {
+    await assertCanUpdateUserRolesInOrgs(c, renewalScopeOrgIds)
+  }
   // Paywall (no-op without Stripe). Never pass callerAuthorized for JWT callers here: they have
   // only proved API-key ownership, not current org/app access. Check live app-scoped bindings
   // alongside org targets so active app-only admins hit 402 without leaking billing state to
@@ -563,8 +575,20 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
           return false
         }
 
-        if (createdOrgIds.length) {
-          await lockRbacOrgs(txPgSession, createdOrgIds)
+        const lockedOrgIds = [...new Set([...createdOrgIds, ...bootstrapOrgIds])]
+        if (lockedOrgIds.length) {
+          await lockRbacOrgs(txPgSession, lockedOrgIds)
+        }
+
+        if (auth.authType === 'jwt') {
+          await assertCanUpdateUserRolesInOrgs(c, renewalScopeOrgIds, { pgSession: txPgSession, userId: auth.userId! })
+        }
+        else {
+          const checks = renewalScopeOrgIds.map(orgId => ({ permission: 'org.manage_apikeys' as const, scope: { orgId } }))
+          const allowed = await checkPermissionsBatchPg(c, checks, txPgSession, auth.userId!, getRequestApikeyString(c))
+          if (renewalScopeOrgIds.some((_orgId, idx) => !allowed[idx])) {
+            throw quickError(401, 'cannot_update_apikey', 'API key cannot manage this API key', { requestId, apikeyId: authApikey?.id ?? auth.apikey?.id })
+          }
         }
 
         const updated = await updateOwnedApikeyFields.run(tx, {

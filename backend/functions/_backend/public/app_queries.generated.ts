@@ -1533,6 +1533,31 @@ export declare namespace listApikeyGlobalPermissions {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "apikey_rbac_id"; decode(value: string): string }, { readonly name: "permission_key"; decode(value: string): string }] } }
 }
 
+export const listApikeyOrgCreateBootstrapOrgIds = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT DISTINCT rb.org_id::text AS id\nFROM public.role_bindings AS rb\nJOIN public.roles AS r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  AND rb.scope_type = public.rbac_scope_org()\n  AND rb.org_id IS NOT NULL\n  AND rb.is_direct = true\n  AND rb.reason = 'Auto-granted to API key on org creation'\n  AND r.name = public.rbac_role_org_super_admin()",
+  params: ["apikeyRbacId"],
+  cardinality: "many",
+  text: "SELECT DISTINCT rb.org_id::text AS id\nFROM public.role_bindings AS rb\nJOIN public.roles AS r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  AND rb.scope_type = public.rbac_scope_org()\n  AND rb.org_id IS NOT NULL\n  AND rb.is_direct = true\n  AND rb.reason = 'Auto-granted to API key on org creation'\n  AND r.name = public.rbac_role_org_super_admin()",
+  order: ["apikeyRbacId"],
+  marks: [[195,197]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  key: ["id"],
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_apikey_org_create_bootstrap_org_ids.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyOrgCreateBootstrapOrgIds.Params, listApikeyOrgCreateBootstrapOrgIds.Row, "many", "postgres", listApikeyOrgCreateBootstrapOrgIds.QueryError> & QueryColumns<listApikeyOrgCreateBootstrapOrgIds.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyOrgCreateBootstrapOrgIds.StandardQuery;
+};
+export declare namespace listApikeyOrgCreateBootstrapOrgIds {
+  type Params = { apikeyRbacId: string };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
 export const listApikeyOrgRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  AND rb.org_id IS NOT NULL\n  AND (rb.expires_at IS NULL OR rb.expires_at > now())\n",
   params: ["apikeyRbacId"],

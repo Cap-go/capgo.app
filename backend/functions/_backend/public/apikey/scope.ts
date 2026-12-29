@@ -12,6 +12,7 @@ import {
   deleteOwnedApikeyById,
   deleteOwnedApikeyByKey,
   listApikeyBindingOrgIds,
+  listApikeyOrgCreateBootstrapOrgIds,
   listApikeyOrgRoleBindings,
 } from '../app_queries.generated.ts'
 
@@ -235,7 +236,15 @@ export async function assertApiKeyManagerCanRotateTarget(
   targetRbacId: string,
 ) {
   const bindings = await loadApiKeyOrgRoleBindings(c, targetRbacId)
-  await assertApiKeyManagerCanAssignBindings(c, auth, bindings)
+  const bootstrapOrgIds = await getApiKeyOrgCreateBootstrapOrgIds(c, targetRbacId)
+  const bindingOrgIds = new Set(bindings.map(binding => binding.org_id))
+  const mergedBindings = [
+    ...bindings,
+    ...bootstrapOrgIds
+      .filter(orgId => !bindingOrgIds.has(orgId))
+      .map(orgId => ({ role_name: 'org_super_admin', org_id: orgId })),
+  ]
+  await assertApiKeyManagerCanAssignBindings(c, auth, mergedBindings)
 }
 
 export async function ensureApiKeyManagementAllowed(
@@ -260,6 +269,27 @@ export async function getApiKeyBindingOrgIds(
   apikeyRbacId: string,
 ): Promise<string[]> {
   return (await loadApiKeyBindingOrgIdsForRbacIds(c, [apikeyRbacId])).get(apikeyRbacId) ?? []
+}
+
+export async function getApiKeyOrgCreateBootstrapOrgIds(
+  c: Context<MiddlewareKeyVariables>,
+  apikeyRbacId: string,
+  pgClient?: Awaited<ReturnType<typeof getPgClient>>,
+): Promise<string[]> {
+  const ownedClient = pgClient === undefined
+  let client = pgClient
+  try {
+    if (!client) {
+      client = await getPgClient(c)
+    }
+    const rows = await listApikeyOrgCreateBootstrapOrgIds.run(client, { apikeyRbacId })
+    return rows.map(row => row.id)
+  }
+  finally {
+    if (ownedClient && client) {
+      await closeClient(c, client)
+    }
+  }
 }
 
 export async function ensureApiKeyCanManageTargetOrgIds(
