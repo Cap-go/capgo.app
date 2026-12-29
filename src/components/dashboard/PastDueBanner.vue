@@ -103,7 +103,8 @@ async function retryPayment() {
       return
     }
     toast.error(result.message || t('billing-payment-failed'))
-    cardModalMode.value = 'invoice'
+    // A card setup form opened during the retry already owns a Stripe SetupIntent.
+    cardModalMode.value ??= 'invoice'
   }
   catch (error) {
     console.error('Cannot pay past-due invoice', error)
@@ -123,7 +124,7 @@ async function payNow() {
 
 function updateCard() {
   pushEvent('past_due_banner_update_card_clicked', config.apiHost, { org_id: orgId.value })
-  cardModalMode.value = 'setup'
+  cardModalMode.value ??= 'setup'
 }
 
 async function onCardSaved() {

@@ -47,6 +47,7 @@ const trialPlanOfferOrgId = ref<string | null>(null)
 const showStartNowModal = ref(false)
 // Start the trial plan once the card form saves a card.
 let scheduleAfterCardSave = false
+// Stripe Elements binds to one intent on mount. Late requests must leave an open form alone.
 const showCardModal = ref<'setup' | 'backup' | 'invoice' | null>(null)
 const showCancelModal = ref(false)
 const discountRevision = ref(0)
@@ -158,7 +159,7 @@ async function openCardForm(mode: 'setup' | 'backup' = 'setup') {
   if (!id)
     return
   if (await requireUpdateBilling(id) && orgId.value === id)
-    showCardModal.value = mode
+    showCardModal.value ??= mode
 }
 
 async function removeBackup() {
@@ -218,7 +219,7 @@ async function payNow() {
     // No saved card: go straight to the card form.
     if (!card.value) {
       if (canEnterCard.value)
-        showCardModal.value = 'invoice'
+        showCardModal.value ??= 'invoice'
       else
         toast.error(t('billing-payment-failed'))
       return
@@ -238,7 +239,7 @@ async function payNow() {
     }
     toast.error(result.message || t('billing-payment-failed'))
     if (canEnterCard.value)
-      showCardModal.value = 'invoice'
+      showCardModal.value ??= 'invoice'
   }
   catch (error) {
     console.error('Cannot pay invoice', error)
@@ -310,6 +311,8 @@ async function startTrialPlan(options: { id?: string, cardSaved?: boolean } = {}
     if (!await requireUpdateBilling(id) || orgId.value !== id)
       return
     if (!card.value && !options.cardSaved) {
+      if (showCardModal.value)
+        return
       scheduleAfterCardSave = true
       showCardModal.value = 'setup'
       return
