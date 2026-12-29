@@ -36,6 +36,20 @@ async function finish(id: string | null, status: 'failed' | 'succeeded' | 'relea
   await executeSQL('UPDATE public.build_requests SET status = $1 WHERE id = $2', [status, id])
 }
 
+/** Resolves once PostgreSQL reports a statement containing `fragment` as waiting for a lock. */
+async function waitUntilBlocked(client: { query: (text: string, values: unknown[]) => Promise<{ rows: unknown[] }> }, fragment: string) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const { rows } = await client.query(
+      `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid() AND query LIKE $1`,
+      [`%${fragment}%`],
+    )
+    if (rows.length > 0)
+      return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error(`No statement containing "${fragment}" is waiting for a lock`)
+}
+
 describe('trial build limits', () => {
   // Two connections of their own, for the cases where two transactions overlap.
   const pool = new Pool({ connectionString: POSTGRES_URL, max: 2 })
@@ -92,7 +106,7 @@ describe('trial build limits', () => {
       // Sent before the commit, it waits for it. It read the trial as not succeeded
       // (succeeded: false proves the earlier snapshot), and the index still refuses it.
       const overlapping = requestTrial(APP, 'ios')
-      await new Promise(resolve => setTimeout(resolve, 200))
+      await waitUntilBlocked(completing, 'INSERT INTO public.build_requests')
       await completing.query('COMMIT')
       expect(await overlapping).toMatchObject({ succeeded: false, id: null })
     }
@@ -129,7 +143,7 @@ describe('trial build limits', () => {
 
       await other.query('BEGIN')
       const waiting = lockOrgForUpdate.run(other, { orgId: ORG_ID }).then(() => requestTrial(OTHER_APPS[2], 'android', other))
-      await new Promise(resolve => setTimeout(resolve, 200))
+      await waitUntilBlocked(first, 'FROM public.orgs')
       await first.query('COMMIT')
       expect(await waiting).toMatchObject({ has_bundle: true, other_trial_apps: 3, id: null })
       await other.query('COMMIT')
