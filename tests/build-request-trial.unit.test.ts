@@ -12,6 +12,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => mockPgClient(mockPgQuery),
   closeClient: vi.fn(),
+  withPgTransaction: async (pg: unknown, run: (client: unknown) => unknown) => run(pg),
 }))
 vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
 vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({

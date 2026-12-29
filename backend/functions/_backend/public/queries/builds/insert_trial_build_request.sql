@@ -2,11 +2,12 @@ WITH eligibility AS (
   SELECT
     EXISTS (
       SELECT 1 FROM public.app_versions
-      WHERE app_id = :appId AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+      WHERE app_id = :appId AND deleted = false AND storage_provider IS DISTINCT FROM 'r2-direct'
+        AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
     ) AS has_bundle,
     EXISTS (
       SELECT 1 FROM public.build_requests
-      WHERE app_id = :appId AND platform = :platform AND is_trial AND status = 'succeeded'
+      WHERE app_id = :appId AND platform = :platform AND is_trial AND status IN ('succeeded', 'released', 'completed')
     ) AS succeeded,
     (
       SELECT count(*)::int FROM public.build_requests

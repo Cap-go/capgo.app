@@ -7,14 +7,14 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
 import type { PgClient } from '../../utils/pg.ts'
-import { closeClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
 import { appByAppId } from '../../utils/shared_queries/lookups.ts'
-import { checkOrgBuildTimeActionAllowed, insertBuildRequest, insertTrialBuildRequest } from '../queries.generated.ts'
+import { checkOrgBuildTimeActionAllowed, insertBuildRequest, insertTrialBuildRequest, lockOrgForUpdate } from '../queries.generated.ts'
 import { assertNativeBuildConcurrencyAvailable, getPlansUpgradeUrl } from './concurrency.ts'
 import { loadStoredBuildCredentials } from './credentials.ts'
 import { resolveOrgNativeBuildQueuePriority } from './queue_priority.ts'
@@ -720,23 +720,27 @@ async function persistBuildRequest(c: Context, input: {
   try {
     pg = await getPgClient(c)
     if (trial) {
-      // One statement checks the limits and inserts, so the check never reads a cached count.
-      const row = await insertTrialBuildRequest.run(pg, {
-        appId: app_id,
-        ownerOrg: org_id,
-        requestedBy: requested_by,
-        platform,
-        buildMode: build_mode,
-        buildConfig: build_config ?? null,
-        iosDependencyManager: ios_dependency_manager ?? null,
-        builderJobId: builder_job_id,
-        uploadSessionKey: upload_session_key,
-        uploadPath: upload_path,
-        uploadUrl: upload_url,
-        uploadExpiresAt: upload_expires_at.toISOString(),
-        queuePriority: queue_priority,
-        maxAttempts: TRIAL_MAX_ATTEMPTS,
-        maxOrgApps: TRIAL_MAX_ORG_APPS,
+      // The org lock admits one trial of an org at a time, so the per-org limit is exact.
+      // One statement then checks the limits and inserts: the check never reads a cached count.
+      const row = await withPgTransaction(pg, async (tx) => {
+        await lockOrgForUpdate.run(tx, { orgId: org_id })
+        return insertTrialBuildRequest.run(tx, {
+          appId: app_id,
+          ownerOrg: org_id,
+          requestedBy: requested_by,
+          platform,
+          buildMode: build_mode,
+          buildConfig: build_config ?? null,
+          iosDependencyManager: ios_dependency_manager ?? null,
+          builderJobId: builder_job_id,
+          uploadSessionKey: upload_session_key,
+          uploadPath: upload_path,
+          uploadUrl: upload_url,
+          uploadExpiresAt: upload_expires_at.toISOString(),
+          queuePriority: queue_priority,
+          maxAttempts: TRIAL_MAX_ATTEMPTS,
+          maxOrgApps: TRIAL_MAX_ORG_APPS,
+        })
       })
       if (row.id && row.status)
         buildRequestRow = { id: row.id, status: row.status }
