@@ -295,6 +295,27 @@ describe('updates channel_self store override routing', () => {
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
 
     sendNotifToOrgMembersCachedMock.mockClear()
+    getChannelSelfOverrideMock.mockResolvedValue({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: {
+        id: 42,
+      },
+      is_device_self_set: false,
+    })
+    requestInfosPostgresMock.mockResolvedValue(overrideRow(true))
+    const forcedSelfSettableRes = await run('7.33.0')
+    expect(forcedSelfSettableRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    getChannelSelfOverrideMock.mockResolvedValue({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: {
+        id: 42,
+      },
+    })
+    sendNotifToOrgMembersCachedMock.mockClear()
     requestInfosPostgresMock.mockResolvedValue(overrideRow(true))
     const modernRes = await run('7.34.0')
     expect(modernRes.status).toBe(200)

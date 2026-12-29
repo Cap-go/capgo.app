@@ -649,6 +649,7 @@ export async function updateWithPG(
 
   if (
     channelSelfOverride
+    && channelSelfOverride.is_device_self_set !== false
     && channelOverride?.channels.id === channelSelfOverride.channel_id.id
     && channelOverride.channels.allow_device_self_set
   ) {

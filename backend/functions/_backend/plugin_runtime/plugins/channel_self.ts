@@ -89,7 +89,7 @@ async function recordChannelSelfRequestSafely(
 
 type AppOwnerResult = Awaited<ReturnType<typeof getAppOwnerPostgres>>
 type AppStatusResult = Awaited<ReturnType<typeof getAppStatus>>
-type ChannelSelfOverrideResult = Awaited<ReturnType<typeof getChannelDeviceOverridePg>>
+type ChannelSelfOverrideResult = (NonNullable<Awaited<ReturnType<typeof getChannelDeviceOverridePg>>> & { is_device_self_set?: boolean }) | null
 type ChannelSelfDeviceOperation = 'set' | 'get' | 'delete'
 
 async function assertChannelSelfCachedStatus(
@@ -189,6 +189,7 @@ async function getChannelSelfOverrideForDevice(
         allow_device_self_set: channel.allow_device_self_set,
         name: channel.name,
       },
+      ...(storedOverride.is_device_self_set === false ? { is_device_self_set: false } : {}),
     }
   }
 
@@ -476,7 +477,7 @@ async function put(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Dev
 
   const dataChannelOverride = await getChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
   if (dataChannelOverride?.channel_id) {
-    if (dataChannelOverride.channel_id.allow_device_self_set) {
+    if (dataChannelOverride.is_device_self_set !== false && dataChannelOverride.channel_id.allow_device_self_set) {
       notifyLegacyChannelShutdown(c, pgDb, {
         orgId: appOwner.owner_org,
         appId: app_id,

@@ -16,6 +16,7 @@ async function render(id: number, tags: string[] = [], details: Record<string, u
   return {
     html: await engine.parseAndRender(read(template.file), context),
     subject: await engine.parseAndRender(template.subject, context),
+    snippet: await engine.parseAndRender(template.inbox_snippet ?? '', context),
   }
 }
 
@@ -117,12 +118,13 @@ describe('Bento templates', () => {
   })
 
   it.concurrent.each([
-    { stage: '90d', urgency_prefix: 'Action required', days_remaining: 92, expectSubject: 'Action required: com.example.app old channel system shuts down March 31, 2027', expectBody: '(92 days left)' },
-    { stage: '30d', urgency_prefix: '1 month left', days_remaining: 30, expectSubject: '1 month left: com.example.app old channel system shuts down March 31, 2027', expectBody: '(30 days left)' },
-    { stage: '2d', urgency_prefix: 'Final notice', days_remaining: 2, expectSubject: 'Final notice: com.example.app old channel system shuts down March 31, 2027', expectBody: '(2 days left)' },
-    { stage: 'past', urgency_prefix: 'Urgent', days_remaining: 0, expectSubject: 'Urgent: com.example.app still calls the shut down channel system', expectBody: 'passed its March 31, 2027 shutdown date' },
-  ])('renders legacy channel shutdown email (117710) for stage $stage', async ({ stage, urgency_prefix, days_remaining, expectSubject, expectBody }) => {
-    const { html, subject } = await render(117710, [], {
+    { stage: '90d', urgency_prefix: 'Action required', days_remaining: 92, expectSubject: 'Action required: com.example.app old channel system shuts down March 31, 2027', expectBody: '(92 days left)', expectSnippet: 'shuts down on March 31, 2027' },
+    { stage: '30d', urgency_prefix: '30 days left', days_remaining: 30, expectSubject: '30 days left: com.example.app old channel system shuts down March 31, 2027', expectBody: '(30 days left)', expectSnippet: 'shuts down on March 31, 2027' },
+    { stage: '2d', urgency_prefix: 'Final notice', days_remaining: 2, expectSubject: 'Final notice: com.example.app old channel system shuts down March 31, 2027', expectBody: '(2 days left)', expectSnippet: 'shuts down on March 31, 2027' },
+    { stage: '2d', urgency_prefix: 'Final day', days_remaining: 1, expectSubject: 'Final day: com.example.app old channel system shuts down March 31, 2027', expectBody: '(1 day left)', expectSnippet: 'shuts down on March 31, 2027' },
+    { stage: 'past', urgency_prefix: 'Urgent', days_remaining: 0, expectSubject: 'Urgent: com.example.app still calls the shut down channel system', expectBody: 'passed its March 31, 2027 shutdown date', expectSnippet: 'passed its March 31, 2027 shutdown date' },
+  ])('renders legacy channel shutdown email (117710) for stage $stage ($days_remaining days)', async ({ stage, urgency_prefix, days_remaining, expectSubject, expectBody, expectSnippet }) => {
+    const { html, subject, snippet } = await render(117710, [], {
       app_id: 'com.example.app',
       channel: 'beta',
       plugin_version: '7.33.0',
@@ -134,8 +136,17 @@ describe('Bento templates', () => {
     })
     expect(subject).toBe(expectSubject)
     expect(html).toContain(expectBody)
+    expect(html).toContain('Check your other apps in Capgo')
     expect(html).toContain('npx @capgo/cli@latest channel-self upgrade')
     expect(html).toContain('https://console.capgo.app/app/com.example.app')
+    expect(snippet).toContain(expectSnippet)
+    if (days_remaining === 1)
+      expect(html).not.toContain('1 days left')
+    if (stage === 'past') {
+      expect(html).not.toContain('before March 31, 2027')
+      expect(html).not.toContain('keep sending reminders')
+      expect(snippet).not.toContain('shuts down on')
+    }
   })
 
   it.concurrent('escapes details and falls back to apps list for legacy channel shutdown email (117710)', async () => {

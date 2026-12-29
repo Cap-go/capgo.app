@@ -75,7 +75,20 @@ describe('channelSelfStore negative cache and plugin-version gating', () => {
       })
       const afterSet = await getChannelSelfOverride(c as any, 'com.example.app', 'device-1')
       expect(afterSet?.channel_id.id).toBe(42)
+      expect(afterSet?.is_device_self_set).toBeUndefined()
+      expect(JSON.parse(kv.values.get('channel_self:v1:com.example.app:device-1')!)).not.toHaveProperty('is_device_self_set')
       expect(kv.get).toHaveBeenCalledTimes(1)
+
+      // Mirrored console/API overrides carry is_device_self_set: false through KV and cache.
+      await setChannelSelfOverride(c as any, 'com.example.app', 'device-1', {
+        app_id: 'com.example.app',
+        device_id: 'device-1',
+        channel_id: { id: 42 },
+        is_device_self_set: false,
+      })
+      const afterForcedSet = await getChannelSelfOverride(c as any, 'com.example.app', 'device-1')
+      expect(afterForcedSet?.is_device_self_set).toBe(false)
+      expect(JSON.parse(kv.values.get('channel_self:v1:com.example.app:device-1')!).is_device_self_set).toBe(false)
 
       // Deleting removes the Cache API entry; next read hits KV once and caches the miss again.
       await deleteChannelSelfOverride(c as any, 'com.example.app', 'device-1')

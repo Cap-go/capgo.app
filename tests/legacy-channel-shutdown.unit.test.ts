@@ -27,12 +27,14 @@ describe('legacy channel shutdown schedule', () => {
     ['2026-12-29T12:00:00Z', '90d', 'Action required', 93],
     ['2027-01-28T23:59:59Z', '90d', 'Action required', 63],
     ['2027-01-30T23:59:59Z', '90d', 'Action required', 61],
-    ['2027-01-31T00:00:00Z', '60d', '2 months left', 60],
-    ['2027-03-02T00:00:00Z', '30d', '1 month left', 30],
-    ['2027-03-18T00:00:00Z', '14d', '2 weeks left', 14],
+    ['2027-01-31T00:00:00Z', '60d', '60 days left', 60],
+    ['2027-03-01T00:00:00Z', '60d', '31 days left', 31],
+    ['2027-03-02T00:00:00Z', '30d', '30 days left', 30],
+    ['2027-03-17T00:00:00Z', '30d', '15 days left', 15],
+    ['2027-03-18T00:00:00Z', '14d', '14 days left', 14],
     ['2027-03-25T00:00:00Z', '7d', 'Final week', 7],
     ['2027-03-30T00:00:00Z', '2d', 'Final notice', 2],
-    ['2027-03-31T23:59:59Z', '2d', 'Final notice', 1],
+    ['2027-03-31T23:59:59Z', '2d', 'Final day', 1],
     ['2027-04-01T00:00:00Z', 'past', 'Urgent', 0],
   ])('maps %s to stage %s', (iso, expectedId, expectedPrefix, expectedDays) => {
     const stage = resolveLegacyChannelShutdownStage(Date.parse(iso))

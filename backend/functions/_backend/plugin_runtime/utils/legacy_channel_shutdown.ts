@@ -39,15 +39,15 @@ function stageMeta(daysRemaining: number): { id: LegacyChannelShutdownStageId, u
   if (daysRemaining > 60)
     return { id: '90d', urgencyPrefix: 'Action required' }
   if (daysRemaining > 30)
-    return { id: '60d', urgencyPrefix: '2 months left' }
+    return { id: '60d', urgencyPrefix: `${daysRemaining} days left` }
   if (daysRemaining > 14)
-    return { id: '30d', urgencyPrefix: '1 month left' }
+    return { id: '30d', urgencyPrefix: `${daysRemaining} days left` }
   if (daysRemaining > 7)
-    return { id: '14d', urgencyPrefix: '2 weeks left' }
+    return { id: '14d', urgencyPrefix: `${daysRemaining} days left` }
   if (daysRemaining > 2)
     return { id: '7d', urgencyPrefix: 'Final week' }
   if (daysRemaining > 0)
-    return { id: '2d', urgencyPrefix: 'Final notice' }
+    return { id: '2d', urgencyPrefix: daysRemaining === 1 ? 'Final day' : 'Final notice' }
   return { id: 'past', urgencyPrefix: 'Urgent' }
 }
 

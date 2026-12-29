@@ -356,6 +356,25 @@ describe('channel_self PUT database routing', () => {
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
 
     sendNotifToOrgMembersCachedMock.mockClear()
+    kv.values.set(channelSelfStoreKey(), JSON.stringify({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: 12,
+      is_device_self_set: false,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    }))
+    const forcedSelfSettableChannelPutRes = await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(forcedSelfSettableChannelPutRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    kv.values.set(channelSelfStoreKey(), JSON.stringify({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: 12,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    }))
+
+    sendNotifToOrgMembersCachedMock.mockClear()
     const deleteRes = await fetchDelete('7.33.0', { CHANNEL_SELF_STORE: kv })
     expect(deleteRes.status).toBe(200)
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
