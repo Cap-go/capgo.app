@@ -2283,6 +2283,7 @@ export type Database = {
         Row: {
           created_at: string | null
           created_by: string
+          created_via_apikey_rbac_id: string | null
           customer_id: string | null
           email_preferences: Json
           enforce_encrypted_bundles: boolean
@@ -2310,6 +2311,7 @@ export type Database = {
         Insert: {
           created_at?: string | null
           created_by: string
+          created_via_apikey_rbac_id?: string | null
           customer_id?: string | null
           email_preferences?: Json
           enforce_encrypted_bundles?: boolean
@@ -2337,6 +2339,7 @@ export type Database = {
         Update: {
           created_at?: string | null
           created_by?: string
+          created_via_apikey_rbac_id?: string | null
           customer_id?: string | null
           email_preferences?: Json
           enforce_encrypted_bundles?: boolean

@@ -1,23 +1,6 @@
-INSERT INTO public.role_bindings (
-  principal_type,
-  principal_id,
-  role_id,
-  scope_type,
-  org_id,
-  granted_by,
-  granted_at,
-  reason,
-  is_direct
-)
-VALUES (
-  public.rbac_principal_apikey(),
+SELECT public.grant_apikey_org_super_admin_on_org_create(
   :apikeyRbacId::uuid,
   :roleId::uuid,
-  public.rbac_scope_org(),
   :orgId::uuid,
-  :grantedBy::uuid,
-  pg_catalog.now(),
-  'Auto-granted to API key on org creation',
-  true
+  :grantedBy::uuid
 )
-ON CONFLICT DO NOTHING
