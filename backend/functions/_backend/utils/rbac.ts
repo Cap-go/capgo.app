@@ -357,8 +357,11 @@ export interface PermissionsBatchOptions {
 }
 
 function failedPermissionsBatch(checks: PermissionCheck[], options?: PermissionsBatchOptions): boolean[] {
+  // No generic alert: it would carry request metadata (client IP, user agent,
+  // key fragments). The failure is already logged, sanitized, by
+  // handlePermissionCheckError before we get here.
   if (options?.failOnEvaluationError)
-    quickError(500, 'permission_check_failed', 'Cannot evaluate permissions')
+    quickError(500, 'permission_check_failed', 'Cannot evaluate permissions', {}, undefined, { alert: false })
   return checks.map(() => false)
 }
 
