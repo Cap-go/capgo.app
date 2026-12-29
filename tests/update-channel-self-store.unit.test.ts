@@ -1,6 +1,6 @@
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { bindPluginStateQueries } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
+import { bindPluginStateQueries, PluginStateMiss } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
 
 const getAppOwnerPostgresMock = vi.fn()
 const getChannelDeviceOverridePgMock = vi.fn()
@@ -426,6 +426,39 @@ describe('updates channel_self store override routing', () => {
     expect(channelDeviceOverride).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111')
     expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    channelDeviceOverride.mockRejectedValueOnce(new PluginStateMiss('device override not synced'))
+    expect((await run()).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    currentPgDb = {}
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getChannelDeviceOverridePgMock.mockRejectedValueOnce(new Error('replica down'))
+    expect((await run()).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'com.test.app',
+      '11111111-1111-4111-8111-111111111111',
+      expect.anything(),
+      { rethrowErrors: true },
+    )
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getChannelSelfOverrideMock.mockResolvedValueOnce({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: { id: 42 },
+      is_device_self_set: true,
+    })
+    expect((await run()).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
   })
 
 })

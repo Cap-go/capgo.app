@@ -36,7 +36,7 @@ export interface LegacyChannelShutdownInput {
   source: LegacyChannelUsageSource
 }
 
-export interface MirroredForcedOverrideCheckInput {
+export interface LegacyChannelShutdownOverrideCheckInput {
   pgDb: ReturnType<typeof getPgExecutor>
   appId: string
   deviceId: string
@@ -47,18 +47,21 @@ export interface MirroredForcedOverrideCheckInput {
 }
 
 /**
- * Checks whether a legacy CHANNEL_SELF_STORE override originated from a
- * console/API forced override instead of device self-set. New mirrored writes
- * set `is_device_self_set: false` directly; for pre-deploy unmarked KV
- * entries, a matching `(app_id, device_id, channel_id)` row in
- * `public.channel_devices` (via PLUGIN_STATE or read-replica fallback) flags a
- * forced override because device self-set writes never touch Postgres when
- * CHANNEL_SELF_STORE is enabled and `cleanup_old_channel_devices` expires
- * `is_self_set = true` rows after 90 days. Fails open on lookup errors so
- * transient failures or PluginStateMiss never disrupt serving.
+ * Checks whether a passive legacy CHANNEL_SELF_STORE override read should skip
+ * sending a shutdown reminder because the override originated from a
+ * console/API forced override or its origin cannot be verified. New writes set
+ * `is_device_self_set` directly (`true` on device `POST /channel_self`, `false`
+ * on mirrored console/API overrides); for pre-deploy unmarked KV entries, a
+ * matching `(app_id, device_id, channel_id)` row in `public.channel_devices`
+ * (via PLUGIN_STATE or read-replica fallback) flags a forced override because
+ * device self-set writes never touch Postgres when CHANNEL_SELF_STORE is
+ * enabled and `cleanup_old_channel_devices` expires `is_self_set = true` rows
+ * after 90 days. Defers the reminder (returns `true`) on PluginStateMiss or
+ * lookup errors so unverified origins neither disrupt serving nor burn a stage
+ * claim on a false email.
  */
-export async function isMirroredForcedChannelOverride(
-  input: MirroredForcedOverrideCheckInput,
+export async function shouldSkipLegacyChannelShutdownForOverride(
+  input: LegacyChannelShutdownOverrideCheckInput,
 ): Promise<boolean> {
   if (input.isDeviceSelfSet === false)
     return true
@@ -74,12 +77,12 @@ export async function isMirroredForcedChannelOverride(
       return override?.channel_id.id === input.channelId
     }
     if (!input.lookupChannelDeviceOverride)
-      return false
+      return true
     const override = await input.lookupChannelDeviceOverride()
     return override?.channelId === input.channelId
   }
   catch {
-    return false
+    return true
   }
 }
 

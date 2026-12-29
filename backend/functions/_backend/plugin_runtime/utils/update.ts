@@ -18,7 +18,7 @@ import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
 import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
 import { BRES, simpleError200 } from './hono.ts'
-import { isMirroredForcedChannelOverride, notifyLegacyChannelShutdown } from './legacy_channel_shutdown.ts'
+import { notifyLegacyChannelShutdown, shouldSkipLegacyChannelShutdownForOverride } from './legacy_channel_shutdown.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
@@ -652,7 +652,7 @@ export async function updateWithPG(
     && channelSelfOverride.is_device_self_set !== false
     && channelOverride?.channels.id === channelSelfOverride.channel_id.id
     && channelOverride.channels.allow_device_self_set
-    && !(await isMirroredForcedChannelOverride({
+    && !(await shouldSkipLegacyChannelShutdownForOverride({
       pgDb,
       appId: app_id,
       deviceId: device_id,
@@ -660,7 +660,7 @@ export async function updateWithPG(
       isDeviceSelfSet: channelSelfOverride.is_device_self_set,
       channelDeviceCount: effectiveChannelDeviceCount,
       lookupChannelDeviceOverride: async () => {
-        const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb)
+        const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb, { rethrowErrors: true })
         return override ? { channelId: override.channel_id.id } : null
       },
     }))

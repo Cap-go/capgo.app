@@ -90,6 +90,17 @@ describe('channelSelfStore negative cache and plugin-version gating', () => {
       expect(afterForcedSet?.is_device_self_set).toBe(false)
       expect(JSON.parse(kv.values.get('channel_self:v1:com.example.app:device-1')!).is_device_self_set).toBe(false)
 
+      // New device self-set writes carry is_device_self_set: true through KV and cache.
+      await setChannelSelfOverride(c as any, 'com.example.app', 'device-1', {
+        app_id: 'com.example.app',
+        device_id: 'device-1',
+        channel_id: { id: 42 },
+        is_device_self_set: true,
+      })
+      const afterSelfSet = await getChannelSelfOverride(c as any, 'com.example.app', 'device-1')
+      expect(afterSelfSet?.is_device_self_set).toBe(true)
+      expect(JSON.parse(kv.values.get('channel_self:v1:com.example.app:device-1')!).is_device_self_set).toBe(true)
+
       // Deleting removes the Cache API entry; next read hits KV once and caches the miss again.
       await deleteChannelSelfOverride(c as any, 'com.example.app', 'device-1')
       const afterDelete1 = await getChannelSelfOverride(c as any, 'com.example.app', 'device-1')

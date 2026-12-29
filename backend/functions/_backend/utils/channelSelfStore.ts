@@ -73,7 +73,7 @@ function toPayload(appId: string, deviceId: string, override: ChannelSelfOverrid
     app_id: appId,
     device_id: deviceId,
     channel_id: override.channel_id.id,
-    ...(override.is_device_self_set === false ? { is_device_self_set: false } : {}),
+    ...(typeof override.is_device_self_set === 'boolean' ? { is_device_self_set: override.is_device_self_set } : {}),
     updated_at: new Date().toISOString(),
   }
 }
@@ -93,7 +93,7 @@ function fromPayload(appId: string, deviceId: string, payload: ChannelSelfOverri
     channel_id: {
       id: payload.channel_id,
     },
-    ...(payload.is_device_self_set === false ? { is_device_self_set: false } : {}),
+    ...(typeof payload.is_device_self_set === 'boolean' ? { is_device_self_set: payload.is_device_self_set } : {}),
   }
 }
 

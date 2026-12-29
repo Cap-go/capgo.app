@@ -225,6 +225,7 @@ describe('channel_self PUT database routing', () => {
       app_id: 'com.test.app',
       device_id: '11111111-1111-4111-8111-111111111111',
       channel_id: 12,
+      is_device_self_set: true,
       updated_at: expect.any(String),
     })
   })
@@ -438,6 +439,32 @@ describe('channel_self PUT database routing', () => {
       orgs: { management_email: 'owner@example.com' },
       plan_valid: true,
     })
+    expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getChannelDeviceOverridePgMock.mockRejectedValueOnce(new Error('replica down'))
+    expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'com.test.app',
+      '11111111-1111-4111-8111-111111111111',
+      expect.anything(),
+      { rethrowErrors: true },
+    )
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    kv.values.set(channelSelfStoreKey(), JSON.stringify({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: 12,
+      is_device_self_set: true,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    }))
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
     expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
