@@ -20,6 +20,29 @@
 --    unread messages, append explicit backfills after parked backlog, and let
 --    hourly runs take precedence ahead of future parked historical backfills.
 
+CREATE TABLE IF NOT EXISTS private.manual_stat_app_refresh_cursor (
+  id boolean PRIMARY KEY DEFAULT true CHECK (id),
+  slot_minute timestamp with time zone NOT NULL DEFAULT pg_catalog.to_timestamp(0),
+  slot_used integer NOT NULL DEFAULT 0 CHECK (slot_used >= 0 AND slot_used < 10)
+);
+
+ALTER TABLE private.manual_stat_app_refresh_cursor OWNER TO postgres;
+ALTER TABLE private.manual_stat_app_refresh_cursor ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Deny all direct access" ON private.manual_stat_app_refresh_cursor;
+CREATE POLICY "Deny all direct access"
+  ON private.manual_stat_app_refresh_cursor
+  AS RESTRICTIVE
+  USING (false)
+  WITH CHECK (false);
+
+REVOKE ALL ON TABLE private.manual_stat_app_refresh_cursor
+  FROM PUBLIC, anon, authenticated, service_role;
+
+INSERT INTO private.manual_stat_app_refresh_cursor (id)
+VALUES (true)
+ON CONFLICT (id) DO NOTHING;
+
 CREATE OR REPLACE FUNCTION public.request_org_chart_refresh(org_id uuid)
 RETURNS TABLE(
   requested_at timestamp without time zone,
@@ -48,12 +71,19 @@ DECLARE
   v_max_generation_age interval;
   v_send_start timestamp with time zone;
   v_base_minute timestamp with time zone;
-  v_overdue_manual_count integer := 0;
-  v_overdue_manual_start timestamp with time zone;
-  v_overdue_manual_rem integer := 0;
+  v_unread_manual_count integer := 0;
+  v_unread_manual_start timestamp with time zone;
+  v_unread_manual_rem integer := 0;
   v_tail_minute timestamp with time zone;
   v_tail_slot_count integer := 0;
   v_slot_offset integer := 0;
+  v_cursor_minute timestamp with time zone;
+  v_cursor_used integer := 0;
+  v_slot_added integer := 0;
+  v_last_cursor_minute timestamp with time zone;
+  v_last_cursor_used integer := 0;
+  v_slot_cursor_minute timestamp with time zone;
+  v_slot_cursor_used integer := 0;
   v_max_parked_manual_vt timestamp with time zone;
   v_start_minute timestamp with time zone;
   v_has_parked_manual boolean := false;
@@ -141,55 +171,75 @@ BEGIN
 
   v_generation_started_at := COALESCE(v_pending_manual_since, v_request_started_at);
 
+  -- Serialize global manual-refresh slot allocation across organizations and
+  -- keep minute-slot reservations durable after messages are consumed.
+  INSERT INTO private.manual_stat_app_refresh_cursor (id)
+  VALUES (true)
+  ON CONFLICT (id) DO NOTHING;
+
+  SELECT c.slot_minute, c.slot_used
+  INTO v_cursor_minute, v_cursor_used
+  FROM private.manual_stat_app_refresh_cursor c
+  WHERE c.id = true
+  FOR UPDATE;
+
   v_send_start := pg_catalog.clock_timestamp();
   v_base_minute := pg_catalog.date_trunc('minute', v_send_start + INTERVAL '10 seconds');
 
-  -- Pack newly queued or promoted manual jobs into any remaining capacity of
-  -- the org's current tail minute slot (at most v_per_minute per minute), then
-  -- spill into subsequent minute slots. This preserves append ordering without
-  -- stacking > 10 apps/min or reserving a fresh minute per 1-app repeat.
-  SELECT
-    pg_catalog.count(*) FILTER (WHERE q.read_ct = 0 AND q.vt <= v_send_start)::integer,
-    pg_catalog.max(q.vt) FILTER (WHERE q.read_ct = 0 AND q.vt > v_send_start)
-  INTO v_overdue_manual_count, v_max_parked_manual_vt
-  FROM pgmq.q_cron_stat_app q
-  WHERE q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
-    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
+  IF v_cursor_minute < v_base_minute THEN
+    v_start_minute := v_base_minute;
+    v_slot_offset := 0;
+  ELSE
+    v_start_minute := v_cursor_minute;
+    v_slot_offset := v_cursor_used;
+  END IF;
 
-  v_overdue_manual_start := v_base_minute + pg_catalog.make_interval(mins => v_overdue_manual_count / v_per_minute);
-  v_overdue_manual_rem := v_overdue_manual_count % v_per_minute;
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE q.read_ct = 0)::integer,
+    pg_catalog.max(q.vt) FILTER (WHERE q.read_ct = 0 AND q.vt > v_send_start)
+  INTO v_unread_manual_count, v_max_parked_manual_vt
+  FROM pgmq.q_cron_stat_app q
+  WHERE COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
+
+  v_unread_manual_start := v_base_minute + pg_catalog.make_interval(mins => v_unread_manual_count / v_per_minute);
+  v_unread_manual_rem := v_unread_manual_count % v_per_minute;
+
+  IF v_unread_manual_start > v_start_minute THEN
+    v_start_minute := v_unread_manual_start;
+    v_slot_offset := v_unread_manual_rem;
+  ELSIF v_unread_manual_start = v_start_minute THEN
+    v_slot_offset := GREATEST(v_slot_offset, v_unread_manual_rem);
+  END IF;
 
   IF v_max_parked_manual_vt IS NOT NULL THEN
     v_tail_minute := pg_catalog.date_trunc('minute', v_max_parked_manual_vt + INTERVAL '10 seconds');
     SELECT pg_catalog.count(*)::integer
     INTO v_tail_slot_count
     FROM pgmq.q_cron_stat_app q
-    WHERE q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
-      AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+    WHERE COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
       AND q.read_ct = 0
       AND q.vt > v_send_start
       AND pg_catalog.date_trunc('minute', q.vt + INTERVAL '10 seconds') = v_tail_minute;
 
-    IF v_tail_minute > v_overdue_manual_start THEN
+    IF v_tail_slot_count >= v_per_minute THEN
+      v_tail_minute := v_tail_minute + pg_catalog.make_interval(mins => v_tail_slot_count / v_per_minute);
+      v_tail_slot_count := v_tail_slot_count % v_per_minute;
+    END IF;
+
+    IF v_tail_minute > v_start_minute THEN
       v_start_minute := v_tail_minute;
       v_slot_offset := v_tail_slot_count;
-    ELSIF v_tail_minute = v_overdue_manual_start THEN
-      v_start_minute := v_tail_minute;
-      v_slot_offset := v_tail_slot_count + v_overdue_manual_rem;
-    ELSE
-      v_start_minute := v_overdue_manual_start;
-      v_slot_offset := v_overdue_manual_rem;
+    ELSIF v_tail_minute = v_start_minute THEN
+      v_slot_offset := GREATEST(v_slot_offset, v_tail_slot_count);
     END IF;
-    v_has_parked_manual := true;
-  ELSIF v_overdue_manual_count >= v_per_minute THEN
-    v_start_minute := v_overdue_manual_start;
-    v_slot_offset := v_overdue_manual_rem;
-    v_has_parked_manual := true;
-  ELSE
-    v_start_minute := v_base_minute;
-    v_slot_offset := v_overdue_manual_count;
-    v_has_parked_manual := false;
   END IF;
+
+  IF v_slot_offset >= v_per_minute THEN
+    v_start_minute := v_start_minute + pg_catalog.make_interval(mins => v_slot_offset / v_per_minute);
+    v_slot_offset := v_slot_offset % v_per_minute;
+  END IF;
+
+  v_has_parked_manual := (v_start_minute > v_base_minute);
 
   FOR v_slot IN
     WITH candidates AS (
@@ -248,6 +298,7 @@ BEGIN
     GROUP BY 1
     ORDER BY 1
   LOOP
+    v_slot_added := 0;
     IF v_slot.slot = 0 AND NOT v_has_parked_manual THEN
       v_slot_target_vt := pg_catalog.clock_timestamp();
       v_slot_delay_seconds := 0;
@@ -324,6 +375,7 @@ BEGIN
 
         v_queued_app_ids := v_queued_app_ids || v_enqueued_app_ids;
         v_queued_count := v_queued_count + pg_catalog.cardinality(v_enqueued_app_ids);
+        v_slot_added := v_slot_added + pg_catalog.cardinality(v_enqueued_app_ids);
       END IF;
     END IF;
 
@@ -376,11 +428,27 @@ BEGIN
       IF v_promoted_app_ids IS NOT NULL THEN
         v_queued_app_ids := v_queued_app_ids || v_promoted_app_ids;
         v_queued_count := v_queued_count + pg_catalog.cardinality(v_promoted_app_ids);
+        v_slot_added := v_slot_added + pg_catalog.cardinality(v_promoted_app_ids);
       END IF;
+    END IF;
+
+    IF v_slot_added > 0 THEN
+      v_slot_cursor_used := (CASE WHEN v_slot.slot = 0 THEN v_slot_offset ELSE 0 END) + v_slot_added;
+      v_slot_cursor_minute := v_start_minute
+        + pg_catalog.make_interval(mins => v_slot.slot + (v_slot_cursor_used / v_per_minute));
+      v_slot_cursor_used := v_slot_cursor_used % v_per_minute;
+      v_last_cursor_minute := v_slot_cursor_minute;
+      v_last_cursor_used := v_slot_cursor_used;
     END IF;
   END LOOP;
 
   IF v_queued_count > 0 THEN
+    IF v_last_cursor_minute IS NOT NULL THEN
+      UPDATE private.manual_stat_app_refresh_cursor
+      SET slot_minute = v_last_cursor_minute,
+          slot_used = v_last_cursor_used
+      WHERE id = true;
+    END IF;
     UPDATE public.org_stats_refresh_state state
     SET manual_refresh_requested_at = GREATEST(
       COALESCE(state.manual_refresh_requested_at, v_request_started_at),

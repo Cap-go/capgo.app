@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(26);
+SELECT plan(29);
 
 SELECT ok(
   (
@@ -39,6 +39,10 @@ SELECT ok(
 -- Set up isolated org with 25 stale apps for request_org_chart_refresh tests.
 DELETE FROM pgmq.q_cron_stat_app;
 DELETE FROM pgmq.q_cron_bandwidth_zone;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
 
 CREATE TEMP TABLE test_stagger_ctx AS
 SELECT
@@ -364,6 +368,10 @@ WHERE a.owner_org = ctx.org_id
 -- Cron-parked promotion: pull forward a far-future cron message without pushing
 -- back an already-earlier message.
 DELETE FROM pgmq.q_cron_stat_app;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
 DELETE FROM public.app_stats_refresh_state
 WHERE app_id IN (SELECT app_id FROM public.apps WHERE owner_org = (SELECT org_id FROM test_stagger_ctx));
 DELETE FROM public.org_stats_refresh_state
@@ -424,6 +432,10 @@ SELECT ok(
 
 -- Verify already-near-term cron job in slot 1 is never pushed back.
 DELETE FROM pgmq.q_cron_stat_app;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
 DELETE FROM public.app_stats_refresh_state
 WHERE owner_org = (SELECT org_id FROM test_stagger_ctx);
 DELETE FROM public.org_stats_refresh_state
@@ -899,6 +911,12 @@ SELECT ok(
 
 -- Bin-packing repeat manual refreshes: 2 initial apps + 20 apps added one by
 -- one pack into 3 minute slots (<= 10 per slot, <= 195s tail), not 20+ minutes.
+DELETE FROM pgmq.q_cron_stat_app;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
+
 CREATE TEMP TABLE pack_ctx AS
 SELECT
   '00000000-0000-4000-8000-000000000134'::uuid AS org_id,
@@ -1045,6 +1063,134 @@ SELECT ok(
     FROM prestart_hourly_sent s
   ),
   'hourly enqueue_zone_bandwidth_jobs shifts unread backfills at near_tick past both near retries and hourly slot'
+);
+
+-- Security: private.manual_stat_app_refresh_cursor has RLS enabled, no API role
+-- privileges, and is outside logical replication publications.
+SELECT ok(
+  NOT pg_catalog.has_table_privilege('anon', 'private.manual_stat_app_refresh_cursor', 'SELECT,INSERT,UPDATE,DELETE')
+  AND NOT pg_catalog.has_table_privilege('authenticated', 'private.manual_stat_app_refresh_cursor', 'SELECT,INSERT,UPDATE,DELETE')
+  AND NOT pg_catalog.has_table_privilege('service_role', 'private.manual_stat_app_refresh_cursor', 'SELECT,INSERT,UPDATE,DELETE')
+  AND (
+    SELECT c.relrowsecurity
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'private' AND c.relname = 'manual_stat_app_refresh_cursor'
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_publication_tables pt
+    WHERE pt.schemaname = 'private' AND pt.tablename = 'manual_stat_app_refresh_cursor'
+  ),
+  'private.manual_stat_app_refresh_cursor is locked down and not replicated'
+);
+
+-- Cross-org shared 10/min budget: two orgs refreshing 15 stale apps each share
+-- global slots so every minute bucket holds <= 10 messages (30 total).
+DELETE FROM pgmq.q_cron_stat_app;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
+
+CREATE TEMP TABLE cross_org_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000135'::uuid AS org_a,
+  '00000000-0000-4000-8000-000000000136'::uuid AS org_b,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  pg_catalog.clock_timestamp() AS called_at;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Cross Org Test ' || label, 'cross-' || label || '@example.com'
+FROM cross_org_ctx,
+LATERAL (VALUES (org_a, 'a'), (org_b, 'b')) AS t(org_id, label);
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT t.org_id, 'com.test.cross135.' || t.label || '.app' || pg_catalog.lpad(gs::text, 2, '0'), '', 'Cross App ' || gs::text, c.user_id
+FROM cross_org_ctx c,
+LATERAL (VALUES (c.org_a, 'a'), (c.org_b, 'b')) AS t(org_id, label)
+CROSS JOIN pg_catalog.generate_series(1, 15) AS gs;
+
+SELECT * FROM public.request_org_chart_refresh((SELECT org_a FROM cross_org_ctx));
+SELECT * FROM public.request_org_chart_refresh((SELECT org_b FROM cross_org_ctx));
+
+SELECT ok(
+  (
+    WITH msgs AS (
+      SELECT
+        CASE
+          WHEN q.vt <= c.called_at + INTERVAL '5 seconds' THEN pg_catalog.date_trunc('minute', c.called_at)
+          ELSE pg_catalog.date_trunc('minute', q.vt + INTERVAL '10 seconds')
+        END AS bucket
+      FROM pgmq.q_cron_stat_app q
+      CROSS JOIN cross_org_ctx c
+      WHERE q.message->'payload'->>'orgId' IN (c.org_a::text, c.org_b::text)
+    ),
+    buckets AS (
+      SELECT bucket, pg_catalog.count(*)::int AS cnt
+      FROM msgs
+      GROUP BY bucket
+    )
+    SELECT
+      (SELECT pg_catalog.count(*)::int FROM msgs) = 30
+      AND (SELECT pg_catalog.max(cnt) <= 10 FROM buckets)
+  ),
+  'request_org_chart_refresh enforces a shared 10/min manual budget across organizations'
+);
+
+-- Durable minute-slot reservation: after 20 queued jobs (2 full slots) are
+-- consumed/deleted, 3 new stale apps still defer to the next minute boundary
+-- and advance slot_used to 3 even across the :50 rollover boundary.
+DELETE FROM pgmq.q_cron_stat_app;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
+
+CREATE TEMP TABLE durable_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000137'::uuid AS org_id,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  'com.test.durable137'::text AS prefix;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Durable Slot Test Org 137', 'durable137@example.com'
+FROM durable_ctx;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT d.org_id, d.prefix || '.app' || pg_catalog.lpad(gs::text, 2, '0'), '', 'Durable App ' || gs::text, d.user_id
+FROM durable_ctx d
+CROSS JOIN pg_catalog.generate_series(1, 20) AS gs;
+
+SELECT * FROM public.request_org_chart_refresh((SELECT org_id FROM durable_ctx));
+
+-- Simulate full consumption within the same minute.
+DELETE FROM pgmq.q_cron_stat_app;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT d.org_id, d.prefix || '.new' || gs::text, '', 'Durable New ' || gs::text, d.user_id
+FROM durable_ctx d
+CROSS JOIN pg_catalog.generate_series(1, 3) AS gs;
+
+CREATE TEMP TABLE durable_before AS
+SELECT pg_catalog.clock_timestamp() AS called_at;
+
+SELECT * FROM public.request_org_chart_refresh((SELECT org_id FROM durable_ctx));
+
+SELECT ok(
+  (
+    SELECT
+      pg_catalog.count(*)::int = 3
+      AND bool_and(
+        EXTRACT(EPOCH FROM (q.vt - b.called_at)) >= 55
+        AND (EXTRACT(SECOND FROM q.vt) >= 58 OR EXTRACT(SECOND FROM q.vt) <= 2)
+      )
+      AND (SELECT c.slot_used FROM private.manual_stat_app_refresh_cursor c WHERE c.id = true) = 3
+    FROM pgmq.q_cron_stat_app q
+    JOIN durable_ctx d ON q.message->'payload'->>'orgId' = d.org_id::text
+    CROSS JOIN durable_before b
+  ),
+  'request_org_chart_refresh keeps minute-slot reservations durable after messages are consumed'
 );
 
 SELECT * FROM finish();

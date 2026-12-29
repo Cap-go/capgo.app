@@ -184,6 +184,12 @@ describe('chart refresh RPCs', () => {
 
   beforeEach(async () => {
     await clearCronStatAppMessages([staleAppId, freshAppId])
+    await executeSQL(`
+      UPDATE private.manual_stat_app_refresh_cursor
+      SET slot_minute = pg_catalog.to_timestamp(0),
+          slot_used = 0
+      WHERE id = true
+    `)
 
     await getSupabaseClient().from('app_metrics_cache').delete().eq('org_id', orgId).throwOnError()
     await getSupabaseClient().from('orgs').update({
@@ -208,6 +214,12 @@ describe('chart refresh RPCs', () => {
 
   afterAll(async () => {
     await clearCronStatAppMessages([staleAppId, freshAppId])
+    await executeSQL(`
+      UPDATE private.manual_stat_app_refresh_cursor
+      SET slot_minute = pg_catalog.to_timestamp(0),
+          slot_used = 0
+      WHERE id = true
+    `)
     await resetAppDataStats(staleAppId)
     await getSupabaseClient().from('app_metrics_cache').delete().eq('org_id', orgId)
     await getSupabaseClient().from('apps').delete().in('app_id', [staleAppId, freshAppId])
@@ -752,6 +764,112 @@ describe('chart refresh RPCs', () => {
       await getSupabaseClient().from('apps').delete().eq('owner_org', packOrgId)
       await getSupabaseClient().from('org_users').delete().eq('org_id', packOrgId)
       await getSupabaseClient().from('orgs').delete().eq('id', packOrgId)
+    }
+  })
+
+  it('request_org_chart_refresh enforces a global 10/min budget across orgs and persists reservations after consumption', async () => {
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    const durableOrg = randomUUID()
+    const prefix = `com.chart.refresh.global.${randomUUID().slice(0, 8)}`
+    const appsA = Array.from({ length: 15 }, (_, index) => `${prefix}.a.${String(index + 1).padStart(2, '0')}`)
+    const appsB = Array.from({ length: 15 }, (_, index) => `${prefix}.b.${String(index + 1).padStart(2, '0')}`)
+    const durableApps = Array.from({ length: 20 }, (_, index) => `${prefix}.d.${String(index + 1).padStart(2, '0')}`)
+    const durableNewApps = Array.from({ length: 3 }, (_, index) => `${prefix}.d.new.${index + 1}`)
+
+    for (const [id, name] of [[orgA, 'Global A'], [orgB, 'Global B'], [durableOrg, 'Global Durable']] as const) {
+      await getSupabaseClient().from('orgs').insert({
+        created_by: USER_ID,
+        id,
+        management_email: USER_EMAIL,
+        name: `${name} ${id}`,
+        updated_at: new Date().toISOString(),
+      }).throwOnError()
+      await getSupabaseClient().from('org_users').insert({
+        org_id: id,
+        user_id: USER_ID,
+        rbac_role_name: 'org_super_admin',
+      }).throwOnError()
+    }
+
+    try {
+      await getSupabaseClient().from('apps').insert([
+        ...appsA.map(appId => ({ app_id: appId, created_at: new Date().toISOString(), icon_url: '', last_version: '1.0.0', name: appId, owner_org: orgA, updated_at: new Date().toISOString(), user_id: USER_ID })),
+        ...appsB.map(appId => ({ app_id: appId, created_at: new Date().toISOString(), icon_url: '', last_version: '1.0.0', name: appId, owner_org: orgB, updated_at: new Date().toISOString(), user_id: USER_ID })),
+      ]).throwOnError()
+
+      const [{ started_epoch: startedEpoch }] = await executeSQL<{ started_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())::float AS started_epoch`,
+      )
+      expect((await authorizedClient.rpc('request_org_chart_refresh', { org_id: orgA }).single()).error).toBeNull()
+      expect((await authorizedClient.rpc('request_org_chart_refresh', { org_id: orgB }).single()).error).toBeNull()
+
+      const combined = await executeSQL<{ bucket: string }>(
+        `SELECT
+           CASE
+             WHEN EXTRACT(EPOCH FROM vt)::float <= $3::float + 5
+             THEN pg_catalog.date_trunc('minute', pg_catalog.to_timestamp($3::float))::text
+             ELSE pg_catalog.date_trunc('minute', vt + INTERVAL '10 seconds')::text
+           END AS bucket
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'orgId' IN ($1, $2)`,
+        [orgA, orgB, startedEpoch],
+      )
+      expect(combined).toHaveLength(30)
+      const counts = new Map<string, number>()
+      for (const row of combined)
+        counts.set(row.bucket, (counts.get(row.bucket) ?? 0) + 1)
+      for (const count of counts.values())
+        expect(count).toBeLessThanOrEqual(10)
+
+      // Durable reservation after full consumption in the same minute.
+      await clearCronStatAppMessages([...appsA, ...appsB])
+      await executeSQL(`UPDATE private.manual_stat_app_refresh_cursor SET slot_minute = pg_catalog.to_timestamp(0), slot_used = 0 WHERE id = true`)
+
+      await getSupabaseClient().from('apps').insert(
+        durableApps.map(appId => ({ app_id: appId, created_at: new Date().toISOString(), icon_url: '', last_version: '1.0.0', name: appId, owner_org: durableOrg, updated_at: new Date().toISOString(), user_id: USER_ID })),
+      ).throwOnError()
+      expect((await authorizedClient.rpc('request_org_chart_refresh', { org_id: durableOrg }).single()).error).toBeNull()
+      await clearCronStatAppMessages(durableApps)
+
+      await getSupabaseClient().from('apps').insert(
+        durableNewApps.map(appId => ({ app_id: appId, created_at: new Date().toISOString(), icon_url: '', last_version: '1.0.0', name: appId, owner_org: durableOrg, updated_at: new Date().toISOString(), user_id: USER_ID })),
+      ).throwOnError()
+      const [{ before_epoch: beforeDurable }] = await executeSQL<{ before_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())::float AS before_epoch`,
+      )
+      const { data: durableResult, error: durableError } = await authorizedClient.rpc('request_org_chart_refresh', { org_id: durableOrg }).single()
+      expect(durableError).toBeNull()
+      expect(durableResult?.queued_count).toBe(3)
+
+      const deferredRows = await executeSQL<{ delay_seconds: number, vt_second: number }>(
+        `SELECT
+           EXTRACT(EPOCH FROM vt)::float - $2::float AS delay_seconds,
+           EXTRACT(SECOND FROM vt)::float AS vt_second
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'orgId' = $1`,
+        [durableOrg, beforeDurable],
+      )
+      expect(deferredRows).toHaveLength(3)
+      for (const row of deferredRows) {
+        expect(row.delay_seconds).toBeGreaterThanOrEqual(55)
+        expect(row.vt_second >= 58 || row.vt_second <= 2).toBe(true)
+      }
+      const [cursor] = await executeSQL<{ slot_used: number }>(
+        `SELECT slot_used FROM private.manual_stat_app_refresh_cursor WHERE id = true`,
+      )
+      expect(cursor?.slot_used).toBe(3)
+    }
+    finally {
+      await clearCronStatAppMessages([...appsA, ...appsB, ...durableApps, ...durableNewApps])
+      for (const id of [orgA, orgB, durableOrg]) {
+        await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE owner_org = $1`, [id])
+        await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [id])
+        await getSupabaseClient().from('audit_logs').delete().eq('org_id', id)
+        await getSupabaseClient().from('apps').delete().eq('owner_org', id)
+        await getSupabaseClient().from('org_users').delete().eq('org_id', id)
+        await getSupabaseClient().from('orgs').delete().eq('id', id)
+      }
     }
   })
 
