@@ -9,7 +9,13 @@ afterAll(async () => (await getPostgresClient()).end())
 // organizations and apps inside a transaction it rolls back.
 const USER_ID = '6aa76066-55ef-4238-ade6-0b32334a4097'
 
-interface QueuedJob { date: string, apps: { app_id: string, owner_org: string }[], visibleNow: boolean }
+interface QueuedJob {
+  date: string
+  apps: { app_id: string, owner_org: string }[]
+  delaySeconds: number
+  vtSecond: number
+  vtEpoch: number
+}
 
 async function withTransaction(run: (client: PoolClient) => Promise<void>) {
   const client = await (await getPostgresClient()).connect()
@@ -36,13 +42,30 @@ async function createApp(client: PoolClient, orgId: string, appId: string) {
 }
 
 async function queuedJobs(client: PoolClient): Promise<QueuedJob[]> {
-  const { rows } = await client.query<{ payload: { date: string, apps: QueuedJob['apps'] }, function_name: string, visible_now: boolean }>(
-    `SELECT message->'payload' AS payload, message->>'function_name' AS function_name, vt <= pg_catalog.clock_timestamp() + interval '30 seconds' AS visible_now
+  const { rows } = await client.query<{
+    payload: { date: string, apps: QueuedJob['apps'] }
+    function_name: string
+    delay_seconds: number
+    vt_second: number
+    vt_epoch: number
+  }>(
+    `SELECT
+       message->'payload' AS payload,
+       message->>'function_name' AS function_name,
+       EXTRACT(EPOCH FROM (vt - enqueued_at))::float AS delay_seconds,
+       EXTRACT(SECOND FROM vt)::float AS vt_second,
+       EXTRACT(EPOCH FROM vt)::float AS vt_epoch
      FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
   )
   for (const row of rows)
     expect(row.function_name).toBe('cron_bandwidth_zone')
-  return rows.map(row => ({ date: row.payload.date, apps: row.payload.apps, visibleNow: row.visible_now }))
+  return rows.map(row => ({
+    date: row.payload.date,
+    apps: row.payload.apps,
+    delaySeconds: row.delay_seconds,
+    vtSecond: row.vt_second,
+    vtEpoch: row.vt_epoch,
+  }))
 }
 
 async function utcToday(client: PoolClient) {
@@ -55,14 +78,14 @@ function addDays(date: string, days: number) {
 }
 
 describe('enqueue_zone_bandwidth_jobs', () => {
-  it('queues one message per day and 40 apps, for the usage day and the next, 10 visible per minute', async () => {
+  it('queues one message per day and 40 apps, for the usage day and the next, 2 visible per minute aligned to minute boundaries', async () => {
     await withTransaction(async (client) => {
       const { today } = await utcToday(client)
       const day = addDays(today, -10)
       const orgId = await createOrg(client)
       const otherOrg = await createOrg(client)
       const prefix = `com.test.zonebw.${randomUUID().slice(0, 8)}`
-      // 441 apps: 12 messages a day, so the 10-per-minute spreading shows.
+      // 441 apps: 12 messages a day (24 total), spanning 12 two-message slots.
       const appIds = Array.from({ length: 441 }, (_, index) => `${prefix}.app${String(index).padStart(3, '0')}`)
       const last = appIds.at(-1)!
       await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id) SELECT $1, pg_catalog.unnest($2::varchar[]), '', 'Zone bandwidth', $3`, [orgId, appIds, USER_ID])
@@ -98,9 +121,74 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       }
       // Only the usage day and the day after are candidates.
       expect(jobs.some(job => job.date !== day && job.date !== addDays(day, 1) && job.apps.some(app => app.app_id.startsWith(prefix)))).toBe(false)
-      // 10 messages become visible per minute.
-      expect(jobs.length).toBeGreaterThan(20)
-      expect(jobs.filter(job => job.visibleNow)).toHaveLength(10)
+      // 2 messages become visible per minute, aligned to minute boundaries.
+      expect(jobs.length).toBeGreaterThanOrEqual(24)
+      const slot0 = jobs.slice(0, 2)
+      const slot1 = jobs.slice(2, 4)
+      for (const job of slot0) {
+        expect(job.delaySeconds).toBeGreaterThanOrEqual(-1)
+        expect(job.delaySeconds).toBeLessThanOrEqual(5)
+      }
+
+      const slot1Epochs = slot1.map(job => job.vtEpoch)
+      expect(Math.max(...slot1Epochs) - Math.min(...slot1Epochs)).toBeLessThanOrEqual(1)
+      for (const job of slot1) {
+        expect(job.delaySeconds).toBeGreaterThanOrEqual(9)
+        expect(job.delaySeconds).toBeLessThanOrEqual(75)
+        expect(job.vtSecond >= 58 || job.vtSecond <= 2).toBe(true)
+      }
+
+      const slot1Epoch = slot1[0]!.vtEpoch
+      for (let slot = 2; slot < Math.ceil(jobs.length / 2); slot++) {
+        for (const job of jobs.slice(slot * 2, slot * 2 + 2)) {
+          expect(job.vtSecond >= 58 || job.vtSecond <= 2).toBe(true)
+          expect(Math.abs((job.vtEpoch - slot1Epoch) - (slot - 1) * 60)).toBeLessThanOrEqual(2)
+        }
+      }
+    })
+  })
+
+  it('appends new jobs strictly after pre-existing parked unread messages', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const day = addDays(today, -12)
+      const orgId = await createOrg(client)
+      const prefix = `com.test.zonebw.append.${randomUUID().slice(0, 8)}`
+      const appIds = Array.from({ length: 200 }, (_, index) => `${prefix}.app${String(index).padStart(3, '0')}`)
+      await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id) SELECT $1, pg_catalog.unnest($2::varchar[]), '', 'Zone bandwidth', $3`, [orgId, appIds, USER_ID])
+      await client.query(`INSERT INTO public.daily_mau (app_id, date, mau) SELECT pg_catalog.unnest($1::varchar[]), $2::date, 1`, [appIds, day])
+
+      const { rows: [sent] } = await client.query<{ msg_id: string }>(
+        `SELECT pgmq.send(
+           'cron_bandwidth_zone',
+           pg_catalog.jsonb_build_object(
+             'function_name', 'cron_bandwidth_zone',
+             'function_type', 'cloudflare',
+             'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb)
+           ),
+           1200
+         )::text AS msg_id`,
+        [addDays(day, -30)],
+      )
+      const { rows: [parked] } = await client.query<{ vt_epoch: number, expected_start_epoch: number }>(
+        `SELECT
+           EXTRACT(EPOCH FROM q.vt)::float AS vt_epoch,
+           EXTRACT(EPOCH FROM (pg_catalog.date_trunc('minute', q.vt + INTERVAL '10 seconds') + INTERVAL '1 minute'))::float AS expected_start_epoch
+         FROM pgmq.q_cron_bandwidth_zone q
+         WHERE q.msg_id = $1::bigint`,
+        [sent!.msg_id],
+      )
+
+      const { rows } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date) AS sent', [day, addDays(day, 1)])
+      const newJobs = (await queuedJobs(client)).filter(job => job.date === day)
+      expect(newJobs.length).toBeGreaterThanOrEqual(5)
+      expect(rows[0]!.sent).toBe(newJobs.length)
+      for (let i = 0; i < newJobs.length; i++) {
+        const slot = Math.floor(i / 2)
+        expect(newJobs[i]!.vtEpoch).toBeGreaterThan(parked!.vt_epoch)
+        expect(newJobs[i]!.vtSecond >= 58 || newJobs[i]!.vtSecond <= 2).toBe(true)
+        expect(Math.abs(newJobs[i]!.vtEpoch - (parked!.expected_start_epoch + slot * 60))).toBeLessThanOrEqual(2)
+      }
     })
   })
 

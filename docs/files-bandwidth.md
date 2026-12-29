@@ -94,11 +94,13 @@ The bytes of an app and day are the sum over zones and owner orgs of
   retention-settings query per zone first); jobs with unusually large
   owner-pair fan-out can queue across multiple waves and hit the 15-second
   dispatch timeout (triggering the normal queue retry, up to 5 reads).
-- `enqueue_zone_bandwidth_jobs()` staggers message visibility at 10 per minute
-  (`send_batch` delays), while `cron_tasks` `'zone_bandwidth_queue'` runs
-  every minute with `batch_size = 2` (`wake_cron_bandwidth_zone_queue()`
-  dispatches one consumer call, and `queue_consumer.ts` caps
-  `cron_bandwidth_zone` at 2 messages per run with concurrency 1). With one
+- `enqueue_zone_bandwidth_jobs()` staggers message visibility at 2 per minute
+  aligned to minute boundaries (appending after any already-parked unread
+  messages so overlapping hourly runs do not double-release into the same
+  minute), matching `cron_tasks` `'zone_bandwidth_queue'` (`batch_size = 2`,
+  where `wake_cron_bandwidth_zone_queue()` dispatches one consumer call and
+  `queue_consumer.ts` caps `cron_bandwidth_zone` at 2 messages per run with
+  concurrency 1). With one
   configured zone (`capgo.app`), 2 messages a minute issue 8 GraphQL data
   queries a minute (40 per 5 minutes) for standard 40-pair jobs — plus extra
   batches when apps have multiple owner pairs, cold-isolate settings queries,

@@ -373,6 +373,162 @@ describe('chart refresh RPCs', () => {
     expect(await countCronStatAppMessages(freshAppId)).toBe(0)
   })
 
+  it('request_org_chart_refresh staggers stale apps at 10 per minute aligned to minute boundaries', async () => {
+    const burstOrgId = randomUUID()
+    const prefix = `com.chart.refresh.burst.${randomUUID().slice(0, 8)}`
+    const appIds = Array.from({ length: 25 }, (_, index) => `${prefix}.app${String(index).padStart(2, '0')}`)
+
+    await getSupabaseClient().from('orgs').insert({
+      created_by: USER_ID,
+      id: burstOrgId,
+      management_email: USER_EMAIL,
+      name: `Chart Refresh Burst Org ${burstOrgId}`,
+      updated_at: new Date().toISOString(),
+    }).throwOnError()
+    await getSupabaseClient().from('org_users').insert({
+      org_id: burstOrgId,
+      user_id: USER_ID,
+      rbac_role_name: 'org_super_admin',
+    }).throwOnError()
+    await getSupabaseClient().from('apps').insert(
+      appIds.map(appId => ({
+        app_id: appId,
+        created_at: new Date().toISOString(),
+        icon_url: '',
+        last_version: '1.0.0',
+        name: `Burst App ${appId}`,
+        owner_org: burstOrgId,
+        updated_at: new Date().toISOString(),
+        user_id: USER_ID,
+      })),
+    ).throwOnError()
+
+    try {
+      const { data, error } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+
+      expect(error).toBeNull()
+      expect(data?.queued_count).toBe(25)
+      expect(data?.skipped_count).toBe(0)
+      expect(data?.queued_app_ids).toEqual(appIds)
+
+      const rows = await executeSQL<{
+        app_id: string
+        delay_seconds: number
+        vt: string
+        vt_epoch: number
+        vt_second: number
+      }>(
+        `SELECT
+          message->'payload'->>'appId' AS app_id,
+          EXTRACT(EPOCH FROM (vt - enqueued_at))::float AS delay_seconds,
+          vt::text AS vt,
+          EXTRACT(EPOCH FROM vt)::float AS vt_epoch,
+          EXTRACT(SECOND FROM vt)::float AS vt_second
+        FROM pgmq.q_cron_stat_app
+        WHERE message->'payload'->>'orgId' = $1
+        ORDER BY msg_id`,
+        [burstOrgId],
+      )
+
+      expect(rows).toHaveLength(25)
+      const slot0 = rows.slice(0, 10)
+      const slot1 = rows.slice(10, 20)
+      const slot2 = rows.slice(20, 25)
+
+      for (const row of slot0) {
+        expect(row.delay_seconds).toBeGreaterThanOrEqual(-1)
+        expect(row.delay_seconds).toBeLessThanOrEqual(5)
+      }
+
+      const slot1Epochs = slot1.map(row => row.vt_epoch)
+      expect(Math.max(...slot1Epochs) - Math.min(...slot1Epochs)).toBeLessThanOrEqual(1)
+      for (const row of slot1) {
+        expect(row.delay_seconds).toBeGreaterThanOrEqual(9)
+        expect(row.delay_seconds).toBeLessThanOrEqual(75)
+        expect(row.vt_second >= 58 || row.vt_second <= 2).toBe(true)
+      }
+
+      const slot1Epoch = slot1[0]!.vt_epoch
+      for (const row of slot2) {
+        expect(Math.abs((row.vt_epoch - slot1Epoch) - 60)).toBeLessThanOrEqual(2)
+      }
+
+      const { data: repeatData, error: repeatError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+
+      expect(repeatError).toBeNull()
+      expect(repeatData?.queued_count).toBe(0)
+      expect(repeatData?.skipped_count).toBe(25)
+
+      const rowsAfter = await executeSQL<{ app_id: string, vt: string }>(
+        `SELECT message->'payload'->>'appId' AS app_id, vt::text AS vt
+        FROM pgmq.q_cron_stat_app
+        WHERE message->'payload'->>'orgId' = $1
+        ORDER BY msg_id`,
+        [burstOrgId],
+      )
+      expect(rowsAfter.slice(10)).toEqual(rows.slice(10).map(({ app_id, vt }) => ({ app_id, vt })))
+    }
+    finally {
+      await clearCronStatAppMessages(appIds)
+      await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE owner_org = $1`, [burstOrgId])
+      await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [burstOrgId])
+      await getSupabaseClient().from('audit_logs').delete().eq('org_id', burstOrgId)
+      await getSupabaseClient().from('apps').delete().eq('owner_org', burstOrgId)
+      await getSupabaseClient().from('org_users').delete().eq('org_id', burstOrgId)
+      await getSupabaseClient().from('orgs').delete().eq('id', burstOrgId)
+    }
+  })
+
+  it('request_org_chart_refresh promotes a cron-parked app to readable immediately', async () => {
+    await getSupabaseClient().from('app_stats_refresh_state').update({
+      stats_updated_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+    }).eq('app_id', staleAppId).throwOnError()
+    await getSupabaseClient().from('app_stats_refresh_state').update({
+      stats_updated_at: new Date().toISOString(),
+    }).eq('app_id', freshAppId).throwOnError()
+
+    await getSupabaseClient().rpc('queue_cron_stat_app_for_app', {
+      p_app_id: staleAppId,
+      p_delay_seconds: 1800,
+      p_org_id: orgId,
+    }).throwOnError()
+
+    const [parkedBefore] = await executeSQL<{ parked: boolean }>(
+      `SELECT vt > pg_catalog.clock_timestamp() + interval '10 minutes' AS parked
+       FROM pgmq.q_cron_stat_app
+       WHERE message->'payload'->>'appId' = $1`,
+      [staleAppId],
+    )
+    expect(parkedBefore?.parked).toBe(true)
+
+    const { data: firstResponse, error: firstError } = await authorizedClient.rpc('request_org_chart_refresh', {
+      org_id: orgId,
+    }).single()
+
+    expect(firstError).toBeNull()
+    expect(firstResponse?.queued_app_ids).toEqual([staleAppId])
+    expect(firstResponse?.queued_count).toBe(1)
+
+    const [promoted] = await executeSQL<{ readable: boolean }>(
+      `SELECT vt <= pg_catalog.clock_timestamp() AS readable
+       FROM pgmq.q_cron_stat_app
+       WHERE message->'payload'->>'appId' = $1`,
+      [staleAppId],
+    )
+    expect(promoted?.readable).toBe(true)
+
+    const { data: secondResponse, error: secondError } = await authorizedClient.rpc('request_org_chart_refresh', {
+      org_id: orgId,
+    }).single()
+
+    expect(secondError).toBeNull()
+    expect(secondResponse?.queued_count).toBe(0)
+  })
+
   it('returns org refresh state only to callers with org.read access', async () => {
     const updatedAt = new Date(Date.now() - 60_000).toISOString()
     const requestedAt = new Date().toISOString()
