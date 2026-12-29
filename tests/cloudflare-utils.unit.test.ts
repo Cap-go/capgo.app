@@ -1035,10 +1035,10 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('does not retry HTTP 500 for unrelated Analytics Engine queries', async () => {
-    const fetchMock = vi.fn(async () => new Response(null, { status: 500 }))
+  it.each([500, 504])('does not retry HTTP %s for unrelated Analytics Engine queries', async (status) => {
+    const fetchMock = vi.fn(async () => new Response(null, { status }))
     vi.stubGlobal('fetch', fetchMock)
-    await expect(runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1')).rejects.toThrow('runQueryToCFA HTTP 500')
+    await expect(runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1')).rejects.toThrow(`runQueryToCFA HTTP ${status}`)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
@@ -1083,7 +1083,7 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it.each([429, 408, 500, 'brotli'] as const)('recovers in readDevices after a transient Analytics Engine failure (%s)', async (status) => {
+  it.each([429, 408, 500, 504, 'brotli'] as const)('recovers in readDevices after a transient Analytics Engine failure (%s)', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
     const fetchMock = vi.fn()
@@ -1152,7 +1152,7 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body)
   })
 
-  it.each([408, 500, 'brotli'] as const)('stops after one device page retry for %s and preserves the 503', async (status) => {
+  it.each([408, 500, 504, 'brotli'] as const)('stops after one device page retry for %s and preserves the 503', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
     const fetchMock = vi.fn(async () => devicePageFailure(status))

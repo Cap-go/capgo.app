@@ -675,7 +675,7 @@ async function tryRetryCfaResponse(
   truncatedBrotli = false,
 ): Promise<number | null> {
   // Rate limits share the delay budget but do not consume the gzip replay.
-  const retryHttpFailure = attempt === 0 && (response.status === 408 || response.status === 500)
+  const retryHttpFailure = attempt === 0 && (response.status === 408 || response.status === 500 || response.status === 504)
   const retryDevicePage = retryInitialDevicePageFailure && (truncatedBrotli || retryHttpFailure)
   if ((!retryDevicePage && response.status !== 429) || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
     return null
