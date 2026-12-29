@@ -2,6 +2,7 @@ import { getAlertEnvironment } from '../plugin_runtime/utils/alert_webhook.ts'
 import { honoFactory, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
+import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access.ts'
 import { checkPgmqTablesExist, listEnabledQueueCronTasks, listPgmqQueues } from './queries.generated.ts'
 import {
@@ -452,6 +453,7 @@ app.get('/', async (c) => {
       checkedAt,
       requestId: c.get('requestId') ?? 'unknown',
       error,
+      status: isTransientDatabaseError(error) ? 503 : 500,
     }))
     throw error
   }

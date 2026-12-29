@@ -99,6 +99,34 @@ describe('GET /queue_health alert webhook dispatch', () => {
     })
   })
 
+  it('dispatches queue_health_error webhook with status 503 for transient getPgClient failures', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const transientError = new Error('Connection terminated unexpectedly')
+    getPgClientMock.mockRejectedValue(transientError)
+    const onErrorSpy = vi.fn()
+    const wrapper = new Hono()
+    wrapper.onError((err, c) => {
+      onErrorSpy(err)
+      return c.json({ error: 'upstream_unavailable' }, 503)
+    })
+    wrapper.route('/queue_health', queueHealthApp)
+
+    const response = await wrapper.request('/queue_health')
+    expect(response.status).toBe(503)
+    expect(onErrorSpy).toHaveBeenCalledOnce()
+    expect(onErrorSpy).toHaveBeenCalledWith(transientError)
+    expect(closeClientMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).toMatchObject({
+      source: 'capgo_queue_health',
+      kind: 'queue_health_error',
+      status: 503,
+      envName: 'capgo_api-prod',
+      errorMessage: 'Connection terminated unexpectedly',
+    })
+  })
+
   it('does not call getPgClient or dispatch a webhook when auth fails', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)

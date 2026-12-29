@@ -71,6 +71,7 @@ export interface BuildQueueHealthErrorWebhookParams {
   checkedAt: string
   requestId: string
   error: unknown
+  status?: 500 | 503
 }
 
 function sortedStrings(values: readonly string[]): string[] {
@@ -159,7 +160,7 @@ export function buildQueueHealthErrorWebhookPayload(
     source: 'capgo_queue_health',
     kind: 'queue_health_error',
     envName: params.envName,
-    status: 500,
+    status: params.status ?? 500,
     checkedAt: params.checkedAt,
     requestId: params.requestId,
     fingerprint: buildAlertFingerprint(['queue_health_error', params.envName, formatted.errorName, formatted.fingerprintSegment]),
