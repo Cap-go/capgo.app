@@ -40,6 +40,8 @@ async function finish(id: string | null, status: 'failed' | 'succeeded' | 'relea
 /** Resolves once PostgreSQL reports a statement containing `fragment` as waiting for a lock. */
 async function waitUntilBlocked(client: { query: (text: string, values: unknown[]) => Promise<{ rows: unknown[] }> }, fragment: string) {
   for (let attempt = 0; attempt < 200; attempt++) {
+    // Inside a transaction the activity view is a snapshot of its first read: drop it each time.
+    await client.query('SELECT pg_stat_clear_snapshot()', [])
     const { rows } = await client.query(
       `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid() AND query LIKE $1`,
       [`%${fragment}%`],
@@ -80,7 +82,19 @@ describe('trial build limits', () => {
     const limits = { maxOrgApps: 100, maxUserApps: 3 }
     expect(await requestTrial(USER_APP, 'android', undefined, limits)).toMatchObject({ other_trial_apps: 0, user_other_trial_apps: 3, id: null })
     expect((await requestTrial(USER_APP, 'android', undefined, { ...limits, maxUserApps: 4 })).id).toEqual(expect.any(String))
-    await executeSQL(`DELETE FROM public.build_trial_attempts WHERE app_id LIKE $1`, [`com.test.trial.%.${suffix}`])
+    await forgetAttempts()
+
+    // The same app id, used up in an org that is gone and by someone else: no new trial either.
+    await executeSQL(
+      `INSERT INTO public.build_trial_attempts (owner_org, app_id, platform, user_id, attempts, succeeded)
+       VALUES ($1, $2, 'android', $3, 3, false), ($1, $2, 'ios', $3, 1, true)`,
+      [goneOrg, USER_APP, randomUUID()],
+    )
+    expect(await requestTrial(USER_APP, 'ios')).toMatchObject({ succeeded: true, id: null })
+    await resetAppData(USER_APP)
+    await resetAndSeedAppData(USER_APP)
+    expect(await requestTrial(USER_APP, 'android')).toMatchObject({ succeeded: false, attempts: 3, id: null })
+    await forgetAttempts()
   })
 
   it('allows one trial at a time, three attempts, and none after a success', async () => {

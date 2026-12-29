@@ -1,3 +1,5 @@
+-- The attempts and the success of an app id are read across orgs: an app deleted in one org
+-- and recreated under the same id in another one gets no new trial.
 WITH eligibility AS (
   SELECT
     EXISTS (
@@ -5,11 +7,11 @@ WITH eligibility AS (
       WHERE app_id = :appId AND platform = :platform AND is_trial AND status IN ('succeeded', 'released', 'completed')
     ) OR EXISTS (
       SELECT 1 FROM public.build_trial_attempts
-      WHERE owner_org = :ownerOrg AND app_id = :appId AND platform = :platform AND succeeded
+      WHERE app_id = :appId AND platform = :platform AND succeeded
     ) AS succeeded,
     COALESCE((
       SELECT sum(attempts)::int FROM public.build_trial_attempts
-      WHERE owner_org = :ownerOrg AND app_id = :appId AND platform = :platform
+      WHERE app_id = :appId AND platform = :platform
     ), 0) AS attempts,
     (
       SELECT count(DISTINCT app_id)::int FROM public.build_trial_attempts

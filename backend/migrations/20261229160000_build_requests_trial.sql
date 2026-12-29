@@ -31,6 +31,8 @@ CREATE TABLE public.build_trial_attempts (
 );
 
 CREATE INDEX build_trial_attempts_user_idx ON public.build_trial_attempts (user_id);
+-- Attempts and success of an app id are read across orgs.
+CREATE INDEX build_trial_attempts_app_idx ON public.build_trial_attempts (app_id, platform);
 
 ALTER TABLE public.build_trial_attempts OWNER TO postgres;
 
@@ -61,7 +63,7 @@ AS $$
 BEGIN
   UPDATE public.build_trial_attempts
   SET succeeded = true, updated_at = now()
-  WHERE owner_org = NEW.owner_org AND app_id = NEW.app_id AND platform = NEW.platform
+  WHERE app_id = NEW.app_id AND platform = NEW.platform
     AND NOT succeeded;
   RETURN NULL;
 END;
