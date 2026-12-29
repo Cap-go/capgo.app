@@ -11,6 +11,12 @@ WHERE rb.principal_type = public.rbac_principal_apikey()
   AND o.created_via_apikey_rbac_id = ak.rbac_id
   AND rb.reason = 'Auto-granted to API key on org creation'
   AND rb.is_direct = true
+  AND EXISTS (
+    SELECT 1
+    FROM public.roles AS r
+    WHERE r.id = rb.role_id
+      AND r.name = public.rbac_role_org_super_admin()
+  )
   AND rb.expires_at IS DISTINCT FROM ak.expires_at;
 
 CREATE OR REPLACE FUNCTION public.sync_apikey_org_create_bootstrap_binding_expiry() RETURNS trigger
@@ -31,7 +37,13 @@ BEGIN
     AND rb.org_id = o.id
     AND o.created_via_apikey_rbac_id = NEW.rbac_id
     AND rb.reason = 'Auto-granted to API key on org creation'
-    AND rb.is_direct = true;
+    AND rb.is_direct = true
+    AND EXISTS (
+      SELECT 1
+      FROM public.roles AS r
+      WHERE r.id = rb.role_id
+        AND r.name = public.rbac_role_org_super_admin()
+    );
 
   RETURN NEW;
 END;
