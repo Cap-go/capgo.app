@@ -169,6 +169,12 @@ describe('classifyConsoleQueryBilling', () => {
   })
 
   it('gates operational RPCs and reads their scope arguments', () => {
+    expect(classifyConsoleQueryBilling(rpc('get_app_chart_publication', { p_app_id: APP_ID }))).toEqual({
+      gated: true,
+      targets: [{ appId: APP_ID }],
+      versionIds: [],
+      hasPositiveScopeConstraint: true,
+    })
     expect(classifyConsoleQueryBilling(rpc('get_app_stats_refresh_state', { p_app_id: APP_ID }))).toEqual({
       gated: true,
       targets: [{ appId: APP_ID }],

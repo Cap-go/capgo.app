@@ -49,6 +49,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.get_app_metrics(uuid)', false),
   ('public.get_app_metrics(uuid, character varying, date, date)', true),
   ('public.get_app_metrics(uuid, date, date)', true),
+  ('public.get_app_chart_publication(character varying)', false),
   ('public.get_app_stats_refresh_state(character varying)', false),
   ('public.get_app_versions(character varying, character varying, text)', true),
   ('public.get_bundle_channel_removals(text, bigint, integer, boolean, text[])', false),

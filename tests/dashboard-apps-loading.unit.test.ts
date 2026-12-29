@@ -18,6 +18,7 @@ vi.mock('~/services/console', () => ({
     from: () => ({ select: () => ({
       eq: (...filters: unknown[]) => ({
         order: () => ({
+          abortSignal() { return this },
           range: async (from: number, to: number) => {
             const response = await mocks.eq(...filters)
             return { ...response, data: response.data?.slice(from, to + 1) ?? null }
@@ -32,6 +33,7 @@ vi.mock('~/stores/display', () => ({ useDisplayStore: () => ({ setAppNameResolve
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.eq.mockReset()
   mocks.organization.currentOrganization = { gid: 'org-many-apps' }
   mocks.eq.mockResolvedValue({
     data: Array.from({ length: 999 }, (_, index) => ({ app_id: `com.example.app${index}`, name: `App ${index}` })),
@@ -54,6 +56,109 @@ describe('global dashboard shared app loading', () => {
       releaseIndex?.()
       await request
     }
+  })
+
+  it.each([false, true])('shares a fresh query after an older read (forced: %s)', async (force) => {
+    const first = Promise.withResolvers<unknown>()
+    mocks.eq.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: [{ app_id: 'com.example.new', name: 'New' }], error: null })
+    const store = useDashboardAppsStore()
+    const ordinary = store.fetchApps(force)
+    await vi.waitFor(() => expect(mocks.eq).toHaveBeenCalledOnce())
+    const forced = [store.fetchApps(true), store.fetchApps(true)]
+    await Promise.resolve()
+    expect(mocks.eq).toHaveBeenCalledOnce()
+    first.resolve({ data: [], error: null })
+    expect(await Promise.all([ordinary, ...forced])).toEqual([true, true, true])
+    expect(mocks.eq).toHaveBeenCalledTimes(2)
+    expect(store.appIds).toEqual(['com.example.new'])
+  })
+
+  it('releases a forced refresh when the ordinary query stalls and ignores late rows', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = Promise.withResolvers<unknown>()
+      mocks.eq.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: [{ app_id: 'com.example.new', name: 'New' }], error: null })
+      const store = useDashboardAppsStore()
+      const ordinary = store.fetchApps()
+      await vi.advanceTimersByTimeAsync(0)
+      const forced = store.fetchApps(true)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(mocks.eq).toHaveBeenCalledTimes(2)
+      expect(await ordinary).toBe(true)
+      expect(await forced).toBe(true)
+      first.resolve({ data: [], error: null })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.appIds).toEqual(['com.example.new'])
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([1, 2])('keeps the original read usable after %i failed forced loads', async (count) => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const first = Promise.withResolvers<unknown>()
+      mocks.eq.mockReturnValueOnce(first.promise)
+      if (count === 2)
+        mocks.eq.mockReturnValueOnce(new Promise(() => {}))
+      mocks.eq.mockRejectedValueOnce(new Error('Unavailable'))
+      const store = useDashboardAppsStore()
+      const ordinary = store.fetchApps()
+      await vi.advanceTimersByTimeAsync(0)
+      const forced = store.fetchApps(true)
+      await vi.advanceTimersByTimeAsync(1000)
+      if (count === 2) {
+        const latest = store.fetchApps(true)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(await latest).toBe(false)
+      }
+      expect(await forced).toBe(false)
+      first.resolve({ data: [{ app_id: 'com.example.original', name: 'Original' }], error: null })
+      expect(await ordinary).toBe(true)
+      expect(store.appIds).toEqual(['com.example.original'])
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      log.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('allows a progressing paginated catalog to exceed the chart timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const data = Array.from({ length: 1001 }, (_, i) => ({ app_id: String(i), name: null }))
+      mocks.eq.mockImplementation(async () => {
+        await new Promise(resolve => setTimeout(resolve, 160_000))
+        return { data, error: null }
+      })
+      const store = useDashboardAppsStore()
+      const result = store.fetchApps()
+      await vi.advanceTimersByTimeAsync(320_000)
+      expect(await result).toBe(true)
+      expect(store.apps).toHaveLength(1001)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('abandons a queued forced query when the organization changes', async () => {
+    const first = Promise.withResolvers<unknown>()
+    mocks.eq.mockReturnValueOnce(first.promise)
+    const store = useDashboardAppsStore()
+    const ordinary = store.fetchApps()
+    await vi.waitFor(() => expect(mocks.eq).toHaveBeenCalledOnce())
+    const forced = store.fetchApps(true)
+    await Promise.resolve()
+    mocks.organization.currentOrganization = { gid: 'org-next' }
+    first.resolve({ data: [], error: null })
+    expect(await Promise.all([ordinary, forced])).toEqual([false, false])
+    expect(mocks.eq).toHaveBeenCalledOnce()
   })
 
   it('shares one forced app load across cards mounting for the same organization', async () => {
@@ -118,10 +223,10 @@ describe('global dashboard shared app loading', () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const store = useDashboardAppsStore()
-      await store.fetchApps()
+      expect(await store.fetchApps()).toBe(true)
       const previous = store.apps
       mocks.eq.mockResolvedValueOnce({ data: null, error: { message: 'Temporary failure' } })
-      await store.fetchApps(true)
+      expect(await store.fetchApps(true)).toBe(false)
 
       expect(store.apps).toBe(previous)
       expect(store.isLoaded).toBe(true)

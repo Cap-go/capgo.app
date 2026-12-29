@@ -86,6 +86,7 @@ const GATED_RPCS: Record<string, { app?: string[], org?: string[], compatibility
   check_org_members_password_policy: { org: ['org_id'] },
   count_non_compliant_bundles: { org: ['org_id'] },
   delete_non_compliant_bundles: { org: ['org_id'] },
+  get_app_chart_publication: { app: ['p_app_id'] },
   get_app_cicd_encryption_policy: { app: ['p_app_id'] },
   get_app_stats_refresh_state: { app: ['p_app_id'] },
   get_bundle_channel_removals: { app: ['p_app_ids', 'p_app_id'] },

@@ -29,6 +29,37 @@ describe('dashboard refresh helpers', () => {
     expect(single).toHaveBeenCalledTimes(1)
   })
 
+  it('reads only app publication when organization status returns no row', async () => {
+    const maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null })
+    const single = vi.fn().mockResolvedValue({ data: { app_id: 'com.example.app', published_through: '2026-04-22T12:10:00' }, error: null })
+    const rpc = vi.fn().mockReturnValue({ maybeSingle, single })
+    mocks.useConsole.mockReturnValue({ rpc } as any)
+    const { fetchOrgChartRefreshState } = await import('../src/services/dashboardRefresh.ts')
+    expect(await fetchOrgChartRefreshState('org-id', undefined, 'com.example.app')).toEqual({
+      appOnly: true, stats_updated_at: '2026-04-22T12:10:00', stats_refresh_requested_at: null,
+    })
+    expect(rpc).toHaveBeenLastCalledWith('get_app_chart_publication', { p_app_id: 'com.example.app' })
+    single.mockResolvedValueOnce({ data: null, error: { code: 'CAPGO402' } })
+    await expect(fetchOrgChartRefreshState('org-id', undefined, 'com.example.app')).rejects.toMatchObject({ code: 'CAPGO402' })
+    single.mockClear()
+    maybeSingle.mockResolvedValue({ data: null, error: { code: 'CAPGO402' } })
+    await expect(fetchOrgChartRefreshState('org-id', undefined, 'com.example.app')).rejects.toMatchObject({ code: 'CAPGO402' })
+    expect(single).not.toHaveBeenCalled()
+  })
+
+  it('passes cancellation to refresh submissions and status reads', async () => {
+    const abortSignal = vi.fn()
+    const single = vi.fn().mockResolvedValue({ data: { owner_org: 'org-id' }, error: null })
+    mocks.useConsole.mockReturnValue({ rpc: () => ({ abortSignal, single }) })
+    const { fetchAppChartRefreshState, fetchOrgChartRefreshState, requestAppChartRefresh, requestOrgChartRefresh } = await import('../src/services/dashboardRefresh.ts')
+    const { signal } = new AbortController()
+    await fetchAppChartRefreshState('com.example.app', signal)
+    await fetchOrgChartRefreshState('org-id', signal)
+    await requestAppChartRefresh('com.example.app', signal)
+    await requestOrgChartRefresh('org-id', signal)
+    expect(abortSignal.mock.calls).toEqual([[signal], [signal], [signal], [signal]])
+  })
+
   it.concurrent('detects stale and in-progress refresh states from timestamp strings without timezone suffixes', async () => {
     const {
       isChartDataStale,

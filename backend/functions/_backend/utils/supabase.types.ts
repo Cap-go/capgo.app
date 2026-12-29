@@ -6412,6 +6412,13 @@ export type Database = {
           role_name: string
         }[]
       }
+      get_app_chart_publication: {
+        Args: { p_app_id: string }
+        Returns: {
+          app_id: string
+          published_through: string
+        }[]
+      }
       get_app_cicd_encryption_policy: {
         Args: { p_app_id: string }
         Returns: {

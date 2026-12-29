@@ -1,9 +1,13 @@
 import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
+import { consoleRoleSetupSql, readConsoleQueryCatalog } from '../backend/functions/_backend/private/console_query_run.ts'
+import { compileConsoleQuery, shapeConsoleQueryResult } from '../backend/functions/_backend/private/console_query_sql.ts'
+import { transactionBeginSql } from '../backend/functions/_backend/utils/pg.ts'
 import { createClient } from './sql-data-client'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
   executeSQL,
+  getPostgresClient,
   getSupabaseClient,
   resetAndSeedAppDataStats,
   resetAppDataStats,
@@ -12,6 +16,7 @@ import {
   USER_EMAIL,
   USER_EMAIL_NONMEMBER,
   USER_ID,
+  USER_ID_NONMEMBER,
   USER_PASSWORD,
   USER_PASSWORD_NONMEMBER,
 } from './test-utils.ts'
@@ -123,6 +128,30 @@ async function getDateRangeMetrics(scope: 'app' | 'org', metricDateText: string)
     org_id: orgId,
     start_date: metricDateText,
   })
+}
+
+async function readPublicationThroughConsole(warm = false) {
+  const client = await (await getPostgresClient()).connect()
+  try {
+    const request = {
+      kind: 'rpc' as const,
+      name: 'get_app_chart_publication',
+      args: [{ p_app_id: staleAppId }],
+      operations: [{ method: 'maybeSingle', args: [] }],
+    }
+    const setup = consoleRoleSetupSql({ role: 'authenticated', claims: { sub: USER_ID_NONMEMBER, role: 'authenticated' } }, request)
+    if (!warm)
+      await client.query(transactionBeginSql('read write'))
+    const compiled = compileConsoleQuery(await readConsoleQueryCatalog(client), request)
+    await client.query(warm ? transactionBeginSql('read write', setup) : setup)
+    const result = shapeConsoleQueryResult(compiled, (await client.query(compiled.text, compiled.values)).rows)
+    expect(result.error).toBeNull()
+    return result.data
+  }
+  finally {
+    await client.query('ROLLBACK')
+    client.release()
+  }
 }
 
 describe('chart refresh RPCs', () => {
@@ -271,6 +300,31 @@ describe('chart refresh RPCs', () => {
       .maybeSingle()
     expect(unauthorizedError).toBeNull()
     expect(unauthorizedState).toBeNull()
+  })
+
+  it('exposes only published app timestamps to an app-only reader', async () => {
+    const direct = () => unauthorizedClient.rpc('get_app_chart_publication', { p_app_id: staleAppId }).maybeSingle().throwOnError()
+    expect(await readPublicationThroughConsole()).toBeNull()
+    await executeSQL(`INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+      SELECT public.rbac_principal_user(), $1, r.id, public.rbac_scope_app(), a.owner_org, a.id, $2, 'Chart reader test', true
+      FROM public.apps a CROSS JOIN public.roles r
+      WHERE a.app_id = $3 AND r.name = 'app_reader' AND r.scope_type = public.rbac_scope_app()`, [USER_ID_NONMEMBER, USER_ID, staleAppId])
+    try {
+      const org = await unauthorizedClient.rpc('get_org_stats_refresh_state', { p_org_id: orgId }).maybeSingle().throwOnError()
+      expect(org.data).toBeNull()
+      await executeSQL(`UPDATE public.app_stats_refresh_state SET stats_refresh_requested_at = '2026-01-01 10:01', stats_updated_at = '2026-01-01 10:02' WHERE app_id = $1`, [staleAppId])
+      expect(await readPublicationThroughConsole()).toEqual({ app_id: staleAppId, published_through: null })
+      await executeSQL(`UPDATE public.org_stats_refresh_state SET stats_updated_at = '2026-01-01 10:01:30' WHERE org_id = $1`, [orgId])
+      expect(await readPublicationThroughConsole()).toEqual({ app_id: staleAppId, published_through: null })
+      await executeSQL(`UPDATE public.org_stats_refresh_state SET stats_updated_at = '2026-01-01 10:05' WHERE org_id = $1`, [orgId])
+      expect(await readPublicationThroughConsole(true)).toEqual({ app_id: staleAppId, published_through: expect.stringMatching(/^2026-01-01[T ]10:02:00/) })
+      expect((await direct()).data).toBeNull()
+      const [grant] = await executeSQL<{ allowed: boolean }>(`SELECT pg_catalog.has_function_privilege('anon', 'public.get_app_chart_publication(character varying)', 'EXECUTE') AS allowed`)
+      expect(grant.allowed).toBe(false)
+    }
+    finally {
+      await executeSQL('DELETE FROM public.role_bindings WHERE org_id = $1 AND principal_id = $2', [orgId, USER_ID_NONMEMBER])
+    }
   })
 
   it('request_app_chart_refresh queues once when stale and rejects users without access', async () => {

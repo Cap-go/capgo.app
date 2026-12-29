@@ -31,7 +31,7 @@ vi.mock('~/services/console', () => ({
     from: () => ({
       update: mocks.update,
       delete: () => ({ eq: () => mocks.deleteApp() }),
-      select: () => ({ eq: () => ({ order: () => ({ range: async () => ({ data: mocks.apps, error: null }) }) }) }),
+      select: () => ({ eq: () => ({ order: () => ({ abortSignal: () => ({ range: async () => ({ data: mocks.apps, error: null }) }) }) }) }),
     }),
   }),
 }))
