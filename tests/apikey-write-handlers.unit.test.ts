@@ -142,13 +142,14 @@ vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', async importO
   requireOrgsBillingActive: requireOrgsBillingActiveMock,
   throwOrgBillingRequired: throwOrgBillingRequiredMock,
   withServicePg: async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => {
-    const pg = mockPgClient(async (sql, params) => {
+    const pg = mockPgClient(async (sql, params): Promise<{ rows: Record<string, unknown>[] } | void> => {
       if (sql.includes('created_via_apikey_rbac_id') || sql.includes('Auto-granted to API key on org creation')) {
         return { rows: [] }
       }
       const client = await Promise.resolve(getPgClientMock())
       if (client && typeof (client as { query?: (text: string, values?: readonly unknown[]) => unknown }).query === 'function') {
-        return (client as { query: (text: string, values?: readonly unknown[]) => unknown }).query(sql, params)
+        const result = await (client as { query: (text: string, values?: readonly unknown[]) => Promise<{ rows?: Record<string, unknown>[] } | void> }).query(sql, params)
+        return { rows: result?.rows ?? [] }
       }
       return { rows: [] }
     })
