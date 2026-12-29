@@ -239,18 +239,16 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       const expectedShiftSeconds = Math.ceil(hourlyResult!.sent / 2) * 60
       expect(Math.abs((backfillAfter!.vt_epoch - backfillBefore!.vt_epoch) - expectedShiftSeconds)).toBeLessThanOrEqual(2)
 
-      // Re-run backfill on today (backfill: true) + delayed historical retry (read_ct = 1, +300s)
-      // + live lease (read_ct = 1, +60s): hourly still queues non-backfill today immediately,
-      // shifts backfill & delayed retry forward, and leaves the live lease unchanged.
+      // Re-run backfill on today (backfill: true) + delayed historical retry (read_ct = 1, +300s):
+      // hourly still queues non-backfill today immediately and shifts backfill & delayed retry forward.
       await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)
-      const { rows: [seeded] } = await client.query<{ today_backfill_id: string, delayed_retry_id: string, live_lease_id: string }>(
+      const { rows: [seeded] } = await client.query<{ today_backfill_id: string, delayed_retry_id: string }>(
         `SELECT
            pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true)), 1200)::text AS today_backfill_id,
-           pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $2::text, 'apps', '[]'::jsonb, 'backfill', true)), 300)::text AS delayed_retry_id,
-           pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $2::text, 'apps', '[]'::jsonb, 'backfill', true)), 60)::text AS live_lease_id`,
+           pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $2::text, 'apps', '[]'::jsonb, 'backfill', true)), 300)::text AS delayed_retry_id`,
         [today, addDays(today, -30)],
       )
-      await client.query(`UPDATE pgmq.q_cron_bandwidth_zone SET read_ct = 1 WHERE msg_id IN ($1::bigint, $2::bigint)`, [seeded!.delayed_retry_id, seeded!.live_lease_id])
+      await client.query(`UPDATE pgmq.q_cron_bandwidth_zone SET read_ct = 1 WHERE msg_id = $1::bigint`, [seeded!.delayed_retry_id])
       const { rows: beforeRows } = await client.query<{ msg_id: string, vt_epoch: number }>(
         `SELECT msg_id::text, EXTRACT(EPOCH FROM vt)::float AS vt_epoch FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
       )
@@ -274,10 +272,45 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       const shiftSec = Math.ceil(rerunHourly!.sent / 2) * 60
       const todayBackfillAfter = afterRows.find(row => row.msg_id === seeded!.today_backfill_id)!
       const delayedRetryAfter = afterRows.find(row => row.msg_id === seeded!.delayed_retry_id)!
-      const liveLeaseAfter = afterRows.find(row => row.msg_id === seeded!.live_lease_id)!
       expect(Math.abs((todayBackfillAfter.vt_epoch - vtBeforeById.get(seeded!.today_backfill_id)!) - shiftSec)).toBeLessThanOrEqual(2)
       expect(Math.abs((delayedRetryAfter.vt_epoch - vtBeforeById.get(seeded!.delayed_retry_id)!) - shiftSec)).toBeLessThanOrEqual(2)
-      expect(liveLeaseAfter.vt_epoch).toBe(vtBeforeById.get(seeded!.live_lease_id))
+
+      // With a previously read message due within 150s (near_retry_id, read_ct = 1, +90s)
+      // alongside same-day backfill (+1200s) and delayed retry (+300s): near_retry_id's
+      // vt stays unchanged, hourly reserves capacity past it on a minute boundary, and
+      // backfill & delayed retry still shift forward.
+      await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)
+      const { rows: [nearSeeded] } = await client.query<{ today_backfill_id: string, delayed_retry_id: string, near_retry_id: string }>(
+        `SELECT
+           pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true)), 1200)::text AS today_backfill_id,
+           pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $2::text, 'apps', '[]'::jsonb, 'backfill', true)), 300)::text AS delayed_retry_id,
+           pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $2::text, 'apps', '[]'::jsonb, 'backfill', true)), 90)::text AS near_retry_id`,
+        [today, addDays(today, -30)],
+      )
+      await client.query(`UPDATE pgmq.q_cron_bandwidth_zone SET read_ct = 1 WHERE msg_id IN ($1::bigint, $2::bigint)`, [nearSeeded!.delayed_retry_id, nearSeeded!.near_retry_id])
+      const { rows: nearBeforeRows } = await client.query<{ msg_id: string, vt_epoch: number }>(
+        `SELECT msg_id::text, EXTRACT(EPOCH FROM vt)::float AS vt_epoch FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
+      )
+      const nearVtBeforeById = new Map(nearBeforeRows.map(row => [row.msg_id, row.vt_epoch]))
+
+      const { rows: [nearHourly] } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs() AS sent')
+      expect(nearHourly!.sent).toBeGreaterThanOrEqual(1)
+
+      const { rows: nearAfterRows } = await client.query<{ msg_id: string, vt_epoch: number, vt_second: number, date: string, backfill: boolean }>(
+        `SELECT msg_id::text, EXTRACT(EPOCH FROM vt)::float AS vt_epoch, EXTRACT(SECOND FROM vt)::float AS vt_second, message->'payload'->>'date' AS date, COALESCE((message->'payload'->>'backfill')::boolean, false) AS backfill
+         FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
+      )
+      const nearRetryBefore = nearVtBeforeById.get(nearSeeded!.near_retry_id)!
+      const nearFreshToday = nearAfterRows.find(row => row.date === today && !row.backfill)
+      expect(nearFreshToday).toBeDefined()
+      expect(nearFreshToday!.vt_epoch - nearRetryBefore).toBeGreaterThanOrEqual(60)
+      expect(nearFreshToday!.vt_epoch - nearRetryBefore).toBeLessThanOrEqual(135)
+      expect(nearFreshToday!.vt_second >= 58 || nearFreshToday!.vt_second <= 2).toBe(true)
+
+      const nearShiftSec = Math.ceil(nearHourly!.sent / 2) * 60
+      expect(Math.abs((nearAfterRows.find(row => row.msg_id === nearSeeded!.today_backfill_id)!.vt_epoch - nearVtBeforeById.get(nearSeeded!.today_backfill_id)!) - nearShiftSec)).toBeLessThanOrEqual(2)
+      expect(Math.abs((nearAfterRows.find(row => row.msg_id === nearSeeded!.delayed_retry_id)!.vt_epoch - nearVtBeforeById.get(nearSeeded!.delayed_retry_id)!) - nearShiftSec)).toBeLessThanOrEqual(2)
+      expect(nearAfterRows.find(row => row.msg_id === nearSeeded!.near_retry_id)!.vt_epoch).toBe(nearRetryBefore)
 
       // Overdue unread messages defer newly enqueued explicit backfill slots.
       await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)

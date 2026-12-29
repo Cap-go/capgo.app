@@ -104,10 +104,14 @@ The bytes of an app and day are the sum over zones and owner orgs of
   append after overdue unread messages, parked unread messages, and delayed
   retries that still have more than 150 seconds remaining (so active 120-second
   consumer leases are never altered). Hourly runs (no arguments) append only
-  behind non-backfill recent days (today/yesterday) and overdue unread messages,
-  while sliding future unread or delayed-retry (> 150s remaining) backfill
-  messages forward so current-day `daily_bandwidth` keeps updating even when an
-  explicit backfill is re-run, without exceeding 2 messages per minute. With one
+  behind non-backfill recent days (today/yesterday), currently visible
+  messages, and previously read messages due within 150 seconds (imminent
+  retries or active 120-second leases — capacity is reserved past them without
+  altering their `vt`, so retries due within 150 seconds never release
+  alongside two new hourly messages), while sliding future unread or
+  delayed-retry (> 150s remaining) backfill messages forward so current-day
+  `daily_bandwidth` keeps updating even when an explicit backfill is re-run,
+  without exceeding 2 messages per minute. With one
   configured zone (`capgo.app`), 2 messages a minute issue 8 GraphQL data
   queries a minute (40 per 5 minutes) for standard 40-pair jobs — plus extra
   batches when apps have multiple owner pairs, cold-isolate settings queries,
@@ -163,7 +167,18 @@ backfill messages an hour during hours 03:00–23:59 UTC (hours 00:00–02:59 UT
 also queue yesterday). At 40 apps per message, a 90-day backfill drains in
 roughly 3 days at 2,000 active apps (~70 backfill messages/h) and roughly 2–3
 weeks at 4,000 active apps (~20 backfill messages/h);
-`pgmq.metrics('cron_bandwidth_zone')` shows progress.
+`pgmq.metrics('cron_bandwidth_zone')` shows progress. Because Cloudflare zone
+analytics keep 90 days and days are queued newest-first, a full 90-day backfill
+taking ~2–3 weeks (~19 days at 4,000 active apps) lets the oldest ~15–20 days
+expire from retention before their jobs run (stored values are never lowered, so
+nothing is erased, but those expired days are not rebuilt); at ~4,800 active
+apps (120 hourly messages/h), hourly runs consume the entire 2/min budget and
+backfills make no progress. On large installs, backfill smaller date ranges (or
+oldest-needed ranges first) rather than all 90 days in one call. Note also that
+pre-migration backfill messages are not tagged with `backfill: true`, so
+untagged messages for today or yesterday still draining at deploy time count as
+hourly work until they drain; check `pgmq.metrics('cron_bandwidth_zone')` shows
+no active backfill backlog before deploying.
 
 ## Accuracy
 

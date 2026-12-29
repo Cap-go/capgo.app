@@ -44,8 +44,14 @@ DECLARE
   v_org_requested_at_before timestamp without time zone;
   v_org_manual_requested_at timestamp without time zone;
   v_pending_manual_since timestamp without time zone;
+  v_generation_started_at timestamp without time zone;
   v_send_start timestamp with time zone;
   v_base_minute timestamp with time zone;
+  v_overdue_manual_count integer := 0;
+  v_overdue_manual_slots integer := 0;
+  v_max_parked_manual_vt timestamp with time zone;
+  v_start_minute timestamp with time zone;
+  v_has_parked_manual boolean := false;
   v_slot_target_vt timestamp with time zone;
   v_slot_delay_seconds integer;
   v_enqueued_app_ids character varying[];
@@ -97,25 +103,58 @@ BEGIN
 
   -- Treat an active staggered manual org refresh as a single generation so
   -- repeat visits after the 5-minute TTL do not re-enqueue apps that already
-  -- completed while later slots of that generation are still queued. Anchor to
-  -- the oldest still-pending manual request so adding a newly stale app does
-  -- not move the boundary forward.
-  SELECT pg_catalog.min(s.stats_refresh_requested_at)
+  -- completed while later slots of that generation are still queued. Carry
+  -- the generation start timestamp in queued manual payloads so that even if
+  -- all originally queued apps finish while a mid-stagger app is still
+  -- queued, the boundary stays anchored until the active generation drains.
+  SELECT pg_catalog.min(
+    LEAST(
+      NULLIF(q.message->'payload'->>'manualGenerationStartedAt', '')::timestamp without time zone,
+      s.stats_refresh_requested_at
+    )
+  )
   INTO v_pending_manual_since
   FROM public.apps a
   INNER JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+  INNER JOIN pgmq.q_cron_stat_app q
+    ON q.message->'payload'->>'appId' = a.app_id
+   AND q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
   WHERE a.owner_org = request_org_chart_refresh.org_id
     AND s.stats_refresh_requested_at IS NOT NULL
     AND (s.stats_updated_at IS NULL OR s.stats_updated_at < s.stats_refresh_requested_at)
-    AND EXISTS (
-      SELECT 1
-      FROM pgmq.q_cron_stat_app q
-      WHERE q.message->'payload'->>'appId' = a.app_id
-        AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
-    );
+    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
+
+  v_generation_started_at := COALESCE(v_pending_manual_since, v_request_started_at);
 
   v_send_start := pg_catalog.clock_timestamp();
   v_base_minute := pg_catalog.date_trunc('minute', v_send_start + INTERVAL '10 seconds');
+
+  -- Append newly queued or promoted manual jobs after any unread manual jobs
+  -- already queued for this org so repeat requests while a refresh is still
+  -- draining do not stack slots on top of parked manual slots.
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE q.read_ct = 0 AND q.vt <= v_send_start)::integer,
+    pg_catalog.max(q.vt) FILTER (WHERE q.read_ct = 0 AND q.vt > v_send_start)
+  INTO v_overdue_manual_count, v_max_parked_manual_vt
+  FROM pgmq.q_cron_stat_app q
+  WHERE q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
+
+  v_overdue_manual_slots := pg_catalog.ceil(v_overdue_manual_count / v_per_minute::double precision)::integer;
+
+  IF v_max_parked_manual_vt IS NOT NULL THEN
+    v_start_minute := GREATEST(
+      v_base_minute + pg_catalog.make_interval(mins => v_overdue_manual_slots),
+      pg_catalog.date_trunc('minute', v_max_parked_manual_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
+    );
+    v_has_parked_manual := true;
+  ELSIF v_overdue_manual_slots > 0 THEN
+    v_start_minute := v_base_minute + pg_catalog.make_interval(mins => v_overdue_manual_slots);
+    v_has_parked_manual := true;
+  ELSE
+    v_start_minute := v_base_minute;
+    v_has_parked_manual := false;
+  END IF;
 
   FOR v_slot IN
     WITH candidates AS (
@@ -174,11 +213,11 @@ BEGIN
     GROUP BY 1
     ORDER BY 1
   LOOP
-    IF v_slot.slot = 0 THEN
+    IF v_slot.slot = 0 AND NOT v_has_parked_manual THEN
       v_slot_target_vt := pg_catalog.clock_timestamp();
       v_slot_delay_seconds := 0;
     ELSE
-      v_slot_target_vt := v_base_minute + pg_catalog.make_interval(mins => v_slot.slot);
+      v_slot_target_vt := v_start_minute + pg_catalog.make_interval(mins => v_slot.slot);
       v_slot_delay_seconds := GREATEST(
         0,
         pg_catalog.floor(EXTRACT(EPOCH FROM (v_slot_target_vt - pg_catalog.clock_timestamp())))::integer
@@ -237,7 +276,8 @@ BEGIN
               'appId', enq.app_id,
               'orgId', request_org_chart_refresh.org_id,
               'todayOnly', false,
-              'manualOrgRefresh', true
+              'manualOrgRefresh', true,
+              'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US')
             )
           )
           ORDER BY enq.app_id
@@ -258,8 +298,11 @@ BEGIN
         SET vt = v_slot_target_vt,
             message = pg_catalog.jsonb_set(
               queued_job.message,
-              ARRAY['payload', 'manualOrgRefresh'],
-              'true'::jsonb,
+              ARRAY['payload'],
+              COALESCE(queued_job.message->'payload', '{}'::jsonb) || pg_catalog.jsonb_build_object(
+                'manualOrgRefresh', true,
+                'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US')
+              ),
               true
             )
         WHERE queued_job.message->'payload'->>'appId' = ANY(v_slot.promote_app_ids)
@@ -601,6 +644,10 @@ DECLARE
   v_base_minute timestamp with time zone;
   v_overdue_count integer := 0;
   v_overdue_slots integer := 0;
+  v_near_retry_count integer := 0;
+  v_near_retry_slots integer := 0;
+  v_near_retry_max_vt timestamp with time zone;
+  v_near_retry_tick timestamp with time zone;
   v_max_existing_vt timestamp with time zone;
   v_start_minute timestamp with time zone;
   v_has_parked_backlog boolean := false;
@@ -716,13 +763,30 @@ BEGIN
       v_send_start := pg_catalog.clock_timestamp();
       v_base_minute := pg_catalog.date_trunc('minute', v_send_start + INTERVAL '10 seconds');
 
-      -- Account for overdue unread messages (read_ct = 0, vt <= now) and
-      -- delayed retries (vt > now + 150s). Hourly runs append only behind
-      -- non-backfill recent days (today/yesterday) and overdue unread messages,
-      -- and slide future unread or delayed-retry backfill messages forward so
+      -- Account for all currently visible messages (vt <= now, including retries),
+      -- previously read messages due within 150s (active 120s leases or imminent
+      -- retries — reserve capacity after them without mutating their vt), and
+      -- future parked/delayed messages (vt > now + 150s or read_ct = 0).
+      -- Hourly runs append only behind non-backfill recent days (today/yesterday),
+      -- visible messages, and imminent retries/leases, while sliding future unread
+      -- or delayed-retry (> 150s remaining) backfill messages forward so
       -- current-day bandwidth keeps updating without touching active 120s leases.
+      -- Pre-migration backfill messages lack backfill: true, so any untagged
+      -- messages dated today/yesterday still draining at deploy time count as
+      -- hourly work until they drain (verify pgmq.metrics('cron_bandwidth_zone')
+      -- shows no active backfill backlog before deploying).
       SELECT
-        pg_catalog.count(*) FILTER (WHERE q.read_ct = 0 AND q.vt <= v_send_start)::integer,
+        pg_catalog.count(*) FILTER (WHERE q.vt <= v_send_start)::integer,
+        pg_catalog.count(*) FILTER (
+          WHERE q.read_ct > 0
+            AND q.vt > v_send_start
+            AND q.vt <= v_send_start + INTERVAL '150 seconds'
+        )::integer,
+        pg_catalog.max(q.vt) FILTER (
+          WHERE q.read_ct > 0
+            AND q.vt > v_send_start
+            AND q.vt <= v_send_start + INTERVAL '150 seconds'
+        ),
         pg_catalog.max(q.vt) FILTER (
           WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
             AND (
@@ -733,23 +797,33 @@ BEGIN
               )
             )
         )
-      INTO v_overdue_count, v_max_existing_vt
+      INTO v_overdue_count, v_near_retry_count, v_near_retry_max_vt, v_max_existing_vt
       FROM pgmq.q_cron_bandwidth_zone q;
 
-      v_overdue_slots := pg_catalog.ceil(v_overdue_count / c_messages_per_minute::double precision)::integer;
+      v_overdue_slots := pg_catalog.ceil((v_overdue_count + v_near_retry_count) / c_messages_per_minute::double precision)::integer;
+      v_start_minute := v_base_minute + pg_catalog.make_interval(mins => v_overdue_slots);
+      v_has_parked_backlog := (v_overdue_slots > 0);
+
+      IF v_near_retry_max_vt IS NOT NULL THEN
+        v_near_retry_slots := pg_catalog.ceil(v_near_retry_count / c_messages_per_minute::double precision)::integer;
+        IF pg_catalog.date_trunc('minute', v_near_retry_max_vt + INTERVAL '10 seconds') = v_near_retry_max_vt + INTERVAL '10 seconds' THEN
+          v_near_retry_tick := v_near_retry_max_vt + INTERVAL '10 seconds';
+        ELSE
+          v_near_retry_tick := pg_catalog.date_trunc('minute', v_near_retry_max_vt + INTERVAL '10 seconds') + INTERVAL '1 minute';
+        END IF;
+        v_start_minute := GREATEST(
+          v_start_minute,
+          v_near_retry_tick + pg_catalog.make_interval(mins => v_near_retry_slots)
+        );
+        v_has_parked_backlog := true;
+      END IF;
 
       IF v_max_existing_vt IS NOT NULL AND v_max_existing_vt > v_send_start THEN
         v_start_minute := GREATEST(
-          v_base_minute + pg_catalog.make_interval(mins => v_overdue_slots),
+          v_start_minute,
           pg_catalog.date_trunc('minute', v_max_existing_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
         );
         v_has_parked_backlog := true;
-      ELSIF v_overdue_slots > 0 THEN
-        v_start_minute := v_base_minute + pg_catalog.make_interval(mins => v_overdue_slots);
-        v_has_parked_backlog := true;
-      ELSE
-        v_start_minute := v_base_minute;
-        v_has_parked_backlog := false;
       END IF;
 
       IF v_skip_queued AND v_slot.total_slots > 0 THEN

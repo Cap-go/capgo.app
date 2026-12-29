@@ -570,11 +570,44 @@ describe('chart refresh RPCs', () => {
       expect(joinError).toBeNull()
       expect(joinData?.queued_app_ids).toEqual([newAppId])
 
+      const maxParkedEpoch = Math.max(...rows.slice(10).map(row => row.vt_epoch))
+      const [joinedRow] = await executeSQL<{ vt_epoch: number, vt_second: number }>(
+        `SELECT
+           EXTRACT(EPOCH FROM vt)::float AS vt_epoch,
+           EXTRACT(SECOND FROM vt)::float AS vt_second
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'appId' = $1`,
+        [newAppId],
+      )
+      expect(joinedRow).toBeDefined()
+      expect(Math.abs((joinedRow!.vt_epoch - maxParkedEpoch) - 60)).toBeLessThanOrEqual(2)
+      expect(joinedRow!.vt_second >= 58 || joinedRow!.vt_second <= 2).toBe(true)
+
       const { data: postJoinRepeat, error: postJoinRepeatError } = await authorizedClient.rpc('request_org_chart_refresh', {
         org_id: burstOrgId,
       }).single()
       expect(postJoinRepeatError).toBeNull()
       expect(postJoinRepeat?.queued_count).toBe(0)
+      expect(await executeSQL(
+        `SELECT 1 FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`,
+        [finishedAppIds],
+      )).toEqual([])
+
+      // Simulate all originally queued apps (parkedAppIds) finishing while newAppId
+      // remains queued: manualGenerationStartedAt keeps the boundary anchored.
+      await executeSQL(
+        `UPDATE public.app_stats_refresh_state
+         SET stats_updated_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '1 minute'
+         WHERE app_id = ANY($1::varchar[])`,
+        [parkedAppIds],
+      )
+      await clearCronStatAppMessages(parkedAppIds)
+
+      const { data: postOriginalDrained, error: postOriginalDrainedError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+      expect(postOriginalDrainedError).toBeNull()
+      expect(postOriginalDrained?.queued_count).toBe(0)
       expect(await executeSQL(
         `SELECT 1 FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`,
         [finishedAppIds],
