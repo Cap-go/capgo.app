@@ -553,6 +553,12 @@ describe('chart refresh RPCs', () => {
       // the active generation boundary must stay anchored to the oldest pending manual job.
       const newAppId = `${prefix}.app99`
       await clearCronStatAppMessages(finishedAppIds)
+      await executeSQL(
+        `UPDATE public.app_stats_refresh_state
+         SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '7 minutes'
+         WHERE app_id = ANY($1::varchar[])`,
+        [finishedAppIds],
+      )
       await getSupabaseClient().from('apps').insert({
         app_id: newAppId,
         created_at: new Date().toISOString(),
@@ -612,6 +618,41 @@ describe('chart refresh RPCs', () => {
         `SELECT 1 FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`,
         [finishedAppIds],
       )).toEqual([])
+
+      // An expired generation anchor (> ceil(26/10) + 10 = 13 min) releases
+      // healthy apps so overlapping failing apps cannot block manual refreshes.
+      await executeSQL(
+        `UPDATE public.app_stats_refresh_state
+         SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '30 minutes'
+         WHERE app_id = $1`,
+        [newAppId],
+      )
+      await executeSQL(
+        `UPDATE pgmq.q_cron_stat_app
+         SET message = pg_catalog.jsonb_set(
+           message,
+           ARRAY['payload', 'manualGenerationStartedAt'],
+           pg_catalog.to_jsonb(
+             pg_catalog.to_char(
+               pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '30 minutes',
+               'YYYY-MM-DD"T"HH24:MI:SS.US'
+             )
+           ),
+           true
+         )
+         WHERE message->'payload'->>'appId' = $1`,
+        [newAppId],
+      )
+
+      const { data: postExpiredAnchor, error: postExpiredAnchorError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: burstOrgId,
+      }).single()
+      expect(postExpiredAnchorError).toBeNull()
+      expect(postExpiredAnchor?.queued_count).toBeGreaterThanOrEqual(10)
+      expect((await executeSQL(
+        `SELECT 1 FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`,
+        [finishedAppIds],
+      )).length).toBeGreaterThan(0)
       await clearCronStatAppMessages([newAppId])
     }
     finally {

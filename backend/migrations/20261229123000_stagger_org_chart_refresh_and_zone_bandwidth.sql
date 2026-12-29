@@ -45,6 +45,7 @@ DECLARE
   v_org_manual_requested_at timestamp without time zone;
   v_pending_manual_since timestamp without time zone;
   v_generation_started_at timestamp without time zone;
+  v_max_generation_age interval;
   v_send_start timestamp with time zone;
   v_base_minute timestamp with time zone;
   v_overdue_manual_count integer := 0;
@@ -101,6 +102,12 @@ BEGIN
   FROM public.apps a
   WHERE a.owner_org = request_org_chart_refresh.org_id;
 
+  -- Bound how long an active generation anchor can stay alive so overlapping
+  -- failing apps cannot indefinitely block healthy apps from manual refreshes.
+  v_max_generation_age := pg_catalog.make_interval(
+    mins => pg_catalog.ceil(GREATEST(v_total_count, 1) / v_per_minute::double precision)::integer + 10
+  );
+
   -- Treat an active staggered manual org refresh as a single generation so
   -- repeat visits after the 5-minute TTL do not re-enqueue apps that already
   -- completed while later slots of that generation are still queued. Carry
@@ -122,7 +129,11 @@ BEGIN
   WHERE a.owner_org = request_org_chart_refresh.org_id
     AND s.stats_refresh_requested_at IS NOT NULL
     AND (s.stats_updated_at IS NULL OR s.stats_updated_at < s.stats_refresh_requested_at)
-    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
+    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+    AND LEAST(
+      NULLIF(q.message->'payload'->>'manualGenerationStartedAt', '')::timestamp without time zone,
+      s.stats_refresh_requested_at
+    ) >= v_request_started_at - v_max_generation_age;
 
   v_generation_started_at := COALESCE(v_pending_manual_since, v_request_started_at);
 
@@ -835,7 +846,7 @@ BEGIN
             OR (q.message->'payload'->>'date') < v_recent_cutoff
           )
           AND q.vt > v_send_start
-          AND q.vt >= v_start_minute - INTERVAL '10 seconds';
+          AND q.vt > v_start_minute - INTERVAL '55 seconds';
       END IF;
     END IF;
 

@@ -312,6 +312,77 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       expect(Math.abs((nearAfterRows.find(row => row.msg_id === nearSeeded!.delayed_retry_id)!.vt_epoch - nearVtBeforeById.get(nearSeeded!.delayed_retry_id)!) - nearShiftSec)).toBeLessThanOrEqual(2)
       expect(nearAfterRows.find(row => row.msg_id === nearSeeded!.near_retry_id)!.vt_epoch).toBe(nearRetryBefore)
 
+      // With 4 near retries (+85s, +145s) pushing start_minute forward, a delayed
+      // backfill retry due at start_minute - 35s (> 150s remaining) slides forward
+      // instead of sharing start_minute with two new hourly jobs.
+      await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)
+      const { rows: near85 } = await client.query<{ msg_id: string }>(
+        `SELECT send_batch::text AS msg_id FROM pgmq.send_batch(
+           'cron_bandwidth_zone',
+           ARRAY[
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true)),
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true))
+           ],
+           85
+         )`,
+        [addDays(today, -30)],
+      )
+      const { rows: near145 } = await client.query<{ msg_id: string }>(
+        `SELECT send_batch::text AS msg_id FROM pgmq.send_batch(
+           'cron_bandwidth_zone',
+           ARRAY[
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true)),
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true))
+           ],
+           145
+         )`,
+        [addDays(today, -30)],
+      )
+      const nearIds = [...near85, ...near145].map(row => row.msg_id)
+      expect(nearIds).toHaveLength(4)
+      const { rows: [expectedStart] } = await client.query<{ expected_start_epoch: number, delay_seconds: number }>(
+        `WITH calc AS (
+           SELECT (
+             CASE
+               WHEN pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') = max_vt + INTERVAL '10 seconds'
+               THEN max_vt + INTERVAL '10 seconds'
+               ELSE pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
+             END
+           ) + INTERVAL '2 minutes' AS expected_start_minute
+           FROM (SELECT pg_catalog.max(vt) AS max_vt FROM pgmq.q_cron_bandwidth_zone) AS sub
+         )
+         SELECT
+           EXTRACT(EPOCH FROM expected_start_minute)::float AS expected_start_epoch,
+           GREATEST(160, pg_catalog.floor(EXTRACT(EPOCH FROM (expected_start_minute - INTERVAL '35 seconds' - pg_catalog.clock_timestamp())))::integer) AS delay_seconds
+         FROM calc`,
+      )
+      const { rows: [startMinDelayed] } = await client.query<{ delayed_id: string }>(
+        `SELECT pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true)), $2::integer)::text AS delayed_id`,
+        [addDays(today, -30), expectedStart!.delay_seconds],
+      )
+      await client.query(`UPDATE pgmq.q_cron_bandwidth_zone SET read_ct = 1`)
+      const { rows: startMinBeforeRows } = await client.query<{ msg_id: string, vt_epoch: number }>(
+        `SELECT msg_id::text, EXTRACT(EPOCH FROM vt)::float AS vt_epoch FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
+      )
+      const startMinVtBefore = new Map(startMinBeforeRows.map(row => [row.msg_id, row.vt_epoch]))
+
+      const { rows: [startMinHourly] } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs() AS sent')
+      expect(startMinHourly!.sent).toBeGreaterThanOrEqual(1)
+
+      const { rows: startMinAfterRows } = await client.query<{ msg_id: string, vt_epoch: number, date: string, backfill: boolean }>(
+        `SELECT msg_id::text, EXTRACT(EPOCH FROM vt)::float AS vt_epoch, message->'payload'->>'date' AS date, COALESCE((message->'payload'->>'backfill')::boolean, false) AS backfill
+         FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
+      )
+      const startMinFreshToday = startMinAfterRows.find(row => row.date === today && !row.backfill)
+      expect(startMinFreshToday).toBeDefined()
+      expect(Math.abs(startMinFreshToday!.vt_epoch - expectedStart!.expected_start_epoch)).toBeLessThanOrEqual(2)
+
+      for (const nearId of nearIds) {
+        expect(startMinAfterRows.find(row => row.msg_id === nearId)!.vt_epoch).toBe(startMinVtBefore.get(nearId))
+      }
+      const startMinShiftSec = Math.ceil(startMinHourly!.sent / 2) * 60
+      expect(Math.abs((startMinAfterRows.find(row => row.msg_id === startMinDelayed!.delayed_id)!.vt_epoch - startMinVtBefore.get(startMinDelayed!.delayed_id)!) - startMinShiftSec)).toBeLessThanOrEqual(2)
+
       // Overdue unread messages defer newly enqueued explicit backfill slots.
       await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)
       await client.query(

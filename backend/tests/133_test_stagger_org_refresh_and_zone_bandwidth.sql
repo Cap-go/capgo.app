@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(22);
+SELECT plan(24);
 
 SELECT ok(
   (
@@ -238,6 +238,12 @@ USING test_stagger_ctx ctx
 WHERE q.message->'payload'->>'orgId' = ctx.org_id::text
   AND q.message->'payload'->>'appId' <= ctx.prefix || '.app10';
 
+UPDATE public.app_stats_refresh_state s
+SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '7 minutes'
+FROM test_stagger_ctx ctx
+WHERE s.owner_org = ctx.org_id
+  AND s.app_id <= ctx.prefix || '.app10';
+
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 SELECT ctx.org_id, ctx.prefix || '.app26', '', 'Stagger App 26', ctx.user_id
 FROM test_stagger_ctx ctx;
@@ -308,6 +314,46 @@ SELECT ok(
     WHERE q.message->'payload'->>'appId' <= ctx.prefix || '.app10'
   ),
   'request_org_chart_refresh keeps generation boundary anchored after originally queued apps finish'
+);
+
+-- An expired generation anchor (> ceil(26/10) + 10 = 13 min) releases healthy
+-- apps so overlapping failing apps cannot block manual refreshes indefinitely.
+UPDATE public.app_stats_refresh_state s
+SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '30 minutes'
+FROM test_stagger_ctx ctx
+WHERE s.owner_org = ctx.org_id
+  AND s.app_id = ctx.prefix || '.app26';
+
+UPDATE pgmq.q_cron_stat_app q
+SET message = pg_catalog.jsonb_set(
+  q.message,
+  ARRAY['payload', 'manualGenerationStartedAt'],
+  pg_catalog.to_jsonb(
+    pg_catalog.to_char(
+      pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '30 minutes',
+      'YYYY-MM-DD"T"HH24:MI:SS.US'
+    )
+  ),
+  true
+)
+FROM test_stagger_ctx ctx
+WHERE q.message->'payload'->>'orgId' = ctx.org_id::text
+  AND q.message->'payload'->>'appId' = ctx.prefix || '.app26';
+
+CREATE TEMP TABLE expired_anchor_refresh AS
+SELECT r.*
+FROM test_stagger_ctx ctx
+CROSS JOIN LATERAL public.request_org_chart_refresh(ctx.org_id) AS r;
+
+SELECT ok(
+  (SELECT r.queued_count >= 10 FROM expired_anchor_refresh r)
+  AND EXISTS (
+    SELECT 1
+    FROM pgmq.q_cron_stat_app q
+    JOIN test_stagger_ctx ctx ON q.message->'payload'->>'orgId' = ctx.org_id::text
+    WHERE q.message->'payload'->>'appId' <= ctx.prefix || '.app10'
+  ),
+  'request_org_chart_refresh releases healthy apps once generation anchor exceeds max age'
 );
 
 DELETE FROM public.apps a
@@ -734,6 +780,91 @@ SELECT ok(
     FROM near_retry_hourly_sent s
   ),
   'hourly enqueue_zone_bandwidth_jobs reserves capacity past retries due within 150s without altering their vt'
+);
+
+-- With 4 near retries (+85s, +145s) pushing start_minute forward, a delayed
+-- backfill retry due at start_minute - 35s (> 150s remaining) slides forward
+-- instead of sharing start_minute with two new hourly jobs.
+DELETE FROM pgmq.q_cron_bandwidth_zone;
+
+CREATE TEMP TABLE start_min_near_ids AS
+SELECT
+  pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true)), 85) AS near_1,
+  pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true)), 85) AS near_2,
+  pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true)), 145) AS near_3,
+  pgmq.send('cron_bandwidth_zone', pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true)), 145) AS near_4;
+
+CREATE TEMP TABLE start_min_expected AS
+SELECT (
+  CASE
+    WHEN pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') = max_vt + INTERVAL '10 seconds'
+    THEN max_vt + INTERVAL '10 seconds'
+    ELSE pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
+  END
+) + INTERVAL '2 minutes' AS expected_start_minute
+FROM (
+  SELECT pg_catalog.max(q.vt) AS max_vt
+  FROM pgmq.q_cron_bandwidth_zone q
+) AS sub;
+
+CREATE TEMP TABLE start_min_delayed_id AS
+SELECT pgmq.send(
+  'cron_bandwidth_zone',
+  pg_catalog.jsonb_build_object(
+    'function_name', 'cron_bandwidth_zone',
+    'function_type', 'cloudflare',
+    'payload', pg_catalog.jsonb_build_object(
+      'date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text,
+      'apps', '[]'::jsonb,
+      'backfill', true
+    )
+  ),
+  GREATEST(
+    160,
+    pg_catalog.floor(EXTRACT(EPOCH FROM (e.expected_start_minute - INTERVAL '35 seconds' - pg_catalog.clock_timestamp())))::integer
+  )
+) AS delayed_id
+FROM start_min_expected e;
+
+UPDATE pgmq.q_cron_bandwidth_zone
+SET read_ct = 1;
+
+CREATE TEMP TABLE start_min_before AS
+SELECT q.msg_id, q.vt
+FROM pgmq.q_cron_bandwidth_zone q;
+
+CREATE TEMP TABLE start_min_hourly_sent AS
+SELECT public.enqueue_zone_bandwidth_jobs() AS sent;
+
+SELECT ok(
+  (
+    SELECT
+      s.sent >= 1
+      AND EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_bandwidth_zone q
+        CROSS JOIN start_min_expected e
+        WHERE (q.message->'payload'->>'date') = (pg_catalog.timezone('UTC', pg_catalog.now()))::date::text
+          AND COALESCE((q.message->'payload'->>'backfill')::boolean, false) = false
+          AND abs(EXTRACT(EPOCH FROM (q.vt - e.expected_start_minute))) <= 2
+      )
+      AND (
+        SELECT pg_catalog.count(*)::int = 4
+        FROM pgmq.q_cron_bandwidth_zone q
+        JOIN start_min_before bf ON bf.msg_id = q.msg_id
+        CROSS JOIN start_min_near_ids n
+        WHERE q.msg_id IN (n.near_1, n.near_2, n.near_3, n.near_4)
+          AND q.vt = bf.vt
+      )
+      AND (
+        SELECT abs(EXTRACT(EPOCH FROM (q.vt - bf.vt)) - (pg_catalog.ceil(s.sent / 2.0) * 60)) <= 2
+        FROM pgmq.q_cron_bandwidth_zone q
+        JOIN start_min_delayed_id d ON q.msg_id = d.delayed_id
+        JOIN start_min_before bf ON bf.msg_id = d.delayed_id
+      )
+    FROM start_min_hourly_sent s
+  ),
+  'hourly enqueue_zone_bandwidth_jobs slides delayed retries inside start_minute while preserving near retries'
 );
 
 -- Overdue unread messages defer newly enqueued explicit backfill slots.
