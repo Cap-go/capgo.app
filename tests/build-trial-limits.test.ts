@@ -5,7 +5,7 @@ import { insertTrialBuildRequest, lockOrgForUpdate } from '../backend/functions/
 import { executeSQL, getPostgresClient, ORG_ID, POSTGRES_URL, resetAndSeedAppData, resetAppData, USER_ID } from './test-utils.ts'
 
 const suffix = randomUUID().slice(0, 8)
-const APP = `com.test.trial.${suffix}`
+const APP = `com.test.trial.main.${suffix}`
 const OTHER_APPS = [1, 2, 3].map(n => `com.test.trial.other${n}.${suffix}`)
 const NO_BUNDLE_APP = `com.test.trial.nobundle.${suffix}`
 
@@ -54,12 +54,16 @@ describe('trial build limits', () => {
   // Two connections of their own, for the cases where two transactions overlap.
   const pool = new Pool({ connectionString: POSTGRES_URL, max: 2 })
 
+  // Trial attempts outlive their app on purpose, so the test removes its own.
+  const forgetAttempts = () => executeSQL(`DELETE FROM public.build_trial_attempts WHERE app_id LIKE $1`, [`com.test.trial.%.${suffix}`])
+
   beforeAll(async () => {
     await Promise.all([APP, NO_BUNDLE_APP, ...OTHER_APPS].map(app => resetAndSeedAppData(app)))
   })
 
   afterAll(async () => {
     await pool.end()
+    await forgetAttempts()
     await Promise.all([APP, NO_BUNDLE_APP, ...OTHER_APPS].map(app => resetAppData(app)))
   })
 
@@ -152,5 +156,13 @@ describe('trial build limits', () => {
       first.release()
       other.release()
     }
+
+    // Deleting an app deletes its build requests, not the attempts it used: recreated,
+    // it has no trial left, and it still counts as one of the org's three apps.
+    await resetAppData(APP)
+    expect(await executeSQL('SELECT 1 FROM public.build_requests WHERE app_id = $1', [APP])).toEqual([])
+    await resetAndSeedAppData(APP)
+    expect(await requestTrial(APP, 'android')).toMatchObject({ has_bundle: true, succeeded: false, attempts: 3, id: null })
+    expect(await requestTrial(OTHER_APPS[2], 'android')).toMatchObject({ other_trial_apps: 3, id: null })
   })
 })

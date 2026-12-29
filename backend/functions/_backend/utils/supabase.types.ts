@@ -1235,6 +1235,42 @@ export type Database = {
           },
         ]
       }
+      build_trial_attempts: {
+        Row: {
+          app_id: string
+          attempts: number
+          created_at: string
+          owner_org: string
+          platform: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          attempts?: number
+          created_at?: string
+          owner_org: string
+          platform: string
+          updated_at?: string
+        }
+        Update: {
+          app_id?: string
+          attempts?: number
+          created_at?: string
+          owner_org?: string
+          platform?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "build_trial_attempts_owner_org_fkey"
+            columns: ["owner_org"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       cancel_attempts: {
         Row: {
           canceled_at: string | null

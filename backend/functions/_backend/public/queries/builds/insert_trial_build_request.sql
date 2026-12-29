@@ -10,13 +10,13 @@ WITH eligibility AS (
       SELECT 1 FROM public.build_requests
       WHERE app_id = :appId AND platform = :platform AND is_trial AND status IN ('succeeded', 'released', 'completed')
     ) AS succeeded,
+    COALESCE((
+      SELECT attempts FROM public.build_trial_attempts
+      WHERE owner_org = :ownerOrg AND app_id = :appId AND platform = :platform
+    ), 0) AS attempts,
     (
-      SELECT count(*)::int FROM public.build_requests
-      WHERE app_id = :appId AND platform = :platform AND is_trial
-    ) AS attempts,
-    (
-      SELECT count(DISTINCT app_id)::int FROM public.build_requests
-      WHERE owner_org = :ownerOrg AND is_trial AND app_id <> :appId
+      SELECT count(DISTINCT app_id)::int FROM public.build_trial_attempts
+      WHERE owner_org = :ownerOrg AND app_id <> :appId
     ) AS other_trial_apps
 ),
 inserted AS (
@@ -33,6 +33,12 @@ inserted AS (
   WHERE has_bundle AND NOT succeeded AND attempts < :maxAttempts AND other_trial_apps < :maxOrgApps
   ON CONFLICT DO NOTHING
   RETURNING id, status
+),
+counted AS (
+  INSERT INTO public.build_trial_attempts (owner_org, app_id, platform, attempts)
+  SELECT :ownerOrg, :appId, :platform, 1 FROM inserted
+  ON CONFLICT (owner_org, app_id, platform)
+  DO UPDATE SET attempts = build_trial_attempts.attempts + 1, updated_at = now()
 )
 SELECT eligibility.has_bundle, eligibility.succeeded, eligibility.attempts, eligibility.other_trial_apps, inserted.id, inserted.status
 FROM eligibility
