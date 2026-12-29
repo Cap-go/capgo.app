@@ -641,4 +641,33 @@ describe('independent global usage loading', () => {
     await flush()
     expect(mocks.updateDashboard).toHaveBeenCalled()
   })
+
+  it('keeps an unfinished staggered app page anchored to requestedAt after the extended window expires', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:17:00Z'
+    mocks.fetchAppState.mockResolvedValue({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+
+    // Page opens at 12:20 (5m after request) with a 2m org stagger (deadline 12:22:10, not 12:25:10).
+    vi.setSystemTime(new Date('2026-10-29T12:20:00Z'))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    await flush()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
 })

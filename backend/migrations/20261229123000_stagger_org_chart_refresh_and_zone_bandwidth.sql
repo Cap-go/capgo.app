@@ -520,6 +520,10 @@ BEGIN
         FROM pgmq.q_cron_stat_app q
         WHERE q.message->'payload'->>'appId' = a.app_id
           AND q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+          AND (
+            v_pending_manual_since IS NULL
+            OR COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
+          )
           AND (q.read_ct > 0 OR q.vt <= v_send_start)
       )
     ON CONFLICT (app_id) DO UPDATE

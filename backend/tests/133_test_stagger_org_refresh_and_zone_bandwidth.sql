@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(34);
+SELECT plan(35);
 
 SELECT ok(
   (
@@ -1478,6 +1478,88 @@ SELECT ok(
     JOIN private.manual_stat_app_refresh_cursor cur ON cur.id = true
   ),
   'request_org_chart_refresh tracks overdue manual jobs without duplicating messages or moving the manual cursor'
+);
+
+-- Test 35: during an active manual generation that waited 20 minutes behind
+-- other orgs, visiting when slot 0 becomes due must not advance
+-- manual_refresh_requested_at or shrink the generation window.
+DELETE FROM pgmq.q_cron_stat_app;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
+
+CREATE TEMP TABLE active_gen_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000143'::uuid AS org_id,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  'com.test.active143'::text AS prefix,
+  pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '20 minutes' AS old_req,
+  pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) + INTERVAL '7 minutes' AS sched_until;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Active Gen Org 143', 'active143@example.com'
+FROM active_gen_ctx;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT c.org_id, c.prefix || '.app' || pg_catalog.lpad(gs::text, 2, '0'), '', 'Active App ' || gs::text, c.user_id
+FROM active_gen_ctx c
+CROSS JOIN pg_catalog.generate_series(1, 70) AS gs;
+
+UPDATE public.org_stats_refresh_state os
+SET manual_refresh_requested_at = c.old_req,
+    manual_refresh_scheduled_until = c.sched_until
+FROM active_gen_ctx c
+WHERE os.org_id = c.org_id;
+
+INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at, stats_updated_at)
+SELECT
+  c.prefix || '.app' || pg_catalog.lpad(gs::text, 2, '0'),
+  c.org_id,
+  c.old_req,
+  CASE WHEN gs BETWEEN 11 AND 60 THEN pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '6 minutes' END
+FROM active_gen_ctx c
+CROSS JOIN pg_catalog.generate_series(1, 70) AS gs
+ON CONFLICT (app_id) DO UPDATE
+SET owner_org = EXCLUDED.owner_org,
+    stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at,
+    stats_updated_at = EXCLUDED.stats_updated_at;
+
+SELECT pgmq.send(
+  'cron_stat_app',
+  pg_catalog.jsonb_build_object(
+    'function_name', 'cron_stat_app',
+    'function_type', 'cloudflare',
+    'payload', pg_catalog.jsonb_build_object(
+      'appId', c.prefix || '.app' || pg_catalog.lpad(gs::text, 2, '0'),
+      'orgId', c.org_id,
+      'todayOnly', false,
+      'manualOrgRefresh', true,
+      'manualGenerationStartedAt', pg_catalog.to_char(c.old_req, 'YYYY-MM-DD"T"HH24:MI:SS.US')
+    )
+  ),
+  CASE WHEN gs <= 10 THEN 0 ELSE 420 END
+)
+FROM active_gen_ctx c
+CROSS JOIN pg_catalog.generate_series(1, 70) AS gs
+WHERE gs <= 10 OR gs >= 61;
+
+CREATE TEMP TABLE active_gen_res AS
+SELECT r.requested_at, r.queued_count
+FROM active_gen_ctx c
+CROSS JOIN LATERAL public.request_org_chart_refresh(c.org_id) AS r;
+
+SELECT ok(
+  (
+    SELECT
+      r.queued_count = 0
+      AND r.requested_at = c.old_req
+      AND os.manual_refresh_requested_at = c.old_req
+    FROM active_gen_ctx c
+    CROSS JOIN active_gen_res r
+    JOIN public.org_stats_refresh_state os ON os.org_id = c.org_id
+  ),
+  'request_org_chart_refresh does not advance manual_refresh_requested_at for due manual jobs during an active generation'
 );
 
 SELECT * FROM finish();

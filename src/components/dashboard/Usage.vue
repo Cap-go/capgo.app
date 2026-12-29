@@ -25,6 +25,7 @@ import {
   isChartDataStale,
   isChartRefreshInProgress,
   isOrgCacheReadyForRefresh,
+  parseDashboardRefreshTimestamp,
   requestAppChartRefresh,
   requestOrgChartRefresh,
   shouldAutoRequestChartRefresh,
@@ -368,9 +369,10 @@ async function pollRefreshState() {
   if (disposed || generation !== refreshScopeGeneration)
     return
 
-  const extendForApp = props.appId
-    ? scopeRefreshTimeoutMs.value > CHART_REFRESH_TIMEOUT_MS && isCurrentScopeRefreshing.value
-    : false
+  const appRequestedMs = props.appId ? parseDashboardRefreshTimestamp(localAppStatsRefreshRequestedAt.value) : null
+  const appUpdatedMs = props.appId ? parseDashboardRefreshTimestamp(localAppStatsUpdatedAt.value) : null
+  const appPending = appRequestedMs !== null && (appUpdatedMs === null || appRequestedMs > appUpdatedMs)
+  const extendForApp = Boolean(props.appId) && scopeRefreshTimeoutMs.value > CHART_REFRESH_TIMEOUT_MS && appPending
   const pollTimeoutMs = props.appId
     ? (extendForApp ? scopeRefreshTimeoutMs.value : CHART_REFRESH_TIMEOUT_MS)
     : scopeRefreshTimeoutMs.value
