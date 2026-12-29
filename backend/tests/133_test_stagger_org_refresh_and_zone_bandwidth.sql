@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(33);
+SELECT plan(34);
 
 SELECT ok(
   (
@@ -1405,6 +1405,79 @@ SELECT ok(
     JOIN private.manual_stat_app_refresh_cursor cur ON cur.id = true
   ),
   'request_org_chart_refresh tracks already-due non-manual cron jobs without duplicating messages or moving the manual cursor'
+);
+
+-- Test 34: an overdue manualOrgRefresh job with 40-minute-old refresh stamps
+-- returns queued_count = 1 and a fresh requested_at without duplicating queue
+-- messages or advancing the global manual cursor.
+DELETE FROM pgmq.q_cron_stat_app;
+CREATE TEMP TABLE overdue_manual_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000142'::uuid AS org_id,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  'com.test.overdue142.app01'::text AS app_id,
+  pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '40 minutes' AS old_stamp,
+  pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp() + INTERVAL '10 seconds') + INTERVAL '10 minutes' AS cursor_target;
+
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = (SELECT cursor_target FROM overdue_manual_ctx),
+    slot_used = 0
+WHERE id = true;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Overdue Manual Org 142', 'overdue142@example.com'
+FROM overdue_manual_ctx;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT org_id, app_id, '', 'Overdue Manual App 1', user_id
+FROM overdue_manual_ctx;
+
+UPDATE public.org_stats_refresh_state os
+SET manual_refresh_requested_at = o.old_stamp
+FROM overdue_manual_ctx o
+WHERE os.org_id = o.org_id;
+
+INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
+SELECT app_id, org_id, old_stamp
+FROM overdue_manual_ctx
+ON CONFLICT (app_id) DO UPDATE
+SET owner_org = EXCLUDED.owner_org,
+    stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at;
+
+SELECT pgmq.send(
+  'cron_stat_app',
+  pg_catalog.jsonb_build_object(
+    'function_name', 'cron_stat_app',
+    'function_type', 'cloudflare',
+    'payload', pg_catalog.jsonb_build_object(
+      'appId', app_id,
+      'orgId', org_id,
+      'todayOnly', false,
+      'manualOrgRefresh', true
+    )
+  ),
+  0
+)
+FROM overdue_manual_ctx;
+
+CREATE TEMP TABLE overdue_manual_result AS
+SELECT res.requested_at, res.queued_count
+FROM overdue_manual_ctx o
+CROSS JOIN LATERAL public.request_org_chart_refresh(o.org_id) AS res;
+
+SELECT ok(
+  (
+    SELECT
+      r.queued_count = 1
+      AND r.requested_at > o.old_stamp + INTERVAL '35 minutes'
+      AND (SELECT pg_catalog.count(*)::int FROM pgmq.q_cron_stat_app q WHERE q.message->'payload'->>'orgId' = o.org_id::text) = 1
+      AND cur.slot_minute = o.cursor_target
+      AND cur.slot_used = 0
+    FROM overdue_manual_ctx o
+    CROSS JOIN overdue_manual_result r
+    JOIN private.manual_stat_app_refresh_cursor cur ON cur.id = true
+  ),
+  'request_org_chart_refresh tracks overdue manual jobs without duplicating messages or moving the manual cursor'
 );
 
 SELECT * FROM finish();

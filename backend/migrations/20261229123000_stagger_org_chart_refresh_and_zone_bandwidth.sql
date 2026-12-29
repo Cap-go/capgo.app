@@ -498,10 +498,9 @@ BEGIN
   END LOOP;
 
   -- Match baseline request_org_chart_refresh: if stale apps already have an
-  -- unread due or in-flight non-manual cron job whose app request stamp is
-  -- missing or past the 5-minute TTL, stamp app/org refresh state so the
-  -- dashboard polls without sending duplicate messages or consuming manual
-  -- cursor slots.
+  -- unread due or in-flight job whose app request stamp is missing or past the
+  -- 5-minute TTL, stamp app/org refresh state so the dashboard polls without
+  -- sending duplicate messages or consuming manual cursor slots.
   WITH stamped_due AS (
     INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
     SELECT a.app_id, a.owner_org, v_request_started_at
@@ -521,7 +520,6 @@ BEGIN
         FROM pgmq.q_cron_stat_app q
         WHERE q.message->'payload'->>'appId' = a.app_id
           AND q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
-          AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
           AND (q.read_ct > 0 OR q.vt <= v_send_start)
       )
     ON CONFLICT (app_id) DO UPDATE

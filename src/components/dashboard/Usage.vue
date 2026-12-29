@@ -368,12 +368,18 @@ async function pollRefreshState() {
   if (disposed || generation !== refreshScopeGeneration)
     return
 
+  const extendForApp = props.appId
+    ? scopeRefreshTimeoutMs.value > CHART_REFRESH_TIMEOUT_MS && isCurrentScopeRefreshing.value
+    : false
+  const pollTimeoutMs = props.appId
+    ? (extendForApp ? scopeRefreshTimeoutMs.value : CHART_REFRESH_TIMEOUT_MS)
+    : scopeRefreshTimeoutMs.value
   const pollRequestAnchor = props.appId
-    ? (scopeRefreshTimeoutMs.value > CHART_REFRESH_TIMEOUT_MS ? localAppStatsRefreshRequestedAt.value : null)
+    ? (extendForApp ? localAppStatsRefreshRequestedAt.value : null)
     : scopeStatsRefreshRequestedAt.value
   const pollDeadlineMs = getChartRefreshPollDeadlineMs(
     refreshPollStartedAt,
-    scopeRefreshTimeoutMs.value,
+    pollTimeoutMs,
     pollRequestAnchor,
   )
   if (Date.now() >= pollDeadlineMs) {

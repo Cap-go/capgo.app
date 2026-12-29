@@ -608,4 +608,37 @@ describe('independent global usage loading', () => {
     await flush()
     expect(mocks.updateDashboard).toHaveBeenCalled()
   })
+
+  it('stops extending app-page polling once the app itself finishes during an org stagger', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.fetchAppState.mockImplementation(async () => ({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: Date.now() >= Date.parse('2026-10-29T12:16:00Z')
+        ? '2026-10-29T12:16:00Z'
+        : '2026-10-29T12:00:00Z',
+    }))
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flush()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    // App settled at minute 1, so polling ends at the normal 5m10s limit rather than waiting until minute 15.
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
 })
