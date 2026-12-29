@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(31);
+SELECT plan(32);
 
 SELECT ok(
   (
@@ -1263,6 +1263,83 @@ SELECT ok(
     JOIN public.org_stats_refresh_state state ON state.org_id = s.small_org
   ),
   'request_org_chart_refresh returns, persists, and preserves global scheduled_until for a small org behind a large org'
+);
+
+-- Test 32: an 8-minute cron job retained ahead of a 10-minute global cursor
+-- keeps its earlier vt, stamps org_stats_refresh_state and returns active
+-- requested_at/scheduled_until without consuming the global manual cursor,
+-- and preserves both values on repeat calls.
+DELETE FROM pgmq.q_cron_stat_app;
+CREATE TEMP TABLE retained_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000140'::uuid AS org_id,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  'com.test.retained140.app01'::text AS app_id,
+  pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp() + INTERVAL '10 seconds') + INTERVAL '10 minutes' AS cursor_target;
+
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = (SELECT cursor_target FROM retained_ctx),
+    slot_used = 0
+WHERE id = true;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Retained Cron Org 140', 'retained140@example.com'
+FROM retained_ctx;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT org_id, app_id, '', 'Retained App 1', user_id
+FROM retained_ctx;
+
+SELECT pgmq.send(
+  'cron_stat_app',
+  pg_catalog.jsonb_build_object(
+    'function_name', 'cron_stat_app',
+    'function_type', 'cloudflare',
+    'payload', pg_catalog.jsonb_build_object('appId', app_id, 'orgId', org_id, 'todayOnly', false)
+  ),
+  480
+)
+FROM retained_ctx;
+
+CREATE TEMP TABLE retained_cron_before AS
+SELECT q.vt
+FROM pgmq.q_cron_stat_app q
+JOIN retained_ctx r ON q.message->'payload'->>'appId' = r.app_id;
+
+CREATE TEMP TABLE retained_first AS
+SELECT res.requested_at, res.scheduled_until, res.queued_count
+FROM retained_ctx r
+CROSS JOIN LATERAL public.request_org_chart_refresh(r.org_id) AS res;
+
+CREATE TEMP TABLE retained_repeat AS
+SELECT res.requested_at, res.scheduled_until, res.queued_count
+FROM retained_ctx r
+CROSS JOIN LATERAL public.request_org_chart_refresh(r.org_id) AS res;
+
+SELECT ok(
+  (
+    SELECT
+      f.queued_count = 1
+      AND f.requested_at IS NOT NULL
+      AND f.scheduled_until = pg_catalog.timezone('UTC', b.vt)
+      AND q.vt = b.vt
+      AND COALESCE((q.message->'payload'->>'retainedCronSlot')::boolean, false) = true
+      AND state.manual_refresh_requested_at = f.requested_at
+      AND state.manual_refresh_scheduled_until = f.scheduled_until
+      AND cur.slot_minute = r.cursor_target
+      AND cur.slot_used = 0
+      AND rep.queued_count = 0
+      AND rep.requested_at = f.requested_at
+      AND rep.scheduled_until = f.scheduled_until
+    FROM retained_ctx r
+    CROSS JOIN retained_cron_before b
+    CROSS JOIN retained_first f
+    CROSS JOIN retained_repeat rep
+    JOIN pgmq.q_cron_stat_app q ON q.message->'payload'->>'appId' = r.app_id
+    JOIN public.org_stats_refresh_state state ON state.org_id = r.org_id
+    JOIN private.manual_stat_app_refresh_cursor cur ON cur.id = true
+  ),
+  'request_org_chart_refresh tracks retained earlier cron jobs without delaying them or consuming manual cursor slots'
 );
 
 SELECT * FROM finish();

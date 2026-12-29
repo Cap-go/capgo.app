@@ -12,7 +12,7 @@ import { useOrganizationStore } from '../src/stores/organization'
 
 const mocks = vi.hoisted(() => {
   const query: Record<string, string> = {}
-  return { refresh: vi.fn(), fetchOrgState: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
+  return { refresh: vi.fn(), fetchOrgState: vi.fn(), requestAppRefresh: vi.fn(), fetchAppState: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
 })
 vi.mock('~/stores/main', () => ({
   useMainStore: defineStore('usage-loading-main', {
@@ -50,7 +50,9 @@ vi.mock('~/stores/dashboardApps', () => ({
 vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
 vi.mock('~/services/dashboardRefresh', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/services/dashboardRefresh')>(),
+  fetchAppChartRefreshState: (appId: string) => mocks.fetchAppState(appId),
   fetchOrgChartRefreshState: (orgId: string) => mocks.fetchOrgState(orgId),
+  requestAppChartRefresh: (appId: string) => mocks.requestAppRefresh(appId),
   requestOrgChartRefresh: (orgId: string) => mocks.refresh(orgId),
 }))
 vi.mock('~/services/console', () => ({ getPlans: () => mocks.plans() }))
@@ -97,7 +99,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function mountUsage(ready = true, planReady = true, appId?: string) {
+function mountUsage(ready = true, planReady = true, appId?: string, appStatsRefreshRequestedAt: string | null = null) {
   const pinia = createPinia()
   const main = useMainStore(pinia)
   if (!planReady)
@@ -107,7 +109,11 @@ function mountUsage(ready = true, planReady = true, appId?: string) {
     main.dashboardOrgId = null
     main.dashboard = []
   }
-  mounted = createApp(Usage, { appId, appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null })
+  mounted = createApp(Usage, {
+    appId,
+    appStatsRefreshRequestedAt,
+    appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null,
+  })
   mounted.use(pinia)
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: {} } }))
   mounted.component('BundleUploadsCard', { props: ['reloadTrigger'], template: '<div data-test="independent-uploads" :data-reload="reloadTrigger" />' })
@@ -534,6 +540,35 @@ describe('independent global usage loading', () => {
     expect(mocks.updateDashboard).not.toHaveBeenCalled()
 
     await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('keeps app pages polling until org stats catch up when opened mid-wait', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.fetchAppState.mockResolvedValue({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:20:00Z',
+    })
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: Date.now() >= Date.parse('2026-10-29T12:20:30Z')
+        ? '2026-10-29T12:20:30Z'
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    // Open app page 3 minutes after request; org cache catches up at 12:20:30Z (past requestedAt + 310s).
+    vi.setSystemTime(new Date('2026-10-29T12:18:00Z'))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(20_000)
     await flush()
     expect(mocks.updateDashboard).toHaveBeenCalled()
   })

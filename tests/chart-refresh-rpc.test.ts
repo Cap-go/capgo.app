@@ -960,6 +960,99 @@ describe('chart refresh RPCs', () => {
     expect(secondResponse?.queued_count).toBe(0)
   })
 
+  it('request_org_chart_refresh tracks a retained earlier cron job without delaying it or moving the cursor', async () => {
+    const retainedOrg = randomUUID()
+    const retainedApp = `com.chart.refresh.retained.${randomUUID().slice(0, 8)}`
+    await getSupabaseClient().from('orgs').insert({
+      created_by: USER_ID,
+      id: retainedOrg,
+      management_email: USER_EMAIL,
+      name: `Retained Cron ${retainedOrg}`,
+      updated_at: new Date().toISOString(),
+    }).throwOnError()
+    await getSupabaseClient().from('org_users').insert({
+      org_id: retainedOrg,
+      user_id: USER_ID,
+      rbac_role_name: 'org_super_admin',
+    }).throwOnError()
+
+    try {
+      await getSupabaseClient().from('apps').insert({
+        app_id: retainedApp,
+        created_at: new Date().toISOString(),
+        icon_url: '',
+        last_version: '1.0.0',
+        name: retainedApp,
+        owner_org: retainedOrg,
+        updated_at: new Date().toISOString(),
+        user_id: USER_ID,
+      }).throwOnError()
+
+      const [{ cursor_target: cursorTarget }] = await executeSQL<{ cursor_target: string }>(
+        `UPDATE private.manual_stat_app_refresh_cursor
+         SET slot_minute = pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp() + INTERVAL '10 seconds') + INTERVAL '10 minutes',
+             slot_used = 0
+         WHERE id = true
+         RETURNING slot_minute::text AS cursor_target`,
+      )
+      await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [retainedOrg])
+      await getSupabaseClient().rpc('queue_cron_stat_app_for_app', {
+        p_app_id: retainedApp,
+        p_delay_seconds: 480,
+        p_org_id: retainedOrg,
+      }).throwOnError()
+
+      const [beforeRow] = await executeSQL<{ vt_utc: string }>(
+        `SELECT pg_catalog.timezone('UTC', vt)::text AS vt_utc
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'appId' = $1`,
+        [retainedApp],
+      )
+
+      const { data: first, error: firstError } = await authorizedClient
+        .rpc('request_org_chart_refresh', { org_id: retainedOrg })
+        .single()
+      expect(firstError).toBeNull()
+      expect(first?.queued_count).toBe(1)
+      expect(first?.requested_at).toBeTruthy()
+      expect(first?.scheduled_until).toBeTruthy()
+
+      const [afterRow] = await executeSQL<{ vt_utc: string, retained: boolean }>(
+        `SELECT
+           pg_catalog.timezone('UTC', vt)::text AS vt_utc,
+           COALESCE((message->'payload'->>'retainedCronSlot')::boolean, false) AS retained
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'appId' = $1`,
+        [retainedApp],
+      )
+      expect(afterRow?.vt_utc).toBe(beforeRow?.vt_utc)
+      expect(afterRow?.retained).toBe(true)
+      expect(Date.parse(`${first?.scheduled_until}Z`)).toBe(Date.parse(`${beforeRow?.vt_utc}Z`))
+
+      const { data: state, error: stateError } = await authorizedClient
+        .rpc('get_org_stats_refresh_state', { p_org_id: retainedOrg })
+        .single()
+      expect(stateError).toBeNull()
+      expect(state?.stats_refresh_scheduled_until).toBe(first?.scheduled_until)
+
+      const [cursorAfter] = await executeSQL<{ slot_minute: string, slot_used: number }>(
+        `SELECT slot_minute::text AS slot_minute, slot_used
+         FROM private.manual_stat_app_refresh_cursor
+         WHERE id = true`,
+      )
+      expect(cursorAfter).toEqual({ slot_minute: cursorTarget, slot_used: 0 })
+    }
+    finally {
+      await clearCronStatAppMessages([retainedApp])
+      await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE owner_org = $1`, [retainedOrg])
+      await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [retainedOrg])
+      await getSupabaseClient().from('audit_logs').delete().eq('org_id', retainedOrg)
+      await getSupabaseClient().from('apps').delete().eq('owner_org', retainedOrg)
+      await getSupabaseClient().from('org_users').delete().eq('org_id', retainedOrg)
+      await getSupabaseClient().from('orgs').delete().eq('id', retainedOrg)
+    }
+  })
+
   it('returns org refresh state only to callers with org.read access', async () => {
     const updatedAt = new Date(Date.now() - 60_000).toISOString()
     const requestedAt = new Date().toISOString()

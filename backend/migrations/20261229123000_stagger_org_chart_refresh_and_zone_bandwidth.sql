@@ -80,9 +80,11 @@ DECLARE
   v_pending_manual_since timestamp without time zone;
   v_generation_started_at timestamp without time zone;
   v_max_generation_age interval;
-  v_last_slot_target_vt timestamp with time zone;
+  v_max_effective_vt timestamp with time zone;
   v_existing_org_max_vt timestamp with time zone;
   v_new_scheduled_until timestamp without time zone;
+  v_promoted_moved_count integer := 0;
+  v_promoted_max_vt timestamp with time zone;
   v_send_start timestamp with time zone;
   v_base_minute timestamp with time zone;
   v_unread_manual_count integer := 0;
@@ -229,7 +231,8 @@ BEGIN
     pg_catalog.max(q.vt) FILTER (WHERE q.read_ct = 0 AND q.vt > v_send_start)
   INTO v_unread_manual_count, v_max_parked_manual_vt
   FROM pgmq.q_cron_stat_app q
-  WHERE COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
+  WHERE COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+    AND COALESCE((q.message->'payload'->>'retainedCronSlot')::boolean, false) = false;
 
   v_unread_manual_start := v_base_minute + pg_catalog.make_interval(mins => v_unread_manual_count / v_per_minute);
   v_unread_manual_rem := v_unread_manual_count % v_per_minute;
@@ -247,6 +250,7 @@ BEGIN
     INTO v_tail_slot_count
     FROM pgmq.q_cron_stat_app q
     WHERE COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+      AND COALESCE((q.message->'payload'->>'retainedCronSlot')::boolean, false) = false
       AND q.read_ct = 0
       AND q.vt > v_send_start
       AND pg_catalog.date_trunc('minute', q.vt + INTERVAL '10 seconds') = v_tail_minute;
@@ -406,26 +410,23 @@ BEGIN
         v_queued_app_ids := v_queued_app_ids || v_enqueued_app_ids;
         v_queued_count := v_queued_count + pg_catalog.cardinality(v_enqueued_app_ids);
         v_slot_added := v_slot_added + pg_catalog.cardinality(v_enqueued_app_ids);
+        v_max_effective_vt := GREATEST(
+          COALESCE(v_max_effective_vt, v_slot_target_vt),
+          v_slot_target_vt
+        );
       END IF;
     END IF;
 
     IF v_slot.promote_app_ids IS NOT NULL THEN
-      WITH promoted AS (
-        UPDATE pgmq.q_cron_stat_app queued_job
-        SET vt = v_slot_target_vt,
-            message = pg_catalog.jsonb_set(
-              queued_job.message,
-              ARRAY['payload'],
-              COALESCE(queued_job.message->'payload', '{}'::jsonb) || pg_catalog.jsonb_build_object(
-                'manualOrgRefresh', true,
-                'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US')
-              ),
-              true
-            )
+      WITH candidates_to_promote AS (
+        SELECT
+          queued_job.msg_id,
+          queued_job.vt AS old_vt
+        FROM pgmq.q_cron_stat_app queued_job
         WHERE queued_job.message->'payload'->>'appId' = ANY(v_slot.promote_app_ids)
           AND queued_job.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
           AND queued_job.read_ct = 0
-          AND queued_job.vt > v_slot_target_vt
+          AND queued_job.vt > v_send_start
           AND COALESCE((queued_job.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
           AND EXISTS (
             SELECT 1
@@ -433,11 +434,34 @@ BEGIN
             WHERE a.app_id = (queued_job.message->'payload'->>'appId')
               AND a.owner_org = request_org_chart_refresh.org_id
           )
-        RETURNING (queued_job.message->'payload'->>'appId')::character varying AS app_id
+      ),
+      promoted AS (
+        UPDATE pgmq.q_cron_stat_app queued_job
+        SET vt = LEAST(queued_job.vt, v_slot_target_vt),
+            message = pg_catalog.jsonb_set(
+              queued_job.message,
+              ARRAY['payload'],
+              COALESCE(queued_job.message->'payload', '{}'::jsonb) || pg_catalog.jsonb_build_object(
+                'manualOrgRefresh', true,
+                'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US'),
+                'retainedCronSlot', (c.old_vt <= v_slot_target_vt)
+              ),
+              true
+            )
+        FROM candidates_to_promote c
+        WHERE queued_job.msg_id = c.msg_id
+        RETURNING
+          (queued_job.message->'payload'->>'appId')::character varying AS app_id,
+          (c.old_vt > v_slot_target_vt) AS moved_to_slot,
+          queued_job.vt AS effective_vt
       ),
       distinct_promoted AS (
-        SELECT DISTINCT promoted.app_id
+        SELECT
+          promoted.app_id,
+          pg_catalog.bool_or(promoted.moved_to_slot) AS moved_to_slot,
+          pg_catalog.max(promoted.effective_vt) AS effective_vt
         FROM promoted
+        GROUP BY promoted.app_id
       ),
       stamped AS (
         INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
@@ -451,14 +475,22 @@ BEGIN
             stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at
         RETURNING app_id
       )
-      SELECT pg_catalog.array_agg(stamped.app_id ORDER BY stamped.app_id)
-      INTO v_promoted_app_ids
-      FROM stamped;
+      SELECT
+        pg_catalog.array_agg(stamped.app_id ORDER BY stamped.app_id),
+        pg_catalog.count(*) FILTER (WHERE dp.moved_to_slot)::integer,
+        pg_catalog.max(dp.effective_vt)
+      INTO v_promoted_app_ids, v_promoted_moved_count, v_promoted_max_vt
+      FROM stamped
+      JOIN distinct_promoted dp ON dp.app_id = stamped.app_id;
 
       IF v_promoted_app_ids IS NOT NULL THEN
         v_queued_app_ids := v_queued_app_ids || v_promoted_app_ids;
         v_queued_count := v_queued_count + pg_catalog.cardinality(v_promoted_app_ids);
-        v_slot_added := v_slot_added + pg_catalog.cardinality(v_promoted_app_ids);
+        v_slot_added := v_slot_added + COALESCE(v_promoted_moved_count, 0);
+        v_max_effective_vt := GREATEST(
+          COALESCE(v_max_effective_vt, v_promoted_max_vt),
+          v_promoted_max_vt
+        );
       END IF;
     END IF;
 
@@ -469,7 +501,6 @@ BEGIN
       v_slot_cursor_used := v_slot_cursor_used % v_per_minute;
       v_last_cursor_minute := v_slot_cursor_minute;
       v_last_cursor_used := v_slot_cursor_used;
-      v_last_slot_target_vt := v_slot_target_vt;
     END IF;
   END LOOP;
 
@@ -489,7 +520,7 @@ BEGIN
     END IF;
     v_new_scheduled_until := pg_catalog.timezone(
       'UTC',
-      GREATEST(COALESCE(v_existing_org_max_vt, v_last_slot_target_vt), v_last_slot_target_vt)
+      GREATEST(COALESCE(v_existing_org_max_vt, v_max_effective_vt), v_max_effective_vt)
     );
     UPDATE public.org_stats_refresh_state state
     SET manual_refresh_requested_at = GREATEST(

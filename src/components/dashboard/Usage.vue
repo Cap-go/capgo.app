@@ -366,7 +366,7 @@ async function pollRefreshState() {
   const pollDeadlineMs = getChartRefreshPollDeadlineMs(
     refreshPollStartedAt,
     scopeRefreshTimeoutMs.value,
-    scopeStatsRefreshRequestedAt.value,
+    props.appId ? null : scopeStatsRefreshRequestedAt.value,
   )
   if (Date.now() >= pollDeadlineMs) {
     const refreshAppCatalog = refreshAppCatalogAfterPoll
