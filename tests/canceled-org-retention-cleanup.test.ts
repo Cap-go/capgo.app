@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { executeSQL } from './test-utils.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { executeSQL, POSTGRES_URL } from './test-utils.ts'
 
 const USER_ID = '6aa76066-55ef-4238-ade6-0b32334a4097'
 const PRODUCT_ID = 'prod_LQIregjtNduh4q'
@@ -11,12 +12,12 @@ interface RetentionFixture {
   orgId: string
 }
 
-async function createCanceledOrg(canceledDaysAgo: number, appCreatedDaysAgo: number): Promise<RetentionFixture> {
+async function createCanceledOrg(canceledDaysAgo: number, appCreatedDaysAgo: number, orgIdPrefix?: string): Promise<RetentionFixture> {
   const suffix = randomUUID().replace(/-/g, '')
   const fixture = {
     appId: `com.test.retention.${suffix.slice(0, 12)}`,
     customerId: `cus_retention_${suffix.slice(0, 16)}`,
-    orgId: randomUUID(),
+    orgId: orgIdPrefix ? `${orgIdPrefix}${randomUUID().slice(8)}` : randomUUID(),
   }
   await executeSQL(
     `INSERT INTO public.stripe_info (
@@ -30,7 +31,7 @@ async function createCanceledOrg(canceledDaysAgo: number, appCreatedDaysAgo: num
   )
   await executeSQL(
     `INSERT INTO public.orgs (id, created_by, name, management_email, customer_id, has_usage_credits)
-     VALUES ($1::uuid, $2::uuid, 'Retention Test Org', 'retention@example.com', $3, false)`,
+     VALUES ($1::uuid, $2::uuid, 'Retention Test Org ' || $3, 'retention@example.com', $3, false)`,
     [fixture.orgId, USER_ID, fixture.customerId],
   )
   await executeSQL(
@@ -79,6 +80,58 @@ async function appWarningMeetsLeadTime(orgId: string) {
 async function appExists(appId: string) {
   const rows = await executeSQL<{ app_id: string }>('SELECT app_id FROM public.apps WHERE app_id = $1', [appId])
   return rows.length === 1
+}
+
+async function insertAuditLogs(orgId: string, count: number, sameTimestamp = false) {
+  await executeSQL(
+    `INSERT INTO public.audit_logs (created_at, table_name, record_id, operation, org_id)
+     SELECT now() - interval '2 days' + CASE WHEN $3 THEN interval '0' ELSE make_interval(secs => g) END,
+            'retention_cleanup_test', g::text, 'UPDATE', $1::uuid
+     FROM generate_series(1, $2::int) AS g`,
+    [orgId, count, sameTimestamp],
+  )
+}
+
+async function remainingAuditLogs(orgId: string) {
+  const rows = await executeSQL<{ record_id: string }>(
+    `SELECT record_id FROM public.audit_logs
+     WHERE org_id = $1::uuid AND table_name = 'retention_cleanup_test'
+     ORDER BY created_at, id`,
+    [orgId],
+  )
+  return rows.map(row => Number(row.record_id))
+}
+
+async function deleteAuditLogs(orgId: string) {
+  await executeSQL('DELETE FROM public.audit_logs WHERE org_id = $1::uuid', [orgId])
+}
+
+async function withClients<T>(run: (cleanup: Client, blocker: Client) => Promise<T>) {
+  const cleanup = new Client({ connectionString: POSTGRES_URL })
+  const blocker = new Client({ connectionString: POSTGRES_URL })
+  await Promise.all([cleanup.connect(), blocker.connect()])
+  try {
+    return await run(cleanup, blocker)
+  }
+  finally {
+    await Promise.all([cleanup.end(), blocker.end()])
+  }
+}
+
+async function waitUntilBlockedBy(blocker: Client, pid: number) {
+  await expect.poll(async () => {
+    const { rows } = await blocker.query<{ blocked: boolean }>(
+      'SELECT pg_backend_pid() = ANY (pg_blocking_pids($1)) AS blocked',
+      [pid],
+    )
+    return rows[0]!.blocked
+  }, { timeout: 4000, interval: 50 }).toBe(true)
+}
+
+function runAuditCleanup(client: Client, maxBatches: number, batchSize: number) {
+  return client
+    .query<{ deleted: string }>('SELECT public.cleanup_audit_logs_for_long_canceled_orgs($1, $2) AS deleted', [maxBatches, batchSize])
+    .then(result => Number(result.rows[0]!.deleted))
 }
 
 describe('canceled org retention cleanup', () => {
@@ -143,6 +196,105 @@ describe('canceled org retention cleanup', () => {
       expect(archived).toHaveLength(1)
     }
     finally {
+      await cleanupFixture(fixture)
+    }
+  })
+
+  it('deletes audit logs oldest first across batches, orgs and equal timestamps', async () => {
+    const first = await createCanceledOrg(200, 300, '00000000')
+    const second = await createCanceledOrg(200, 300, '00000001')
+    const recent = await createCanceledOrg(30, 300, '00000002')
+    try {
+      await Promise.all([first, second, recent].map(({ orgId }) => deleteAuditLogs(orgId)))
+      await insertAuditLogs(first.orgId, 7, true)
+      await insertAuditLogs(second.orgId, 5)
+      await insertAuditLogs(recent.orgId, 3)
+
+      await withClients(async (cleanup) => {
+        // Two batches of 4: all of the first org, then the oldest row of the second.
+        expect(await runAuditCleanup(cleanup, 2, 4)).toBe(8)
+        expect(await remainingAuditLogs(first.orgId)).toEqual([])
+        expect(await remainingAuditLogs(second.orgId)).toEqual([2, 3, 4, 5])
+
+        await runAuditCleanup(cleanup, 1000000, 3)
+        expect(await remainingAuditLogs(second.orgId)).toEqual([])
+        expect(await remainingAuditLogs(recent.orgId)).toEqual([1, 2, 3])
+      })
+    }
+    finally {
+      await Promise.all([first, second, recent].map(({ orgId }) => deleteAuditLogs(orgId)))
+      await cleanupFixture(first)
+      await cleanupFixture(second)
+      await cleanupFixture(recent)
+    }
+  })
+
+  it('keeps the audit logs of orgs that resubscribe while the cleanup runs', async () => {
+    const current = await createCanceledOrg(200, 300, '00000000')
+    const later = await createCanceledOrg(200, 300, '00000001')
+    const canceled = await createCanceledOrg(200, 300, '00000002')
+    try {
+      await Promise.all([current, later, canceled].map(({ orgId }) => deleteAuditLogs(orgId)))
+      await insertAuditLogs(current.orgId, 6)
+      await insertAuditLogs(later.orgId, 3)
+      await insertAuditLogs(canceled.orgId, 3)
+
+      await withClients(async (cleanup, blocker) => {
+        // Hold the second batch, so the org list is already computed.
+        await blocker.query('BEGIN')
+        await blocker.query(
+          `SELECT 1 FROM public.audit_logs
+           WHERE org_id = $1::uuid AND table_name = 'retention_cleanup_test' AND record_id = '3' FOR UPDATE`,
+          [current.orgId],
+        )
+        const { rows } = await cleanup.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+        const run = runAuditCleanup(cleanup, 1000000, 2)
+        try {
+          await waitUntilBlockedBy(blocker, rows[0]!.pid)
+          await executeSQL(
+            `UPDATE public.stripe_info SET status = 'succeeded', canceled_at = NULL WHERE customer_id = ANY ($1)`,
+            [[current.customerId, later.customerId]],
+          )
+        }
+        finally {
+          await blocker.query('COMMIT')
+          await run
+        }
+      })
+
+      // The batch already running finishes; every later one sees the resubscription.
+      expect(await remainingAuditLogs(current.orgId)).toEqual([5, 6])
+      expect(await remainingAuditLogs(later.orgId)).toEqual([1, 2, 3])
+      expect(await remainingAuditLogs(canceled.orgId)).toEqual([])
+    }
+    finally {
+      await Promise.all([current, later, canceled].map(({ orgId }) => deleteAuditLogs(orgId)))
+      await cleanupFixture(current)
+      await cleanupFixture(later)
+      await cleanupFixture(canceled)
+    }
+  })
+
+  it('stops on a lock timeout, keeps the finished batches and returns their count', async () => {
+    const fixture = await createCanceledOrg(200, 300, '00000000')
+    try {
+      await deleteAuditLogs(fixture.orgId)
+      await insertAuditLogs(fixture.orgId, 6)
+
+      await withClients(async (cleanup, blocker) => {
+        await blocker.query('BEGIN')
+        await blocker.query(
+          `SELECT 1 FROM public.audit_logs
+           WHERE org_id = $1::uuid AND table_name = 'retention_cleanup_test' AND record_id = '5' FOR UPDATE`,
+          [fixture.orgId],
+        )
+        expect(await runAuditCleanup(cleanup, 1000000, 2)).toBe(4)
+        await blocker.query('ROLLBACK')
+      })
+      expect(await remainingAuditLogs(fixture.orgId)).toEqual([5, 6])
+    }
+    finally {
+      await deleteAuditLogs(fixture.orgId)
       await cleanupFixture(fixture)
     }
   })
