@@ -1,18 +1,18 @@
 import { createHmac } from 'node:crypto'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fanOutDiscordAndAgentAlert } from '../backend/functions/_backend/plugin_runtime/utils/alert_webhook.ts'
+import { buildAlertFingerprint, fanOutDiscordAndAgentAlert } from '../backend/functions/_backend/plugin_runtime/utils/alert_webhook.ts'
 
 const hub = 'https://bot-hub.capgo.app/in/generic/'
 const direct = 'https://agent.example.com/webhook'
 const accepted = { ok: true, queued_subscribers: ['t3-capgo-alerts'] }
 const send = vi.fn<typeof fetch>()
 
-function alert(notifyAgent = true) {
+function alert(notifyAgent = true, fingerprint = 'test-alert', requestId = 'req-1') {
   const app = new Hono()
   app.get('/', async (c) => {
     await fanOutDiscordAndAgentAlert(c, { content: 'token=private-value' }, {
-      notifyAgent, agentContext: { requestId: 'req-1', fingerprint: 'test-alert' },
+      notifyAgent, agentContext: { requestId, fingerprint },
     })
     return c.text('ok')
   })
@@ -54,6 +54,24 @@ describe('Bot Hub alert routing', () => {
     const fallback = send.mock.calls.find(([url]) => url === direct)![1]!
     expect(fallback.body).toBe(body)
     expect(fallback.headers).toMatchObject({ Authorization: 'Bearer direct-test' })
+  })
+
+  it('delivers truncated Unicode to the hub without changing the signed payload', async () => {
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', '')
+    const prefix = 'x'.repeat(119)
+    const fingerprint = buildAlertFingerprint([prefix + '🚨'])
+    expect(fingerprint).toBe(prefix + '\uD83D')
+    await alert(true, fingerprint)
+    expect(send).toHaveBeenCalledOnce()
+    const options = send.mock.calls[0][1]!
+    expect(options.headers).toMatchObject({ 'X-Delivery-Id': `capgo-alert:req-1:${prefix}%EF%BF%BD` })
+    expect(JSON.parse(String(options.body)).fingerprint).toBe(fingerprint)
+  })
+
+  it('preserves complete emoji and replaces an isolated low surrogate in the request ID', async () => {
+    await alert(true, '🚨', 'req-\uDC00')
+    expect(send.mock.calls.map(([url]) => url)).toEqual([hub])
+    expect(send.mock.calls[0][1]!.headers).toMatchObject({ 'X-Delivery-Id': 'capgo-alert:req-%EF%BF%BD:%F0%9F%9A%A8' })
   })
 
   it.each([accepted, { ...accepted, duplicate: true }])('accepts a named durable acknowledgment %o', async (ack) => {

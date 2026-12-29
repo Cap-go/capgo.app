@@ -336,7 +336,7 @@ async function queueHubAlert(c: Context, payload: AlertAgentPayload, secret: str
         'Content-Type': 'application/json',
         'X-Event-Type': 'capgo.alert',
         'X-Hub-Signature-256': await signAlertPayload(body, secret),
-        'X-Delivery-Id': `capgo-alert:${encodeURIComponent(requestId)}:${encodeURIComponent(payload.fingerprint)}`,
+        'X-Delivery-Id': `capgo-alert:${encodeURIComponent(requestId.toWellFormed())}:${encodeURIComponent(payload.fingerprint.toWellFormed())}`,
       },
       body,
       signal: controller.signal,
