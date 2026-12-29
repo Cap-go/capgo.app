@@ -257,12 +257,12 @@ export async function sendQueueHealthAlertWebhook(
     })
 
     if (!response.ok) {
-      await response.text().catch(() => {})
+      await response.text().catch(() => '')
       cloudlogErr({ requestId: c.get('requestId'), message: 'Queue health alert webhook failed', status: response.status })
       return false
     }
 
-    await response.body?.cancel().catch(() => {})
+    await response.body?.cancel().catch(() => undefined)
     return true
   }
   catch (error) {
@@ -278,7 +278,7 @@ export async function dispatchQueueHealthWebhook(
   c: Context,
   payload: QueueHealthWebhookPayload,
 ): Promise<void> {
-  const work = sendQueueHealthAlertWebhook(c, payload).then(() => {})
+  const work = sendQueueHealthAlertWebhook(c, payload)
   try {
     c.executionCtx.waitUntil(work)
   }

@@ -442,15 +442,17 @@ app.get('/', async (c) => {
 
   const thresholds = defaultThresholds()
   const checkedAt = new Date().toISOString()
-  const pgClient = await getPgClient(c, false)
+  let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
 
   try {
-    const queueNames = await listQueues(pgClient)
-    const intervalMap = await loadQueueIntervals(pgClient)
+    const client = await getPgClient(c, false)
+    pgClient = client
+    const queueNames = await listQueues(client)
+    const intervalMap = await loadQueueIntervals(client)
 
     const metricsList = await Promise.all(
       queueNames.map(queueName => fetchQueueMetrics(
-        pgClient,
+        client,
         queueName,
         intervalMap.get(queueName) ?? null,
         thresholds,
@@ -536,6 +538,7 @@ app.get('/', async (c) => {
     }, 500)
   }
   finally {
-    await closeClient(c, pgClient)
+    if (pgClient)
+      await closeClient(c, pgClient)
   }
 })
