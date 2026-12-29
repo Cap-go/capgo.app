@@ -1,4 +1,4 @@
-// Written by `reylo generate typescript` from supabase/functions/_backend/utils/shared_queries/billing: edit the queries and run it again, never this file.
+// Written by `reylo generate typescript` from backend/functions/_backend/utils/shared_queries/billing: edit the queries and run it again, never this file.
 import * as reylo from "reylo/module";
 import type { Json, Query, QueryColumns } from "reylo";
 
@@ -11,7 +11,7 @@ export const deleteStripeInfoByCustomerId = /*#__PURE__*/ reylo.definePostgresQu
   marks: [[51,53]],
   inputs: {"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/shared_queries/billing/delete_stripe_info_by_customer_id.sql",
+  source: "backend/functions/_backend/utils/shared_queries/billing/delete_stripe_info_by_customer_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteStripeInfoByCustomerId.Params, deleteStripeInfoByCustomerId.Row, "none", "postgres", deleteStripeInfoByCustomerId.QueryError> & QueryColumns<deleteStripeInfoByCustomerId.Row> & {
   readonly source: string;
@@ -37,7 +37,7 @@ export const orgsBilling = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "id": v[0], "name": v[1], "created_by": v[2], "created_at": v[3], "management_email": v[4], "customer_id": v[5], "has_usage_credits": v[6], "auto_top_up_enabled": v[7], "auto_top_up_threshold": v[8], "auto_top_up_monthly_limit": v[9], "auto_top_up_last_attempt_at": v[10], "stats_updated_at": v[11], "last_stats_updated_at": v[12], "stats_refresh_requested_at": v[13], "enforcing_2fa": v[14], "enforce_hashed_api_keys": v[15], "require_apikey_expiration": v[16], "max_apikey_expiration_days": v[17], "enforce_encrypted_bundles": v[18], "password_policy_config": v[19] }),
   key: ["id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/shared_queries/billing/orgs_billing.sql",
+  source: "backend/functions/_backend/utils/shared_queries/billing/orgs_billing.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<orgsBilling.Params, orgsBilling.Row, "many", "postgres", orgsBilling.QueryError> & QueryColumns<orgsBilling.Row> & {
   readonly source: string;
@@ -90,12 +90,12 @@ export const orgsFull = /*#__PURE__*/ reylo.definePostgresQuery({
   order: [],
   marks: [],
   inputs: {},
-  columns: [["id","text"],["created_by","text"],["created_at","timestamptz"],["updated_at","timestamptz"],["logo","text"],["name","text"],["management_email","text"],["customer_id","text"],["stats_updated_at","timestamp"],["last_stats_updated_at","timestamp"],["enforcing_2fa","bool"],["email_preferences","json"],["password_policy_config","json"],["enforce_hashed_api_keys","bool"],["require_apikey_expiration","bool"],["max_apikey_expiration_days","int"],["enforce_encrypted_bundles","bool"],["required_encryption_key","text"],["has_usage_credits","bool"],["website","text"],["stats_refresh_requested_at","timestamp"],["onboarding","json"],["auto_top_up_enabled","bool"],["auto_top_up_threshold","decimal"],["auto_top_up_last_attempt_at","timestamptz"],["support_channel_type","text"],["support_channel_url","text"],["support_channel_set_at","timestamptz"],["auto_top_up_monthly_limit","decimal"],["signup_plugin","text"],["default_channels_enabled","bool"],["created_via_apikey_rbac_id","text"]],
+  columns: [["id","text"],["created_by","text"],["created_at","timestamptz"],["updated_at","timestamptz"],["logo","text"],["name","text"],["management_email","text"],["customer_id","text"],["stats_updated_at","timestamp"],["last_stats_updated_at","timestamp"],["enforcing_2fa","bool"],["email_preferences","json"],["password_policy_config","json"],["enforce_hashed_api_keys","bool"],["require_apikey_expiration","bool"],["max_apikey_expiration_days","int"],["enforce_encrypted_bundles","bool"],["required_encryption_key","text"],["has_usage_credits","bool"],["website","text"],["stats_refresh_requested_at","timestamp"],["onboarding","json"],["auto_top_up_enabled","bool"],["auto_top_up_threshold","decimal"],["auto_top_up_last_attempt_at","timestamptz"],["support_channel_type","text"],["support_channel_url","text"],["support_channel_set_at","timestamptz"],["auto_top_up_monthly_limit","decimal"],["signup_plugin","text"],["default_channels_enabled","bool"]],
   readers: { bool: reylo.readBool, int: reylo.readNumber, json: reylo.readJson, timestamp: reylo.readTimestamp, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "created_by": v[1], "created_at": v[2], "updated_at": v[3], "logo": v[4], "name": v[5], "management_email": v[6], "customer_id": v[7], "stats_updated_at": v[8], "last_stats_updated_at": v[9], "enforcing_2fa": v[10], "email_preferences": v[11], "password_policy_config": v[12], "enforce_hashed_api_keys": v[13], "require_apikey_expiration": v[14], "max_apikey_expiration_days": v[15], "enforce_encrypted_bundles": v[16], "required_encryption_key": v[17], "has_usage_credits": v[18], "website": v[19], "stats_refresh_requested_at": v[20], "onboarding": v[21], "auto_top_up_enabled": v[22], "auto_top_up_threshold": v[23], "auto_top_up_last_attempt_at": v[24], "support_channel_type": v[25], "support_channel_url": v[26], "support_channel_set_at": v[27], "auto_top_up_monthly_limit": v[28], "signup_plugin": v[29], "default_channels_enabled": v[30], "created_via_apikey_rbac_id": v[31] }),
+  row: (v) => ({ "id": v[0], "created_by": v[1], "created_at": v[2], "updated_at": v[3], "logo": v[4], "name": v[5], "management_email": v[6], "customer_id": v[7], "stats_updated_at": v[8], "last_stats_updated_at": v[9], "enforcing_2fa": v[10], "email_preferences": v[11], "password_policy_config": v[12], "enforce_hashed_api_keys": v[13], "require_apikey_expiration": v[14], "max_apikey_expiration_days": v[15], "enforce_encrypted_bundles": v[16], "required_encryption_key": v[17], "has_usage_credits": v[18], "website": v[19], "stats_refresh_requested_at": v[20], "onboarding": v[21], "auto_top_up_enabled": v[22], "auto_top_up_threshold": v[23], "auto_top_up_last_attempt_at": v[24], "support_channel_type": v[25], "support_channel_url": v[26], "support_channel_set_at": v[27], "auto_top_up_monthly_limit": v[28], "signup_plugin": v[29], "default_channels_enabled": v[30] }),
   key: ["id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/shared_queries/billing/orgs_full.sql",
+  source: "backend/functions/_backend/utils/shared_queries/billing/orgs_full.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<orgsFull.Params, orgsFull.Row, "many", "postgres", orgsFull.QueryError> & QueryColumns<orgsFull.Row> & {
   readonly source: string;
@@ -154,11 +154,9 @@ export declare namespace orgsFull {
     signup_plugin: string | null;
     /** When true, apps created in this org get a default production channel. On for every org created through POST /organization and every org that existed when default channels were extended to all orgs. */
     default_channels_enabled: boolean;
-    /** When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability. */
-    created_via_apikey_rbac_id: string | null;
   };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "logo"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "management_email"; decode(value: string): string }, { readonly name: "customer_id"; decode(value: string): string }, { readonly name: "stats_updated_at"; decode(value: string): string }, { readonly name: "last_stats_updated_at"; decode(value: string): string }, { readonly name: "enforcing_2fa"; decode(value: string): boolean }, { readonly name: "email_preferences"; decode(value: string): Json }, { readonly name: "password_policy_config"; decode(value: string): Record<string, Json> }, { readonly name: "enforce_hashed_api_keys"; decode(value: string): boolean }, { readonly name: "require_apikey_expiration"; decode(value: string): boolean }, { readonly name: "max_apikey_expiration_days"; decode(value: string): number }, { readonly name: "enforce_encrypted_bundles"; decode(value: string): boolean }, { readonly name: "required_encryption_key"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "website"; decode(value: string): string }, { readonly name: "stats_refresh_requested_at"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "auto_top_up_enabled"; decode(value: string): boolean }, { readonly name: "auto_top_up_threshold"; decode(value: string): string }, { readonly name: "auto_top_up_last_attempt_at"; decode(value: string): string }, { readonly name: "support_channel_type"; decode(value: string): "slack" | "discord" | "teams" }, { readonly name: "support_channel_url"; decode(value: string): string }, { readonly name: "support_channel_set_at"; decode(value: string): string }, { readonly name: "auto_top_up_monthly_limit"; decode(value: string): string }, { readonly name: "signup_plugin"; decode(value: string): string }, { readonly name: "default_channels_enabled"; decode(value: string): boolean }, { readonly name: "created_via_apikey_rbac_id"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "logo"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "management_email"; decode(value: string): string }, { readonly name: "customer_id"; decode(value: string): string }, { readonly name: "stats_updated_at"; decode(value: string): string }, { readonly name: "last_stats_updated_at"; decode(value: string): string }, { readonly name: "enforcing_2fa"; decode(value: string): boolean }, { readonly name: "email_preferences"; decode(value: string): Json }, { readonly name: "password_policy_config"; decode(value: string): Record<string, Json> }, { readonly name: "enforce_hashed_api_keys"; decode(value: string): boolean }, { readonly name: "require_apikey_expiration"; decode(value: string): boolean }, { readonly name: "max_apikey_expiration_days"; decode(value: string): number }, { readonly name: "enforce_encrypted_bundles"; decode(value: string): boolean }, { readonly name: "required_encryption_key"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "website"; decode(value: string): string }, { readonly name: "stats_refresh_requested_at"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "auto_top_up_enabled"; decode(value: string): boolean }, { readonly name: "auto_top_up_threshold"; decode(value: string): string }, { readonly name: "auto_top_up_last_attempt_at"; decode(value: string): string }, { readonly name: "support_channel_type"; decode(value: string): "slack" | "discord" | "teams" }, { readonly name: "support_channel_url"; decode(value: string): string }, { readonly name: "support_channel_set_at"; decode(value: string): string }, { readonly name: "auto_top_up_monthly_limit"; decode(value: string): string }, { readonly name: "signup_plugin"; decode(value: string): string }, { readonly name: "default_channels_enabled"; decode(value: string): boolean }] } }
 }
 
 export const orgsRef = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -174,7 +172,7 @@ export const orgsRef = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "id": v[0], "name": v[1], "created_by": v[2], "created_at": v[3], "updated_at": v[4], "logo": v[5], "management_email": v[6], "customer_id": v[7], "website": v[8], "email_preferences": v[9], "enforcing_2fa": v[10], "enforce_hashed_api_keys": v[11], "require_apikey_expiration": v[12], "max_apikey_expiration_days": v[13], "enforce_encrypted_bundles": v[14], "required_encryption_key": v[15], "password_policy_config": v[16], "signup_plugin": v[17], "default_channels_enabled": v[18], "support_channel_type": v[19], "support_channel_url": v[20], "support_channel_set_at": v[21] }),
   key: ["id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/shared_queries/billing/orgs_ref.sql",
+  source: "backend/functions/_backend/utils/shared_queries/billing/orgs_ref.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<orgsRef.Params, orgsRef.Row, "many", "postgres", orgsRef.QueryError> & QueryColumns<orgsRef.Row> & {
   readonly source: string;
@@ -238,7 +236,7 @@ export const plansFull = /*#__PURE__*/ reylo.definePostgresQuery({
   dimensions: reylo.arrayDimensions,
   key: ["stripe_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/shared_queries/billing/plans_full.sql",
+  source: "backend/functions/_backend/utils/shared_queries/billing/plans_full.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<plansFull.Params, plansFull.Row, "many", "postgres", plansFull.QueryError> & QueryColumns<plansFull.Row> & {
   readonly source: string;
@@ -312,7 +310,7 @@ export const stripeInfoFull = /*#__PURE__*/ reylo.definePostgresQuery({
   dimensions: reylo.arrayDimensions,
   key: ["customer_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/shared_queries/billing/stripe_info_full.sql",
+  source: "backend/functions/_backend/utils/shared_queries/billing/stripe_info_full.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<stripeInfoFull.Params, stripeInfoFull.Row, "many", "postgres", stripeInfoFull.QueryError> & QueryColumns<stripeInfoFull.Row> & {
   readonly source: string;
@@ -386,7 +384,7 @@ export const stripeInfoRef = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "id": v[0], "customer_id": v[1], "subscription_id": v[2], "product_id": v[3], "price_id": v[4], "status": v[5], "is_good_plan": v[6], "is_above_plan": v[7], "billing_account": v[8], "billing_currency": v[9], "customer_country": v[10], "trial_at": v[11], "paid_at": v[12], "canceled_at": v[13], "upgraded_at": v[14], "past_due_at": v[15], "last_stripe_event_at": v[16], "subscription_anchor_start": v[17], "subscription_anchor_end": v[18], "mau_exceeded": v[19], "storage_exceeded": v[20], "bandwidth_exceeded": v[21], "build_time_exceeded": v[22], "terminal_time_exceeded": v[23], "plan_usage": v[24], "extra_mau": v[25], "created_at": v[26], "updated_at": v[27] }),
   key: ["customer_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/shared_queries/billing/stripe_info_ref.sql",
+  source: "backend/functions/_backend/utils/shared_queries/billing/stripe_info_ref.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<stripeInfoRef.Params, stripeInfoRef.Row, "many", "postgres", stripeInfoRef.QueryError> & QueryColumns<stripeInfoRef.Row> & {
   readonly source: string;

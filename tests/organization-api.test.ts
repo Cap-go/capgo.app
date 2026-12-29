@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createClient } from './sql-data-client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { parseSchema, safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
+import { parseSchema, safeParseSchema } from '../backend/functions/_backend/utils/schema_validation.ts'
 
 import { localS3Delete, localS3Has, localS3Put } from './local-s3.ts'
 import {

@@ -1,4 +1,4 @@
-// Written by `reylo generate typescript` from supabase/functions/_backend/utils/billing_queries: edit the queries and run it again, never this file.
+// Written by `reylo generate typescript` from backend/functions/_backend/utils/billing_queries: edit the queries and run it again, never this file.
 import * as reylo from "reylo/module";
 import type { Json, JsonInput, Query, QueryColumns } from "reylo";
 
@@ -11,7 +11,7 @@ export const abandonTrialScheduleRecovery = /*#__PURE__*/ reylo.definePostgresQu
   marks: [[87,89],[111,113],[160,162]],
   inputs: {"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"attemptId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"noOrphans":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/abandon_trial_schedule_recovery.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/abandon_trial_schedule_recovery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<abandonTrialScheduleRecovery.Params, abandonTrialScheduleRecovery.Row, "none", "postgres", abandonTrialScheduleRecovery.QueryError> & QueryColumns<abandonTrialScheduleRecovery.Row> & {
   readonly source: string;
@@ -36,7 +36,7 @@ export const acquireSessionAdvisoryLock = /*#__PURE__*/ reylo.definePostgresQuer
   columns: [["pg_advisory_lock","text"]],
   row: (v) => ({ "pg_advisory_lock": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/acquire_session_advisory_lock.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/acquire_session_advisory_lock.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<acquireSessionAdvisoryLock.Params, acquireSessionAdvisoryLock.Row, "one", "postgres", acquireSessionAdvisoryLock.QueryError> & QueryColumns<acquireSessionAdvisoryLock.Row> & {
   readonly source: string;
@@ -61,7 +61,7 @@ export const activateCardTrialAndRecordReceipt = /*#__PURE__*/ reylo.definePostg
   row: (v) => ({ "customer_id": v[0] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/activate_card_trial_and_record_receipt.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/activate_card_trial_and_record_receipt.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<activateCardTrialAndRecordReceipt.Params, activateCardTrialAndRecordReceipt.Row, "maybeOne", "postgres", activateCardTrialAndRecordReceipt.QueryError> & QueryColumns<activateCardTrialAndRecordReceipt.Row> & {
   readonly source: string;
@@ -86,7 +86,7 @@ export const applyAppOnboardingSignals = /*#__PURE__*/ reylo.definePostgresQuery
   row: (v) => ({ "app_id": v[0] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/apply_app_onboarding_signals.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/apply_app_onboarding_signals.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<applyAppOnboardingSignals.Params, applyAppOnboardingSignals.Row, "many", "postgres", applyAppOnboardingSignals.QueryError> & QueryColumns<applyAppOnboardingSignals.Row> & {
   readonly source: string;
@@ -113,7 +113,7 @@ export const applyUsageOverage = /*#__PURE__*/ reylo.definePostgresQuery({
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck, nonFinite: reylo.nonFiniteCheck },
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/apply_usage_overage.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/apply_usage_overage.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<applyUsageOverage.Params, applyUsageOverage.Row, "many", "postgres", applyUsageOverage.QueryError> & QueryColumns<applyUsageOverage.Row> & {
   readonly source: string;
@@ -126,6 +126,36 @@ export declare namespace applyUsageOverage {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "overage_amount"; decode(value: string): string }, { readonly name: "credits_required"; decode(value: string): string }, { readonly name: "credits_applied"; decode(value: string): string }, { readonly name: "credits_remaining"; decode(value: string): string }, { readonly name: "credit_step_id"; decode(value: string): bigint }, { readonly name: "overage_covered"; decode(value: string): string }, { readonly name: "overage_unpaid"; decode(value: string): string }, { readonly name: "overage_event_id"; decode(value: string): string }] } }
 }
 
+export const backoffSweptUserAhaEmailSyncLease = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH\n  normalized_aliases AS (\n    SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[]) AS aliases\n    FROM (\n      SELECT lower(btrim(alias)) AS alias\n      FROM unnest(:aliases::text[]) AS alias\n      WHERE alias IS NOT NULL AND btrim(alias) <> ''\n    ) AS raw_aliases\n  ),\n  backed_off AS (\n    UPDATE public.user_aha_email_sync_leases AS l\n    SET\n      sweep_token = NULL,\n      last_backoff_token = :repairLeaseKey::text,\n      sweep_attempts = LEAST(l.sweep_attempts + 1, 1000000),\n      expires_at = :backoffUntil::timestamptz,\n      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n      updated_at = now()\n    WHERE (\n      l.lease_key = :leaseKey::text\n      OR l.lease_key = :repairLeaseKey::text\n    )\n      AND l.sweep_token = :sweepToken::text\n    RETURNING l.lease_key, l.sweep_attempts, l.expires_at\n  ),\n  already_backed_off AS (\n    SELECT l.lease_key, l.sweep_attempts, l.expires_at\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE NOT EXISTS (SELECT 1 FROM backed_off)\n      AND l.last_backoff_token = :repairLeaseKey::text\n  ),\n  recreated_repair_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      sweep_token,\n      last_backoff_token,\n      sweep_attempts,\n      updated_at\n    )\n    SELECT\n      :repairLeaseKey::text,\n      :userId::uuid,\n      na.aliases,\n      :backoffUntil::timestamptz,\n      NULL,\n      :repairLeaseKey::text,\n      LEAST(GREATEST(:sweepAttempts::integer, 0) + 1, 1000000),\n      now()\n    FROM normalized_aliases AS na\n    WHERE NOT EXISTS (SELECT 1 FROM backed_off)\n      AND NOT EXISTS (SELECT 1 FROM already_backed_off)\n      AND :preserveOnMissing::boolean IS TRUE\n      AND cardinality(na.aliases) > 0\n    ON CONFLICT DO NOTHING\n    RETURNING lease_key, sweep_attempts, expires_at\n  )\nSELECT lease_key, sweep_attempts, expires_at\nFROM backed_off\nUNION ALL\nSELECT lease_key, sweep_attempts, expires_at\nFROM already_backed_off\nUNION ALL\nSELECT lease_key, sweep_attempts, expires_at\nFROM recreated_repair_lease\nLIMIT 1\n",
+  params: ["aliases","repairLeaseKey","backoffUntil","leaseKey","sweepToken","userId","sweepAttempts","preserveOnMissing"],
+  cardinality: "maybeOne",
+  text: "WITH\n  normalized_aliases AS (\n    SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[]) AS aliases\n    FROM (\n      SELECT lower(btrim(alias)) AS alias\n      FROM unnest($1::text[]) AS alias\n      WHERE alias IS NOT NULL AND btrim(alias) <> ''\n    ) AS raw_aliases\n  ),\n  backed_off AS (\n    UPDATE public.user_aha_email_sync_leases AS l\n    SET\n      sweep_token = NULL,\n      last_backoff_token = $2::text,\n      sweep_attempts = LEAST(l.sweep_attempts + 1, 1000000),\n      expires_at = $3::timestamptz,\n      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n      updated_at = now()\n    WHERE (\n      l.lease_key = $4::text\n      OR l.lease_key = $2::text\n    )\n      AND l.sweep_token = $5::text\n    RETURNING l.lease_key, l.sweep_attempts, l.expires_at\n  ),\n  already_backed_off AS (\n    SELECT l.lease_key, l.sweep_attempts, l.expires_at\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE NOT EXISTS (SELECT 1 FROM backed_off)\n      AND l.last_backoff_token = $2::text\n  ),\n  recreated_repair_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      sweep_token,\n      last_backoff_token,\n      sweep_attempts,\n      updated_at\n    )\n    SELECT\n      $2::text,\n      $6::uuid,\n      na.aliases,\n      $3::timestamptz,\n      NULL,\n      $2::text,\n      LEAST(GREATEST($7::integer, 0) + 1, 1000000),\n      now()\n    FROM normalized_aliases AS na\n    WHERE NOT EXISTS (SELECT 1 FROM backed_off)\n      AND NOT EXISTS (SELECT 1 FROM already_backed_off)\n      AND $8::boolean IS TRUE\n      AND cardinality(na.aliases) > 0\n    ON CONFLICT DO NOTHING\n    RETURNING lease_key, sweep_attempts, expires_at\n  )\nSELECT lease_key, sweep_attempts, expires_at\nFROM backed_off\nUNION ALL\nSELECT lease_key, sweep_attempts, expires_at\nFROM already_backed_off\nUNION ALL\nSELECT lease_key, sweep_attempts, expires_at\nFROM recreated_repair_lease\nLIMIT 1",
+  order: ["aliases","repairLeaseKey","backoffUntil","leaseKey","sweepToken","userId","sweepAttempts","preserveOnMissing"],
+  marks: [[189,191],[418,420],[508,510],[668,670],[700,702],[741,743],[1023,1025],[1291,1293],[1307,1309],[1341,1343],[1376,1378],[1407,1409],[1598,1600]],
+  inputs: {"aliases":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"repairLeaseKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"backoffUntil":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"leaseKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"sweepToken":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"sweepAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"preserveOnMissing":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
+  columns: [["lease_key","text"],["sweep_attempts","int"],["expires_at","timestamptz"]],
+  readers: { int: reylo.readNumber, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "lease_key": v[0], "sweep_attempts": v[1], "expires_at": v[2] }),
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"limit":true,"writes":true},
+  source: "backend/functions/_backend/utils/billing_queries/bento/backoff_swept_user_aha_email_sync_lease.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<backoffSweptUserAhaEmailSyncLease.Params, backoffSweptUserAhaEmailSyncLease.Row, "maybeOne", "postgres", backoffSweptUserAhaEmailSyncLease.QueryError> & QueryColumns<backoffSweptUserAhaEmailSyncLease.Row> & {
+  readonly source: string;
+  readonly "~standard": backoffSweptUserAhaEmailSyncLease.StandardQuery;
+};
+export declare namespace backoffSweptUserAhaEmailSyncLease {
+  type Params = { aliases: string[]; repairLeaseKey: string; backoffUntil: string; leaseKey: string; sweepToken: string; userId: string; sweepAttempts: number; preserveOnMissing: boolean };
+  type Row = { lease_key: string; sweep_attempts: number; expires_at: string };
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "aliases" | "expires_at" | "lease_key" | "revision" | "sweep_attempts" | "updated_at" | "user_id"; table: "user_aha_email_sync_leases" };
+    "23505": { constraint: "idx_user_aha_email_sync_leases_last_backoff_token" | "user_aha_email_sync_leases_pkey"; table: "user_aha_email_sync_leases" };
+    "23514": { constraint: "user_aha_email_sync_leases_revision_positive" | "user_aha_email_sync_leases_sweep_attempts_nonnegative"; table: "user_aha_email_sync_leases" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lease_key"; decode(value: string): string }, { readonly name: "sweep_attempts"; decode(value: string): number }, { readonly name: "expires_at"; decode(value: string): string }] } }
+}
+
 export const bulkUpdateAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.apps AS app\nSET onboarding = updated.onboarding, updated_at = now()\nFROM pg_catalog.jsonb_to_recordset(:updates::jsonb)\n  AS updated(app_id varchar, onboarding jsonb)\nWHERE app.app_id = updated.app_id\n",
   params: ["updates"],
@@ -136,7 +166,7 @@ export const bulkUpdateAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"updates":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/bulk_update_app_onboarding.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/bulk_update_app_onboarding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<bulkUpdateAppOnboarding.Params, bulkUpdateAppOnboarding.Row, "none", "postgres", bulkUpdateAppOnboarding.QueryError> & QueryColumns<bulkUpdateAppOnboarding.Row> & {
   readonly source: string;
@@ -161,7 +191,7 @@ export const checkEmailNotDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool },
   row: (v) => ({ "not_deleted": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/users/check_email_not_deleted.sql",
+  source: "backend/functions/_backend/utils/billing_queries/users/check_email_not_deleted.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkEmailNotDeleted.Params, checkEmailNotDeleted.Row, "one", "postgres", checkEmailNotDeleted.QueryError> & QueryColumns<checkEmailNotDeleted.Row> & {
   readonly source: string;
@@ -187,7 +217,7 @@ export const checkOrphanTrialWebhookRoute = /*#__PURE__*/ reylo.definePostgresQu
   readers: { int: reylo.readNumber },
   row: (v) => ({ "found": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/check_orphan_trial_webhook_route.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/check_orphan_trial_webhook_route.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkOrphanTrialWebhookRoute.Params, checkOrphanTrialWebhookRoute.Row, "many", "postgres", checkOrphanTrialWebhookRoute.QueryError> & QueryColumns<checkOrphanTrialWebhookRoute.Row> & {
   readonly source: string;
@@ -213,7 +243,7 @@ export const checkTrialActivationCommitted = /*#__PURE__*/ reylo.definePostgresQ
   readers: { int: reylo.readNumber },
   row: (v) => ({ "found": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/check_trial_activation_committed.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/check_trial_activation_committed.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkTrialActivationCommitted.Params, checkTrialActivationCommitted.Row, "maybeOne", "postgres", checkTrialActivationCommitted.QueryError> & QueryColumns<checkTrialActivationCommitted.Row> & {
   readonly source: string;
@@ -237,7 +267,7 @@ export const claimAbandonedTrialActivationReceipt = /*#__PURE__*/ reylo.definePo
   columns: [["deleted_at","timestamptz"],["billing_account","text"]],
   readers: { timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "deleted_at": v[0], "billing_account": v[1] }),
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/claim_abandoned_trial_activation_receipt.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/claim_abandoned_trial_activation_receipt.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<claimAbandonedTrialActivationReceipt.Params, claimAbandonedTrialActivationReceipt.Row, "maybeOne", "postgres", claimAbandonedTrialActivationReceipt.QueryError> & QueryColumns<claimAbandonedTrialActivationReceipt.Row> & {
   readonly source: string;
@@ -250,6 +280,34 @@ export declare namespace claimAbandonedTrialActivationReceipt {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "deleted_at"; decode(value: string): string }, { readonly name: "billing_account"; decode(value: string): "ee" | "us" }] } }
 }
 
+export const claimExpiredUserAhaEmailSyncLease = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH\n  candidate AS (\n    SELECT l.lease_key\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE l.expires_at <= :nowIso::timestamptz\n    ORDER BY l.expires_at ASC, l.lease_key ASC\n    LIMIT 1\n    FOR UPDATE SKIP LOCKED\n  ),\n  claimed AS (\n    UPDATE public.user_aha_email_sync_leases AS l\n    SET\n      sweep_token = :sweepToken::text,\n      last_backoff_token = NULL,\n      expires_at = :leaseExpiresAt::timestamptz,\n      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n      updated_at = now()\n    FROM candidate\n    WHERE l.lease_key = candidate.lease_key\n    RETURNING l.lease_key, l.user_id, l.aliases, l.sweep_attempts\n  ),\n  all_aliases AS (\n    SELECT DISTINCT lower(btrim(alias)) AS alias\n    FROM claimed,\n    LATERAL unnest(claimed.aliases) AS alias\n    WHERE alias IS NOT NULL AND btrim(alias) <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  )\nSELECT\n  c.lease_key,\n  c.user_id::text AS user_id,\n  c.sweep_attempts,\n  (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n  (SELECT eligible_emails FROM eligible_owners) AS eligible_emails\nFROM claimed AS c\nLIMIT 1\n",
+  params: ["nowIso","sweepToken","leaseExpiresAt"],
+  cardinality: "maybeOne",
+  text: "WITH\n  candidate AS (\n    SELECT l.lease_key\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE l.expires_at <= $1::timestamptz\n    ORDER BY l.expires_at ASC, l.lease_key ASC\n    LIMIT 1\n    FOR UPDATE SKIP LOCKED\n  ),\n  claimed AS (\n    UPDATE public.user_aha_email_sync_leases AS l\n    SET\n      sweep_token = $2::text,\n      last_backoff_token = NULL,\n      expires_at = $3::timestamptz,\n      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n      updated_at = now()\n    FROM candidate\n    WHERE l.lease_key = candidate.lease_key\n    RETURNING l.lease_key, l.user_id, l.aliases, l.sweep_attempts\n  ),\n  all_aliases AS (\n    SELECT DISTINCT lower(btrim(alias)) AS alias\n    FROM claimed,\n    LATERAL unnest(claimed.aliases) AS alias\n    WHERE alias IS NOT NULL AND btrim(alias) <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  )\nSELECT\n  c.lease_key,\n  c.user_id::text AS user_id,\n  c.sweep_attempts,\n  (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n  (SELECT eligible_emails FROM eligible_owners) AS eligible_emails\nFROM claimed AS c\nLIMIT 1",
+  order: ["nowIso","sweepToken","leaseExpiresAt"],
+  marks: [[119,121],[319,321],[381,383]],
+  inputs: {"nowIso":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"sweepToken":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"leaseExpiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
+  columns: [["lease_key","text"],["user_id","text"],["sweep_attempts","int"],["all_aliases","json"],["eligible_emails","json"]],
+  readers: { int: reylo.readNumber, json: reylo.readJson },
+  row: (v) => ({ "lease_key": v[0], "user_id": v[1], "sweep_attempts": v[2], "all_aliases": v[3], "eligible_emails": v[4] }),
+  nonFinite: [null,null,null,{"items":false,"flat":true},null],
+  jsonNumbers: reylo.jsonNumbers,
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"limit":true,"lock":true,"writes":true},
+  source: "backend/functions/_backend/utils/billing_queries/bento/claim_expired_user_aha_email_sync_lease.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<claimExpiredUserAhaEmailSyncLease.Params, claimExpiredUserAhaEmailSyncLease.Row, "maybeOne", "postgres", claimExpiredUserAhaEmailSyncLease.QueryError> & QueryColumns<claimExpiredUserAhaEmailSyncLease.Row> & {
+  readonly source: string;
+  readonly "~standard": claimExpiredUserAhaEmailSyncLease.StandardQuery;
+};
+export declare namespace claimExpiredUserAhaEmailSyncLease {
+  type Params = { nowIso: string; sweepToken: string; leaseExpiresAt: string };
+  type Row = { lease_key: string; user_id: string | null; sweep_attempts: number; all_aliases: (string | null)[]; eligible_emails: Json };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lease_key"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "sweep_attempts"; decode(value: string): number }, { readonly name: "all_aliases"; decode(value: string): (string | null)[] }, { readonly name: "eligible_emails"; decode(value: string): Json }] } }
+}
+
 export const claimTrialRecoveryBentoRecipient = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :recipient::text AS recipient\n)\nUPDATE public.trial_schedule_recovery\nSET activation = jsonb_set(activation, '{claimed}', COALESCE(activation->'claimed', '{}'::jsonb) || jsonb_build_object(input.recipient, :token::text))\nFROM input\nWHERE customer_id = :customerId AND activation->>'scheduleId' = :scheduleId\n  AND (activation->'claimed'->>input.recipient IS NULL OR activation->'claimed'->>input.recipient = :rejectedToken::nullable(text))\nRETURNING customer_id\n",
   params: ["recipient","token","customerId","scheduleId","rejectedToken"],
@@ -260,7 +318,7 @@ export const claimTrialRecoveryBentoRecipient = /*#__PURE__*/ reylo.definePostgr
   inputs: {"recipient":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"token":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"scheduleId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"rejectedToken":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
   columns: [["customer_id","text"]],
   row: (v) => ({ "customer_id": v[0] }),
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/claim_trial_recovery_bento_recipient.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/claim_trial_recovery_bento_recipient.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<claimTrialRecoveryBentoRecipient.Params, claimTrialRecoveryBentoRecipient.Row, "maybeOne", "postgres", claimTrialRecoveryBentoRecipient.QueryError> & QueryColumns<claimTrialRecoveryBentoRecipient.Row> & {
   readonly source: string;
@@ -277,6 +335,34 @@ export declare namespace claimTrialRecoveryBentoRecipient {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "customer_id"; decode(value: string): string }] } }
 }
 
+export const claimUserAhaEmailSyncLease = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH\n  live_user AS (\n    SELECT\n      id,\n      lower(btrim(COALESCE(email, ''))) AS user_email,\n      COALESCE(\n        jsonb_typeof(onboarding -> 'intent') = 'string'\n        AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n        false\n      ) AS user_eligible,\n      onboarding\n    FROM public.users\n    WHERE id = :userId::uuid\n  ),\n  own_expired_leases AS (\n    SELECT l.lease_key, l.revision\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE l.user_id = :userId::uuid\n      AND l.expires_at <= :nowIso::timestamptz\n      AND l.lease_key <> :leaseKey::text\n    ORDER BY l.expires_at ASC, l.lease_key ASC\n    LIMIT 20\n  ),\n  merged_aliases AS (\n    SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[]) AS aliases\n    FROM (\n      SELECT lower(btrim(alias)) AS alias\n      FROM unnest(:aliases::text[]) AS alias\n      WHERE alias IS NOT NULL AND btrim(alias) <> ''\n      UNION\n      SELECT user_email AS alias\n      FROM live_user\n      WHERE user_email <> ''\n      UNION\n      SELECT lower(btrim(onboarding -> 'abtests_bento_sync' ->> 'email')) AS alias\n      FROM live_user\n      WHERE jsonb_typeof(onboarding -> 'abtests_bento_sync') = 'object'\n        AND onboarding -> 'abtests_bento_sync' ->> 'email' IS NOT NULL\n        AND btrim(onboarding -> 'abtests_bento_sync' ->> 'email') <> ''\n      UNION\n      SELECT lower(btrim(elem)) AS alias\n      FROM live_user,\n      LATERAL jsonb_array_elements_text(\n        CASE\n          WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync' -> 'cleanup_emails') = 'array'\n          THEN onboarding -> 'abtests_bento_sync' -> 'cleanup_emails'\n          ELSE '[]'::jsonb\n        END\n      ) AS elem\n      WHERE elem IS NOT NULL AND btrim(elem) <> ''\n      UNION\n      SELECT lower(btrim(lease_alias)) AS alias\n      FROM public.user_aha_email_sync_leases AS l,\n      LATERAL unnest(l.aliases) AS lease_alias\n      WHERE (\n        l.user_id = :userId::uuid\n        OR l.lease_key = :leaseKey::text\n      )\n        AND lease_alias IS NOT NULL\n        AND btrim(lease_alias) <> ''\n    ) AS raw_aliases\n    WHERE alias IS NOT NULL AND alias <> ''\n  ),\n  existing_fallback AS (\n    SELECT l.lease_key\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE l.lease_key = :fallbackLeaseKey::text\n      AND l.sweep_token IS NULL\n  ),\n  upserted_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      updated_at\n    )\n    SELECT\n      :leaseKey::text,\n      :userId::uuid,\n      ma.aliases,\n      :leaseExpiresAt::timestamptz,\n      now()\n    FROM merged_aliases AS ma\n    WHERE NOT EXISTS (SELECT 1 FROM existing_fallback)\n    ON CONFLICT (lease_key) DO UPDATE\n      SET\n        aliases = (\n          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])\n          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias\n          WHERE alias IS NOT NULL AND btrim(alias) <> ''\n        ),\n        expires_at = EXCLUDED.expires_at,\n        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n        updated_at = now()\n      WHERE public.user_aha_email_sync_leases.sweep_token IS NULL\n    RETURNING lease_key, aliases, revision\n  ),\n  fallback_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      updated_at\n    )\n    SELECT\n      :fallbackLeaseKey::text,\n      :userId::uuid,\n      ma.aliases,\n      :leaseExpiresAt::timestamptz,\n      now()\n    FROM merged_aliases AS ma\n    WHERE NOT EXISTS (SELECT 1 FROM upserted_lease)\n    ON CONFLICT (lease_key) DO UPDATE\n      SET\n        aliases = (\n          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])\n          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias\n          WHERE alias IS NOT NULL AND btrim(alias) <> ''\n        ),\n        expires_at = EXCLUDED.expires_at,\n        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n        updated_at = now()\n      WHERE public.user_aha_email_sync_leases.sweep_token IS NULL\n    RETURNING lease_key, aliases, revision\n  ),\n  active_lease AS (\n    SELECT lease_key, aliases, revision FROM upserted_lease\n    UNION ALL\n    SELECT lease_key, aliases, revision FROM fallback_lease\n  ),\n  all_aliases AS (\n    SELECT DISTINCT alias\n    FROM active_lease,\n    LATERAL unnest(active_lease.aliases) AS alias\n    WHERE alias IS NOT NULL AND alias <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  )\nSELECT\n  EXISTS (SELECT 1 FROM live_user) AS user_exists,\n  COALESCE((SELECT user_email FROM live_user), '') AS user_email,\n  COALESCE((SELECT user_eligible FROM live_user), false) AS user_eligible,\n  (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n  (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,\n  (SELECT COALESCE(jsonb_agg(lease_key ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_keys,\n  (SELECT COALESCE(jsonb_agg(revision::text ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_revisions,\n  COALESCE((SELECT lease_key FROM active_lease LIMIT 1), :leaseKey::text) AS active_lease_key,\n  COALESCE((SELECT revision::text FROM active_lease LIMIT 1), '0') AS active_lease_revision\n",
+  params: ["userId","nowIso","leaseKey","aliases","fallbackLeaseKey","leaseExpiresAt"],
+  cardinality: "one",
+  text: "WITH\n  live_user AS (\n    SELECT\n      id,\n      lower(btrim(COALESCE(email, ''))) AS user_email,\n      COALESCE(\n        jsonb_typeof(onboarding -> 'intent') = 'string'\n        AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n        false\n      ) AS user_eligible,\n      onboarding\n    FROM public.users\n    WHERE id = $1::uuid\n  ),\n  own_expired_leases AS (\n    SELECT l.lease_key, l.revision\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE l.user_id = $1::uuid\n      AND l.expires_at <= $2::timestamptz\n      AND l.lease_key <> $3::text\n    ORDER BY l.expires_at ASC, l.lease_key ASC\n    LIMIT 20\n  ),\n  merged_aliases AS (\n    SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[]) AS aliases\n    FROM (\n      SELECT lower(btrim(alias)) AS alias\n      FROM unnest($4::text[]) AS alias\n      WHERE alias IS NOT NULL AND btrim(alias) <> ''\n      UNION\n      SELECT user_email AS alias\n      FROM live_user\n      WHERE user_email <> ''\n      UNION\n      SELECT lower(btrim(onboarding -> 'abtests_bento_sync' ->> 'email')) AS alias\n      FROM live_user\n      WHERE jsonb_typeof(onboarding -> 'abtests_bento_sync') = 'object'\n        AND onboarding -> 'abtests_bento_sync' ->> 'email' IS NOT NULL\n        AND btrim(onboarding -> 'abtests_bento_sync' ->> 'email') <> ''\n      UNION\n      SELECT lower(btrim(elem)) AS alias\n      FROM live_user,\n      LATERAL jsonb_array_elements_text(\n        CASE\n          WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync' -> 'cleanup_emails') = 'array'\n          THEN onboarding -> 'abtests_bento_sync' -> 'cleanup_emails'\n          ELSE '[]'::jsonb\n        END\n      ) AS elem\n      WHERE elem IS NOT NULL AND btrim(elem) <> ''\n      UNION\n      SELECT lower(btrim(lease_alias)) AS alias\n      FROM public.user_aha_email_sync_leases AS l,\n      LATERAL unnest(l.aliases) AS lease_alias\n      WHERE (\n        l.user_id = $1::uuid\n        OR l.lease_key = $3::text\n      )\n        AND lease_alias IS NOT NULL\n        AND btrim(lease_alias) <> ''\n    ) AS raw_aliases\n    WHERE alias IS NOT NULL AND alias <> ''\n  ),\n  existing_fallback AS (\n    SELECT l.lease_key\n    FROM public.user_aha_email_sync_leases AS l\n    WHERE l.lease_key = $5::text\n      AND l.sweep_token IS NULL\n  ),\n  upserted_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      updated_at\n    )\n    SELECT\n      $3::text,\n      $1::uuid,\n      ma.aliases,\n      $6::timestamptz,\n      now()\n    FROM merged_aliases AS ma\n    WHERE NOT EXISTS (SELECT 1 FROM existing_fallback)\n    ON CONFLICT (lease_key) DO UPDATE\n      SET\n        aliases = (\n          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])\n          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias\n          WHERE alias IS NOT NULL AND btrim(alias) <> ''\n        ),\n        expires_at = EXCLUDED.expires_at,\n        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n        updated_at = now()\n      WHERE public.user_aha_email_sync_leases.sweep_token IS NULL\n    RETURNING lease_key, aliases, revision\n  ),\n  fallback_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      updated_at\n    )\n    SELECT\n      $5::text,\n      $1::uuid,\n      ma.aliases,\n      $6::timestamptz,\n      now()\n    FROM merged_aliases AS ma\n    WHERE NOT EXISTS (SELECT 1 FROM upserted_lease)\n    ON CONFLICT (lease_key) DO UPDATE\n      SET\n        aliases = (\n          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])\n          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias\n          WHERE alias IS NOT NULL AND btrim(alias) <> ''\n        ),\n        expires_at = EXCLUDED.expires_at,\n        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n        updated_at = now()\n      WHERE public.user_aha_email_sync_leases.sweep_token IS NULL\n    RETURNING lease_key, aliases, revision\n  ),\n  active_lease AS (\n    SELECT lease_key, aliases, revision FROM upserted_lease\n    UNION ALL\n    SELECT lease_key, aliases, revision FROM fallback_lease\n  ),\n  all_aliases AS (\n    SELECT DISTINCT alias\n    FROM active_lease,\n    LATERAL unnest(active_lease.aliases) AS alias\n    WHERE alias IS NOT NULL AND alias <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  )\nSELECT\n  EXISTS (SELECT 1 FROM live_user) AS user_exists,\n  COALESCE((SELECT user_email FROM live_user), '') AS user_email,\n  COALESCE((SELECT user_eligible FROM live_user), false) AS user_eligible,\n  (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n  (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,\n  (SELECT COALESCE(jsonb_agg(lease_key ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_keys,\n  (SELECT COALESCE(jsonb_agg(revision::text ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_revisions,\n  COALESCE((SELECT lease_key FROM active_lease LIMIT 1), $3::text) AS active_lease_key,\n  COALESCE((SELECT revision::text FROM active_lease LIMIT 1), '0') AS active_lease_revision",
+  order: ["userId","nowIso","leaseKey","aliases","fallbackLeaseKey","leaseExpiresAt"],
+  marks: [[357,359],[502,504],[537,539],[578,580],[832,834],[1923,1925],[1957,1959],[2237,2239],[2462,2464],[2478,2480],[2512,2514],[3388,3390],[3404,3406],[3438,3440],[5607,5609]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"nowIso":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"leaseKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"aliases":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"fallbackLeaseKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"leaseExpiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
+  columns: [["user_exists","bool"],["user_email","text"],["user_eligible","bool"],["all_aliases","json"],["eligible_emails","json"],["expired_lease_keys","json"],["expired_lease_revisions","json"],["active_lease_key","text"],["active_lease_revision","text"]],
+  readers: { bool: reylo.readBool, json: reylo.readJson },
+  row: (v) => ({ "user_exists": v[0], "user_email": v[1], "user_eligible": v[2], "all_aliases": v[3], "eligible_emails": v[4], "expired_lease_keys": v[5], "expired_lease_revisions": v[6], "active_lease_key": v[7], "active_lease_revision": v[8] }),
+  nonFinite: [null,null,null,{"items":false,"flat":true},null,{"items":false,"flat":true},{"items":false,"flat":true},null,null],
+  jsonNumbers: reylo.jsonNumbers,
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"writes":true},
+  source: "backend/functions/_backend/utils/billing_queries/bento/claim_user_aha_email_sync_lease.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<claimUserAhaEmailSyncLease.Params, claimUserAhaEmailSyncLease.Row, "one", "postgres", claimUserAhaEmailSyncLease.QueryError> & QueryColumns<claimUserAhaEmailSyncLease.Row> & {
+  readonly source: string;
+  readonly "~standard": claimUserAhaEmailSyncLease.StandardQuery;
+};
+export declare namespace claimUserAhaEmailSyncLease {
+  type Params = { userId: string; nowIso: string; leaseKey: string; aliases: string[]; fallbackLeaseKey: string; leaseExpiresAt: string };
+  type Row = { user_exists: boolean; user_email: string; user_eligible: boolean; all_aliases: string[]; eligible_emails: Json; expired_lease_keys: string[]; expired_lease_revisions: string[]; active_lease_key: string; active_lease_revision: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "user_exists"; decode(value: string): boolean }, { readonly name: "user_email"; decode(value: string): string }, { readonly name: "user_eligible"; decode(value: string): boolean }, { readonly name: "all_aliases"; decode(value: string): string[] }, { readonly name: "eligible_emails"; decode(value: string): Json }, { readonly name: "expired_lease_keys"; decode(value: string): string[] }, { readonly name: "expired_lease_revisions"; decode(value: string): string[] }, { readonly name: "active_lease_key"; decode(value: string): string }, { readonly name: "active_lease_revision"; decode(value: string): string }] } }
+}
+
 export const clearAbandonedTrialActivationRetry = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.trial_activation_receipts\nSET retry_at = NULL\nWHERE attempt_id = :attemptId::uuid AND customer_id = :customerId AND (NOT committed OR deleted_at IS NOT NULL)\n",
   params: ["attemptId","customerId"],
@@ -286,7 +372,7 @@ export const clearAbandonedTrialActivationRetry = /*#__PURE__*/ reylo.definePost
   marks: [[79,81],[106,108]],
   inputs: {"attemptId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/clear_abandoned_trial_activation_retry.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/clear_abandoned_trial_activation_retry.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<clearAbandonedTrialActivationRetry.Params, clearAbandonedTrialActivationRetry.Row, "none", "postgres", clearAbandonedTrialActivationRetry.QueryError> & QueryColumns<clearAbandonedTrialActivationRetry.Row> & {
   readonly source: string;
@@ -308,7 +394,7 @@ export const completeCreditsSaveOfferAfterCancel = /*#__PURE__*/ reylo.definePos
   marks: [[115,117],[142,144]],
   inputs: {"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/complete_credits_save_offer_after_cancel.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/complete_credits_save_offer_after_cancel.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<completeCreditsSaveOfferAfterCancel.Params, completeCreditsSaveOfferAfterCancel.Row, "none", "postgres", completeCreditsSaveOfferAfterCancel.QueryError> & QueryColumns<completeCreditsSaveOfferAfterCancel.Row> & {
   readonly source: string;
@@ -335,7 +421,7 @@ export const declineCancelSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[115,117],[142,144]],
   inputs: {"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/decline_cancel_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/decline_cancel_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<declineCancelSaveOffer.Params, declineCancelSaveOffer.Row, "none", "postgres", declineCancelSaveOffer.QueryError> & QueryColumns<declineCancelSaveOffer.Row> & {
   readonly source: string;
@@ -362,7 +448,7 @@ export const deleteFinalizedTrialScheduleRecovery = /*#__PURE__*/ reylo.definePo
   marks: [[63,65],[100,102]],
   inputs: {"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"scheduleId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/delete_finalized_trial_schedule_recovery.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/delete_finalized_trial_schedule_recovery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteFinalizedTrialScheduleRecovery.Params, deleteFinalizedTrialScheduleRecovery.Row, "none", "postgres", deleteFinalizedTrialScheduleRecovery.QueryError> & QueryColumns<deleteFinalizedTrialScheduleRecovery.Row> & {
   readonly source: string;
@@ -388,7 +474,7 @@ export const deleteUserProfile = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[36,38]],
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/users/delete_user_profile.sql",
+  source: "backend/functions/_backend/utils/billing_queries/users/delete_user_profile.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteUserProfile.Params, deleteUserProfile.Row, "none", "postgres", deleteUserProfile.QueryError> & QueryColumns<deleteUserProfile.Row> & {
   readonly source: string;
@@ -415,7 +501,7 @@ export const enqueueInvoiceEmailDelivery = /*#__PURE__*/ reylo.definePostgresQue
   row: (v) => ({ "send": v[0] }),
   jsonWriter: reylo.jsonWriter,
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/billing/enqueue_invoice_email_delivery.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/enqueue_invoice_email_delivery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<enqueueInvoiceEmailDelivery.Params, enqueueInvoiceEmailDelivery.Row, "many", "postgres", enqueueInvoiceEmailDelivery.QueryError> & QueryColumns<enqueueInvoiceEmailDelivery.Row> & {
   readonly source: string;
@@ -440,7 +526,7 @@ export const findBestPlan = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "plan": v[0] }),
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/find_best_plan.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/find_best_plan.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<findBestPlan.Params, findBestPlan.Row, "one", "postgres", findBestPlan.QueryError> & QueryColumns<findBestPlan.Row> & {
   readonly source: string;
@@ -468,7 +554,7 @@ export const findPlanByProductId = /*#__PURE__*/ reylo.definePostgresQuery({
   dimensions: reylo.arrayDimensions,
   key: ["stripe_id"],
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/billing/find_plan_by_product_id.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/find_plan_by_product_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<findPlanByProductId.Params, findPlanByProductId.Row, "many", "postgres", findPlanByProductId.QueryError> & QueryColumns<findPlanByProductId.Row> & {
   readonly source: string;
@@ -540,7 +626,7 @@ export const findPlanForCreditProduct = /*#__PURE__*/ reylo.definePostgresQuery(
   columns: [["price_m_id","text"],["price_m_id_us","text"],["credit_id","text"]],
   row: (v) => ({ "price_m_id": v[0], "price_m_id_us": v[1], "credit_id": v[2] }),
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/credits/find_plan_for_credit_product.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/find_plan_for_credit_product.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<findPlanForCreditProduct.Params, findPlanForCreditProduct.Row, "maybeOne", "postgres", findPlanForCreditProduct.QueryError> & QueryColumns<findPlanForCreditProduct.Row> & {
   readonly source: string;
@@ -571,7 +657,7 @@ export const findPlanNameByProductId = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["name","text"]],
   row: (v) => ({ "name": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/find_plan_name_by_product_id.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/find_plan_name_by_product_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<findPlanNameByProductId.Params, findPlanNameByProductId.Row, "maybeOne", "postgres", findPlanNameByProductId.QueryError> & QueryColumns<findPlanNameByProductId.Row> & {
   readonly source: string;
@@ -596,7 +682,7 @@ export const findPlanNameByProductIdPair = /*#__PURE__*/ reylo.definePostgresQue
   columns: [["name","text"]],
   row: (v) => ({ "name": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/find_plan_name_by_product_id_pair.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/find_plan_name_by_product_id_pair.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<findPlanNameByProductIdPair.Params, findPlanNameByProductIdPair.Row, "many", "postgres", findPlanNameByProductIdPair.QueryError> & QueryColumns<findPlanNameByProductIdPair.Row> & {
   readonly source: string;
@@ -622,7 +708,7 @@ export const findPlanPricingByProductIds = /*#__PURE__*/ reylo.definePostgresQue
   readers: { int8: reylo.readInt8, json: reylo.readJson },
   row: (v) => ({ "price_m": v[0], "price_amounts": v[1], "regional_price_ids": v[2] }),
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/find_plan_pricing_by_product_ids.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/find_plan_pricing_by_product_ids.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<findPlanPricingByProductIds.Params, findPlanPricingByProductIds.Row, "maybeOne", "postgres", findPlanPricingByProductIds.QueryError> & QueryColumns<findPlanPricingByProductIds.Row> & {
   readonly source: string;
@@ -653,7 +739,7 @@ export const getBillingCurrencyEligibility = /*#__PURE__*/ reylo.definePostgresQ
   readers: { bool: reylo.readBool },
   row: (v) => ({ "trial": v[0], "plan_name": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/billing/get_billing_currency_eligibility.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/get_billing_currency_eligibility.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getBillingCurrencyEligibility.Params, getBillingCurrencyEligibility.Row, "many", "postgres", getBillingCurrencyEligibility.QueryError> & QueryColumns<getBillingCurrencyEligibility.Row> & {
   readonly source: string;
@@ -679,7 +765,7 @@ export const getCancelSaveOfferForAccept = /*#__PURE__*/ reylo.definePostgresQue
   readers: { int: reylo.readNumber, int8: reylo.readInt8 },
   row: (v) => ({ "id": v[0], "subscription_id": v[1], "reason": v[2], "offer_type": v[3], "monthly_amount": v[4], "currency": v[5], "coupon_id": v[6], "percent_off": v[7], "duration_months": v[8], "credits": v[9], "org_id": v[10], "outcome": v[11], "credit_grant_id": v[12], "discount_end": v[13] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/get_cancel_save_offer_for_accept.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/get_cancel_save_offer_for_accept.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getCancelSaveOfferForAccept.Params, getCancelSaveOfferForAccept.Row, "maybeOne", "postgres", getCancelSaveOfferForAccept.QueryError> & QueryColumns<getCancelSaveOfferForAccept.Row> & {
   readonly source: string;
@@ -704,7 +790,7 @@ export const getCreditAutoTopUpMonthTotal = /*#__PURE__*/ reylo.definePostgresQu
   columns: [["total","decimal"]],
   row: (v) => ({ "total": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/credits/get_credit_auto_top_up_month_total.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/get_credit_auto_top_up_month_total.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getCreditAutoTopUpMonthTotal.Params, getCreditAutoTopUpMonthTotal.Row, "one", "postgres", getCreditAutoTopUpMonthTotal.QueryError> & QueryColumns<getCreditAutoTopUpMonthTotal.Row> & {
   readonly source: string;
@@ -729,7 +815,7 @@ export const getCycleInfoOrg = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "subscription_anchor_start": v[0], "subscription_anchor_end": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/get_cycle_info_org.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/get_cycle_info_org.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getCycleInfoOrg.Params, getCycleInfoOrg.Row, "many", "postgres", getCycleInfoOrg.QueryError> & QueryColumns<getCycleInfoOrg.Row> & {
   readonly source: string;
@@ -754,7 +840,7 @@ export const getFirstOrgDatabaseState = /*#__PURE__*/ reylo.definePostgresQuery(
   readers: { bool: reylo.readBool },
   row: (v) => ({ "user_is_recovery_eligible": v[0], "has_active_direct_org_access": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/bento/get_first_org_database_state.sql",
+  source: "backend/functions/_backend/utils/billing_queries/bento/get_first_org_database_state.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getFirstOrgDatabaseState.Params, getFirstOrgDatabaseState.Row, "one", "postgres", getFirstOrgDatabaseState.QueryError> & QueryColumns<getFirstOrgDatabaseState.Row> & {
   readonly source: string;
@@ -780,7 +866,7 @@ export const getInvoiceEmailPreferences = /*#__PURE__*/ reylo.definePostgresQuer
   row: (v) => ({ "enabled": v[0], "recipients": v[1], "management_email": v[2] }),
   dimensions: reylo.arrayDimensions,
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/billing/get_invoice_email_preferences.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/get_invoice_email_preferences.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getInvoiceEmailPreferences.Params, getInvoiceEmailPreferences.Row, "maybeOne", "postgres", getInvoiceEmailPreferences.QueryError> & QueryColumns<getInvoiceEmailPreferences.Row> & {
   readonly source: string;
@@ -806,7 +892,7 @@ export const getLatestUploadReportedPackages = /*#__PURE__*/ reylo.definePostgre
   row: (v) => ({ "native_packages": v[0], "cli_version": v[1] }),
   dimensions: reylo.arrayDimensions,
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/get_latest_upload_reported_packages.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/get_latest_upload_reported_packages.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getLatestUploadReportedPackages.Params, getLatestUploadReportedPackages.Row, "maybeOne", "postgres", getLatestUploadReportedPackages.QueryError> & QueryColumns<getLatestUploadReportedPackages.Row> & {
   readonly source: string;
@@ -835,7 +921,7 @@ export const getOrgAvailableCredits = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["available_credits","decimal"]],
   row: (v) => ({ "available_credits": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/get_org_available_credits.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/get_org_available_credits.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgAvailableCredits.Params, getOrgAvailableCredits.Row, "one", "postgres", getOrgAvailableCredits.QueryError> & QueryColumns<getOrgAvailableCredits.Row> & {
   readonly source: string;
@@ -860,7 +946,7 @@ export const getOrgIsGoodPlan = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool },
   row: (v) => ({ "is_good_plan": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/get_org_is_good_plan.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/get_org_is_good_plan.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgIsGoodPlan.Params, getOrgIsGoodPlan.Row, "maybeOne", "postgres", getOrgIsGoodPlan.QueryError> & QueryColumns<getOrgIsGoodPlan.Row> & {
   readonly source: string;
@@ -887,7 +973,7 @@ export const getOrgTerminalTimeUnit = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "seconds": v[0] }),
   valueChecks: { time: reylo.timeCheck },
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/get_org_terminal_time_unit.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/get_org_terminal_time_unit.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgTerminalTimeUnit.Params, getOrgTerminalTimeUnit.Row, "one", "postgres", getOrgTerminalTimeUnit.QueryError> & QueryColumns<getOrgTerminalTimeUnit.Row> & {
   readonly source: string;
@@ -912,7 +998,7 @@ export const getOrgUsageCreditBalance = /*#__PURE__*/ reylo.definePostgresQuery(
   columns: [["available_credits","decimal"]],
   row: (v) => ({ "available_credits": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/credits/get_org_usage_credit_balance.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/get_org_usage_credit_balance.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgUsageCreditBalance.Params, getOrgUsageCreditBalance.Row, "maybeOne", "postgres", getOrgUsageCreditBalance.QueryError> & QueryColumns<getOrgUsageCreditBalance.Row> & {
   readonly source: string;
@@ -933,11 +1019,11 @@ export const getOrgWithCreatorCountry = /*#__PURE__*/ reylo.definePostgresQuery(
   order: ["orgId"],
   marks: [[121,123]],
   inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["created_by","text"],["created_at","timestamptz"],["updated_at","timestamptz"],["logo","text"],["name","text"],["management_email","text"],["customer_id","text"],["stats_updated_at","timestamp"],["last_stats_updated_at","timestamp"],["enforcing_2fa","bool"],["email_preferences","json"],["password_policy_config","json"],["enforce_hashed_api_keys","bool"],["require_apikey_expiration","bool"],["max_apikey_expiration_days","int"],["enforce_encrypted_bundles","bool"],["required_encryption_key","text"],["has_usage_credits","bool"],["website","text"],["stats_refresh_requested_at","timestamp"],["onboarding","json"],["auto_top_up_enabled","bool"],["auto_top_up_threshold","decimal"],["auto_top_up_last_attempt_at","timestamptz"],["support_channel_type","text"],["support_channel_url","text"],["support_channel_set_at","timestamptz"],["auto_top_up_monthly_limit","decimal"],["signup_plugin","text"],["default_channels_enabled","bool"],["created_via_apikey_rbac_id","text"],["creator_country","text"]],
+  columns: [["id","text"],["created_by","text"],["created_at","timestamptz"],["updated_at","timestamptz"],["logo","text"],["name","text"],["management_email","text"],["customer_id","text"],["stats_updated_at","timestamp"],["last_stats_updated_at","timestamp"],["enforcing_2fa","bool"],["email_preferences","json"],["password_policy_config","json"],["enforce_hashed_api_keys","bool"],["require_apikey_expiration","bool"],["max_apikey_expiration_days","int"],["enforce_encrypted_bundles","bool"],["required_encryption_key","text"],["has_usage_credits","bool"],["website","text"],["stats_refresh_requested_at","timestamp"],["onboarding","json"],["auto_top_up_enabled","bool"],["auto_top_up_threshold","decimal"],["auto_top_up_last_attempt_at","timestamptz"],["support_channel_type","text"],["support_channel_url","text"],["support_channel_set_at","timestamptz"],["auto_top_up_monthly_limit","decimal"],["signup_plugin","text"],["default_channels_enabled","bool"],["creator_country","text"]],
   readers: { bool: reylo.readBool, int: reylo.readNumber, json: reylo.readJson, timestamp: reylo.readTimestamp, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "created_by": v[1], "created_at": v[2], "updated_at": v[3], "logo": v[4], "name": v[5], "management_email": v[6], "customer_id": v[7], "stats_updated_at": v[8], "last_stats_updated_at": v[9], "enforcing_2fa": v[10], "email_preferences": v[11], "password_policy_config": v[12], "enforce_hashed_api_keys": v[13], "require_apikey_expiration": v[14], "max_apikey_expiration_days": v[15], "enforce_encrypted_bundles": v[16], "required_encryption_key": v[17], "has_usage_credits": v[18], "website": v[19], "stats_refresh_requested_at": v[20], "onboarding": v[21], "auto_top_up_enabled": v[22], "auto_top_up_threshold": v[23], "auto_top_up_last_attempt_at": v[24], "support_channel_type": v[25], "support_channel_url": v[26], "support_channel_set_at": v[27], "auto_top_up_monthly_limit": v[28], "signup_plugin": v[29], "default_channels_enabled": v[30], "created_via_apikey_rbac_id": v[31], "creator_country": v[32] }),
+  row: (v) => ({ "id": v[0], "created_by": v[1], "created_at": v[2], "updated_at": v[3], "logo": v[4], "name": v[5], "management_email": v[6], "customer_id": v[7], "stats_updated_at": v[8], "last_stats_updated_at": v[9], "enforcing_2fa": v[10], "email_preferences": v[11], "password_policy_config": v[12], "enforce_hashed_api_keys": v[13], "require_apikey_expiration": v[14], "max_apikey_expiration_days": v[15], "enforce_encrypted_bundles": v[16], "required_encryption_key": v[17], "has_usage_credits": v[18], "website": v[19], "stats_refresh_requested_at": v[20], "onboarding": v[21], "auto_top_up_enabled": v[22], "auto_top_up_threshold": v[23], "auto_top_up_last_attempt_at": v[24], "support_channel_type": v[25], "support_channel_url": v[26], "support_channel_set_at": v[27], "auto_top_up_monthly_limit": v[28], "signup_plugin": v[29], "default_channels_enabled": v[30], "creator_country": v[31] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/get_org_with_creator_country.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/get_org_with_creator_country.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgWithCreatorCountry.Params, getOrgWithCreatorCountry.Row, "maybeOne", "postgres", getOrgWithCreatorCountry.QueryError> & QueryColumns<getOrgWithCreatorCountry.Row> & {
   readonly source: string;
@@ -996,12 +1082,10 @@ export declare namespace getOrgWithCreatorCountry {
     signup_plugin: string | null;
     /** When true, apps created in this org get a default production channel. On for every org created through POST /organization and every org that existed when default channels were extended to all orgs. */
     default_channels_enabled: boolean;
-    /** When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability. */
-    created_via_apikey_rbac_id: string | null;
     creator_country: string | null;
   };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "logo"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "management_email"; decode(value: string): string }, { readonly name: "customer_id"; decode(value: string): string }, { readonly name: "stats_updated_at"; decode(value: string): string }, { readonly name: "last_stats_updated_at"; decode(value: string): string }, { readonly name: "enforcing_2fa"; decode(value: string): boolean }, { readonly name: "email_preferences"; decode(value: string): Json }, { readonly name: "password_policy_config"; decode(value: string): Record<string, Json> }, { readonly name: "enforce_hashed_api_keys"; decode(value: string): boolean }, { readonly name: "require_apikey_expiration"; decode(value: string): boolean }, { readonly name: "max_apikey_expiration_days"; decode(value: string): number }, { readonly name: "enforce_encrypted_bundles"; decode(value: string): boolean }, { readonly name: "required_encryption_key"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "website"; decode(value: string): string }, { readonly name: "stats_refresh_requested_at"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "auto_top_up_enabled"; decode(value: string): boolean }, { readonly name: "auto_top_up_threshold"; decode(value: string): string }, { readonly name: "auto_top_up_last_attempt_at"; decode(value: string): string }, { readonly name: "support_channel_type"; decode(value: string): "slack" | "discord" | "teams" }, { readonly name: "support_channel_url"; decode(value: string): string }, { readonly name: "support_channel_set_at"; decode(value: string): string }, { readonly name: "auto_top_up_monthly_limit"; decode(value: string): string }, { readonly name: "signup_plugin"; decode(value: string): string }, { readonly name: "default_channels_enabled"; decode(value: string): boolean }, { readonly name: "created_via_apikey_rbac_id"; decode(value: string): string }, { readonly name: "creator_country"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "logo"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "management_email"; decode(value: string): string }, { readonly name: "customer_id"; decode(value: string): string }, { readonly name: "stats_updated_at"; decode(value: string): string }, { readonly name: "last_stats_updated_at"; decode(value: string): string }, { readonly name: "enforcing_2fa"; decode(value: string): boolean }, { readonly name: "email_preferences"; decode(value: string): Json }, { readonly name: "password_policy_config"; decode(value: string): Record<string, Json> }, { readonly name: "enforce_hashed_api_keys"; decode(value: string): boolean }, { readonly name: "require_apikey_expiration"; decode(value: string): boolean }, { readonly name: "max_apikey_expiration_days"; decode(value: string): number }, { readonly name: "enforce_encrypted_bundles"; decode(value: string): boolean }, { readonly name: "required_encryption_key"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "website"; decode(value: string): string }, { readonly name: "stats_refresh_requested_at"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "auto_top_up_enabled"; decode(value: string): boolean }, { readonly name: "auto_top_up_threshold"; decode(value: string): string }, { readonly name: "auto_top_up_last_attempt_at"; decode(value: string): string }, { readonly name: "support_channel_type"; decode(value: string): "slack" | "discord" | "teams" }, { readonly name: "support_channel_url"; decode(value: string): string }, { readonly name: "support_channel_set_at"; decode(value: string): string }, { readonly name: "auto_top_up_monthly_limit"; decode(value: string): string }, { readonly name: "signup_plugin"; decode(value: string): string }, { readonly name: "default_channels_enabled"; decode(value: string): boolean }, { readonly name: "creator_country"; decode(value: string): string }] } }
 }
 
 export const getOrgWithCustomerInfo = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1016,7 +1100,7 @@ export const getOrgWithCustomerInfo = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool, json: reylo.readJson },
   row: (v) => ({ "customer_id": v[0], "has_usage_credits": v[1], "name": v[2], "website": v[3], "onboarding": v[4], "stripe_info": v[5] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/get_org_with_customer_info.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/get_org_with_customer_info.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgWithCustomerInfo.Params, getOrgWithCustomerInfo.Row, "maybeOne", "postgres", getOrgWithCustomerInfo.QueryError> & QueryColumns<getOrgWithCustomerInfo.Row> & {
   readonly source: string;
@@ -1052,7 +1136,7 @@ export const getPlanPriceIdsByProduct = /*#__PURE__*/ reylo.definePostgresQuery(
   row: (v) => ({ "price_m_id": v[0], "price_y_id": v[1], "price_m_id_us": v[2], "price_y_id_us": v[3], "stripe_id": v[4], "stripe_id_us": v[5], "regional_price_ids": v[6] }),
   key: ["stripe_id"],
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/get_plan_price_ids_by_product.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/get_plan_price_ids_by_product.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getPlanPriceIdsByProduct.Params, getPlanPriceIdsByProduct.Row, "many", "postgres", getPlanPriceIdsByProduct.QueryError> & QueryColumns<getPlanPriceIdsByProduct.Row> & {
   readonly source: string;
@@ -1090,7 +1174,7 @@ export const getProductionChannelReportedPackages = /*#__PURE__*/ reylo.definePo
   row: (v) => ({ "native_packages": v[0], "cli_version": v[1] }),
   dimensions: reylo.arrayDimensions,
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/get_production_channel_reported_packages.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/get_production_channel_reported_packages.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getProductionChannelReportedPackages.Params, getProductionChannelReportedPackages.Row, "maybeOne", "postgres", getProductionChannelReportedPackages.QueryError> & QueryColumns<getProductionChannelReportedPackages.Row> & {
   readonly source: string;
@@ -1119,7 +1203,7 @@ export const getRenewalTrialActivationAttempt = /*#__PURE__*/ reylo.definePostgr
   row: (v) => ({ "attempt_id": v[0] }),
   key: ["attempt_id"],
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/get_renewal_trial_activation_attempt.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/get_renewal_trial_activation_attempt.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getRenewalTrialActivationAttempt.Params, getRenewalTrialActivationAttempt.Row, "many", "postgres", getRenewalTrialActivationAttempt.QueryError> & QueryColumns<getRenewalTrialActivationAttempt.Row> & {
   readonly source: string;
@@ -1144,7 +1228,7 @@ export const getRoleBindingForBentoFirstOrg = /*#__PURE__*/ reylo.definePostgres
   readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "principal_type": v[1], "principal_id": v[2], "scope_type": v[3], "org_id": v[4], "granted_at": v[5], "is_direct": v[6], "is_active": v[7], "email": v[8] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/bento/get_role_binding_for_bento_first_org.sql",
+  source: "backend/functions/_backend/utils/billing_queries/bento/get_role_binding_for_bento_first_org.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getRoleBindingForBentoFirstOrg.Params, getRoleBindingForBentoFirstOrg.Row, "maybeOne", "postgres", getRoleBindingForBentoFirstOrg.QueryError> & QueryColumns<getRoleBindingForBentoFirstOrg.Row> & {
   readonly source: string;
@@ -1170,7 +1254,7 @@ export const getUnfinishedCreditSaveOffer = /*#__PURE__*/ reylo.definePostgresQu
   readers: { int: reylo.readNumber, int8: reylo.readInt8 },
   row: (v) => ({ "id": v[0], "subscription_id": v[1], "reason": v[2], "offer_type": v[3], "monthly_amount": v[4], "currency": v[5], "coupon_id": v[6], "percent_off": v[7], "duration_months": v[8], "credits": v[9] }),
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/get_unfinished_credit_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/get_unfinished_credit_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getUnfinishedCreditSaveOffer.Params, getUnfinishedCreditSaveOffer.Row, "maybeOne", "postgres", getUnfinishedCreditSaveOffer.QueryError> & QueryColumns<getUnfinishedCreditSaveOffer.Row> & {
   readonly source: string;
@@ -1181,41 +1265,6 @@ export declare namespace getUnfinishedCreditSaveOffer {
   type Row = { id: string; subscription_id: string; reason: string; offer_type: "discount" | "credits"; monthly_amount: bigint; currency: string; coupon_id: string | null; percent_off: number | null; duration_months: number | null; credits: string | null };
   type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "subscription_id"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "offer_type"; decode(value: string): "discount" | "credits" }, { readonly name: "monthly_amount"; decode(value: string): bigint }, { readonly name: "currency"; decode(value: string): string }, { readonly name: "coupon_id"; decode(value: string): string }, { readonly name: "percent_off"; decode(value: string): number }, { readonly name: "duration_months"; decode(value: string): number }, { readonly name: "credits"; decode(value: string): string }] } }
-}
-
-export const getUserAbTestAssignment = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, created_at, created_via_invite,\n       email,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = :userId::uuid\nLIMIT 1\n",
-  params: ["userId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, created_at, created_via_invite,\n       email,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = $1::uuid\nLIMIT 1",
-  order: ["userId"],
-  marks: [[288,290]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["created_at","timestamptz"],["created_via_invite","bool"],["email","text"],["abtests_bento_sync","json"],["abtests_enrolled","json"],["intent","text"],["abtests","json"]],
-  readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "created_at": v[1], "created_via_invite": v[2], "email": v[3], "abtests_bento_sync": v[4], "abtests_enrolled": v[5], "intent": v[6], "abtests": v[7] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/get_user_ab_test_assignment.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getUserAbTestAssignment.Params, getUserAbTestAssignment.Row, "maybeOne", "postgres", getUserAbTestAssignment.QueryError> & QueryColumns<getUserAbTestAssignment.Row> & {
-  readonly source: string;
-  readonly "~standard": getUserAbTestAssignment.StandardQuery;
-};
-export declare namespace getUserAbTestAssignment {
-  type Params = { userId: string };
-  type Row = {
-    id: string;
-    created_at: string | null;
-    /** True when the account was created through /private/accept_invitation (invited members), false for normal self-signups. */
-    created_via_invite: boolean;
-    email: string;
-    abtests_bento_sync: Json;
-    abtests_enrolled: Json;
-    intent: string | null;
-    abtests: Json;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "created_via_invite"; decode(value: string): boolean }, { readonly name: "email"; decode(value: string): string }, { readonly name: "abtests_bento_sync"; decode(value: string): Json }, { readonly name: "abtests_enrolled"; decode(value: string): Json }, { readonly name: "intent"; decode(value: string): string }, { readonly name: "abtests"; decode(value: string): Json }] } }
 }
 
 export const getUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1230,7 +1279,7 @@ export const getUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { json: reylo.readJson },
   row: (v) => ({ "email": v[0], "onboarding": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/bento/get_user_bento_events_state.sql",
+  source: "backend/functions/_backend/utils/billing_queries/bento/get_user_bento_events_state.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getUserBentoEventsState.Params, getUserBentoEventsState.Row, "maybeOne", "postgres", getUserBentoEventsState.QueryError> & QueryColumns<getUserBentoEventsState.Row> & {
   readonly source: string;
@@ -1260,7 +1309,7 @@ export const hasAcceptedOrAcceptingSaveOffer = /*#__PURE__*/ reylo.definePostgre
   readers: { int: reylo.readNumber },
   row: (v) => ({ "found": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/has_accepted_or_accepting_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/has_accepted_or_accepting_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<hasAcceptedOrAcceptingSaveOffer.Params, hasAcceptedOrAcceptingSaveOffer.Row, "maybeOne", "postgres", hasAcceptedOrAcceptingSaveOffer.QueryError> & QueryColumns<hasAcceptedOrAcceptingSaveOffer.Row> & {
   readonly source: string;
@@ -1285,7 +1334,7 @@ export const hasProvisionedCardTrial = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { int: reylo.readNumber },
   row: (v) => ({ "found": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/billing/has_provisioned_card_trial.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/has_provisioned_card_trial.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<hasProvisionedCardTrial.Params, hasProvisionedCardTrial.Row, "maybeOne", "postgres", hasProvisionedCardTrial.QueryError> & QueryColumns<hasProvisionedCardTrial.Row> & {
   readonly source: string;
@@ -1308,7 +1357,7 @@ export const insertCancelAttempt = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"reason":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"founderCallShown":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/insert_cancel_attempt.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/insert_cancel_attempt.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertCancelAttempt.Params, insertCancelAttempt.Row, "one", "postgres", insertCancelAttempt.QueryError> & QueryColumns<insertCancelAttempt.Row> & {
   readonly source: string;
@@ -1338,7 +1387,7 @@ export const insertCancelSaveCreditGrant = /*#__PURE__*/ reylo.definePostgresQue
   row: (v) => ({ "id": v[0] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/insert_cancel_save_credit_grant.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/insert_cancel_save_credit_grant.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertCancelSaveCreditGrant.Params, insertCancelSaveCreditGrant.Row, "one", "postgres", insertCancelSaveCreditGrant.QueryError> & QueryColumns<insertCancelSaveCreditGrant.Row> & {
   readonly source: string;
@@ -1362,7 +1411,7 @@ export const insertCancelSaveCreditTransaction = /*#__PURE__*/ reylo.definePostg
   columns: [],
   jsonWriter: reylo.jsonWriter,
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/insert_cancel_save_credit_transaction.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/insert_cancel_save_credit_transaction.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertCancelSaveCreditTransaction.Params, insertCancelSaveCreditTransaction.Row, "none", "postgres", insertCancelSaveCreditTransaction.QueryError> & QueryColumns<insertCancelSaveCreditTransaction.Row> & {
   readonly source: string;
@@ -1387,7 +1436,7 @@ export const insertCancelSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { int: reylo.readNumber, int8: reylo.readInt8 },
   row: (v) => ({ "id": v[0], "subscription_id": v[1], "reason": v[2], "offer_type": v[3], "monthly_amount": v[4], "currency": v[5], "coupon_id": v[6], "percent_off": v[7], "duration_months": v[8], "credits": v[9] }),
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/insert_cancel_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/insert_cancel_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertCancelSaveOffer.Params, insertCancelSaveOffer.Row, "one", "postgres", insertCancelSaveOffer.QueryError> & QueryColumns<insertCancelSaveOffer.Row> & {
   readonly source: string;
@@ -1416,7 +1465,7 @@ export const insertInvoiceEmailDelivery = /*#__PURE__*/ reylo.definePostgresQuer
   columns: [["id","text"],["recipients","text[]"]],
   row: (v) => ({ "id": v[0], "recipients": v[1] }),
   dimensions: reylo.arrayDimensions,
-  source: "supabase/functions/_backend/utils/billing_queries/billing/insert_invoice_email_delivery.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/insert_invoice_email_delivery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertInvoiceEmailDelivery.Params, insertInvoiceEmailDelivery.Row, "maybeOne", "postgres", insertInvoiceEmailDelivery.QueryError> & QueryColumns<insertInvoiceEmailDelivery.Row> & {
   readonly source: string;
@@ -1439,7 +1488,7 @@ export const insertStripeInfo = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"productId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"trialAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"billingAccount":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"ee"},{"value":"us"}]},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/insert_stripe_info.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/insert_stripe_info.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertStripeInfo.Params, insertStripeInfo.Row, "none", "postgres", insertStripeInfo.QueryError> & QueryColumns<insertStripeInfo.Row> & {
   readonly source: string;
@@ -1468,7 +1517,7 @@ export const linkOrgCustomerCas = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"observedCustomerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
   columns: [["customer_id","text"]],
   row: (v) => ({ "customer_id": v[0] }),
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/link_org_customer_cas.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/link_org_customer_cas.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<linkOrgCustomerCas.Params, linkOrgCustomerCas.Row, "maybeOne", "postgres", linkOrgCustomerCas.QueryError> & QueryColumns<linkOrgCustomerCas.Row> & {
   readonly source: string;
@@ -1490,7 +1539,7 @@ export const linkSaveOfferCreditGrant = /*#__PURE__*/ reylo.definePostgresQuery(
   marks: [[55,57],[75,77]],
   inputs: {"grantId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/link_save_offer_credit_grant.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/link_save_offer_credit_grant.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<linkSaveOfferCreditGrant.Params, linkSaveOfferCreditGrant.Row, "none", "postgres", linkSaveOfferCreditGrant.QueryError> & QueryColumns<linkSaveOfferCreditGrant.Row> & {
   readonly source: string;
@@ -1522,7 +1571,7 @@ export const listAllAppsReportedPackages = /*#__PURE__*/ reylo.definePostgresQue
   dimensions: reylo.arrayDimensions,
   key: ["app_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_all_apps_reported_packages.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_all_apps_reported_packages.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listAllAppsReportedPackages.Params, listAllAppsReportedPackages.Row, "many", "postgres", listAllAppsReportedPackages.QueryError> & QueryColumns<listAllAppsReportedPackages.Row> & {
   readonly source: string;
@@ -1549,6 +1598,7 @@ export const listAppOnboardingLoginCandidates = /*#__PURE__*/ reylo.definePostgr
   sql: "SELECT app_id, onboarding\nFROM public.apps\nWHERE onboarding ->> 'created_by_user_id' = :userId\n  AND onboarding #>> '{setup,todo_list_version}' IN ('2', '3', '4')\n  AND (onboarding #>> '{setup,todo_list_version}' <> '4'\n    OR onboarding #>> '{setup,ota_todo_list_version}' = '1')\n",
   params: ["userId"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT app_id, onboarding\nFROM public.apps\nWHERE onboarding ->> 'created_by_user_id' = $1\n  AND onboarding #>> '{setup,todo_list_version}' IN ('2', '3', '4')\n  AND (onboarding #>> '{setup,todo_list_version}' <> '4'\n    OR onboarding #>> '{setup,ota_todo_list_version}' = '1')",
   order: ["userId"],
   marks: [[87,89]],
@@ -1558,7 +1608,7 @@ export const listAppOnboardingLoginCandidates = /*#__PURE__*/ reylo.definePostgr
   row: (v) => ({ "app_id": v[0], "onboarding": v[1] }),
   key: ["app_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_app_onboarding_login_candidates.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_app_onboarding_login_candidates.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listAppOnboardingLoginCandidates.Params, listAppOnboardingLoginCandidates.Row, "many", "postgres", listAppOnboardingLoginCandidates.QueryError> & QueryColumns<listAppOnboardingLoginCandidates.Row> & {
   readonly source: string;
@@ -1600,7 +1650,7 @@ export const listAppOrgNamesByAppIds = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "app_id": v[0], "owner_org": v[1], "app_name": v[2], "org_name": v[3] }),
   key: ["app_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_app_org_names_by_app_ids.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_app_org_names_by_app_ids.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listAppOrgNamesByAppIds.Params, listAppOrgNamesByAppIds.Row, "many", "postgres", listAppOrgNamesByAppIds.QueryError> & QueryColumns<listAppOrgNamesByAppIds.Row> & {
   readonly source: string;
@@ -1627,7 +1677,7 @@ export const listBuilderBuildEvidence = /*#__PURE__*/ reylo.definePostgresQuery(
   row: (v) => ({ "app_id": v[0], "platform": v[1], "succeeded": v[2], "failed": v[3] }),
   key: ["app_id","platform"],
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_builder_build_evidence.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_builder_build_evidence.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listBuilderBuildEvidence.Params, listBuilderBuildEvidence.Row, "many", "postgres", listBuilderBuildEvidence.QueryError> & QueryColumns<listBuilderBuildEvidence.Row> & {
   readonly source: string;
@@ -1651,7 +1701,7 @@ export const listBundleTodoEvidence = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["app_id","text"]],
   row: (v) => ({ "app_id": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_bundle_todo_evidence.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_bundle_todo_evidence.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listBundleTodoEvidence.Params, listBundleTodoEvidence.Row, "many", "postgres", listBundleTodoEvidence.QueryError> & QueryColumns<listBundleTodoEvidence.Row> & {
   readonly source: string;
@@ -1676,7 +1726,7 @@ export const listChannelTodoEvidence = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "app_id": v[0] }),
   key: ["app_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_channel_todo_evidence.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_channel_todo_evidence.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listChannelTodoEvidence.Params, listChannelTodoEvidence.Row, "many", "postgres", listChannelTodoEvidence.QueryError> & QueryColumns<listChannelTodoEvidence.Row> & {
   readonly source: string;
@@ -1702,7 +1752,7 @@ export const listDefaultCreditStepsByType = /*#__PURE__*/ reylo.definePostgresQu
   readers: { float: reylo.readNumber, int8: reylo.readInt8 },
   row: (v) => ({ "step_min": v[0], "step_max": v[1], "price_per_unit": v[2] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/list_default_credit_steps_by_type.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/list_default_credit_steps_by_type.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listDefaultCreditStepsByType.Params, listDefaultCreditStepsByType.Row, "many", "postgres", listDefaultCreditStepsByType.QueryError> & QueryColumns<listDefaultCreditStepsByType.Row> & {
   readonly source: string;
@@ -1737,7 +1787,7 @@ export const listDueAppOnboardingIds = /*#__PURE__*/ reylo.definePostgresQuery({
   key: ["app_id"],
   ordered: true,
   outer: {"order":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_due_app_onboarding_ids.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_due_app_onboarding_ids.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listDueAppOnboardingIds.Params, listDueAppOnboardingIds.Row, "many", "postgres", listDueAppOnboardingIds.QueryError> & QueryColumns<listDueAppOnboardingIds.Row> & {
   readonly source: string;
@@ -1764,7 +1814,7 @@ export const listLateTrialActivationReceipts = /*#__PURE__*/ reylo.definePostgre
   key: ["attempt_id"],
   ordered: true,
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/list_late_trial_activation_receipts.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/list_late_trial_activation_receipts.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listLateTrialActivationReceipts.Params, listLateTrialActivationReceipts.Row, "many", "postgres", listLateTrialActivationReceipts.QueryError> & QueryColumns<listLateTrialActivationReceipts.Row> & {
   readonly source: string;
@@ -1790,7 +1840,7 @@ export const listStaleAcceptingSaveOffers = /*#__PURE__*/ reylo.definePostgresQu
   readers: { int: reylo.readNumber },
   row: (v) => ({ "id": v[0], "subscription_id": v[1], "offer_type": v[2], "duration_months": v[3] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/list_stale_accepting_save_offers.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/list_stale_accepting_save_offers.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listStaleAcceptingSaveOffers.Params, listStaleAcceptingSaveOffers.Row, "many", "postgres", listStaleAcceptingSaveOffers.QueryError> & QueryColumns<listStaleAcceptingSaveOffers.Row> & {
   readonly source: string;
@@ -1807,6 +1857,7 @@ export const listTodoEvidenceCandidates = /*#__PURE__*/ reylo.definePostgresQuer
   sql: "SELECT app_id, created_at, onboarding, owner_org\nFROM public.apps\nWHERE app_id = ANY(:appIds::varchar[])\nORDER BY app_id\n",
   params: ["appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT app_id, created_at, onboarding, owner_org\nFROM public.apps\nWHERE app_id = ANY($1::varchar[])\nORDER BY app_id",
   order: ["appIds"],
   marks: [[85,87]],
@@ -1817,7 +1868,7 @@ export const listTodoEvidenceCandidates = /*#__PURE__*/ reylo.definePostgresQuer
   key: ["app_id"],
   ordered: true,
   outer: {"order":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/list_todo_evidence_candidates.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/list_todo_evidence_candidates.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listTodoEvidenceCandidates.Params, listTodoEvidenceCandidates.Row, "many", "postgres", listTodoEvidenceCandidates.QueryError> & QueryColumns<listTodoEvidenceCandidates.Row> & {
   readonly source: string;
@@ -1863,7 +1914,7 @@ export const listTrialActivationReceiptsStatus = /*#__PURE__*/ reylo.definePostg
   row: (v) => ({ "attempt_id": v[0], "committed": v[1] }),
   key: ["attempt_id"],
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/list_trial_activation_receipts_status.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/list_trial_activation_receipts_status.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listTrialActivationReceiptsStatus.Params, listTrialActivationReceiptsStatus.Row, "many", "postgres", listTrialActivationReceiptsStatus.QueryError> & QueryColumns<listTrialActivationReceiptsStatus.Row> & {
   readonly source: string;
@@ -1889,7 +1940,7 @@ export const listTrialRecoveryBillingAccounts = /*#__PURE__*/ reylo.definePostgr
   row: (v) => ({ "billing_account": v[0] }),
   key: ["billing_account"],
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/list_trial_recovery_billing_accounts.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/list_trial_recovery_billing_accounts.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listTrialRecoveryBillingAccounts.Params, listTrialRecoveryBillingAccounts.Row, "many", "postgres", listTrialRecoveryBillingAccounts.QueryError> & QueryColumns<listTrialRecoveryBillingAccounts.Row> & {
   readonly source: string;
@@ -1914,7 +1965,7 @@ export const lockAppOnboardingForUpdate = /*#__PURE__*/ reylo.definePostgresQuer
   readers: { bool: reylo.readBool, json: reylo.readJson },
   row: (v) => ({ "onboarding": v[0], "owner_org": v[1], "need_onboarding": v[2] }),
   outer: {"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/lock_app_onboarding_for_update.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/lock_app_onboarding_for_update.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockAppOnboardingForUpdate.Params, lockAppOnboardingForUpdate.Row, "maybeOne", "postgres", lockAppOnboardingForUpdate.QueryError> & QueryColumns<lockAppOnboardingForUpdate.Row> & {
   readonly source: string;
@@ -1959,7 +2010,7 @@ export const lockAppsForOnboardingRefresh = /*#__PURE__*/ reylo.definePostgresQu
   key: ["app_id"],
   ordered: true,
   outer: {"order":true,"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/lock_apps_for_onboarding_refresh.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/lock_apps_for_onboarding_refresh.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockAppsForOnboardingRefresh.Params, lockAppsForOnboardingRefresh.Row, "many", "postgres", lockAppsForOnboardingRefresh.QueryError> & QueryColumns<lockAppsForOnboardingRefresh.Row> & {
   readonly source: string;
@@ -1986,7 +2037,7 @@ export const lockAppsForTodoRefresh = /*#__PURE__*/ reylo.definePostgresQuery({
   key: ["app_id"],
   ordered: true,
   outer: {"order":true,"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/lock_apps_for_todo_refresh.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/lock_apps_for_todo_refresh.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockAppsForTodoRefresh.Params, lockAppsForTodoRefresh.Row, "many", "postgres", lockAppsForTodoRefresh.QueryError> & QueryColumns<lockAppsForTodoRefresh.Row> & {
   readonly source: string;
@@ -2029,7 +2080,7 @@ export const lockOrgByCustomerKeyShare = /*#__PURE__*/ reylo.definePostgresQuery
   readers: { int: reylo.readNumber },
   row: (v) => ({ "found": v[0] }),
   outer: {"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/lock_org_by_customer_key_share.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/lock_org_by_customer_key_share.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockOrgByCustomerKeyShare.Params, lockOrgByCustomerKeyShare.Row, "maybeOne", "postgres", lockOrgByCustomerKeyShare.QueryError> & QueryColumns<lockOrgByCustomerKeyShare.Row> & {
   readonly source: string;
@@ -2053,7 +2104,7 @@ export const lockSaveOfferForCreditGrant = /*#__PURE__*/ reylo.definePostgresQue
   columns: [["credit_grant_id","text"],["outcome","text"],["credits","decimal"],["granted","decimal"]],
   row: (v) => ({ "credit_grant_id": v[0], "outcome": v[1], "credits": v[2], "granted": v[3] }),
   outer: {"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/lock_save_offer_for_credit_grant.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/lock_save_offer_for_credit_grant.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockSaveOfferForCreditGrant.Params, lockSaveOfferForCreditGrant.Row, "maybeOne", "postgres", lockSaveOfferForCreditGrant.QueryError> & QueryColumns<lockSaveOfferForCreditGrant.Row> & {
   readonly source: string;
@@ -2064,41 +2115,6 @@ export declare namespace lockSaveOfferForCreditGrant {
   type Row = { credit_grant_id: string | null; outcome: "offered" | "accepting" | "accepted" | "declined"; credits: string | null; granted: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "credit_grant_id"; decode(value: string): string }, { readonly name: "outcome"; decode(value: string): "offered" | "accepting" | "accepted" | "declined" }, { readonly name: "credits"; decode(value: string): string }, { readonly name: "granted"; decode(value: string): string }] } }
-}
-
-export const lockUserAbTestAssignment = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, created_at, created_via_invite,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       email,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = :userId::uuid\nFOR UPDATE\n",
-  params: ["userId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, created_at, created_via_invite,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       email,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = $1::uuid\nFOR UPDATE",
-  order: ["userId"],
-  marks: [[288,290]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["created_at","timestamptz"],["created_via_invite","bool"],["abtests_bento_sync","json"],["abtests_enrolled","json"],["email","text"],["intent","text"],["abtests","json"]],
-  readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "created_at": v[1], "created_via_invite": v[2], "abtests_bento_sync": v[3], "abtests_enrolled": v[4], "email": v[5], "intent": v[6], "abtests": v[7] }),
-  outer: {"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/lock_user_ab_test_assignment.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockUserAbTestAssignment.Params, lockUserAbTestAssignment.Row, "maybeOne", "postgres", lockUserAbTestAssignment.QueryError> & QueryColumns<lockUserAbTestAssignment.Row> & {
-  readonly source: string;
-  readonly "~standard": lockUserAbTestAssignment.StandardQuery;
-};
-export declare namespace lockUserAbTestAssignment {
-  type Params = { userId: string };
-  type Row = {
-    id: string;
-    created_at: string | null;
-    /** True when the account was created through /private/accept_invitation (invited members), false for normal self-signups. */
-    created_via_invite: boolean;
-    abtests_bento_sync: Json;
-    abtests_enrolled: Json;
-    email: string;
-    intent: string | null;
-    abtests: Json;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "created_via_invite"; decode(value: string): boolean }, { readonly name: "abtests_bento_sync"; decode(value: string): Json }, { readonly name: "abtests_enrolled"; decode(value: string): Json }, { readonly name: "email"; decode(value: string): string }, { readonly name: "intent"; decode(value: string): string }, { readonly name: "abtests"; decode(value: string): Json }] } }
 }
 
 export const lockUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2113,7 +2129,7 @@ export const lockUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery(
   readers: { json: reylo.readJson },
   row: (v) => ({ "email": v[0], "onboarding": v[1] }),
   outer: {"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/bento/lock_user_bento_events_state.sql",
+  source: "backend/functions/_backend/utils/billing_queries/bento/lock_user_bento_events_state.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockUserBentoEventsState.Params, lockUserBentoEventsState.Row, "maybeOne", "postgres", lockUserBentoEventsState.QueryError> & QueryColumns<lockUserBentoEventsState.Row> & {
   readonly source: string;
@@ -2141,7 +2157,7 @@ export const markAiOnboardingAgentConnected = /*#__PURE__*/ reylo.definePostgres
   columns: [["agent_first","bool"],["mcp_first","bool"],["intent","text"],["org_id","text"]],
   readers: { bool: reylo.readBool },
   row: (v) => ({ "agent_first": v[0], "mcp_first": v[1], "intent": v[2], "org_id": v[3] }),
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/mark_ai_onboarding_agent_connected.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/mark_ai_onboarding_agent_connected.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markAiOnboardingAgentConnected.Params, markAiOnboardingAgentConnected.Row, "maybeOne", "postgres", markAiOnboardingAgentConnected.QueryError> & QueryColumns<markAiOnboardingAgentConnected.Row> & {
   readonly source: string;
@@ -2163,7 +2179,7 @@ export const markCreditsSaveOfferAccepted = /*#__PURE__*/ reylo.definePostgresQu
   marks: [[115,117],[142,144]],
   inputs: {"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/mark_credits_save_offer_accepted.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/mark_credits_save_offer_accepted.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markCreditsSaveOfferAccepted.Params, markCreditsSaveOfferAccepted.Row, "none", "postgres", markCreditsSaveOfferAccepted.QueryError> & QueryColumns<markCreditsSaveOfferAccepted.Row> & {
   readonly source: string;
@@ -2192,7 +2208,7 @@ export const markHostedMcpConnected = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["ai_agent_first","bool"],["ai_mcp_first","bool"],["mobile_mcp_first","bool"],["intent","text"],["ai_org_id","text"],["mobile_org_id","text"]],
   readers: { bool: reylo.readBool },
   row: (v) => ({ "ai_agent_first": v[0], "ai_mcp_first": v[1], "mobile_mcp_first": v[2], "intent": v[3], "ai_org_id": v[4], "mobile_org_id": v[5] }),
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/mark_hosted_mcp_connected.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/mark_hosted_mcp_connected.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markHostedMcpConnected.Params, markHostedMcpConnected.Row, "maybeOne", "postgres", markHostedMcpConnected.QueryError> & QueryColumns<markHostedMcpConnected.Row> & {
   readonly source: string;
@@ -2215,7 +2231,7 @@ export const markSaveOfferDiscountAccepted = /*#__PURE__*/ reylo.definePostgresQ
   inputs: {"discountStart":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"discountEnd":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/mark_save_offer_discount_accepted.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/mark_save_offer_discount_accepted.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markSaveOfferDiscountAccepted.Params, markSaveOfferDiscountAccepted.Row, "none", "postgres", markSaveOfferDiscountAccepted.QueryError> & QueryColumns<markSaveOfferDiscountAccepted.Row> & {
   readonly source: string;
@@ -2243,7 +2259,7 @@ export const patchUserBentoEvents = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"eventsPatch":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/bento/patch_user_bento_events.sql",
+  source: "backend/functions/_backend/utils/billing_queries/bento/patch_user_bento_events.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<patchUserBentoEvents.Params, patchUserBentoEvents.Row, "none", "postgres", patchUserBentoEvents.QueryError> & QueryColumns<patchUserBentoEvents.Row> & {
   readonly source: string;
@@ -2268,7 +2284,7 @@ export const queueCronStatOrgForOrg = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["queue_cron_stat_org_for_org","text"]],
   row: (v) => ({ "queue_cron_stat_org_for_org": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/plans/queue_cron_stat_org_for_org.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/queue_cron_stat_org_for_org.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<queueCronStatOrgForOrg.Params, queueCronStatOrgForOrg.Row, "maybeOne", "postgres", queueCronStatOrgForOrg.QueryError> & QueryColumns<queueCronStatOrgForOrg.Row> & {
   readonly source: string;
@@ -2282,10 +2298,10 @@ export declare namespace queueCronStatOrgForOrg {
 }
 
 export const readAppOnboardingSignals = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT batch.app_id,\n  d.last_device_at, d.has_app_store, d.has_testflight,\n  d.has_play_unknown, d.has_native, d.has_install_source,\n  v.first_bundle_at, v.last_bundle_at,\n  dv.first_install_at, dv.last_install_at,\n  br.first_build_at, br.first_success_at, br.last_build_at\nFROM pg_catalog.unnest(:dueIds::varchar[]) AS batch(app_id)\nLEFT JOIN LATERAL (\n  SELECT\n    bool_or(install_source = 'app_store') AS has_app_store,\n    bool_or(install_source = 'testflight') AS has_testflight,\n    bool_or(install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')) AS has_play_unknown,\n    bool_or(is_prod IS TRUE AND is_emulator IS NOT TRUE) AS has_native,\n    bool_or(install_source IS NOT NULL) AS has_install_source,\n    max(updated_at) AS last_device_at\n  FROM public.devices\n  WHERE app_id = batch.app_id\n    AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))\n) d ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_bundle_at, max(created_at) AS last_bundle_at\n  FROM public.app_versions\n  WHERE app_id = batch.app_id AND deleted IS NOT TRUE\n    AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n) v ON true\nLEFT JOIN LATERAL (\n  SELECT min(date)::timestamptz AS first_install_at,\n    max(date)::timestamptz AS last_install_at\n  FROM public.daily_version\n  WHERE app_id = batch.app_id AND COALESCE(install, 0) > 0\n) dv ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_build_at,\n    min(completed_at) FILTER (WHERE status IN ('succeeded', 'released')) AS first_success_at,\n    max(COALESCE(completed_at, created_at)) AS last_build_at\n  FROM public.build_requests WHERE app_id = batch.app_id\n) br ON true\nORDER BY batch.app_id\n",
+  sql: "SELECT batch.app_id,\n  d.last_device_at, d.has_app_store, d.has_testflight,\n  d.has_play_unknown, d.has_native, d.has_install_source,\n  v.first_bundle_at, v.last_bundle_at,\n  dv.first_install_at, dv.last_install_at,\n  br.first_build_at, br.first_success_at, br.last_build_at\nFROM pg_catalog.unnest(:dueIds::varchar[]) AS batch(app_id)\nLEFT JOIN LATERAL (\n  SELECT\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'app_store'\n    ) AS has_app_store,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'testflight'\n    ) AS has_testflight,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id\n        AND install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')\n    ) AS has_play_unknown,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND is_prod IS TRUE AND is_emulator IS NOT TRUE\n    ) AS has_native,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source IS NOT NULL\n    ) AS has_install_source,\n    (\n      SELECT updated_at FROM public.devices\n      WHERE app_id = batch.app_id\n        AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))\n      ORDER BY updated_at DESC\n      LIMIT 1\n    ) AS last_device_at\n) d ON true\nLEFT JOIN LATERAL (\n  SELECT\n    LEAST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      )\n    ) AS first_bundle_at,\n    GREATEST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      )\n    ) AS last_bundle_at\n) v ON true\nLEFT JOIN LATERAL (\n  SELECT\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY date ASC\n      LIMIT 1\n    ) AS first_install_at,\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY date DESC\n      LIMIT 1\n    ) AS last_install_at\n) dv ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_build_at,\n    min(completed_at) FILTER (WHERE status IN ('succeeded', 'released')) AS first_success_at,\n    max(COALESCE(completed_at, created_at)) AS last_build_at\n  FROM public.build_requests WHERE app_id = batch.app_id\n) br ON true\nORDER BY batch.app_id\n",
   params: ["dueIds"],
   cardinality: "many",
-  text: "SELECT batch.app_id,\n  d.last_device_at, d.has_app_store, d.has_testflight,\n  d.has_play_unknown, d.has_native, d.has_install_source,\n  v.first_bundle_at, v.last_bundle_at,\n  dv.first_install_at, dv.last_install_at,\n  br.first_build_at, br.first_success_at, br.last_build_at\nFROM pg_catalog.unnest($1::varchar[]) AS batch(app_id)\nLEFT JOIN LATERAL (\n  SELECT\n    bool_or(install_source = 'app_store') AS has_app_store,\n    bool_or(install_source = 'testflight') AS has_testflight,\n    bool_or(install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')) AS has_play_unknown,\n    bool_or(is_prod IS TRUE AND is_emulator IS NOT TRUE) AS has_native,\n    bool_or(install_source IS NOT NULL) AS has_install_source,\n    max(updated_at) AS last_device_at\n  FROM public.devices\n  WHERE app_id = batch.app_id\n    AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))\n) d ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_bundle_at, max(created_at) AS last_bundle_at\n  FROM public.app_versions\n  WHERE app_id = batch.app_id AND deleted IS NOT TRUE\n    AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n) v ON true\nLEFT JOIN LATERAL (\n  SELECT min(date)::timestamptz AS first_install_at,\n    max(date)::timestamptz AS last_install_at\n  FROM public.daily_version\n  WHERE app_id = batch.app_id AND COALESCE(install, 0) > 0\n) dv ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_build_at,\n    min(completed_at) FILTER (WHERE status IN ('succeeded', 'released')) AS first_success_at,\n    max(COALESCE(completed_at, created_at)) AS last_build_at\n  FROM public.build_requests WHERE app_id = batch.app_id\n) br ON true\nORDER BY batch.app_id",
+  text: "SELECT batch.app_id,\n  d.last_device_at, d.has_app_store, d.has_testflight,\n  d.has_play_unknown, d.has_native, d.has_install_source,\n  v.first_bundle_at, v.last_bundle_at,\n  dv.first_install_at, dv.last_install_at,\n  br.first_build_at, br.first_success_at, br.last_build_at\nFROM pg_catalog.unnest($1::varchar[]) AS batch(app_id)\nLEFT JOIN LATERAL (\n  SELECT\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'app_store'\n    ) AS has_app_store,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'testflight'\n    ) AS has_testflight,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id\n        AND install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')\n    ) AS has_play_unknown,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND is_prod IS TRUE AND is_emulator IS NOT TRUE\n    ) AS has_native,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source IS NOT NULL\n    ) AS has_install_source,\n    (\n      SELECT updated_at FROM public.devices\n      WHERE app_id = batch.app_id\n        AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))\n      ORDER BY updated_at DESC\n      LIMIT 1\n    ) AS last_device_at\n) d ON true\nLEFT JOIN LATERAL (\n  SELECT\n    LEAST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      )\n    ) AS first_bundle_at,\n    GREATEST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      )\n    ) AS last_bundle_at\n) v ON true\nLEFT JOIN LATERAL (\n  SELECT\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY date ASC\n      LIMIT 1\n    ) AS first_install_at,\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY date DESC\n      LIMIT 1\n    ) AS last_install_at\n) dv ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_build_at,\n    min(completed_at) FILTER (WHERE status IN ('succeeded', 'released')) AS first_success_at,\n    max(COALESCE(completed_at, created_at)) AS last_build_at\n  FROM public.build_requests WHERE app_id = batch.app_id\n) br ON true\nORDER BY batch.app_id",
   order: ["dueIds"],
   marks: [[298,300]],
   inputs: {"dueIds":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"nullable":true},"label":"_varchar"},"kind":"text[]","nullable":false}},
@@ -2293,7 +2309,7 @@ export const readAppOnboardingSignals = /*#__PURE__*/ reylo.definePostgresQuery(
   readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "app_id": v[0], "last_device_at": v[1], "has_app_store": v[2], "has_testflight": v[3], "has_play_unknown": v[4], "has_native": v[5], "has_install_source": v[6], "first_bundle_at": v[7], "last_bundle_at": v[8], "first_install_at": v[9], "last_install_at": v[10], "first_build_at": v[11], "first_success_at": v[12], "last_build_at": v[13] }),
   outer: {"order":true},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/read_app_onboarding_signals.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/read_app_onboarding_signals.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<readAppOnboardingSignals.Params, readAppOnboardingSignals.Row, "many", "postgres", readAppOnboardingSignals.QueryError> & QueryColumns<readAppOnboardingSignals.Row> & {
   readonly source: string;
@@ -2301,7 +2317,7 @@ export const readAppOnboardingSignals = /*#__PURE__*/ reylo.definePostgresQuery(
 };
 export declare namespace readAppOnboardingSignals {
   type Params = { dueIds: string[] };
-  type Row = { app_id: string | null; last_device_at: string | null; has_app_store: boolean | null; has_testflight: boolean | null; has_play_unknown: boolean | null; has_native: boolean | null; has_install_source: boolean | null; first_bundle_at: string | null; last_bundle_at: string | null; first_install_at: string | null; last_install_at: string | null; first_build_at: string | null; first_success_at: string | null; last_build_at: string | null };
+  type Row = { app_id: string | null; last_device_at: string | null; has_app_store: boolean; has_testflight: boolean; has_play_unknown: boolean; has_native: boolean; has_install_source: boolean; first_bundle_at: string | null; last_bundle_at: string | null; first_install_at: string | null; last_install_at: string | null; first_build_at: string | null; first_success_at: string | null; last_build_at: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "last_device_at"; decode(value: string): string }, { readonly name: "has_app_store"; decode(value: string): boolean }, { readonly name: "has_testflight"; decode(value: string): boolean }, { readonly name: "has_play_unknown"; decode(value: string): boolean }, { readonly name: "has_native"; decode(value: string): boolean }, { readonly name: "has_install_source"; decode(value: string): boolean }, { readonly name: "first_bundle_at"; decode(value: string): string }, { readonly name: "last_bundle_at"; decode(value: string): string }, { readonly name: "first_install_at"; decode(value: string): string }, { readonly name: "last_install_at"; decode(value: string): string }, { readonly name: "first_build_at"; decode(value: string): string }, { readonly name: "first_success_at"; decode(value: string): string }, { readonly name: "last_build_at"; decode(value: string): string }] } }
 }
@@ -2318,7 +2334,7 @@ export const readCardTrialEligibility = /*#__PURE__*/ reylo.definePostgresQuery(
   readers: { timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "created_at": v[0], "trial_at": v[1], "paid_at": v[2], "canceled_at": v[3], "subscription_id": v[4], "status": v[5], "created_by": v[6], "provisioned_at": v[7] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/read_card_trial_eligibility.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/read_card_trial_eligibility.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<readCardTrialEligibility.Params, readCardTrialEligibility.Row, "maybeOne", "postgres", readCardTrialEligibility.QueryError> & QueryColumns<readCardTrialEligibility.Row> & {
   readonly source: string;
@@ -2353,7 +2369,7 @@ export const readTrialScheduleRecovery = /*#__PURE__*/ reylo.definePostgresQuery
   readers: { json: reylo.readJson },
   row: (v) => ({ "activation": v[0], "attempt_id": v[1], "active_product": v[2] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/read_trial_schedule_recovery.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/read_trial_schedule_recovery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<readTrialScheduleRecovery.Params, readTrialScheduleRecovery.Row, "maybeOne", "postgres", readTrialScheduleRecovery.QueryError> & QueryColumns<readTrialScheduleRecovery.Row> & {
   readonly source: string;
@@ -2364,32 +2380,6 @@ export declare namespace readTrialScheduleRecovery {
   type Row = { activation: Json; attempt_id: string; active_product: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "activation"; decode(value: string): Json }, { readonly name: "attempt_id"; decode(value: string): string }, { readonly name: "active_product"; decode(value: string): string }] } }
-}
-
-export const reconcileDoubleIntentAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.reconcile_double_intent_app_onboarding(:userId::uuid)\n",
-  params: ["userId"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT public.reconcile_double_intent_app_onboarding($1::uuid)",
-  order: ["userId"],
-  marks: [[53,55]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["reconcile_double_intent_app_onboarding","int"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "reconcile_double_intent_app_onboarding": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/reconcile_double_intent_app_onboarding.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<reconcileDoubleIntentAppOnboarding.Params, reconcileDoubleIntentAppOnboarding.Row, "one", "postgres", reconcileDoubleIntentAppOnboarding.QueryError> & QueryColumns<reconcileDoubleIntentAppOnboarding.Row> & {
-  readonly source: string;
-  readonly "~standard": reconcileDoubleIntentAppOnboarding.StandardQuery;
-};
-export declare namespace reconcileDoubleIntentAppOnboarding {
-  type Params = { userId: string };
-  type Row = number | null;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "reconcile_double_intent_app_onboarding"; decode(value: string): number }] } }
 }
 
 export const recordAcceptedDiscountSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2404,7 +2394,7 @@ export const recordAcceptedDiscountSaveOffer = /*#__PURE__*/ reylo.definePostgre
   readers: { int: reylo.readNumber },
   row: (v) => ({ "ok": v[0] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/record_accepted_discount_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/record_accepted_discount_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<recordAcceptedDiscountSaveOffer.Params, recordAcceptedDiscountSaveOffer.Row, "maybeOne", "postgres", recordAcceptedDiscountSaveOffer.QueryError> & QueryColumns<recordAcceptedDiscountSaveOffer.Row> & {
   readonly source: string;
@@ -2431,7 +2421,7 @@ export const recordCancelAttemptCanceled = /*#__PURE__*/ reylo.definePostgresQue
   marks: [[65,67],[87,89]],
   inputs: {"attemptId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/record_cancel_attempt_canceled.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/record_cancel_attempt_canceled.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<recordCancelAttemptCanceled.Params, recordCancelAttemptCanceled.Row, "none", "postgres", recordCancelAttemptCanceled.QueryError> & QueryColumns<recordCancelAttemptCanceled.Row> & {
   readonly source: string;
@@ -2458,7 +2448,7 @@ export const recordFounderCallClick = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[77,79],[99,101]],
   inputs: {"attemptId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/record_founder_call_click.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/record_founder_call_click.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<recordFounderCallClick.Params, recordFounderCallClick.Row, "none", "postgres", recordFounderCallClick.QueryError> & QueryColumns<recordFounderCallClick.Row> & {
   readonly source: string;
@@ -2485,7 +2475,7 @@ export const releaseAcceptingSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery
   marks: [[89,91],[116,118]],
   inputs: {"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/release_accepting_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/release_accepting_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<releaseAcceptingSaveOffer.Params, releaseAcceptingSaveOffer.Row, "none", "postgres", releaseAcceptingSaveOffer.QueryError> & QueryColumns<releaseAcceptingSaveOffer.Row> & {
   readonly source: string;
@@ -2512,7 +2502,7 @@ export const releaseCreditAutoTopUpClaim = /*#__PURE__*/ reylo.definePostgresQue
   marks: [[86,88],[110,112]],
   inputs: {"claimId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/credits/release_credit_auto_top_up_claim.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/release_credit_auto_top_up_claim.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<releaseCreditAutoTopUpClaim.Params, releaseCreditAutoTopUpClaim.Row, "none", "postgres", releaseCreditAutoTopUpClaim.QueryError> & QueryColumns<releaseCreditAutoTopUpClaim.Row> & {
   readonly source: string;
@@ -2543,7 +2533,7 @@ export const releaseSessionAdvisoryLock = /*#__PURE__*/ reylo.definePostgresQuer
   readers: { bool: reylo.readBool },
   row: (v) => ({ "pg_advisory_unlock": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/release_session_advisory_lock.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/release_session_advisory_lock.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<releaseSessionAdvisoryLock.Params, releaseSessionAdvisoryLock.Row, "one", "postgres", releaseSessionAdvisoryLock.QueryError> & QueryColumns<releaseSessionAdvisoryLock.Row> & {
   readonly source: string;
@@ -2565,7 +2555,7 @@ export const releaseStaleSaveOffers = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[93,95],[237,239]],
   inputs: {"offerIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"staleMinutes":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/release_stale_save_offers.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/release_stale_save_offers.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<releaseStaleSaveOffers.Params, releaseStaleSaveOffers.Row, "none", "postgres", releaseStaleSaveOffers.QueryError> & QueryColumns<releaseStaleSaveOffers.Row> & {
   readonly source: string;
@@ -2583,6 +2573,34 @@ export declare namespace releaseStaleSaveOffers {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const releaseSweptUserAhaEmailSyncLease = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH\n  all_aliases AS (\n    SELECT DISTINCT lower(btrim(alias)) AS alias\n    FROM (\n      SELECT unnest(:aliases::text[]) AS alias\n      UNION ALL\n      SELECT lease_alias AS alias\n      FROM public.user_aha_email_sync_leases AS l,\n      LATERAL unnest(l.aliases) AS lease_alias\n      WHERE l.lease_key = :leaseKey::text\n    ) AS raw_aliases\n    WHERE alias IS NOT NULL AND btrim(alias) <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  ),\n  expected_check AS (\n    SELECT\n      (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n      (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,\n      (\n        (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest(:expectedAliases::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_aliases\n          )\n        AND (SELECT eligible_emails FROM eligible_owners)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest(:expectedEligibleEmails::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_eligible\n          )\n      ) AS state_matches\n  ),\n  deleted_lease AS (\n    DELETE FROM public.user_aha_email_sync_leases AS l\n    WHERE (SELECT state_matches FROM expected_check) IS TRUE\n      AND l.lease_key = :leaseKey::text\n      AND l.sweep_token = :sweepToken::text\n    RETURNING l.lease_key\n  ),\n  renewed_lease AS (\n    UPDATE public.user_aha_email_sync_leases AS l\n    SET\n      aliases = (\n        SELECT COALESCE(array_agg(alias ORDER BY alias), '{}'::text[])\n        FROM all_aliases\n      ),\n      expires_at = :leaseExpiresAt::timestamptz,\n      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n      updated_at = now()\n    WHERE (SELECT state_matches FROM expected_check) IS FALSE\n      AND l.lease_key = :leaseKey::text\n      AND l.sweep_token = :sweepToken::text\n    RETURNING l.lease_key\n  ),\n  recreated_repair_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      sweep_token,\n      sweep_attempts,\n      updated_at\n    )\n    SELECT\n      :repairLeaseKey::text,\n      :userId::uuid,\n      (SELECT COALESCE(array_agg(alias ORDER BY alias), '{}'::text[]) FROM all_aliases),\n      :leaseExpiresAt::timestamptz,\n      :sweepToken::text,\n      LEAST(GREATEST(:sweepAttempts::integer, 0), 1000000),\n      now()\n    WHERE (SELECT state_matches FROM expected_check) IS FALSE\n      AND NOT EXISTS (SELECT 1 FROM renewed_lease)\n    ON CONFLICT (lease_key) DO UPDATE\n      SET\n        aliases = (\n          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])\n          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias\n          WHERE alias IS NOT NULL AND btrim(alias) <> ''\n        ),\n        expires_at = EXCLUDED.expires_at,\n        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n        updated_at = now()\n      WHERE public.user_aha_email_sync_leases.sweep_token = :sweepToken::text\n    RETURNING lease_key\n  )\nSELECT\n  ec.state_matches AS released,\n  COALESCE(\n    (SELECT lease_key FROM renewed_lease LIMIT 1),\n    (SELECT lease_key FROM recreated_repair_lease LIMIT 1),\n    :leaseKey::text\n  ) AS active_lease_key,\n  ec.all_aliases,\n  ec.eligible_emails\nFROM expected_check AS ec\n",
+  params: ["aliases","leaseKey","expectedAliases","expectedEligibleEmails","sweepToken","leaseExpiresAt","repairLeaseKey","userId","sweepAttempts"],
+  cardinality: "one",
+  text: "WITH\n  all_aliases AS (\n    SELECT DISTINCT lower(btrim(alias)) AS alias\n    FROM (\n      SELECT unnest($1::text[]) AS alias\n      UNION ALL\n      SELECT lease_alias AS alias\n      FROM public.user_aha_email_sync_leases AS l,\n      LATERAL unnest(l.aliases) AS lease_alias\n      WHERE l.lease_key = $2::text\n    ) AS raw_aliases\n    WHERE alias IS NOT NULL AND btrim(alias) <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  ),\n  expected_check AS (\n    SELECT\n      (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n      (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,\n      (\n        (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest($3::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_aliases\n          )\n        AND (SELECT eligible_emails FROM eligible_owners)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest($4::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_eligible\n          )\n      ) AS state_matches\n  ),\n  deleted_lease AS (\n    DELETE FROM public.user_aha_email_sync_leases AS l\n    WHERE (SELECT state_matches FROM expected_check) IS TRUE\n      AND l.lease_key = $2::text\n      AND l.sweep_token = $5::text\n    RETURNING l.lease_key\n  ),\n  renewed_lease AS (\n    UPDATE public.user_aha_email_sync_leases AS l\n    SET\n      aliases = (\n        SELECT COALESCE(array_agg(alias ORDER BY alias), '{}'::text[])\n        FROM all_aliases\n      ),\n      expires_at = $6::timestamptz,\n      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n      updated_at = now()\n    WHERE (SELECT state_matches FROM expected_check) IS FALSE\n      AND l.lease_key = $2::text\n      AND l.sweep_token = $5::text\n    RETURNING l.lease_key\n  ),\n  recreated_repair_lease AS (\n    INSERT INTO public.user_aha_email_sync_leases (\n      lease_key,\n      user_id,\n      aliases,\n      expires_at,\n      sweep_token,\n      sweep_attempts,\n      updated_at\n    )\n    SELECT\n      $7::text,\n      $8::uuid,\n      (SELECT COALESCE(array_agg(alias ORDER BY alias), '{}'::text[]) FROM all_aliases),\n      $6::timestamptz,\n      $5::text,\n      LEAST(GREATEST($9::integer, 0), 1000000),\n      now()\n    WHERE (SELECT state_matches FROM expected_check) IS FALSE\n      AND NOT EXISTS (SELECT 1 FROM renewed_lease)\n    ON CONFLICT (lease_key) DO UPDATE\n      SET\n        aliases = (\n          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])\n          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias\n          WHERE alias IS NOT NULL AND btrim(alias) <> ''\n        ),\n        expires_at = EXCLUDED.expires_at,\n        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),\n        updated_at = now()\n      WHERE public.user_aha_email_sync_leases.sweep_token = $5::text\n    RETURNING lease_key\n  )\nSELECT\n  ec.state_matches AS released,\n  COALESCE(\n    (SELECT lease_key FROM renewed_lease LIMIT 1),\n    (SELECT lease_key FROM recreated_repair_lease LIMIT 1),\n    $2::text\n  ) AS active_lease_key,\n  ec.all_aliases,\n  ec.eligible_emails\nFROM expected_check AS ec",
+  order: ["aliases","leaseKey","expectedAliases","expectedEligibleEmails","sweepToken","leaseExpiresAt","repairLeaseKey","userId","sweepAttempts"],
+  marks: [[104,106],[299,301],[1353,1355],[1702,1704],[1997,1999],[2032,2034],[2293,2295],[2507,2509],[2542,2544],[2810,2812],[2826,2828],[2931,2933],[2954,2956],[2985,2987],[3666,3668],[3869,3871]],
+  inputs: {"aliases":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"leaseKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedAliases":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"expectedEligibleEmails":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"sweepToken":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"leaseExpiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"repairLeaseKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"sweepAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["released","bool"],["active_lease_key","text"],["all_aliases","json"],["eligible_emails","json"]],
+  readers: { bool: reylo.readBool, json: reylo.readJson },
+  row: (v) => ({ "released": v[0], "active_lease_key": v[1], "all_aliases": v[2], "eligible_emails": v[3] }),
+  nonFinite: [null,null,{"items":false,"flat":true},null],
+  jsonNumbers: reylo.jsonNumbers,
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"writes":true},
+  source: "backend/functions/_backend/utils/billing_queries/bento/release_swept_user_aha_email_sync_lease.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<releaseSweptUserAhaEmailSyncLease.Params, releaseSweptUserAhaEmailSyncLease.Row, "one", "postgres", releaseSweptUserAhaEmailSyncLease.QueryError> & QueryColumns<releaseSweptUserAhaEmailSyncLease.Row> & {
+  readonly source: string;
+  readonly "~standard": releaseSweptUserAhaEmailSyncLease.StandardQuery;
+};
+export declare namespace releaseSweptUserAhaEmailSyncLease {
+  type Params = { aliases: string[]; leaseKey: string; expectedAliases: string[]; expectedEligibleEmails: string[]; sweepToken: string; leaseExpiresAt: string; repairLeaseKey: string; userId: string; sweepAttempts: number };
+  type Row = { released: boolean | null; active_lease_key: string; all_aliases: (string | null)[]; eligible_emails: Json };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "released"; decode(value: string): boolean }, { readonly name: "active_lease_key"; decode(value: string): string }, { readonly name: "all_aliases"; decode(value: string): (string | null)[] }, { readonly name: "eligible_emails"; decode(value: string): Json }] } }
+}
+
 export const releaseTrialRecoveryBentoRecipient = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :recipient::text AS recipient\n)\nUPDATE public.trial_schedule_recovery\nSET activation = jsonb_set(activation, '{claimed}', (activation->'claimed') - input.recipient)\nFROM input\nWHERE customer_id = :customerId AND activation->>'scheduleId' = :scheduleId AND activation->'claimed'->>input.recipient = :token\n",
   params: ["recipient","customerId","scheduleId","token"],
@@ -2592,7 +2610,7 @@ export const releaseTrialRecoveryBentoRecipient = /*#__PURE__*/ reylo.definePost
   marks: [[25,27],[213,215],[248,250],[297,299]],
   inputs: {"recipient":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"scheduleId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"token":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/release_trial_recovery_bento_recipient.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/release_trial_recovery_bento_recipient.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<releaseTrialRecoveryBentoRecipient.Params, releaseTrialRecoveryBentoRecipient.Row, "none", "postgres", releaseTrialRecoveryBentoRecipient.QueryError> & QueryColumns<releaseTrialRecoveryBentoRecipient.Row> & {
   readonly source: string;
@@ -2609,6 +2627,34 @@ export declare namespace releaseTrialRecoveryBentoRecipient {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const releaseUserAhaEmailSyncLease = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH\n  live_user AS (\n    SELECT\n      id,\n      lower(btrim(COALESCE(email, ''))) AS user_email,\n      COALESCE(\n        jsonb_typeof(onboarding -> 'intent') = 'string'\n        AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n        false\n      ) AS user_eligible,\n      onboarding\n    FROM public.users\n    WHERE id = :userId::uuid\n  ),\n  all_aliases AS (\n    SELECT DISTINCT lower(btrim(alias)) AS alias\n    FROM (\n      SELECT unnest(:aliases::text[]) AS alias\n      UNION ALL\n      SELECT user_email AS alias FROM live_user WHERE user_email <> ''\n      UNION ALL\n      SELECT onboarding -> 'abtests_bento_sync' ->> 'email' AS alias\n      FROM live_user\n      WHERE jsonb_typeof(onboarding -> 'abtests_bento_sync') = 'object'\n        AND onboarding -> 'abtests_bento_sync' ->> 'email' IS NOT NULL\n      UNION ALL\n      SELECT elem AS alias\n      FROM live_user,\n      LATERAL jsonb_array_elements_text(\n        CASE\n          WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync' -> 'cleanup_emails') = 'array'\n          THEN onboarding -> 'abtests_bento_sync' -> 'cleanup_emails'\n          ELSE '[]'::jsonb\n        END\n      ) AS elem\n      UNION ALL\n      SELECT lease_alias AS alias\n      FROM public.user_aha_email_sync_leases AS l,\n      LATERAL unnest(l.aliases) AS lease_alias\n      WHERE (\n        l.user_id = :userId::uuid\n        OR l.lease_key = :leaseKey::text\n      )\n    ) AS raw_aliases\n    WHERE alias IS NOT NULL AND btrim(alias) <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  ),\n  expected_check AS (\n    SELECT\n      EXISTS (SELECT 1 FROM live_user) AS user_exists,\n      COALESCE((SELECT user_email FROM live_user), '') AS user_email,\n      COALESCE((SELECT user_eligible FROM live_user), false) AS user_eligible,\n      (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n      (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,\n      (\n        EXISTS (SELECT 1 FROM live_user) = :expectedUserExists::boolean\n        AND COALESCE((SELECT user_email FROM live_user), '') = :expectedEmail::text\n        AND COALESCE((SELECT user_eligible FROM live_user), false) = :expectedEligible::boolean\n        AND (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest(:expectedAliases::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_aliases\n          )\n        AND (SELECT eligible_emails FROM eligible_owners)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest(:expectedEligibleEmails::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_eligible\n          )\n      ) AS state_matches,\n      (\n        EXISTS (SELECT 1 FROM live_user)\n        AND EXISTS (\n          SELECT 1 FROM live_user AS lu\n          WHERE (\n            jsonb_typeof(lu.onboarding -> 'abtests' -> 'new_emails') = 'object'\n            AND COALESCE(lu.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n            AND (lu.onboarding -> 'abtests_bento_sync') IS DISTINCT FROM '{\"retired\":true}'::jsonb\n          ) OR (\n            NOT (\n              jsonb_typeof(lu.onboarding -> 'abtests' -> 'new_emails') = 'object'\n              AND COALESCE(lu.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n            )\n            AND COALESCE(lu.onboarding, '{}'::jsonb) ? 'abtests_bento_sync'\n          )\n        )\n      ) AS needs_legacy_user_update\n  ),\n  updated_legacy_user AS (\n    UPDATE public.users AS u\n    SET onboarding = CASE\n      WHEN jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'\n        AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n      THEN COALESCE(u.onboarding, '{}'::jsonb) || '{\"abtests_bento_sync\":{\"retired\":true}}'::jsonb\n      ELSE COALESCE(u.onboarding, '{}'::jsonb) - 'abtests_bento_sync'\n    END\n    FROM expected_check AS ec\n    WHERE u.id = :userId::uuid\n      AND ec.state_matches IS TRUE\n      AND ec.needs_legacy_user_update IS TRUE\n      AND lower(btrim(COALESCE(u.email, ''))) = :expectedEmail::text\n      AND COALESCE(\n        jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n        false\n      ) = :expectedEligible::boolean\n      AND (\n        (\n          jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'\n          AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n          AND (u.onboarding -> 'abtests_bento_sync') IS DISTINCT FROM '{\"retired\":true}'::jsonb\n        ) OR (\n          NOT (\n            jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'\n            AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n          )\n          AND COALESCE(u.onboarding, '{}'::jsonb) ? 'abtests_bento_sync'\n        )\n      )\n    RETURNING u.id\n  ),\n  deleted_leases AS (\n    DELETE FROM public.user_aha_email_sync_leases AS l\n    WHERE (SELECT state_matches FROM expected_check) IS TRUE\n      AND (\n        NOT (SELECT needs_legacy_user_update FROM expected_check)\n        OR EXISTS (SELECT 1 FROM updated_legacy_user)\n      )\n      AND (\n        (\n          l.lease_key = :leaseKey::text\n          AND l.sweep_token IS NULL\n          AND l.revision = :expectedLeaseRevision::bigint\n        )\n        OR EXISTS (\n          SELECT 1\n          FROM unnest(:expiredLeaseKeys::text[], :expiredLeaseRevisions::bigint[]) AS exp(lease_key, revision)\n          WHERE exp.lease_key = l.lease_key\n            AND exp.revision = l.revision\n            AND l.user_id = :userId::uuid\n            AND l.sweep_token IS NULL\n            AND l.expires_at <= :nowIso::timestamptz\n        )\n      )\n    RETURNING l.lease_key\n  )\nSELECT\n  (\n    ec.state_matches\n    AND (NOT ec.needs_legacy_user_update OR EXISTS (SELECT 1 FROM updated_legacy_user))\n  ) AS released,\n  ec.user_exists,\n  ec.user_email,\n  ec.user_eligible,\n  ec.all_aliases,\n  ec.eligible_emails\nFROM expected_check AS ec\n",
+  params: ["userId","aliases","leaseKey","expectedUserExists","expectedEmail","expectedEligible","expectedAliases","expectedEligibleEmails","expectedLeaseRevision","expiredLeaseKeys","expiredLeaseRevisions","nowIso"],
+  cardinality: "one",
+  text: "WITH\n  live_user AS (\n    SELECT\n      id,\n      lower(btrim(COALESCE(email, ''))) AS user_email,\n      COALESCE(\n        jsonb_typeof(onboarding -> 'intent') = 'string'\n        AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n        false\n      ) AS user_eligible,\n      onboarding\n    FROM public.users\n    WHERE id = $1::uuid\n  ),\n  all_aliases AS (\n    SELECT DISTINCT lower(btrim(alias)) AS alias\n    FROM (\n      SELECT unnest($2::text[]) AS alias\n      UNION ALL\n      SELECT user_email AS alias FROM live_user WHERE user_email <> ''\n      UNION ALL\n      SELECT onboarding -> 'abtests_bento_sync' ->> 'email' AS alias\n      FROM live_user\n      WHERE jsonb_typeof(onboarding -> 'abtests_bento_sync') = 'object'\n        AND onboarding -> 'abtests_bento_sync' ->> 'email' IS NOT NULL\n      UNION ALL\n      SELECT elem AS alias\n      FROM live_user,\n      LATERAL jsonb_array_elements_text(\n        CASE\n          WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync' -> 'cleanup_emails') = 'array'\n          THEN onboarding -> 'abtests_bento_sync' -> 'cleanup_emails'\n          ELSE '[]'::jsonb\n        END\n      ) AS elem\n      UNION ALL\n      SELECT lease_alias AS alias\n      FROM public.user_aha_email_sync_leases AS l,\n      LATERAL unnest(l.aliases) AS lease_alias\n      WHERE (\n        l.user_id = $1::uuid\n        OR l.lease_key = $3::text\n      )\n    ) AS raw_aliases\n    WHERE alias IS NOT NULL AND btrim(alias) <> ''\n  ),\n  eligible_owners AS (\n    SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails\n    FROM (\n      SELECT DISTINCT lower(btrim(u.email)) AS alias\n      FROM public.users AS u\n      JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias\n      WHERE u.email IS NOT NULL\n        AND jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish')\n    ) AS eligible\n  ),\n  expected_check AS (\n    SELECT\n      EXISTS (SELECT 1 FROM live_user) AS user_exists,\n      COALESCE((SELECT user_email FROM live_user), '') AS user_email,\n      COALESCE((SELECT user_eligible FROM live_user), false) AS user_eligible,\n      (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,\n      (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,\n      (\n        EXISTS (SELECT 1 FROM live_user) = $4::boolean\n        AND COALESCE((SELECT user_email FROM live_user), '') = $5::text\n        AND COALESCE((SELECT user_eligible FROM live_user), false) = $6::boolean\n        AND (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest($7::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_aliases\n          )\n        AND (SELECT eligible_emails FROM eligible_owners)\n          = (\n            SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n            FROM (\n              SELECT DISTINCT lower(btrim(x)) AS alias\n              FROM unnest($8::text[]) AS x\n              WHERE btrim(x) <> ''\n            ) AS norm_expected_eligible\n          )\n      ) AS state_matches,\n      (\n        EXISTS (SELECT 1 FROM live_user)\n        AND EXISTS (\n          SELECT 1 FROM live_user AS lu\n          WHERE (\n            jsonb_typeof(lu.onboarding -> 'abtests' -> 'new_emails') = 'object'\n            AND COALESCE(lu.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n            AND (lu.onboarding -> 'abtests_bento_sync') IS DISTINCT FROM '{\"retired\":true}'::jsonb\n          ) OR (\n            NOT (\n              jsonb_typeof(lu.onboarding -> 'abtests' -> 'new_emails') = 'object'\n              AND COALESCE(lu.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n            )\n            AND COALESCE(lu.onboarding, '{}'::jsonb) ? 'abtests_bento_sync'\n          )\n        )\n      ) AS needs_legacy_user_update\n  ),\n  updated_legacy_user AS (\n    UPDATE public.users AS u\n    SET onboarding = CASE\n      WHEN jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'\n        AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n      THEN COALESCE(u.onboarding, '{}'::jsonb) || '{\"abtests_bento_sync\":{\"retired\":true}}'::jsonb\n      ELSE COALESCE(u.onboarding, '{}'::jsonb) - 'abtests_bento_sync'\n    END\n    FROM expected_check AS ec\n    WHERE u.id = $1::uuid\n      AND ec.state_matches IS TRUE\n      AND ec.needs_legacy_user_update IS TRUE\n      AND lower(btrim(COALESCE(u.email, ''))) = $5::text\n      AND COALESCE(\n        jsonb_typeof(u.onboarding -> 'intent') = 'string'\n        AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n        false\n      ) = $6::boolean\n      AND (\n        (\n          jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'\n          AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n          AND (u.onboarding -> 'abtests_bento_sync') IS DISTINCT FROM '{\"retired\":true}'::jsonb\n        ) OR (\n          NOT (\n            jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'\n            AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n          )\n          AND COALESCE(u.onboarding, '{}'::jsonb) ? 'abtests_bento_sync'\n        )\n      )\n    RETURNING u.id\n  ),\n  deleted_leases AS (\n    DELETE FROM public.user_aha_email_sync_leases AS l\n    WHERE (SELECT state_matches FROM expected_check) IS TRUE\n      AND (\n        NOT (SELECT needs_legacy_user_update FROM expected_check)\n        OR EXISTS (SELECT 1 FROM updated_legacy_user)\n      )\n      AND (\n        (\n          l.lease_key = $3::text\n          AND l.sweep_token IS NULL\n          AND l.revision = $9::bigint\n        )\n        OR EXISTS (\n          SELECT 1\n          FROM unnest($10::text[], $11::bigint[]) AS exp(lease_key, revision)\n          WHERE exp.lease_key = l.lease_key\n            AND exp.revision = l.revision\n            AND l.user_id = $1::uuid\n            AND l.sweep_token IS NULL\n            AND l.expires_at <= $12::timestamptz\n        )\n      )\n    RETURNING l.lease_key\n  )\nSELECT\n  (\n    ec.state_matches\n    AND (NOT ec.needs_legacy_user_update OR EXISTS (SELECT 1 FROM updated_legacy_user))\n  ) AS released,\n  ec.user_exists,\n  ec.user_email,\n  ec.user_eligible,\n  ec.all_aliases,\n  ec.eligible_emails\nFROM expected_check AS ec",
+  order: ["userId","aliases","leaseKey","expectedUserExists","expectedEmail","expectedEligible","expectedAliases","expectedEligibleEmails","expectedLeaseRevision","expiredLeaseKeys","expiredLeaseRevisions","nowIso"],
+  marks: [[357,359],[470,472],[1347,1349],[1381,1383],[2413,2415],[2488,2490],[2566,2568],[2859,2861],[3208,3210],[4578,4580],[4716,4718],[4922,4924],[5874,5876],[5946,5948],[6028,6031],[6041,6044],[6198,6200],[6277,6280]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"aliases":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"leaseKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedUserExists":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"expectedEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedEligible":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"expectedAliases":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"expectedEligibleEmails":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"expectedLeaseRevision":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"expiredLeaseKeys":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"expiredLeaseRevisions":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"nowIso":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
+  columns: [["released","bool"],["user_exists","bool"],["user_email","text"],["user_eligible","bool"],["all_aliases","json"],["eligible_emails","json"]],
+  readers: { bool: reylo.readBool, json: reylo.readJson },
+  row: (v) => ({ "released": v[0], "user_exists": v[1], "user_email": v[2], "user_eligible": v[3], "all_aliases": v[4], "eligible_emails": v[5] }),
+  nonFinite: [null,null,null,null,{"items":false,"flat":true},null],
+  jsonNumbers: reylo.jsonNumbers,
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"writes":true},
+  source: "backend/functions/_backend/utils/billing_queries/bento/release_user_aha_email_sync_lease.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<releaseUserAhaEmailSyncLease.Params, releaseUserAhaEmailSyncLease.Row, "one", "postgres", releaseUserAhaEmailSyncLease.QueryError> & QueryColumns<releaseUserAhaEmailSyncLease.Row> & {
+  readonly source: string;
+  readonly "~standard": releaseUserAhaEmailSyncLease.StandardQuery;
+};
+export declare namespace releaseUserAhaEmailSyncLease {
+  type Params = { userId: string; aliases: string[]; leaseKey: string; expectedUserExists: boolean; expectedEmail: string; expectedEligible: boolean; expectedAliases: string[]; expectedEligibleEmails: string[]; expectedLeaseRevision: number | bigint | string; expiredLeaseKeys: string[]; expiredLeaseRevisions: (number | bigint | string)[]; nowIso: string };
+  type Row = { released: boolean | null; user_exists: boolean; user_email: string; user_eligible: boolean; all_aliases: (string | null)[]; eligible_emails: Json };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "released"; decode(value: string): boolean }, { readonly name: "user_exists"; decode(value: string): boolean }, { readonly name: "user_email"; decode(value: string): string }, { readonly name: "user_eligible"; decode(value: string): boolean }, { readonly name: "all_aliases"; decode(value: string): (string | null)[] }, { readonly name: "eligible_emails"; decode(value: string): Json }] } }
+}
+
 export const renewAcceptingSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.cancel_save_offers\nSET responded_at = now()\nWHERE id = :offerId::uuid AND customer_id = :customerId AND outcome = 'accepting'\nRETURNING 1 AS ok\n",
   params: ["offerId","customerId"],
@@ -2620,7 +2666,7 @@ export const renewAcceptingSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["ok","int"]],
   readers: { int: reylo.readNumber },
   row: (v) => ({ "ok": v[0] }),
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/renew_accepting_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/renew_accepting_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<renewAcceptingSaveOffer.Params, renewAcceptingSaveOffer.Row, "maybeOne", "postgres", renewAcceptingSaveOffer.QueryError> & QueryColumns<renewAcceptingSaveOffer.Row> & {
   readonly source: string;
@@ -2647,7 +2693,7 @@ export const reserveOfferedSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[92,94],[119,121]],
   inputs: {"offerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/reserve_offered_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/reserve_offered_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<reserveOfferedSaveOffer.Params, reserveOfferedSaveOffer.Row, "none", "postgres", reserveOfferedSaveOffer.QueryError> & QueryColumns<reserveOfferedSaveOffer.Row> & {
   readonly source: string;
@@ -2676,7 +2722,7 @@ export const reserveTrialScheduleRecovery = /*#__PURE__*/ reylo.definePostgresQu
   columns: [["customer_id","text"],["wake_sync_trial_plan_schedule","text"]],
   row: (v) => ({ "customer_id": v[0], "wake_sync_trial_plan_schedule": v[1] }),
   outer: {"writes":true},
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/reserve_trial_schedule_recovery.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/reserve_trial_schedule_recovery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<reserveTrialScheduleRecovery.Params, reserveTrialScheduleRecovery.Row, "maybeOne", "postgres", reserveTrialScheduleRecovery.QueryError> & QueryColumns<reserveTrialScheduleRecovery.Row> & {
   readonly source: string;
@@ -2701,7 +2747,7 @@ export const reuseCancelSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { int: reylo.readNumber, int8: reylo.readInt8 },
   row: (v) => ({ "id": v[0], "subscription_id": v[1], "reason": v[2], "offer_type": v[3], "monthly_amount": v[4], "currency": v[5], "coupon_id": v[6], "percent_off": v[7], "duration_months": v[8], "credits": v[9] }),
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/cancel/reuse_cancel_save_offer.sql",
+  source: "backend/functions/_backend/utils/billing_queries/cancel/reuse_cancel_save_offer.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<reuseCancelSaveOffer.Params, reuseCancelSaveOffer.Row, "maybeOne", "postgres", reuseCancelSaveOffer.QueryError> & QueryColumns<reuseCancelSaveOffer.Row> & {
   readonly source: string;
@@ -2729,7 +2775,7 @@ export const saveTrialRecoveryPurgeCursor = /*#__PURE__*/ reylo.definePostgresQu
   inputs: {"cursor":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"scheduleId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"hasPurgeAfter":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
   columns: [["customer_id","text"]],
   row: (v) => ({ "customer_id": v[0] }),
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/save_trial_recovery_purge_cursor.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/save_trial_recovery_purge_cursor.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<saveTrialRecoveryPurgeCursor.Params, saveTrialRecoveryPurgeCursor.Row, "maybeOne", "postgres", saveTrialRecoveryPurgeCursor.QueryError> & QueryColumns<saveTrialRecoveryPurgeCursor.Row> & {
   readonly source: string;
@@ -2755,7 +2801,7 @@ export const scheduleTrialRecoverySecondPurge = /*#__PURE__*/ reylo.definePostgr
   marks: [[122,124],[211,213],[246,248]],
   inputs: {"purgeAfter":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"scheduleId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/schedule_trial_recovery_second_purge.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/schedule_trial_recovery_second_purge.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<scheduleTrialRecoverySecondPurge.Params, scheduleTrialRecoverySecondPurge.Row, "none", "postgres", scheduleTrialRecoverySecondPurge.QueryError> & QueryColumns<scheduleTrialRecoverySecondPurge.Row> & {
   readonly source: string;
@@ -2781,7 +2827,7 @@ export const seedAppOnboardingRows = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[93,95]],
   inputs: {"appIds":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"nullable":true},"label":"_varchar"},"kind":"text[]","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/seed_app_onboarding_rows.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/seed_app_onboarding_rows.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<seedAppOnboardingRows.Params, seedAppOnboardingRows.Row, "none", "postgres", seedAppOnboardingRows.QueryError> & QueryColumns<seedAppOnboardingRows.Row> & {
   readonly source: string;
@@ -2792,30 +2838,6 @@ export declare namespace seedAppOnboardingRows {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
-}
-
-export const setAbTestLockTimeout = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT pg_catalog.set_config('lock_timeout', '2s', true) AS lock_timeout\n",
-  params: [],
-  cardinality: "one",
-  text: "SELECT pg_catalog.set_config('lock_timeout', '2s', true) AS lock_timeout",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["lock_timeout","text"]],
-  row: (v) => ({ "lock_timeout": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/set_ab_test_lock_timeout.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<setAbTestLockTimeout.Params, setAbTestLockTimeout.Row, "one", "postgres", setAbTestLockTimeout.QueryError> & QueryColumns<setAbTestLockTimeout.Row> & {
-  readonly source: string;
-  readonly "~standard": setAbTestLockTimeout.StandardQuery;
-};
-export declare namespace setAbTestLockTimeout {
-  type Params = Record<string, never>;
-  type Row = { lock_timeout: string | null };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_timeout"; decode(value: string): string }] } }
 }
 
 export const setOnboardingRefreshTimeouts = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2829,7 +2851,7 @@ export const setOnboardingRefreshTimeouts = /*#__PURE__*/ reylo.definePostgresQu
   columns: [["statement_timeout","text"],["lock_timeout","text"],["timezone","text"]],
   row: (v) => ({ "statement_timeout": v[0], "lock_timeout": v[1], "timezone": v[2] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/set_onboarding_refresh_timeouts.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/set_onboarding_refresh_timeouts.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<setOnboardingRefreshTimeouts.Params, setOnboardingRefreshTimeouts.Row, "one", "postgres", setOnboardingRefreshTimeouts.QueryError> & QueryColumns<setOnboardingRefreshTimeouts.Row> & {
   readonly source: string;
@@ -2853,7 +2875,7 @@ export const setOnboardingTodoRefreshTimeouts = /*#__PURE__*/ reylo.definePostgr
   columns: [["statement_timeout","text"],["lock_timeout","text"]],
   row: (v) => ({ "statement_timeout": v[0], "lock_timeout": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/set_onboarding_todo_refresh_timeouts.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/set_onboarding_todo_refresh_timeouts.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<setOnboardingTodoRefreshTimeouts.Params, setOnboardingTodoRefreshTimeouts.Row, "one", "postgres", setOnboardingTodoRefreshTimeouts.QueryError> & QueryColumns<setOnboardingTodoRefreshTimeouts.Row> & {
   readonly source: string;
@@ -2875,7 +2897,7 @@ export const setStripeInfoProduct = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[43,45],[66,68]],
   inputs: {"productId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/set_stripe_info_product.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/set_stripe_info_product.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<setStripeInfoProduct.Params, setStripeInfoProduct.Row, "none", "postgres", setStripeInfoProduct.QueryError> & QueryColumns<setStripeInfoProduct.Row> & {
   readonly source: string;
@@ -2902,7 +2924,7 @@ export const topUpUsageCreditsAuto = /*#__PURE__*/ reylo.definePostgresQuery({
   jsonWriter: reylo.jsonWriter,
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/credits/top_up_usage_credits_auto.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/top_up_usage_credits_auto.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<topUpUsageCreditsAuto.Params, topUpUsageCreditsAuto.Row, "many", "postgres", topUpUsageCreditsAuto.QueryError> & QueryColumns<topUpUsageCreditsAuto.Row> & {
   readonly source: string;
@@ -2927,7 +2949,7 @@ export const tryClaimCreditAutoTopUp = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool },
   row: (v) => ({ "claimed": v[0], "auto_top_up_enabled": v[1], "auto_top_up_threshold": v[2], "customer_id": v[3], "available_credits": v[4], "claim_id": v[5] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/credits/try_claim_credit_auto_top_up.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/try_claim_credit_auto_top_up.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<tryClaimCreditAutoTopUp.Params, tryClaimCreditAutoTopUp.Row, "many", "postgres", tryClaimCreditAutoTopUp.QueryError> & QueryColumns<tryClaimCreditAutoTopUp.Row> & {
   readonly source: string;
@@ -2953,7 +2975,7 @@ export const tryCompletePendingAppOnboarding = /*#__PURE__*/ reylo.definePostgre
   readers: { bool: reylo.readBool },
   row: (v) => ({ "try_complete_pending_onboarding_if_setup_done": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/try_complete_pending_app_onboarding.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/try_complete_pending_app_onboarding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<tryCompletePendingAppOnboarding.Params, tryCompletePendingAppOnboarding.Row, "one", "postgres", tryCompletePendingAppOnboarding.QueryError> & QueryColumns<tryCompletePendingAppOnboarding.Row> & {
   readonly source: string;
@@ -2979,7 +3001,7 @@ export const tryCompletePendingAppOnboardingBatch = /*#__PURE__*/ reylo.definePo
   readers: { bool: reylo.readBool },
   row: (v) => ({ "try_complete_pending_onboarding_if_setup_done": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/try_complete_pending_app_onboarding_batch.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/try_complete_pending_app_onboarding_batch.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<tryCompletePendingAppOnboardingBatch.Params, tryCompletePendingAppOnboardingBatch.Row, "many", "postgres", tryCompletePendingAppOnboardingBatch.QueryError> & QueryColumns<tryCompletePendingAppOnboardingBatch.Row> & {
   readonly source: string;
@@ -3002,7 +3024,7 @@ export const updateAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/onboarding/update_app_onboarding.sql",
+  source: "backend/functions/_backend/utils/billing_queries/onboarding/update_app_onboarding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateAppOnboarding.Params, updateAppOnboarding.Row, "none", "postgres", updateAppOnboarding.QueryError> & QueryColumns<updateAppOnboarding.Row> & {
   readonly source: string;
@@ -3042,7 +3064,7 @@ export const updateOrgAutoTopUpSettings = /*#__PURE__*/ reylo.definePostgresQuer
   inputs: {"enabled":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"threshold":{"type":{"kind":"decimal","precision":18,"min_scale":6,"max_scale":6,"nan":true,"label":"numeric"},"kind":"decimal","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/credits/update_org_auto_top_up_settings.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/update_org_auto_top_up_settings.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateOrgAutoTopUpSettings.Params, updateOrgAutoTopUpSettings.Row, "none", "postgres", updateOrgAutoTopUpSettings.QueryError> & QueryColumns<updateOrgAutoTopUpSettings.Row> & {
   readonly source: string;
@@ -3071,7 +3093,7 @@ export const updateOrgAutoTopUpSettingsWithLimit = /*#__PURE__*/ reylo.definePos
   inputs: {"enabled":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"threshold":{"type":{"kind":"decimal","precision":18,"min_scale":6,"max_scale":6,"nan":true,"label":"numeric"},"kind":"decimal","nullable":false},"monthlyLimit":{"type":{"kind":"decimal","precision":18,"min_scale":6,"max_scale":6,"nan":true,"label":"numeric"},"kind":"decimal","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
-  source: "supabase/functions/_backend/utils/billing_queries/credits/update_org_auto_top_up_settings_with_limit.sql",
+  source: "backend/functions/_backend/utils/billing_queries/credits/update_org_auto_top_up_settings_with_limit.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateOrgAutoTopUpSettingsWithLimit.Params, updateOrgAutoTopUpSettingsWithLimit.Row, "none", "postgres", updateOrgAutoTopUpSettingsWithLimit.QueryError> & QueryColumns<updateOrgAutoTopUpSettingsWithLimit.Row> & {
   readonly source: string;
@@ -3103,7 +3125,7 @@ export const updateStripeInfoBillingProfile = /*#__PURE__*/ reylo.definePostgres
   columns: [["customer_id","text"]],
   row: (v) => ({ "customer_id": v[0] }),
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/billing/update_stripe_info_billing_profile.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/update_stripe_info_billing_profile.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateStripeInfoBillingProfile.Params, updateStripeInfoBillingProfile.Row, "maybeOne", "postgres", updateStripeInfoBillingProfile.QueryError> & QueryColumns<updateStripeInfoBillingProfile.Row> & {
   readonly source: string;
@@ -3136,7 +3158,7 @@ export const updateStripeInfoCustomerCountry = /*#__PURE__*/ reylo.definePostgre
   columns: [["ok","int"]],
   readers: { int: reylo.readNumber },
   row: (v) => ({ "ok": v[0] }),
-  source: "supabase/functions/_backend/utils/billing_queries/stripe/update_stripe_info_customer_country.sql",
+  source: "backend/functions/_backend/utils/billing_queries/stripe/update_stripe_info_customer_country.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateStripeInfoCustomerCountry.Params, updateStripeInfoCustomerCountry.Row, "maybeOne", "postgres", updateStripeInfoCustomerCountry.QueryError> & QueryColumns<updateStripeInfoCustomerCountry.Row> & {
   readonly source: string;
@@ -3162,7 +3184,7 @@ export const updateStripeInfoExceededFlags = /*#__PURE__*/ reylo.definePostgresQ
   marks: [[29,31],[62,64],[99,101],[138,140],[178,180],[569,571]],
   inputs: {"mauExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"storageExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"bandwidthExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"buildTimeExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"terminalTimeExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":true},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/plans/update_stripe_info_exceeded_flags.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/update_stripe_info_exceeded_flags.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateStripeInfoExceededFlags.Params, updateStripeInfoExceededFlags.Row, "none", "postgres", updateStripeInfoExceededFlags.QueryError> & QueryColumns<updateStripeInfoExceededFlags.Row> & {
   readonly source: string;
@@ -3184,7 +3206,7 @@ export const updateStripeInfoFinalIsGoodPlan = /*#__PURE__*/ reylo.definePostgre
   marks: [[25,27],[159,161],[203,205],[251,253]],
   inputs: {"isGoodPlan":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"productId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"priceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/plans/update_stripe_info_final_is_good_plan.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/update_stripe_info_final_is_good_plan.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateStripeInfoFinalIsGoodPlan.Params, updateStripeInfoFinalIsGoodPlan.Row, "none", "postgres", updateStripeInfoFinalIsGoodPlan.QueryError> & QueryColumns<updateStripeInfoFinalIsGoodPlan.Row> & {
   readonly source: string;
@@ -3206,7 +3228,7 @@ export const updateStripeInfoPlanStatus = /*#__PURE__*/ reylo.definePostgresQuer
   marks: [[29,31],[63,65],[96,98],[126,128],[169,171],[209,211],[243,245],[548,550]],
   inputs: {"isAbovePlan":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"isGoodPlan":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"planUsage":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"terminalTimeExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":true},"checkBillingGuard":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"guardProductId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"guardPriceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/plans/update_stripe_info_plan_status.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/update_stripe_info_plan_status.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateStripeInfoPlanStatus.Params, updateStripeInfoPlanStatus.Row, "none", "postgres", updateStripeInfoPlanStatus.QueryError> & QueryColumns<updateStripeInfoPlanStatus.Row> & {
   readonly source: string;
@@ -3228,7 +3250,7 @@ export const updateStripeInfoPlanStatusWithFlags = /*#__PURE__*/ reylo.definePos
   marks: [[29,31],[63,65],[96,98],[126,128],[159,161],[196,198],[235,237],[275,277],[318,320],[358,361],[393,396],[889,892]],
   inputs: {"isAbovePlan":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"isGoodPlan":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"planUsage":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"mauExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"storageExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"bandwidthExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"buildTimeExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"terminalTimeExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":true},"checkBillingGuard":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"guardProductId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"guardPriceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/plans/update_stripe_info_plan_status_with_flags.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/update_stripe_info_plan_status_with_flags.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateStripeInfoPlanStatusWithFlags.Params, updateStripeInfoPlanStatusWithFlags.Row, "none", "postgres", updateStripeInfoPlanStatusWithFlags.QueryError> & QueryColumns<updateStripeInfoPlanStatusWithFlags.Row> & {
   readonly source: string;
@@ -3250,7 +3272,7 @@ export const updateStripeInfoTerminalTimeExceeded = /*#__PURE__*/ reylo.definePo
   marks: [[25,27],[189,191]],
   inputs: {"terminalTimeExceeded":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/plans/update_stripe_info_terminal_time_exceeded.sql",
+  source: "backend/functions/_backend/utils/billing_queries/plans/update_stripe_info_terminal_time_exceeded.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateStripeInfoTerminalTimeExceeded.Params, updateStripeInfoTerminalTimeExceeded.Row, "none", "postgres", updateStripeInfoTerminalTimeExceeded.QueryError> & QueryColumns<updateStripeInfoTerminalTimeExceeded.Row> & {
   readonly source: string;
@@ -3258,54 +3280,6 @@ export const updateStripeInfoTerminalTimeExceeded = /*#__PURE__*/ reylo.definePo
 };
 export declare namespace updateStripeInfoTerminalTimeExceeded {
   type Params = { terminalTimeExceeded: boolean; customerId: string };
-  type Row = never;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
-}
-
-export const updateUserAbtests = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests',\n    :abtests::jsonb,\n    'abtests_enrolled',\n    :abtestsEnrolled::jsonb,\n    'abtests_bento_sync',\n    :abtestsBentoSync::jsonb\n  )\nWHERE id = :userId::uuid\nRETURNING onboarding->'abtests' AS abtests\n",
-  params: ["abtests","abtestsEnrolled","abtestsBentoSync","userId"],
-  cardinality: "maybeOne",
-  text: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests',\n    $1::jsonb,\n    'abtests_enrolled',\n    $2::jsonb,\n    'abtests_bento_sync',\n    $3::jsonb\n  )\nWHERE id = $4::uuid\nRETURNING onboarding->'abtests' AS abtests",
-  order: ["abtests","abtestsEnrolled","abtestsBentoSync","userId"],
-  marks: [[126,128],[165,167],[206,208],[231,233]],
-  inputs: {"abtests":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"abtestsEnrolled":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"abtestsBentoSync":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["abtests","json"]],
-  readers: { json: reylo.readJson },
-  row: (v) => ({ "abtests": v[0] }),
-  jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/update_user_abtests.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<updateUserAbtests.Params, updateUserAbtests.Row, "maybeOne", "postgres", updateUserAbtests.QueryError> & QueryColumns<updateUserAbtests.Row> & {
-  readonly source: string;
-  readonly "~standard": updateUserAbtests.StandardQuery;
-};
-export declare namespace updateUserAbtests {
-  type Params = { abtests: JsonInput; abtestsEnrolled: JsonInput; abtestsBentoSync: JsonInput; userId: string };
-  type Row = { abtests: Json };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "abtests"; decode(value: string): Json }] } }
-}
-
-export const updateUserAbtestsBentoSync = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests_bento_sync',\n    :state::jsonb\n  )\nWHERE id = :userId::uuid\n",
-  params: ["state","userId"],
-  cardinality: "none",
-  text: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests_bento_sync',\n    $1::jsonb\n  )\nWHERE id = $2::uuid",
-  order: ["state","userId"],
-  marks: [[137,139],[162,164]],
-  inputs: {"state":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
-  jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/update_user_abtests_bento_sync.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<updateUserAbtestsBentoSync.Params, updateUserAbtestsBentoSync.Row, "none", "postgres", updateUserAbtestsBentoSync.QueryError> & QueryColumns<updateUserAbtestsBentoSync.Row> & {
-  readonly source: string;
-  readonly "~standard": updateUserAbtestsBentoSync.StandardQuery;
-};
-export declare namespace updateUserAbtestsBentoSync {
-  type Params = { state: JsonInput; userId: string };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
@@ -3320,7 +3294,7 @@ export const upsertInvoiceEmailPreferences = /*#__PURE__*/ reylo.definePostgresQ
   marks: [[83,85],[93,95],[97,99]],
   inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"enabled":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"recipients":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/utils/billing_queries/billing/upsert_invoice_email_preferences.sql",
+  source: "backend/functions/_backend/utils/billing_queries/billing/upsert_invoice_email_preferences.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<upsertInvoiceEmailPreferences.Params, upsertInvoiceEmailPreferences.Row, "none", "postgres", upsertInvoiceEmailPreferences.QueryError> & QueryColumns<upsertInvoiceEmailPreferences.Row> & {
   readonly source: string;
@@ -3348,7 +3322,7 @@ export const upsertUserProfile = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"firstName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"lastName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"optForNewsletters":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"country":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/users/upsert_user_profile.sql",
+  source: "backend/functions/_backend/utils/billing_queries/users/upsert_user_profile.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<upsertUserProfile.Params, upsertUserProfile.Row, "none", "postgres", upsertUserProfile.QueryError> & QueryColumns<upsertUserProfile.Row> & {
   readonly source: string;

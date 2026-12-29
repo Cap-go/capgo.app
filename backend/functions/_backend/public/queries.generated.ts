@@ -1,4 +1,4 @@
-// Written by `reylo generate typescript` from supabase/functions/_backend/public/queries: edit the queries and run it again, never this file.
+// Written by `reylo generate typescript` from backend/functions/_backend/public/queries: edit the queries and run it again, never this file.
 import * as reylo from "reylo/module";
 import type { Json, JsonInput, Query, QueryColumns } from "reylo";
 
@@ -15,7 +15,7 @@ export const callExpireSimulatorSessions = /*#__PURE__*/ reylo.definePostgresQue
   readers: { int: reylo.readNumber },
   row: (v) => ({ "expire_simulator_sessions": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/call_expire_simulator_sessions.sql",
+  source: "backend/functions/_backend/public/queries/builds/call_expire_simulator_sessions.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<callExpireSimulatorSessions.Params, callExpireSimulatorSessions.Row, "one", "postgres", callExpireSimulatorSessions.QueryError> & QueryColumns<callExpireSimulatorSessions.Row> & {
   readonly source: string;
@@ -40,7 +40,7 @@ export const callHas2faEnabled = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool },
   row: (v) => ({ "has_2fa_enabled": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/call_has_2fa_enabled.sql",
+  source: "backend/functions/_backend/public/queries/organization/call_has_2fa_enabled.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<callHas2faEnabled.Params, callHas2faEnabled.Row, "one", "postgres", callHas2faEnabled.QueryError> & QueryColumns<callHas2faEnabled.Row> & {
   readonly source: string;
@@ -64,7 +64,7 @@ export const callInviteUserToOrgRbac = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["invite_user_to_org_rbac","text"]],
   row: (v) => ({ "invite_user_to_org_rbac": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/call_invite_user_to_org_rbac.sql",
+  source: "backend/functions/_backend/public/queries/organization/call_invite_user_to_org_rbac.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<callInviteUserToOrgRbac.Params, callInviteUserToOrgRbac.Row, "one", "postgres", callInviteUserToOrgRbac.QueryError> & QueryColumns<callInviteUserToOrgRbac.Row> & {
   readonly source: string;
@@ -89,7 +89,7 @@ export const callStripHtml = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["strip_html","text"]],
   row: (v) => ({ "strip_html": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/call_strip_html.sql",
+  source: "backend/functions/_backend/public/queries/organization/call_strip_html.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<callStripHtml.Params, callStripHtml.Row, "one", "postgres", callStripHtml.QueryError> & QueryColumns<callStripHtml.Row> & {
   readonly source: string;
@@ -115,7 +115,7 @@ export const casUpdateAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQu
   row: (v) => ({ "id": v[0], "updated_at": v[1], "inserted": v[2] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/cas_update_app_build_credentials.sql",
+  source: "backend/functions/_backend/public/queries/builds/cas_update_app_build_credentials.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<casUpdateAppBuildCredentials.Params, casUpdateAppBuildCredentials.Row, "maybeOne", "postgres", casUpdateAppBuildCredentials.QueryError> & QueryColumns<casUpdateAppBuildCredentials.Row> & {
   readonly source: string;
@@ -159,7 +159,7 @@ export const checkApikeyGlobalOrgCreatePermission = /*#__PURE__*/ reylo.definePo
   readers: { bool: reylo.readBool },
   row: (v) => ({ "allowed": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/check_apikey_global_org_create_permission.sql",
+  source: "backend/functions/_backend/public/queries/organization/check_apikey_global_org_create_permission.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkApikeyGlobalOrgCreatePermission.Params, checkApikeyGlobalOrgCreatePermission.Row, "one", "postgres", checkApikeyGlobalOrgCreatePermission.QueryError> & QueryColumns<checkApikeyGlobalOrgCreatePermission.Row> & {
   readonly source: string;
@@ -185,7 +185,7 @@ export const checkApikeyOrgCreateCapability = /*#__PURE__*/ reylo.definePostgres
   readers: { bool: reylo.readBool },
   row: (v) => ({ "allowed": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/check_apikey_org_create_capability.sql",
+  source: "backend/functions/_backend/public/queries/builds/check_apikey_org_create_capability.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkApikeyOrgCreateCapability.Params, checkApikeyOrgCreateCapability.Row, "one", "postgres", checkApikeyOrgCreateCapability.QueryError> & QueryColumns<checkApikeyOrgCreateCapability.Row> & {
   readonly source: string;
@@ -210,7 +210,7 @@ export const checkBuildCredentialsUploadTokenAuth = /*#__PURE__*/ reylo.definePo
   readers: { bool: reylo.readBool },
   row: (v) => ({ "user_id": v[0], "name": v[1], "expired": v[2], "allowed": v[3] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/builds/check_build_credentials_upload_token_auth.sql",
+  source: "backend/functions/_backend/public/queries/builds/check_build_credentials_upload_token_auth.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkBuildCredentialsUploadTokenAuth.Params, checkBuildCredentialsUploadTokenAuth.Row, "maybeOne", "postgres", checkBuildCredentialsUploadTokenAuth.QueryError> & QueryColumns<checkBuildCredentialsUploadTokenAuth.Row> & {
   readonly source: string;
@@ -235,7 +235,7 @@ export const checkOrgBuildTimeActionAllowed = /*#__PURE__*/ reylo.definePostgres
   readers: { bool: reylo.readBool },
   row: (v) => ({ "allowed": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/check_org_build_time_action_allowed.sql",
+  source: "backend/functions/_backend/public/queries/builds/check_org_build_time_action_allowed.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkOrgBuildTimeActionAllowed.Params, checkOrgBuildTimeActionAllowed.Row, "one", "postgres", checkOrgBuildTimeActionAllowed.QueryError> & QueryColumns<checkOrgBuildTimeActionAllowed.Row> & {
   readonly source: string;
@@ -260,7 +260,7 @@ export const checkOrgsPayingAndGoodPlan = /*#__PURE__*/ reylo.definePostgresQuer
   readers: { bool: reylo.readBool, int8: reylo.readInt8 },
   row: (v) => ({ "ord": v[0], "is_paying_and_good_plan_org": v[1] }),
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/statistics/check_orgs_paying_and_good_plan.sql",
+  source: "backend/functions/_backend/public/queries/statistics/check_orgs_paying_and_good_plan.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkOrgsPayingAndGoodPlan.Params, checkOrgsPayingAndGoodPlan.Row, "many", "postgres", checkOrgsPayingAndGoodPlan.QueryError> & QueryColumns<checkOrgsPayingAndGoodPlan.Row> & {
   readonly source: string;
@@ -286,7 +286,7 @@ export const checkPgmqTablesExist = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool },
   row: (v) => ({ "queue_table_exists": v[0], "archive_table_exists": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/queue_health/check_pgmq_tables_exist.sql",
+  source: "backend/functions/_backend/public/queries/queue_health/check_pgmq_tables_exist.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<checkPgmqTablesExist.Params, checkPgmqTablesExist.Row, "one", "postgres", checkPgmqTablesExist.QueryError> & QueryColumns<checkPgmqTablesExist.Row> & {
   readonly source: string;
@@ -309,7 +309,7 @@ export const claimBuildAiAnalyzed = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"jobId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["builder_job_id","text"]],
   row: (v) => ({ "builder_job_id": v[0] }),
-  source: "supabase/functions/_backend/public/queries/builds/claim_build_ai_analyzed.sql",
+  source: "backend/functions/_backend/public/queries/builds/claim_build_ai_analyzed.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<claimBuildAiAnalyzed.Params, claimBuildAiAnalyzed.Row, "many", "postgres", claimBuildAiAnalyzed.QueryError> & QueryColumns<claimBuildAiAnalyzed.Row> & {
   readonly source: string;
@@ -333,7 +333,7 @@ export const consumeBuildCredentialsUploadToken = /*#__PURE__*/ reylo.definePost
   columns: [["nonce","text"]],
   row: (v) => ({ "nonce": v[0] }),
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
-  source: "supabase/functions/_backend/public/queries/builds/consume_build_credentials_upload_token.sql",
+  source: "backend/functions/_backend/public/queries/builds/consume_build_credentials_upload_token.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<consumeBuildCredentialsUploadToken.Params, consumeBuildCredentialsUploadToken.Row, "maybeOne", "postgres", consumeBuildCredentialsUploadToken.QueryError> & QueryColumns<consumeBuildCredentialsUploadToken.Row> & {
   readonly source: string;
@@ -363,7 +363,7 @@ export const countWebhookDeliveries = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { int: reylo.readNumber },
   row: (v) => ({ "count": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/webhooks/count_webhook_deliveries.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/count_webhook_deliveries.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<countWebhookDeliveries.Params, countWebhookDeliveries.Row, "one", "postgres", countWebhookDeliveries.QueryError> & QueryColumns<countWebhookDeliveries.Row> & {
   readonly source: string;
@@ -389,7 +389,7 @@ export const countWebhookDeliveriesByStatus = /*#__PURE__*/ reylo.definePostgres
   readers: { int: reylo.readNumber },
   row: (v) => ({ "count": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/webhooks/count_webhook_deliveries_by_status.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/count_webhook_deliveries_by_status.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<countWebhookDeliveriesByStatus.Params, countWebhookDeliveriesByStatus.Row, "one", "postgres", countWebhookDeliveriesByStatus.QueryError> & QueryColumns<countWebhookDeliveriesByStatus.Row> & {
   readonly source: string;
@@ -413,7 +413,7 @@ export const deleteAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery
   columns: [["id","text"],["owner_org","text"],["summary","json"],["updated_at","timestamptz"]],
   readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "owner_org": v[1], "summary": v[2], "updated_at": v[3] }),
-  source: "supabase/functions/_backend/public/queries/builds/delete_app_build_credentials.sql",
+  source: "backend/functions/_backend/public/queries/builds/delete_app_build_credentials.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteAppBuildCredentials.Params, deleteAppBuildCredentials.Row, "maybeOne", "postgres", deleteAppBuildCredentials.QueryError> & QueryColumns<deleteAppBuildCredentials.Row> & {
   readonly source: string;
@@ -447,7 +447,7 @@ export const deleteAppCodeSync = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["row_owner_org","text"],["current_owner_org","text"],["repository","text"],["branch","text"]],
   row: (v) => ({ "row_owner_org": v[0], "current_owner_org": v[1], "repository": v[2], "branch": v[3] }),
-  source: "supabase/functions/_backend/public/queries/builds/delete_app_code_sync.sql",
+  source: "backend/functions/_backend/public/queries/builds/delete_app_code_sync.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteAppCodeSync.Params, deleteAppCodeSync.Row, "maybeOne", "postgres", deleteAppCodeSync.QueryError> & QueryColumns<deleteAppCodeSync.Row> & {
   readonly source: string;
@@ -475,7 +475,7 @@ export const deleteBuildIosDevice = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"udid":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["udid","text"]],
   row: (v) => ({ "udid": v[0] }),
-  source: "supabase/functions/_backend/public/queries/builds/delete_build_ios_device.sql",
+  source: "backend/functions/_backend/public/queries/builds/delete_build_ios_device.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteBuildIosDevice.Params, deleteBuildIosDevice.Row, "many", "postgres", deleteBuildIosDevice.QueryError> & QueryColumns<deleteBuildIosDevice.Row> & {
   readonly source: string;
@@ -503,7 +503,7 @@ export const deleteOrgBaseMembership = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["org_id","text"],["user_id","text"]],
   row: (v) => ({ "org_id": v[0], "user_id": v[1] }),
-  source: "supabase/functions/_backend/public/queries/organization/delete_org_base_membership.sql",
+  source: "backend/functions/_backend/public/queries/organization/delete_org_base_membership.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteOrgBaseMembership.Params, deleteOrgBaseMembership.Row, "many", "postgres", deleteOrgBaseMembership.QueryError> & QueryColumns<deleteOrgBaseMembership.Row> & {
   readonly source: string;
@@ -526,7 +526,7 @@ export const deleteOrgById = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
-  source: "supabase/functions/_backend/public/queries/organization/delete_org_by_id.sql",
+  source: "backend/functions/_backend/public/queries/organization/delete_org_by_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteOrgById.Params, deleteOrgById.Row, "maybeOne", "postgres", deleteOrgById.QueryError> & QueryColumns<deleteOrgById.Row> & {
   readonly source: string;
@@ -549,7 +549,7 @@ export const deleteWebhookByIdAndOrg = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"webhookId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
-  source: "supabase/functions/_backend/public/queries/webhooks/delete_webhook_by_id_and_org.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/delete_webhook_by_id_and_org.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<deleteWebhookByIdAndOrg.Params, deleteWebhookByIdAndOrg.Row, "maybeOne", "postgres", deleteWebhookByIdAndOrg.QueryError> & QueryColumns<deleteWebhookByIdAndOrg.Row> & {
   readonly source: string;
@@ -573,7 +573,7 @@ export const getAccessibleAppsForApikeyRpc = /*#__PURE__*/ reylo.definePostgresQ
   columns: [["app_id","text"]],
   row: (v) => ({ "app_id": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/statistics/get_accessible_apps_for_apikey_rpc.sql",
+  source: "backend/functions/_backend/public/queries/statistics/get_accessible_apps_for_apikey_rpc.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getAccessibleAppsForApikeyRpc.Params, getAccessibleAppsForApikeyRpc.Row, "many", "postgres", getAccessibleAppsForApikeyRpc.QueryError> & QueryColumns<getAccessibleAppsForApikeyRpc.Row> & {
   readonly source: string;
@@ -599,7 +599,7 @@ export const getAppBuildCredentialsBeforeWrite = /*#__PURE__*/ reylo.definePostg
   readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "platform": v[1], "ciphertext": v[2], "key_version": v[3], "summary": v[4], "created_at": v[5], "updated_at": v[6], "created_by": v[7] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/get_app_build_credentials_before_write.sql",
+  source: "backend/functions/_backend/public/queries/builds/get_app_build_credentials_before_write.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getAppBuildCredentialsBeforeWrite.Params, getAppBuildCredentialsBeforeWrite.Row, "maybeOne", "postgres", getAppBuildCredentialsBeforeWrite.QueryError> & QueryColumns<getAppBuildCredentialsBeforeWrite.Row> & {
   readonly source: string;
@@ -636,7 +636,7 @@ export const getAppCodeSync = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["app_id","text"],["owner_org","text"],["provider","text"],["repository","text"],["branch","text"],["ciphertext","text"],["key_version","text"],["account_login","text"],["updated_at","text"]],
   row: (v) => ({ "app_id": v[0], "owner_org": v[1], "provider": v[2], "repository": v[3], "branch": v[4], "ciphertext": v[5], "key_version": v[6], "account_login": v[7], "updated_at": v[8] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/get_app_code_sync.sql",
+  source: "backend/functions/_backend/public/queries/builds/get_app_code_sync.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getAppCodeSync.Params, getAppCodeSync.Row, "maybeOne", "postgres", getAppCodeSync.QueryError> & QueryColumns<getAppCodeSync.Row> & {
   readonly source: string;
@@ -673,7 +673,7 @@ export const getAppMetricsForApp = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "app_id": v[0], "date": v[1], "mau": v[2], "storage": v[3], "bandwidth": v[4], "build_time_unit": v[5], "get": v[6], "fail": v[7], "install": v[8], "uninstall": v[9] }),
   valueChecks: { time: reylo.timeCheck },
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/statistics/get_app_metrics_for_app.sql",
+  source: "backend/functions/_backend/public/queries/statistics/get_app_metrics_for_app.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getAppMetricsForApp.Params, getAppMetricsForApp.Row, "many", "postgres", getAppMetricsForApp.QueryError> & QueryColumns<getAppMetricsForApp.Row> & {
   readonly source: string;
@@ -699,7 +699,7 @@ export const getAppMetricsForOrg = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "app_id": v[0], "date": v[1], "mau": v[2], "storage": v[3], "bandwidth": v[4], "build_time_unit": v[5], "get": v[6], "fail": v[7], "install": v[8], "uninstall": v[9] }),
   valueChecks: { time: reylo.timeCheck },
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/statistics/get_app_metrics_for_org.sql",
+  source: "backend/functions/_backend/public/queries/statistics/get_app_metrics_for_org.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getAppMetricsForOrg.Params, getAppMetricsForOrg.Row, "many", "postgres", getAppMetricsForOrg.QueryError> & QueryColumns<getAppMetricsForOrg.Row> & {
   readonly source: string;
@@ -716,6 +716,7 @@ export const getBuildForInstallLink = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT br.platform, br.status, a.name, a.owner_org, br.build_config\nFROM public.build_requests AS br\nJOIN public.apps AS a ON a.app_id = br.app_id\nWHERE br.app_id = :appId AND br.builder_job_id = :jobId\nORDER BY br.created_at DESC\nLIMIT 1\n",
   params: ["appId","jobId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT br.platform, br.status, a.name, a.owner_org, br.build_config\nFROM public.build_requests AS br\nJOIN public.apps AS a ON a.app_id = br.app_id\nWHERE br.app_id = $1 AND br.builder_job_id = $2\nORDER BY br.created_at DESC\nLIMIT 1",
   order: ["appId","jobId"],
   marks: [[165,167],[192,194]],
@@ -724,7 +725,7 @@ export const getBuildForInstallLink = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { json: reylo.readJson },
   row: (v) => ({ "platform": v[0], "status": v[1], "name": v[2], "owner_org": v[3], "build_config": v[4] }),
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/builds/get_build_for_install_link.sql",
+  source: "backend/functions/_backend/public/queries/builds/get_build_for_install_link.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getBuildForInstallLink.Params, getBuildForInstallLink.Row, "maybeOne", "postgres", getBuildForInstallLink.QueryError> & QueryColumns<getBuildForInstallLink.Row> & {
   readonly source: string;
@@ -741,6 +742,7 @@ export const getBuildInstallPageMeta = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT a.name, a.icon_url, a.owner_org, br.owner_org AS build_owner_org, br.build_mode, br.build_config, br.created_at, br.completed_at\nFROM public.apps AS a\nLEFT JOIN public.build_requests AS br\n  ON br.app_id = a.app_id AND br.builder_job_id = :jobId\nWHERE a.app_id = :appId\nORDER BY br.created_at DESC NULLS LAST\nLIMIT 1\n",
   params: ["jobId","appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT a.name, a.icon_url, a.owner_org, br.owner_org AS build_owner_org, br.build_mode, br.build_config, br.created_at, br.completed_at\nFROM public.apps AS a\nLEFT JOIN public.build_requests AS br\n  ON br.app_id = a.app_id AND br.builder_job_id = $1\nWHERE a.app_id = $2\nORDER BY br.created_at DESC NULLS LAST\nLIMIT 1",
   order: ["jobId","appId"],
   marks: [[246,248],[266,268]],
@@ -749,7 +751,7 @@ export const getBuildInstallPageMeta = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "name": v[0], "icon_url": v[1], "owner_org": v[2], "build_owner_org": v[3], "build_mode": v[4], "build_config": v[5], "created_at": v[6], "completed_at": v[7] }),
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/builds/get_build_install_page_meta.sql",
+  source: "backend/functions/_backend/public/queries/builds/get_build_install_page_meta.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getBuildInstallPageMeta.Params, getBuildInstallPageMeta.Row, "maybeOne", "postgres", getBuildInstallPageMeta.QueryError> & QueryColumns<getBuildInstallPageMeta.Row> & {
   readonly source: string;
@@ -784,7 +786,7 @@ export const getExistingNotificationProviderSecret = /*#__PURE__*/ reylo.defineP
   columns: [["secret_ciphertext","text"]],
   row: (v) => ({ "secret_ciphertext": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/notifications/get_existing_notification_provider_secret.sql",
+  source: "backend/functions/_backend/public/queries/notifications/get_existing_notification_provider_secret.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getExistingNotificationProviderSecret.Params, getExistingNotificationProviderSecret.Row, "maybeOne", "postgres", getExistingNotificationProviderSecret.QueryError> & QueryColumns<getExistingNotificationProviderSecret.Row> & {
   readonly source: string;
@@ -812,7 +814,7 @@ export const getMemberRemovalRanks = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { int: reylo.readNumber },
   row: (v) => ({ "caller_max_rank": v[0], "target_max_rank": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/get_member_removal_ranks.sql",
+  source: "backend/functions/_backend/public/queries/organization/get_member_removal_ranks.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getMemberRemovalRanks.Params, getMemberRemovalRanks.Row, "one", "postgres", getMemberRemovalRanks.QueryError> & QueryColumns<getMemberRemovalRanks.Row> & {
   readonly source: string;
@@ -838,7 +840,7 @@ export const getNotificationAppSettings = /*#__PURE__*/ reylo.definePostgresQuer
   readers: { bool: reylo.readBool },
   row: (v) => ({ "app_id": v[0], "push_update_enabled": v[1], "push_update_install_mode": v[2], "push_update_channel": v[3] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/notifications/get_notification_app_settings.sql",
+  source: "backend/functions/_backend/public/queries/notifications/get_notification_app_settings.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getNotificationAppSettings.Params, getNotificationAppSettings.Row, "maybeOne", "postgres", getNotificationAppSettings.QueryError> & QueryColumns<getNotificationAppSettings.Row> & {
   readonly source: string;
@@ -863,7 +865,7 @@ export const getOrgBaseMembership = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["org_id","text"],["user_id","text"]],
   row: (v) => ({ "org_id": v[0], "user_id": v[1] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/organization/get_org_base_membership.sql",
+  source: "backend/functions/_backend/public/queries/organization/get_org_base_membership.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgBaseMembership.Params, getOrgBaseMembership.Row, "maybeOne", "postgres", getOrgBaseMembership.QueryError> & QueryColumns<getOrgBaseMembership.Row> & {
   readonly source: string;
@@ -888,7 +890,7 @@ export const getOrgMembersRpc = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool, int8: reylo.readInt8 },
   row: (v) => ({ "aid": v[0], "uid": v[1], "email": v[2], "image_url": v[3], "role": v[4], "is_tmp": v[5] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/get_org_members_rpc.sql",
+  source: "backend/functions/_backend/public/queries/organization/get_org_members_rpc.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgMembersRpc.Params, getOrgMembersRpc.Row, "many", "postgres", getOrgMembersRpc.QueryError> & QueryColumns<getOrgMembersRpc.Row> & {
   readonly source: string;
@@ -913,7 +915,7 @@ export const getOrgNativeBuildConcurrencyLimit = /*#__PURE__*/ reylo.definePostg
   readers: { int: reylo.readNumber },
   row: (v) => ({ "plan_name": v[0], "native_build_concurrency": v[1] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/builds/get_org_native_build_concurrency_limit.sql",
+  source: "backend/functions/_backend/public/queries/builds/get_org_native_build_concurrency_limit.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgNativeBuildConcurrencyLimit.Params, getOrgNativeBuildConcurrencyLimit.Row, "maybeOne", "postgres", getOrgNativeBuildConcurrencyLimit.QueryError> & QueryColumns<getOrgNativeBuildConcurrencyLimit.Row> & {
   readonly source: string;
@@ -938,7 +940,7 @@ export const getOrgNativeBuildQueuePriority = /*#__PURE__*/ reylo.definePostgres
   readers: { int: reylo.readNumber },
   row: (v) => ({ "plan_name": v[0], "native_build_queue_priority": v[1] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/builds/get_org_native_build_queue_priority.sql",
+  source: "backend/functions/_backend/public/queries/builds/get_org_native_build_queue_priority.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgNativeBuildQueuePriority.Params, getOrgNativeBuildQueuePriority.Row, "maybeOne", "postgres", getOrgNativeBuildQueuePriority.QueryError> & QueryColumns<getOrgNativeBuildQueuePriority.Row> & {
   readonly source: string;
@@ -964,7 +966,7 @@ export const getOrgRoleByName = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "name": v[1], "scope_type": v[2], "description": v[3], "priority_rank": v[4], "is_assignable": v[5], "created_at": v[6], "created_by": v[7] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/organization/get_org_role_by_name.sql",
+  source: "backend/functions/_backend/public/queries/organization/get_org_role_by_name.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgRoleByName.Params, getOrgRoleByName.Row, "maybeOne", "postgres", getOrgRoleByName.QueryError> & QueryColumns<getOrgRoleByName.Row> & {
   readonly source: string;
@@ -989,7 +991,7 @@ export const getOrgSuperAdminRoleId = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/organization/get_org_super_admin_role_id.sql",
+  source: "backend/functions/_backend/public/queries/organization/get_org_super_admin_role_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOrgSuperAdminRoleId.Params, getOrgSuperAdminRoleId.Row, "maybeOne", "postgres", getOrgSuperAdminRoleId.QueryError> & QueryColumns<getOrgSuperAdminRoleId.Row> & {
   readonly source: string;
@@ -1015,7 +1017,7 @@ export const getOwnedSimulatorSession = /*#__PURE__*/ reylo.definePostgresQuery(
   readers: { int: reylo.readNumber, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "app_id": v[1], "platform": v[2], "status": v[3], "url": v[4], "emulator_id": v[5], "started_at": v[6], "device_stopped_at": v[7], "requested_by": v[8], "max_duration_minutes": v[9] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/get_owned_simulator_session.sql",
+  source: "backend/functions/_backend/public/queries/builds/get_owned_simulator_session.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getOwnedSimulatorSession.Params, getOwnedSimulatorSession.Row, "maybeOne", "postgres", getOwnedSimulatorSession.QueryError> & QueryColumns<getOwnedSimulatorSession.Row> & {
   readonly source: string;
@@ -1042,7 +1044,7 @@ export const getPluginStateSyncBacklog = /*#__PURE__*/ reylo.definePostgresQuery
   row: (v) => ({ "pending_count": v[0], "stale_count": v[1], "oldest_age_seconds": v[2], "failed_count": v[3] }),
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
   outer: {},
-  source: "supabase/functions/_backend/public/queries/replication/get_plugin_state_sync_backlog.sql",
+  source: "backend/functions/_backend/public/queries/replication/get_plugin_state_sync_backlog.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getPluginStateSyncBacklog.Params, getPluginStateSyncBacklog.Row, "one", "postgres", getPluginStateSyncBacklog.QueryError> & QueryColumns<getPluginStateSyncBacklog.Row> & {
   readonly source: string;
@@ -1067,7 +1069,7 @@ export const getReplicaFreshness = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool },
   row: (v) => ({ "in_recovery": v[0], "marker_age_seconds": v[1], "replay_age_seconds": v[2] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/replication/get_replica_freshness.sql",
+  source: "backend/functions/_backend/public/queries/replication/get_replica_freshness.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getReplicaFreshness.Params, getReplicaFreshness.Row, "one", "postgres", getReplicaFreshness.QueryError> & QueryColumns<getReplicaFreshness.Row> & {
   readonly source: string;
@@ -1094,7 +1096,7 @@ export const getSubscriptionHealth = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "subname": v[0], "subenabled": v[1], "has_apply_worker": v[2], "has_recent_receipt": v[3], "apply_lag_seconds": v[4], "last_msg_receipt_time": v[5] }),
   key: ["subname","subenabled"],
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/replication/get_subscription_health.sql",
+  source: "backend/functions/_backend/public/queries/replication/get_subscription_health.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getSubscriptionHealth.Params, getSubscriptionHealth.Row, "many", "postgres", getSubscriptionHealth.QueryError> & QueryColumns<getSubscriptionHealth.Row> & {
   readonly source: string;
@@ -1121,7 +1123,7 @@ export const getUpdatesCachePurgeBacklog = /*#__PURE__*/ reylo.definePostgresQue
   row: (v) => ({ "pending_count": v[0], "stale_count": v[1], "oldest_overdue_seconds": v[2] }),
   valueChecks: { nonFinite: reylo.nonFiniteCheck },
   outer: {},
-  source: "supabase/functions/_backend/public/queries/replication/get_updates_cache_purge_backlog.sql",
+  source: "backend/functions/_backend/public/queries/replication/get_updates_cache_purge_backlog.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getUpdatesCachePurgeBacklog.Params, getUpdatesCachePurgeBacklog.Row, "one", "postgres", getUpdatesCachePurgeBacklog.QueryError> & QueryColumns<getUpdatesCachePurgeBacklog.Row> & {
   readonly source: string;
@@ -1145,7 +1147,7 @@ export const getUserOrgIdsRpc = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["org_id","text"]],
   row: (v) => ({ "org_id": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/statistics/get_user_org_ids_rpc.sql",
+  source: "backend/functions/_backend/public/queries/statistics/get_user_org_ids_rpc.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getUserOrgIdsRpc.Params, getUserOrgIdsRpc.Row, "many", "postgres", getUserOrgIdsRpc.QueryError> & QueryColumns<getUserOrgIdsRpc.Row> & {
   readonly source: string;
@@ -1170,7 +1172,7 @@ export const getUserOrgRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "principal_type": v[1], "principal_id": v[2], "role_id": v[3], "scope_type": v[4], "org_id": v[5], "app_id": v[6], "bundle_id": v[7], "channel_id": v[8], "granted_by": v[9], "granted_at": v[10], "expires_at": v[11], "reason": v[12], "is_direct": v[13], "parent_binding_id": v[14] }),
   outer: {"limit":true},
-  source: "supabase/functions/_backend/public/queries/organization/get_user_org_role_binding.sql",
+  source: "backend/functions/_backend/public/queries/organization/get_user_org_role_binding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getUserOrgRoleBinding.Params, getUserOrgRoleBinding.Row, "maybeOne", "postgres", getUserOrgRoleBinding.QueryError> & QueryColumns<getUserOrgRoleBinding.Row> & {
   readonly source: string;
@@ -1195,7 +1197,7 @@ export const getUserProfileById = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "email": v[1], "first_name": v[2], "last_name": v[3], "country": v[4], "discord_username": v[5], "format_locale": v[6], "enable_notifications": v[7], "opt_for_newsletters": v[8], "email_preferences": v[9], "image_url": v[10], "created_at": v[11] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/user/get_user_profile_by_id.sql",
+  source: "backend/functions/_backend/public/queries/user/get_user_profile_by_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getUserProfileById.Params, getUserProfileById.Row, "maybeOne", "postgres", getUserProfileById.QueryError> & QueryColumns<getUserProfileById.Row> & {
   readonly source: string;
@@ -1238,7 +1240,7 @@ export const getWebhookDeliveryStats24h = /*#__PURE__*/ reylo.definePostgresQuer
   row: (v) => ({ "success": v[0], "failed": v[1], "pending": v[2] }),
   valueChecks: { time: reylo.timeCheck },
   outer: {},
-  source: "supabase/functions/_backend/public/queries/webhooks/get_webhook_delivery_stats_24h.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/get_webhook_delivery_stats_24h.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getWebhookDeliveryStats24h.Params, getWebhookDeliveryStats24h.Row, "one", "postgres", getWebhookDeliveryStats24h.QueryError> & QueryColumns<getWebhookDeliveryStats24h.Row> & {
   readonly source: string;
@@ -1264,7 +1266,7 @@ export const getWebhookPublicById = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "id": v[0], "org_id": v[1], "name": v[2], "url": v[3], "enabled": v[4], "events": v[5], "delivery_version": v[6], "created_at": v[7], "updated_at": v[8], "created_by": v[9], "source": v[10], "expires_at": v[11], "mcp_event": v[12], "mcp_arguments": v[13], "mcp_verified_at": v[14] }),
   dimensions: reylo.arrayDimensions,
   outer: {},
-  source: "supabase/functions/_backend/public/queries/webhooks/get_webhook_public_by_id.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/get_webhook_public_by_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<getWebhookPublicById.Params, getWebhookPublicById.Row, "maybeOne", "postgres", getWebhookPublicById.QueryError> & QueryColumns<getWebhookPublicById.Row> & {
   readonly source: string;
@@ -1307,7 +1309,7 @@ export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgre
   columns: [["grant_apikey_org_super_admin_on_org_create","text"]],
   row: (v) => ({ "grant_apikey_org_super_admin_on_org_create": v[0] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/grant_apikey_org_super_admin_binding.sql",
+  source: "backend/functions/_backend/public/queries/organization/grant_apikey_org_super_admin_binding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<grantApikeyOrgSuperAdminBinding.Params, grantApikeyOrgSuperAdminBinding.Row, "one", "postgres", grantApikeyOrgSuperAdminBinding.QueryError> & QueryColumns<grantApikeyOrgSuperAdminBinding.Row> & {
   readonly source: string;
@@ -1318,6 +1320,31 @@ export declare namespace grantApikeyOrgSuperAdminBinding {
   type Row = string | null;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "grant_apikey_org_super_admin_on_org_create"; decode(value: string): string }] } }
+}
+
+export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)\n",
+  params: ["rbacId"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
+  order: ["rbacId"],
+  marks: [[41,43]],
+  inputs: {"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["lock_rbac_apikey_principal","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principal": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/queries/organization/lock_rbac_apikey_principal.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "one", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
+  readonly source: string;
+  readonly "~standard": lockRbacApikeyPrincipal.StandardQuery;
+};
+export declare namespace lockRbacApikeyPrincipal {
+  type Params = { rbacId: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
 }
 
 export const insertAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1333,7 +1360,7 @@ export const insertAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery
   row: (v) => ({ "id": v[0], "updated_at": v[1], "inserted": v[2] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/insert_app_build_credentials.sql",
+  source: "backend/functions/_backend/public/queries/builds/insert_app_build_credentials.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertAppBuildCredentials.Params, insertAppBuildCredentials.Row, "one", "postgres", insertAppBuildCredentials.QueryError> & QueryColumns<insertAppBuildCredentials.Row> & {
   readonly source: string;
@@ -1374,7 +1401,7 @@ export const insertBuildCredentialsAuditLog = /*#__PURE__*/ reylo.definePostgres
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"recordId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"operation":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"actorType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"actorApikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"actorApikeyName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"oldRecord":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"newRecord":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"changedFields":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":true}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/public/queries/builds/insert_build_credentials_audit_log.sql",
+  source: "backend/functions/_backend/public/queries/builds/insert_build_credentials_audit_log.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertBuildCredentialsAuditLog.Params, insertBuildCredentialsAuditLog.Row, "none", "postgres", insertBuildCredentialsAuditLog.QueryError> & QueryColumns<insertBuildCredentialsAuditLog.Row> & {
   readonly source: string;
@@ -1399,7 +1426,7 @@ export const insertBuildRequest = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "id": v[0], "status": v[1] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/insert_build_request.sql",
+  source: "backend/functions/_backend/public/queries/builds/insert_build_request.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertBuildRequest.Params, insertBuildRequest.Row, "one", "postgres", insertBuildRequest.QueryError> & QueryColumns<insertBuildRequest.Row> & {
   readonly source: string;
@@ -1439,7 +1466,7 @@ export const insertCodeSyncAuditLog = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"operation":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"oldRecord":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"newRecord":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/public/queries/builds/insert_code_sync_audit_log.sql",
+  source: "backend/functions/_backend/public/queries/builds/insert_code_sync_audit_log.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertCodeSyncAuditLog.Params, insertCodeSyncAuditLog.Row, "none", "postgres", insertCodeSyncAuditLog.QueryError> & QueryColumns<insertCodeSyncAuditLog.Row> & {
   readonly source: string;
@@ -1465,7 +1492,7 @@ export const insertNotificationCampaign = /*#__PURE__*/ reylo.definePostgresQuer
   row: (v) => ({ "id": v[0], "created_at": v[1], "updated_at": v[2], "owner_org": v[3], "app_id": v[4], "name": v[5], "kind": v[6], "status": v[7], "audience": v[8], "payload": v[9], "scheduled_at": v[10], "queued_at": v[11], "completed_at": v[12], "counters": v[13] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/notifications/insert_notification_campaign.sql",
+  source: "backend/functions/_backend/public/queries/notifications/insert_notification_campaign.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertNotificationCampaign.Params, insertNotificationCampaign.Row, "one", "postgres", insertNotificationCampaign.QueryError> & QueryColumns<insertNotificationCampaign.Row> & {
   readonly source: string;
@@ -1489,11 +1516,11 @@ export const insertOrganization = /*#__PURE__*/ reylo.definePostgresQuery({
   cardinality: "none",
   text: "INSERT INTO public.orgs (\n  id,\n  name,\n  created_by,\n  management_email,\n  website,\n  onboarding,\n  default_channels_enabled,\n  created_via_apikey_rbac_id\n)\nVALUES (\n  $1::uuid,\n  $2::varchar,\n  $3::uuid,\n  $4::varchar,\n  $5::varchar,\n  $6::jsonb,\n  true,\n  $7::uuid\n)",
   order: ["id","name","createdBy","managementEmail","website","onboarding","createdViaApikeyRbacId"],
-  marks: [[169,171],[181,183],[196,198],[208,210],[223,225],[238,240],[259,261]],
+  marks: [[170,171],[183,186],[201,209],[221,235],[250,256],[281,290],[311,332]],
   inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"createdBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"managementEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"website":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"createdViaApikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/public/queries/organization/insert_organization.sql",
+  source: "backend/functions/_backend/public/queries/organization/insert_organization.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertOrganization.Params, insertOrganization.Row, "none", "postgres", insertOrganization.QueryError> & QueryColumns<insertOrganization.Row> & {
   readonly source: string;
@@ -1508,7 +1535,6 @@ export declare namespace insertOrganization {
     website?: string | null;
     /** Onboarding answers (extensible JSONB). Currently: {"intent": unknown|ota|builder|both|exploring|publish, "starting_out": boolean, "development_environment": hosted_builder|ai_assistant|hand_coded|other|local_project|exploring|skipped}. Used for segmentation and to tailor the org experience. */
     onboarding: JsonInput;
-    /** When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability. */
     createdViaApikeyRbacId?: string | null;
   };
   type Row = never;
@@ -1526,7 +1552,7 @@ export const insertPendingStripeInfo = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"productId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"billingAccount":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"ee"},{"value":"us"}]},"kind":"text","nullable":false},"trialAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/organization/insert_pending_stripe_info.sql",
+  source: "backend/functions/_backend/public/queries/organization/insert_pending_stripe_info.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertPendingStripeInfo.Params, insertPendingStripeInfo.Row, "none", "postgres", insertPendingStripeInfo.QueryError> & QueryColumns<insertPendingStripeInfo.Row> & {
   readonly source: string;
@@ -1555,7 +1581,7 @@ export const insertSimulatorSession = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"platform":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"ios"},{"value":"android"}]},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
-  source: "supabase/functions/_backend/public/queries/builds/insert_simulator_session.sql",
+  source: "backend/functions/_backend/public/queries/builds/insert_simulator_session.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertSimulatorSession.Params, insertSimulatorSession.Row, "one", "postgres", insertSimulatorSession.QueryError> & QueryColumns<insertSimulatorSession.Row> & {
   readonly source: string;
@@ -1585,7 +1611,7 @@ export const insertWebhook = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "org_id": v[1], "name": v[2], "url": v[3], "enabled": v[4], "events": v[5], "delivery_version": v[6], "created_at": v[7], "updated_at": v[8], "created_by": v[9], "source": v[10], "expires_at": v[11], "mcp_event": v[12], "mcp_arguments": v[13], "mcp_verified_at": v[14], "secret": v[15] }),
   dimensions: reylo.arrayDimensions,
-  source: "supabase/functions/_backend/public/queries/webhooks/insert_webhook.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/insert_webhook.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<insertWebhook.Params, insertWebhook.Row, "one", "postgres", insertWebhook.QueryError> & QueryColumns<insertWebhook.Row> & {
   readonly source: string;
@@ -1641,7 +1667,7 @@ export const listActiveOrgSimulatorSessions = /*#__PURE__*/ reylo.definePostgres
   row: (v) => ({ "id": v[0], "emulator_id": v[1], "started_at": v[2], "created_at": v[3], "max_duration_minutes": v[4] }),
   key: ["id"],
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/list_active_org_simulator_sessions.sql",
+  source: "backend/functions/_backend/public/queries/builds/list_active_org_simulator_sessions.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listActiveOrgSimulatorSessions.Params, listActiveOrgSimulatorSessions.Row, "many", "postgres", listActiveOrgSimulatorSessions.QueryError> & QueryColumns<listActiveOrgSimulatorSessions.Row> & {
   readonly source: string;
@@ -1668,7 +1694,7 @@ export const listAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "id": v[0], "platform": v[1], "ciphertext": v[2], "key_version": v[3], "summary": v[4], "created_at": v[5], "updated_at": v[6], "created_by": v[7] }),
   key: ["id"],
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/list_app_build_credentials.sql",
+  source: "backend/functions/_backend/public/queries/builds/list_app_build_credentials.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listAppBuildCredentials.Params, listAppBuildCredentials.Row, "many", "postgres", listAppBuildCredentials.QueryError> & QueryColumns<listAppBuildCredentials.Row> & {
   readonly source: string;
@@ -1707,7 +1733,7 @@ export const listAppSimulatorSessions = /*#__PURE__*/ reylo.definePostgresQuery(
   row: (v) => ({ "id": v[0], "platform": v[1], "status": v[2], "url": v[3], "started_at": v[4], "finished_at": v[5], "build_time_unit": v[6], "billable_seconds": v[7] }),
   key: ["id"],
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/builds/list_app_simulator_sessions.sql",
+  source: "backend/functions/_backend/public/queries/builds/list_app_simulator_sessions.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listAppSimulatorSessions.Params, listAppSimulatorSessions.Row, "many", "postgres", listAppSimulatorSessions.QueryError> & QueryColumns<listAppSimulatorSessions.Row> & {
   readonly source: string;
@@ -1732,7 +1758,7 @@ export const listBuildIosDeviceStatuses = /*#__PURE__*/ reylo.definePostgresQuer
   columns: [["status","text"],["apple_device_id","text"]],
   row: (v) => ({ "status": v[0], "apple_device_id": v[1] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/builds/list_build_ios_device_statuses.sql",
+  source: "backend/functions/_backend/public/queries/builds/list_build_ios_device_statuses.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listBuildIosDeviceStatuses.Params, listBuildIosDeviceStatuses.Row, "many", "postgres", listBuildIosDeviceStatuses.QueryError> & QueryColumns<listBuildIosDeviceStatuses.Row> & {
   readonly source: string;
@@ -1763,7 +1789,7 @@ export const listBuildIosDevices = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "udid": v[0], "name": v[1], "product": v[2], "os_version": v[3], "status": v[4], "last_error": v[5], "created_at": v[6] }),
   key: ["udid"],
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/builds/list_build_ios_devices.sql",
+  source: "backend/functions/_backend/public/queries/builds/list_build_ios_devices.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listBuildIosDevices.Params, listBuildIosDevices.Row, "many", "postgres", listBuildIosDevices.QueryError> & QueryColumns<listBuildIosDevices.Row> & {
   readonly source: string;
@@ -1789,7 +1815,7 @@ export const listBuildIosDevicesForSigning = /*#__PURE__*/ reylo.definePostgresQ
   row: (v) => ({ "id": v[0], "udid": v[1], "name": v[2], "status": v[3], "apple_device_id": v[4] }),
   key: ["id"],
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/builds/list_build_ios_devices_for_signing.sql",
+  source: "backend/functions/_backend/public/queries/builds/list_build_ios_devices_for_signing.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listBuildIosDevicesForSigning.Params, listBuildIosDevicesForSigning.Row, "many", "postgres", listBuildIosDevicesForSigning.QueryError> & QueryColumns<listBuildIosDevicesForSigning.Row> & {
   readonly source: string;
@@ -1824,7 +1850,7 @@ export const listConfiguredNotificationProviders = /*#__PURE__*/ reylo.definePos
   key: ["provider"],
   ordered: true,
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/notifications/list_configured_notification_providers.sql",
+  source: "backend/functions/_backend/public/queries/notifications/list_configured_notification_providers.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listConfiguredNotificationProviders.Params, listConfiguredNotificationProviders.Row, "many", "postgres", listConfiguredNotificationProviders.QueryError> & QueryColumns<listConfiguredNotificationProviders.Row> & {
   readonly source: string;
@@ -1859,7 +1885,7 @@ export const listDailyVersionBundleUsage = /*#__PURE__*/ reylo.definePostgresQue
   valueChecks: { time: reylo.timeCheck },
   key: ["date","app_id","version_name"],
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/statistics/list_daily_version_bundle_usage.sql",
+  source: "backend/functions/_backend/public/queries/statistics/list_daily_version_bundle_usage.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listDailyVersionBundleUsage.Params, listDailyVersionBundleUsage.Row, "many", "postgres", listDailyVersionBundleUsage.QueryError> & QueryColumns<listDailyVersionBundleUsage.Row> & {
   readonly source: string;
@@ -1885,7 +1911,7 @@ export const listEnabledQueueCronTasks = /*#__PURE__*/ reylo.definePostgresQuery
   readers: { int: reylo.readNumber },
   row: (v) => ({ "task_type": v[0], "target": v[1], "second_interval": v[2], "minute_interval": v[3], "hour_interval": v[4], "run_at_hour": v[5], "run_on_dow": v[6], "run_on_day": v[7] }),
   outer: {},
-  source: "supabase/functions/_backend/public/queries/queue_health/list_enabled_queue_cron_tasks.sql",
+  source: "backend/functions/_backend/public/queries/queue_health/list_enabled_queue_cron_tasks.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listEnabledQueueCronTasks.Params, listEnabledQueueCronTasks.Row, "many", "postgres", listEnabledQueueCronTasks.QueryError> & QueryColumns<listEnabledQueueCronTasks.Row> & {
   readonly source: string;
@@ -1912,7 +1938,7 @@ export const listNotificationCampaigns = /*#__PURE__*/ reylo.definePostgresQuery
   row: (v) => ({ "id": v[0], "created_at": v[1], "updated_at": v[2], "owner_org": v[3], "app_id": v[4], "name": v[5], "kind": v[6], "status": v[7], "audience": v[8], "payload": v[9], "scheduled_at": v[10], "queued_at": v[11], "completed_at": v[12], "counters": v[13] }),
   key: ["id"],
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/notifications/list_notification_campaigns.sql",
+  source: "backend/functions/_backend/public/queries/notifications/list_notification_campaigns.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listNotificationCampaigns.Params, listNotificationCampaigns.Row, "many", "postgres", listNotificationCampaigns.QueryError> & QueryColumns<listNotificationCampaigns.Row> & {
   readonly source: string;
@@ -1939,7 +1965,7 @@ export const listNotificationProviderConfigs = /*#__PURE__*/ reylo.definePostgre
   row: (v) => ({ "id": v[0], "created_at": v[1], "updated_at": v[2], "owner_org": v[3], "app_id": v[4], "provider": v[5], "status": v[6], "config": v[7], "secret_ref": v[8], "secret_ciphertext": v[9] }),
   key: ["id"],
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/notifications/list_notification_provider_configs.sql",
+  source: "backend/functions/_backend/public/queries/notifications/list_notification_provider_configs.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listNotificationProviderConfigs.Params, listNotificationProviderConfigs.Row, "many", "postgres", listNotificationProviderConfigs.QueryError> & QueryColumns<listNotificationProviderConfigs.Row> & {
   readonly source: string;
@@ -1978,7 +2004,7 @@ export const listOrgWebhooksPublic = /*#__PURE__*/ reylo.definePostgresQuery({
   dimensions: reylo.arrayDimensions,
   key: ["id"],
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/webhooks/list_org_webhooks_public.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/list_org_webhooks_public.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listOrgWebhooksPublic.Params, listOrgWebhooksPublic.Row, "many", "postgres", listOrgWebhooksPublic.QueryError> & QueryColumns<listOrgWebhooksPublic.Row> & {
   readonly source: string;
@@ -2020,7 +2046,7 @@ export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["queue_name","text"]],
   row: (v) => ({ "queue_name": v[0] }),
   outer: {"order":true},
-  source: "supabase/functions/_backend/public/queries/queue_health/list_pgmq_queues.sql",
+  source: "backend/functions/_backend/public/queries/queue_health/list_pgmq_queues.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listPgmqQueues.Params, listPgmqQueues.Row, "many", "postgres", listPgmqQueues.QueryError> & QueryColumns<listPgmqQueues.Row> & {
   readonly source: string;
@@ -2046,7 +2072,7 @@ export const listStatsAppsAccess = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "app_id": v[0], "owner_org": v[1], "org_read": v[2], "app_read": v[3] }),
   key: ["app_id"],
   outer: {},
-  source: "supabase/functions/_backend/public/queries/statistics/list_stats_apps_access.sql",
+  source: "backend/functions/_backend/public/queries/statistics/list_stats_apps_access.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listStatsAppsAccess.Params, listStatsAppsAccess.Row, "many", "postgres", listStatsAppsAccess.QueryError> & QueryColumns<listStatsAppsAccess.Row> & {
   readonly source: string;
@@ -2073,7 +2099,7 @@ export const listWebhookDeliveries = /*#__PURE__*/ reylo.definePostgresQuery({
   row: (v) => ({ "id": v[0], "webhook_id": v[1], "org_id": v[2], "audit_log_id": v[3], "event_type": v[4], "status": v[5], "request_payload": v[6], "response_status": v[7], "response_body": v[8], "response_headers": v[9], "attempt_count": v[10], "max_attempts": v[11], "next_retry_at": v[12], "created_at": v[13], "completed_at": v[14], "duration_ms": v[15], "delivery_version": v[16] }),
   key: ["id"],
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/webhooks/list_webhook_deliveries.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/list_webhook_deliveries.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listWebhookDeliveries.Params, listWebhookDeliveries.Row, "many", "postgres", listWebhookDeliveries.QueryError> & QueryColumns<listWebhookDeliveries.Row> & {
   readonly source: string;
@@ -2119,7 +2145,7 @@ export const listWebhookDeliveriesByStatus = /*#__PURE__*/ reylo.definePostgresQ
   row: (v) => ({ "id": v[0], "webhook_id": v[1], "org_id": v[2], "audit_log_id": v[3], "event_type": v[4], "status": v[5], "request_payload": v[6], "response_status": v[7], "response_body": v[8], "response_headers": v[9], "attempt_count": v[10], "max_attempts": v[11], "next_retry_at": v[12], "created_at": v[13], "completed_at": v[14], "duration_ms": v[15], "delivery_version": v[16] }),
   key: ["id"],
   outer: {"order":true,"limit":true},
-  source: "supabase/functions/_backend/public/queries/webhooks/list_webhook_deliveries_by_status.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/list_webhook_deliveries_by_status.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<listWebhookDeliveriesByStatus.Params, listWebhookDeliveriesByStatus.Row, "many", "postgres", listWebhookDeliveriesByStatus.QueryError> & QueryColumns<listWebhookDeliveriesByStatus.Row> & {
   readonly source: string;
@@ -2162,7 +2188,7 @@ export const lockAppOwnerForShare = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["owner_org","text"]],
   row: (v) => ({ "owner_org": v[0] }),
   outer: {"lock":true},
-  source: "supabase/functions/_backend/public/queries/builds/lock_app_owner_for_share.sql",
+  source: "backend/functions/_backend/public/queries/builds/lock_app_owner_for_share.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockAppOwnerForShare.Params, lockAppOwnerForShare.Row, "maybeOne", "postgres", lockAppOwnerForShare.QueryError> & QueryColumns<lockAppOwnerForShare.Row> & {
   readonly source: string;
@@ -2186,7 +2212,7 @@ export const lockAppOwnerForUpdate = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["owner_org","text"]],
   row: (v) => ({ "owner_org": v[0] }),
   outer: {"lock":true},
-  source: "supabase/functions/_backend/public/queries/builds/lock_app_owner_for_update.sql",
+  source: "backend/functions/_backend/public/queries/builds/lock_app_owner_for_update.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockAppOwnerForUpdate.Params, lockAppOwnerForUpdate.Row, "maybeOne", "postgres", lockAppOwnerForUpdate.QueryError> & QueryColumns<lockAppOwnerForUpdate.Row> & {
   readonly source: string;
@@ -2210,7 +2236,7 @@ export const lockOrgForUpdate = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   outer: {"lock":true},
-  source: "supabase/functions/_backend/public/queries/builds/lock_org_for_update.sql",
+  source: "backend/functions/_backend/public/queries/builds/lock_org_for_update.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<lockOrgForUpdate.Params, lockOrgForUpdate.Row, "maybeOne", "postgres", lockOrgForUpdate.QueryError> & QueryColumns<lockOrgForUpdate.Row> & {
   readonly source: string;
@@ -2223,31 +2249,6 @@ export declare namespace lockOrgForUpdate {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
-export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)",
-  params: ["rbacId"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
-  order: ["rbacId"],
-  marks: [[41,43]],
-  inputs: {"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["lock_rbac_apikey_principal","text"]],
-  row: (v) => ({ "lock_rbac_apikey_principal": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/lock_rbac_apikey_principal.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "one", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
-  readonly source: string;
-  readonly "~standard": lockRbacApikeyPrincipal.StandardQuery;
-};
-export declare namespace lockRbacApikeyPrincipal {
-  type Params = { rbacId: string };
-  type Row = string | null;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
-}
-
 export const markBuildIosDeviceFailedById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.build_ios_devices\nSET status = 'failed', last_error = :lastError, updated_at = now()\nWHERE id = :id\n",
   params: ["lastError","id"],
@@ -2257,7 +2258,7 @@ export const markBuildIosDeviceFailedById = /*#__PURE__*/ reylo.definePostgresQu
   marks: [[68,70],[102,104]],
   inputs: {"lastError":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_ios_device_failed_by_id.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_ios_device_failed_by_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildIosDeviceFailedById.Params, markBuildIosDeviceFailedById.Row, "none", "postgres", markBuildIosDeviceFailedById.QueryError> & QueryColumns<markBuildIosDeviceFailedById.Row> & {
   readonly source: string;
@@ -2284,7 +2285,7 @@ export const markBuildIosDeviceFailedByUdid = /*#__PURE__*/ reylo.definePostgres
   marks: [[68,70],[106,108],[120,122]],
   inputs: {"lastError":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"udid":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_ios_device_failed_by_udid.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_ios_device_failed_by_udid.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildIosDeviceFailedByUdid.Params, markBuildIosDeviceFailedByUdid.Row, "none", "postgres", markBuildIosDeviceFailedByUdid.QueryError> & QueryColumns<markBuildIosDeviceFailedByUdid.Row> & {
   readonly source: string;
@@ -2311,7 +2312,7 @@ export const markBuildIosDeviceRegisteredById = /*#__PURE__*/ reylo.definePostgr
   marks: [[77,79],[130,132]],
   inputs: {"appleDeviceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_ios_device_registered_by_id.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_ios_device_registered_by_id.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildIosDeviceRegisteredById.Params, markBuildIosDeviceRegisteredById.Row, "none", "postgres", markBuildIosDeviceRegisteredById.QueryError> & QueryColumns<markBuildIosDeviceRegisteredById.Row> & {
   readonly source: string;
@@ -2342,7 +2343,7 @@ export const markBuildIosDeviceRegisteredByUdid = /*#__PURE__*/ reylo.definePost
   marks: [[77,79],[134,136],[148,150]],
   inputs: {"appleDeviceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"udid":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_ios_device_registered_by_udid.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_ios_device_registered_by_udid.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildIosDeviceRegisteredByUdid.Params, markBuildIosDeviceRegisteredByUdid.Row, "none", "postgres", markBuildIosDeviceRegisteredByUdid.QueryError> & QueryColumns<markBuildIosDeviceRegisteredByUdid.Row> & {
   readonly source: string;
@@ -2375,7 +2376,7 @@ export const markBuildRequestCancelled = /*#__PURE__*/ reylo.definePostgresQuery
   inputs: {"updatedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"jobId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"terminalStatuses":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_request_cancelled.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_request_cancelled.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildRequestCancelled.Params, markBuildRequestCancelled.Row, "none", "postgres", markBuildRequestCancelled.QueryError> & QueryColumns<markBuildRequestCancelled.Row> & {
   readonly source: string;
@@ -2399,7 +2400,7 @@ export const markBuildRequestFailedCas = /*#__PURE__*/ reylo.definePostgresQuery
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_request_failed_cas.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_request_failed_cas.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildRequestFailedCas.Params, markBuildRequestFailedCas.Row, "many", "postgres", markBuildRequestFailedCas.QueryError> & QueryColumns<markBuildRequestFailedCas.Row> & {
   readonly source: string;
@@ -2423,7 +2424,7 @@ export const markBuildRequestFailedUnguarded = /*#__PURE__*/ reylo.definePostgre
   columns: [["platform","text"]],
   row: (v) => ({ "platform": v[0] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_request_failed_unguarded.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_request_failed_unguarded.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildRequestFailedUnguarded.Params, markBuildRequestFailedUnguarded.Row, "many", "postgres", markBuildRequestFailedUnguarded.QueryError> & QueryColumns<markBuildRequestFailedUnguarded.Row> & {
   readonly source: string;
@@ -2447,7 +2448,7 @@ export const markBuildRequestStartedCas = /*#__PURE__*/ reylo.definePostgresQuer
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/mark_build_request_started_cas.sql",
+  source: "backend/functions/_backend/public/queries/builds/mark_build_request_started_cas.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<markBuildRequestStartedCas.Params, markBuildRequestStartedCas.Row, "many", "postgres", markBuildRequestStartedCas.QueryError> & QueryColumns<markBuildRequestStartedCas.Row> & {
   readonly source: string;
@@ -2472,7 +2473,7 @@ export const recordSimulatorDeviceStop = /*#__PURE__*/ reylo.definePostgresQuery
   readers: { timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "device_stopped_at": v[0] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/record_simulator_device_stop.sql",
+  source: "backend/functions/_backend/public/queries/builds/record_simulator_device_stop.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<recordSimulatorDeviceStop.Params, recordSimulatorDeviceStop.Row, "maybeOne", "postgres", recordSimulatorDeviceStop.QueryError> & QueryColumns<recordSimulatorDeviceStop.Row> & {
   readonly source: string;
@@ -2500,7 +2501,7 @@ export const refundBuildAiAnalyzed = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"jobId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["builder_job_id","text"]],
   row: (v) => ({ "builder_job_id": v[0] }),
-  source: "supabase/functions/_backend/public/queries/builds/refund_build_ai_analyzed.sql",
+  source: "backend/functions/_backend/public/queries/builds/refund_build_ai_analyzed.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<refundBuildAiAnalyzed.Params, refundBuildAiAnalyzed.Row, "many", "postgres", refundBuildAiAnalyzed.QueryError> & QueryColumns<refundBuildAiAnalyzed.Row> & {
   readonly source: string;
@@ -2523,7 +2524,7 @@ export const resealAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery
   inputs: {"ciphertext":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"keyVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"expectedKeyVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedCiphertext":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["ciphertext","text"]],
   row: (v) => ({ "ciphertext": v[0] }),
-  source: "supabase/functions/_backend/public/queries/builds/reseal_app_build_credentials.sql",
+  source: "backend/functions/_backend/public/queries/builds/reseal_app_build_credentials.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<resealAppBuildCredentials.Params, resealAppBuildCredentials.Row, "maybeOne", "postgres", resealAppBuildCredentials.QueryError> & QueryColumns<resealAppBuildCredentials.Row> & {
   readonly source: string;
@@ -2561,7 +2562,7 @@ export const resealAppCodeSync = /*#__PURE__*/ reylo.definePostgresQuery({
   marks: [[45,47],[63,65],[81,83],[102,104]],
   inputs: {"ciphertext":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"keyVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedKeyVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/public/queries/builds/reseal_app_code_sync.sql",
+  source: "backend/functions/_backend/public/queries/builds/reseal_app_code_sync.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<resealAppCodeSync.Params, resealAppCodeSync.Row, "none", "postgres", resealAppCodeSync.QueryError> & QueryColumns<resealAppCodeSync.Row> & {
   readonly source: string;
@@ -2595,7 +2596,7 @@ export const reserveNativeBuildSlot = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"buildRequestId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"jobId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"terminalStatuses":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"nullable":true},"label":"_varchar"},"kind":"text[]","nullable":false}},
   columns: [["status","text"]],
   row: (v) => ({ "status": v[0] }),
-  source: "supabase/functions/_backend/public/queries/builds/reserve_native_build_slot.sql",
+  source: "backend/functions/_backend/public/queries/builds/reserve_native_build_slot.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<reserveNativeBuildSlot.Params, reserveNativeBuildSlot.Row, "maybeOne", "postgres", reserveNativeBuildSlot.QueryError> & QueryColumns<reserveNativeBuildSlot.Row> & {
   readonly source: string;
@@ -2618,7 +2619,7 @@ export const resetFailedWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuer
   inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
-  source: "supabase/functions/_backend/public/queries/webhooks/reset_failed_webhook_delivery.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/reset_failed_webhook_delivery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<resetFailedWebhookDelivery.Params, resetFailedWebhookDelivery.Row, "maybeOne", "postgres", resetFailedWebhookDelivery.QueryError> & QueryColumns<resetFailedWebhookDelivery.Row> & {
   readonly source: string;
@@ -2641,7 +2642,7 @@ export const rollbackWebhookDeliveryToFailed = /*#__PURE__*/ reylo.definePostgre
   inputs: {"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"responseStatus":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"responseBody":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"completedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"durationMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"nextRetryAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/webhooks/rollback_webhook_delivery_to_failed.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/rollback_webhook_delivery_to_failed.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<rollbackWebhookDeliveryToFailed.Params, rollbackWebhookDeliveryToFailed.Row, "none", "postgres", rollbackWebhookDeliveryToFailed.QueryError> & QueryColumns<rollbackWebhookDeliveryToFailed.Row> & {
   readonly source: string;
@@ -2663,7 +2664,7 @@ export const setTestWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePost
   marks: [[66,68]],
   inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  source: "supabase/functions/_backend/public/queries/webhooks/set_test_webhook_delivery_attempt_count.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/set_test_webhook_delivery_attempt_count.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<setTestWebhookDeliveryAttemptCount.Params, setTestWebhookDeliveryAttemptCount.Row, "none", "postgres", setTestWebhookDeliveryAttemptCount.QueryError> & QueryColumns<setTestWebhookDeliveryAttemptCount.Row> & {
   readonly source: string;
@@ -2687,7 +2688,7 @@ export const updateAppCodeSyncBranch = /*#__PURE__*/ reylo.definePostgresQuery({
   columns: [["app_id","text"],["owner_org","text"],["provider","text"],["repository","text"],["branch","text"],["ciphertext","text"],["key_version","text"],["account_login","text"],["updated_at","text"]],
   row: (v) => ({ "app_id": v[0], "owner_org": v[1], "provider": v[2], "repository": v[3], "branch": v[4], "ciphertext": v[5], "key_version": v[6], "account_login": v[7], "updated_at": v[8] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/update_app_code_sync_branch.sql",
+  source: "backend/functions/_backend/public/queries/builds/update_app_code_sync_branch.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateAppCodeSyncBranch.Params, updateAppCodeSyncBranch.Row, "maybeOne", "postgres", updateAppCodeSyncBranch.QueryError> & QueryColumns<updateAppCodeSyncBranch.Row> & {
   readonly source: string;
@@ -2727,7 +2728,7 @@ export const updateBuildRequestStatusCas = /*#__PURE__*/ reylo.definePostgresQue
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/update_build_request_status_cas.sql",
+  source: "backend/functions/_backend/public/queries/builds/update_build_request_status_cas.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateBuildRequestStatusCas.Params, updateBuildRequestStatusCas.Row, "many", "postgres", updateBuildRequestStatusCas.QueryError> & QueryColumns<updateBuildRequestStatusCas.Row> & {
   readonly source: string;
@@ -2763,7 +2764,7 @@ export const updateSimulatorSessionStatus = /*#__PURE__*/ reylo.definePostgresQu
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/update_simulator_session_status.sql",
+  source: "backend/functions/_backend/public/queries/builds/update_simulator_session_status.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateSimulatorSessionStatus.Params, updateSimulatorSessionStatus.Row, "maybeOne", "postgres", updateSimulatorSessionStatus.QueryError> & QueryColumns<updateSimulatorSessionStatus.Row> & {
   readonly source: string;
@@ -2793,7 +2794,7 @@ export const updateWebhook = /*#__PURE__*/ reylo.definePostgresQuery({
   readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "org_id": v[1], "name": v[2], "url": v[3], "enabled": v[4], "events": v[5], "delivery_version": v[6], "created_at": v[7], "updated_at": v[8], "created_by": v[9], "source": v[10], "expires_at": v[11], "mcp_event": v[12], "mcp_arguments": v[13], "mcp_verified_at": v[14] }),
   dimensions: reylo.arrayDimensions,
-  source: "supabase/functions/_backend/public/queries/webhooks/update_webhook.sql",
+  source: "backend/functions/_backend/public/queries/webhooks/update_webhook.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<updateWebhook.Params, updateWebhook.Row, "maybeOne", "postgres", updateWebhook.QueryError> & QueryColumns<updateWebhook.Row> & {
   readonly source: string;
@@ -2837,7 +2838,7 @@ export const upsertAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery
   row: (v) => ({ "id": v[0], "updated_at": v[1], "inserted": v[2] }),
   jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "supabase/functions/_backend/public/queries/builds/upsert_app_build_credentials.sql",
+  source: "backend/functions/_backend/public/queries/builds/upsert_app_build_credentials.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<upsertAppBuildCredentials.Params, upsertAppBuildCredentials.Row, "one", "postgres", upsertAppBuildCredentials.QueryError> & QueryColumns<upsertAppBuildCredentials.Row> & {
   readonly source: string;
@@ -2878,7 +2879,7 @@ export const upsertAppCodeSync = /*#__PURE__*/ reylo.definePostgresQuery({
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"repository":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"branch":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ciphertext":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"keyVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"accountLogin":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
   columns: [["app_id","text"],["owner_org","text"],["provider","text"],["repository","text"],["branch","text"],["ciphertext","text"],["key_version","text"],["account_login","text"],["updated_at","text"]],
   row: (v) => ({ "app_id": v[0], "owner_org": v[1], "provider": v[2], "repository": v[3], "branch": v[4], "ciphertext": v[5], "key_version": v[6], "account_login": v[7], "updated_at": v[8] }),
-  source: "supabase/functions/_backend/public/queries/builds/upsert_app_code_sync.sql",
+  source: "backend/functions/_backend/public/queries/builds/upsert_app_code_sync.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<upsertAppCodeSync.Params, upsertAppCodeSync.Row, "one", "postgres", upsertAppCodeSync.QueryError> & QueryColumns<upsertAppCodeSync.Row> & {
   readonly source: string;
@@ -2918,7 +2919,7 @@ export const upsertBuildIosDeviceIfUnderLimit = /*#__PURE__*/ reylo.definePostgr
   columns: [["inserted","bool"]],
   readers: { bool: reylo.readBool },
   row: (v) => ({ "inserted": v[0] }),
-  source: "supabase/functions/_backend/public/queries/builds/upsert_build_ios_device_if_under_limit.sql",
+  source: "backend/functions/_backend/public/queries/builds/upsert_build_ios_device_if_under_limit.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<upsertBuildIosDeviceIfUnderLimit.Params, upsertBuildIosDeviceIfUnderLimit.Row, "maybeOne", "postgres", upsertBuildIosDeviceIfUnderLimit.QueryError> & QueryColumns<upsertBuildIosDeviceIfUnderLimit.Row> & {
   readonly source: string;
@@ -2947,7 +2948,7 @@ export const upsertNotificationAppSettings = /*#__PURE__*/ reylo.definePostgresQ
   columns: [["app_id","text"],["push_update_enabled","bool"],["push_update_install_mode","text"],["push_update_channel","text"]],
   readers: { bool: reylo.readBool },
   row: (v) => ({ "app_id": v[0], "push_update_enabled": v[1], "push_update_install_mode": v[2], "push_update_channel": v[3] }),
-  source: "supabase/functions/_backend/public/queries/notifications/upsert_notification_app_settings.sql",
+  source: "backend/functions/_backend/public/queries/notifications/upsert_notification_app_settings.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<upsertNotificationAppSettings.Params, upsertNotificationAppSettings.Row, "one", "postgres", upsertNotificationAppSettings.QueryError> & QueryColumns<upsertNotificationAppSettings.Row> & {
   readonly source: string;
@@ -2977,7 +2978,7 @@ export const upsertNotificationProviderConfig = /*#__PURE__*/ reylo.definePostgr
   readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "created_at": v[1], "updated_at": v[2], "owner_org": v[3], "app_id": v[4], "provider": v[5], "status": v[6], "config": v[7], "secret_ref": v[8], "secret_ciphertext": v[9] }),
   jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/public/queries/notifications/upsert_notification_provider_config.sql",
+  source: "backend/functions/_backend/public/queries/notifications/upsert_notification_provider_config.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<upsertNotificationProviderConfig.Params, upsertNotificationProviderConfig.Row, "one", "postgres", upsertNotificationProviderConfig.QueryError> & QueryColumns<upsertNotificationProviderConfig.Row> & {
   readonly source: string;
