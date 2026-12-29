@@ -29,6 +29,7 @@ import {
   regeneratePlainApikey,
   updateOwnedApikeyFields,
 } from '../app_queries.generated.ts'
+import { lockRbacApikeyPrincipal } from '../queries.generated.ts'
 import { apiKeyBindingsAllowOrgCreate, assertApiKeyCanKeepOrgCreateGrant, parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
 import { apiKeyManagerPrincipal, assertApiKeyManagerCanAssignBindings, assertApiKeyManagerCanRotateTarget, ensureApiKeyCanManageTargetOrgIds, ensureApiKeyManagementAllowed, getApiKeyBindingOrgIds, isValidApiKeyIdFormat, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings, selectOwnedApiKeyByIdentifier } from './scope.ts'
 
@@ -457,7 +458,12 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
 
   // Validate expiration against org policies (only if expiration or scopes are changing)
   const currentBindingOrgIds = await getApiKeyBindingOrgIds(c, existingApikey.rbac_id)
-  await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, currentBindingOrgIds, 'cannot_update_apikey', { requestId })
+  const createdOrgIds = await withServicePg(c, async (pg) => {
+    const rows = await listApikeyCreatedOrgIds.run(pg, { apikeyRbacId: existingApikey.rbac_id })
+    return rows.map(row => row.id)
+  })
+  const managementTargetOrgIds = [...new Set([...currentBindingOrgIds, ...createdOrgIds])]
+  await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, managementTargetOrgIds, 'cannot_update_apikey', { requestId })
   // Paywall (no-op without Stripe). Never pass callerAuthorized for JWT callers here: they have
   // only proved API-key ownership, not current org/app access. Check live app-scoped bindings
   // alongside org targets so active app-only admins hit 402 without leaking billing state to
@@ -544,20 +550,21 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)
   }
   else if (hasUpdates) {
-    // Expiry updates fire bootstrap binding sync; lock those orgs first (same order as binding replacement).
+    // Expiry updates fire bootstrap binding sync; lock the API-key principal before its orgs.
     let updatedData: ApiKeyPublicSelectRow | null = null
     let updateError: unknown = null
     if (expires_at !== undefined) {
       const txResult = await runServiceQuery(c, async (pgClient) => withPgTransaction(pgClient, async (tx) => {
         const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
-        const createdOrgRows = await listApikeyCreatedOrgIds.run(tx, { apikeyRbacId: existingApikey.rbac_id })
-        if (createdOrgRows.length) {
-          await lockRbacOrgs(txPgSession, createdOrgRows.map(row => row.id))
-        }
+        await lockRbacApikeyPrincipal.run(tx, { rbacId: existingApikey.rbac_id })
 
         const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: existingApikey.id, userId: auth.userId! })
         if (!lockedApikey) {
           return false
+        }
+
+        if (createdOrgIds.length) {
+          await lockRbacOrgs(txPgSession, createdOrgIds)
         }
 
         const updated = await updateOwnedApikeyFields.run(tx, {

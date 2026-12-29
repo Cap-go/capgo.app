@@ -12,7 +12,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF public.current_request_role() IS DISTINCT FROM 'anon' THEN
+  IF public.current_request_role() IS DISTINCT FROM 'anon'
+     AND public.current_request_role() IS DISTINCT FROM 'service_role' THEN
     RETURN NEW;
   END IF;
 
