@@ -36746,8 +36746,8 @@ CREATE INDEX "idx_capgo_credits_steps_org_id" ON "public"."capgo_credits_steps" 
 
 
 
-CREATE INDEX "idx_channel_devices_app_normalized_device_id" ON "public"."channel_devices" USING "btree" ("app_id", "lower"("btrim"("device_id", ' 	
-'::"text")));
+CREATE INDEX "idx_channel_devices_normalized_device_id_app" ON "public"."channel_devices" USING "btree" ("lower"("btrim"("device_id", ' 	
+'::"text")), "app_id");
 
 
 

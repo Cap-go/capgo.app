@@ -1,6 +1,6 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql and
--- 20261227150000_fix_channel_devices_normalized_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
