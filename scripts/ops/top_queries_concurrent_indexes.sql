@@ -9,7 +9,7 @@
 -- upload traffic. Requires a direct/session-mode DATABASE_URL (not a transaction pooler).
 --
 -- Run each statement individually (NOT wrapped in a transaction) via psql:
---   psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
+--   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --
 -- Only missing or invalid indexes are built, so steady-state deploys take zero table locks.
 -- Any INVALID index left behind by an earlier interrupted concurrent build is dropped
