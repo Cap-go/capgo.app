@@ -573,6 +573,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
         updateError = txResult.error
       }
       else {
+        // Manager principal: API-key callers must not use authPrincipal (anon is denied SELECT on apikeys).
         const selected = await selectPublicApiKey(c, apiKeyManagerPrincipal(c, auth), existingApikey.id, auth.userId!)
         updatedData = selected.data
         updateError = selected.error
