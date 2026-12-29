@@ -108,6 +108,7 @@ vi.mock('../backend/functions/_backend/public/apikey/global_permissions.ts', () 
 vi.mock('../backend/functions/_backend/public/apikey/scope.ts', () => ({
   apiKeyManagerPrincipal: vi.fn(() => ({ kind: 'service' })),
   assertApiKeyManagerCanAssignBindings: assertApiKeyManagerCanAssignBindingsMock,
+  assertApiKeyManagerCanRotateTarget: vi.fn(async () => undefined),
   ensureApiKeyCanManageTargetOrgIds: vi.fn(),
   ensureApiKeyManagementAllowed: ensureApiKeyManagementAllowedMock,
   getApiKeyBindingOrgIds: getApiKeyBindingOrgIdsMock,
@@ -116,6 +117,11 @@ vi.mock('../backend/functions/_backend/public/apikey/scope.ts', () => ({
   requireJwtMfaForPrivilegedAction: requireJwtMfaForPrivilegedActionMock,
   sanitizeClientBindings: sanitizeClientBindingsMock,
   selectOwnedApiKeyByIdentifier: selectOwnedApiKeyByIdentifierMock,
+}))
+
+vi.mock('../backend/functions/_backend/public/queries.generated.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/public/queries.generated.ts')>()),
+  lockRbacApikeyPrincipal: { run: vi.fn(async () => undefined) },
 }))
 
 vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
@@ -135,7 +141,19 @@ vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', async importO
   requireOrgBillingActive: requireOrgBillingActiveMock,
   requireOrgsBillingActive: requireOrgsBillingActiveMock,
   throwOrgBillingRequired: throwOrgBillingRequiredMock,
-  withServicePg: async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(getPgClientMock()),
+  withServicePg: async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => {
+    const pg = mockPgClient(async (sql, params) => {
+      if (sql.includes('created_via_apikey_rbac_id') || sql.includes('Auto-granted to API key on org creation')) {
+        return { rows: [] }
+      }
+      const client = await Promise.resolve(getPgClientMock())
+      if (client && typeof (client as { query?: (text: string, values?: readonly unknown[]) => unknown }).query === 'function') {
+        return (client as { query: (text: string, values?: readonly unknown[]) => unknown }).query(sql, params)
+      }
+      return { rows: [] }
+    })
+    return run(pg)
+  },
 }))
 
 beforeEach(() => {
