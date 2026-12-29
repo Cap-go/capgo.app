@@ -196,7 +196,7 @@ export function applySavedInvoiceDetails(invoice: Stripe.Invoice, customer: Stri
   const issuedCountry = invoice.customer_address?.country?.toUpperCase()
   const savedCountry = customer.address?.country?.toUpperCase()
   const savedName = customer.name?.trim()
-  if (!customer.address || !savedCountry)
+  if (!customer.address || !savedCountry || !issuedCountry)
     return invoice
   const savedStreet = customer.address.line1?.trim() || null
   const savedAddress = { ...customer.address, line1: savedStreet }

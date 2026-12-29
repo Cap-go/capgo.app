@@ -288,6 +288,8 @@ describe('past invoices after a customer moves from the UK to Italy', () => {
     it.concurrent.each<[string, TaxId[], TaxId[]]>([
       ['two issued IDs have one replacement', [gbVat, deVat], [itVat]],
       ['two issued IDs have two replacements of the same kind', [gbVat, deVat], [itVat, itVat2]],
+      ['one issued ID is already the new one and the other has no replacement', [itVat, gbVat], [itVat]],
+      ['one issued ID is already the new one and another ID of the same kind is saved', [itVat, gbVat], [itVat, itVat2]],
       ['one issued ID has two possible replacements', [gbVat], [itVat, itVat2]],
       ['the only new ID is of a different kind', [gbVat], [itFiscalCode]],
       ['one of two issued IDs has no replacement of its kind', [gbVat, { type: 'de_stn', value: 'EXAMPLE' }], [itVat]],
@@ -303,6 +305,11 @@ describe('past invoices after a customer moves from the UK to Italy', () => {
   it.concurrent.each([['an approved move', approved('IT')], ['a same-country correction', exampleInvoice]])('prints a trimmed street for %s', (_, invoice) => {
     const customer = { name: 'Updated Example Company', address: { ...italianAddress, line1: ' 456 Example Avenue ' } } as Stripe.Customer
     expect(applySavedInvoiceDetails(invoice, customer, [{ type: 'eu_vat', value: 'IT00000000001' }]).customer_address).toEqual(italianAddress)
+  })
+  it.concurrent.each([['no country', { ...ukInvoice.customer_address!, country: null }], ['no address', null]])('stays entirely original after approval when it was issued with %s', (_, customer_address) => {
+    const invoice = { ...approved('IT'), customer_address }
+    const customer = { name: 'Updated Example Company', address: italianAddress } as Stripe.Customer
+    expect(applySavedInvoiceDetails(invoice, customer, [{ type: 'eu_vat', value: 'IT00000000001' }])).toEqual(invoice)
   })
   it.concurrent('applies an approved move for a customer who never had a tax ID', () => {
     const customer = { name: 'Updated Example Company', address: italianAddress } as Stripe.Customer
