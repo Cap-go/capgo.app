@@ -19,6 +19,8 @@ import {
   shouldSkipLegacyChannelShutdownForOverride,
 } from '../backend/functions/_backend/plugin_runtime/utils/legacy_channel_shutdown.ts'
 import { bindPluginStateQueries, PluginStateMiss } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
+import { getChannelDeviceOverridePg } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { pgExecutor } from '../backend/functions/_backend/plugin_runtime/utils/pg_executor.ts'
 
 describe('legacy channel shutdown schedule', () => {
   beforeEach(() => {
@@ -112,7 +114,7 @@ describe('legacy channel shutdown schedule', () => {
 })
 
 describe('shouldSkipLegacyChannelShutdownForOverride', () => {
-  it('short-circuits on explicit origin markers and zero channel_device_count', async () => {
+  it('short-circuits on explicit origin markers without invoking lookups', async () => {
     const lookup = vi.fn(() => Promise.resolve({ channelId: 42 }))
     const pgDb = {} as any
 
@@ -122,7 +124,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       deviceId: 'device-1',
       channelId: 42,
       isDeviceSelfSet: false,
-      channelDeviceCount: 5,
       lookupChannelDeviceOverride: lookup,
     })).toBe(true)
 
@@ -132,16 +133,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       deviceId: 'device-1',
       channelId: 42,
       isDeviceSelfSet: true,
-      channelDeviceCount: 5,
-      lookupChannelDeviceOverride: lookup,
-    })).toBe(false)
-
-    expect(await shouldSkipLegacyChannelShutdownForOverride({
-      pgDb,
-      appId: 'com.example.app',
-      deviceId: 'device-1',
-      channelId: 42,
-      channelDeviceCount: 0,
       lookupChannelDeviceOverride: lookup,
     })).toBe(false)
 
@@ -167,7 +158,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: lookup,
     })).toBe(true)
 
@@ -181,7 +171,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: lookup,
     })).toBe(false)
 
@@ -191,7 +180,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: lookup,
     })).toBe(false)
 
@@ -201,7 +189,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: lookup,
     })).toBe(true)
 
@@ -216,7 +203,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
     })).toBe(true)
 
     expect(await shouldSkipLegacyChannelShutdownForOverride({
@@ -224,7 +210,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: () => Promise.resolve({ channelId: 42 }),
     })).toBe(true)
 
@@ -233,7 +218,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: () => Promise.resolve({ channelId: 99 }),
     })).toBe(false)
 
@@ -242,7 +226,6 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: () => Promise.resolve(null),
     })).toBe(false)
 
@@ -251,8 +234,26 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       appId: 'com.example.app',
       deviceId: 'device-1',
       channelId: 42,
-      channelDeviceCount: 1,
       lookupChannelDeviceOverride: () => Promise.reject(new Error('replica down')),
     })).toBe(true)
+  })
+})
+
+describe('getChannelDeviceOverridePg rethrowErrors option', () => {
+  it('returns null by default on query failure and rethrows when rethrowErrors is true', async () => {
+    const failingPgDb = pgExecutor({
+      query: vi.fn().mockRejectedValue(new Error('replica down')),
+    } as any)
+    const c = {
+      get: () => undefined,
+      env: {},
+      req: { raw: { cf: undefined }, method: 'GET', path: '/', header: () => undefined },
+      res: { headers: new Headers() },
+    } as any
+
+    expect(await getChannelDeviceOverridePg(c, 'com.example.app', 'device-1', failingPgDb)).toBeNull()
+    await expect(
+      getChannelDeviceOverridePg(c, 'com.example.app', 'device-1', failingPgDb, { rethrowErrors: true }),
+    ).rejects.toThrow('replica down')
   })
 })

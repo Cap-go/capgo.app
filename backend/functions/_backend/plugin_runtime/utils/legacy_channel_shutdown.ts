@@ -42,7 +42,6 @@ export interface LegacyChannelShutdownOverrideCheckInput {
   deviceId: string
   channelId: number
   isDeviceSelfSet?: boolean
-  channelDeviceCount?: number | null
   lookupChannelDeviceOverride?: () => Promise<{ channelId: number } | null>
 }
 
@@ -51,14 +50,16 @@ export interface LegacyChannelShutdownOverrideCheckInput {
  * sending a shutdown reminder because the override originated from a
  * console/API forced override or its origin cannot be verified. New writes set
  * `is_device_self_set` directly (`true` on device `POST /channel_self`, `false`
- * on mirrored console/API overrides); for pre-deploy unmarked KV entries, a
- * matching `(app_id, device_id, channel_id)` row in `public.channel_devices`
- * (via PLUGIN_STATE or read-replica fallback) flags a forced override because
- * device self-set writes never touch Postgres when CHANNEL_SELF_STORE is
- * enabled and `cleanup_old_channel_devices` expires `is_self_set = true` rows
- * after 90 days. Defers the reminder (returns `true`) on PluginStateMiss or
- * lookup errors so unverified origins neither disrupt serving nor burn a stage
- * claim on a false email.
+ * on mirrored console/API overrides) and short-circuit with zero lookups. For
+ * pre-deploy unmarked KV entries, this always verifies against
+ * `public.channel_devices` (via PLUGIN_STATE or read-replica fallback) even if
+ * the asynchronously queued `channel_device_count` is `0`, because device
+ * self-set writes never touch Postgres when CHANNEL_SELF_STORE is enabled and
+ * `cleanup_old_channel_devices` expires `is_self_set = true` rows after 90
+ * days. Defers the reminder (returns `true`) on PluginStateMiss or lookup
+ * errors so unverified origins neither disrupt serving nor burn a stage claim
+ * on a false email (on >500-override apps, active `POST`/`DELETE` calls and
+ * read-replica reads still notify).
  */
 export async function shouldSkipLegacyChannelShutdownForOverride(
   input: LegacyChannelShutdownOverrideCheckInput,
@@ -66,8 +67,6 @@ export async function shouldSkipLegacyChannelShutdownForOverride(
   if (input.isDeviceSelfSet === false)
     return true
   if (input.isDeviceSelfSet === true)
-    return false
-  if (input.channelDeviceCount === 0)
     return false
 
   try {

@@ -487,7 +487,6 @@ async function put(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Dev
         deviceId: device_id,
         channelId: dataChannelOverride.channel_id.id,
         isDeviceSelfSet: dataChannelOverride.is_device_self_set,
-        channelDeviceCount: appOwner.channel_device_count,
         lookupChannelDeviceOverride: async () => {
           const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb, { rethrowErrors: true })
           return override ? { channelId: override.channel_id.id } : null

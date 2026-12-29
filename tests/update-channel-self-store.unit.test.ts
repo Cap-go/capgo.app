@@ -406,8 +406,28 @@ describe('updates channel_self store override routing', () => {
       orgs: { management_email: 'owner@example.com' },
       plan_valid: true,
     })
+    getChannelDeviceOverridePgMock.mockResolvedValueOnce({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: { id: 42, allow_device_self_set: true, name: 'beta' },
+    })
     expect((await run()).status).toBe(200)
-    expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getAppOwnerPostgresMock.mockResolvedValueOnce({
+      allow_device_custom_id: true,
+      channel_device_count: 0,
+      expose_metadata: false,
+      manifest_bundle_count: 0,
+      owner_org: 'test-org',
+      orgs: { management_email: 'owner@example.com' },
+      plan_valid: true,
+    })
+    expect((await run()).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
 
     getChannelDeviceOverridePgMock.mockClear()

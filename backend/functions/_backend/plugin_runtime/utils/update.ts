@@ -658,7 +658,6 @@ export async function updateWithPG(
       deviceId: device_id,
       channelId: channelSelfOverride.channel_id.id,
       isDeviceSelfSet: channelSelfOverride.is_device_self_set,
-      channelDeviceCount: effectiveChannelDeviceCount,
       lookupChannelDeviceOverride: async () => {
         const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb, { rethrowErrors: true })
         return override ? { channelId: override.channel_id.id } : null
