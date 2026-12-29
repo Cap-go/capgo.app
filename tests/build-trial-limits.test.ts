@@ -7,11 +7,12 @@ import { executeSQL, getPostgresClient, ORG_ID, POSTGRES_URL, resetAndSeedAppDat
 const suffix = randomUUID().slice(0, 8)
 const APP = `com.test.trial.main.${suffix}`
 const OTHER_APPS = [1, 2, 3].map(n => `com.test.trial.other${n}.${suffix}`)
-const NO_BUNDLE_APP = `com.test.trial.nobundle.${suffix}`
+const USER_APP = `com.test.trial.user.${suffix}`
 
 type TrialClient = Parameters<typeof insertTrialBuildRequest.run>[0]
 
-async function requestTrial(appId: string, platform: 'ios' | 'android', client?: TrialClient) {
+// The org tests leave the per-user limit out of the way, and the user test the per-org one.
+async function requestTrial(appId: string, platform: 'ios' | 'android', client?: TrialClient, limits = { maxOrgApps: 3, maxUserApps: 100 }) {
   const key = randomUUID()
   return insertTrialBuildRequest.run(client ?? await getPostgresClient(), {
     appId,
@@ -28,7 +29,7 @@ async function requestTrial(appId: string, platform: 'ios' | 'android', client?:
     uploadExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
     queuePriority: 10,
     maxAttempts: 3,
-    maxOrgApps: 3,
+    ...limits,
   })
 }
 
@@ -58,28 +59,28 @@ describe('trial build limits', () => {
   const forgetAttempts = () => executeSQL(`DELETE FROM public.build_trial_attempts WHERE app_id LIKE $1`, [`com.test.trial.%.${suffix}`])
 
   beforeAll(async () => {
-    await Promise.all([APP, NO_BUNDLE_APP, ...OTHER_APPS].map(app => resetAndSeedAppData(app)))
+    await Promise.all([APP, USER_APP, ...OTHER_APPS].map(app => resetAndSeedAppData(app)))
   })
 
   afterAll(async () => {
     await pool.end()
     await forgetAttempts()
-    await Promise.all([APP, NO_BUNDLE_APP, ...OTHER_APPS].map(app => resetAppData(app)))
+    await Promise.all([APP, USER_APP, ...OTHER_APPS].map(app => resetAppData(app)))
   })
 
-  it('refuses an app without a finished, live Live Update bundle', async () => {
-    expect(await requestTrial(`com.test.trial.missing.${suffix}`, 'android')).toMatchObject({ has_bundle: false, id: null })
-
-    // A deleted bundle and an upload that was prepared but never completed do not count.
-    await executeSQL(`UPDATE public.app_versions SET deleted_at = now() WHERE app_id = $1 AND name NOT IN ('builtin', 'unknown')`, [NO_BUNDLE_APP])
-    expect(await requestTrial(NO_BUNDLE_APP, 'android')).toMatchObject({ has_bundle: false, id: null })
-    await executeSQL(`UPDATE public.app_versions SET deleted_at = NULL, deleted = true WHERE app_id = $1 AND name NOT IN ('builtin', 'unknown')`, [NO_BUNDLE_APP])
-    await executeSQL(
-      `INSERT INTO public.app_versions (app_id, name, owner_org, user_id, storage_provider, deleted)
-       VALUES ($1, '9.9.9-unfinished', $2::uuid, $3::uuid, 'r2-direct', false)`,
-      [NO_BUNDLE_APP, ORG_ID, USER_ID],
-    )
-    expect(await requestTrial(NO_BUNDLE_APP, 'android')).toMatchObject({ has_bundle: false, id: null })
+  it('limits the apps of one user across orgs, deleted ones included', async () => {
+    // Attempts this user made in an org that no longer exists: nothing links them to an org row.
+    const goneOrg = randomUUID()
+    for (const n of [1, 2, 3]) {
+      await executeSQL(
+        `INSERT INTO public.build_trial_attempts (owner_org, app_id, platform, user_id, attempts) VALUES ($1, $2, 'android', $3, 1)`,
+        [goneOrg, `com.test.trial.gone${n}.${suffix}`, USER_ID],
+      )
+    }
+    const limits = { maxOrgApps: 100, maxUserApps: 3 }
+    expect(await requestTrial(USER_APP, 'android', undefined, limits)).toMatchObject({ other_trial_apps: 0, user_other_trial_apps: 3, id: null })
+    expect((await requestTrial(USER_APP, 'android', undefined, { ...limits, maxUserApps: 4 })).id).toEqual(expect.any(String))
+    await executeSQL(`DELETE FROM public.build_trial_attempts WHERE app_id LIKE $1`, [`com.test.trial.%.${suffix}`])
   })
 
   it('allows one trial at a time, three attempts, and none after a success', async () => {
@@ -149,7 +150,7 @@ describe('trial build limits', () => {
       const waiting = lockOrgForUpdate.run(other, { orgId: ORG_ID }).then(() => requestTrial(OTHER_APPS[2], 'android', other))
       await waitUntilBlocked(first, 'FROM public.orgs')
       await first.query('COMMIT')
-      expect(await waiting).toMatchObject({ has_bundle: true, other_trial_apps: 3, id: null })
+      expect(await waiting).toMatchObject({ other_trial_apps: 3, id: null })
       await other.query('COMMIT')
     }
     finally {
@@ -162,7 +163,7 @@ describe('trial build limits', () => {
     await resetAppData(APP)
     expect(await executeSQL('SELECT 1 FROM public.build_requests WHERE app_id = $1', [APP])).toEqual([])
     await resetAndSeedAppData(APP)
-    expect(await requestTrial(APP, 'android')).toMatchObject({ has_bundle: true, succeeded: false, attempts: 3, id: null })
+    expect(await requestTrial(APP, 'android')).toMatchObject({ succeeded: false, attempts: 3, id: null })
     expect(await requestTrial(OTHER_APPS[2], 'android')).toMatchObject({ other_trial_apps: 3, id: null })
   })
 })

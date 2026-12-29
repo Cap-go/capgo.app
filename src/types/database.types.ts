@@ -1243,6 +1243,7 @@ export type Database = {
           owner_org: string
           platform: string
           updated_at: string
+          user_id: string
         }
         ComputedFields: never
         Insert: {
@@ -1252,6 +1253,7 @@ export type Database = {
           owner_org: string
           platform: string
           updated_at?: string
+          user_id: string
         }
         Update: {
           app_id?: string
@@ -1260,16 +1262,9 @@ export type Database = {
           owner_org?: string
           platform?: string
           updated_at?: string
+          user_id?: string
         }
-        Relationships: [
-          {
-            foreignKeyName: "build_trial_attempts_owner_org_fkey"
-            columns: ["owner_org"]
-            isOneToOne: false
-            referencedRelation: "orgs"
-            referencedColumns: ["id"]
-          },
-        ]
+        Relationships: []
       }
       cancel_attempts: {
         Row: {

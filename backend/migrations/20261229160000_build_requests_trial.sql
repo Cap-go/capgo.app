@@ -13,23 +13,26 @@ CREATE UNIQUE INDEX build_requests_one_live_trial
   WHERE is_trial
     AND status NOT IN ('failed', 'expired', 'cancelled', 'canceled');
 
--- Trial attempts an org used on an app and platform. Kept apart from build_requests on
--- purpose: deleting an app deletes its build requests, and the trial limits must not
--- come back with a recreated app. No foreign key to apps for the same reason.
+-- Trial attempts a user made on an app and platform of an org. Kept apart from
+-- build_requests and without any foreign key on purpose: deleting an app deletes its build
+-- requests, and neither a recreated app nor a new org may bring the trial limits back.
 CREATE TABLE public.build_trial_attempts (
-  owner_org uuid NOT NULL REFERENCES public.orgs (id) ON DELETE CASCADE,
+  owner_org uuid NOT NULL,
   app_id character varying NOT NULL,
   platform character varying NOT NULL,
+  user_id uuid NOT NULL,
   attempts integer NOT NULL DEFAULT 0,
   created_at timestamp with time zone NOT NULL DEFAULT now(),
   updated_at timestamp with time zone NOT NULL DEFAULT now(),
-  PRIMARY KEY (owner_org, app_id, platform),
+  PRIMARY KEY (owner_org, app_id, platform, user_id),
   CONSTRAINT build_trial_attempts_platform_check CHECK (platform IN ('ios', 'android'))
 );
 
+CREATE INDEX build_trial_attempts_user_idx ON public.build_trial_attempts (user_id);
+
 ALTER TABLE public.build_trial_attempts OWNER TO postgres;
 
-COMMENT ON TABLE public.build_trial_attempts IS 'Trial build attempts per org, app and platform. Written by the backend only; survives app deletion.';
+COMMENT ON TABLE public.build_trial_attempts IS 'Trial build attempts per org, app, platform and user. Written by the backend only; survives app and org deletion.';
 
 ALTER TABLE public.build_trial_attempts ENABLE ROW LEVEL SECURITY;
 

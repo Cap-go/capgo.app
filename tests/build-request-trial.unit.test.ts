@@ -29,7 +29,7 @@ vi.mock('../backend/functions/_backend/public/build/concurrency.ts', () => ({
 const appId = 'com.example.trial'
 const orgId = '00000000-0000-4000-8000-000000000099'
 const apikey = { key: 'api-key-trial', user_id: 'user-trial' } as any
-const eligible = { has_bundle: true, succeeded: false, attempts: 0, other_trial_apps: 0 }
+const eligible = { succeeded: false, attempts: 0, other_trial_apps: 0, user_other_trial_apps: 0 }
 
 function context() {
   return { get: (key: string) => key === 'requestId' ? 'req-trial' : undefined, json: (body: unknown, status: number) => ({ body, status }) } as any
@@ -102,10 +102,10 @@ describe('trial build request', () => {
   })
 
   it.each([
-    [{ ...eligible, has_bundle: false }, 400, 'trial_build_requires_bundle'],
     [{ ...eligible, succeeded: true, attempts: 1 }, 409, 'trial_build_used'],
     [{ ...eligible, attempts: 3 }, 409, 'trial_build_used'],
     [{ ...eligible, other_trial_apps: 3 }, 409, 'trial_build_org_limit'],
+    [{ ...eligible, user_other_trial_apps: 3 }, 409, 'trial_build_user_limit'],
     [eligible, 409, 'trial_build_in_progress'],
   ])('refuses a trial the limits do not allow: %j', async (row, status, error) => {
     answerQueries({ ...row, id: null, status: null })

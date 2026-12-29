@@ -14,7 +14,7 @@ import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
 import { appByAppId } from '../../utils/shared_queries/lookups.ts'
-import { checkOrgBuildTimeActionAllowed, insertBuildRequest, insertTrialBuildRequest, lockOrgForUpdate } from '../queries.generated.ts'
+import { checkOrgBuildTimeActionAllowed, insertBuildRequest, insertTrialBuildRequest, lockOrgForUpdate, lockUserForUpdate } from '../queries.generated.ts'
 import { assertNativeBuildConcurrencyAvailable, getPlansUpgradeUrl } from './concurrency.ts'
 import { loadStoredBuildCredentials } from './credentials.ts'
 import { resolveOrgNativeBuildQueuePriority } from './queue_priority.ts'
@@ -107,6 +107,8 @@ interface ValidBuildRequestBody {
 const TRIAL_MAX_ATTEMPTS = 3
 /** Apps of one org that can have trial builds. */
 const TRIAL_MAX_ORG_APPS = 3
+/** Apps one user can request trial builds on, across every org. A new org does not reset it. */
+const TRIAL_MAX_USER_APPS = 3
 
 /** Build options a trial build may take from the request: where the project is, never what is signed or published. */
 const TRIAL_REQUEST_OPTIONS = [
@@ -668,14 +670,15 @@ export function buildConfigWithIosDistribution(
 
 /** Tells the caller which trial limit refused the build. Counts only: no data of another app or org. */
 function throwTrialBuildRefused(appId: string, platform: 'ios' | 'android', row: insertTrialBuildRequest.Row): never {
-  const refusal = !row.has_bundle
-    ? { status: 400 as const, code: 'trial_build_requires_bundle', message: 'A trial build needs an app that already has a Live Update bundle. Upload one first: npx @capgo/cli@latest bundle upload' }
-    : row.succeeded || row.attempts >= TRIAL_MAX_ATTEMPTS
-      ? { status: 409 as const, code: 'trial_build_used', message: `This app already used its ${platform} trial build. Set up signing credentials to keep building: npx @capgo/cli@latest build init` }
-      : row.other_trial_apps >= TRIAL_MAX_ORG_APPS
-        ? { status: 409 as const, code: 'trial_build_org_limit', message: `This organization already used trial builds on ${TRIAL_MAX_ORG_APPS} apps. Set up signing credentials to keep building: npx @capgo/cli@latest build init` }
-        : { status: 409 as const, code: 'trial_build_in_progress', message: `A ${platform} trial build is already in progress for this app. Wait for it to finish, or cancel it.` }
-  throw quickError(refusal.status, refusal.code, refusal.message, { app_id: appId, platform }, undefined, { alert: false })
+  const setUp = 'Set up signing credentials to keep building: npx @capgo/cli@latest build init'
+  const refusal = row.succeeded || row.attempts >= TRIAL_MAX_ATTEMPTS
+    ? { code: 'trial_build_used', message: `This app already used its ${platform} trial build. ${setUp}` }
+    : row.other_trial_apps >= TRIAL_MAX_ORG_APPS
+      ? { code: 'trial_build_org_limit', message: `This organization already used trial builds on ${TRIAL_MAX_ORG_APPS} apps. ${setUp}` }
+      : row.user_other_trial_apps >= TRIAL_MAX_USER_APPS
+        ? { code: 'trial_build_user_limit', message: `You already used trial builds on ${TRIAL_MAX_USER_APPS} apps. ${setUp}` }
+        : { code: 'trial_build_in_progress', message: `A ${platform} trial build is already in progress for this app. Wait for it to finish, or cancel it.` }
+  throw quickError(409, refusal.code, refusal.message, { app_id: appId, platform }, undefined, { alert: false })
 }
 
 async function persistBuildRequest(c: Context, input: {
@@ -720,10 +723,11 @@ async function persistBuildRequest(c: Context, input: {
   try {
     pg = await getPgClient(c)
     if (trial) {
-      // The org lock admits one trial of an org at a time, so the per-org limit is exact.
+      // The org and user locks admit one trial of an org, and of a user, at a time, so both limits are exact.
       // One statement then checks the limits and inserts: the check never reads a cached count.
       const row = await withPgTransaction(pg, async (tx) => {
         await lockOrgForUpdate.run(tx, { orgId: org_id })
+        await lockUserForUpdate.run(tx, { userId: requested_by })
         return insertTrialBuildRequest.run(tx, {
           appId: app_id,
           ownerOrg: org_id,
@@ -740,6 +744,7 @@ async function persistBuildRequest(c: Context, input: {
           queuePriority: queue_priority,
           maxAttempts: TRIAL_MAX_ATTEMPTS,
           maxOrgApps: TRIAL_MAX_ORG_APPS,
+          maxUserApps: TRIAL_MAX_USER_APPS,
         })
       })
       if (row.id && row.status)
