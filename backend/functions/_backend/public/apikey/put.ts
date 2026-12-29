@@ -11,7 +11,7 @@ import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hon
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
 import { normalizePgUuid, requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { where } from '../../utils/reylo_clauses.ts'
@@ -523,7 +523,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
       rbac_id: existingApikey.rbac_id,
     }, currentBindingOrgIds, bindings, globalPermissions, hasUpdates ? updateData : undefined)
 
-    const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, authPrincipal(c, auth), existingApikey.id, auth.userId)
+    const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, apiKeyManagerPrincipal(c, auth), existingApikey.id, auth.userId)
 
     if (fetchUpdatedError || !updatedData) {
       throw quickError(500, 'failed_to_update_apikey', 'Failed to load updated API key', { requestId, supabaseError: fetchUpdatedError })
@@ -573,7 +573,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
         updateError = txResult.error
       }
       else {
-        const selected = await selectPublicApiKey(c, authPrincipal(c, auth), existingApikey.id, auth.userId!)
+        const selected = await selectPublicApiKey(c, apiKeyManagerPrincipal(c, auth), existingApikey.id, auth.userId!)
         updatedData = selected.data
         updateError = selected.error
       }
