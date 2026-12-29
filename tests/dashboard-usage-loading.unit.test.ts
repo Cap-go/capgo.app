@@ -444,4 +444,63 @@ describe('independent global usage loading', () => {
 
     expect(mocks.fetchApps).toHaveBeenCalledWith(true)
   })
+
+  it('keeps polling past 310s for a 1-app org using scheduled_until returned by requestOrgChartRefresh', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt, scheduled_until: scheduledUntil })
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    mocks.updateDashboard.mockClear()
+
+    // Past the old 310s limit: still polling because scheduled_until is 15m out.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    // Completes at minute 15: reloads charts.
+    await vi.advanceTimersByTimeAsync(9 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('extends polling when fetchOrgChartRefreshState reports a future stats_refresh_scheduled_until', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt, scheduled_until: null })
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    mocks.updateDashboard.mockClear()
+
+    // First poll learns scheduled_until = 12:30:00Z and extends the deadline past 310s.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(9 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
 })

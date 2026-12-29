@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(29);
+SELECT plan(31);
 
 SELECT ok(
   (
@@ -1191,6 +1191,77 @@ SELECT ok(
     CROSS JOIN durable_before b
   ),
   'request_org_chart_refresh keeps minute-slot reservations durable after messages are consumed'
+);
+
+-- Test 30: get_org_stats_refresh_state security attributes and execute grants.
+SELECT ok(
+  (
+    SELECT p.prosecdef AND p.proconfig = ARRAY['search_path=""']
+    FROM pg_catalog.pg_proc p
+    WHERE p.oid = 'public.get_org_stats_refresh_state(uuid)'::pg_catalog.regprocedure
+  )
+  AND NOT pg_catalog.has_function_privilege('anon', 'public.get_org_stats_refresh_state(uuid)', 'EXECUTE')
+  AND pg_catalog.has_function_privilege('authenticated', 'public.get_org_stats_refresh_state(uuid)', 'EXECUTE')
+  AND pg_catalog.has_function_privilege('service_role', 'public.get_org_stats_refresh_state(uuid)', 'EXECUTE'),
+  'get_org_stats_refresh_state is SECURITY DEFINER with empty search_path and executable by authenticated/service_role only'
+);
+
+-- Test 31: a 1-app org parked behind a 60-app org returns and persists
+-- scheduled_until reflecting the global wait, preserves it on repeat calls,
+-- and clears stats_refresh_scheduled_until once stats catch up.
+DELETE FROM pgmq.q_cron_stat_app;
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = pg_catalog.to_timestamp(0),
+    slot_used = 0
+WHERE id = true;
+
+CREATE TEMP TABLE sched_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000138'::uuid AS big_org,
+  '00000000-0000-4000-8000-000000000139'::uuid AS small_org,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  pg_catalog.clock_timestamp() AS called_at;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Sched Test ' || label, 'sched-' || label || '@example.com'
+FROM sched_ctx,
+LATERAL (VALUES (big_org, 'big'), (small_org, 'small')) AS t(org_id, label);
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT s.big_org, 'com.test.sched138.big.app' || pg_catalog.lpad(gs::text, 2, '0'), '', 'Sched Big ' || gs::text, s.user_id
+FROM sched_ctx s
+CROSS JOIN pg_catalog.generate_series(1, 60) AS gs;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT s.small_org, 'com.test.sched139.small.app01', '', 'Sched Small 1', s.user_id
+FROM sched_ctx s;
+
+SELECT * FROM public.request_org_chart_refresh((SELECT big_org FROM sched_ctx));
+
+CREATE TEMP TABLE sched_first AS
+SELECT r.requested_at, r.scheduled_until, r.queued_count
+FROM sched_ctx s
+CROSS JOIN LATERAL public.request_org_chart_refresh(s.small_org) AS r;
+
+CREATE TEMP TABLE sched_repeat AS
+SELECT r.requested_at, r.scheduled_until, r.queued_count
+FROM sched_ctx s
+CROSS JOIN LATERAL public.request_org_chart_refresh(s.small_org) AS r;
+
+SELECT ok(
+  (
+    SELECT
+      f.queued_count = 1
+      AND f.scheduled_until >= pg_catalog.timezone('UTC', s.called_at) + INTERVAL '5 minutes'
+      AND state.manual_refresh_scheduled_until = f.scheduled_until
+      AND rep.queued_count = 0
+      AND rep.scheduled_until = f.scheduled_until
+    FROM sched_ctx s
+    CROSS JOIN sched_first f
+    CROSS JOIN sched_repeat rep
+    JOIN public.org_stats_refresh_state state ON state.org_id = s.small_org
+  ),
+  'request_org_chart_refresh returns, persists, and preserves global scheduled_until for a small org behind a large org'
 );
 
 SELECT * FROM finish();

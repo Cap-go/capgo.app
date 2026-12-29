@@ -5,10 +5,33 @@ export const CHART_REFRESH_POLL_MS = 10 * 1000
 export const CHART_REFRESH_TIMEOUT_MS = CHART_REFRESH_STALE_MS + CHART_REFRESH_POLL_MS
 export const ORG_CHART_REFRESH_APPS_PER_MINUTE = 10
 
-export function getChartRefreshTimeoutMs(appCount: number = 1): number {
+export function getChartRefreshTimeoutMs(
+  appCount: number = 1,
+  requestedAt?: string | null,
+  scheduledUntil?: string | null,
+): number {
   const normalizedCount = Number.isFinite(appCount) ? Math.max(1, Math.floor(appCount)) : 1
   const extraStaggerMinutes = Math.max(0, Math.ceil(normalizedCount / ORG_CHART_REFRESH_APPS_PER_MINUTE) - 1)
-  return CHART_REFRESH_TIMEOUT_MS + extraStaggerMinutes * 60 * 1000
+  const countBasedTimeoutMs = CHART_REFRESH_TIMEOUT_MS + extraStaggerMinutes * 60 * 1000
+
+  const requestedMs = parseDashboardRefreshTimestamp(requestedAt)
+  const scheduledUntilMs = parseDashboardRefreshTimestamp(scheduledUntil)
+  if (requestedMs === null || scheduledUntilMs === null || scheduledUntilMs <= requestedMs)
+    return countBasedTimeoutMs
+
+  return Math.max(countBasedTimeoutMs, (scheduledUntilMs - requestedMs) + CHART_REFRESH_TIMEOUT_MS)
+}
+
+export function getChartRefreshPollDeadlineMs(
+  pollStartedAt: number,
+  timeoutMs: number,
+  scheduledUntil?: string | null,
+): number {
+  const baseDeadline = pollStartedAt + timeoutMs
+  const scheduledUntilMs = parseDashboardRefreshTimestamp(scheduledUntil)
+  if (scheduledUntilMs === null)
+    return baseDeadline
+  return Math.max(baseDeadline, scheduledUntilMs + CHART_REFRESH_TIMEOUT_MS)
 }
 
 export interface ChartRefreshRequestResult {
@@ -16,6 +39,7 @@ export interface ChartRefreshRequestResult {
   queued_app_ids: string[]
   queued_count: number
   skipped_count: number
+  scheduled_until?: string | null
 }
 
 export interface AppChartRefreshState {
@@ -27,6 +51,7 @@ export interface AppChartRefreshState {
 export interface OrgChartRefreshState {
   stats_refresh_requested_at: string | null
   stats_updated_at: string | null
+  stats_refresh_scheduled_until?: string | null
 }
 
 export function parseDashboardRefreshTimestamp(value: string | null | undefined): number | null {
@@ -114,6 +139,7 @@ export async function requestOrgChartRefresh(orgId: string): Promise<ChartRefres
     queued_app_ids: data?.queued_app_ids ?? [],
     queued_count: data?.queued_count ?? 0,
     requested_at: data?.requested_at ?? null,
+    scheduled_until: data?.scheduled_until ?? null,
     skipped_count: data?.skipped_count ?? 0,
   }
 }

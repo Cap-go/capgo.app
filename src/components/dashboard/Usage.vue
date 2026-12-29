@@ -20,6 +20,7 @@ import {
   CHART_REFRESH_TIMEOUT_MS,
   fetchAppChartRefreshState,
   fetchOrgChartRefreshState,
+  getChartRefreshPollDeadlineMs,
   getChartRefreshTimeoutMs,
   isChartDataStale,
   isChartRefreshInProgress,
@@ -119,6 +120,7 @@ const dashboardAppsStore = useDashboardAppsStore()
 const dialogStore = useDialogV2Store()
 const localOrgStatsUpdatedAt = ref<string | null>(null)
 const localOrgStatsRefreshRequestedAt = ref<string | null>(null)
+const localOrgStatsRefreshScheduledUntil = ref<string | null>(null)
 const localAppStatsUpdatedAt = ref<string | null>(props.appStatsUpdatedAt ?? null)
 const localAppStatsRefreshRequestedAt = ref<string | null>(props.appStatsRefreshRequestedAt ?? null)
 const refreshStateClock = ref(Date.now())
@@ -155,7 +157,11 @@ const scopeRefreshTimeoutMs = computed(() => {
     dashboardAppsStore.appIds.length,
     effectiveOrganization.value?.app_count ?? 0,
   )
-  return getChartRefreshTimeoutMs(appCount)
+  return getChartRefreshTimeoutMs(
+    appCount,
+    localOrgStatsRefreshRequestedAt.value,
+    localOrgStatsRefreshScheduledUntil.value,
+  )
 })
 const isCurrentScopeRefreshing = computed(() => isChartRefreshInProgress(scopeStatsRefreshRequestedAt.value, scopeStatsUpdatedAt.value, refreshStateClock.value, scopeRefreshTimeoutMs.value))
 const isCurrentScopeStale = computed(() => isChartDataStale(scopeStatsUpdatedAt.value, refreshStateClock.value))
@@ -259,10 +265,16 @@ function touchRefreshStateClock(now: number = Date.now()) {
   refreshStateClock.value = now
 }
 
-function syncLocalOrgRefreshState(state: { stats_refresh_requested_at: string | null, stats_updated_at: string | null }) {
+function syncLocalOrgRefreshState(state: {
+  stats_refresh_requested_at: string | null
+  stats_updated_at: string | null
+  stats_refresh_scheduled_until?: string | null
+}) {
   touchRefreshStateClock()
   localOrgStatsUpdatedAt.value = state.stats_updated_at ?? null
   localOrgStatsRefreshRequestedAt.value = state.stats_refresh_requested_at ?? null
+  if ('stats_refresh_scheduled_until' in state)
+    localOrgStatsRefreshScheduledUntil.value = state.stats_refresh_scheduled_until ?? null
 
   if (effectiveOrganization.value) {
     effectiveOrganization.value.stats_updated_at = state.stats_updated_at ?? effectiveOrganization.value.stats_updated_at
@@ -351,7 +363,12 @@ async function pollRefreshState() {
   if (disposed || generation !== refreshScopeGeneration)
     return
 
-  if (Date.now() - refreshPollStartedAt >= scopeRefreshTimeoutMs.value) {
+  const pollDeadlineMs = getChartRefreshPollDeadlineMs(
+    refreshPollStartedAt,
+    scopeRefreshTimeoutMs.value,
+    props.appId ? null : localOrgStatsRefreshScheduledUntil.value,
+  )
+  if (Date.now() >= pollDeadlineMs) {
     const refreshAppCatalog = refreshAppCatalogAfterPoll
     stopRefreshPolling()
     await reloadChartsAfterRefresh({ refreshAppCatalog })
@@ -398,6 +415,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
       syncLocalOrgRefreshState({
         stats_updated_at: localOrgStatsUpdatedAt.value,
         stats_refresh_requested_at: result.requested_at,
+        stats_refresh_scheduled_until: result.scheduled_until ?? null,
       })
     }
 
@@ -827,6 +845,7 @@ watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
   autoRefresh = undefined
+  localOrgStatsRefreshScheduledUntil.value = null
   stopRefreshPolling()
 }, { flush: 'sync' })
 

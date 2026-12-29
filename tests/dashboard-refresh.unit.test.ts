@@ -75,6 +75,28 @@ describe('dashboard refresh helpers', () => {
     expect(shouldAutoRequestChartRefresh('2026-04-22T11:50:00', requestedAt, Date.parse('2026-04-22T12:14:11.000Z'), timeout100)).toBe(true)
   })
 
+  it.concurrent('extends timeout and poll deadline from backend scheduled_until', async () => {
+    const {
+      CHART_REFRESH_TIMEOUT_MS,
+      getChartRefreshPollDeadlineMs,
+      getChartRefreshTimeoutMs,
+    } = await import('../src/services/dashboardRefresh.ts')
+
+    const requestedAt = '2026-04-22T12:00:00'
+    const scheduled15m = '2026-04-22T12:15:00'
+    expect(getChartRefreshTimeoutMs(1, requestedAt, scheduled15m)).toBe(15 * 60_000 + CHART_REFRESH_TIMEOUT_MS)
+    expect(getChartRefreshTimeoutMs(1, requestedAt, '2026-04-22T11:59:00')).toBe(CHART_REFRESH_TIMEOUT_MS)
+    expect(getChartRefreshTimeoutMs(100, requestedAt, '2026-04-22T12:02:00')).toBe(CHART_REFRESH_TIMEOUT_MS + 9 * 60_000)
+
+    const pollStartedAt = Date.parse('2026-04-22T12:00:00.000Z')
+    expect(getChartRefreshPollDeadlineMs(pollStartedAt, CHART_REFRESH_TIMEOUT_MS, scheduled15m)).toBe(
+      Date.parse('2026-04-22T12:15:00.000Z') + CHART_REFRESH_TIMEOUT_MS,
+    )
+    expect(getChartRefreshPollDeadlineMs(pollStartedAt, CHART_REFRESH_TIMEOUT_MS, null)).toBe(
+      pollStartedAt + CHART_REFRESH_TIMEOUT_MS,
+    )
+  })
+
   it.concurrent('waits for the org cache timestamp to reach the refresh request timestamp', async () => {
     const { isOrgCacheReadyForRefresh } = await import('../src/services/dashboardRefresh.ts')
 

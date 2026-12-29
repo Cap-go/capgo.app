@@ -202,10 +202,11 @@ describe('chart refresh RPCs', () => {
     }).in('app_id', [staleAppId, freshAppId]).throwOnError()
     await executeSQL(`
       INSERT INTO public.org_stats_refresh_state (
-        org_id, manual_refresh_requested_at, stats_refresh_requested_at, stats_updated_at
-      ) VALUES ($1, NULL, NULL, NULL)
+        org_id, manual_refresh_requested_at, manual_refresh_scheduled_until, stats_refresh_requested_at, stats_updated_at
+      ) VALUES ($1, NULL, NULL, NULL, NULL)
       ON CONFLICT (org_id) DO UPDATE SET
         manual_refresh_requested_at = NULL,
+        manual_refresh_scheduled_until = NULL,
         stats_refresh_requested_at = NULL,
         stats_updated_at = NULL
     `, [orgId])
@@ -771,13 +772,15 @@ describe('chart refresh RPCs', () => {
     const orgA = randomUUID()
     const orgB = randomUUID()
     const durableOrg = randomUUID()
+    const smallOrg = randomUUID()
     const prefix = `com.chart.refresh.global.${randomUUID().slice(0, 8)}`
     const appsA = Array.from({ length: 15 }, (_, index) => `${prefix}.a.${String(index + 1).padStart(2, '0')}`)
     const appsB = Array.from({ length: 15 }, (_, index) => `${prefix}.b.${String(index + 1).padStart(2, '0')}`)
+    const smallApp = `${prefix}.small.01`
     const durableApps = Array.from({ length: 20 }, (_, index) => `${prefix}.d.${String(index + 1).padStart(2, '0')}`)
     const durableNewApps = Array.from({ length: 3 }, (_, index) => `${prefix}.d.new.${index + 1}`)
 
-    for (const [id, name] of [[orgA, 'Global A'], [orgB, 'Global B'], [durableOrg, 'Global Durable']] as const) {
+    for (const [id, name] of [[orgA, 'Global A'], [orgB, 'Global B'], [smallOrg, 'Global Small'], [durableOrg, 'Global Durable']] as const) {
       await getSupabaseClient().from('orgs').insert({
         created_by: USER_ID,
         id,
@@ -796,6 +799,7 @@ describe('chart refresh RPCs', () => {
       await getSupabaseClient().from('apps').insert([
         ...appsA.map(appId => ({ app_id: appId, created_at: new Date().toISOString(), icon_url: '', last_version: '1.0.0', name: appId, owner_org: orgA, updated_at: new Date().toISOString(), user_id: USER_ID })),
         ...appsB.map(appId => ({ app_id: appId, created_at: new Date().toISOString(), icon_url: '', last_version: '1.0.0', name: appId, owner_org: orgB, updated_at: new Date().toISOString(), user_id: USER_ID })),
+        { app_id: smallApp, created_at: new Date().toISOString(), icon_url: '', last_version: '1.0.0', name: smallApp, owner_org: smallOrg, updated_at: new Date().toISOString(), user_id: USER_ID },
       ]).throwOnError()
 
       const [{ started_epoch: startedEpoch }] = await executeSQL<{ started_epoch: number }>(
@@ -822,8 +826,45 @@ describe('chart refresh RPCs', () => {
       for (const count of counts.values())
         expect(count).toBeLessThanOrEqual(10)
 
+      // Small org behind orgA + orgB (30 apps = 3 full slots) receives global scheduled_until.
+      const { data: smallRefresh, error: smallRefreshError } = await authorizedClient
+        .rpc('request_org_chart_refresh', { org_id: smallOrg })
+        .single()
+      expect(smallRefreshError).toBeNull()
+      expect(smallRefresh?.queued_count).toBe(1)
+      expect(smallRefresh?.scheduled_until).toBeTruthy()
+      const [smallQueueRow] = await executeSQL<{ vt_utc: string }>(
+        `SELECT pg_catalog.timezone('UTC', vt)::text AS vt_utc
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'orgId' = $1`,
+        [smallOrg],
+      )
+      expect(smallQueueRow).toBeTruthy()
+      const scheduledMs = Date.parse(`${smallRefresh?.scheduled_until}Z`)
+      const vtMs = Date.parse(`${smallQueueRow!.vt_utc}Z`)
+      expect(Math.abs(scheduledMs - vtMs)).toBeLessThanOrEqual(1000)
+      expect((vtMs / 1000) - startedEpoch).toBeGreaterThanOrEqual(120)
+
+      const { data: pendingState, error: pendingStateError } = await authorizedClient
+        .rpc('get_org_stats_refresh_state', { p_org_id: smallOrg })
+        .single()
+      expect(pendingStateError).toBeNull()
+      expect(pendingState?.stats_refresh_scheduled_until).toBe(smallRefresh?.scheduled_until)
+
+      await executeSQL(
+        `UPDATE public.org_stats_refresh_state
+         SET stats_updated_at = GREATEST(manual_refresh_requested_at, COALESCE(stats_refresh_requested_at, manual_refresh_requested_at))
+         WHERE org_id = $1`,
+        [smallOrg],
+      )
+      const { data: settledState, error: settledStateError } = await authorizedClient
+        .rpc('get_org_stats_refresh_state', { p_org_id: smallOrg })
+        .single()
+      expect(settledStateError).toBeNull()
+      expect(settledState?.stats_refresh_scheduled_until).toBeNull()
+
       // Durable reservation after full consumption in the same minute.
-      await clearCronStatAppMessages([...appsA, ...appsB])
+      await clearCronStatAppMessages([...appsA, ...appsB, smallApp])
       await executeSQL(`UPDATE private.manual_stat_app_refresh_cursor SET slot_minute = pg_catalog.to_timestamp(0), slot_used = 0 WHERE id = true`)
 
       await getSupabaseClient().from('apps').insert(
@@ -861,8 +902,8 @@ describe('chart refresh RPCs', () => {
       expect(cursor?.slot_used).toBe(3)
     }
     finally {
-      await clearCronStatAppMessages([...appsA, ...appsB, ...durableApps, ...durableNewApps])
-      for (const id of [orgA, orgB, durableOrg]) {
+      await clearCronStatAppMessages([...appsA, ...appsB, smallApp, ...durableApps, ...durableNewApps])
+      for (const id of [orgA, orgB, smallOrg, durableOrg]) {
         await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE owner_org = $1`, [id])
         await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [id])
         await getSupabaseClient().from('audit_logs').delete().eq('org_id', id)

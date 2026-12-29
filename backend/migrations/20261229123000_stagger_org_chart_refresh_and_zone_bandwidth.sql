@@ -43,12 +43,21 @@ INSERT INTO private.manual_stat_app_refresh_cursor (id)
 VALUES (true)
 ON CONFLICT (id) DO NOTHING;
 
-CREATE OR REPLACE FUNCTION public.request_org_chart_refresh(org_id uuid)
+ALTER TABLE public.org_stats_refresh_state
+  ADD COLUMN IF NOT EXISTS manual_refresh_scheduled_until timestamp without time zone;
+
+COMMENT ON COLUMN public.org_stats_refresh_state.manual_refresh_scheduled_until IS
+  'UTC timestamp of the latest staggered manual refresh slot queued or active for this organization, used by the dashboard to extend polling past global queue wait time.';
+
+DROP FUNCTION IF EXISTS public.request_org_chart_refresh(uuid);
+
+CREATE FUNCTION public.request_org_chart_refresh(org_id uuid)
 RETURNS TABLE(
   requested_at timestamp without time zone,
   queued_app_ids character varying[],
   queued_count integer,
-  skipped_count integer
+  skipped_count integer,
+  scheduled_until timestamp without time zone
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -66,9 +75,14 @@ DECLARE
   v_total_count integer := 0;
   v_org_requested_at_before timestamp without time zone;
   v_org_manual_requested_at timestamp without time zone;
+  v_org_stats_updated_at timestamp without time zone;
+  v_org_scheduled_until_before timestamp without time zone;
   v_pending_manual_since timestamp without time zone;
   v_generation_started_at timestamp without time zone;
   v_max_generation_age interval;
+  v_last_slot_target_vt timestamp with time zone;
+  v_existing_org_max_vt timestamp with time zone;
+  v_new_scheduled_until timestamp without time zone;
   v_send_start timestamp with time zone;
   v_base_minute timestamp with time zone;
   v_unread_manual_count integer := 0;
@@ -125,8 +139,14 @@ BEGIN
 
   SELECT
     GREATEST(state.manual_refresh_requested_at, state.stats_refresh_requested_at),
-    state.manual_refresh_requested_at
-  INTO v_org_requested_at_before, v_org_manual_requested_at
+    state.manual_refresh_requested_at,
+    state.stats_updated_at,
+    state.manual_refresh_scheduled_until
+  INTO
+    v_org_requested_at_before,
+    v_org_manual_requested_at,
+    v_org_stats_updated_at,
+    v_org_scheduled_until_before
   FROM public.org_stats_refresh_state state
   WHERE state.org_id = request_org_chart_refresh.org_id
   FOR UPDATE;
@@ -141,6 +161,16 @@ BEGIN
   v_max_generation_age := pg_catalog.make_interval(
     mins => pg_catalog.ceil(GREATEST(v_total_count, 1) / v_per_minute::double precision)::integer + 10
   );
+  IF v_org_manual_requested_at IS NOT NULL
+    AND v_org_scheduled_until_before IS NOT NULL
+    AND v_org_scheduled_until_before > v_org_manual_requested_at
+    AND (v_org_stats_updated_at IS NULL OR v_org_stats_updated_at < v_org_manual_requested_at)
+  THEN
+    v_max_generation_age := GREATEST(
+      v_max_generation_age,
+      (v_org_scheduled_until_before - v_org_manual_requested_at) + INTERVAL '10 minutes'
+    );
+  END IF;
 
   -- Treat an active staggered manual org refresh as a single generation so
   -- repeat visits after the 5-minute TTL do not re-enqueue apps that already
@@ -439,8 +469,16 @@ BEGIN
       v_slot_cursor_used := v_slot_cursor_used % v_per_minute;
       v_last_cursor_minute := v_slot_cursor_minute;
       v_last_cursor_used := v_slot_cursor_used;
+      v_last_slot_target_vt := v_slot_target_vt;
     END IF;
   END LOOP;
+
+  SELECT pg_catalog.max(q.vt)
+  INTO v_existing_org_max_vt
+  FROM pgmq.q_cron_stat_app q
+  WHERE q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+    AND q.read_ct = 0
+    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
 
   IF v_queued_count > 0 THEN
     IF v_last_cursor_minute IS NOT NULL THEN
@@ -449,19 +487,35 @@ BEGIN
           slot_used = v_last_cursor_used
       WHERE id = true;
     END IF;
+    v_new_scheduled_until := pg_catalog.timezone(
+      'UTC',
+      GREATEST(COALESCE(v_existing_org_max_vt, v_last_slot_target_vt), v_last_slot_target_vt)
+    );
     UPDATE public.org_stats_refresh_state state
     SET manual_refresh_requested_at = GREATEST(
-      COALESCE(state.manual_refresh_requested_at, v_request_started_at),
-      v_request_started_at
-    )
+          COALESCE(state.manual_refresh_requested_at, v_request_started_at),
+          v_request_started_at
+        ),
+        manual_refresh_scheduled_until = v_new_scheduled_until
     WHERE state.org_id = request_org_chart_refresh.org_id
-    RETURNING state.manual_refresh_requested_at INTO requested_at;
+    RETURNING state.manual_refresh_requested_at, state.manual_refresh_scheduled_until
+    INTO requested_at, scheduled_until;
 
     SELECT COALESCE(pg_catalog.array_agg(q.app_id ORDER BY q.app_id), ARRAY[]::character varying[])
     INTO queued_app_ids
     FROM pg_catalog.unnest(v_queued_app_ids) AS q(app_id);
   ELSE
     requested_at := v_org_requested_at_before;
+    IF v_org_manual_requested_at IS NOT NULL
+      AND (v_org_stats_updated_at IS NULL OR v_org_stats_updated_at < v_org_manual_requested_at)
+    THEN
+      scheduled_until := GREATEST(
+        v_org_scheduled_until_before,
+        pg_catalog.timezone('UTC', v_existing_org_max_vt)
+      );
+    ELSE
+      scheduled_until := pg_catalog.timezone('UTC', v_existing_org_max_vt);
+    END IF;
     queued_app_ids := ARRAY[]::character varying[];
   END IF;
 
@@ -474,6 +528,39 @@ $$;
 ALTER FUNCTION public.request_org_chart_refresh(org_id uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.request_org_chart_refresh(org_id uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.request_org_chart_refresh(org_id uuid) TO authenticated, service_role;
+
+DROP FUNCTION IF EXISTS public.get_org_stats_refresh_state(uuid);
+
+CREATE FUNCTION public.get_org_stats_refresh_state(p_org_id uuid)
+RETURNS TABLE(
+  stats_updated_at timestamp without time zone,
+  stats_refresh_requested_at timestamp without time zone,
+  stats_refresh_scheduled_until timestamp without time zone
+)
+LANGUAGE sql
+SECURITY DEFINER
+ROWS 1
+SET search_path TO ''
+AS $$
+  SELECT
+    state.stats_updated_at,
+    GREATEST(state.manual_refresh_requested_at, state.stats_refresh_requested_at),
+    CASE
+      WHEN state.manual_refresh_requested_at IS NOT NULL
+        AND (state.stats_updated_at IS NULL OR state.stats_updated_at < state.manual_refresh_requested_at)
+      THEN state.manual_refresh_scheduled_until
+      ELSE NULL::timestamp without time zone
+    END
+  FROM public.org_stats_refresh_state state
+  WHERE state.org_id = p_org_id
+    AND public.rbac_check_permission_request(
+      public.rbac_perm_org_read(), state.org_id, NULL::character varying, NULL::bigint
+    );
+$$;
+
+ALTER FUNCTION public.get_org_stats_refresh_state(p_org_id uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.get_org_stats_refresh_state(p_org_id uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_org_stats_refresh_state(p_org_id uuid) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.process_cron_stats_jobs()
 RETURNS void
