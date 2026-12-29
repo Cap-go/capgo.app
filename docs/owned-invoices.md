@@ -30,8 +30,9 @@ Stripe payment URLs or private metadata. Drafts cannot be downloaded. Line items
 are paginated, with a 1,000-line bound that fails explicitly instead of producing
 a partial invoice.
 
-Customer names and same-country address corrections are read from the saved
-billing profile whenever an invoice is downloaded. Email, periods, discounts,
+Customer name, address and tax ID corrections are read together from the saved
+billing profile whenever an invoice is downloaded or emailed, within the
+[country boundaries](#billing-details-and-country-boundaries) below. Email, periods, discounts,
 credits, taxes, totals and payment status come from the issued invoice record.
 Seller contact/address come from the issuing Stripe account; seller tax IDs are
 those referenced by the invoice. Updating the seller's account address can change
@@ -52,25 +53,55 @@ The endpoint requires `org.read_invoices` and `org.read_billing`, checks invoice
 ownership, and reads only the server-resolved customer's profile and tax IDs.
 Caller-supplied replacement identities, addresses and tax IDs are ignored.
 
-An issued invoice's billing and tax countries remain fixed:
+The name, address and tax IDs change together or not at all, so one document
+never mixes the issued identity with the current one:
 
-- A saved address replaces the printed address only when it has a nonempty
-  `line1` and its country matches the issued billing country. City, state and
-  postal code are not required by this download check. A different country or a
-  missing street/country retains the issued address. Missing historical country
-  data is never inferred from today's profile.
+- **Same country.** When the saved address has the issued billing country, the
+  saved name and address are printed with the tax ID rules below. A saved address
+  without a street (`line1`) cannot replace an issued street: the whole invoice
+  keeps its issued details. A blank saved name keeps the issued name.
+- **Different country, not approved.** The invoice prints entirely original
+  details: issued name, address and tax IDs. The new tax ID is not added. The
+  same applies when the issued or saved country is missing; it is never inferred.
+- **Different country, approved by staff.** The invoice prints the saved name and
+  address, and only the saved tax IDs that belong to the new country. Issued tax
+  IDs from the old country are not printed. If the saved name or street is
+  missing, the invoice stays entirely original.
+
+Tax IDs on a same-country correction:
+
 - An existing tax number can be replaced only by a single saved ID of the same
   tax type and country. Different-country, different-type, ambiguous, removed or
   unknown-jurisdiction IDs retain the issued number. For EU VAT, the number's
   prefix identifies the country, including Greece (`EL`) and Northern Ireland
   (`XI`); see [Stripe's tax ID formats](https://docs.stripe.com/tax/invoicing/tax-ids).
 - When the invoice has no tax IDs, saved IDs can be added only if they belong to
-  its original billing country. Without an issued country, no ID is added.
+  its billing country.
+
+### Approving a country change
+
+Approval is per invoice and needs no migration or Capgo admin endpoint:
+
+1. Check the customer's request, and that their saved billing profile has the
+   right name, full address and tax ID for the new country.
+2. In the Stripe account that issued the invoice (EE or US), open the invoice and
+   add the metadata key `capgo_approved_billing_country` with the new two-letter
+   country code, for example `IT`.
+3. Ask the customer to download the invoice again from the billing page.
+
+The value must match the country currently saved on the profile. If the customer
+later moves to another country, the approval stops matching and the invoice prints
+its original details until staff approve the new country. Remove the key to
+revoke approval. Customers cannot set it: it is read only from the invoice's own
+metadata, never from the request, the customer or the subscription.
+
+Downloads and invoice emails build the document with the same function, so both
+follow these rules. Approval does not resend an email that was already delivered.
 
 The issued number, dates, tax treatment, line items, payments and amounts are
 never recalculated or rewritten. Adding a VAT number does not retroactively apply
-reverse charge or issue a refund. Future billing profile changes do not change
-these boundaries on historical invoices. A deleted customer retains the issued
+reverse charge or issue a refund. The same boundaries
+apply to every later billing profile change. A deleted customer retains the issued
 details; a failed profile read returns an error instead of serving stale data.
 
 ## Comparison

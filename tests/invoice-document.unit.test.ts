@@ -158,6 +158,7 @@ describe('issued invoice country boundaries', () => {
   }
   it.concurrent('keeps both the issued address country and VAT country when a customer moves countries', () => {
     const result = corrected([id('IT00000000000')], [id('FR00000000000')], 'IT', 'FR')
+    expect(result.customer_name).toEqual(exampleInvoice.customer_name)
     expect(result.customer_address).toEqual(exampleInvoice.customer_address)
     expect(result.customer_tax_ids).toEqual([id('IT00000000000')])
   })
@@ -185,5 +186,67 @@ describe('issued invoice country boundaries', () => {
   it.concurrent('keeps the historical address if a saved address is incomplete', () => {
     const customer = { address: null } as Stripe.Customer
     expect(applySavedInvoiceDetails(exampleInvoice, customer, []).customer_address).toEqual(exampleInvoice.customer_address)
+  })
+})
+
+describe('past invoices after a customer moves from the UK to Italy', () => {
+  const ukInvoice = {
+    ...exampleInvoice,
+    number: 'EXAMPLE1-11177',
+    status: 'paid',
+    amount_paid: 1464,
+    amount_remaining: 0,
+    metadata: {},
+    customer_name: 'Example Studio Ltd',
+    customer_address: { line1: '1 Example Road', line2: null, city: 'London', state: null, postal_code: 'E1 1AA', country: 'GB' },
+    customer_tax_ids: [{ type: 'gb_vat', value: 'GB000000000' }],
+  } as unknown as Stripe.Invoice
+  const original = ['Example Studio Ltd', '1 Example Road', 'E1 1AA London', 'United Kingdom', 'billing@example.com', 'GB VAT GB000000000']
+  const corrected = ['Updated Example Company', '456 Example Avenue', '00100 Rome', 'Italy', 'billing@example.com', 'IT VAT IT00000000001']
+  const italianAddress = { line1: '456 Example Avenue', line2: null, city: 'Rome', state: null, postal_code: '00100', country: 'IT' }
+  const approved = (country: string) => ({ ...ukInvoice, metadata: { capgo_approved_billing_country: country } })
+  const issued = (invoice: Stripe.Invoice) => buildInvoiceDocument(invoice, exampleAccount, exampleLines, [], new Map([[exampleRate.id, exampleRate]]))
+
+  it.concurrent.each([['with an issued VAT number', ukInvoice.customer_tax_ids], ['without an issued VAT number', []]])('applies the approved name, address and VAT number together %s and keeps every other field', async (_, customer_tax_ids) => {
+    const invoice = { ...approved('IT'), customer_tax_ids }
+    const { ctx } = context(invoice)
+    const result = await getInvoiceDocument(ctx, invoice.id)
+    expect(result.customer).toEqual(corrected)
+    expect(result.number).toBe('EXAMPLE1-11177')
+    expect({ ...result, customer: [] }).toEqual({ ...issued(invoice), customer: [] })
+  })
+  it.concurrent.each([['no approval', ukInvoice], ['approval for another country', approved('FR')], ['a value that is not a country', approved('true')]])('renders entirely original details with %s', async (_, invoice) => {
+    const { ctx } = context(invoice)
+    const result = await getInvoiceDocument(ctx, invoice.id)
+    expect(result.customer).toEqual(original)
+    expect(result).toEqual(issued(invoice))
+  })
+  it.concurrent('does not add the new VAT number to an unapproved invoice issued without one', async () => {
+    const invoice = { ...ukInvoice, customer_tax_ids: [] }
+    const { ctx } = context(invoice)
+    expect((await getInvoiceDocument(ctx, invoice.id)).customer).toEqual(original.slice(0, -1))
+  })
+  it.concurrent.each([
+    ['name', { name: ' ', address: italianAddress }],
+    ['street', { name: 'Updated Example Company', address: { ...italianAddress, line1: '' } }],
+    ['address', { name: 'Updated Example Company', address: null }],
+  ])('renders entirely original details when the approved profile has no %s', (_, customer) => {
+    expect(applySavedInvoiceDetails(approved('IT'), customer as Stripe.Customer, [{ type: 'eu_vat', value: 'IT00000000001' }])).toEqual(approved('IT'))
+  })
+  it.concurrent('never prints a VAT number from the old country beside the approved new address', () => {
+    const customer = { name: 'Updated Example Company', address: italianAddress } as Stripe.Customer
+    const saved = [{ type: 'gb_vat' as const, value: 'GB000000000' }, { type: 'eu_vat' as const, value: 'IT00000000001' }]
+    expect(applySavedInvoiceDetails(approved('it'), customer, saved).customer_tax_ids).toEqual([saved[1]])
+    expect(applySavedInvoiceDetails(approved('IT'), customer, [saved[0]]).customer_tax_ids).toEqual([])
+  })
+  it.concurrent('does not mix a new name or VAT number with an issued address in the same country', () => {
+    const customer = { name: 'Updated Example Company', address: { ...italianAddress, line1: '' } } as Stripe.Customer
+    expect(applySavedInvoiceDetails(exampleInvoice, customer, [{ type: 'eu_vat', value: 'IT00000000001' }])).toEqual(exampleInvoice)
+  })
+  it.concurrent('still corrects a same-country invoice that was issued without a street', () => {
+    const address = { ...italianAddress, line1: null }
+    const customer = { name: 'Updated Example Company', address } as Stripe.Customer
+    const result = applySavedInvoiceDetails({ ...exampleInvoice, customer_address: address }, customer, [{ type: 'eu_vat', value: 'IT00000000001' }])
+    expect(result).toMatchObject({ customer_name: 'Updated Example Company', customer_address: address, customer_tax_ids: [{ type: 'eu_vat', value: 'IT00000000001' }] })
   })
 })
