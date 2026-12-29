@@ -13,7 +13,7 @@ import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSel
 import { deleteChannelSelfOverride, getChannelSelfOverride, isChannelSelfStoreEnabled, setChannelSelfOverride } from '../utils/channelSelfStore.ts'
 import { parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
 import { BRES, parseBody, simpleError200, simpleRateLimit } from '../utils/hono.ts'
-import { notifyLegacyChannelShutdown } from '../utils/legacy_channel_shutdown.ts'
+import { isMirroredForcedChannelOverride, notifyLegacyChannelShutdown } from '../utils/legacy_channel_shutdown.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersCached } from '../utils/org_email_notifications.ts'
@@ -477,7 +477,23 @@ async function put(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Dev
 
   const dataChannelOverride = await getChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
   if (dataChannelOverride?.channel_id) {
-    if (dataChannelOverride.is_device_self_set !== false && dataChannelOverride.channel_id.allow_device_self_set) {
+    const isForcedOverride = dataChannelOverride.is_device_self_set === false || (
+      isChannelSelfStoreEnabled(c)
+      && dataChannelOverride.channel_id.allow_device_self_set
+      && await isMirroredForcedChannelOverride({
+        pgDb,
+        appId: app_id,
+        deviceId: device_id,
+        channelId: dataChannelOverride.channel_id.id,
+        isDeviceSelfSet: dataChannelOverride.is_device_self_set,
+        channelDeviceCount: appOwner.channel_device_count,
+        lookupChannelDeviceOverride: async () => {
+          const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb)
+          return override ? { channelId: override.channel_id.id } : null
+        },
+      })
+    )
+    if (!isForcedOverride && dataChannelOverride.channel_id.allow_device_self_set) {
       notifyLegacyChannelShutdown(c, pgDb, {
         orgId: appOwner.owner_org,
         appId: app_id,

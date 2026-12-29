@@ -1,7 +1,9 @@
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { bindPluginStateQueries } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
 
 const getAppOwnerPostgresMock = vi.fn()
+const getChannelDeviceOverridePgMock = vi.fn()
 const requestInfosPostgresMock = vi.fn()
 const requestInfosChannelPostgresMock = vi.fn()
 const requestInfosChannelDevicePostgresMock = vi.fn()
@@ -39,6 +41,7 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notificati
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
+  getChannelDeviceOverridePg: getChannelDeviceOverridePgMock,
   getPgExecutor: vi.fn(() => ({})),
   getPgClient: vi.fn(() => Promise.resolve({ client: 'pg' })),
   requestInfosChannelDevicePostgres: requestInfosChannelDevicePostgresMock,
@@ -59,6 +62,7 @@ describe('updates channel_self store override routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getAppStatusMock.mockResolvedValue({ status: null, allow_device_custom_id: true, block_provider_infra_requests: false, cacheHit: false })
+    getChannelDeviceOverridePgMock.mockResolvedValue(null)
     requestInfosChannelPostgresMock.mockResolvedValue(null)
     requestInfosChannelDevicePostgresMock.mockResolvedValue(null)
     getAppOwnerPostgresMock.mockResolvedValue({
@@ -319,6 +323,108 @@ describe('updates channel_self store override routing', () => {
     requestInfosPostgresMock.mockResolvedValue(overrideRow(true))
     const modernRes = await run('7.34.0')
     expect(modernRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+  })
+
+  it('skips unmarked pre-deploy forced overrides matching channel_devices or plugin state', async () => {
+    const { updateWithPG } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
+    const overrideRow = {
+      channelData: null,
+      channelOverride: {
+        version: {
+          id: 1,
+          name: '1.0.0',
+          external_url: null,
+          r2_path: 'app/1.0.0.zip',
+          checksum: null,
+          session_key: null,
+          storage_provider: 'r2',
+          min_update_version: null,
+          comment: null,
+          link: null,
+        },
+        channels: {
+          id: 42,
+          name: 'beta',
+          allow_device_self_set: true,
+          public: false,
+          disable_auto_update: 'none',
+          disable_auto_update_under_native: false,
+          ios: true,
+          android: true,
+          electron: false,
+        },
+      },
+    }
+    const body = {
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      platform: 'ios',
+      version_build: '1.0.0',
+      version_name: '1.0.0',
+      version_os: '17.0',
+      plugin_version: '7.33.0',
+      defaultChannel: '',
+      is_emulator: false,
+      is_prod: true,
+    }
+    requestInfosPostgresMock.mockResolvedValue(overrideRow)
+
+    let currentPgDb: Record<string, unknown> = {}
+    const app = new Hono()
+    app.get('/', c => updateWithPG(c, body, currentPgDb as any))
+    const run = () => app.fetch(new Request('http://localhost/'), { CHANNEL_SELF_STORE: {} }, { waitUntil: () => { } } as any)
+
+    getChannelDeviceOverridePgMock.mockResolvedValueOnce({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: { id: 42, allow_device_self_set: true, name: 'beta' },
+    })
+    expect((await run()).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getChannelDeviceOverridePgMock.mockResolvedValueOnce({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: { id: 99, allow_device_self_set: true, name: 'other' },
+    })
+    expect((await run()).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getAppOwnerPostgresMock.mockResolvedValueOnce({
+      allow_device_custom_id: true,
+      channel_device_count: 0,
+      expose_metadata: false,
+      manifest_bundle_count: 0,
+      owner_org: 'test-org',
+      orgs: { management_email: 'owner@example.com' },
+      plan_valid: true,
+    })
+    expect((await run()).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    currentPgDb = {}
+    const channelDeviceOverride = vi.fn(async () => ({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: { id: 42, allow_device_self_set: true, name: 'beta' },
+    }))
+    bindPluginStateQueries(currentPgDb, {
+      appId: 'com.test.app',
+      channelDeviceOverride,
+    } as any)
+    expect((await run()).status).toBe(200)
+    expect(channelDeviceOverride).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111')
+    expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
   })
 

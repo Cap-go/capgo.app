@@ -18,11 +18,11 @@ import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
 import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
 import { BRES, simpleError200 } from './hono.ts'
-import { notifyLegacyChannelShutdown } from './legacy_channel_shutdown.ts'
+import { isMirroredForcedChannelOverride, notifyLegacyChannelShutdown } from './legacy_channel_shutdown.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
-import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getPgExecutor, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
+import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getChannelDeviceOverridePg, getDatabaseURL, getPgExecutor, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
 import { usesCurrentEncryptionKeyIdFormat } from './plugin_compatibility.ts'
 import { makeDevice } from './plugin_parser.ts'
 import { createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from './plugin_stats.ts'
@@ -652,6 +652,18 @@ export async function updateWithPG(
     && channelSelfOverride.is_device_self_set !== false
     && channelOverride?.channels.id === channelSelfOverride.channel_id.id
     && channelOverride.channels.allow_device_self_set
+    && !(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: app_id,
+      deviceId: device_id,
+      channelId: channelSelfOverride.channel_id.id,
+      isDeviceSelfSet: channelSelfOverride.is_device_self_set,
+      channelDeviceCount: effectiveChannelDeviceCount,
+      lookupChannelDeviceOverride: async () => {
+        const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb)
+        return override ? { channelId: override.channel_id.id } : null
+      },
+    }))
   ) {
     notifyLegacyChannelShutdown(c, pgDb, {
       orgId: appOwner.owner_org,

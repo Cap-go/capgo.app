@@ -399,6 +399,49 @@ describe('channel_self PUT database routing', () => {
     expect(noOverridePutRes.status).toBe(200)
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
   })
+
+  it('skips unmarked pre-deploy forced overrides matching channel_devices on PUT', async () => {
+    const kv = createKvStore()
+    kv.values.set(channelSelfStoreKey(), JSON.stringify({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: 12,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    }))
+
+    getChannelDeviceOverridePgMock.mockResolvedValueOnce({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: { id: 12, allow_device_self_set: true, name: 'beta-current' },
+    })
+    expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getChannelDeviceOverridePgMock.mockResolvedValueOnce({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: { id: 99, allow_device_self_set: true, name: 'other' },
+    })
+    expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getAppOwnerPostgresMock.mockResolvedValueOnce({
+      allow_device_custom_id: true,
+      channel_device_count: 0,
+      owner_org: 'test-org',
+      orgs: { management_email: 'owner@example.com' },
+      plan_valid: true,
+    })
+    expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+  })
 })
 
 function listRequest() {

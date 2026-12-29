@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { getPgExecutor } from './pg.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
+import { pluginStateQueriesFor } from './pluginStateRegistry.ts'
 import { backgroundTask } from './utils.ts'
 
 export const LEGACY_CHANNEL_UPGRADE_EVENT = 'plugin:legacy_channel_upgrade'
@@ -33,6 +34,53 @@ export interface LegacyChannelShutdownInput {
   channel?: string | null
   pluginVersion?: string | null
   source: LegacyChannelUsageSource
+}
+
+export interface MirroredForcedOverrideCheckInput {
+  pgDb: ReturnType<typeof getPgExecutor>
+  appId: string
+  deviceId: string
+  channelId: number
+  isDeviceSelfSet?: boolean
+  channelDeviceCount?: number | null
+  lookupChannelDeviceOverride?: () => Promise<{ channelId: number } | null>
+}
+
+/**
+ * Checks whether a legacy CHANNEL_SELF_STORE override originated from a
+ * console/API forced override instead of device self-set. New mirrored writes
+ * set `is_device_self_set: false` directly; for pre-deploy unmarked KV
+ * entries, a matching `(app_id, device_id, channel_id)` row in
+ * `public.channel_devices` (via PLUGIN_STATE or read-replica fallback) flags a
+ * forced override because device self-set writes never touch Postgres when
+ * CHANNEL_SELF_STORE is enabled and `cleanup_old_channel_devices` expires
+ * `is_self_set = true` rows after 90 days. Fails open on lookup errors so
+ * transient failures or PluginStateMiss never disrupt serving.
+ */
+export async function isMirroredForcedChannelOverride(
+  input: MirroredForcedOverrideCheckInput,
+): Promise<boolean> {
+  if (input.isDeviceSelfSet === false)
+    return true
+  if (input.isDeviceSelfSet === true)
+    return false
+  if (input.channelDeviceCount === 0)
+    return false
+
+  try {
+    const state = pluginStateQueriesFor(input.pgDb, input.appId)
+    if (state) {
+      const override = await state.channelDeviceOverride(input.deviceId)
+      return override?.channel_id.id === input.channelId
+    }
+    if (!input.lookupChannelDeviceOverride)
+      return false
+    const override = await input.lookupChannelDeviceOverride()
+    return override?.channelId === input.channelId
+  }
+  catch {
+    return false
+  }
 }
 
 function stageMeta(daysRemaining: number): { id: LegacyChannelShutdownStageId, urgencyPrefix: string } {

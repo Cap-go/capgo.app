@@ -10,6 +10,7 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notificati
 
 import {
   buildLegacyChannelShutdownEventData,
+  isMirroredForcedChannelOverride,
   LEGACY_CHANNEL_SHUTDOWN_DATE,
   LEGACY_CHANNEL_SHUTDOWN_DATE_DISPLAY,
   LEGACY_CHANNEL_UPGRADE_COMMAND,
@@ -17,6 +18,7 @@ import {
   notifyLegacyChannelShutdown,
   resolveLegacyChannelShutdownStage,
 } from '../backend/functions/_backend/plugin_runtime/utils/legacy_channel_shutdown.ts'
+import { bindPluginStateQueries, PluginStateMiss } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
 
 describe('legacy channel shutdown schedule', () => {
   beforeEach(() => {
@@ -106,5 +108,151 @@ describe('legacy channel shutdown schedule', () => {
       '0 0 * * *',
       pgDb,
     )
+  })
+})
+
+describe('isMirroredForcedChannelOverride', () => {
+  it('short-circuits on explicit origin markers and zero channel_device_count', async () => {
+    const lookup = vi.fn(() => Promise.resolve({ channelId: 42 }))
+    const pgDb = {} as any
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      isDeviceSelfSet: false,
+      channelDeviceCount: 5,
+      lookupChannelDeviceOverride: lookup,
+    })).toBe(true)
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      isDeviceSelfSet: true,
+      channelDeviceCount: 5,
+      lookupChannelDeviceOverride: lookup,
+    })).toBe(false)
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 0,
+      lookupChannelDeviceOverride: lookup,
+    })).toBe(false)
+
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('uses bound PluginStateQueries when present and fails open on PluginStateMiss', async () => {
+    const lookup = vi.fn(() => Promise.resolve({ channelId: 42 }))
+    const channelDeviceOverride = vi.fn()
+    const pgDb = {} as any
+    bindPluginStateQueries(pgDb, {
+      appId: 'com.example.app',
+      channelDeviceOverride,
+    } as any)
+
+    channelDeviceOverride.mockResolvedValueOnce({
+      app_id: 'com.example.app',
+      device_id: 'device-1',
+      channel_id: { id: 42, allow_device_self_set: true, name: 'beta' },
+    })
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: lookup,
+    })).toBe(true)
+
+    channelDeviceOverride.mockResolvedValueOnce({
+      app_id: 'com.example.app',
+      device_id: 'device-1',
+      channel_id: { id: 99, allow_device_self_set: true, name: 'other' },
+    })
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: lookup,
+    })).toBe(false)
+
+    channelDeviceOverride.mockResolvedValueOnce(null)
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: lookup,
+    })).toBe(false)
+
+    channelDeviceOverride.mockRejectedValueOnce(new PluginStateMiss('device override not synced'))
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: lookup,
+    })).toBe(false)
+
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('uses fallback lookup when no PluginStateQueries are bound and fails open on errors', async () => {
+    const pgDb = {} as any
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+    })).toBe(false)
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: () => Promise.resolve({ channelId: 42 }),
+    })).toBe(true)
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: () => Promise.resolve({ channelId: 99 }),
+    })).toBe(false)
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: () => Promise.resolve(null),
+    })).toBe(false)
+
+    expect(await isMirroredForcedChannelOverride({
+      pgDb,
+      appId: 'com.example.app',
+      deviceId: 'device-1',
+      channelId: 42,
+      channelDeviceCount: 1,
+      lookupChannelDeviceOverride: () => Promise.reject(new Error('replica down')),
+    })).toBe(false)
   })
 })
