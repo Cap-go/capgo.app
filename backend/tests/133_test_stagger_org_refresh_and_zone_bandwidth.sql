@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(35);
+SELECT plan(36);
 
 SELECT ok(
   (
@@ -1560,6 +1560,82 @@ SELECT ok(
     JOIN public.org_stats_refresh_state os ON os.org_id = c.org_id
   ),
   'request_org_chart_refresh does not advance manual_refresh_requested_at for due manual jobs during an active generation'
+);
+
+-- Test 36: when a manual refresh is overdue (scheduled_until more than 5 min
+-- in the past) but still inside the 11-min generation age window, visiting
+-- re-tracks the unread due manual job so the dashboard resumes polling without
+-- duplicating queue messages or advancing the global manual cursor.
+DELETE FROM pgmq.q_cron_stat_app;
+CREATE TEMP TABLE overdue_ttl_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000144'::uuid AS org_id,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  'com.test.overduettl144.app01'::text AS app_id,
+  pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '6 minutes' AS old_req,
+  pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp() + INTERVAL '10 seconds') + INTERVAL '10 minutes' AS cursor_target;
+
+UPDATE private.manual_stat_app_refresh_cursor
+SET slot_minute = (SELECT cursor_target FROM overdue_ttl_ctx),
+    slot_used = 0
+WHERE id = true;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Overdue TTL Org 144', 'overduettl144@example.com'
+FROM overdue_ttl_ctx;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT org_id, app_id, '', 'Overdue TTL App 1', user_id
+FROM overdue_ttl_ctx;
+
+UPDATE public.org_stats_refresh_state os
+SET manual_refresh_requested_at = c.old_req,
+    manual_refresh_scheduled_until = c.old_req
+FROM overdue_ttl_ctx c
+WHERE os.org_id = c.org_id;
+
+INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
+SELECT app_id, org_id, old_req
+FROM overdue_ttl_ctx
+ON CONFLICT (app_id) DO UPDATE
+SET owner_org = EXCLUDED.owner_org,
+    stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at;
+
+SELECT pgmq.send(
+  'cron_stat_app',
+  pg_catalog.jsonb_build_object(
+    'function_name', 'cron_stat_app',
+    'function_type', 'cloudflare',
+    'payload', pg_catalog.jsonb_build_object(
+      'appId', app_id,
+      'orgId', org_id,
+      'todayOnly', false,
+      'manualOrgRefresh', true,
+      'manualGenerationStartedAt', pg_catalog.to_char(old_req, 'YYYY-MM-DD"T"HH24:MI:SS.US')
+    )
+  ),
+  0
+)
+FROM overdue_ttl_ctx;
+
+CREATE TEMP TABLE overdue_ttl_res AS
+SELECT r.requested_at, r.queued_count
+FROM overdue_ttl_ctx c
+CROSS JOIN LATERAL public.request_org_chart_refresh(c.org_id) AS r;
+
+SELECT ok(
+  (
+    SELECT
+      r.queued_count = 1
+      AND r.requested_at > c.old_req + INTERVAL '5 minutes'
+      AND (SELECT pg_catalog.count(*)::int FROM pgmq.q_cron_stat_app q WHERE q.message->'payload'->>'orgId' = c.org_id::text) = 1
+      AND cur.slot_minute = c.cursor_target
+      AND cur.slot_used = 0
+    FROM overdue_ttl_ctx c
+    CROSS JOIN overdue_ttl_res r
+    JOIN private.manual_stat_app_refresh_cursor cur ON cur.id = true
+  ),
+  'request_org_chart_refresh re-tracks overdue manual jobs once scheduled_until passes the 5-minute TTL'
 );
 
 SELECT * FROM finish();

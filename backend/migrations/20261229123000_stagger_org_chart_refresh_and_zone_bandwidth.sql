@@ -161,6 +161,9 @@ BEGIN
 
   -- Bound how long an active generation anchor can stay alive so overlapping
   -- failing apps cannot indefinitely block healthy apps from manual refreshes.
+  -- Measure the extension from manual_refresh_requested_at (not the oldest
+  -- manualGenerationStartedAt) so repeated calls cannot keep an anchor open
+  -- indefinitely under persistent failures.
   v_max_generation_age := pg_catalog.make_interval(
     mins => pg_catalog.ceil(GREATEST(v_total_count, 1) / v_per_minute::double precision)::integer + 10
   );
@@ -522,6 +525,10 @@ BEGIN
           AND q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
           AND (
             v_pending_manual_since IS NULL
+            OR (
+              v_org_scheduled_until_before IS NOT NULL
+              AND v_org_scheduled_until_before < v_request_started_at - v_refresh_ttl
+            )
             OR COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
           )
           AND (q.read_ct > 0 OR q.vt <= v_send_start)
