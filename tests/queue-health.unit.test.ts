@@ -255,9 +255,9 @@ describe('queue_health_webhook', () => {
   })
 
   it('caps fingerprint, summary, and queue list when many queues fail', () => {
-    const many = Array.from({ length: 25 }, (_, i) =>
+    const makeQueues = (count: number) => Array.from({ length: count }, (_, i) =>
       createUnhealthyResult(`queue_${String(i).padStart(2, '0')}`, ['never_read_stale'], 1))
-    const payload = buildQueueUnhealthyWebhookPayload({
+    const baseInput = {
       envName: 'capgo_api-prod',
       checkedAt: '2026-12-29T18:00:00.000Z',
       requestId: 'req-many',
@@ -267,12 +267,20 @@ describe('queue_health_webhook', () => {
       totalStuckCount: 0,
       totalNeverReadStaleCount: 25,
       totalArchiveStaleCount: 0,
-      unhealthy: many,
+    }
+    const payload = buildQueueUnhealthyWebhookPayload({
+      ...baseInput,
+      unhealthy: makeQueues(25),
+    })
+    const fewerOverflowPayload = buildQueueUnhealthyWebhookPayload({
+      ...baseInput,
+      unhealthy: makeQueues(15),
     })
 
     expect(payload.unhealthyCount).toBe(25)
     expect(payload.unhealthyQueues).toHaveLength(20)
-    expect(payload.fingerprint).toContain('+15_more')
+    expect(payload.fingerprint.endsWith('|+more')).toBe(true)
+    expect(payload.fingerprint).toBe(fewerOverflowPayload.fingerprint)
     expect(payload.summary).toContain('...and 15 more')
   })
 
@@ -419,6 +427,52 @@ describe('queue_health_webhook', () => {
 
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
     expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+  })
+
+  it('aborts a hanging webhook request after 5 seconds and returns false', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+
+      let aborted = false
+      vi.stubGlobal('fetch', vi.fn((_input: string | URL | Request, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })))
+
+      const payload = buildQueueUnhealthyWebhookPayload({
+        envName: 'capgo_api-prod',
+        checkedAt: '2026-12-29T18:00:00.000Z',
+        requestId: 'req-timeout',
+        queueCount: 1,
+        maxQueueDepth: 1,
+        maxArchiveRecentCount: 0,
+        totalStuckCount: 0,
+        totalNeverReadStaleCount: 1,
+        totalArchiveStaleCount: 0,
+        unhealthy: [createUnhealthyResult('cron_stat_app', ['never_read_stale'], 1)],
+      })
+
+      const app = new Hono()
+      app.get('/queue_health', async (c) => {
+        const sent = await sendQueueHealthAlertWebhook(c, payload)
+        return c.json({ sent })
+      })
+
+      const requestPromise = app.request('/queue_health')
+      await vi.advanceTimersByTimeAsync(5000)
+      const response = await requestPromise
+
+      expect(aborted).toBe(true)
+      expect(await response.json()).toEqual({ sent: false })
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 
   it('dispatches via executionCtx.waitUntil when available and awaits otherwise', async () => {

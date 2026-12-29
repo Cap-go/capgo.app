@@ -121,9 +121,8 @@ function buildUnhealthyFingerprint(envName: string, queues: readonly QueueHealth
   const segments = queues
     .slice(0, MAX_FINGERPRINT_QUEUES)
     .map(queue => `${queue.queue_name}:${queue.reasons.join(',')}`)
-  const remaining = queues.length - MAX_FINGERPRINT_QUEUES
-  if (remaining > 0)
-    segments.push(`+${remaining}_more`)
+  if (queues.length > MAX_FINGERPRINT_QUEUES)
+    segments.push('+more')
   return buildAlertFingerprint(['queue_health', envName, ...segments])
 }
 

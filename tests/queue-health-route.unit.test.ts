@@ -1,4 +1,6 @@
 import { createHmac } from 'node:crypto'
+import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
@@ -60,17 +62,24 @@ describe('GET /queue_health alert webhook dispatch', () => {
     vi.unstubAllEnvs()
   })
 
-  it('dispatches signed queue_health_error webhook and skips closeClient when getPgClient fails', async () => {
+  it('dispatches signed queue_health_error webhook, rethrows to onError, and skips closeClient when getPgClient fails', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }))
     vi.stubGlobal('fetch', fetchMock)
-    getPgClientMock.mockRejectedValue(new Error('ECONNREFUSED'))
-
-    const response = await queueHealthApp.request('/')
-    expect(response.status).toBe(500)
-    expect(await response.json()).toMatchObject({
-      status: 'ko',
-      error: 'queue_health_error',
+    const connError = new Error('ECONNREFUSED')
+    getPgClientMock.mockRejectedValue(connError)
+    const onErrorSpy = vi.fn()
+    const wrapper = new Hono()
+    wrapper.onError((err, c) => {
+      onErrorSpy(err)
+      return c.json({ error: 'delegated' }, 503)
     })
+    wrapper.route('/queue_health', queueHealthApp)
+
+    const response = await wrapper.request('/queue_health')
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'delegated' })
+    expect(onErrorSpy).toHaveBeenCalledOnce()
+    expect(onErrorSpy).toHaveBeenCalledWith(connError)
     expect(closeClientMock).not.toHaveBeenCalled()
     expect(fetchMock).toHaveBeenCalledOnce()
 
@@ -88,6 +97,18 @@ describe('GET /queue_health alert webhook dispatch', () => {
       envName: 'capgo_api-prod',
       errorMessage: 'ECONNREFUSED',
     })
+  })
+
+  it('does not call getPgClient or dispatch a webhook when auth fails', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    validatePlatformAdminOrApiSecretMock.mockRejectedValue(new HTTPException(401, { message: 'unauthorized' }))
+
+    const response = await queueHealthApp.request('/')
+    expect(response.status).toBe(401)
+    expect(getPgClientMock).not.toHaveBeenCalled()
+    expect(closeClientMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('dispatches queue_health_error webhook and closes client when a query throws', async () => {

@@ -442,17 +442,27 @@ app.get('/', async (c) => {
 
   const thresholds = defaultThresholds()
   const checkedAt = new Date().toISOString()
-  let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
+  let pgClient: Awaited<ReturnType<typeof getPgClient>>
+  try {
+    pgClient = await getPgClient(c, false)
+  }
+  catch (error) {
+    await dispatchQueueHealthWebhook(c, buildQueueHealthErrorWebhookPayload({
+      envName: getAlertEnvironment(c),
+      checkedAt,
+      requestId: c.get('requestId') ?? 'unknown',
+      error,
+    }))
+    throw error
+  }
 
   try {
-    const client = await getPgClient(c, false)
-    pgClient = client
-    const queueNames = await listQueues(client)
-    const intervalMap = await loadQueueIntervals(client)
+    const queueNames = await listQueues(pgClient)
+    const intervalMap = await loadQueueIntervals(pgClient)
 
     const metricsList = await Promise.all(
       queueNames.map(queueName => fetchQueueMetrics(
-        client,
+        pgClient,
         queueName,
         intervalMap.get(queueName) ?? null,
         thresholds,
@@ -538,7 +548,6 @@ app.get('/', async (c) => {
     }, 500)
   }
   finally {
-    if (pgClient)
-      await closeClient(c, pgClient)
+    await closeClient(c, pgClient)
   }
 })
