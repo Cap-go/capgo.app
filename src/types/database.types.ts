@@ -3387,6 +3387,7 @@ export type Database = {
       org_stats_refresh_state: {
         Row: {
           manual_refresh_requested_at: string | null
+          manual_refresh_scheduled_until: string | null
           org_id: string
           plan_calculated_at: string | null
           stats_refresh_requested_at: string | null
@@ -3395,6 +3396,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           manual_refresh_requested_at?: string | null
+          manual_refresh_scheduled_until?: string | null
           org_id: string
           plan_calculated_at?: string | null
           stats_refresh_requested_at?: string | null
@@ -3402,6 +3404,7 @@ export type Database = {
         }
         Update: {
           manual_refresh_requested_at?: string | null
+          manual_refresh_scheduled_until?: string | null
           org_id?: string
           plan_calculated_at?: string | null
           stats_refresh_requested_at?: string | null
@@ -6738,6 +6741,7 @@ export type Database = {
         Args: { p_org_id: string }
         Returns: {
           stats_refresh_requested_at: string
+          stats_refresh_scheduled_until: string
           stats_updated_at: string
         }[]
       }
@@ -8088,6 +8092,7 @@ export type Database = {
           queued_app_ids: string[]
           queued_count: number
           requested_at: string
+          scheduled_until: string
           skipped_count: number
         }[]
       }

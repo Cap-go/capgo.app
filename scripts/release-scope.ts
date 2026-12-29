@@ -31,6 +31,7 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^\.github\/workflows\/build_mobile_ios\.yml$/,
     /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope|native-release)\.ts$/,
     /^scripts\/push-release-migrations\.sh$/,
+    /^scripts\/ops\/top_queries_concurrent_indexes\.sql$/,
     /^aliproxy\//,
     /^android\//,
     /^assets\//,
