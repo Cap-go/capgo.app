@@ -190,6 +190,10 @@ async function markBuildAsFailedWithClient(
 
   const previousStatus = row.status
 
+  // A finished build keeps its outcome: a late /build/start retry must not turn a success into a failure.
+  if (TERMINAL_BUILD_STATUSES.has(previousStatus))
+    return
+
   // Optimistic concurrency-control: only one writer wins the transition.
   // If another writer (cron, status poller, etc.) already advanced the row,
   // the affected-row set is empty and we skip both the log and the emission.
