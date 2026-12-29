@@ -179,6 +179,27 @@ describe('issued invoice country boundaries', () => {
     expect(corrected(issued, [id('IT00000000001'), id('IT00000000002')]).customer_tax_ids).toEqual(issued)
     expect(corrected([id('UNKNOWN', 'unknown')], [id('IT00000000001')]).customer_tax_ids).toEqual([id('UNKNOWN', 'unknown')])
   })
+  it.concurrent.each([
+    ['was removed', [id('GB000000001', 'gb_vat')], []],
+    ['has two possible replacements', [id('GB000000001', 'gb_vat')], [id('GB000000002', 'gb_vat'), id('GB000000003', 'gb_vat')]],
+    ['has only a replacement of another type', [id('GB000000001', 'gb_vat')], [id('XI000000001')]],
+    ['is one of two and only the other is still saved', [id('GB000000001', 'gb_vat'), id('GB000000002', 'gb_vat')], [id('GB000000002', 'gb_vat')]],
+  ])('keeps the issued name and address too when an issued tax ID %s', (_, issued, saved) => {
+    const result = corrected(issued, saved, 'GB', 'GB')
+    expect(result.customer_name).toBe(exampleInvoice.customer_name)
+    expect(result.customer_address).toEqual({ ...exampleInvoice.customer_address, country: 'GB' })
+    expect(result.customer_tax_ids).toEqual(issued)
+  })
+  it.concurrent.each([['known', id('IT00000000000')], ['unknown', id('UNKNOWN', 'unknown')]])('corrects the name and address when a tax ID of %s jurisdiction is still saved unchanged', (_, taxId) => {
+    const result = corrected([taxId], [id('IT00000000009'), taxId])
+    expect(result.customer_name).toBe('Updated Example')
+    expect(result.customer_address?.line1).toBe('456 Example Avenue')
+    expect(result.customer_tax_ids).toEqual([taxId])
+  })
+  it.concurrent('keeps the issued address when the saved name is blank', () => {
+    const customer = { name: ' ', address: { ...exampleInvoice.customer_address!, line1: '456 Example Avenue' } } as Stripe.Customer
+    expect(applySavedInvoiceDetails(exampleInvoice, customer, [])).toEqual(exampleInvoice)
+  })
   it.concurrent.each([['GR', 'EL000000000', 'EL000000001'], ['GB', 'XI000000000', 'XI000000001']])('handles the VAT prefix for %s without switching jurisdiction', (country, oldValue, newValue) => {
     expect(corrected([id(oldValue)], [id(newValue)], country, country).customer_tax_ids).toEqual([id(newValue)])
     expect(corrected([], [id(newValue)], country, country).customer_tax_ids).toEqual([id(newValue)])
@@ -237,7 +258,19 @@ describe('past invoices after a customer moves from the UK to Italy', () => {
     const customer = { name: 'Updated Example Company', address: italianAddress } as Stripe.Customer
     const saved = [{ type: 'gb_vat' as const, value: 'GB000000000' }, { type: 'eu_vat' as const, value: 'IT00000000001' }]
     expect(applySavedInvoiceDetails(approved('it'), customer, saved).customer_tax_ids).toEqual([saved[1]])
-    expect(applySavedInvoiceDetails(approved('IT'), customer, [saved[0]]).customer_tax_ids).toEqual([])
+  })
+  it.concurrent.each([
+    ['the profile has no tax ID', ukInvoice.customer_tax_ids, []],
+    ['the profile only has the old tax ID', ukInvoice.customer_tax_ids, [{ type: 'gb_vat' as const, value: 'GB000000000' }]],
+    ['the only saved tax ID is not recognized for the new country', [], [{ type: 'eu_vat' as const, value: 'FR00000000001' }]],
+  ])('stays entirely original after approval when %s', (_, customer_tax_ids, saved) => {
+    const invoice = { ...approved('IT'), customer_tax_ids, customer_tax_exempt: 'reverse' as const }
+    const customer = { name: 'Updated Example Company', address: italianAddress } as Stripe.Customer
+    expect(applySavedInvoiceDetails(invoice, customer, saved)).toEqual(invoice)
+  })
+  it.concurrent('applies an approved move for a customer who never had a tax ID', () => {
+    const customer = { name: 'Updated Example Company', address: italianAddress } as Stripe.Customer
+    expect(applySavedInvoiceDetails({ ...approved('IT'), customer_tax_ids: [] }, customer, [])).toMatchObject({ customer_name: 'Updated Example Company', customer_address: italianAddress, customer_tax_ids: [] })
   })
   it.concurrent('does not mix a new name or VAT number with an issued address in the same country', () => {
     const customer = { name: 'Updated Example Company', address: { ...italianAddress, line1: '' } } as Stripe.Customer

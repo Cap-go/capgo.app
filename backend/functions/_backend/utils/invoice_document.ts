@@ -167,16 +167,22 @@ function sameTaxJurisdiction(left: InvoiceTaxId, right: InvoiceTaxId) {
 // Naming the country keeps a later move elsewhere from reusing the approval.
 const APPROVED_BILLING_COUNTRY_METADATA_KEY = 'capgo_approved_billing_country'
 
-function correctIssuedTaxIds(issuedTaxIds: InvoiceTaxId[], savedTaxIds: InvoiceTaxId[]) {
-  // Keep an issued ID unless a single replacement has the same tax type/country.
-  // In particular, a removed ID cannot rewrite history.
-  return issuedTaxIds.map((issued) => {
+// Match every issued ID to the saved profile: unchanged, or a single replacement of the same type and country.
+// Returns null when one is removed, ambiguous or of another type, so it is neither erased nor put beside new details.
+function correctIssuedTaxIds(issuedTaxIds: InvoiceTaxId[], savedTaxIds: InvoiceTaxId[]): InvoiceTaxId[] | null {
+  const corrected: InvoiceTaxId[] = []
+  for (const issued of issuedTaxIds) {
+    if (savedTaxIds.some(saved => saved.type === issued.type && saved.value === issued.value)) {
+      corrected.push(issued)
+      continue
+    }
     const candidates = savedTaxIds.filter(saved => sameTaxJurisdiction(issued, saved))
-    if (candidates.some(saved => saved.value === issued.value))
-      return issued
     const issuedInJurisdiction = issuedTaxIds.filter(other => sameTaxJurisdiction(issued, other))
-    return candidates.length === 1 && issuedInJurisdiction.length === 1 ? candidates[0] : issued
-  })
+    if (candidates.length !== 1 || issuedInJurisdiction.length !== 1)
+      return null
+    corrected.push(candidates[0])
+  }
+  return corrected
 }
 
 // Name, address and tax IDs are corrected together or not at all, so a document never mixes two identities.
@@ -186,25 +192,26 @@ export function applySavedInvoiceDetails(invoice: Stripe.Invoice, customer: Stri
   const savedName = customer.name?.trim()
   if (!customer.address || !savedCountry)
     return invoice
+  const issuedTaxIds = invoice.customer_tax_ids ?? []
   const savedInCountry = savedTaxIds.filter(saved => taxCountry(saved) === savedCountry)
 
   if (savedCountry !== issuedCountry) {
     const approvedCountry = invoice.metadata?.[APPROVED_BILLING_COUNTRY_METADATA_KEY]?.trim().toUpperCase()
     if (approvedCountry !== savedCountry || !savedName || !customer.address.line1)
       return invoice
+    // Do not silently drop a tax ID: one that exists must have a counterpart in the new country.
+    if (!savedInCountry.length && (issuedTaxIds.length || savedTaxIds.length))
+      return invoice
     return { ...invoice, customer_name: savedName, customer_address: customer.address, customer_tax_ids: savedInCountry }
   }
 
-  // Never replace an issued street with a profile that has none.
-  if (!customer.address.line1 && invoice.customer_address?.line1)
+  // Never replace an issued name or street with a profile that has none.
+  if ((!savedName && invoice.customer_name) || (!customer.address.line1 && invoice.customer_address?.line1))
     return invoice
-  const issuedTaxIds = invoice.customer_tax_ids ?? []
-  return {
-    ...invoice,
-    customer_name: savedName || invoice.customer_name,
-    customer_address: customer.address,
-    customer_tax_ids: issuedTaxIds.length ? correctIssuedTaxIds(issuedTaxIds, savedTaxIds) : savedInCountry,
-  }
+  const customerTaxIds = issuedTaxIds.length ? correctIssuedTaxIds(issuedTaxIds, savedTaxIds) : savedInCountry
+  if (!customerTaxIds)
+    return invoice
+  return { ...invoice, customer_name: savedName || null, customer_address: customer.address, customer_tax_ids: customerTaxIds }
 }
 
 export async function getInvoiceDocument(ctx: InAppBillingContext, invoiceId: unknown): Promise<InvoiceDocument> {

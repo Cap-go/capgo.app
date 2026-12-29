@@ -57,22 +57,28 @@ The name, address and tax IDs change together or not at all, so one document
 never mixes the issued identity with the current one:
 
 - **Same country.** When the saved address has the issued billing country, the
-  saved name and address are printed with the tax ID rules below. A saved address
-  without a street (`line1`) cannot replace an issued street: the whole invoice
-  keeps its issued details. A blank saved name keeps the issued name.
+  saved name and address are printed with the tax ID rules below. If the saved
+  name or street (`line1`) is blank and the invoice has one, or an issued tax ID
+  has no match, the whole invoice keeps its issued details.
 - **Different country, not approved.** The invoice prints entirely original
   details: issued name, address and tax IDs. The new tax ID is not added. The
   same applies when the issued or saved country is missing; it is never inferred.
 - **Different country, approved by staff.** The invoice prints the saved name and
   address, and only the saved tax IDs that belong to the new country. Issued tax
   IDs from the old country are not printed. If the saved name or street is
-  missing, the invoice stays entirely original.
+  missing, the invoice stays entirely original. It also stays original when the
+  invoice or the profile has a tax ID but none is recognized for the new country,
+  so an issued tax ID is never dropped without a replacement. A customer with no
+  tax ID on either side can still be corrected.
 
 Tax IDs on a same-country correction:
 
-- An existing tax number can be replaced only by a single saved ID of the same
-  tax type and country. Different-country, different-type, ambiguous, removed or
-  unknown-jurisdiction IDs retain the issued number. For EU VAT, the number's
+- Each issued tax number must still be saved unchanged, or be replaced by a
+  single saved ID of the same tax type and country. If one was removed, is
+  ambiguous, or has only a different-country, different-type or
+  unknown-jurisdiction replacement, the invoice stays entirely original. A
+  removed ID is therefore never erased from a past invoice, and never printed
+  beside a new name or address. For EU VAT, the number's
   prefix identifies the country, including Greece (`EL`) and Northern Ireland
   (`XI`); see [Stripe's tax ID formats](https://docs.stripe.com/tax/invoicing/tax-ids).
 - When the invoice has no tax IDs, saved IDs can be added only if they belong to
@@ -83,16 +89,25 @@ Tax IDs on a same-country correction:
 Approval is per invoice and needs no migration or Capgo admin endpoint:
 
 1. Check the customer's request, and that their saved billing profile has the
-   right name, full address and tax ID for the new country.
+   right name, full address and tax ID for the new country. Tax IDs are matched
+   to the country by their own prefix or type. A Monaco customer with an `FR` VAT
+   number is not matched, so that invoice stays original even when approved.
 2. In the Stripe account that issued the invoice (EE or US), open the invoice and
    add the metadata key `capgo_approved_billing_country` with the new two-letter
-   country code, for example `IT`.
+   country code, for example `IT`. Confirm the key is shown on the invoice
+   before continuing.
 3. Ask the customer to download the invoice again from the billing page.
 
 The value must match the country currently saved on the profile. If the customer
 later moves to another country, the approval stops matching and the invoice prints
 its original details until staff approve the new country. Remove the key to
-revoke approval. Customers cannot set it: it is read only from the invoice's own
+revoke approval.
+
+Approval covers the country, not the exact details staff checked. After it, the
+customer can change the name, address or tax ID within the approved country and
+the invoice follows without a new review, as for any same-country correction.
+
+Customers cannot set the key: it is read only from the invoice's own
 metadata, never from the request, the customer or the subscription.
 
 Downloads and invoice emails build the document with the same function, so both
