@@ -163,7 +163,7 @@ export async function validateGuard(code) {
     const skips = source?.startsWith('kv') === true
     assert.equal(calls.appPuts().length > 0, !skips)
     assert.equal(calls.fetches(), 1)
-    assert.ok(calls.operations() <= 5)
+    assert.ok(calls.operations() <= 3)
     assert.equal(first.headers.get('X-Capgo-Edge-Fill'), null)
     const second = await handler.fetch(request(endpoint, otherDeviceId))
     assert.equal(JSON.stringify(await second.json()), JSON.stringify(bodyFor(kind)))
@@ -188,7 +188,7 @@ export async function validateGuard(code) {
     assert.equal(result.headers.get('X-Capgo-Edge-Ip-Limit'), null)
     assert.equal(calls.appPuts().length, 0)
     assert.equal(calls.puts.filter(key => key.includes('/edge-ip-limit-v1/')).length, 1)
-    assert.ok(calls.operations() <= 5)
+    assert.ok(calls.operations() <= 3)
     passed++
     const retry = runtime(() => new Response(JSON.stringify(bodyFor('on-prem')), { status: 429, headers: {
       'X-Plugin-State': source, 'Cache-Control': 'public, max-age=600', 'Retry-After': '600', 'X-RateLimit-Reset': String(reset),
@@ -197,15 +197,15 @@ export async function validateGuard(code) {
     assert.equal(retryResult.headers.get('Retry-After'), '600')
     assert.equal(retryResult.headers.get('X-RateLimit-Reset'), String(reset))
     assert.equal(retry.appPuts().length > 0, !source.startsWith('kv'))
-    assert.ok(retry.operations() <= 5)
+    assert.ok(retry.operations() <= 3)
     passed++
   }
   for (const source of ['db', 'kv']) {
-    const fallback = runtime(n => n === 1 ? new Response('upstream error', { status: 502 }) : response('on-prem', source, 429))
-    assert.equal((await handler.fetch(request())).status, 429)
-    assert.equal(fallback.fetches(), 2)
-    assert.equal(fallback.appPuts().length, 0)
-    assert.ok(fallback.operations() <= 5)
+    const upstreamError = runtime(() => new Response('upstream error', { status: 502 }))
+    assert.equal((await handler.fetch(request())).status, 502)
+    assert.equal(upstreamError.fetches(), 1)
+    assert.equal(upstreamError.appPuts().length, 0)
+    assert.ok(upstreamError.operations() <= 3)
     passed++
     const plain = runtime(() => new Response('plain backend reply', { headers: {
       'Content-Type': 'text/plain', 'X-Plugin-State': source, 'X-Fixture-Header': 'preserved',
@@ -215,7 +215,7 @@ export async function validateGuard(code) {
     assert.equal(result.headers.get('X-Fixture-Header'), 'preserved')
     assert.equal(plain.fetches(), 1)
     assert.equal(plain.appPuts().length, 0)
-    assert.ok(plain.operations() <= 5)
+    assert.ok(plain.operations() <= 3)
     passed++
     await shared('on-prem', source, 'channel_self')
   }
