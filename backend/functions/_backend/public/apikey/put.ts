@@ -474,7 +474,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   const renewalScopeOrgIds = [...new Set([...currentBindingOrgIds, ...bootstrapOrgIds])]
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, renewalScopeOrgIds, 'cannot_update_apikey', { requestId })
   const touchesRenewalScope = expires_at !== undefined || regenerate
-  if (auth.authType === 'jwt' && touchesRenewalScope && bootstrapOrgIds.length > 0) {
+  if (auth.authType === 'jwt' && touchesRenewalScope) {
     await assertCanUpdateUserRolesInOrgs(c, bootstrapOrgIds)
   }
   // Paywall (no-op without Stripe). Never pass callerAuthorized for JWT callers here: they have
@@ -581,7 +581,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
           await lockRbacOrgs(txPgSession, lockedOrgIds)
         }
 
-        if (auth.authType === 'jwt' && bootstrapOrgIds.length > 0) {
+        if (auth.authType === 'jwt') {
           await assertCanUpdateUserRolesInOrgs(c, bootstrapOrgIds, { pgSession: txPgSession, userId: auth.userId! })
         }
         else {
