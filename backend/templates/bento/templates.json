@@ -808,8 +808,8 @@
     "id": 117710,
     "workflow": "Support",
     "file": "117710_uses_the_old_channel_system.html",
-    "subject": "{{ event.details.app_id }} uses the old channel system",
-    "inbox_snippet": "Upgrade the updater plugin to use the current channel system."
+    "subject": "{% assign prefix = event.details.urgency_prefix | default: 'Action required' %}{% assign app = event.details.app_id | default: 'Your app' %}{% assign cutoff = event.details.cutoff_date_display | default: 'March 31, 2027' %}{% if event.details.stage == 'past' %}{{ prefix }}: {{ app }} still calls the shut down channel system{% else %}{{ prefix }}: {{ app }} old channel system shuts down {{ cutoff }}{% endif %}",
+    "inbox_snippet": "The old server-side channel system shuts down on {{ event.details.cutoff_date_display | default: 'March 31, 2027' }}. Update your Capgo updater plugin and ship a store build."
   },
   {
     "id": 119638,

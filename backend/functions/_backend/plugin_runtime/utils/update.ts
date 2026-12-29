@@ -18,6 +18,7 @@ import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
 import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
 import { BRES, simpleError200 } from './hono.ts'
+import { notifyLegacyChannelShutdown } from './legacy_channel_shutdown.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
@@ -644,6 +645,20 @@ export async function updateWithPG(
 
   if (!channelData) {
     return updateError200(c, 'null_channel_data', 'channel data still null')
+  }
+
+  if (
+    channelSelfOverride
+    && channelOverride?.channels.id === channelSelfOverride.channel_id.id
+    && channelOverride.channels.allow_device_self_set
+  ) {
+    notifyLegacyChannelShutdown(c, pgDb, {
+      orgId: appOwner.owner_org,
+      appId: app_id,
+      channel: channelOverride.channels.name,
+      pluginVersion: plugin_version,
+      source: 'updates_override',
+    })
   }
 
   // Paused channel: send nothing, every device keeps the bundle it runs.

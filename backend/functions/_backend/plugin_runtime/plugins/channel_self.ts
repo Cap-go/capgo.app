@@ -13,6 +13,7 @@ import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSel
 import { deleteChannelSelfOverride, getChannelSelfOverride, isChannelSelfStoreEnabled, setChannelSelfOverride } from '../utils/channelSelfStore.ts'
 import { parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
 import { BRES, parseBody, simpleError200, simpleRateLimit } from '../utils/hono.ts'
+import { notifyLegacyChannelShutdown } from '../utils/legacy_channel_shutdown.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersCached } from '../utils/org_email_notifications.ts'
@@ -37,34 +38,6 @@ const CHANNEL_SELF_MIN_V8 = '8.0.0'
 const PLAN_MAU_ACTIONS: Array<'mau'> = ['mau']
 /** A failed owner read must fail the replay (retried), never read as a deleted app. */
 const REPLAY_OWNER_PG_OPTIONS = { rethrowReadOnlyConnectionErrors: true }
-const LEGACY_PLUGIN_UPGRADE_EVENT = 'plugin:legacy_channel_upgrade'
-const LEGACY_PLUGIN_UPGRADE_CRON = '0 0 * * *'
-
-function notifyLegacyPluginSetChannel(
-  c: Context,
-  pgDb: ReturnType<typeof getPgExecutor>,
-  orgId: string,
-  appId: string,
-  channel: string,
-  pluginVersion: string | undefined,
-) {
-  // Current plugins store the channel on the device and do not reach this path.
-  // The daily cron keeps one org to one event per day.
-  backgroundTask(c, sendNotifToOrgMembersCached(
-    c,
-    LEGACY_PLUGIN_UPGRADE_EVENT,
-    'channel_self_rejected',
-    {
-      app_id: appId,
-      channel,
-      plugin_version: pluginVersion ?? '',
-    },
-    orgId,
-    'legacy-plugin-upgrade',
-    LEGACY_PLUGIN_UPGRADE_CRON,
-    pgDb,
-  ))
-}
 
 async function assertChannelSelfIPRateLimit(c: Context, appId: string) {
   // IP rate limit: per-minute cap (default 1000/min via RATE_LIMIT_CHANNEL_SELF_IP) to mitigate device_id spoofing
@@ -407,13 +380,26 @@ async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: De
 
     cloudlog({ requestId: c.get('requestId'), message: 'main channel set, removing override' })
     await sendStatsAndDevice(c, device, [{ action: 'setChannel' }])
-    notifyLegacyPluginSetChannel(c, pgDb, validatedAppOwner.owner_org, app_id, channel, body.plugin_version)
+    notifyLegacyChannelShutdown(c, pgDb, {
+      orgId: validatedAppOwner.owner_org,
+      appId: app_id,
+      channel,
+      pluginVersion: body.plugin_version,
+      source: 'channel_self_set',
+    })
     return c.json(BRES)
   }
   // if dataChannelOverride is same from dataChannel and exist then do nothing
   if (dataChannelOverride?.channel_id.id === dataChannel.id) {
     // already set
     cloudlog({ requestId: c.get('requestId'), message: 'channel already set' })
+    notifyLegacyChannelShutdown(c, pgDb, {
+      orgId: validatedAppOwner.owner_org,
+      appId: app_id,
+      channel,
+      pluginVersion: body.plugin_version,
+      source: 'channel_self_set',
+    })
     return c.json(BRES)
   }
 
@@ -433,7 +419,13 @@ async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: De
   }
 
   await sendStatsAndDevice(c, device, [{ action: 'setChannel' }])
-  notifyLegacyPluginSetChannel(c, pgDb, validatedAppOwner.owner_org, app_id, channel, body.plugin_version)
+  notifyLegacyChannelShutdown(c, pgDb, {
+    orgId: validatedAppOwner.owner_org,
+    appId: app_id,
+    channel,
+    pluginVersion: body.plugin_version,
+    source: 'channel_self_set',
+  })
   return c.json(BRES)
 }
 
@@ -484,6 +476,15 @@ async function put(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Dev
 
   const dataChannelOverride = await getChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
   if (dataChannelOverride?.channel_id) {
+    if (dataChannelOverride.channel_id.allow_device_self_set) {
+      notifyLegacyChannelShutdown(c, pgDb, {
+        orgId: appOwner.owner_org,
+        appId: app_id,
+        channel: dataChannelOverride.channel_id.name,
+        pluginVersion: body.plugin_version,
+        source: 'channel_self_get',
+      })
+    }
     await sendStatsAndDevice(c, device, [{ action: 'getChannel' }])
     return c.json({
       channel: dataChannelOverride.channel_id.name,
@@ -598,6 +599,14 @@ async function deleteOverride(c: Context, pgDb: ReturnType<typeof getPgExecutor>
   if (!success) {
     return simpleError200(c, 'override_not_allowed', `Cannot delete channel override`)
   }
+
+  notifyLegacyChannelShutdown(c, pgDb, {
+    orgId: validatedAppOwner.owner_org,
+    appId: app_id,
+    channel: dataChannelOverride.channel_id.name,
+    pluginVersion: body.plugin_version,
+    source: 'channel_self_delete',
+  })
 
   try {
     await sendStatsAndDevice(c, device, [{ action: 'setChannel' }])

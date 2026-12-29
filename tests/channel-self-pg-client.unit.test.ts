@@ -13,6 +13,8 @@ const getAppByIdPgMock = vi.fn()
 const queryAppOwnerPostgresMock = vi.fn()
 const getCompatibleChannelsPgMock = vi.fn()
 
+const sendNotifToOrgMembersCachedMock = vi.fn(() => Promise.resolve())
+
 ;(globalThis as any).EdgeRuntime = undefined
 
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
@@ -37,7 +39,7 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/notifications.ts', (
 }))
 
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
-  sendNotifToOrgMembersCached: vi.fn(() => Promise.resolve()),
+  sendNotifToOrgMembersCached: sendNotifToOrgMembersCachedMock,
 }))
 
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
@@ -251,6 +253,132 @@ describe('channel_self PUT database routing', () => {
     expect(deleteKv.get).not.toHaveBeenCalled()
     expect(deleteKv.put).not.toHaveBeenCalled()
     expect(deleteKv.delete).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+  })
+
+  it('notifies legacy channel shutdown on POST set, main-channel reset, and already-set', async () => {
+    const kv = createKvStore()
+    const setRes = await fetchPost('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(setRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'plugin:legacy_channel_upgrade',
+      'channel_self_rejected',
+      expect.objectContaining({
+        app_id: 'com.test.app',
+        channel: 'beta',
+        plugin_version: '7.33.0',
+        cutoff_date: '2027-03-31',
+        source: 'channel_self_set',
+      }),
+      'test-org',
+      expect.stringMatching(/^legacy-channel-shutdown:2027-03-31:/),
+      '0 0 * * *',
+      expect.anything(),
+    )
+
+    sendNotifToOrgMembersCachedMock.mockClear()
+    const alreadySetRes = await fetchPost('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(alreadySetRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'plugin:legacy_channel_upgrade',
+      'channel_self_rejected',
+      expect.objectContaining({
+        app_id: 'com.test.app',
+        channel: 'beta',
+        source: 'channel_self_set',
+      }),
+      'test-org',
+      expect.stringMatching(/^legacy-channel-shutdown:2027-03-31:/),
+      '0 0 * * *',
+      expect.anything(),
+    )
+
+    sendNotifToOrgMembersCachedMock.mockClear()
+    const { getMainChannelsPg } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
+    vi.mocked(getMainChannelsPg).mockResolvedValue([{ name: 'beta', ios: true, android: false, electron: false }] as any)
+    const resetRes = await fetchPost('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(resetRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'plugin:legacy_channel_upgrade',
+      'channel_self_rejected',
+      expect.objectContaining({
+        app_id: 'com.test.app',
+        channel: 'beta',
+        source: 'channel_self_set',
+      }),
+      'test-org',
+      expect.stringMatching(/^legacy-channel-shutdown:2027-03-31:/),
+      '0 0 * * *',
+      expect.anything(),
+    )
+  })
+
+  it('notifies legacy channel shutdown on PUT only for self-settable overrides and on DELETE', async () => {
+    const kv = createKvStore()
+    kv.values.set(channelSelfStoreKey(), JSON.stringify({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: 12,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    }))
+
+    const putRes = await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(putRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'plugin:legacy_channel_upgrade',
+      'channel_self_rejected',
+      expect.objectContaining({
+        app_id: 'com.test.app',
+        channel: 'beta-current',
+        plugin_version: '7.33.0',
+        source: 'channel_self_get',
+      }),
+      'test-org',
+      expect.stringMatching(/^legacy-channel-shutdown:2027-03-31:/),
+      '0 0 * * *',
+      expect.anything(),
+    )
+
+    sendNotifToOrgMembersCachedMock.mockClear()
+    getChannelByIdPgMock.mockResolvedValueOnce({
+      id: 12,
+      name: 'forced-private',
+      allow_device_self_set: false,
+      public: false,
+      owner_org: 'test-org',
+    })
+    const forcedPutRes = await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(forcedPutRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    sendNotifToOrgMembersCachedMock.mockClear()
+    const deleteRes = await fetchDelete('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(deleteRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'plugin:legacy_channel_upgrade',
+      'channel_self_rejected',
+      expect.objectContaining({
+        app_id: 'com.test.app',
+        channel: 'beta-current',
+        plugin_version: '7.33.0',
+        source: 'channel_self_delete',
+      }),
+      'test-org',
+      expect.stringMatching(/^legacy-channel-shutdown:2027-03-31:/),
+      '0 0 * * *',
+      expect.anything(),
+    )
+
+    sendNotifToOrgMembersCachedMock.mockClear()
+    kv.values.delete(channelSelfStoreKey())
+    const noOverridePutRes = await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })
+    expect(noOverridePutRes.status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
   })
 })
 

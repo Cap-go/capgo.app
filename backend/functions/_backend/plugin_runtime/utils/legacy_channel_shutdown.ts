@@ -1,0 +1,106 @@
+import type { Context } from 'hono'
+import type { getPgExecutor } from './pg.ts'
+import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
+import { backgroundTask } from './utils.ts'
+
+export const LEGACY_CHANNEL_UPGRADE_EVENT = 'plugin:legacy_channel_upgrade'
+export const LEGACY_CHANNEL_SHUTDOWN_DATE = '2027-03-31'
+export const LEGACY_CHANNEL_SHUTDOWN_DATE_DISPLAY = 'March 31, 2027'
+export const LEGACY_CHANNEL_SHUTDOWN_AT_MS = Date.parse('2027-04-01T00:00:00Z')
+export const LEGACY_CHANNEL_UPGRADE_COMMAND = 'npx @capgo/cli@latest channel-self upgrade'
+
+const DAY_MS = 86_400_000
+const LEGACY_CHANNEL_SHUTDOWN_CRON = '0 0 * * *'
+
+export type LegacyChannelShutdownStageId = '90d' | '60d' | '30d' | '14d' | '7d' | '2d' | 'past'
+
+export type LegacyChannelUsageSource
+  = | 'channel_self_set'
+    | 'channel_self_get'
+    | 'channel_self_delete'
+    | 'updates_override'
+
+export interface LegacyChannelShutdownStage {
+  id: LegacyChannelShutdownStageId
+  urgencyPrefix: string
+  daysRemaining: number
+  uniqId: string
+}
+
+export interface LegacyChannelShutdownInput {
+  orgId: string
+  appId: string
+  channel?: string | null
+  pluginVersion?: string | null
+  source: LegacyChannelUsageSource
+}
+
+function stageMeta(daysRemaining: number): { id: LegacyChannelShutdownStageId, urgencyPrefix: string } {
+  if (daysRemaining > 60)
+    return { id: '90d', urgencyPrefix: 'Action required' }
+  if (daysRemaining > 30)
+    return { id: '60d', urgencyPrefix: '2 months left' }
+  if (daysRemaining > 14)
+    return { id: '30d', urgencyPrefix: '1 month left' }
+  if (daysRemaining > 7)
+    return { id: '14d', urgencyPrefix: '2 weeks left' }
+  if (daysRemaining > 2)
+    return { id: '7d', urgencyPrefix: 'Final week' }
+  if (daysRemaining > 0)
+    return { id: '2d', urgencyPrefix: 'Final notice' }
+  return { id: 'past', urgencyPrefix: 'Urgent' }
+}
+
+/**
+ * Resolves the active 3-month shutdown reminder stage for the legacy
+ * server-side channel self-store. Each stage has its own claim key so an org
+ * still using the old system gets at most one escalating email per stage.
+ */
+export function resolveLegacyChannelShutdownStage(nowMs: number = Date.now()): LegacyChannelShutdownStage {
+  const remainingMs = LEGACY_CHANNEL_SHUTDOWN_AT_MS - nowMs
+  const daysRemaining = remainingMs > 0 ? Math.ceil(remainingMs / DAY_MS) : 0
+  const { id, urgencyPrefix } = stageMeta(daysRemaining)
+  return {
+    id,
+    urgencyPrefix,
+    daysRemaining,
+    uniqId: `legacy-channel-shutdown:${LEGACY_CHANNEL_SHUTDOWN_DATE}:${id}`,
+  }
+}
+
+export function buildLegacyChannelShutdownEventData(
+  input: Omit<LegacyChannelShutdownInput, 'orgId'>,
+  stage: LegacyChannelShutdownStage,
+) {
+  return {
+    app_id: input.appId,
+    channel: input.channel ?? '',
+    plugin_version: input.pluginVersion ?? '',
+    cutoff_date: LEGACY_CHANNEL_SHUTDOWN_DATE,
+    cutoff_date_display: LEGACY_CHANNEL_SHUTDOWN_DATE_DISPLAY,
+    stage: stage.id,
+    days_remaining: stage.daysRemaining,
+    urgency_prefix: stage.urgencyPrefix,
+    upgrade_command: LEGACY_CHANNEL_UPGRADE_COMMAND,
+    source: input.source,
+  }
+}
+
+export function notifyLegacyChannelShutdown(
+  c: Context,
+  pgDb: ReturnType<typeof getPgExecutor>,
+  input: LegacyChannelShutdownInput,
+  nowMs?: number,
+) {
+  const stage = resolveLegacyChannelShutdownStage(nowMs)
+  backgroundTask(c, sendNotifToOrgMembersCached(
+    c,
+    LEGACY_CHANNEL_UPGRADE_EVENT,
+    'channel_self_rejected',
+    buildLegacyChannelShutdownEventData(input, stage),
+    input.orgId,
+    stage.uniqId,
+    LEGACY_CHANNEL_SHUTDOWN_CRON,
+    pgDb,
+  ))
+}
