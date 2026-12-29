@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { buildWorker, runInWorker } from './cloudflare.ts'
+import { absoluteFileOptions, buildWorker, runInWorker } from './cloudflare.ts'
 import { readWorkerConfig, writeWranglerConfig } from './lib/cloudflare-config.ts'
 
 const MODE = 'prod_eu'
@@ -13,7 +13,7 @@ const commands = {
     buildWorker('plugin', MODE)
   },
   /** Uploads a Worker version; cf writes its ID to `output`. */
-  upload: (output: string) => runInWorker('cf', 'plugin', ['workers', 'versions', 'create', '--prebuilt', '--mode', MODE], { env: { ...process.env, WRANGLER_OUTPUT_FILE_PATH: output } }),
+  upload: (output: string) => runInWorker('cf', 'plugin', ['workers', 'versions', 'create', '--prebuilt', '--mode', MODE, ...absoluteFileOptions(process.argv.slice(2))], { env: { ...process.env, WRANGLER_OUTPUT_FILE_PATH: output } }),
   // `cf workers deployments create` only moves traffic. Wrangler also applies the
   // settings a version does not carry (logpush, observability).
   promote: (version: string, config: string) => {

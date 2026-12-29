@@ -320,7 +320,60 @@ export function buildAgentPayloadFromDiscord(
   }
 }
 
+const BOT_HUB_URL = 'https://bot-hub.capgo.app/in/generic/'
+
+async function queueHubAlert(c: Context, payload: AlertAgentPayload, secret: string): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ALERT_AGENT_WEBHOOK_TIMEOUT_MS)
+  try {
+    const body = JSON.stringify(payload)
+    // Missing request IDs must not collapse unrelated occurrences in durable storage.
+    const requestId = payload.requestId && payload.requestId !== 'unknown' ? payload.requestId : crypto.randomUUID()
+    const response = await fetch(BOT_HUB_URL, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Event-Type': 'capgo.alert',
+        'X-Hub-Signature-256': await signAlertPayload(body, secret),
+        'X-Delivery-Id': `capgo-alert:${encodeURIComponent(requestId)}:${encodeURIComponent(payload.fingerprint)}`,
+      },
+      body,
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Bot Hub alert rejected', status: response.status })
+      return false
+    }
+    const ack = await response.json<{ ok?: boolean, queued_subscribers?: unknown }>()
+    return ack.ok === true && Array.isArray(ack.queued_subscribers) && ack.queued_subscribers.includes('t3-capgo-alerts')
+  }
+  catch {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Bot Hub alert delivery unconfirmed' })
+    return false
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgentPayload): Promise<void> {
+  const secret = getEnv(c, 'BOT_HUB_INGEST_SECRET').trim()
+  if (!secret)
+    return sendDirectAlert(c, agentPayload)
+
+  const queued = queueHubAlert(c, agentPayload, secret)
+  // During rollout the signed direct path must not wait for hub ingestion.
+  if (getEnv(c, 'BOT_HUB_ALERT_PRIMARY') !== 'true') {
+    await Promise.allSettled([queued, sendDirectAlert(c, agentPayload)])
+    return
+  }
+  if (!await queued)
+    await sendDirectAlert(c, agentPayload)
+}
+
+async function sendDirectAlert(c: Context, agentPayload: AlertAgentPayload): Promise<void> {
   const agentWebhookUrl = getEnv(c, 'ALERT_AGENT_WEBHOOK_URL').trim()
   if (!agentWebhookUrl)
     return
@@ -360,8 +413,8 @@ export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgent
       await response.body?.cancel().catch(() => {})
     }
   }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Alert agent webhook error', error })
+  catch {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Alert agent webhook error' })
   }
   finally {
     clearTimeout(timeoutId)
@@ -398,7 +451,7 @@ export async function fanOutDiscordAndAgentAlert(
     })())
   }
 
-  if (options?.notifyAgent !== false && getEnv(c, 'ALERT_AGENT_WEBHOOK_URL').trim()) {
+  if (options?.notifyAgent !== false && (getEnv(c, 'ALERT_AGENT_WEBHOOK_URL').trim() || getEnv(c, 'BOT_HUB_INGEST_SECRET').trim())) {
     tasks.push(sendAlertAgentWebhook(c, buildAgentPayloadFromDiscord(c, body, options?.agentContext)))
   }
 
