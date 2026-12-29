@@ -383,6 +383,77 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       const startMinShiftSec = Math.ceil(startMinHourly!.sent / 2) * 60
       expect(Math.abs((startMinAfterRows.find(row => row.msg_id === startMinDelayed!.delayed_id)!.vt_epoch - startMinVtBefore.get(startMinDelayed!.delayed_id)!) - startMinShiftSec)).toBeLessThanOrEqual(2)
 
+      // Unread historical backfills sitting at near_tick shift around reserved near
+      // retries (+90s) AND the hourly slot instead of colliding with either.
+      await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)
+      const { rows: preStartNear } = await client.query<{ msg_id: string }>(
+        `SELECT send_batch::text AS msg_id FROM pgmq.send_batch(
+           'cron_bandwidth_zone',
+           ARRAY[
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true)),
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true))
+           ],
+           90
+         )`,
+        [addDays(today, -30)],
+      )
+      expect(preStartNear).toHaveLength(2)
+      await client.query(`UPDATE pgmq.q_cron_bandwidth_zone SET read_ct = 1`)
+
+      const { rows: [nearTickRow] } = await client.query<{ near_tick_epoch: number, delay_seconds: number }>(
+        `WITH calc AS (
+           SELECT
+             CASE
+               WHEN pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') = max_vt + INTERVAL '10 seconds'
+               THEN max_vt + INTERVAL '10 seconds'
+               ELSE pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
+             END AS near_tick
+           FROM (SELECT pg_catalog.max(vt) AS max_vt FROM pgmq.q_cron_bandwidth_zone) AS sub
+         )
+         SELECT
+           EXTRACT(EPOCH FROM near_tick)::float AS near_tick_epoch,
+           pg_catalog.floor(EXTRACT(EPOCH FROM (near_tick - pg_catalog.clock_timestamp())))::integer AS delay_seconds
+         FROM calc`,
+      )
+      const { rows: preStartBackfill } = await client.query<{ msg_id: string }>(
+        `SELECT send_batch::text AS msg_id FROM pgmq.send_batch(
+           'cron_bandwidth_zone',
+           ARRAY[
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true)),
+             pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'payload', pg_catalog.jsonb_build_object('date', $1::text, 'apps', '[]'::jsonb, 'backfill', true))
+           ],
+           $2::integer
+         )`,
+        [addDays(today, -30), nearTickRow!.delay_seconds],
+      )
+      expect(preStartBackfill).toHaveLength(2)
+
+      const { rows: preStartBeforeRows } = await client.query<{ msg_id: string, vt_epoch: number }>(
+        `SELECT msg_id::text, EXTRACT(EPOCH FROM vt)::float AS vt_epoch FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
+      )
+      const preStartVtBefore = new Map(preStartBeforeRows.map(row => [row.msg_id, row.vt_epoch]))
+
+      const { rows: [preStartHourly] } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs() AS sent')
+      expect(preStartHourly!.sent).toBeGreaterThanOrEqual(1)
+
+      const { rows: preStartAfterRows } = await client.query<{ msg_id: string, vt_epoch: number, date: string, backfill: boolean }>(
+        `SELECT msg_id::text, EXTRACT(EPOCH FROM vt)::float AS vt_epoch, message->'payload'->>'date' AS date, COALESCE((message->'payload'->>'backfill')::boolean, false) AS backfill
+         FROM pgmq.q_cron_bandwidth_zone ORDER BY msg_id`,
+      )
+      const preStartFreshToday = preStartAfterRows.find(row => row.date === today && !row.backfill)
+      expect(preStartFreshToday).toBeDefined()
+      expect(Math.abs(preStartFreshToday!.vt_epoch - (nearTickRow!.near_tick_epoch + 60))).toBeLessThanOrEqual(2)
+
+      for (const row of preStartNear) {
+        expect(preStartAfterRows.find(r => r.msg_id === row.msg_id)!.vt_epoch).toBe(preStartVtBefore.get(row.msg_id))
+      }
+      const expectedPreStartShift = (1 + Math.ceil(preStartHourly!.sent / 2)) * 60
+      for (const row of preStartBackfill) {
+        const afterVt = preStartAfterRows.find(r => r.msg_id === row.msg_id)!.vt_epoch
+        expect(afterVt).toBeGreaterThanOrEqual(preStartFreshToday!.vt_epoch + 55)
+        expect(Math.abs((afterVt - preStartVtBefore.get(row.msg_id)!) - expectedPreStartShift)).toBeLessThanOrEqual(2)
+      }
+
       // Overdue unread messages defer newly enqueued explicit backfill slots.
       await client.query(`DELETE FROM pgmq.q_cron_bandwidth_zone`)
       await client.query(

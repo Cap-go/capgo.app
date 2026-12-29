@@ -49,7 +49,11 @@ DECLARE
   v_send_start timestamp with time zone;
   v_base_minute timestamp with time zone;
   v_overdue_manual_count integer := 0;
-  v_overdue_manual_slots integer := 0;
+  v_overdue_manual_start timestamp with time zone;
+  v_overdue_manual_rem integer := 0;
+  v_tail_minute timestamp with time zone;
+  v_tail_slot_count integer := 0;
+  v_slot_offset integer := 0;
   v_max_parked_manual_vt timestamp with time zone;
   v_start_minute timestamp with time zone;
   v_has_parked_manual boolean := false;
@@ -140,9 +144,10 @@ BEGIN
   v_send_start := pg_catalog.clock_timestamp();
   v_base_minute := pg_catalog.date_trunc('minute', v_send_start + INTERVAL '10 seconds');
 
-  -- Append newly queued or promoted manual jobs after any unread manual jobs
-  -- already queued for this org so repeat requests while a refresh is still
-  -- draining do not stack slots on top of parked manual slots.
+  -- Pack newly queued or promoted manual jobs into any remaining capacity of
+  -- the org's current tail minute slot (at most v_per_minute per minute), then
+  -- spill into subsequent minute slots. This preserves append ordering without
+  -- stacking > 10 apps/min or reserving a fresh minute per 1-app repeat.
   SELECT
     pg_catalog.count(*) FILTER (WHERE q.read_ct = 0 AND q.vt <= v_send_start)::integer,
     pg_catalog.max(q.vt) FILTER (WHERE q.read_ct = 0 AND q.vt > v_send_start)
@@ -151,19 +156,38 @@ BEGIN
   WHERE q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
     AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
 
-  v_overdue_manual_slots := pg_catalog.ceil(v_overdue_manual_count / v_per_minute::double precision)::integer;
+  v_overdue_manual_start := v_base_minute + pg_catalog.make_interval(mins => v_overdue_manual_count / v_per_minute);
+  v_overdue_manual_rem := v_overdue_manual_count % v_per_minute;
 
   IF v_max_parked_manual_vt IS NOT NULL THEN
-    v_start_minute := GREATEST(
-      v_base_minute + pg_catalog.make_interval(mins => v_overdue_manual_slots),
-      pg_catalog.date_trunc('minute', v_max_parked_manual_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
-    );
+    v_tail_minute := pg_catalog.date_trunc('minute', v_max_parked_manual_vt + INTERVAL '10 seconds');
+    SELECT pg_catalog.count(*)::integer
+    INTO v_tail_slot_count
+    FROM pgmq.q_cron_stat_app q
+    WHERE q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+      AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+      AND q.read_ct = 0
+      AND q.vt > v_send_start
+      AND pg_catalog.date_trunc('minute', q.vt + INTERVAL '10 seconds') = v_tail_minute;
+
+    IF v_tail_minute > v_overdue_manual_start THEN
+      v_start_minute := v_tail_minute;
+      v_slot_offset := v_tail_slot_count;
+    ELSIF v_tail_minute = v_overdue_manual_start THEN
+      v_start_minute := v_tail_minute;
+      v_slot_offset := v_tail_slot_count + v_overdue_manual_rem;
+    ELSE
+      v_start_minute := v_overdue_manual_start;
+      v_slot_offset := v_overdue_manual_rem;
+    END IF;
     v_has_parked_manual := true;
-  ELSIF v_overdue_manual_slots > 0 THEN
-    v_start_minute := v_base_minute + pg_catalog.make_interval(mins => v_overdue_manual_slots);
+  ELSIF v_overdue_manual_count >= v_per_minute THEN
+    v_start_minute := v_overdue_manual_start;
+    v_slot_offset := v_overdue_manual_rem;
     v_has_parked_manual := true;
   ELSE
     v_start_minute := v_base_minute;
+    v_slot_offset := v_overdue_manual_count;
     v_has_parked_manual := false;
   END IF;
 
@@ -217,7 +241,7 @@ BEGIN
       WHERE c.action IS NOT NULL
     )
     SELECT
-      ((n.position - 1) / v_per_minute)::integer AS slot,
+      ((n.position - 1 + v_slot_offset) / v_per_minute)::integer AS slot,
       pg_catalog.array_agg(n.app_id ORDER BY n.app_id) FILTER (WHERE n.action = 'enqueue') AS enqueue_app_ids,
       pg_catalog.array_agg(n.app_id ORDER BY n.app_id) FILTER (WHERE n.action = 'promote') AS promote_app_ids
     FROM numbered n
@@ -661,6 +685,10 @@ DECLARE
   v_near_retry_tick timestamp with time zone;
   v_max_existing_vt timestamp with time zone;
   v_start_minute timestamp with time zone;
+  v_after_hourly_minute timestamp with time zone;
+  v_shift_cutoff timestamp with time zone;
+  v_earliest_movable_vt timestamp with time zone;
+  v_shift_minutes integer := 0;
   v_has_parked_backlog boolean := false;
   v_slot_delay_seconds integer;
   v_slot record;
@@ -838,15 +866,44 @@ BEGIN
       END IF;
 
       IF v_skip_queued AND v_slot.total_slots > 0 THEN
-        UPDATE pgmq.q_cron_bandwidth_zone q
-        SET vt = q.vt + pg_catalog.make_interval(mins => v_slot.total_slots)
+        v_after_hourly_minute := v_start_minute + pg_catalog.make_interval(mins => v_slot.total_slots);
+        IF v_near_retry_max_vt IS NOT NULL OR v_overdue_count > 0 THEN
+          v_shift_cutoff := v_send_start;
+        ELSE
+          v_shift_cutoff := v_start_minute - INTERVAL '55 seconds';
+        END IF;
+
+        SELECT pg_catalog.min(q.vt)
+        INTO v_earliest_movable_vt
+        FROM pgmq.q_cron_bandwidth_zone q
         WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
           AND (
             COALESCE((q.message->'payload'->>'backfill')::boolean, false) = true
             OR (q.message->'payload'->>'date') < v_recent_cutoff
           )
           AND q.vt > v_send_start
-          AND q.vt > v_start_minute - INTERVAL '55 seconds';
+          AND q.vt > v_shift_cutoff;
+
+        IF v_earliest_movable_vt IS NOT NULL THEN
+          -- Keep a 10-second cron-jitter buffer after the last hourly minute
+          -- so shifted backfills/retries never collide with the hourly tick.
+          v_shift_minutes := GREATEST(
+            v_slot.total_slots,
+            pg_catalog.ceil(
+              EXTRACT(EPOCH FROM ((v_after_hourly_minute - INTERVAL '50 seconds') - v_earliest_movable_vt)) / 60.0
+            )::integer
+          );
+
+          UPDATE pgmq.q_cron_bandwidth_zone q
+          SET vt = q.vt + pg_catalog.make_interval(mins => v_shift_minutes)
+          WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
+            AND (
+              COALESCE((q.message->'payload'->>'backfill')::boolean, false) = true
+              OR (q.message->'payload'->>'date') < v_recent_cutoff
+            )
+            AND q.vt > v_send_start
+            AND q.vt > v_shift_cutoff;
+        END IF;
       END IF;
     END IF;
 

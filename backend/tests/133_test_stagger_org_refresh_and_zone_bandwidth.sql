@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(24);
+SELECT plan(26);
 
 SELECT ok(
   (
@@ -273,7 +273,7 @@ SELECT ok(
 SELECT ok(
   (
     SELECT
-      EXTRACT(EPOCH FROM (q.vt - parked.max_vt)) BETWEEN 55 AND 65
+      abs(EXTRACT(EPOCH FROM (q.vt - parked.max_vt))) <= 2
       AND (EXTRACT(SECOND FROM q.vt) >= 58 OR EXTRACT(SECOND FROM q.vt) <= 2)
     FROM pgmq.q_cron_stat_app q
     JOIN test_stagger_ctx ctx
@@ -283,7 +283,7 @@ SELECT ok(
       FROM parked_manual_before
     ) AS parked
   ),
-  'request_org_chart_refresh appends newly queued apps after existing parked manual slots'
+  'request_org_chart_refresh packs newly queued apps into the existing partial tail manual slot'
 );
 
 -- Simulate all originally queued apps (app11..app25) finishing while app26
@@ -895,6 +895,156 @@ SELECT ok(
     CROSS JOIN overdue_bw_before b
   ),
   'enqueue_zone_bandwidth_jobs defers new slots behind overdue unread messages'
+);
+
+-- Bin-packing repeat manual refreshes: 2 initial apps + 20 apps added one by
+-- one pack into 3 minute slots (<= 10 per slot, <= 195s tail), not 20+ minutes.
+CREATE TEMP TABLE pack_ctx AS
+SELECT
+  '00000000-0000-4000-8000-000000000134'::uuid AS org_id,
+  '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid AS user_id,
+  'com.test.stagger134'::text AS prefix,
+  pg_catalog.clock_timestamp() AS called_at;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+SELECT org_id, user_id, 'Stagger Pack Test Org 134', 'stagger134@example.com'
+FROM pack_ctx;
+
+INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+SELECT
+  ctx.org_id,
+  ctx.prefix || '.app' || pg_catalog.lpad(gs::text, 2, '0'),
+  '',
+  'Pack App ' || gs::text,
+  ctx.user_id
+FROM pack_ctx ctx
+CROSS JOIN pg_catalog.generate_series(1, 2) AS gs;
+
+SELECT * FROM public.request_org_chart_refresh((SELECT org_id FROM pack_ctx));
+
+DO $$
+DECLARE
+  v_org_id uuid := '00000000-0000-4000-8000-000000000134'::uuid;
+  v_user_id uuid := '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid;
+  v_i integer;
+BEGIN
+  FOR v_i IN 3..22 LOOP
+    INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
+    VALUES (v_org_id, 'com.test.stagger134.app' || pg_catalog.lpad(v_i::text, 2, '0'), '', 'Pack App ' || v_i::text, v_user_id);
+    PERFORM * FROM public.request_org_chart_refresh(v_org_id);
+  END LOOP;
+END;
+$$;
+
+SELECT ok(
+  (
+    WITH org_msgs AS (
+      SELECT
+        q.vt,
+        CASE
+          WHEN q.vt <= c.called_at + INTERVAL '5 seconds' THEN pg_catalog.date_trunc('minute', c.called_at)
+          ELSE pg_catalog.date_trunc('minute', q.vt + INTERVAL '10 seconds')
+        END AS bucket
+      FROM pgmq.q_cron_stat_app q
+      JOIN pack_ctx c ON q.message->'payload'->>'orgId' = c.org_id::text
+    ),
+    buckets AS (
+      SELECT bucket, pg_catalog.count(*)::int AS cnt
+      FROM org_msgs
+      GROUP BY bucket
+    )
+    SELECT
+      (SELECT pg_catalog.count(*)::int FROM org_msgs) = 22
+      AND (SELECT EXTRACT(EPOCH FROM (pg_catalog.max(vt) - c.called_at)) <= 195 FROM org_msgs, pack_ctx c GROUP BY c.called_at)
+      AND (SELECT pg_catalog.max(cnt) <= 10 FROM buckets)
+  ),
+  'request_org_chart_refresh bin-packs 2 + 20 incremental apps into <= 10/min slots within 195s'
+);
+
+-- Unread historical backfills sitting at near_tick shift around reserved near
+-- retries (+90s) AND the hourly slot instead of colliding with either.
+DELETE FROM pgmq.q_cron_bandwidth_zone;
+
+CREATE TEMP TABLE prestart_near_ids AS
+SELECT send_batch AS msg_id
+FROM pgmq.send_batch(
+  'cron_bandwidth_zone',
+  ARRAY[
+    pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true)),
+    pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true))
+  ],
+  90
+);
+
+UPDATE pgmq.q_cron_bandwidth_zone q
+SET read_ct = 1
+FROM prestart_near_ids n
+WHERE q.msg_id = n.msg_id;
+
+CREATE TEMP TABLE prestart_near_tick AS
+SELECT
+  CASE
+    WHEN pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') = max_vt + INTERVAL '10 seconds'
+    THEN max_vt + INTERVAL '10 seconds'
+    ELSE pg_catalog.date_trunc('minute', max_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
+  END AS near_tick
+FROM (
+  SELECT pg_catalog.max(q.vt) AS max_vt
+  FROM pgmq.q_cron_bandwidth_zone q
+) AS sub;
+
+CREATE TEMP TABLE prestart_backfill_ids AS
+SELECT send_batch AS msg_id
+FROM pgmq.send_batch(
+  'cron_bandwidth_zone',
+  ARRAY[
+    pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true)),
+    pg_catalog.jsonb_build_object('function_name', 'cron_bandwidth_zone', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('date', ((pg_catalog.timezone('UTC', pg_catalog.now()))::date - 30)::text, 'apps', '[]'::jsonb, 'backfill', true))
+  ],
+  (SELECT pg_catalog.floor(EXTRACT(EPOCH FROM (near_tick - pg_catalog.clock_timestamp())))::integer FROM prestart_near_tick)
+);
+
+CREATE TEMP TABLE prestart_before AS
+SELECT q.msg_id, q.vt
+FROM pgmq.q_cron_bandwidth_zone q;
+
+CREATE TEMP TABLE prestart_hourly_sent AS
+SELECT public.enqueue_zone_bandwidth_jobs() AS sent;
+
+SELECT ok(
+  (
+    WITH today_job AS (
+      SELECT pg_catalog.min(q.vt) AS vt
+      FROM pgmq.q_cron_bandwidth_zone q
+      WHERE (q.message->'payload'->>'date') = (pg_catalog.timezone('UTC', pg_catalog.now()))::date::text
+        AND COALESCE((q.message->'payload'->>'backfill')::boolean, false) = false
+    )
+    SELECT
+      s.sent >= 1
+      AND (
+        SELECT pg_catalog.count(*)::int = 2
+        FROM pgmq.q_cron_bandwidth_zone q
+        JOIN prestart_near_ids n ON q.msg_id = n.msg_id
+        JOIN prestart_before bf ON bf.msg_id = n.msg_id
+        WHERE q.vt = bf.vt
+      )
+      AND (
+        SELECT abs(EXTRACT(EPOCH FROM (t.vt - (nt.near_tick + INTERVAL '1 minute')))) <= 2
+        FROM today_job t
+        CROSS JOIN prestart_near_tick nt
+      )
+      AND (
+        SELECT pg_catalog.count(*)::int = 2
+        FROM pgmq.q_cron_bandwidth_zone q
+        JOIN prestart_backfill_ids b ON q.msg_id = b.msg_id
+        JOIN prestart_before bf ON bf.msg_id = b.msg_id
+        CROSS JOIN today_job t
+        WHERE q.vt >= t.vt + INTERVAL '55 seconds'
+          AND abs(EXTRACT(EPOCH FROM (q.vt - bf.vt)) - ((1 + pg_catalog.ceil(s.sent / 2.0)) * 60)) <= 2
+      )
+    FROM prestart_hourly_sent s
+  ),
+  'hourly enqueue_zone_bandwidth_jobs shifts unread backfills at near_tick past both near retries and hourly slot'
 );
 
 SELECT * FROM finish();

@@ -416,4 +416,32 @@ describe('independent global usage loading', () => {
 
     expect(mocks.updateDashboard).not.toHaveBeenCalled()
   })
+
+  it('refetches the app catalog when a manual reload settles through polling', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockResolvedValueOnce({ requested_at: null })
+      .mockResolvedValueOnce({ requested_at: requestedAt })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:15:05Z',
+    })
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    // Initial auto-refresh returned no active request, so scope is stale and idle.
+    mocks.refresh.mockClear()
+    mocks.fetchApps.mockClear()
+    const reloadButton = container.querySelector<HTMLButtonElement>('button[aria-label="reload"], button[title="reload"]')
+    assert(reloadButton)
+    reloadButton.click()
+    await flush()
+
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+
+    expect(mocks.fetchApps).toHaveBeenCalledWith(true)
+  })
 })

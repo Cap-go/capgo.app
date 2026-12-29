@@ -586,7 +586,7 @@ describe('chart refresh RPCs', () => {
         [newAppId],
       )
       expect(joinedRow).toBeDefined()
-      expect(Math.abs((joinedRow!.vt_epoch - maxParkedEpoch) - 60)).toBeLessThanOrEqual(2)
+      expect(Math.abs(joinedRow!.vt_epoch - maxParkedEpoch)).toBeLessThanOrEqual(2)
       expect(joinedRow!.vt_second >= 58 || joinedRow!.vt_second <= 2).toBe(true)
 
       const { data: postJoinRepeat, error: postJoinRepeatError } = await authorizedClient.rpc('request_org_chart_refresh', {
@@ -664,6 +664,94 @@ describe('chart refresh RPCs', () => {
       await getSupabaseClient().from('apps').delete().eq('owner_org', burstOrgId)
       await getSupabaseClient().from('org_users').delete().eq('org_id', burstOrgId)
       await getSupabaseClient().from('orgs').delete().eq('id', burstOrgId)
+    }
+  })
+
+  it('request_org_chart_refresh bin-packs incremental app additions into existing tail slot capacity', async () => {
+    const packOrgId = randomUUID()
+    const prefix = `com.chart.refresh.pack.${randomUUID().slice(0, 8)}`
+    const allPackAppIds = Array.from({ length: 22 }, (_, index) => `${prefix}.app${String(index + 1).padStart(2, '0')}`)
+
+    await getSupabaseClient().from('orgs').insert({
+      created_by: USER_ID,
+      id: packOrgId,
+      management_email: USER_EMAIL,
+      name: `Chart Refresh Pack Org ${packOrgId}`,
+      updated_at: new Date().toISOString(),
+    }).throwOnError()
+    await getSupabaseClient().from('org_users').insert({
+      org_id: packOrgId,
+      user_id: USER_ID,
+      rbac_role_name: 'org_super_admin',
+    }).throwOnError()
+
+    try {
+      const [{ started_epoch: startedEpoch }] = await executeSQL<{ started_epoch: number }>(
+        `SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())::float AS started_epoch`,
+      )
+      await getSupabaseClient().from('apps').insert(
+        allPackAppIds.slice(0, 2).map(appId => ({
+          app_id: appId,
+          created_at: new Date().toISOString(),
+          icon_url: '',
+          last_version: '1.0.0',
+          name: `Pack App ${appId}`,
+          owner_org: packOrgId,
+          updated_at: new Date().toISOString(),
+          user_id: USER_ID,
+        })),
+      ).throwOnError()
+      const { error: initialError } = await authorizedClient.rpc('request_org_chart_refresh', {
+        org_id: packOrgId,
+      }).single()
+      expect(initialError).toBeNull()
+
+      for (const appId of allPackAppIds.slice(2)) {
+        await getSupabaseClient().from('apps').insert({
+          app_id: appId,
+          created_at: new Date().toISOString(),
+          icon_url: '',
+          last_version: '1.0.0',
+          name: `Pack App ${appId}`,
+          owner_org: packOrgId,
+          updated_at: new Date().toISOString(),
+          user_id: USER_ID,
+        }).throwOnError()
+        const { error: stepError } = await authorizedClient.rpc('request_org_chart_refresh', {
+          org_id: packOrgId,
+        }).single()
+        expect(stepError).toBeNull()
+      }
+
+      const queued = await executeSQL<{ vt_epoch: number, bucket: string }>(
+        `SELECT
+           EXTRACT(EPOCH FROM vt)::float AS vt_epoch,
+           CASE
+             WHEN EXTRACT(EPOCH FROM vt)::float <= $2::float + 5
+             THEN pg_catalog.date_trunc('minute', pg_catalog.to_timestamp($2::float))::text
+             ELSE pg_catalog.date_trunc('minute', vt + INTERVAL '10 seconds')::text
+           END AS bucket
+         FROM pgmq.q_cron_stat_app
+         WHERE message->'payload'->>'orgId' = $1`,
+        [packOrgId, startedEpoch],
+      )
+      expect(queued).toHaveLength(22)
+      const maxDelay = Math.max(...queued.map(row => row.vt_epoch)) - startedEpoch
+      expect(maxDelay).toBeLessThanOrEqual(195)
+      const counts = new Map<string, number>()
+      for (const row of queued)
+        counts.set(row.bucket, (counts.get(row.bucket) ?? 0) + 1)
+      for (const count of counts.values())
+        expect(count).toBeLessThanOrEqual(10)
+    }
+    finally {
+      await clearCronStatAppMessages(allPackAppIds)
+      await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE owner_org = $1`, [packOrgId])
+      await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [packOrgId])
+      await getSupabaseClient().from('audit_logs').delete().eq('org_id', packOrgId)
+      await getSupabaseClient().from('apps').delete().eq('owner_org', packOrgId)
+      await getSupabaseClient().from('org_users').delete().eq('org_id', packOrgId)
+      await getSupabaseClient().from('orgs').delete().eq('id', packOrgId)
     }
   })
 

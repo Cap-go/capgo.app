@@ -402,8 +402,8 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     }
 
     if (isCurrentScopeRefreshing.value) {
-      refreshAppCatalogAfterPoll = !auto
       startRefreshPolling()
+      refreshAppCatalogAfterPoll = !auto
       return true
     }
 
