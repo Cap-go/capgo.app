@@ -275,6 +275,7 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
 
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacApikeyPrincipal.run(tx, { rbacId: apikey.rbac_id })
       await lockRbacOrgs(txPgSession, currentBindingOrgIds)
 
       await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { pgSession: txPgSession, userId: auth.userId })
@@ -473,8 +474,8 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   const renewalScopeOrgIds = [...new Set([...currentBindingOrgIds, ...bootstrapOrgIds])]
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, renewalScopeOrgIds, 'cannot_update_apikey', { requestId })
   const touchesRenewalScope = expires_at !== undefined || regenerate
-  if (auth.authType === 'jwt' && touchesRenewalScope) {
-    await assertCanUpdateUserRolesInOrgs(c, renewalScopeOrgIds)
+  if (auth.authType === 'jwt' && touchesRenewalScope && bootstrapOrgIds.length > 0) {
+    await assertCanUpdateUserRolesInOrgs(c, bootstrapOrgIds)
   }
   // Paywall (no-op without Stripe). Never pass callerAuthorized for JWT callers here: they have
   // only proved API-key ownership, not current org/app access. Check live app-scoped bindings
@@ -527,7 +528,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   if (expires_at !== undefined || hasBindingUpdates) {
     const orgsToValidate = hasBindingUpdates
       ? [...new Set(bindings.map(binding => binding.org_id))]
-      : currentBindingOrgIds
+      : renewalScopeOrgIds
     const expiresAtForValidation = expires_at === undefined ? existingApikey.expires_at : expires_at
     await validateExpirationAgainstOrgPolicies(c, orgsToValidate, expiresAtForValidation, apiKeyManagerPrincipal(c, auth))
   }
@@ -580,8 +581,8 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
           await lockRbacOrgs(txPgSession, lockedOrgIds)
         }
 
-        if (auth.authType === 'jwt') {
-          await assertCanUpdateUserRolesInOrgs(c, renewalScopeOrgIds, { pgSession: txPgSession, userId: auth.userId! })
+        if (auth.authType === 'jwt' && bootstrapOrgIds.length > 0) {
+          await assertCanUpdateUserRolesInOrgs(c, bootstrapOrgIds, { pgSession: txPgSession, userId: auth.userId! })
         }
         else {
           const checks = renewalScopeOrgIds.map(orgId => ({ permission: 'org.manage_apikeys' as const, scope: { orgId } }))
@@ -600,8 +601,13 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
         })
         return Boolean(updated)
       }))
-      if (txResult.error || !txResult.data) {
+      if (txResult.error) {
+        if (getErrorStatus(txResult.error))
+          throw txResult.error
         updateError = txResult.error
+      }
+      else if (!txResult.data) {
+        updateError = new Error('failed_to_update_apikey')
       }
       else {
         // Manager principal: API-key callers must not use authPrincipal (anon is denied SELECT on apikeys).
@@ -617,6 +623,8 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     }
 
     if (updateError || !updatedData) {
+      if (updateError && getErrorStatus(updateError))
+        throw updateError
       throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId, supabaseError: updateError })
     }
     updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)

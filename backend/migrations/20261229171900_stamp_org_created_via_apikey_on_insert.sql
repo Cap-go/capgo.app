@@ -28,9 +28,19 @@ BEGIN
   LIMIT 1;
 
   IF api_key.id IS NULL
-    OR public.is_apikey_expired(api_key.expires_at)
     OR api_key.user_id IS DISTINCT FROM NEW.created_by
   THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM public.lock_rbac_apikey_principal(api_key.rbac_id);
+
+  SELECT ak.expires_at
+  INTO api_key.expires_at
+  FROM public.apikeys AS ak
+  WHERE ak.rbac_id = api_key.rbac_id;
+
+  IF public.is_apikey_expired(api_key.expires_at) THEN
     RETURN NEW;
   END IF;
 
