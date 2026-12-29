@@ -544,34 +544,45 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     updatedApikey = toApiKeyPublicRow(updatedData as ApiKeyPublicSelectRow)
   }
   else if (hasUpdates) {
-  // Expiry-only updates run the bootstrap binding sync trigger; lock those orgs first (same order as binding replacement).
-    const { data: updatedData, error: updateError } = expires_at !== undefined
-      ? await runServiceQuery<ApiKeyPublicSelectRow>(c, async (pgClient) => withPgTransaction(pgClient, async (tx) => {
-          const txPgSession = getPgExecutor(tx as unknown as PgClient)
-          const createdOrgRows = await listApikeyCreatedOrgIds.run(tx, { apikeyRbacId: existingApikey.rbac_id })
-          if (createdOrgRows.length) {
-            await lockRbacOrgs(txPgSession, createdOrgRows.map(row => row.id))
-          }
+    // Expiry updates fire bootstrap binding sync; lock those orgs first (same order as binding replacement).
+    let updatedData: ApiKeyPublicSelectRow | null = null
+    let updateError: unknown = null
+    if (expires_at !== undefined) {
+      const txResult = await runServiceQuery(c, async (pgClient) => withPgTransaction(pgClient, async (tx) => {
+        const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+        const createdOrgRows = await listApikeyCreatedOrgIds.run(tx, { apikeyRbacId: existingApikey.rbac_id })
+        if (createdOrgRows.length) {
+          await lockRbacOrgs(txPgSession, createdOrgRows.map(row => row.id))
+        }
 
-          const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: existingApikey.id, userId: auth.userId })
-          if (!lockedApikey) {
-            return null
-          }
+        const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: existingApikey.id, userId: auth.userId! })
+        if (!lockedApikey) {
+          return false
+        }
 
-          const updated = await updateOwnedApikeyFields.run(tx, {
-            name: updateData.name ?? null,
-            updateExpiresAt: updateData.expires_at !== undefined,
-            expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
-            apikeyId: existingApikey.id,
-            userId: auth.userId,
-          })
-          if (!updated) {
-            return null
-          }
-
-          return await getOwnedApikeyPublic.run(tx, { apikeyId: existingApikey.id, userId: auth.userId }) as ApiKeyPublicSelectRow | null
-        }))
-      : await updateOwnedApiKey<ApiKeyPublicSelectRow>(c, existingApikey.id, auth.userId, updateData)
+        const updated = await updateOwnedApikeyFields.run(tx, {
+          name: updateData.name ?? null,
+          updateExpiresAt: updateData.expires_at !== undefined,
+          expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
+          apikeyId: existingApikey.id,
+          userId: auth.userId!,
+        })
+        return Boolean(updated)
+      }))
+      if (txResult.error || !txResult.data) {
+        updateError = txResult.error
+      }
+      else {
+        const selected = await selectPublicApiKey(c, authPrincipal(c, auth), existingApikey.id, auth.userId!)
+        updatedData = selected.data
+        updateError = selected.error
+      }
+    }
+    else {
+      const result = await updateOwnedApiKey<ApiKeyPublicSelectRow>(c, existingApikey.id, auth.userId!, updateData)
+      updatedData = result.data
+      updateError = result.error
+    }
 
     if (updateError || !updatedData) {
       throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId, supabaseError: updateError })
