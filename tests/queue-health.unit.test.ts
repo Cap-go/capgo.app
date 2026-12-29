@@ -1,5 +1,7 @@
 import type { QueueHealthThresholds, QueueMetrics } from '../backend/functions/_backend/public/queue_health.ts'
-import { describe, expect, it } from 'vitest'
+import { createHmac } from 'node:crypto'
+import { Hono } from 'hono'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ARCHIVE_RECENT_WINDOW_SECONDS,
   ARCHIVE_STALE_SECONDS,
@@ -17,6 +19,12 @@ import {
   resolveNeverReadStaleSeconds,
   STUCK_READ_CT_THRESHOLD,
 } from '../backend/functions/_backend/public/queue_health.ts'
+import {
+  buildQueueHealthErrorWebhookPayload,
+  buildQueueUnhealthyWebhookPayload,
+  dispatchQueueHealthWebhook,
+  sendQueueHealthAlertWebhook,
+} from '../backend/functions/_backend/public/queue_health_webhook.ts'
 
 const thresholds: QueueHealthThresholds = {
   stuck_read_ct: STUCK_READ_CT_THRESHOLD,
@@ -175,5 +183,281 @@ describe('evaluateQueueHealth', () => {
     expect(criteria.archive_stale.unhealthy_when).toContain('ramping')
     expect(criteria.stuck_high_read_ct.threshold).toBe(STUCK_READ_CT_THRESHOLD)
     expect(criteria.stuck_high_read_ct.healthy_when).toContain('hard max retries = 5')
+  })
+})
+
+function createUnhealthyResult(queueName: string, reasons: string[], count = 2) {
+  return {
+    queue_name: queueName,
+    reasons,
+    reason_details: Object.fromEntries(reasons.map(reason => [reason, `${count} issues for ${reason}`])),
+    queue_count: count,
+    never_read_count: count,
+    never_read_stale_count: count,
+    stuck_count: 0,
+    max_read_ct: 0,
+    oldest_message_age_seconds: 400,
+    archive_count: 0,
+    archive_stale_count: 0,
+    archive_recent_count: 0,
+    expected_interval_seconds: 60,
+    never_read_stale_seconds: 300,
+  }
+}
+
+describe('queue_health_webhook', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('builds a deterministic unhealthy fingerprint independent of order and counts', () => {
+    const first = buildQueueUnhealthyWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:00.000Z',
+      requestId: 'req-1',
+      queueCount: 35,
+      maxQueueDepth: 10,
+      maxArchiveRecentCount: 0,
+      totalStuckCount: 1,
+      totalNeverReadStaleCount: 2,
+      totalArchiveStaleCount: 0,
+      unhealthy: [
+        createUnhealthyResult('cron_stat_app', ['stuck_high_read_ct', 'never_read_stale'], 2),
+        createUnhealthyResult('cron_bandwidth_zone', ['never_read_stale'], 3),
+      ],
+    })
+
+    const second = buildQueueUnhealthyWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:30.000Z',
+      requestId: 'req-2',
+      queueCount: 35,
+      maxQueueDepth: 99,
+      maxArchiveRecentCount: 0,
+      totalStuckCount: 8,
+      totalNeverReadStaleCount: 40,
+      totalArchiveStaleCount: 0,
+      unhealthy: [
+        createUnhealthyResult('cron_bandwidth_zone', ['never_read_stale'], 12),
+        createUnhealthyResult('cron_stat_app', ['never_read_stale', 'stuck_high_read_ct'], 28),
+      ],
+    })
+
+    expect(first.source).toBe('capgo_queue_health')
+    expect(first.kind).toBe('queue_unhealthy')
+    expect(first.status).toBe(503)
+    expect(first.fingerprint).toBe(second.fingerprint)
+    expect(first.unhealthyQueues.map(queue => queue.queue_name)).toEqual(['cron_bandwidth_zone', 'cron_stat_app'])
+    expect(first.unhealthyQueues[1]?.reasons).toEqual(['never_read_stale', 'stuck_high_read_ct'])
+    expect(first.summary).toContain('cron_bandwidth_zone [never_read_stale]')
+    expect(first.summary).toContain('cron_stat_app [never_read_stale, stuck_high_read_ct]')
+  })
+
+  it('caps fingerprint, summary, and queue list when many queues fail', () => {
+    const many = Array.from({ length: 25 }, (_, i) =>
+      createUnhealthyResult(`queue_${String(i).padStart(2, '0')}`, ['never_read_stale'], 1))
+    const payload = buildQueueUnhealthyWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:00.000Z',
+      requestId: 'req-many',
+      queueCount: 35,
+      maxQueueDepth: 25,
+      maxArchiveRecentCount: 0,
+      totalStuckCount: 0,
+      totalNeverReadStaleCount: 25,
+      totalArchiveStaleCount: 0,
+      unhealthy: many,
+    })
+
+    expect(payload.unhealthyCount).toBe(25)
+    expect(payload.unhealthyQueues).toHaveLength(20)
+    expect(payload.fingerprint).toContain('+15_more')
+    expect(payload.summary).toContain('...and 15 more')
+  })
+
+  it('sanitizes secrets and Drizzle params in queue_health_error payloads', () => {
+    const err = new Error('Failed query: select * from pgmq.meta\nparams: secret-token-value-12345')
+    const payload = buildQueueHealthErrorWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:00.000Z',
+      requestId: 'req-err',
+      error: err,
+    })
+
+    expect(payload.source).toBe('capgo_queue_health')
+    expect(payload.kind).toBe('queue_health_error')
+    expect(payload.status).toBe(500)
+    expect(payload.errorMessage).not.toContain('secret-token-value-12345')
+    expect(payload.errorMessage).toContain('params: [redacted]')
+    expect(payload.summary).not.toContain('secret-token-value-12345')
+    expect(payload.fingerprint).toContain('queue_health_error|capgo_api-prod|Error')
+    expect(payload.unhealthyQueues).toEqual([])
+  })
+
+  it('posts signed JSON with Bearer on HTTPS and omits Bearer on HTTP', async () => {
+    const secret = 'test-queue-health-secret-abc123'
+    const fetchMock = vi.fn().mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      void new Request(input, init)
+      return new Response(null, { status: 202 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', secret)
+
+    const payload = buildQueueUnhealthyWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:00.000Z',
+      requestId: 'req-sign',
+      queueCount: 35,
+      maxQueueDepth: 5,
+      maxArchiveRecentCount: 0,
+      totalStuckCount: 0,
+      totalNeverReadStaleCount: 1,
+      totalArchiveStaleCount: 0,
+      unhealthy: [createUnhealthyResult('cron_stat_app', ['never_read_stale'], 1)],
+    })
+
+    const app = new Hono()
+    app.get('/queue_health', async (c) => {
+      const sent = await sendQueueHealthAlertWebhook(c, payload)
+      return c.json({ sent })
+    })
+
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+    const httpsRes = await app.request('/queue_health')
+    expect(await httpsRes.json()).toEqual({ sent: true })
+    const httpsCall = fetchMock.mock.calls[0]!
+    const httpsBody = String(httpsCall[1]!.body)
+    const expectedSig = `sha256=${createHmac('sha256', secret).update(httpsBody).digest('hex')}`
+    const httpsHeaders = httpsCall[1]!.headers as Record<string, string>
+    expect(httpsHeaders['X-Capgo-Queue-Health-Signature']).toBe(expectedSig)
+    expect(httpsHeaders.Authorization).toBe(`Bearer ${secret}`)
+
+    fetchMock.mockClear()
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'http://relay.example.test/hook')
+    await app.request('/queue_health')
+    const httpHeaders = fetchMock.mock.calls[0]![1]!.headers as Record<string, string>
+    expect(httpHeaders['X-Capgo-Queue-Health-Signature']).toBe(expectedSig)
+    expect(httpHeaders.Authorization).toBeUndefined()
+
+    fetchMock.mockClear()
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', '€invalid-header')
+    await app.request('/queue_health')
+    const badHeaderSecretHeaders = fetchMock.mock.calls[0]![1]!.headers as Record<string, string>
+    expect(badHeaderSecretHeaders['X-Capgo-Queue-Health-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+    expect(badHeaderSecretHeaders.Authorization).toBeUndefined()
+  })
+
+  it('skips webhook when unset, preprod, notify=false, HEAD, or invalid URL', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const payload = buildQueueUnhealthyWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:00.000Z',
+      requestId: 'req-skip',
+      queueCount: 1,
+      maxQueueDepth: 1,
+      maxArchiveRecentCount: 0,
+      totalStuckCount: 0,
+      totalNeverReadStaleCount: 1,
+      totalArchiveStaleCount: 0,
+      unhealthy: [createUnhealthyResult('cron_stat_app', ['never_read_stale'], 1)],
+    })
+
+    const app = new Hono()
+    app.all('/queue_health', async (c) => {
+      const sent = await sendQueueHealthAlertWebhook(c, payload)
+      return c.json({ sent })
+    })
+
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', '')
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+    vi.stubEnv('ENV_NAME', 'capgo_api-preprod')
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    expect(await (await app.request('/queue_health?notify=false')).json()).toEqual({ sent: false })
+    expect((await app.request('/queue_health', { method: 'HEAD' })).status).toBe(200)
+
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'ftp://relay.example.test/hook')
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('handles non-2xx responses and network errors without throwing', async () => {
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+
+    const payload = buildQueueUnhealthyWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:00.000Z',
+      requestId: 'req-fail',
+      queueCount: 1,
+      maxQueueDepth: 1,
+      maxArchiveRecentCount: 0,
+      totalStuckCount: 0,
+      totalNeverReadStaleCount: 1,
+      totalArchiveStaleCount: 0,
+      unhealthy: [createUnhealthyResult('cron_stat_app', ['never_read_stale'], 1)],
+    })
+
+    const app = new Hono()
+    app.get('/queue_health', async (c) => {
+      const sent = await sendQueueHealthAlertWebhook(c, payload)
+      return c.json({ sent })
+    })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('bad gateway', { status: 502 })))
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+  })
+
+  it('dispatches via executionCtx.waitUntil when available and awaits otherwise', async () => {
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const payload = buildQueueUnhealthyWebhookPayload({
+      envName: 'capgo_api-prod',
+      checkedAt: '2026-12-29T18:00:00.000Z',
+      requestId: 'req-ctx',
+      queueCount: 1,
+      maxQueueDepth: 1,
+      maxArchiveRecentCount: 0,
+      totalStuckCount: 0,
+      totalNeverReadStaleCount: 1,
+      totalArchiveStaleCount: 0,
+      unhealthy: [createUnhealthyResult('cron_stat_app', ['never_read_stale'], 1)],
+    })
+
+    const waitUntil = vi.fn()
+    const app = new Hono()
+    app.get('/queue_health', async (c) => {
+      await dispatchQueueHealthWebhook(c, payload)
+      return c.json({ ok: true })
+    })
+
+    await app.request('/queue_health', {}, {}, {
+      waitUntil,
+      passThroughOnException: () => {},
+      props: {},
+    } as never)
+    expect(waitUntil).toHaveBeenCalledOnce()
+    await waitUntil.mock.calls[0]![0]
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    fetchMock.mockClear()
+    await app.request('/queue_health')
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 })

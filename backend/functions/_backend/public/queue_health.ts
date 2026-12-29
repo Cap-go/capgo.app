@@ -1,8 +1,14 @@
+import { getAlertEnvironment } from '../plugin_runtime/utils/alert_webhook.ts'
 import { honoFactory, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
 import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access.ts'
 import { checkPgmqTablesExist, listEnabledQueueCronTasks, listPgmqQueues } from './queries.generated.ts'
+import {
+  buildQueueHealthErrorWebhookPayload,
+  buildQueueUnhealthyWebhookPayload,
+  dispatchQueueHealthWebhook,
+} from './queue_health_webhook.ts'
 
 type QueueStatus = 'ok' | 'ko'
 type SqlCountValue = string | number | null
@@ -435,6 +441,7 @@ app.get('/', async (c) => {
   })
 
   const thresholds = defaultThresholds()
+  const checkedAt = new Date().toISOString()
   const pgClient = await getPgClient(c, false)
 
   try {
@@ -461,9 +468,24 @@ app.get('/', async (c) => {
     const totalNeverReadStale = queues.reduce((sum, queue) => sum + queue.never_read_stale_count, 0)
     const totalArchiveStale = queues.reduce((sum, queue) => sum + queue.archive_stale_count, 0)
 
+    if (overallStatus === 'ko') {
+      await dispatchQueueHealthWebhook(c, buildQueueUnhealthyWebhookPayload({
+        envName: getAlertEnvironment(c),
+        checkedAt,
+        requestId: c.get('requestId') ?? 'unknown',
+        queueCount: queues.length,
+        maxQueueDepth,
+        maxArchiveRecentCount: maxArchiveRecent,
+        totalStuckCount: totalStuck,
+        totalNeverReadStaleCount: totalNeverReadStale,
+        totalArchiveStaleCount: totalArchiveStale,
+        unhealthy,
+      }))
+    }
+
     return c.json({
       status: overallStatus,
-      checked_at: new Date().toISOString(),
+      checked_at: checkedAt,
       no_queues_registered: queues.length === 0,
       queue_count: queues.length,
       healthy_count: queues.length - unhealthy.length,
@@ -487,11 +509,17 @@ app.get('/', async (c) => {
   catch (error) {
     logPgError(c, 'queue_health', error)
     cloudlogErr({ requestId: c.get('requestId'), message: 'queue_health_error', error })
+    await dispatchQueueHealthWebhook(c, buildQueueHealthErrorWebhookPayload({
+      envName: getAlertEnvironment(c),
+      checkedAt,
+      requestId: c.get('requestId') ?? 'unknown',
+      error,
+    }))
     return c.json({
       status: 'ko',
       error: 'queue_health_error',
       message: 'Failed to check queue health',
-      checked_at: new Date().toISOString(),
+      checked_at: checkedAt,
       no_queues_registered: null,
       queue_count: 0,
       healthy_count: 0,
