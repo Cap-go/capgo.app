@@ -1242,6 +1242,7 @@ export type Database = {
           created_at: string
           owner_org: string
           platform: string
+          succeeded: boolean
           updated_at: string
           user_id: string
         }
@@ -1252,6 +1253,7 @@ export type Database = {
           created_at?: string
           owner_org: string
           platform: string
+          succeeded?: boolean
           updated_at?: string
           user_id: string
         }
@@ -1261,6 +1263,7 @@ export type Database = {
           created_at?: string
           owner_org?: string
           platform?: string
+          succeeded?: boolean
           updated_at?: string
           user_id?: string
         }

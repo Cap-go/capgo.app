@@ -3,6 +3,9 @@ WITH eligibility AS (
     EXISTS (
       SELECT 1 FROM public.build_requests
       WHERE app_id = :appId AND platform = :platform AND is_trial AND status IN ('succeeded', 'released', 'completed')
+    ) OR EXISTS (
+      SELECT 1 FROM public.build_trial_attempts
+      WHERE owner_org = :ownerOrg AND app_id = :appId AND platform = :platform AND succeeded
     ) AS succeeded,
     COALESCE((
       SELECT sum(attempts)::int FROM public.build_trial_attempts

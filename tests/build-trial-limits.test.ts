@@ -164,6 +164,8 @@ describe('trial build limits', () => {
     expect(await executeSQL('SELECT 1 FROM public.build_requests WHERE app_id = $1', [APP])).toEqual([])
     await resetAndSeedAppData(APP)
     expect(await requestTrial(APP, 'android')).toMatchObject({ succeeded: false, attempts: 3, id: null })
+    // Nor does the iOS trial that succeeded come back, though its request is gone.
+    expect(await requestTrial(APP, 'ios')).toMatchObject({ succeeded: true, attempts: 1, id: null })
     expect(await requestTrial(OTHER_APPS[2], 'android')).toMatchObject({ other_trial_apps: 3, id: null })
   })
 })
