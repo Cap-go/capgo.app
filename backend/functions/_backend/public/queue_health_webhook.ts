@@ -183,10 +183,12 @@ export function buildQueueHealthErrorWebhookPayload(
   }
 }
 
-function parseAllowedWebhookUrl(rawUrl: string): URL | null {
+function parseAllowedWebhookUrl(rawUrl: string, requireHttps = false): URL | null {
   try {
     const parsed = new URL(rawUrl)
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed : null
+    if (parsed.protocol === 'https:')
+      return parsed
+    return !requireHttps && parsed.protocol === 'http:' ? parsed : null
   }
   catch {
     return null
@@ -196,8 +198,8 @@ function parseAllowedWebhookUrl(rawUrl: string): URL | null {
 function isValidHttpHeaderValue(value: string): boolean {
   if (!value)
     return false
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? -1
     if (code < 0x20 || (code >= 0x7F && code <= 0x9F) || code > 0xFF)
       return false
   }
@@ -207,8 +209,8 @@ function isValidHttpHeaderValue(value: string): boolean {
 function isAsciiHeaderTokenSafe(value: string): boolean {
   if (!value)
     return false
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? -1
     if (code < 0x21 || code > 0x7E)
       return false
   }
@@ -217,10 +219,11 @@ function isAsciiHeaderTokenSafe(value: string): boolean {
 
 function sanitizeAsciiTokenPrefix(value: string, maxLength: number): string {
   let result = ''
-  const limit = Math.min(value.length, maxLength)
-  for (let i = 0; i < limit; i++) {
-    const code = value.charCodeAt(i)
-    result += code >= 0x21 && code <= 0x7E ? value[i]! : '_'
+  for (const ch of value) {
+    if (result.length >= maxLength)
+      break
+    const code = ch.codePointAt(0) ?? -1
+    result += code >= 0x21 && code <= 0x7E ? ch : '_'
   }
   return result
 }
@@ -292,7 +295,7 @@ async function sendQueueHealthToBotHub(
     return { ok: false, hubQueuedSubscriber: false }
   }
 
-  const parsedUrl = parseAllowedWebhookUrl(rawUrl)
+  const parsedUrl = parseAllowedWebhookUrl(rawUrl, true)
   if (!parsedUrl) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Queue health bot-hub ingest URL is invalid' })
     return { ok: false, hubQueuedSubscriber: false }
@@ -313,6 +316,7 @@ async function sendQueueHealthToBotHub(
       method: 'POST',
       headers,
       body: serialized,
+      redirect: 'manual',
       signal: controller.signal,
     })
 
@@ -340,8 +344,13 @@ async function sendDirectQueueHealthWebhook(
   serialized: string,
 ): Promise<boolean> {
   const rawWebhookUrl = getEnv(c, 'QUEUE_HEALTH_ALERT_WEBHOOK_URL').trim()
-  if (!rawWebhookUrl)
+  const secret = getEnv(c, 'QUEUE_HEALTH_ALERT_WEBHOOK_SECRET').trim()
+  if (!rawWebhookUrl && !secret)
     return false
+  if (!rawWebhookUrl || !secret) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Queue health alert webhook is partially configured' })
+    return false
+  }
 
   const parsedUrl = parseAllowedWebhookUrl(rawWebhookUrl)
   if (!parsedUrl) {
@@ -350,22 +359,21 @@ async function sendDirectQueueHealthWebhook(
   }
 
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), QUEUE_HEALTH_WEBHOOK_TIMEOUT_MS)
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
   try {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'X-Capgo-Queue-Health-Signature': await signQueueHealthPayload(serialized, secret),
     }
-    const secret = getEnv(c, 'QUEUE_HEALTH_ALERT_WEBHOOK_SECRET').trim()
-    if (secret) {
-      headers['X-Capgo-Queue-Health-Signature'] = await signQueueHealthPayload(serialized, secret)
-      if (parsedUrl.protocol === 'https:' && isValidHttpHeaderValue(secret))
-        headers.Authorization = `Bearer ${secret}`
-    }
+    if (parsedUrl.protocol === 'https:' && isValidHttpHeaderValue(secret))
+      headers.Authorization = `Bearer ${secret}`
 
+    timeoutId = setTimeout(() => controller.abort(), QUEUE_HEALTH_WEBHOOK_TIMEOUT_MS)
     const response = await fetch(parsedUrl.toString(), {
       method: 'POST',
       headers,
       body: serialized,
+      redirect: 'manual',
       signal: controller.signal,
     })
 

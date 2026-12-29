@@ -342,13 +342,16 @@ describe('queue_health_webhook', () => {
     const httpsBody = String(httpsCall[1]!.body)
     const expectedSig = `sha256=${createHmac('sha256', secret).update(httpsBody).digest('hex')}`
     const httpsHeaders = httpsCall[1]!.headers as Record<string, string>
+    expect(httpsCall[1]!.redirect).toBe('manual')
     expect(httpsHeaders['X-Capgo-Queue-Health-Signature']).toBe(expectedSig)
     expect(httpsHeaders.Authorization).toBe(`Bearer ${secret}`)
 
     fetchMock.mockClear()
     vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'http://relay.example.test/hook')
     await app.request('/queue_health')
-    const httpHeaders = fetchMock.mock.calls[0]![1]!.headers as Record<string, string>
+    const httpCall = fetchMock.mock.calls[0]!
+    const httpHeaders = httpCall[1]!.headers as Record<string, string>
+    expect(httpCall[1]!.redirect).toBe('manual')
     expect(httpHeaders['X-Capgo-Queue-Health-Signature']).toBe(expectedSig)
     expect(httpHeaders.Authorization).toBeUndefined()
 
@@ -361,7 +364,7 @@ describe('queue_health_webhook', () => {
     expect(badHeaderSecretHeaders.Authorization).toBeUndefined()
   })
 
-  it('skips webhook when unset, preprod, notify=false, HEAD, or invalid URL', async () => {
+  it('skips webhook when unset, partially configured, preprod, notify=false, HEAD, or invalid URL', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -386,6 +389,16 @@ describe('queue_health_webhook', () => {
 
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
     vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', '')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', '')
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+
+    // Partial direct config (URL without secret, or secret without URL) must not send unsigned requests.
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', '')
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', '')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', 'direct-secret-1234')
     expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
 
     vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
@@ -402,9 +415,10 @@ describe('queue_health_webhook', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('handles non-2xx responses and network errors without throwing', async () => {
+  it('handles non-2xx responses, redirects, and network errors without throwing', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
     vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', 'direct-secret-1234')
 
     const payload = buildQueueUnhealthyWebhookPayload({
       envName: 'capgo_api-prod',
@@ -428,6 +442,12 @@ describe('queue_health_webhook', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('bad gateway', { status: 502 })))
     expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
 
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, {
+      status: 302,
+      headers: { Location: 'https://other.example.test/hook' },
+    })))
+    expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
+
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
     expect(await (await app.request('/queue_health')).json()).toEqual({ sent: false })
   })
@@ -437,15 +457,22 @@ describe('queue_health_webhook', () => {
     try {
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
       vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+      vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', 'direct-secret-1234')
 
       let aborted = false
-      vi.stubGlobal('fetch', vi.fn((_input: string | URL | Request, init?: RequestInit) =>
-        new Promise((_resolve, reject) => {
+      let resolveDirectStarted!: () => void
+      const directStarted = new Promise<void>((resolve) => {
+        resolveDirectStarted = resolve
+      })
+      vi.stubGlobal('fetch', vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+        resolveDirectStarted()
+        return new Promise((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => {
             aborted = true
             reject(new DOMException('Aborted', 'AbortError'))
           })
-        })))
+        })
+      }))
 
       const payload = buildQueueUnhealthyWebhookPayload({
         envName: 'capgo_api-prod',
@@ -467,6 +494,7 @@ describe('queue_health_webhook', () => {
       })
 
       const requestPromise = app.request('/queue_health')
+      await directStarted
       await vi.advanceTimersByTimeAsync(5000)
       const response = await requestPromise
 
@@ -481,6 +509,7 @@ describe('queue_health_webhook', () => {
   it('dispatches via executionCtx.waitUntil when available and awaits otherwise', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
     vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', 'https://relay.example.test/hook')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', 'direct-secret-1234')
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -593,6 +622,7 @@ describe('queue_health_webhook', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
     const [url, init] = fetchMock.mock.calls[0]!
     expect(url).toBe(hubUrl)
+    expect(init!.redirect).toBe('manual')
     const body = String(init!.body)
     const expectedSig = `sha256=${createHmac('sha256', hubSecret).update(body).digest('hex')}`
     const headers = init!.headers as Record<string, string>
@@ -626,20 +656,22 @@ describe('queue_health_webhook', () => {
       expect(fetchMock.mock.calls.map(call => call[0])).toEqual([hubUrl, directUrl])
     }
 
-    // Returns true when only bot-hub is configured (no direct fallback URL).
+    // Returns true when only bot-hub is configured (no direct fallback URL or secret).
     vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', '')
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', '')
     fetchMock.mockReset()
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ ok: true, queued_subscribers: [] }), { status: 202 }))
     expect(await (await app.request('/queue_health')).json()).toEqual({ sent: true })
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 
-  it('falls back to direct webhook when bot-hub fails, aborts, is invalid, or partially configured', async () => {
+  it('falls back to direct webhook when bot-hub fails, redirects, aborts, is non-HTTPS, invalid, or partially configured', async () => {
     const hubUrl = 'https://bot-hub.example.test/in/generic/'
     const hubSecret = 'hub-ingest-secret-1234'
     const directUrl = 'https://relay.example.test/hook'
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
     vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_URL', directUrl)
+    vi.stubEnv('QUEUE_HEALTH_ALERT_WEBHOOK_SECRET', 'direct-secret-1234')
 
     const payload = buildQueueUnhealthyWebhookPayload({
       envName: 'capgo_api-prod',
@@ -668,12 +700,30 @@ describe('queue_health_webhook', () => {
     expect(await (await app.request('/queue_health')).json()).toEqual({ sent: true })
     expect(fetchMock.mock.calls.map(call => call[0])).toEqual([directUrl])
 
-    // Invalid hub URL skips hub and uses direct.
-    fetchMock.mockClear()
-    vi.stubEnv('BOT_HUB_INGEST_URL', 'ftp://bot-hub.example.test/in/generic/')
+    // Invalid and non-HTTPS hub URLs skip hub and use direct.
     vi.stubEnv('BOT_HUB_INGEST_SECRET', hubSecret)
+    for (const badHubUrl of ['ftp://bot-hub.example.test/in/generic/', 'http://bot-hub.example.test/in/generic/']) {
+      fetchMock.mockClear()
+      vi.stubEnv('BOT_HUB_INGEST_URL', badHubUrl)
+      expect(await (await app.request('/queue_health')).json()).toEqual({ sent: true })
+      expect(fetchMock.mock.calls.map(call => call[0])).toEqual([directUrl])
+    }
+
+    // Hub redirect is not followed and falls back to direct.
+    vi.stubEnv('BOT_HUB_INGEST_URL', hubUrl)
+    fetchMock.mockReset()
+    fetchMock.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      if (input === hubUrl) {
+        expect(init?.redirect).toBe('manual')
+        return new Response(JSON.stringify({ queued_subscribers: [QUEUE_HEALTH_HUB_SUBSCRIBER_NAME] }), {
+          status: 302,
+          headers: { Location: 'https://other.example.test/in/generic/' },
+        })
+      }
+      return new Response(null, { status: 202 })
+    })
     expect(await (await app.request('/queue_health')).json()).toEqual({ sent: true })
-    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([directUrl])
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([hubUrl, directUrl])
 
     // Hub 500 and 401 fall back to direct.
     vi.stubEnv('BOT_HUB_INGEST_URL', hubUrl)
