@@ -1485,7 +1485,7 @@ export declare namespace listApikeyBindingOrgIds {
 }
 
 export const listApikeyCreatedOrgIds = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT o.id::text AS id\nFROM public.orgs AS o\nWHERE o.created_via_apikey_rbac_id = :apikeyRbacId::uuid",
+  sql: "SELECT o.id::text AS id\nFROM public.orgs AS o\nWHERE o.created_via_apikey_rbac_id = :apikeyRbacId::uuid\n\n",
   params: ["apikeyRbacId"],
   cardinality: "many",
   text: "SELECT o.id::text AS id\nFROM public.orgs AS o\nWHERE o.created_via_apikey_rbac_id = $1::uuid",
