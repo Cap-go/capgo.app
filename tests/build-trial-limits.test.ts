@@ -53,7 +53,9 @@ describe('trial build limits', () => {
     expect(await requestTrial(`com.test.trial.missing.${suffix}`, 'android')).toMatchObject({ has_bundle: false, id: null })
 
     // A deleted bundle and an upload that was prepared but never completed do not count.
-    await executeSQL(`UPDATE public.app_versions SET deleted = true WHERE app_id = $1 AND name NOT IN ('builtin', 'unknown')`, [NO_BUNDLE_APP])
+    await executeSQL(`UPDATE public.app_versions SET deleted_at = now() WHERE app_id = $1 AND name NOT IN ('builtin', 'unknown')`, [NO_BUNDLE_APP])
+    expect(await requestTrial(NO_BUNDLE_APP, 'android')).toMatchObject({ has_bundle: false, id: null })
+    await executeSQL(`UPDATE public.app_versions SET deleted_at = NULL, deleted = true WHERE app_id = $1 AND name NOT IN ('builtin', 'unknown')`, [NO_BUNDLE_APP])
     await executeSQL(
       `INSERT INTO public.app_versions (app_id, name, owner_org, user_id, storage_provider, deleted)
        VALUES ($1, '9.9.9-unfinished', $2::uuid, $3::uuid, 'r2-direct', false)`,
@@ -82,14 +84,17 @@ describe('trial build limits', () => {
     // The other platform has its own trial; a success ends it.
     const ios = await requestTrial(APP, 'ios')
     expect(ios.id).toEqual(expect.any(String))
-    // A request that arrives while the success is being committed is refused too.
+    // A request that arrives before the success is committed is refused too.
     const completing = await pool.connect()
     try {
       await completing.query('BEGIN')
       await completing.query(`UPDATE public.build_requests SET status = 'succeeded' WHERE id = $1`, [ios.id])
+      // Sent before the commit, it waits for it. It read the trial as not succeeded
+      // (succeeded: false proves the earlier snapshot), and the index still refuses it.
       const overlapping = requestTrial(APP, 'ios')
+      await new Promise(resolve => setTimeout(resolve, 200))
       await completing.query('COMMIT')
-      expect(await overlapping).toMatchObject({ id: null })
+      expect(await overlapping).toMatchObject({ succeeded: false, id: null })
     }
     finally {
       completing.release()

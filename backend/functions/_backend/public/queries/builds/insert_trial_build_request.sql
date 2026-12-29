@@ -2,7 +2,8 @@ WITH eligibility AS (
   SELECT
     EXISTS (
       SELECT 1 FROM public.app_versions
-      WHERE app_id = :appId AND deleted = false AND storage_provider IS DISTINCT FROM 'r2-direct'
+      WHERE app_id = :appId AND deleted = false AND deleted_at IS NULL
+        AND storage_provider IS DISTINCT FROM 'r2-direct'
         AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
     ) AS has_bundle,
     EXISTS (
