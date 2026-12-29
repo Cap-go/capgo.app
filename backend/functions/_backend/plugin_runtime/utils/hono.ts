@@ -139,6 +139,11 @@ function getConfiguredCorsAllowedOrigins(c: Context) {
 }
 
 export function getAllowedCorsOrigin(origin: string, c: Context) {
+  // Hono passes '' when there is no Origin header (devices, CLI): nothing can match,
+  // and each failing URL parse below throws.
+  if (!origin)
+    return null
+
   const nativeOrigin = normalizeNativeOrigin(origin)
   if (nativeOrigin)
     return nativeOrigin
