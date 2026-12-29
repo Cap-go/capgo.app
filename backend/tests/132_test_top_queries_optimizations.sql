@@ -121,9 +121,14 @@ SELECT ok(
   AND EXISTS (
     SELECT 1 FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-    WHERE c.relname = 'idx_channel_devices_app_normalized_device_id' AND i.indisvalid
+    WHERE c.relname = 'idx_channel_devices_normalized_device_id_app' AND i.indisvalid
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'idx_channel_devices_app_normalized_device_id'
   ),
-  'all five optimization indexes exist and are valid on fresh/small DBs'
+  'all five optimization indexes exist and are valid on fresh/small DBs (old channel_devices index dropped)'
 );
 
 -- 6. delta_gc_unreferenced_paths and batched delta_gc_claim_unsettled behavior.
