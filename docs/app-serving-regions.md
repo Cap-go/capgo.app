@@ -279,7 +279,7 @@ subrequest, and no receipt is signed per request.
   overwrites nothing. In enforcing builds, cached on-prem and plan-upgrade
   answers at the same key also carry the app's main tag, so a publication
   evicts them before a deselected region could be served one. A worker 503 carrying `X-Serving-Policy: unavailable` is
-  returned as is and does not open the circuit for that worker. Until a data
+  returned as is. Until a data
   center has learned a restricted policy, its synthetic `/stats` answers
   (`{"status":"ok"}`) deliver nothing, and their Logpush replay is enforced
   with the recorded `EdgeColoCode`; the sampled `/stats` and every other

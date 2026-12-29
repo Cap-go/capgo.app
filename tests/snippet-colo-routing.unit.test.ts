@@ -90,7 +90,7 @@ describe('servingRegionIngress packed colo map', () => {
   })
 })
 
-describe('snippet unknown-colo geographic routing fallback', () => {
+describe('snippet single-EU pass-through routing', () => {
   beforeEach(() => {
     vi.stubGlobal('caches', { default: memoryCache() })
   })
@@ -99,65 +99,32 @@ describe('snippet unknown-colo geographic routing fallback', () => {
     vi.unstubAllGlobals()
   })
 
-  it.each([
-    ['Tokyo area', { colo: 'NEW', latitude: '35.68', longitude: '139.65' }, 'https://plugin.jp.capgo.app/updates'],
-    ['Sydney area', { colo: 'NEW', latitude: '-33.86', longitude: '151.21' }, 'https://plugin.oc.capgo.app/updates'],
-    ['Across antimeridian (Samoa -> Oceania)', { colo: 'NEW', latitude: '-13.83', longitude: '-171.76' }, 'https://plugin.oc.capgo.app/updates'],
-    ['US West Coast -> NA', { colo: 'NEW', latitude: '37.77', longitude: '-122.42' }, 'https://plugin.na.capgo.app/updates'],
-    ['Buenos Aires -> SA', { colo: 'NEW', latitude: '-34.60', longitude: '-58.38' }, 'https://plugin.sa.capgo.app/updates'],
-    ['Bengaluru -> AS_INDIA', { colo: 'NEW', latitude: '12.97', longitude: '77.59' }, 'https://plugin.as.capgo.app/updates'],
-    ['Singapore -> HK', { colo: 'NEW', latitude: '1.35', longitude: '103.82' }, 'https://plugin.hk.capgo.app/updates'],
-    ['Cape Town -> AF', { colo: 'NEW', latitude: '-33.92', longitude: '18.42' }, 'https://plugin.af.capgo.app/updates'],
-    ['Dubai -> ME', { colo: 'NEW', latitude: '25.20', longitude: '55.27' }, 'https://plugin.me.capgo.app/updates'],
-    ['Paris -> EU', { colo: 'NEW', latitude: '48.85', longitude: '2.35' }, 'https://plugin.eu.capgo.app/updates'],
-  ])('routes unknown colo by nearest hub coordinates (%s)', async (_label, cf, expectedUrl) => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
-    vi.stubGlobal('fetch', fetcher)
-    const response = await snippet.fetch(makeSnippetRequest(cf))
-    expect(response.status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([expectedUrl])
-  })
-
-  it.each([
-    ['NA', 'https://plugin.na.capgo.app/updates'],
-    ['SA', 'https://plugin.sa.capgo.app/updates'],
-    ['OC', 'https://plugin.oc.capgo.app/updates'],
-    ['AF', 'https://plugin.af.capgo.app/updates'],
-    ['AS', 'https://plugin.as.capgo.app/updates'],
-    ['EU', 'https://plugin.eu.capgo.app/updates'],
-    ['T1', 'https://plugin.eu.capgo.app/updates'],
-    ['AN', 'https://plugin.eu.capgo.app/updates'],
-  ])('falls back to cf.continent=%s when coordinates are missing or invalid', async (continent, expectedUrl) => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
-    vi.stubGlobal('fetch', fetcher)
-    const response = await snippet.fetch(makeSnippetRequest({ colo: 'NEW', latitude: '', longitude: '', continent }))
-    expect(response.status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([expectedUrl])
-  })
-
-  it('ignores Null Island (0, 0) and out-of-range coordinates and uses continent or EU default', async () => {
+  it('forwards unrestricted cache misses directly to the request URL with the forward header', async () => {
     const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
     vi.stubGlobal('fetch', fetcher)
 
-    await snippet.fetch(makeSnippetRequest({ colo: 'NEW', latitude: '0', longitude: '0', continent: 'NA' }))
-    await snippet.fetch(makeSnippetRequest({ colo: 'NEW', latitude: '999', longitude: '0' }))
-    await snippet.fetch(makeSnippetRequest({ colo: 'NEW' }))
+    for (const cf of [
+      { colo: 'NRT', latitude: '35.68', longitude: '139.65' },
+      { colo: 'SYD', latitude: '-33.86', longitude: '151.21' },
+      { colo: 'NEW', latitude: '', longitude: '', continent: 'NA' },
+      { colo: 'NEW' },
+      { colo: 'CDG', continent: 'EU' },
+    ]) {
+      const response = await snippet.fetch(makeSnippetRequest(cf))
+      expect(response.status).toBe(200)
+    }
 
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
-      'https://plugin.na.capgo.app/updates',
-      'https://plugin.eu.capgo.app/updates',
-      'https://plugin.eu.capgo.app/updates',
+    expect(fetcher.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual([
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
     ])
-  })
-
-  it('prefers the exact COLO_REGIONS mapping over cf coordinates for known colos', async () => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
-    vi.stubGlobal('fetch', fetcher)
-
-    // Known EU colo (CDG) with Tokyo client coordinates (e.g. VPN) still routes to EU.
-    const response = await snippet.fetch(makeSnippetRequest({ colo: 'CDG', latitude: '35.68', longitude: '139.65', continent: 'AS' }))
-    expect(response.status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
+    for (const [input, init] of fetcher.mock.calls) {
+      const headers = input instanceof Request ? input.headers : new Headers(init?.headers)
+      expect(headers.get('x-capgo-snippet-forward')).toBe('1')
+    }
   })
 })
 
@@ -175,7 +142,7 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
     vi.unstubAllGlobals()
   })
 
-  it('stays under the 32 KiB limit, fails closed for unknown colos, and preserves restricted fallback order', async () => {
+  it('stays under the 32 KiB limit, fails closed for unknown colos, and forwards allowed requests directly', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'capgo-snippet-epoch-'))
     try {
       builtCode = execFileSync('bun', ['--eval', `
@@ -208,7 +175,7 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
 
       const firstRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
       expect(firstRes.status).toBe(200)
-      expect(learnFetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
+      expect(learnFetcher.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual(['https://plugin.capgo.app/updates'])
 
       // 2. Unknown colo must still fail closed (403, zero worker fetches), even with EU coordinates.
       const blockedFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
@@ -226,32 +193,17 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
       expect(await disallowedRes.json()).toMatchObject({ error: 'serving_region_blocked' })
       expect(blockedFetcher).not.toHaveBeenCalled()
 
-      // 3. Allowed CDG request still forwards to EU.
+      // 3. Allowed CDG request still forwards once to the request URL.
       const allowedRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
       expect(allowedRes.status).toBe(200)
-      expect(blockedFetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
+      expect(blockedFetcher.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual(['https://plugin.capgo.app/updates'])
 
-      // 4. Restricted fallback priority preserves historical WORKER_URL order (eu -> af -> me, not eu -> hk -> af).
-      const multiLearnFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ status: 'ok' }), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Serving-Regions': 'HK,ME,AF,EU',
-          'X-Serving-Policy-Generation': '1',
-        },
-      }))
-      vi.stubGlobal('fetch', multiLearnFetcher)
-      const learnMulti = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.order'))
-      expect(learnMulti.status).toBe(200)
-
-      const failingFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('down', { status: 500 }))
+      // 4. Upstream 5xx is returned as-is without retries or circuit breakers.
+      const failingFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('down', { status: 502 }))
       vi.stubGlobal('fetch', failingFetcher)
-      const fallbackRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.order'))
-      expect(fallbackRes.status).toBe(503)
-      expect(failingFetcher.mock.calls.map(([url]) => String(url))).toEqual([
-        'https://plugin.eu.capgo.app/updates',
-        'https://plugin.af.capgo.app/updates',
-      ])
+      const failRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
+      expect(failRes.status).toBe(502)
+      expect(failingFetcher).toHaveBeenCalledTimes(1)
     }
     finally {
       rmSync(tempDir, { recursive: true, force: true })

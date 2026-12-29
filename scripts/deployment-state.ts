@@ -2,15 +2,30 @@ import { z } from 'zod'
 
 export const pluginRegions = [
   { region: 'eu', region_label: 'Europe (EU)', cf_target: 'plugin_eu' },
-  { region: 'as', region_label: 'Asia (AS)', cf_target: 'plugin_as' },
-  { region: 'us', region_label: 'United States (US)', cf_target: 'plugin_na' },
-  { region: 'sa', region_label: 'South America (SA)', cf_target: 'plugin_sa' },
-  { region: 'oc', region_label: 'Oceania (OC)', cf_target: 'plugin_oc' },
-  { region: 'af', region_label: 'Africa (AF)', cf_target: 'plugin_af' },
-  { region: 'me', region_label: 'Middle East (ME)', cf_target: 'plugin_me' },
-  { region: 'hk', region_label: 'Hong Kong (HK)', cf_target: 'plugin_hk' },
-  { region: 'jp', region_label: 'Japan (JP)', cf_target: 'plugin_jp' },
 ] as const
+
+export const retiredDeploymentKeys = new Set([
+  'plugins_as',
+  'plugins_us',
+  'plugins_sa',
+  'plugins_oc',
+  'plugins_af',
+  'plugins_me',
+  'plugins_hk',
+  'plugins_jp',
+])
+
+export function pruneRetiredDeploymentKeys(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    return raw
+  const record = raw as Record<string, unknown>
+  if (!record.entries || typeof record.entries !== 'object' || Array.isArray(record.entries))
+    return raw
+  const entries = Object.fromEntries(
+    Object.entries(record.entries as Record<string, unknown>).filter(([key]) => !retiredDeploymentKeys.has(key)),
+  )
+  return { ...record, entries }
+}
 export const evidenceSchema = z.object({
   tag: z.string().regex(/^capgo-\d+\.\d+\.\d+$/),
   sha: z.string().regex(/^[a-f0-9]{40}$/),

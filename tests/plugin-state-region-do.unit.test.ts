@@ -916,8 +916,8 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     }
   })
 
-  it('binds PluginStateRegion on non-EU prod regions, preprod, and local while omitting prod_eu and selfhost', async () => {
-    const doEnabledModes = ['prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'local'] as const
+  it('binds PluginStateRegion on preprod and local while omitting prod_eu and selfhost', async () => {
+    const doEnabledModes = ['preprod', 'local'] as const
     const doOmittedModes = ['prod_eu', 'selfhost'] as const
 
     for (const mode of doEnabledModes) {

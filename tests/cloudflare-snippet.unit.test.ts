@@ -219,7 +219,7 @@ describe('cloudflare snippet edge answers per KV cohort', () => {
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
 
     // On /stats, partial-KV skips the 2nd lookup so unanswerable events (e.g. `set`)
-    // retain 2-worker failover and answerable events hit via the fill-free 1-lookup path.
+    // forward once within 3 subrequests and answerable events hit via the fill-free 1-lookup path.
     // Use action: 'set' on the teaching calls so entry.miss sampling never bypasses the worker.
     const dbStatsFill = fillHeader({ ks: 5000, e: 'stats', actions: ['install'] })
     const kvStatsFill = fillHeader({ v: 4, kv: true, ks: 5000, e: 'stats', actions: ['install'], tags: 'capgo-updates-com.edge.app,capgo-plugin-state-com.edge.app' })
@@ -227,31 +227,27 @@ describe('cloudflare snippet edge answers per KV cohort', () => {
     await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: DB_DEVICE, action: 'set' })))
     cache.match.mockClear()
     cache.put.mockClear()
-    const statsFailoverFetch = vi.fn(async (url: unknown) => {
-      if (new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
-        return new Response('upstream error', { status: 502 })
-      return new Response(JSON.stringify(NO_NEW_BODY), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': kvStatsFill, 'X-Plugin-State': 'kv' },
-      })
-    })
-    installFetch(statsFailoverFetch)
-    const kvStatsFailover = await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE, action: 'set' })))
-    expect(kvStatsFailover.status).toBe(200)
-    expect(statsFailoverFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
+    const statsDirectFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(NO_NEW_BODY), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': kvStatsFill, 'X-Plugin-State': 'kv' },
+    }))
+    installFetch(statsDirectFetch)
+    const kvStatsPass = await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE, action: 'set' })))
+    expect(kvStatsPass.status).toBe(200)
+    expect(statsDirectFetch.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual(['https://plugin.capgo.app/stats'])
     expect(cache.match).toHaveBeenCalledTimes(1)
-    expect(subrequests(cache, statsFailoverFetch)).toBeLessThanOrEqual(3)
+    expect(subrequests(cache, statsDirectFetch)).toBeLessThanOrEqual(3)
     expect([...cache.store.keys()].some(key => key.includes('/edge-v4-kv/') && key.includes('/stats/'))).toBe(false)
 
     cache.match.mockClear()
     cache.put.mockClear()
-    statsFailoverFetch.mockClear()
+    statsDirectFetch.mockClear()
     const kvStatsHit = await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE_2, action: 'ping' })))
     expect(kvStatsHit.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(statsFailoverFetch).not.toHaveBeenCalled()
+    expect(statsDirectFetch).not.toHaveBeenCalled()
     expect(cache.match).toHaveBeenCalledTimes(1)
     expect(cache.put).not.toHaveBeenCalled()
-    expect(subrequests(cache, statsFailoverFetch)).toBeLessThanOrEqual(3)
+    expect(subrequests(cache, statsDirectFetch)).toBeLessThanOrEqual(3)
   })
 
   it('refuses a KV canary response that carries a database fill', async () => {
@@ -416,8 +412,8 @@ describe('cloudflare snippet edge answers', () => {
   })
 
   it('answers /stats batches once learned, keeping installs and failures live', async () => {
-    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
-      const events = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as unknown[]
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const events = (input instanceof Request ? await input.clone().json() : JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))) as unknown[]
       return new Response(JSON.stringify({ status: 'ok', results: events.map((_, index) => ({ status: 'ok', index })) }), {
         status: 200,
         headers: { 'X-Capgo-Edge-Fill': statsFill },
@@ -635,8 +631,8 @@ describe('cloudflare snippet edge answers', () => {
   })
 
   it('sends /stats to the worker when the stat header would be cut by Logpush', async () => {
-    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
-      const events = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as unknown[]
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const events = (input instanceof Request ? await input.clone().json() : JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))) as unknown[]
       return new Response(JSON.stringify({ status: 'ok', results: events.map((_, index) => ({ status: 'ok', index })) }), {
         status: 200,
         headers: { 'X-Capgo-Edge-Fill': statsFill },
@@ -653,33 +649,28 @@ describe('cloudflare snippet edge answers', () => {
     expect(response.headers.get('X-Capgo-Edge-Stat')).toBeNull()
   })
 
-  it('keeps every path within the 3 subrequest snippet budget', async () => {
-    let failPrimary = true
-    const fetchMock = vi.fn(async (url: unknown) => {
-      if (failPrimary && new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
-        return new Response('upstream error', { status: 502 })
-      return new Response(JSON.stringify(NO_NEW_BODY), { status: 200, headers: { 'X-Capgo-Edge-Fill': updatesFill } })
-    })
-    installFetch( fetchMock)
+  it('keeps every path within the 3 subrequest snippet budget and passes 5xx through', async () => {
+    const fetch502 = vi.fn(async () => new Response('upstream error', { status: 502 }))
+    installFetch(fetch502)
 
-    const response = await snippet.fetch(buildRequest('/updates', updatesBody()))
-    expect(response.status).toBe(200)
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-    // The answer seen after a failed worker is served but not learned.
+    const failed = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(failed.status).toBe(502)
+    expect(fetch502).toHaveBeenCalledTimes(1)
+    expect(subrequests(cache, fetch502)).toBeLessThanOrEqual(3)
     expect([...cache.store.keys()].some(key => key.includes('/edge-v4/'))).toBe(false)
 
-    failPrimary = false
+    const fetchOk = vi.fn(async () => new Response(JSON.stringify(NO_NEW_BODY), { status: 200, headers: { 'X-Capgo-Edge-Fill': updatesFill } }))
+    installFetch(fetchOk)
     cache.match.mockClear()
     cache.put.mockClear()
-    cache.delete.mockClear()
-    fetchMock.mockClear()
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
+    const ok = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
+    expect(ok.status).toBe(200)
+    expect(subrequests(cache, fetchOk)).toBeLessThanOrEqual(3)
   })
 
   it('never brings back an answer a purge removed when another channel refills', async () => {
-    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
-      const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = (input instanceof Request ? await input.clone().json() : JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))) as { defaultChannel?: string }
       return noNewWithFill(body.defaultChannel === 'beta' ? fillHeader({ e: 'updates', n: '9.9.9', k: null, cs: true }) : updatesFill)
     })
     installFetch( fetchMock)
@@ -738,45 +729,27 @@ describe('cloudflare snippet edge answers', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('returns the IP-limit 429 cleanly after a worker failure within 3 subrequests and caches on direct response', async () => {
+  it('persists the IP-limit marker on slot #3 immediately and honors it across isolates', async () => {
     const resetAt = Math.floor(Date.now() / 1000) + 600
     let limited = false
-    let failPrimary = true
-    const fetchMock = vi.fn(async (url: unknown) => {
+    const fetchMock = vi.fn(async () => {
       if (!limited)
         return noNewWithFill()
-      if (failPrimary && new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
-        return new Response('upstream error', { status: 502 })
       return new Response(JSON.stringify({ error: 'on_premise_app' }), { status: 429, headers: { 'Cache-Control': 'private, no-store', 'X-Capgo-Edge-Ip-Limit': String(resetAt) } })
     })
-    installFetch( fetchMock)
+    installFetch(fetchMock)
     await snippet.fetch(buildRequest('/updates', updatesBody()))
 
     limited = true
     cache.match.mockClear()
     cache.put.mockClear()
-    cache.delete.mockClear()
     fetchMock.mockClear()
-    const failedOver = await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '0.0.1' })))
-    expect(failedOver.status).toBe(429)
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-    expect(cache.put).not.toHaveBeenCalled()
-
-    // Immediately send a matching /updates request from the same IP while primary is still down:
-    // the in-isolate IP limit prevents serving the cached edge answer, the in-isolate circuit
-    // skips the unhealthy primary, and the spare subrequest persists the marker to Cache API.
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const matchingAfterFailover = await snippet.fetch(buildRequest('/updates', updatesBody()))
-    expect(matchingAfterFailover.status).toBe(429)
-    expect(matchingAfterFailover.headers.get('X-Capgo-Edge')).toBeNull()
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.na.capgo.app'])
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
+    const limitedRes = await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '0.0.1' })))
+    expect(limitedRes.status).toBe(429)
+    expect(subrequests(cache, fetchMock)).toBe(3)
     expect([...cache.store.keys()].some(key => key.includes('/edge-ip-limit-v1/'))).toBe(true)
 
-    // A second isolate sharing cache.store (empty in-isolate WeakMap state) honors the persisted marker.
-    failPrimary = false
+    // A second isolate sharing cache.store (empty in-isolate WeakMap state) honors the persisted marker immediately.
     const keyOf = (key: RequestInfo | URL) => key instanceof Request ? key.url : new URL(String(key)).href
     const secondIsolateCache = {
       store: cache.store,
@@ -793,158 +766,6 @@ describe('cloudflare snippet edge answers', () => {
     expect(fromSecondIsolate.headers.get('X-Capgo-Edge')).toBeNull()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(subrequests(secondIsolateCache, fetchMock)).toBeLessThanOrEqual(3)
-  })
-
-  it('fails over within 3 subrequests and reaches the third worker when no edge entry is read', async () => {
-    // Cacheable request: app entry (1) + primary 502 (2) + secondary 502 (3) -> 503 cleanly.
-    const allFail = vi.fn(async (_url: unknown) => new Response('upstream error', { status: 500 }))
-    installFetch(allFail)
-    const cacheableFail = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))
-    expect(cacheableFail.status).toBe(503)
-    expect(allFail.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.hk.capgo.app', 'https://plugin.jp.capgo.app'])
-    expect(subrequests(cache, allFail)).toBeLessThanOrEqual(3)
-
-    // Non-cacheable request on a cold isolate (defaultChannel too long -> edgeKey is null): reaches the third worker in 3 subrequests.
-    cache = buildCache()
-    vi.stubGlobal('caches', { default: cache })
-    const thirdOk = vi.fn(async (url: unknown) => new URL(String(url)).origin === 'https://plugin.as.capgo.app'
-      ? noNewWithFill()
-      : new Response('upstream error', { status: 500 }))
-    installFetch(thirdOk)
-    const response = await snippet.fetch(buildRequest('/updates', updatesBody({ defaultChannel: 'x'.repeat(200) }), {}, { colo: 'HKG' }))
-    expect(response.status).toBe(200)
-    expect(thirdOk.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.hk.capgo.app', 'https://plugin.jp.capgo.app', 'https://plugin.as.capgo.app'])
-    expect(subrequests(cache, thirdOk)).toBeLessThanOrEqual(3)
-  })
-
-  it('skips an unhealthy primary on subsequent cacheable requests via the in-isolate circuit breaker and probes again after reset', async () => {
-    let euHealthy = false
-    const fetchMock = vi.fn(async (url: unknown) => {
-      if (!euHealthy && new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
-        return new Response('upstream error', { status: 502 })
-      return noNewWithFill()
-    })
-    installFetch(fetchMock)
-
-    const first = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
-    expect(first.status).toBe(200)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const second = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
-    expect(second.status).toBe(200)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.na.capgo.app'])
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(2)
-
-    vi.advanceTimersByTime(5 * 60 * 1000)
-    euHealthy = true
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const third = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
-    expect(third.status).toBe(200)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app'])
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-  })
-
-  it('probes skipped workers with timeout when all circuits open (no cross-app 503 blackout) and returns 503 instead of un-timed original host', async () => {
-    // App-specific 500 opens both local circuits, but a healthy app must recover before the 5-minute reset.
-    const originCalls: string[] = []
-    const fetchMock = vi.fn(async (input: Request | string, init?: RequestInit) => {
-      if (input instanceof Request)
-        throw new Error('Unexpected un-timed original-host fallback')
-      const origin = new URL(String(input)).origin
-      originCalls.push(origin)
-      const reqBody = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))
-      if (reqBody.app_id === 'com.poison.app')
-        return new Response('upstream error', { status: 500 })
-      return noNewWithFill()
-    })
-    installFetch(fetchMock)
-
-    const poison = await snippet.fetch(buildRequest('/updates', updatesBody({ app_id: 'com.poison.app' }), {}, { colo: 'CDG' }))
-    expect(poison.status).toBe(503)
-    expect(originCalls).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
-
-    vi.advanceTimersByTime(1000)
-    originCalls.length = 0
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const healthy = await snippet.fetch(buildRequest('/updates', updatesBody({ app_id: 'com.healthy.app' }), {}, { colo: 'CDG' }))
-    expect(healthy.status).toBe(200)
-    expect(originCalls).toEqual(['https://plugin.eu.capgo.app'])
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-
-    // True dual-region outage: probes both workers within 3 subrequests, returns 503, never hits original host.
-    cache = buildCache()
-    vi.stubGlobal('caches', { default: cache })
-    let sawOriginalRequest = false
-    const allDown = vi.fn(async (input: Request | string) => {
-      if (input instanceof Request)
-        sawOriginalRequest = true
-      return new Response('upstream error', { status: 502 })
-    })
-    installFetch(allDown)
-
-    const firstOutage = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
-    expect(firstOutage.status).toBe(503)
-    expect(sawOriginalRequest).toBe(false)
-
-    vi.advanceTimersByTime(1000)
-    cache.match.mockClear()
-    cache.put.mockClear()
-    allDown.mockClear()
-    const secondOutage = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'CDG' }))
-    expect(secondOutage.status).toBe(503)
-    expect(secondOutage.headers.get('Retry-After')).toBe('30')
-    expect(allDown.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
-    expect(sawOriginalRequest).toBe(false)
-    expect(subrequests(cache, allDown)).toBeLessThanOrEqual(3)
-  })
-
-  it('rotates probes oldest-open-first so a healthy third worker recovers in 3-candidate zones', async () => {
-    let asHealthy = false
-    const fetchMock = vi.fn(async (input: Request | string) => {
-      if (input instanceof Request)
-        throw new Error('Unexpected un-timed original-host fallback')
-      const origin = new URL(String(input)).origin
-      if (origin === 'https://plugin.as.capgo.app' && asHealthy)
-        return noNewWithFill()
-      return new Response('upstream error', { status: 502 })
-    })
-    installFetch(fetchMock)
-
-    // Request 1: hk (seq 1) and jp (seq 2) fail.
-    expect((await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))).status).toBe(503)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.hk.capgo.app', 'https://plugin.jp.capgo.app'])
-
-    // Request 2: hk & jp skipped; as returns transient 502 (seq 3); oldest hk probed (seq 4).
-    fetchMock.mockClear()
-    expect((await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))).status).toBe(503)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.as.capgo.app', 'https://plugin.hk.capgo.app'])
-
-    // Request 3: as recovers; oldest jp (seq 2 -> 5) probed, then next-oldest as (seq 3 < 4) returns 200 and clears circuit.
-    asHealthy = true
-    vi.advanceTimersByTime(1000)
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const recovered = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))
-    expect(recovered.status).toBe(200)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.jp.capgo.app', 'https://plugin.as.capgo.app'])
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-
-    // Request 4: as stays clear and answers directly.
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    expect((await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { colo: 'HKG' }))).status).toBe(200)
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual(['https://plugin.as.capgo.app'])
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(2)
   })
 
   it('answers only the paths Logpush ships', async () => {
@@ -1126,14 +947,14 @@ describe('cloudflare snippet edge answers', () => {
     const strategyFill = (fill: Record<string, unknown> = {}) => fillHeader({ e: 'updates', n: '1.2.3', k: null, cs: true, sb: true, ...fill })
     /** A device on an older bundle and store build than the channel's bundle requires. */
     const oldNative = (overrides: Record<string, unknown> = {}) => updatesBody({ version_name: '1.2.0', version_build: OLD_NATIVE, ...overrides })
-    const sentBody = (init: RequestInit | undefined) => JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))
+    const sentBody = async (input: RequestInfo | URL, init: RequestInit | undefined) => (input instanceof Request ? await input.clone().json() : JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))) as Record<string, any>
     /**
      * The worker: up to date (with its fill) on the channel's bundle 1.2.3,
      * else the metadata block, taught for the request's own values unless
      * `fill` gives another header.
      */
-    const strategyWorker = (fill?: (body: Record<string, any>) => string, upToDateFill = strategyFill()) => vi.fn(async (_input: unknown, init?: RequestInit) => {
-      const body = sentBody(init)
+    const strategyWorker = (fill?: (body: Record<string, any>) => string, upToDateFill = strategyFill()) => vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = await sentBody(input, init)
       if (body.version_name === '1.2.3')
         return noNewWithFill(upToDateFill)
       const header = fill
@@ -1196,8 +1017,7 @@ describe('cloudflare snippet edge answers', () => {
       expect(cache.put).not.toHaveBeenCalled()
     })
 
-    it('skips blocked and circuit-breaker reads for devices it would not answer under 3 subrequests', async () => {
-      const breakerReads = () => cache.match.mock.calls.map(([key]) => String(key)).filter(key => key.includes('/__internal__/circuit-breaker/'))
+    it('skips blocked reads for devices it would not answer under 3 subrequests', async () => {
       const blockedReads = () => cache.match.mock.calls.map(([key]) => String(key)).filter(key => key.includes('/__internal__/edge-v4-blocked/'))
       const sampledOut = (() => {
         for (let i = 100; ; i++) {
@@ -1228,7 +1048,6 @@ describe('cloudflare snippet edge answers', () => {
         cache.match.mockClear()
         await snippet.fetch(buildRequest('/updates', body, {}, { asn }))
         expect(blockedReads(), JSON.stringify(body)).toEqual([])
-        expect(breakerReads(), JSON.stringify(body)).toEqual([])
         expect(fetchMock).toHaveBeenCalledTimes(2)
       }
     })
@@ -1466,19 +1285,13 @@ describe('cloudflare snippet invalid native versions', () => {
     expect(cache.put).not.toHaveBeenCalled()
   })
 
-  it('never stores a 400 seen after a worker failure', async () => {
-    let failPrimary = true
-    const failing = vi.fn(async (url: unknown) => {
-      if (failPrimary && new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
-        return new Response('upstream error', { status: 502 })
-      return new Response(JSON.stringify(SEMVER_ERROR), { status: 400, headers: { 'X-Capgo-Edge-Invalid': hint() } })
-    })
+  it('passes upstream 5xx through without storing a 400 invalid-version hint', async () => {
+    const failing = vi.fn(async () => new Response('upstream error', { status: 502 }))
     installFetch(failing)
     const response = await snippet.fetch(buildRequest('/updates', invalidBody()))
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(502)
     expect(subrequests(cache, failing)).toBeLessThanOrEqual(3)
     expect([...cache.store.keys()].some(key => key.includes('/:invalid/'))).toBe(false)
-    failPrimary = false
   })
 })
 
@@ -1508,25 +1321,25 @@ describe('cloudflare snippet on-prem fallback', () => {
     vi.restoreAllMocks()
   })
 
-  it('returns and caches on-prem from the first worker without a confirming fetch', async () => {
+  it('returns and caches on-prem from the single worker without a confirming fetch', async () => {
     const body = { app_id: 'com.external.app' }
-    const fetchMock = vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
-      const target = new URL(String(url))
-      if (target.origin === 'https://plugin.na.capgo.app')
+    const fetchMock = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
+      const target = new URL(input instanceof Request ? input.url : String(input))
+      if (target.origin === 'https://api.capgo.app')
         return onPremResponse()
       throw new Error(`Unexpected fetch target ${target.href}`)
     })
-    installFetch( fetchMock)
+    installFetch(fetchMock)
 
     const response = await snippet.fetch(onPremRequest(body))
 
     expect(response.status).toBe(429)
     expect(response.headers.get('X-Onprem-Cached')).toBe('false')
     expect(response.headers.get('X-Onprem-App-Id')).toBe('com.external.app')
-    // One worker fetch only: the snippet subrequest budget (3 on Business) has no room for a confirm.
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(String(fetchMock.mock.calls[0][0])).toContain('https://plugin.na.capgo.app/updates')
-    await expect(new Response(fetchMock.mock.calls[0][1]?.body).json()).resolves.toEqual(body)
+    const forwarded = fetchMock.mock.calls[0][0] as Request
+    expect(forwarded.url).toBe('https://api.capgo.app/updates')
+    await expect(forwarded.clone().json()).resolves.toEqual(body)
     expect(edgeCachePuts(cache).length).toBeGreaterThan(0)
   })
 
@@ -1572,23 +1385,14 @@ describe('cloudflare snippet on-prem fallback', () => {
     expect(ttls).toContain(cacheControl)
   })
 
-  it('returns on-prem from a fallback worker without caching when the primary fails', async () => {
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      const target = new URL(String(url))
-      if (target.origin === 'https://plugin.na.capgo.app')
-        return new Response('upstream error', { status: 502 })
-      if (target.origin === 'https://plugin.eu.capgo.app')
-        return onPremResponse()
-      throw new Error(`Unexpected fetch target ${target.href}`)
-    })
-    installFetch( fetchMock)
+  it('passes upstream 5xx through without caching', async () => {
+    const fetchMock = vi.fn(async () => new Response('upstream error', { status: 502 }))
+    installFetch(fetchMock)
 
     const response = await snippet.fetch(onPremRequest({ app_id: 'com.external.app' }))
 
-    expect(response.status).toBe(429)
-    expect(response.headers.get('X-Onprem-App-Id')).toBe('com.external.app')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    // Partial outage: serve the on-prem answer but never cache it.
+    expect(response.status).toBe(502)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(edgeCachePuts(cache)).toEqual([])
   })
 
@@ -1702,43 +1506,36 @@ describe('cloudflare snippet on a regional worker host', () => {
     vi.restoreAllMocks()
   })
 
-  it('keeps that worker first and marks every forward so the rule skips it', async () => {
-    const fetchMock = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
-      if (new URL(String(input)).origin === 'https://plugin.eu.capgo.app')
-        throw new Error('down')
-      return noNewWithFill()
-    })
+  it('forwards once to the request host and marks the forward so the rule skips it', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => noNewWithFill())
     installFetch(fetchMock)
     const response = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { host: 'plugin.eu.capgo.app', colo: 'SFO' }))
     expect(response.status).toBe(200)
-    expect(fetchMock.mock.calls.map(([input]) => new URL(String(input)).origin)).toEqual(['https://plugin.eu.capgo.app', 'https://plugin.na.capgo.app'])
-    for (const [, init] of fetchMock.mock.calls)
-      expect(new Headers(init?.headers).get('x-capgo-snippet-forward')).toBe('1')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const forwarded = fetchMock.mock.calls[0]![0] as Request
+    expect(new URL(forwarded.url).origin).toBe('https://plugin.eu.capgo.app')
+    expect(forwarded.headers.get('x-capgo-snippet-forward')).toBe('1')
   })
 
-  it('marks the last-resort request to the original host too', async () => {
+  it('marks non-cacheable and cacheable pass-through requests with the forward header', async () => {
     const seen: Request[] = []
-    vi.stubGlobal('fetch', async (input: string | URL | Request, _init?: RequestInit) => {
-      if (input instanceof Request) {
-        seen.push(input)
-        return new Response('origin', { status: 200 })
-      }
-      throw new Error('down')
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      seen.push(input as Request)
+      return new Response('origin', { status: 200 })
     })
-    // Non-cacheable request (no app_id -> edgeKey is null): 2 worker fails + last-resort fetch = 3 subrequests.
-    const request = new Request('https://plugin.eu.capgo.app/channel_self?device_id=x', { method: 'GET' })
-    Object.defineProperty(request, 'cf', { value: { colo: 'CDG', asn: 3215 } })
-    expect(await (await snippet.fetch(request)).text()).toBe('origin')
+    const nonCacheable = new Request('https://plugin.eu.capgo.app/ok', { method: 'GET' })
+    Object.defineProperty(nonCacheable, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+    expect(await (await snippet.fetch(nonCacheable)).text()).toBe('origin')
     expect(seen).toHaveLength(1)
-    expect(seen[0].url).toBe(request.url)
+    expect(seen[0].url).toBe(nonCacheable.url)
     expect(seen[0].headers.get('x-capgo-snippet-forward')).toBe('1')
 
-    // Cacheable request on a cold isolate (edgeKey lookup spends 1): 2 worker fails exhaust the 3-subrequest budget -> 503.
-    vi.stubGlobal('caches', { default: buildCache() })
     const cacheable = new Request('https://plugin.eu.capgo.app/channel_self?app_id=com.edge.app&device_id=x', { method: 'GET' })
     Object.defineProperty(cacheable, 'cf', { value: { colo: 'CDG', asn: 3215 } })
-    expect((await snippet.fetch(cacheable)).status).toBe(503)
-    expect(seen).toHaveLength(1)
+    expect(await (await snippet.fetch(cacheable)).text()).toBe('origin')
+    expect(seen).toHaveLength(2)
+    expect(seen[1].url).toBe(cacheable.url)
+    expect(seen[1].headers.get('x-capgo-snippet-forward')).toBe('1')
   })
 })
 
@@ -1779,7 +1576,7 @@ describe('cloudflare snippet get channel answers', () => {
   })
 
   async function learn(fill: string | null = channelSelfFill) {
-    const fetchMock = vi.fn(async (input: Request | string, init?: RequestInit) => workerAnswer(JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)), fill))
+    const fetchMock = vi.fn(async (input: Request | string, init?: RequestInit) => workerAnswer((input instanceof Request ? await input.clone().json() : JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))) as Record<string, unknown>, fill))
     installFetch(fetchMock)
     const first = await snippet.fetch(putRequest(channelSelfBody()))
     expect(first.headers.get('X-Capgo-Edge-Fill')).toBeNull()
