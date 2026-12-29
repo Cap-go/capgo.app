@@ -471,7 +471,7 @@ app.post('/', middlewareAPISecret, triggerValidator('channels', 'UPDATE'), async
         await updateChannelsWithRetry(
           c,
           async () => await pg.query(
-            `UPDATE public.channels SET public = false WHERE app_id = $1 AND ${scope} = true AND id <> $2`,
+            `UPDATE public.channels SET public = false WHERE app_id = $1 AND public = true AND ${scope} = true AND id <> $2`,
             [currentWinner.app_id, record.id],
           ),
           { app_id: currentWinner.app_id, record_id: record.id, scope },
