@@ -10,7 +10,7 @@ SELECT plan(19);
 SET LOCAL session_replication_role = replica;
 
 CREATE FUNCTION pg_temp.id(p_name text) RETURNS uuid
-LANGUAGE sql IMMUTABLE AS $$ SELECT md5('rb-readable-' || p_name)::uuid $$;
+LANGUAGE sql IMMUTABLE SET search_path = '' AS $$ SELECT md5('rb-readable-' || p_name)::uuid $$;
 
 INSERT INTO public.orgs (id, created_by, name, management_email)
 SELECT pg_temp.id(o), pg_temp.id('admin_a'), o, o || '@example.test'
@@ -82,7 +82,7 @@ SET LOCAL session_replication_role = origin;
 
 -- Labels readable by a JWT user. No DISTINCT here, so a duplicated id fails too.
 CREATE FUNCTION pg_temp.readable(p_user text) RETURNS text[]
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN
   PERFORM set_config('request.headers', '{}', true);
   PERFORM set_config('request.jwt.claims', CASE WHEN p_user IS NULL THEN ''
