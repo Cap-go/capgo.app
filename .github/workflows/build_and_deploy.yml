@@ -141,7 +141,7 @@ jobs:
     needs: [changes, supabase_deploy]
     if: ${{ always() && needs.changes.result == 'success' && ((needs.changes.outputs.supabase == 'true' && needs.supabase_deploy.result == 'success') || (github.run_attempt > 1 && needs.supabase_deploy.result == 'skipped')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     name: Apply concurrent production indexes
     permissions:
       contents: read
@@ -163,6 +163,7 @@ jobs:
       - name: Apply concurrent production indexes
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
+          PGSSLROOTCERT: system
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Secret DATABASE_URL_PROD isn't configured"
