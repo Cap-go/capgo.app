@@ -2,7 +2,7 @@
 import type { App } from 'vue'
 import type { ConsoleQueryRequest, QueryCatalog } from '../backend/functions/_backend/private/console_query_sql'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h } from 'vue'
+import { createApp, defineComponent, h } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { compileConsoleQuery } from '../backend/functions/_backend/private/console_query_sql'
 import messages from '../messages/en.json'
@@ -129,9 +129,9 @@ async function mountTable() {
   const host = document.createElement('div')
   fetchMock.mockImplementation(async (_url, init) => response(JSON.parse(init.body).name === 'app_versions' ? bundles : []))
   app = createApp(() => h(BundleTable, { appId }))
-  app.component('DataTable', {
-    emits: ['select-row', 'mass-delete'],
-    props: ['elementList'],
+  app.component('DataTable', defineComponent({
+    emits: { 'select-row': (_selected: boolean[]) => true, 'mass-delete': () => true },
+    props: { elementList: { type: Array, required: true } },
     setup(props, { emit }) {
       clearSelection = () => emit('select-row', [])
       return () => h('button', { onClick() {
@@ -139,7 +139,7 @@ async function mountTable() {
         emit('mass-delete')
       } }, props.elementList.length)
     },
-  })
+  }))
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
   app.mount(host)
   await vi.advanceTimersByTimeAsync(1)
@@ -200,6 +200,24 @@ describe('BundleTable mass delete', () => {
     expect(checkPermissionsBatch).toHaveBeenCalledOnce()
     expect(requests().map(q => q.name)).toEqual(['channels'])
     expect(openDialog).toHaveBeenCalledTimes(2)
+  })
+
+  it('continues without an unlink prompt when there are no links', async () => {
+    const run = await mountTable()
+    fetchMock.mockResolvedValueOnce(response([])).mockImplementation(async () => response([{ id: 1 }]))
+    await run()
+    expect(checkPermissionsBatch).not.toHaveBeenCalled()
+    expect(openDialog).toHaveBeenCalledTimes(2)
+    expect(requests().filter(q => q.operations.some(op => op.method === 'update')).map(q => q.name)).toEqual(['app_versions'])
+  })
+
+  it('stops without writes when unlinking is cancelled', async () => {
+    const run = await mountTable()
+    fetchMock.mockResolvedValueOnce(response([shared]))
+    openDialog.mockImplementation(dialog => dialog.buttons.find((button: { text: string }) => button.text === messages.normal)?.handler())
+    await run()
+    expect(openDialog).toHaveBeenCalledTimes(3)
+    expect(requests().map(q => q.name)).toEqual(['channels'])
   })
 
   it('preserves both dialog entries and both unlink fields before soft deletion', async () => {
