@@ -82,39 +82,6 @@ function extractPbxSectionWithHint(
 }
 
 /**
- * Extract the body of `/* Begin <sectionName> section *\/ ... /* End <sectionName> section *\/`.
- * Falls back to returning the full content when section markers are absent
- * (e.g. minimal fixtures or comment-stripped pbxproj files).
- */
-export function extractPbxSection(content: string, sectionName: string): string {
-  const beginMarker = `/* Begin ${sectionName} section */`
-  const start = content.indexOf(beginMarker)
-  if (start === -1)
-    return content
-  const bodyStart = start + beginMarker.length
-  const endMarker = `/* End ${sectionName} section */`
-  const end = content.indexOf(endMarker, bodyStart)
-  if (end === -1)
-    return content.slice(bodyStart)
-  const nextStart = content.indexOf(beginMarker, end + endMarker.length)
-  if (nextStart === -1)
-    return content.slice(bodyStart, end)
-  const parts = [content.slice(bodyStart, end)]
-  let cursor = nextStart
-  while (cursor !== -1) {
-    const partBodyStart = cursor + beginMarker.length
-    const partEnd = content.indexOf(endMarker, partBodyStart)
-    if (partEnd === -1) {
-      parts.push(content.slice(partBodyStart))
-      break
-    }
-    parts.push(content.slice(partBodyStart, partEnd))
-    cursor = content.indexOf(beginMarker, partEnd + endMarker.length)
-  }
-  return parts.join('\n')
-}
-
-/**
  * Find the matching closing delimiter (`}` or `)`) for an opening delimiter at
  * `openIndex`, respecting double-quoted strings (including `\"` / `\\` escapes)
  * and `/* ... *\/` or `// ...` comments. Returns -1 when unbalanced/truncated.
