@@ -14,6 +14,7 @@ import type { BacklogResult, BacklogsResult, CheckStatus, PluginStateSyncBacklog
 import {
   combineBacklogs,
   evaluateReplicaRouting,
+  isReplicaIdentityDistinct,
   isRoutedToPrimary,
   summarizeReplicationProblems,
   evaluatePluginStateSyncBacklog,
@@ -34,8 +35,8 @@ export const DATA_CANARY_KO_TTL_SECONDS = 300
 const DATA_CANARY_THRESHOLD_PERCENT = 0.01
 const DATA_CANARY_CACHE_TIMEOUT_MS = 250
 
-export function dataCanaryTtlSeconds(status: CheckStatus): number {
-  return status === 'ok' ? DATA_CANARY_OK_TTL_SECONDS : DATA_CANARY_KO_TTL_SECONDS
+export function dataCanaryTtlSeconds(status: CheckStatus, allowLongOkTtl = true): number {
+  return status === 'ok' && allowLongOkTtl ? DATA_CANARY_OK_TTL_SECONDS : DATA_CANARY_KO_TTL_SECONDS
 }
 
 type SlotStatus = 'ok' | 'ko'
@@ -471,7 +472,8 @@ async function countAppVersions(pgDb: ReturnType<typeof getPgExecutor>): Promise
 async function queryDataCanary(
   primaryPgSession: ReturnType<typeof getPgExecutor>,
   replicaPgSession: ReturnType<typeof getPgExecutor>,
-): Promise<Omit<DataCanaryResult, 'cached' | 'expires_at'> & { expiresAt: number }> {
+  allowLongOkTtl: boolean,
+): Promise<Omit<DataCanaryResult, 'cached' | 'expires_at'> & { expiresAt: number, ttlSeconds: number }> {
   const [primaryCount, replicaCount] = await Promise.all([
     countAppVersions(primaryPgSession),
     countAppVersions(replicaPgSession),
@@ -479,7 +481,7 @@ async function queryDataCanary(
   const evaluation = evaluateAppVersionsCanary(primaryCount, replicaCount)
   const now = Date.now()
   const checkedAt = new Date(now).toISOString()
-  const ttlSeconds = dataCanaryTtlSeconds(evaluation.status)
+  const ttlSeconds = dataCanaryTtlSeconds(evaluation.status, allowLongOkTtl)
   const expiresAt = now + ttlSeconds * 1000
 
   return {
@@ -492,6 +494,7 @@ async function queryDataCanary(
     threshold_percent: DATA_CANARY_THRESHOLD_PERCENT,
     checked_at: checkedAt,
     expiresAt,
+    ttlSeconds,
     reasons: evaluation.reasons,
   }
 }
@@ -501,11 +504,12 @@ export async function getCachedDataCanary(
   primaryPgSession: ReturnType<typeof getPgExecutor>,
   replicaPgSession: ReturnType<typeof getPgExecutor>,
   replicaSource: string,
-  options?: { routedToPrimary?: boolean },
+  options?: { routedToPrimary?: boolean, replicaIdentityVerified?: boolean },
 ): Promise<DataCanaryResult> {
   if (options?.routedToPrimary)
     return skippedDataCanary('replica_routed_to_primary')
 
+  const allowLongOkTtl = options?.replicaIdentityVerified ?? false
   const cacheKey = `app_versions:${replicaSource}`
   const memoryEntry = getFreshDataCanaryMemoryEntry(cacheKey)
   if (memoryEntry)
@@ -531,9 +535,8 @@ export async function getCachedDataCanary(
   if (existingQueryAfterCache)
     return existingQueryAfterCache
 
-  const query = queryDataCanary(primaryPgSession, replicaPgSession)
+  const query = queryDataCanary(primaryPgSession, replicaPgSession, allowLongOkTtl)
     .then(async (result) => {
-      const ttlSeconds = dataCanaryTtlSeconds(result.status)
       const cacheEntry: DataCanaryCacheEntry = {
         status: result.status,
         table: result.table,
@@ -548,7 +551,7 @@ export async function getCachedDataCanary(
         reasons: result.reasons,
       }
       setDataCanaryMemoryEntry(cacheKey, cacheEntry)
-      await cacheHelper.putJson(cacheRequest, cacheEntry, ttlSeconds, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
+      await cacheHelper.putJson(cacheRequest, cacheEntry, result.ttlSeconds, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
       const { expiresAt: _expiresAt, ...payload } = cacheEntry
       return { ...payload, cached: false }
     })
@@ -740,6 +743,7 @@ app.get('/', async (c) => {
         if (replicaIdentitySettled.status === 'rejected' || primaryIdentitySettled.status === 'rejected')
           cloudlogErr({ requestId: c.get('requestId'), message: 'replication_identity_check_failed', replica: replicaIdentitySettled.status, primary: primaryIdentitySettled.status })
         routedToPrimary = isRoutedToPrimary(replicaIdentity, primaryIdentity)
+        const replicaIdentityVerified = isReplicaIdentityDistinct(replicaIdentity, primaryIdentity)
         if (freshnessSettled.status === 'fulfilled') {
           replicaFreshnessRow = freshnessSettled.value
         }
@@ -751,9 +755,13 @@ app.get('/', async (c) => {
           cloudlogErr({ requestId: c.get('requestId'), message: 'replication_subscription_check_failed', error: subscriptionSettled.reason })
         subscription = resolveSubscriptionCheck(replicaIdentity?.in_recovery ?? replicaFreshnessRow?.in_recovery ?? null, subscriptionSettled, routedToPrimary)
         // Run after identity checks so a replica session routed to the primary
-        // skips the canary instead of caching a primary-vs-primary 'ok' for 1 hour.
+        // skips the canary instead of caching a primary-vs-primary 'ok' for 1 hour,
+        // and unknown identity caps any 'ok' cache TTL at 5 minutes.
         try {
-          dataCanary = await getCachedDataCanary(c, pgDb, replicaPgSession, replicaSource, { routedToPrimary })
+          dataCanary = await getCachedDataCanary(c, pgDb, replicaPgSession, replicaSource, {
+            routedToPrimary,
+            replicaIdentityVerified,
+          })
         }
         catch (error) {
           cloudlogErr({ requestId: c.get('requestId'), message: 'replication_canary_check_failed', error })
