@@ -243,38 +243,38 @@ BEGIN
     ) INTO v_valid;
 
     IF NOT v_valid THEN
-      SELECT
-        CASE
-          WHEN c.reltuples >= 0 THEN c.reltuples::bigint
-          ELSE COALESCE(s.n_live_tup, 0)::bigint
-        END,
-        pg_catalog.pg_relation_size(c.oid)
-      INTO v_rows, v_bytes
-      FROM pg_catalog.pg_class AS c
-      INNER JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-      LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
-      WHERE n.nspname = 'public'
-        AND c.relname = 'tmp_users';
+      BEGIN
+        SELECT
+          CASE
+            WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+            ELSE COALESCE(s.n_live_tup, 0)::bigint
+          END,
+          pg_catalog.pg_relation_size(c.oid)
+        INTO v_rows, v_bytes
+        FROM pg_catalog.pg_class AS c
+        INNER JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
+        WHERE n.nspname = 'public'
+          AND c.relname = 'tmp_users';
 
-      IF COALESCE(v_rows, 0) > 50000 OR COALESCE(v_bytes, 0) >= 4194304 THEN
-        RAISE NOTICE 'Skipping inline build of tmp_users.idx_tmp_users_last_activity (% est. rows > 50000 or % bytes >= 4194304). Build concurrently via scripts/ops/tmp_users_concurrent_index.sql',
-          v_rows, v_bytes;
-      ELSE
-        BEGIN
+        IF COALESCE(v_rows, 0) > 50000 OR COALESCE(v_bytes, 0) >= 4194304 THEN
+          RAISE NOTICE 'Skipping inline build of tmp_users.idx_tmp_users_last_activity (% est. rows > 50000 or % bytes >= 4194304). Build concurrently via scripts/ops/tmp_users_concurrent_index.sql',
+            v_rows, v_bytes;
+        ELSE
           CREATE INDEX IF NOT EXISTS idx_tmp_users_last_activity
             ON public.tmp_users USING btree (GREATEST(updated_at, created_at));
-        EXCEPTION
-          WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
-            RAISE NOTICE 'Skipping inline build of tmp_users.idx_tmp_users_last_activity (%); build concurrently via scripts/ops/tmp_users_concurrent_index.sql', SQLERRM;
-        END;
 
-        BEGIN
-          ANALYZE public.tmp_users;
-        EXCEPTION
-          WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
-            RAISE NOTICE 'Skipping ANALYZE public.tmp_users (%)', SQLERRM;
-        END;
-      END IF;
+          BEGIN
+            ANALYZE public.tmp_users;
+          EXCEPTION
+            WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
+              RAISE NOTICE 'Skipping ANALYZE public.tmp_users (%)', SQLERRM;
+          END;
+        END IF;
+      EXCEPTION
+        WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
+          RAISE NOTICE 'Skipping inline build of tmp_users.idx_tmp_users_last_activity (%); build concurrently via scripts/ops/tmp_users_concurrent_index.sql', SQLERRM;
+      END;
     END IF;
   END IF;
 
