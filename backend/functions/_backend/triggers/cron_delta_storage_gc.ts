@@ -27,7 +27,8 @@ import {
  * Delta storage GC: reclaims R2 delta objects no kept version references.
  *
  * Per claimed app, one listing page (<= 1,000 keys); apps are claimed in
- * groups until the run budget is spent:
+ * groups until the run budget is spent. A page cut short continues at its first
+ * unfinished key (see PageCursor):
  *  1. skip objects younger than a day (uploads in flight, aborted sessions);
  *  2. drop paths still referenced (live versions, versions deleted < 7 days,
  *     in-progress uploads);
@@ -45,6 +46,13 @@ import {
 
 export const DELTA_GC_APPS_PER_RUN = 5
 export const DELTA_GC_LIST_PAGE_SIZE = 1_000
+// Keys whose references are looked up first on a page. A run is often cut short
+// after a few copies, and every key looked up beyond that is wasted, so each
+// lookup of a run only takes twice as many keys as the one before.
+export const DELTA_GC_LOOKUP_KEYS = 100
+// Where few keys can be deleted, look further before copying: every batch costs
+// a lease and a DeleteObjects request, whatever its size.
+export const DELTA_GC_MIN_BATCH = 18
 export const DELTA_GC_MIN_OBJECT_AGE_MS = 24 * 60 * 60 * 1000
 // Workers keep at most 6 outbound connections waiting at once and queue the
 // rest, so more concurrency only delays requests.
@@ -136,7 +144,7 @@ async function withDeadline<T>(promise: Promise<T>, timeoutMs: number, label: st
  * background, so no new storage work starts for the rest of the run (any
  * batch, app or orphan prefix): outstanding requests stay within the limits.
  */
-interface GcRun { deadline: number, stalled: boolean }
+interface GcRun { deadline: number, stalled: boolean, copies: { copied: number, failed: number, timedOut: number } }
 
 function canStart(run: GcRun) {
   return !run.stalled && Date.now() < run.deadline
@@ -185,27 +193,45 @@ function orphanTarget(prefix: string): DeleteTarget {
   }
 }
 
-/**
- * Copies, then deletes inside one lease. `complete` is false when an allowed
- * delete failed or never started (its delta_files row is already gone), or
- * when the target refused the batch for now: the page must be listed again
- * rather than skipped.
- */
-async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: string[], run: GcRun) {
+interface BatchResult {
+  deleted: number
+  /**
+   * First path to handle again, null when none is left: it was not copied, its
+   * allowed delete failed or never started (its delta_files row is already
+   * gone), or the target refused the batch for now.
+   */
+  resumeAt: string | null
+  /** The target refused the batch, or its lease is still open: start no other. */
+  stop: boolean
+  /** Paths tried (the first ones) when not a single copy succeeded, else 0. */
+  uncopyable: number
+}
+
+/** Copies, then deletes inside one lease. */
+async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: string[], run: GcRun): Promise<BatchResult> {
   const copied: string[] = []
+  let tried = 0
   // A timed-out copy keeps running in the background: stop the whole run so
   // outstanding copies never exceed DELTA_GC_STORAGE_CONCURRENCY.
   await forEachBounded(paths, DELTA_GC_STORAGE_CONCURRENCY, () => canStart(run), async (path) => {
+    tried++
     const result = await withTimeout(s3.copyObjectToTrash(c, path).then(ok => ok ? 'copied' as const : 'failed' as const), DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout' as const)
-    if (result === 'copied')
+    if (result === 'copied') {
       copied.push(path)
-    else if (result === 'timeout')
+      run.copies.copied++
+    }
+    else if (result === 'timeout') {
       run.stalled = true
+      run.copies.timedOut++
+    }
+    else {
+      run.copies.failed++
+    }
   })
   // Every candidate must be copied: a skipped or failed copy keeps the cursor.
   const copyComplete = copied.length === paths.length
   if (copied.length === 0)
-    return { deleted: 0, complete: copyComplete }
+    return { deleted: 0, resumeAt: paths[0], stop: false, uncopyable: tried }
 
   // Measured before the call: the database lease starts no earlier than this.
   const leaseStartedAt = Date.now()
@@ -213,9 +239,9 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   const begin = await db.write(tx => target.begin(tx, copied))
   const allowed = begin.paths?.filter((path): path is string => path !== null) ?? null
   if (allowed == null)
-    return { deleted: 0, complete: false }
+    return { deleted: 0, resumeAt: paths[0], stop: true, uncopyable: 0 }
   if (allowed.length === 0)
-    return { deleted: 0, complete: copyComplete }
+    return { deleted: 0, resumeAt: copyComplete ? null : paths[0], stop: !copyComplete, uncopyable: 0 }
   // One DeleteObjects request: it starts inside the window or not at all, and
   // is aborted after DELTA_GC_DELETE_TIMEOUT_MS. Only keys the response does
   // not list as errors are confirmed; an unknown outcome confirms none.
@@ -231,31 +257,93 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
     await db.write(tx => deltaGcConfirmDeleted.run(tx, { paths: confirmed }))
   if (confirmed.length < allowed.length)
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc deletes left for the next pass', target: target.label, allowed: allowed.length, deleted: confirmed.length })
-  return { deleted: confirmed.length, complete: confirmed.length === allowed.length && copyComplete }
+  // A copied path that is no longer allowed is referenced again: nothing to do.
+  const copiedPaths = new Set(copied)
+  const unconfirmed = new Set(allowed.filter(path => failed.has(path)))
+  return {
+    deleted: confirmed.length,
+    resumeAt: paths.find(path => !copiedPaths.has(path) || unconfirmed.has(path)) ?? null,
+    stop: unconfirmed.size > 0,
+    uncopyable: 0,
+  }
+}
+
+/**
+ * delta_gc_state.list_cursor holds the R2 continuation token of the page to
+ * list (opaque, stored as R2 returned it; null: the first page). A page cut
+ * short stores that token together with the first key it did not finish.
+ */
+interface PageCursor { token: string | null, from: string | null }
+
+const PARTIAL_PAGE_PREFIX = '{"from":'
+
+export function parsePageCursor(cursor: string | null): PageCursor {
+  if (!cursor?.startsWith(PARTIAL_PAGE_PREFIX))
+    return { token: cursor, from: null }
+  // A damaged value throws: the app's listing then restarts from the beginning.
+  const { from, token } = JSON.parse(cursor) as PageCursor
+  return { token, from }
+}
+
+export function partialPageCursor(from: string, token: string | null) {
+  return JSON.stringify({ from, token })
 }
 
 async function collectAppPage(c: Context, db: GcDb, app: ClaimedApp, run: GcRun) {
-  const { objects, nextToken } = await withDeadline(s3.listObjectPage(c, deltaPrefix(app.list_org, app.app_id), app.list_cursor, DELTA_GC_LIST_PAGE_SIZE), DELTA_GC_STORAGE_TIMEOUT_MS, 'R2 listing')
-  const candidates = await unreferencedPaths(db, selectAgedKeys(objects, Date.now()))
+  const cursor = parsePageCursor(app.list_cursor)
+  const { objects, nextToken } = await withDeadline(s3.listObjectPage(c, deltaPrefix(app.list_org, app.app_id), cursor.token, DELTA_GC_LIST_PAGE_SIZE), DELTA_GC_STORAGE_TIMEOUT_MS, 'R2 listing')
+  const aged = selectAgedKeys(objects, Date.now())
+  // When that key is gone, start the page over instead of guessing a position.
+  let position = cursor.from == null ? 0 : Math.max(aged.indexOf(cursor.from), 0)
+  let lookupKeys = DELTA_GC_LOOKUP_KEYS
+  let candidates = 0
   let deleted = 0
-  let processed = 0
-  let allDeleted = true
-  while (processed < candidates.length && canStart(run)) {
-    const batch = await trashBatch(c, db, appTarget(app.app_id), candidates.slice(processed, processed + DELTA_GC_DELETE_BATCH), run)
-    deleted += batch.deleted
-    allDeleted &&= batch.complete
-    processed += DELTA_GC_DELETE_BATCH
-    // An unconfirmed delete keeps the app lease to its end; a later batch
-    // must not release it (delta_gc_end_delete), so stop this app's page.
-    if (!batch.complete)
-      break
+  let skipped = 0
+  let resumeAt: string | null = null
+  let stop = false
+  while (!stop && position < aged.length && canStart(run)) {
+    // In listing order, so the first unfinished key is the one to resume at.
+    const found: string[] = []
+    while (found.length < DELTA_GC_MIN_BATCH && position < aged.length && canStart(run)) {
+      const keys = aged.slice(position, position + lookupKeys)
+      const unreferenced = new Set(await unreferencedPaths(db, keys))
+      found.push(...keys.filter(key => unreferenced.has(key)))
+      position += keys.length
+      lookupKeys *= 2
+    }
+    candidates += found.length
+    for (let start = 0; start < found.length && !stop; start += DELTA_GC_DELETE_BATCH) {
+      if (!canStart(run)) {
+        resumeAt ??= found[start]
+        break
+      }
+      const paths = found.slice(start, start + DELTA_GC_DELETE_BATCH)
+      const batch = await trashBatch(c, db, appTarget(app.app_id), paths, run)
+      deleted += batch.deleted
+      let unfinished = batch.resumeAt
+      // This run resumed at a key it still cannot copy, nor any other key it
+      // tried. Leave them until the next pass, or they would hold back the rest
+      // of the app; only one when many fail, as storage itself may be failing.
+      if (batch.uncopyable > 0 && paths[0] === cursor.from) {
+        const skip = batch.uncopyable > DELTA_GC_STORAGE_CONCURRENCY ? 1 : batch.uncopyable
+        skipped += skip
+        unfinished = paths[skip] ?? null
+      }
+      resumeAt ??= unfinished
+      // An unconfirmed delete keeps the app lease to its end; a later batch
+      // must not release it (delta_gc_end_delete), so stop this app's page.
+      // Also stop when many copies fail and none works.
+      stop = batch.stop || batch.uncopyable > DELTA_GC_STORAGE_CONCURRENCY
+    }
   }
 
-  // A page cut short by the run budget, or with an allowed delete that did not
-  // happen, is listed again from the same token.
-  const pageDone = processed >= candidates.length && allDeleted
-  const nextCursor = pageDone ? nextToken : app.list_cursor
-  return { listed: objects.length, candidates: candidates.length, deleted, nextCursor, pageDone }
+  // A page cut short by the run budget, or with a key left to handle, is listed
+  // again from the same token and continues at that key.
+  if (position < aged.length)
+    resumeAt ??= aged[position]
+  const pageDone = resumeAt == null
+  const nextCursor = resumeAt == null ? nextToken : partialPageCursor(resumeAt, cursor.token)
+  return { listed: objects.length, candidates, deleted, skipped, nextCursor, pageDone }
 }
 
 async function repairUnsettledDeletes(c: Context, db: GcDb, run: GcRun) {
@@ -295,9 +383,9 @@ async function drainOrphanPrefix(c: Context, db: GcDb, orphan: OrphanPrefix, run
   while (processed < keys.length && canStart(run)) {
     const batch = await trashBatch(c, db, orphanTarget(orphan.prefix), keys.slice(processed, processed + DELTA_GC_DELETE_BATCH), run)
     deleted += batch.deleted
-    allDeleted &&= batch.complete
+    allDeleted &&= batch.resumeAt == null
     processed += DELTA_GC_DELETE_BATCH
-    if (!batch.complete)
+    if (batch.resumeAt != null)
       break
   }
   // A page cut short is listed again from the same token; the task is only
@@ -315,8 +403,8 @@ async function pageClaimedApp(c: Context, db: GcDb, claimedApp: ClaimedApp, run:
     return
   }
   try {
-    const page = await collectAppPage(c, db, claimedApp, run)
-    await db.write(tx => deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: page.nextCursor ?? null, errorMessage: null, pageDone: page.pageDone }))
+    const { nextCursor, ...page } = await collectAppPage(c, db, claimedApp, run)
+    await db.write(tx => deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: nextCursor ?? null, errorMessage: null, pageDone: page.pageDone }))
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc page done', appId: claimedApp.app_id, ...page })
   }
   catch (error) {
@@ -372,7 +460,7 @@ export const app = new Hono<MiddlewareKeyVariables>()
 
 app.post('/', middlewareAPISecret, async (c) => {
   const startedAt = Date.now()
-  const run: GcRun = { deadline: startedAt + DELTA_GC_BUDGET_MS, stalled: false }
+  const run: GcRun = { deadline: startedAt + DELTA_GC_BUDGET_MS, stalled: false, copies: { copied: 0, failed: 0, timedOut: 0 } }
   const pool = await getPgClient(c, false)
   try {
     const db = gcDb(pool)
@@ -381,12 +469,13 @@ app.post('/', middlewareAPISecret, async (c) => {
     // Former-owner prefixes get up to a third of the budget first, so busy
     // live apps cannot postpone them indefinitely; a stall stops the run.
     if (canStart(run)) {
-      const orphanRun: GcRun = { deadline: Math.min(run.deadline, Date.now() + DELTA_GC_BUDGET_MS / 3), stalled: false }
+      const orphanRun: GcRun = { deadline: Math.min(run.deadline, Date.now() + DELTA_GC_BUDGET_MS / 3), stalled: false, copies: run.copies }
       await drainOrphanPrefixes(c, db, orphanRun)
       run.stalled ||= orphanRun.stalled
     }
     const claimedApps = await pageClaimedApps(c, db, run)
-    cloudlog({ requestId: c.get('requestId'), message: 'delta gc run done', apps: claimedApps, durationMs: Date.now() - startedAt })
+    // stalled: a storage call timed out and cut this run short.
+    cloudlog({ requestId: c.get('requestId'), message: 'delta gc run done', apps: claimedApps, durationMs: Date.now() - startedAt, stalled: run.stalled, ...run.copies })
     return c.json(BRES)
   }
   finally {
