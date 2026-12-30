@@ -67,6 +67,7 @@ let reconnects = 0
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+let keepaliveMs = KEEPALIVE_MS
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 let stopDemo: (() => void) | undefined
 // The user saw this build while it was still running: only those builds feed the cancel-rate alert.
@@ -203,7 +204,6 @@ function scheduleReconnect(jobId: string) {
   if (stopped || outcome.value || reconnects >= MAX_RECONNECTS)
     return
   reconnects += 1
-  // Keep the original heartbeat retry delay independent of the open socket's keepalive.
   reconnectTimer = setTimeout(() => void connectStream(jobId), HEARTBEAT_MS * reconnects)
 }
 
@@ -248,7 +248,7 @@ async function connectStream(jobId: string) {
   }
   ws.addEventListener('open', () => {
     heartbeat()
-    heartbeatTimer = setInterval(heartbeat, KEEPALIVE_MS)
+    heartbeatTimer = setInterval(heartbeat, keepaliveMs)
   })
   ws.addEventListener('message', (event: MessageEvent) => {
     if (typeof event.data !== 'string')
@@ -267,6 +267,9 @@ async function connectStream(jobId: string) {
   ws.addEventListener('close', () => {
     if (socket !== ws)
       return
+    // A proxy may have a shorter idle cutoff. Reuse the old cadence after a dropped stream.
+    if (synced)
+      keepaliveMs = HEARTBEAT_MS
     clearInterval(heartbeatTimer)
     socket = null
     scheduleReconnect(jobId)

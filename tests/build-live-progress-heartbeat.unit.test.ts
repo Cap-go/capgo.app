@@ -134,6 +134,55 @@ describe('BuildLiveProgress stream', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each([10, 15, 20, 30])('stays connected after at most one reconnect with a %is idle cutoff', async (seconds) => {
+    vi.stubGlobal('WebSocket', class extends Stream {
+      idleTimer?: ReturnType<typeof setTimeout>
+
+      constructor() {
+        super()
+        queueMicrotask(() => this.open())
+      }
+
+      send(data: string) {
+        super.send(data)
+        this.receive({ type: 'heartbeat_response', status: 'ok' })
+        clearTimeout(this.idleTimer)
+        this.idleTimer = setTimeout(() => this.close(), seconds * 1000)
+      }
+
+      close() {
+        clearTimeout(this.idleTimer)
+        super.close()
+      }
+    })
+    await mount()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(sockets).toHaveLength(seconds < 25 ? 2 : 1)
+    expect(sockets.at(-1)?.readyState).toBe(Stream.OPEN)
+    expect(sockets.at(-1)?.sent[0]).toEqual(replay)
+    if (seconds < 25) {
+      // The replacement opens after the 2s backoff and uses 2s keepalives.
+      const connectedSeconds = 120 - seconds - 2
+      expect(sockets[1].sent).toHaveLength(1 + Math.floor(connectedSeconds / 2))
+    }
+    expect(read).toHaveBeenCalledTimes(41)
+    app.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('finishes from polling when a silent connection delivers neither messages nor a close event', async () => {
+    await mount()
+    const ws = sockets[0]
+    ws.open()
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(sockets).toHaveLength(1)
+    read.mockResolvedValue({ data: { ...running, status: 'failed', completed_at: new Date().toISOString() } })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(finished.mock.calls).toEqual([['failure']])
+    expect(ws.readyState).toBe(3)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('still receives pushes when a suspended tab runs intervals only once a minute', async () => {
     const interval = setInterval
     vi.stubGlobal('setInterval', (callback: () => void, delay: number) => interval(callback, Math.max(delay, 60_000)))
