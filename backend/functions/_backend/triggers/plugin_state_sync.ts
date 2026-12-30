@@ -99,6 +99,9 @@ const CLEANUP_DELETE_LIST_LIMIT = 500
 const CLEANUP_MIN_FOLLOWUP_LIST_LIMIT = 16
 /** Minimum fair-share cleanup reservation (1 list + 2 ops/key for CLEANUP_MIN_FOLLOWUP_LIST_LIMIT keys). */
 const CLEANUP_MIN_RESERVATION = 1 + 2 * CLEANUP_MIN_FOLLOWUP_LIST_LIMIT
+/** Extra R2 operations reserved (when available) on existing-app cleanup pages so
+ * a write ETag conflict retries cleanly instead of exhausting the page reservation. */
+const CLEANUP_CONFLICT_MARGIN = 6
 const KV_MAX_VALUE_BYTES = 25 * 1024 * 1024
 /** Reserve headroom for rows, JS strings, document arrays, JSON encoding and Worker code. */
 const MANIFEST_MEMORY_LIMIT_BYTES = 4 * 1024 * 1024
@@ -934,7 +937,7 @@ async function cleanDeletedPrefixPage(options: CleanPrefixPageOptions): Promise<
 
 async function cleanExistingPrefixPage(options: CleanPrefixPageOptions): Promise<{ advanced: boolean, nextCursor: FullSyncCursor }> {
   const { phase, nextPhase, cursor, prefix, store, pageBudgetLimit, readKnown } = options
-  const listLimit = pluginStateCleanupListLimit(true, store.remaining)
+  const listLimit = pluginStateCleanupListLimit(true, Math.min(store.remaining, pageBudgetLimit()))
   if (listLimit <= 0)
     return { advanced: false, nextCursor: { p: phase, cursor } }
   const listReservation = store.reserveOperations(1)
@@ -962,10 +965,12 @@ async function cleanExistingPrefixPage(options: CleanPrefixPageOptions): Promise
 
   // Reserve delete capacity synchronously from the shared budget (capped at a fair
   // share while multiple apps run concurrently) before issuing any tombstone writes.
+  // Include a small conflict margin when available so ETag retries do not exhaust
+  // the page reservation; unused slots are refunded in `finally`.
   const available = Math.min(store.remaining, pageBudgetLimit())
   const estimatedOps = stale.reduce((sum, entry) => sum + cleanupDeleteOpCost(entry.pointer), 0)
   if (estimatedOps <= available) {
-    const deleteReservation = store.reserveOperations(estimatedOps)
+    const deleteReservation = store.reserveOperations(Math.min(available, estimatedOps + CLEANUP_CONFLICT_MARGIN))
     if (!deleteReservation)
       return { advanced: false, nextCursor: { p: phase, cursor } }
     try {
@@ -985,24 +990,32 @@ async function cleanExistingPrefixPage(options: CleanPrefixPageOptions): Promise
   // from the same cursor so cleanup advances cleanly instead of hitting
   // KvBudgetExhausted and replaying forever.
   const staleCostByName = new Map(stale.map(entry => [entry.pointer.name, cleanupDeleteOpCost(entry.pointer)]))
-  const deleteBudget = Math.max(0, available - 1)
-  let prefixCount = 0
-  let opsNeeded = 0
-  for (const key of listed.keys) {
-    const cost = staleCostByName.get(key.name) ?? 0
-    if (opsNeeded + cost > deleteBudget)
-      break
-    opsNeeded += cost
-    prefixCount++
+  const selectSubpage = (deleteBudget: number) => {
+    let prefixCount = 0
+    let opsNeeded = 0
+    for (const key of listed.keys) {
+      const cost = staleCostByName.get(key.name) ?? 0
+      if (opsNeeded + cost > deleteBudget)
+        break
+      opsNeeded += cost
+      prefixCount++
+    }
+    return { prefixCount, opsNeeded }
   }
-  if (prefixCount === 0)
+  // Leave room for CLEANUP_CONFLICT_MARGIN when available so a write ETag
+  // conflict retries inside the subpage reservation instead of replaying it;
+  // fall back to full `available - 1` if budget is too tight for any key with margin.
+  let subpage = selectSubpage(Math.max(0, available - 1 - CLEANUP_CONFLICT_MARGIN))
+  if (subpage.prefixCount === 0)
+    subpage = selectSubpage(Math.max(0, available - 1))
+  if (subpage.prefixCount === 0)
     return { advanced: false, nextCursor: { p: phase, cursor } }
 
-  const subpageReservation = store.reserveOperations(1 + opsNeeded)
+  const subpageReservation = store.reserveOperations(Math.min(available, 1 + subpage.opsNeeded + CLEANUP_CONFLICT_MARGIN))
   if (!subpageReservation)
     return { advanced: false, nextCursor: { p: phase, cursor } }
   try {
-    const bounded = await subpageReservation.list({ prefix, cursor: cursor ?? undefined, limit: prefixCount })
+    const bounded = await subpageReservation.list({ prefix, cursor: cursor ?? undefined, limit: subpage.prefixCount })
     const checkedRefs = new Set(refs)
     const boundedStale = listedReferences(bounded.keys, prefix)
       .filter(entry => checkedRefs.has(entry.ref) && !kept.has(entry.ref))
@@ -1436,7 +1449,9 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
         const concurrent = Math.min(Math.max(activeApps, 1), APP_CONCURRENCY)
         if (concurrent <= 1)
           return budget.remaining
-        return Math.min(budget.remaining, Math.max(CLEANUP_MIN_RESERVATION, Math.floor(batchBudget / concurrent)))
+        const headroom = (concurrent - 1) * APP_SNAPSHOT_PUBLICATION_OPERATIONS
+        const available = Math.max(0, budget.remaining - headroom)
+        return Math.min(available, Math.max(CLEANUP_MIN_RESERVATION, Math.floor(batchBudget / concurrent)))
       }
       const outcomes = await runLimited(claimed.apps, APP_CONCURRENCY, async (item): Promise<AppOutcome> => {
         try {
@@ -1486,7 +1501,9 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       // The isolated scope never invalidates database/control/snippet caches.
       if (options.purgeNow && changedApps.length > 0)
         await purgeUpdatesCacheTags(c, changedApps.flatMap(appId => [pluginStateAppCacheTag(appId), pluginStateSnippetAppCacheTag(appId)]))
-      const stalledOnBudget = budget.remaining === batchBudget && done.length > 0 && done.every(outcome => outcome.continuation !== undefined)
+      const allContinuations = outcomes.length > 0 && outcomes.every(outcome => outcome.ok && outcome.continuation !== undefined)
+      const stalledOnBudget = (budget.remaining === batchBudget && done.length > 0 && done.every(outcome => outcome.continuation !== undefined))
+        || (allContinuations && budget.remaining < CLEANUP_MIN_RESERVATION)
       if ((!claimed.has_more && Object.keys(continuations).length === 0) || deferred.length > 0 || stalledOnBudget)
         break
     }

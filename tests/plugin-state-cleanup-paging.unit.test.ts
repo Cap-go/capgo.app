@@ -592,4 +592,255 @@ describe('plugin_state_sync fullSync cleanup paging', () => {
       expect(storage.publishedValue(await pluginStateAppKey(appId))).toMatchObject({ exists })
     }
   })
+
+  it('leaves headroom for an ordinary app job running alongside deleted-app cleanup', async () => {
+    const deletedApp = 'com.example.deleted-heavy'
+    const ordinaryApp = 'com.example.ordinary-neighbor'
+    const storage = publicationProviders()
+    for (let i = 0; i < 1200; i++)
+      seedPointer(storage, await pluginStateVersionKey(deletedApp, `v-${String(i).padStart(4, '0')}`))
+
+    // Hold the 3rd cleanup list call (where remaining budget previously dropped to ~1
+    // without headroom) until the ordinary app finishes reading its owner and publishing.
+    let listCalls = 0
+    let releaseOrdinary!: () => void
+    const ordinaryCanProceed = new Promise<void>((resolve) => {
+      releaseOrdinary = resolve
+    })
+    let releaseCleanupList!: () => void
+    const cleanupListCanResume = new Promise<void>((resolve) => {
+      releaseCleanupList = resolve
+    })
+
+    const origList = storage.pointers.list.getMockImplementation()!
+    storage.pointers.list.mockImplementation(async (...args) => {
+      listCalls++
+      if (listCalls === 3) {
+        releaseOrdinary()
+        await cleanupListCanResume
+      }
+      return origList(...args)
+    })
+
+    provider.owner.mockImplementation(async (_db: unknown, appId: string) => {
+      if (appId !== ordinaryApp)
+        return null
+      await ordinaryCanProceed
+      return { owner_org: fixtureOrg }
+    })
+
+    const origPut = storage.pointers.put.getMockImplementation()!
+    const ordinaryAppKey = await pluginStateAppKey(ordinaryApp)
+    storage.pointers.put.mockImplementation(async (...args) => {
+      const result = await origPut(...args)
+      if (args[0] === ordinaryAppKey)
+        releaseCleanupList()
+      return result
+    })
+
+    const acks: Statement[] = []
+    let claims = 0
+    provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+      if (statement.sql.includes('claim_serving_policy_sync_source'))
+        return { rows: [] }
+      if (statement.sql.includes('plugin_state_sync_enabled'))
+        return { rows: [{ enabled: true }] }
+      if (statement.sql.includes('claim_plugin_state_sync(')) {
+        if (++claims === 1) {
+          return { rows: [{ result: {
+            status: 'ok',
+            lease_token: 'headroom-lease-1',
+            generation: '2',
+            has_more: false,
+            apps: [
+              { app_id: deletedApp, jobs: [{ kind: 'full', ref: '' }], attempts: 1, required_commit_at: barrier },
+              { app_id: ordinaryApp, jobs: [{ kind: 'app', ref: '' }], attempts: 1, required_commit_at: barrier },
+            ],
+          } }] }
+        }
+        return { rows: [{ result: { status: 'empty' } }] }
+      }
+      if (statement.sql.includes('FROM pg_catalog.unnest'))
+        return { rows: [{ app_id: ordinaryApp, fully_synced: true, pending_full: false, archived_full: false }] }
+      if (statement.sql.includes('claim_plugin_state_gc'))
+        return { rows: [{ result: null }] }
+      if (statement.sql.includes('SELECT 1 AS found'))
+        return { rows: [] }
+      if (statement.sql.includes('FROM public.orgs'))
+        return { rows: [{ customer_id: null, has_credits: true }] }
+      if (statement.sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+        acks.push(statement)
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected SQL: ${statement.sql}`)
+    })
+
+    const drain = await runDrain(storage)
+    expect(drain).toEqual({ claims: 1, apps: 2, failed: 0 })
+    expect(totalProviderOps(storage)).toBeLessThanOrEqual(800)
+    expect(argument(acks[0], 'p_deferred')).toEqual([])
+    expect(argument(acks[0], 'p_done')).toContain(ordinaryApp)
+    expect(argument(acks[0], 'p_app_published')).toContain(ordinaryApp)
+    expect(storage.publishedValue(ordinaryAppKey)).toMatchObject({ exists: true })
+    const continuations = JSON.parse(String(argument(acks[0], 'p_continuations'))) as Record<string, string>
+    expect(typeof continuations[deletedApp]).toBe('string')
+  })
+
+  it.each([
+    { label: 'direct page reservation (20 orphans)', orphanCount: 20, conflictIndex: 5, maxInvocations: 1 },
+    { label: 'subpage reservation (900 orphans)', orphanCount: 900, conflictIndex: 10, maxInvocations: 2 },
+  ])('retries an ETag write conflict on existing-app cleanup without replaying the page ($label)', async ({ orphanCount, conflictIndex, maxInvocations }) => {
+    const appId = `com.example.conflict-${orphanCount}`
+    const storage = publicationProviders()
+    for (let i = 0; i < orphanCount; i++)
+      seedPointer(storage, await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`))
+    provider.owner.mockResolvedValue({ owner_org: fixtureOrg })
+
+    const conflictKey = await pluginStateVersionKey(appId, `v-${String(conflictIndex).padStart(4, '0')}`)
+    let injectedConflict = false
+    const origPut = storage.pointers.put.getMockImplementation()!
+    storage.pointers.put.mockImplementation(async (key, body, options) => {
+      if (key === conflictKey && !injectedConflict) {
+        injectedConflict = true
+        // Simulate a concurrent write changing the ETag while staying at an older generation.
+        const current = storage.objects.get(key)!
+        storage.objects.set(key, { ...current, etag: 'concurrent-etag-conflict' })
+      }
+      return origPut(key, body, options)
+    })
+
+    let cursor: string | undefined = JSON.stringify({ p: 'clean_versions', cursor: null })
+    let invocations = 0
+
+    while (cursor !== undefined && invocations < 5) {
+      invocations++
+      const opsBefore = totalProviderOps(storage)
+      let currentAck: Statement | null = null
+      let claimedOnce = false
+      const claimCursor = cursor
+
+      provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+        if (statement.sql.includes('claim_serving_policy_sync_source'))
+          return { rows: [] }
+        if (statement.sql.includes('plugin_state_sync_enabled'))
+          return { rows: [{ enabled: true }] }
+        if (statement.sql.includes('claim_plugin_state_sync(')) {
+          if (!claimedOnce) {
+            claimedOnce = true
+            return { rows: [{ result: {
+              status: 'ok',
+              lease_token: `conflict-lease-${invocations}`,
+              generation: String(invocations + 1),
+              has_more: false,
+              apps: [{ app_id: appId, jobs: [{ kind: 'full', ref: claimCursor }], attempts: 1, required_commit_at: barrier }],
+            } }] }
+          }
+          return { rows: [{ result: { status: 'empty' } }] }
+        }
+        if (statement.sql.includes('claim_plugin_state_gc'))
+          return { rows: [{ result: null }] }
+        if (statement.sql.includes('SELECT 1 AS found'))
+          return { rows: [{ found: 1 }] }
+        if (statement.sql.includes('av.name = ANY'))
+          return { rows: [] }
+        if (statement.sql.includes('FROM public.orgs'))
+          return { rows: [{ customer_id: null, has_credits: true }] }
+        if (statement.sql.includes('FROM public.channel_devices'))
+          return { rows: [] }
+        if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+          currentAck = statement
+          return { rows: [] }
+        }
+        throw new Error(`Unexpected SQL: ${statement.sql}`)
+      })
+
+      expect(await runDrain(storage)).toEqual({ claims: 1, apps: 1, failed: 0 })
+      expect(totalProviderOps(storage) - opsBefore).toBeLessThanOrEqual(800)
+
+      const fullDone = argument(currentAck!, 'p_full_done') as string[]
+      if (fullDone.includes(appId)) {
+        cursor = undefined
+        break
+      }
+      const nextCursor = JSON.parse(String(argument(currentAck!, 'p_continuations')))[appId]
+      // Cursor must advance even when a key in the page hits an ETag conflict.
+      expect(nextCursor).not.toBe(claimCursor)
+      cursor = nextCursor
+    }
+
+    expect(injectedConflict).toBe(true)
+    expect(cursor).toBeUndefined()
+    expect(invocations).toBe(maxInvocations)
+    // Exact puts: orphanCount tombstones + 1 failed CAS put before retry + 1 final app doc.
+    expect(storage.pointers.put).toHaveBeenCalledTimes(orphanCount + 2)
+    expect(JSON.parse(storage.objects.get(conflictKey)!.body)).toMatchObject({ kvKey: null })
+  })
+
+  it('stops claiming in drainPluginStateSync when leftover budget is below CLEANUP_MIN_RESERVATION', async () => {
+    const appId = 'com.example.deleted-no-tail-claims'
+    const storage = publicationProviders()
+    for (let i = 0; i < 2000; i++)
+      seedPointer(storage, await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`))
+
+    // Simulate a live queue where an acknowledged continuation is immediately re-claimable
+    // within the same drain invocation.
+    let pendingCursor: string | undefined = ''
+    let generation = 1
+    const claimsPerInvocation: number[] = []
+    let invocations = 0
+
+    provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+      if (statement.sql.includes('claim_serving_policy_sync_source'))
+        return { rows: [] }
+      if (statement.sql.includes('plugin_state_sync_enabled'))
+        return { rows: [{ enabled: true }] }
+      if (statement.sql.includes('claim_plugin_state_sync(')) {
+        if (pendingCursor === undefined)
+          return { rows: [{ result: { status: 'empty' } }] }
+        const ref = pendingCursor
+        generation++
+        return { rows: [{ result: {
+          status: 'ok',
+          lease_token: `tail-lease-${generation}`,
+          generation: String(generation),
+          has_more: false,
+          apps: [{ app_id: appId, jobs: [{ kind: 'full', ref }], attempts: 1, required_commit_at: barrier }],
+        } }] }
+      }
+      if (statement.sql.includes('claim_plugin_state_gc'))
+        return { rows: [{ result: null }] }
+      if (statement.sql.includes('SELECT 1 AS found'))
+        return { rows: [] }
+      if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+        const removed = argument(statement, 'p_removed') as string[]
+        if (removed.includes(appId)) {
+          pendingCursor = undefined
+        }
+        else {
+          const continuations = JSON.parse(String(argument(statement, 'p_continuations'))) as Record<string, string>
+          pendingCursor = continuations[appId]
+        }
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected SQL: ${statement.sql}`)
+    })
+
+    while (pendingCursor !== undefined && invocations < 10) {
+      invocations++
+      const opsBefore = totalProviderOps(storage)
+      const drain = await runDrain(storage)
+      claimsPerInvocation.push(drain.claims)
+      expect(drain.failed).toBe(0)
+      expect(totalProviderOps(storage) - opsBefore).toBeLessThanOrEqual(800)
+    }
+
+    expect(pendingCursor).toBeUndefined()
+    // Each drain stops after 1 claim once leftover budget drops below CLEANUP_MIN_RESERVATION
+    // instead of running 5-7 tiny claim/ack cycles on the remaining ~25 ops.
+    expect(claimsPerInvocation).toEqual([1, 1, 1])
+    expect(storage.pointers.put).toHaveBeenCalledTimes(2001)
+    expect(storage.publishedValue(await pluginStateAppKey(appId))).toMatchObject({ exists: false })
+  })
 })
