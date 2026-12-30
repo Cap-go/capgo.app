@@ -103,6 +103,10 @@ const preciseDates = ref<[Date, Date] | null>(null)
 const rangeMode = ref<DateRangePreset>(TABLE_DATE_RANGE_DEFAULT)
 const now = useNow({ interval: 60_000 })
 const logsMinDate = computed(() => new Date(now.value.getTime() - 30 * 24 * 60 * 60 * 1000))
+const timeZone = ref<string>()
+watch(now, () => {
+  timeZone.value = new Intl.DateTimeFormat().resolvedOptions().timeZone
+}, { immediate: true })
 
 function clampLogsRange(start: Date, end: Date): [Date, Date] {
   const clamped = clampDateRange({ start, end }, logsMinDate.value)
@@ -488,7 +492,7 @@ onMounted(() => {
         />
       </TableSection>
     </div>
-    <TableSection class="block overflow-x-auto">
+    <TableSection class="block overflow-x-auto" :time-zone="timeZone">
       <table id="custom_table" class="w-full text-sm text-left text-slate-600 dark:text-slate-300" :class="{ 'table-fixed': fixedLayout }">
         <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
           <tr>

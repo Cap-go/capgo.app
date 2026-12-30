@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import type { App, Component } from 'vue'
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, onMounted, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -10,6 +11,7 @@ import BundleTable from '../src/components/tables/BundleTable.vue'
 import DeploymentTable from '../src/components/tables/DeploymentTable.vue'
 import DeviceTable from '../src/components/tables/DeviceTable.vue'
 import LogTable from '../src/components/tables/LogTable.vue'
+import * as date from '../src/services/date'
 
 const from = vi.hoisted(() => vi.fn())
 vi.mock('~/services/console', () => ({
@@ -55,6 +57,7 @@ function mount(component: Component, dataTable: Component = table) {
   app.component('DataTable', dataTable)
   app.component('TableLog', TableLog)
   app.component('Spinner', () => null)
+  app.use(createPinia())
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
   app.mount(host)
 }
@@ -112,6 +115,7 @@ beforeEach(() => {
 afterEach(() => {
   app?.unmount()
   history.replaceState({}, '', '/')
+  vi.restoreAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -174,6 +178,35 @@ it('skips unchanged log cells during filtering and reloads but tracks row edits 
   loading.value = true
   await nextTick()
   expect(host.querySelectorAll('tbody tr.animate-pulse')).toHaveLength(10)
+})
+
+it.each([
+  { name: 'logs', component: LogTable },
+  { name: 'deployments', component: DeploymentTable },
+])('refreshes dates in $name only when the system time zone changes', async ({ component }) => {
+  let timeZone = 'UTC'
+  const { DateTimeFormat } = Intl
+  vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
+    return new DateTimeFormat(locales, { timeZone, ...options })
+  })
+  const formatDate = vi.spyOn(date, 'formatDate')
+  const row = { action: 'set', device_id: 'device', version: 1, version_name: 'v1', created_at: '2026-01-01T12:00:00Z' }
+  vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => [row] } as Response)
+  mount(component)
+  await vi.advanceTimersByTimeAsync(1)
+  const cell = host.querySelector('tbody td')!
+  expect(cell.textContent).toContain('12:00')
+  formatDate.mockClear()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(formatDate).not.toHaveBeenCalled()
+
+  timeZone = 'Asia/Tokyo'
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(host.querySelector('tbody td')).toBe(cell)
+  expect(cell.textContent).toContain('21:00')
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(formatDate).toHaveBeenCalledOnce()
+  expect(fetch).toHaveBeenCalledOnce()
 })
 
 it('shows deployment skeletons and replaces linked rows when the sort changes', async () => {
