@@ -943,7 +943,7 @@ export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: strin
     try {
       const pgDb = getPgExecutor(pgClient)
       await checkPlanStatusOnly(c, orgId, pgDb)
-      const row = await pgDb.transaction(tx => getOrgIsGoodPlan.run(tx, { orgId }))
+      const row = await withPgTransaction(pgDb.$client, tx => getOrgIsGoodPlan.run(tx, { orgId }))
       stillBlocked = row?.is_good_plan !== true
     }
     finally {
