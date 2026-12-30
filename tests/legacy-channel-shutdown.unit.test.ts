@@ -1,15 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { sendNotifToOrgMembersCachedMock } = vi.hoisted(() => ({
+const { sendNotifToOrgMembersCachedMock, runQueryToCFAMock } = vi.hoisted(() => ({
   sendNotifToOrgMembersCachedMock: vi.fn(() => Promise.resolve(true)),
+  runQueryToCFAMock: vi.fn(),
 }))
 
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembersCached: sendNotifToOrgMembersCachedMock,
 }))
 
+vi.mock('../backend/functions/_backend/utils/cloudflare.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/cloudflare.ts')>()
+  return {
+    ...actual,
+    runQueryToCFA: runQueryToCFAMock,
+  }
+})
+
 import {
   buildLegacyChannelShutdownEventData,
+  buildLegacyChannelShutdownQueueUniqId,
+  extractLegacyChannelShutdownOrgClaimUniqId,
   LEGACY_CHANNEL_SHUTDOWN_DATE,
   LEGACY_CHANNEL_SHUTDOWN_DATE_DISPLAY,
   LEGACY_CHANNEL_UPGRADE_COMMAND,
@@ -18,6 +29,13 @@ import {
   resolveLegacyChannelShutdownStage,
   shouldSkipLegacyChannelShutdownForOverride,
 } from '../backend/functions/_backend/plugin_runtime/utils/legacy_channel_shutdown.ts'
+import { toAnalyticsEngineIndex } from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import {
+  buildLegacyChannelAppDeviceVersionsAeQuery,
+  checkLegacyChannelShutdownEligibility,
+  evaluateLegacyChannelFleetShare,
+} from '../backend/functions/_backend/utils/legacy_channel_shutdown_gate.ts'
 import { bindPluginStateQueries, PluginStateMiss } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
 import { getChannelDeviceOverridePg } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
 import { pgExecutor } from '../backend/functions/_backend/plugin_runtime/utils/pg_executor.ts'
@@ -106,10 +124,20 @@ describe('legacy channel shutdown schedule', () => {
         source: 'updates_override',
       }),
       'org-1',
-      `legacy-channel-shutdown:${LEGACY_CHANNEL_SHUTDOWN_DATE}:90d`,
+      `legacy-channel-shutdown:${LEGACY_CHANNEL_SHUTDOWN_DATE}:90d:com.example.app`,
       '0 0 * * *',
       pgDb,
     )
+  })
+
+  it('scopes queue keys per app while extracting the shared per-org stage claim key', () => {
+    const stageKey = `legacy-channel-shutdown:${LEGACY_CHANNEL_SHUTDOWN_DATE}:90d`
+    expect(buildLegacyChannelShutdownQueueUniqId(stageKey, 'com.example.app')).toBe(`${stageKey}:com.example.app`)
+    expect(buildLegacyChannelShutdownQueueUniqId(stageKey, '   ')).toBe(stageKey)
+    expect(extractLegacyChannelShutdownOrgClaimUniqId(`${stageKey}:com.example.app`)).toBe(stageKey)
+    expect(extractLegacyChannelShutdownOrgClaimUniqId(`${stageKey}:app:with:colons`)).toBe(stageKey)
+    expect(extractLegacyChannelShutdownOrgClaimUniqId(stageKey)).toBe(stageKey)
+    expect(extractLegacyChannelShutdownOrgClaimUniqId('custom-key')).toBe('custom-key')
   })
 })
 
@@ -255,5 +283,146 @@ describe('getChannelDeviceOverridePg rethrowErrors option', () => {
     await expect(
       getChannelDeviceOverridePg(c, 'com.example.app', 'device-1', failingPgDb, { rethrowErrors: true }),
     ).rejects.toThrow('replica down')
+  })
+})
+
+describe('legacy channel shutdown >=70% fleet gate', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('builds a lint-clean Analytics Engine query with escaped index hashing', () => {
+    const start = new Date('2026-11-30T00:00:00Z')
+    const end = new Date('2026-12-30T00:00:00Z')
+    const quotedQuery = buildLegacyChannelAppDeviceVersionsAeQuery("com.example.o'reilly", start, end)
+    expect(lintAnalyticsEngineSql(quotedQuery)).toEqual([])
+    expect(quotedQuery).toContain("index1 = 'com.example.o''reilly'")
+    expect(quotedQuery).toContain("timestamp >= toDateTime('2026-11-30 00:00:00')")
+    expect(quotedQuery).toContain("timestamp < toDateTime('2026-12-30 00:00:00')")
+
+    const longAppId = `com.example.${'a'.repeat(120)}`
+    const hashedQuery = buildLegacyChannelAppDeviceVersionsAeQuery(longAppId, start, end)
+    expect(lintAnalyticsEngineSql(hashedQuery)).toEqual([])
+    expect(hashedQuery).toContain(`index1 = '${toAnalyticsEngineIndex(longAppId)}'`)
+  })
+
+  it('evaluates the exact 70% threshold across mixed plugin versions and sample weights', () => {
+    expect(evaluateLegacyChannelFleetShare([])).toEqual({
+      eligible: false,
+      legacyDevices: 0,
+      totalDevices: 0,
+      legacyShare: 0,
+      legacySharePct: 0,
+    })
+
+    expect(evaluateLegacyChannelFleetShare([
+      { plugin_version: '7.33.0', device_count: 7 },
+      { plugin_version: '7.34.0', device_count: 3 },
+    ])).toEqual({
+      eligible: true,
+      legacyDevices: 7,
+      totalDevices: 10,
+      legacyShare: 0.7,
+      legacySharePct: 70,
+    })
+
+    expect(evaluateLegacyChannelFleetShare([
+      { plugin_version: '5.33.9', device_count: '69' },
+      { plugin_version: '5.34.0', device_count: '31' },
+    ])).toEqual({
+      eligible: false,
+      legacyDevices: 69,
+      totalDevices: 100,
+      legacyShare: 0.69,
+      legacySharePct: 69,
+    })
+
+    expect(evaluateLegacyChannelFleetShare([
+      { plugin_version: '0.0.0', device_count: 40.4 },
+      { plugin_version: '6.33.2', device_count: 30.6 },
+      { plugin_version: '8.0.0', device_count: 20 },
+      { plugin_version: 'invalid-version', device_count: 9 },
+      { plugin_version: '', device_count: 100 },
+      { plugin_version: '7.33.0', device_count: 0 },
+      { plugin_version: '7.33.0', device_count: -5 },
+    ])).toEqual({
+      eligible: true,
+      legacyDevices: 71,
+      totalDevices: 100,
+      legacyShare: 0.71,
+      legacySharePct: 71,
+    })
+  })
+
+  it('fails closed on missing credentials and errors, and returns eligibility for valid AE rows', async () => {
+    const origToken = process.env.CF_ANALYTICS_TOKEN
+    const origAccountId = process.env.CF_ACCOUNT_ANALYTICS_ID
+    try {
+      delete process.env.CF_ANALYTICS_TOKEN
+      delete process.env.CF_ACCOUNT_ANALYTICS_ID
+      const emptyEnvCtx = { env: {}, get: () => 'req-1' } as any
+      expect(await checkLegacyChannelShutdownEligibility(emptyEnvCtx, 'com.example.app')).toEqual({
+        status: 'analytics_unavailable',
+      })
+      expect(runQueryToCFAMock).not.toHaveBeenCalled()
+
+      process.env.CF_ANALYTICS_TOKEN = 'tok'
+      process.env.CF_ACCOUNT_ANALYTICS_ID = 'acct'
+      const configuredCtx = {
+        env: { CF_ANALYTICS_TOKEN: 'tok', CF_ACCOUNT_ANALYTICS_ID: 'acct' },
+        get: () => 'req-1',
+      } as any
+
+      expect(await checkLegacyChannelShutdownEligibility(configuredCtx, '   ')).toEqual({
+        status: 'below_threshold',
+        eligible: false,
+        legacyDevices: 0,
+        totalDevices: 0,
+        legacyShare: 0,
+        legacySharePct: 0,
+      })
+      expect(runQueryToCFAMock).not.toHaveBeenCalled()
+
+      runQueryToCFAMock.mockResolvedValueOnce([
+        { plugin_version: '6.27.0', device_count: 80 },
+        { plugin_version: '8.0.0', device_count: 20 },
+      ])
+      expect(await checkLegacyChannelShutdownEligibility(configuredCtx, 'com.example.app', new Date('2026-12-30T00:00:00Z'))).toEqual({
+        status: 'eligible',
+        eligible: true,
+        legacyDevices: 80,
+        totalDevices: 100,
+        legacyShare: 0.8,
+        legacySharePct: 80,
+      })
+
+      runQueryToCFAMock.mockResolvedValueOnce([
+        { plugin_version: '6.27.0', device_count: 20 },
+        { plugin_version: '8.0.0', device_count: 80 },
+      ])
+      expect(await checkLegacyChannelShutdownEligibility(configuredCtx, 'com.example.app', new Date('2026-12-30T00:00:00Z'))).toEqual({
+        status: 'below_threshold',
+        eligible: false,
+        legacyDevices: 20,
+        totalDevices: 100,
+        legacyShare: 0.2,
+        legacySharePct: 20,
+      })
+
+      runQueryToCFAMock.mockRejectedValueOnce(new Error('ae timeout'))
+      expect(await checkLegacyChannelShutdownEligibility(configuredCtx, 'com.example.app', new Date('2026-12-30T00:00:00Z'))).toEqual({
+        status: 'error',
+      })
+    }
+    finally {
+      if (origToken === undefined)
+        delete process.env.CF_ANALYTICS_TOKEN
+      else
+        process.env.CF_ANALYTICS_TOKEN = origToken
+      if (origAccountId === undefined)
+        delete process.env.CF_ACCOUNT_ANALYTICS_ID
+      else
+        process.env.CF_ACCOUNT_ANALYTICS_ID = origAccountId
+    }
   })
 })

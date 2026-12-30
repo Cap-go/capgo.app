@@ -9,9 +9,11 @@ export const LEGACY_CHANNEL_SHUTDOWN_DATE = '2027-03-31'
 export const LEGACY_CHANNEL_SHUTDOWN_DATE_DISPLAY = 'March 31, 2027'
 export const LEGACY_CHANNEL_SHUTDOWN_AT_MS = Date.parse('2027-04-01T00:00:00Z')
 export const LEGACY_CHANNEL_UPGRADE_COMMAND = 'npx @capgo/cli@latest channel-self upgrade'
+export const LEGACY_CHANNEL_SHUTDOWN_MIN_DEVICE_SHARE_PCT = 70
 
 const DAY_MS = 86_400_000
 const LEGACY_CHANNEL_SHUTDOWN_CRON = '0 0 * * *'
+const LEGACY_CHANNEL_STAGE_UNIQ_ID_RE = /^(legacy-channel-shutdown:\d{4}-\d{2}-\d{2}:(?:90d|60d|30d|14d|7d|2d|past))(?::.+)?$/
 
 export type LegacyChannelShutdownStageId = '90d' | '60d' | '30d' | '14d' | '7d' | '2d' | 'past'
 
@@ -136,6 +138,16 @@ export function buildLegacyChannelShutdownEventData(
   }
 }
 
+export function buildLegacyChannelShutdownQueueUniqId(stageUniqId: string, appId: string): string {
+  const trimmedAppId = appId.trim()
+  return trimmedAppId ? `${stageUniqId}:${trimmedAppId}` : stageUniqId
+}
+
+export function extractLegacyChannelShutdownOrgClaimUniqId(queueUniqId: string): string {
+  const match = LEGACY_CHANNEL_STAGE_UNIQ_ID_RE.exec(queueUniqId)
+  return match ? match[1]! : queueUniqId
+}
+
 export function notifyLegacyChannelShutdown(
   c: Context,
   pgDb: ReturnType<typeof getPgExecutor>,
@@ -149,7 +161,7 @@ export function notifyLegacyChannelShutdown(
     'channel_self_rejected',
     buildLegacyChannelShutdownEventData(input, stage),
     input.orgId,
-    stage.uniqId,
+    buildLegacyChannelShutdownQueueUniqId(stage.uniqId, input.appId),
     LEGACY_CHANNEL_SHUTDOWN_CRON,
     pgDb,
   ))
