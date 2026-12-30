@@ -225,6 +225,11 @@ function getPostRestorePath(to: RouteLocationNormalized) {
   return validateRedirectPath(target, '/dashboard', { blockedPrefixes: ['/accountDisabled'] })
 }
 
+// The navigation whose guard just found that the user has no organization. A redirect runs the
+// guard again for that same navigation: the list was read an instant ago, so it is not read twice.
+// Any other navigation reads it again, so a new organization or invitation still shows at once.
+let navigationWithoutOrganizations: RouteLocationNormalized | undefined
+
 async function guard(
   next: NavigationGuardNext,
   to: RouteLocationNormalized,
@@ -249,10 +254,14 @@ async function guard(
     : null
   const isCliLoginRoute = isCliLoginPath(to.path) || isMcpAuthorizePath(to.path) || isAgentClaimPath(to.path)
   const organizationFetchOptions = { loadImages: !isCliLoginRoute }
+  // vue-router keeps the first location of a redirect chain here.
+  const navigation = to.redirectedFrom ?? to
 
   async function tryLoadOrganizations(fetcher: () => Promise<void>) {
     try {
       await fetcher()
+      if (organizationStore.organizations.length === 0)
+        navigationWithoutOrganizations = navigation
       return true
     }
     catch (error) {
@@ -523,7 +532,8 @@ async function guard(
       await updateUser(main, capgo)
     await loadPlansIfNeeded()
 
-    let organizationsLoaded = await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
+    let organizationsLoaded = navigationWithoutOrganizations === navigation
+      || await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
     if (shouldRedirectToPendingInviteOnboarding(organizationsLoaded)) {
       return next({
         path: '/onboarding/invitation',

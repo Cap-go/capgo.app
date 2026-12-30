@@ -320,4 +320,86 @@ describe('auth guard startup reads on a full page load', () => {
     await Promise.all([first, second])
     expect(page.main.user?.id).toBe('user-1')
   })
+
+  describe('a user without organization', () => {
+    // Signed up just now: no names yet, so every page leads to About you.
+    const NEW_USER = { id: 'user-1', email: 'user-1@example.com', first_name: '', last_name: '', image_url: null, onboarding: {} }
+    const NAMED_USER = { ...NEW_USER, first_name: 'Example', last_name: 'User', onboarding: { profile_completed_at: '2026-01-01T00:00:00.000Z' } }
+    const PENDING_INVITE = { gid: 'org-2', name: 'Inviting org', role: 'invite_org_member', is_invite: true, app_count: 0, paying: true, logo: null }
+
+    // The real router: what it hands to the guard on a redirect is what this relies on.
+    async function openRouter(session = storedSession()) {
+      const { createMemoryHistory, createRouter } = await import('vue-router')
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: ['/dashboard', '/apps', '/onboarding/name', '/onboarding/app', '/onboarding/invitation'].map(path => ({ path, component: {}, meta: { middleware: 'auth' } })),
+      })
+      storage.setItem(SESSION_KEY, JSON.stringify(session))
+      const { createPinia, setActivePinia } = await import('pinia')
+      setActivePinia(createPinia())
+      const { install } = await import('../src/modules/auth.ts')
+      install({ router } as never)
+      const { useMainStore } = await import('../src/stores/main.ts')
+      return { main: useMainStore(), router }
+    }
+
+    beforeEach(() => {
+      answers.is_platform_admin = row(false)
+      answers.get_orgs_v7 = row([])
+      answers.users = row(NEW_USER)
+    })
+
+    it('reads the empty list once per navigation, redirects included, and again on the next one', async () => {
+      const { main, router } = await openRouter()
+      await router.push('/dashboard')
+      expect(router.currentRoute.value.fullPath).toBe('/onboarding/name?to=/dashboard')
+      expect(sent('get_orgs_v7', 'is_platform_admin')).toEqual(['get_orgs_v7', 'is_platform_admin'])
+
+      requests = []
+      main.user = NAMED_USER as never
+      await router.replace('/dashboard')
+      expect(router.currentRoute.value.fullPath).toBe('/onboarding/app?to=/dashboard')
+      expect(sent('get_orgs_v7')).toHaveLength(1)
+
+      requests = []
+      await router.push('/apps')
+      expect(sent('get_orgs_v7')).toHaveLength(1)
+    })
+
+    it('shows an invitation that arrives right after the empty list was read', async () => {
+      answers.users = row(NAMED_USER)
+      const { router } = await openRouter()
+      await router.push('/dashboard')
+      expect(router.currentRoute.value.path).toBe('/onboarding/app')
+      answers.get_orgs_v7 = row([PENDING_INVITE])
+      await router.push('/dashboard')
+      expect(router.currentRoute.value.path).toBe('/onboarding/invitation')
+    })
+
+    it('reads the list again on the next navigation when the read failed', async () => {
+      answers.users = row(NAMED_USER)
+      answers.get_orgs_v7 = () => json({ data: null, error: { message: 'unavailable' }, count: null, status: 500 }, 500)
+      const { router } = await openRouter()
+      await router.push('/dashboard')
+      expect(router.currentRoute.value.path).toBe('/dashboard')
+      answers.get_orgs_v7 = row([PENDING_INVITE])
+      await router.push('/apps')
+      expect(router.currentRoute.value.path).toBe('/onboarding/invitation')
+    })
+
+    it('still provisions an SSO user again after the redirect and lists their organization', async () => {
+      const organization = { ...PENDING_INVITE, role: 'org_member', is_invite: false, app_count: 1 }
+      let provisioned = 0
+      answers['provision-user'] = () => {
+        if (++provisioned === 2)
+          answers.get_orgs_v7 = row([organization])
+        return json({ success: true })
+      }
+      const { router } = await openRouter(storedSession('user-1', { user: { app_metadata: { provider: 'sso:example', providers: ['sso:example'] } } }))
+      await router.push('/dashboard')
+      const { useOrganizationStore } = await import('../src/stores/organization.ts')
+      expect(provisioned).toBe(2)
+      expect(useOrganizationStore().currentOrganization?.gid).toBe('org-2')
+    })
+  })
 })

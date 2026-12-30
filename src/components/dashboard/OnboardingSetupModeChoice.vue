@@ -143,13 +143,18 @@ function rememberSetupMode(mode: OnboardingSetupMode) {
   return rememberOnboarding(current => withOnboardingSetupMode(current, mode))
 }
 
-/** Returns whether the update was saved. Conflicts and write errors count as not saved. */
-async function rememberOnboarding(update: (current: Json) => Json): Promise<boolean> {
+/**
+ * Returns whether the update was saved. Conflicts and write errors count as not saved.
+ * `skipUnchanged` counts an update that changes nothing as saved, without writing it again.
+ */
+async function rememberOnboarding(update: (current: Json) => Json, { skipUnchanged = false } = {}): Promise<boolean> {
   const userId = main.user?.id
   if (!userId)
     return false
   try {
     return await serializeUserOnboardingWrite(userId, async () => {
+      if (skipUnchanged && main.user?.id === userId && JSON.stringify(update(main.user.onboarding)) === JSON.stringify(main.user.onboarding))
+        return true
       const result = await replaceUserOnboardingWithRetry(
         userId,
         main.user!.onboarding,
@@ -169,7 +174,7 @@ async function rememberOnboarding(update: (current: Json) => Json): Promise<bool
 }
 
 // Save the goal as soon as it is picked, so a refresh before submitting restores it.
-// Organization creation saves it again and stops if that fails.
+// Organization creation saves it again if this failed, and stops if it still fails.
 watch(goal, (value) => {
   if (value)
     void rememberOnboarding(current => withOnboardingFields(current, { intent: aiGoalToIntent(value) }))
@@ -218,7 +223,8 @@ async function createOrganization() {
       toast.error(t('account-error'))
       return
     }
-    if (!await rememberOnboarding(current => withOnboardingFields(withoutAiAgentProgress(current), { intent }))) {
+    // Picking the goal usually saved it already. An existing user's page can be too old to tell.
+    if (!await rememberOnboarding(current => withOnboardingFields(withoutAiAgentProgress(current), { intent }), { skipUnchanged: !props.newOrganization })) {
       toast.error(t('account-error'))
       return
     }
@@ -244,8 +250,8 @@ async function createOrganization() {
 
     // Scope the agent markers to this organization. If this write fails, the backend falls
     // back to accepting any prompt key, which only matters with several AI setups in flight.
-    if (!inviting && !await rememberOnboarding(current => withAiSetupOrganization(current, data.id)))
-      console.warn('Cannot scope AI onboarding progress to the new organization')
+    // Runs beside the reload below. It repeats the goal in case another tab changed it.
+    const scoped = inviting || rememberOnboarding(current => withOnboardingFields(withAiSetupOrganization(current, data.id), { intent }))
 
     sendOnboardingEvent(inviting ? 'onboarding_invite_org_created' : 'onboarding_ai_org_created', {
       org_id: data.id,
@@ -265,9 +271,12 @@ async function createOrganization() {
       // The org exists; the AI page reloads organizations itself.
       console.warn('Cannot refresh organizations after AI onboarding create', refreshError)
     }
+    // Awaited before the next page, which reads the saved onboarding.
+    if (!await scoped)
+      console.warn('Cannot scope AI onboarding progress to the new organization')
     if (inviting) {
       // Lets a refresh return to this organization's invite step.
-      if (!await rememberOnboarding(current => withOnboardingFields(current, { invite_setup_org_id: data.id })))
+      if (!await rememberOnboarding(current => withOnboardingFields(current, { invite_setup_org_id: data.id, intent })))
         console.warn('Cannot remember the organization created for the teammate invite')
       inviteOrgId.value = data.id
       await nextTick()

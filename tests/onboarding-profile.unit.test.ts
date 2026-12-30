@@ -7,7 +7,7 @@ import { mergeUserOnboardingProgress, serializeUserOnboardingWrite } from '../sr
 import { isCurrentBrowserPhone, isPhoneOnboarding } from '../src/utils/onboardingProfile'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 
-const mocks = vi.hoisted(() => ({ single: vi.fn(), update: vi.fn(), draftWrite: vi.fn(), latest: vi.fn(), setUser: vi.fn(), toast: vi.fn() }))
+const mocks = vi.hoisted(() => ({ update: vi.fn(), draftWrite: vi.fn(), latest: vi.fn(), setUser: vi.fn(), toast: vi.fn() }))
 const createDeepState = reactive as <T extends object>(value: T) => T
 const state = createDeepState({ authGeneration: 0, user: { id: 'profile-user', email: 'profile@example.com', first_name: '', last_name: '', onboarding: { abtests: { new_channel: { branch: 'A', assigned_at: '2026-10-19T11:00:00.000Z' } }, version: 6 } as Json, image_url: null } })
 vi.mock('~/stores/main', () => ({ useMainStore: () => state }))
@@ -18,12 +18,15 @@ vi.mock('~/services/console', () => ({
   getLocalConfig: () => ({ apiHost: 'https://example.supabase.co' }),
   isLocal: () => false,
   useConsole: () => ({ from: () => ({
-    update: (payload: { onboarding?: Json }) => {
+    update: (payload: { first_name?: string, last_name?: string, onboarding?: Json }) => {
       mocks.update(payload)
       return { eq: () => ({
-        select: () => ({ single: mocks.single }),
         filter: (_column: string, _operator: string, expected: string) => ({
-          select: () => ({ maybeSingle: () => mocks.draftWrite(payload.onboarding, JSON.parse(expected)) }),
+          select: () => ({ maybeSingle: async () => {
+            const { data, error } = await mocks.draftWrite(payload.onboarding, JSON.parse(expected))
+            // The database answers with the whole saved row.
+            return { data: data && { first_name: payload.first_name ?? state.user.first_name, last_name: payload.last_name ?? state.user.last_name, ...data }, error }
+          } }),
         }),
       }) }
     },
@@ -36,7 +39,7 @@ function mount(initial = false, fastMode = false) {
   const container = document.createElement('div')
   const fields = vi.fn()
   app = createApp(OnboardingProfile, { onFieldInput: fields, initial, fastMode })
-  const profile = app.mount(container) as unknown as { isFastProfileMode: boolean, isValid: boolean, save: () => Promise<boolean>, resetDraft: () => Promise<boolean> }
+  const profile = app.mount(container) as unknown as { isFastProfileMode: boolean, isValid: boolean, save: (complete?: (onboarding: Json) => Json) => Promise<boolean>, resetDraft: () => Promise<boolean> }
   return { container, profile, fields }
 }
 async function enter(container: HTMLElement, field: string, value: string) {
@@ -49,7 +52,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   state.user = { id: 'profile-user', email: 'profile@example.com', first_name: '', last_name: '', onboarding: { abtests: { new_channel: { branch: 'A', assigned_at: '2026-10-19T11:00:00.000Z' } }, version: 6 }, image_url: null }
   mocks.draftWrite.mockImplementation(async (onboarding: Json) => ({ data: { onboarding }, error: null }))
-  mocks.single.mockResolvedValue({ data: { id: 'profile-user', first_name: 'Example', last_name: 'User' }, error: null })
 })
 afterEach(async () => {
   state.authGeneration++
@@ -187,12 +189,12 @@ describe('profile onboarding', () => {
     expect(mocks.setUser).not.toHaveBeenCalled()
     expect(fields.mock.calls).toEqual([['first_name', '  Example  '], ['last_name', '  User  ']])
     expect(await profile.save()).toBe(true)
-    expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Example', last_name: 'User' })
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ first_name: 'Example', last_name: 'User' }))
     expect(mocks.setUser).toHaveBeenCalledWith('profile-user', expect.objectContaining({ first_name: 'Example', last_name: 'User', nickname: 'Example User' }), 'https://example.supabase.co')
   })
 
   it('does not report unsaved names when persistence fails, and allows retry', async () => {
-    mocks.single.mockResolvedValueOnce({ data: null, error: new Error('offline') })
+    mocks.draftWrite.mockResolvedValueOnce({ data: null, error: new Error('offline') })
     const { container, profile } = mount()
     await enter(container, 'first-name', 'Example')
     await enter(container, 'last-name', 'User')
@@ -241,6 +243,73 @@ describe('profile onboarding', () => {
   })
 })
 
+describe('one profile write', () => {
+  const complete = (current: Json) => ({ ...current as Record<string, Json>, profile_completed_at: 'now' })
+  async function fill(container: HTMLElement) {
+    await enter(container, 'first-name', ' Example ')
+    await enter(container, 'last-name', 'User')
+    await enter(container, 'company-name', 'Example Company')
+  }
+
+  it('saves the names, the cleared draft and the completion together, over the latest saved state', async () => {
+    state.user.onboarding = { version: 6, profile_draft: { first_name: 'Ex' }, profile_completed_at: 'before' }
+    // Another tab or the backend changed the onboarding since it was read.
+    mocks.draftWrite.mockResolvedValueOnce({ data: null, error: null })
+    mocks.latest.mockResolvedValue({ data: { onboarding: { version: 6, profile_draft: { first_name: 'Exa' }, concurrent: true } }, error: null })
+    const { container, profile } = mount(true)
+    await fill(container)
+    // The database cleans names: keep what it saved, not what was typed.
+    mocks.draftWrite.mockImplementationOnce(async (onboarding: Json) => ({ data: { onboarding, first_name: 'Cleaned' }, error: null }))
+    expect(await profile.save(complete)).toBe(true)
+    expect(mocks.update).toHaveBeenCalledTimes(2)
+    expect(mocks.update).toHaveBeenLastCalledWith({
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: { version: 6, concurrent: true, org_name: 'Example Company', profile_completed_at: 'now' },
+    })
+    expect(state.user).toMatchObject({ first_name: 'Cleaned', last_name: 'User', email: 'profile@example.com' })
+    expect(mocks.setUser).toHaveBeenCalledWith('profile-user', expect.objectContaining({ first_name: 'Cleaned' }), expect.any(String))
+  })
+
+  it.each(['error', 'throw'])('saves nothing, says so and keeps the typed answers when the write fails with %s', async (failure) => {
+    vi.useFakeTimers()
+    if (failure === 'throw')
+      mocks.draftWrite.mockRejectedValueOnce(new Error('network unavailable'))
+    else
+      mocks.draftWrite.mockResolvedValueOnce({ data: null, error: new Error('write rejected') })
+    const before = JSON.stringify(state.user)
+    const { container, profile } = mount(true)
+    await fill(container)
+    expect(await profile.save(complete)).toBe(false)
+    expect(JSON.stringify(state.user)).toBe(before)
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('account-error')
+    expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe(' Example ')
+    expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('Example Company')
+    // The draft autosave still runs, so a reload restores the typed answers too.
+    await vi.advanceTimersByTimeAsync(500)
+    expect(state.user.onboarding).toMatchObject({ profile_draft: { first_name: ' Example ', company_name: 'Example Company' } })
+    expect(await profile.save(complete)).toBe(true)
+    expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+  })
+
+  it('drops a draft autosave that starts while the profile is saving', async () => {
+    vi.useFakeTimers()
+    let finishWrite!: () => void
+    mocks.draftWrite.mockImplementationOnce((onboarding: Json) => new Promise((resolve) => {
+      finishWrite = () => resolve({ data: { onboarding }, error: null })
+    }))
+    const { container, profile } = mount(true)
+    await fill(container)
+    const saving = profile.save(complete)
+    await vi.advanceTimersByTimeAsync(600)
+    finishWrite()
+    expect(await saving).toBe(true)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mocks.update).toHaveBeenCalledOnce()
+    expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+  })
+})
+
 describe('profile draft reset', () => {
   it('cancels the debounce, clears the stored draft and stays cleared after refresh', async () => {
     vi.useFakeTimers()
@@ -284,7 +353,7 @@ it('prefills and confirms complete names in the mandatory initial screen', async
   expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('Example Company')
   expect(profile.isValid).toBe(true)
   expect(await profile.save()).toBe(true)
-  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Known', last_name: 'User' })
+  expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ first_name: 'Known', last_name: 'User' }))
 })
 
 it('requires a company name on the initial screen and saves it for organization creation', async () => {
@@ -393,12 +462,8 @@ it('enables single-field fast profile mode when fastMode prop is passed for cont
   await enter(container, 'first-name', 'Alex')
   expect(profile.isValid).toBe(true)
 
-  mocks.single.mockResolvedValueOnce({
-    data: { id: 'profile-user', first_name: 'Alex', last_name: '' },
-    error: null,
-  })
   expect(await profile.save()).toBe(true)
-  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Alex', last_name: '' })
+  expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ first_name: 'Alex', last_name: '' }))
   expect(state.user.onboarding).toMatchObject({ org_name: 'Alex\'s Workspace', profile_fast_mode: true })
   expect(state.user.onboarding).not.toHaveProperty('profile_draft')
 
@@ -423,7 +488,7 @@ it('clears profile_fast_mode when restarting profile onboarding', () => {
   expect(merged).not.toHaveProperty('profile_fast_mode')
 })
 
-it('reconciles resolved fast-profile draft before user update so retry succeeds after reload when draft reset fails', async () => {
+it('reconciles resolved fast-profile draft before user update so retry succeeds after reload when that update fails', async () => {
   vi.useFakeTimers()
   state.user = {
     id: 'profile-user',
@@ -442,29 +507,28 @@ it('reconciles resolved fast-profile draft before user update so retry succeeds 
     profile_draft: { first_name: 'Ada Lovelace', last_name: '', company_name: '' },
   })
 
-  mocks.single.mockResolvedValueOnce({
-    data: { id: 'profile-user', first_name: 'Ada', last_name: 'Lovelace' },
-    error: null,
-  })
   mocks.draftWrite
     .mockImplementationOnce(async (onboarding: Json) => ({ data: { onboarding }, error: null }))
-    .mockResolvedValueOnce({ data: null, error: new Error('draft reset offline') })
+    .mockResolvedValueOnce({ data: null, error: new Error('profile update offline') })
 
   expect(await profile.save()).toBe(false)
-  expect(state.user.first_name).toBe('Ada')
-  expect(state.user.last_name).toBe('Lovelace')
+  // Nothing is half saved: the names and the rest of the profile are one write.
+  expect(state.user.first_name).toBe('')
+  expect(state.user.last_name).toBe('')
   expect(state.user.onboarding).toMatchObject({
     profile_draft: { first_name: 'Ada', last_name: 'Lovelace', company_name: 'Ada\'s Workspace' },
   })
 
   app?.unmount()
   const remounted = mount(true, true)
-  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada')
-  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-last-name"]')?.value).toBe('Lovelace')
+  // Still the single name field: the split names are not saved yet.
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')
+  expect(remounted.container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
   expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('Ada\'s Workspace')
   expect(remounted.profile.isValid).toBe(true)
 
   expect(await remounted.profile.save()).toBe(true)
+  expect(state.user).toMatchObject({ first_name: 'Ada', last_name: 'Lovelace' })
   expect(state.user.onboarding).not.toHaveProperty('profile_draft')
   expect(state.user.onboarding).toMatchObject({ org_name: 'Ada\'s Workspace' })
 })
@@ -483,12 +547,9 @@ it('preserves full-name fast-mode editing state when user update fails after dra
   const { container, profile } = mount(true, true)
   await enter(container, 'first-name', 'Ada Lovelace')
 
-  mocks.single
+  mocks.draftWrite
+    .mockImplementationOnce(async (onboarding: Json) => ({ data: { onboarding }, error: null }))
     .mockResolvedValueOnce({ data: null, error: new Error('users update offline') })
-    .mockResolvedValueOnce({
-      data: { id: 'profile-user', first_name: 'Grace', last_name: 'Hopper' },
-      error: null,
-    })
 
   expect(await profile.save()).toBe(false)
   await nextTick()
@@ -511,7 +572,7 @@ it('preserves full-name fast-mode editing state when user update fails after dra
 
   await enter(container, 'first-name', 'Grace Hopper')
   expect(await profile.save()).toBe(true)
-  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Grace', last_name: 'Hopper' })
+  expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ first_name: 'Grace', last_name: 'Hopper' }))
   expect(state.user.onboarding).toMatchObject({ org_name: 'Grace\'s Workspace' })
   expect(state.user.onboarding).not.toHaveProperty('profile_draft')
 })
