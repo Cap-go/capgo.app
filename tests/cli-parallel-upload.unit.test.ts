@@ -13,6 +13,7 @@ vi.mock('../cli/src/utils', async importOriginal => ({
 }))
 
 const { uploadBundleInternal } = await import('../cli/src/bundle/upload')
+const { getUploadCancelSignal } = await import('../cli/src/bundle/background-upload')
 
 const FILES = 8
 const ZIP_DONE = 'Bundle uploaded 💪'
@@ -287,6 +288,34 @@ describe('failures keep the order they had one after the other', () => {
     expect((await result)?.message).toContain('zip_refused')
     expect(count('exists')).toBe(FILES)
     expect(seen.at(-1)?.kind).toBe('delete')
+  }, 10_000)
+
+  it('does not start a long Retry-After when the zip failed just before it', async () => {
+    deltaAction = 'upload_if_doesnt_exist'
+    faults.zip = failWith(400, { error: 'zip_refused' })
+    const failZip = gate('zip')
+    let checks = 0
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (!String(input).includes('/files/read/'))
+        return realFetch(input, init)
+      const signal = getUploadCancelSignal()!
+      signal.throwIfAborted()
+      checks++
+      // Dropping the body ends only once the upload is cancelled, so the wait starts after it.
+      const body = new ReadableStream({ cancel: () => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })) })
+      return new Response(body, { status: 429, headers: { 'Retry-After': '30' } })
+    })
+    try {
+      const result = upload()
+      await until(() => checks === FILES)
+      failZip()
+      expect((await result)?.message).toContain('zip_refused')
+      expect(seen.at(-1)?.kind).toBe('delete')
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
   }, 10_000)
 
   it('lets the zip finish, then fails with the delta error, when delta was asked for', async () => {

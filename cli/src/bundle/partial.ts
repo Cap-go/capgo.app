@@ -77,6 +77,9 @@ function getExistenceCheckRetryDelayMs(response: Response, retryDelays: readonly
 
 /** Ends early when the upload is cancelled: the next request then fails at once instead of being sent. */
 function waitBeforeRetry(delayMs: number, signal: AbortSignal | undefined): Promise<void> {
+  // An abort that already happened fires no event.
+  if (signal?.aborted)
+    return Promise.resolve()
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, delayMs)
     signal?.addEventListener('abort', () => {
