@@ -1,7 +1,7 @@
 import type { JsonInput } from 'reylo'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
-import type { ImageFolderEntry, ImageObjectEntry } from '../utils/image_storage.ts'
+import type { ImageObjectEntry } from '../utils/image_storage.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { BRES, middlewareAPISecret, simpleErrorWithStatus } from '../utils/hono.ts'
 import { IMAGE_LIST_PAGE_SIZE, listImageObjectsPage, removeImages } from '../utils/image_storage.ts'
@@ -56,6 +56,14 @@ function extractRawImageStoragePath(path?: string | null) {
 }
 
 function matchesLinkedImagePath(objectPath: string, linkedPath?: string | null) {
+  if (!linkedPath)
+    return false
+
+  // Also check unstripped relative path so literal `?` characters in filenames are preserved.
+  const unstrippedRelative = linkedPath.replace(/^\/+/, '').replace(/^images\//, '')
+  if (objectPath === unstrippedRelative)
+    return true
+
   const rawLinkedPath = extractRawImageStoragePath(linkedPath)
   if (!rawLinkedPath)
     return false
@@ -63,13 +71,6 @@ function matchesLinkedImagePath(objectPath: string, linkedPath?: string | null) 
     return true
   const decodedLinkedPath = decodePathSegment(rawLinkedPath).replace(/^\/+/, '')
   return objectPath === decodedLinkedPath
-}
-
-export function getStaleOrgLogoPaths(orgId: string, files: ImageFolderEntry[], linkedLogoPath?: string | null) {
-  return files
-    .filter(file => !file.isFolder)
-    .map(file => `org/${orgId}/logo/${file.name}`)
-    .filter(path => !matchesLinkedImagePath(path, linkedLogoPath))
 }
 
 export type ClassifiedImageObject
@@ -149,27 +150,6 @@ function chunk<T>(items: T[], size: number): T[][] {
   for (let i = 0; i < items.length; i += size)
     chunks.push(items.slice(i, i + size))
   return chunks
-}
-
-/**
- * Runs `worker` over `items` with bounded concurrency and stops starting new
- * items once `deadline` (epoch ms) has passed. Returns how many items started.
- */
-export async function runWithDeadline<T>(
-  items: T[],
-  worker: (item: T) => Promise<void>,
-  options: { concurrency: number, deadline: number, now?: () => number },
-) {
-  const now = options.now ?? Date.now
-  let next = 0
-  const runners = Array.from({ length: Math.min(options.concurrency, items.length) }, async () => {
-    while (next < items.length && now() < options.deadline) {
-      const item = items[next++]
-      await worker(item)
-    }
-  })
-  await Promise.all(runners)
-  return next
 }
 
 interface CleanupStats {
@@ -385,6 +365,7 @@ app.post('/', middlewareAPISecret, async (c) => {
 
   let cursor = initial.cursor
   let abortedOnError = false
+  let retryableAbort = false
   let scanCompleted = false
   let consecutivePageErrors = 0
   let continuationEnqueueFailed = false
@@ -400,6 +381,7 @@ app.post('/', middlewareAPISecret, async (c) => {
         cloudlogErr({ requestId: c.get('requestId'), message: 'error listing image objects page', error, cursor })
         stats.errors++
         abortedOnError = true
+        retryableAbort = true
         break
       }
 
@@ -450,6 +432,7 @@ app.post('/', middlewareAPISecret, async (c) => {
         consecutivePageErrors++
         if (consecutivePageErrors >= MAX_CONSECUTIVE_PAGE_ERRORS) {
           abortedOnError = true
+          retryableAbort = true
           break
         }
       }
@@ -514,6 +497,8 @@ app.post('/', middlewareAPISecret, async (c) => {
 
   if (continuationEnqueueFailed)
     return simpleErrorWithStatus(c, 500, 'enqueue_continuation_failed', 'Failed to enqueue orphan image cleanup continuation')
+  if (retryableAbort)
+    return simpleErrorWithStatus(c, 500, 'orphan_image_cleanup_aborted', 'Orphan image cleanup aborted due to transient storage or database error')
 
   return c.json(BRES)
 })

@@ -138,11 +138,6 @@ function mockS3KeyStore(initialKeys: string[]) {
   return stored
 }
 
-async function* yieldAll<T>(items: T[]) {
-  for (const item of items)
-    yield item
-}
-
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.app = { data: null, error: null }
@@ -291,20 +286,6 @@ describe('R2 image storage', () => {
     const fallbackPage = await storage.listImageObjectsPage(mismatched, '', null, 10)
     expect(r2.list).not.toHaveBeenCalled()
     expect(fallbackPage.objects).toHaveLength(10)
-  })
-
-  it('lists one folder level as files and sub-folders', async () => {
-    mocks.client.listObjectsGrouped.mockReturnValue(yieldAll([
-      { type: 'CommonPrefix', prefix: `images/org/${ORG_ID}/logo/` },
-      { type: 'CommonPrefix', prefix: `images/org/${ORG_ID}/com.app/` },
-      { type: 'Object', key: `images/org/${ORG_ID}/stray.png` },
-    ]))
-    await expect(storage.listImageFolder(context(), `org/${ORG_ID}`)).resolves.toEqual([
-      { name: 'logo', isFolder: true },
-      { name: 'com.app', isFolder: true },
-      { name: 'stray.png', isFolder: false },
-    ])
-    expect(mocks.client.listObjectsGrouped).toHaveBeenCalledWith({ prefix: `images/org/${ORG_ID}/`, delimiter: '/', maxResults: undefined })
   })
 
   it('removes a folder recursively without touching sibling prefixes (S3 batched DeleteObjects)', async () => {

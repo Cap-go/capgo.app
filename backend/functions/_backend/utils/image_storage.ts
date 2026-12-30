@@ -20,12 +20,6 @@ export const IMAGE_TOKEN_TTL_SECONDS = 60 * 60 * 12
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const encoder = new TextEncoder()
 
-export interface ImageFolderEntry {
-  /** Name relative to the listed folder (no slashes). */
-  name: string
-  isFolder: boolean
-}
-
 export interface ImageObjectEntry {
   /** Path relative to the `images/` prefix (e.g. `{userId}/avatar.png`, `org/{orgId}/logo/a.png`). */
   path: string
@@ -58,7 +52,7 @@ function expectedAttachmentBucketName(envName: string): string | null {
 // On Cloudflare Workers, ATTACHMENT_BUCKET is bound per worker environment
 // (`capgo` / `capgo-preprod` / `capgo-local` in api/cloudflare.config.ts).
 // Only use direct R2 list/delete when ATTACHMENT_BUCKET is bound and does not disagree
-// with the configured S3_BUCKET used by uploadImage/listImageFolder; otherwise fall back
+// with the configured S3_BUCKET used by uploadImage/listImageObjectsPage; otherwise fall back
 // to S3 HTTP APIs so non-prod environments with mismatched S3_BUCKET stay safe.
 function imageR2Bucket(c: Context): R2Bucket | undefined {
   const bucket = (c.env as { ATTACHMENT_BUCKET?: unknown } | undefined)?.ATTACHMENT_BUCKET
@@ -241,25 +235,6 @@ export async function listImageObjectsPage(
   }
   const nextCursor = typeof result.value === 'string' && result.value.length > 0 ? result.value : null
   return { objects, nextCursor }
-}
-
-/** List one folder level, like Supabase Storage `list()`: files and sub-folders. */
-export async function listImageFolder(c: Context, prefix: string, options: { limit?: number } = {}): Promise<ImageFolderEntry[]> {
-  const base = folderKey(prefix)
-  const entries: ImageFolderEntry[] = []
-  for await (const entry of imageClient(c).listObjectsGrouped({ prefix: base, delimiter: '/', maxResults: options.limit })) {
-    if (entry.type === 'CommonPrefix') {
-      const name = entry.prefix.slice(base.length).replace(/\/$/, '')
-      if (name)
-        entries.push({ name, isFolder: true })
-    }
-    else {
-      const name = entry.key.slice(base.length)
-      if (name)
-        entries.push({ name, isFolder: false })
-    }
-  }
-  return entries
 }
 
 /**

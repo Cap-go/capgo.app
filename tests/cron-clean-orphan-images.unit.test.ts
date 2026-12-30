@@ -115,12 +115,10 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
 const {
   app,
   classifyImageObjectPath,
-  getStaleOrgLogoPaths,
   isEligibleForOrphanCleanup,
   MAX_CONSECUTIVE_PAGE_ERRORS,
   MAX_CONTINUATIONS,
   ORPHAN_IMAGE_GRACE_MS,
-  runWithDeadline,
 } = await import('../backend/functions/_backend/triggers/cron_clean_orphan_images.ts')
 
 function makeUuid(prefix: number, index: number): string {
@@ -198,50 +196,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-})
-
-describe('getStaleOrgLogoPaths', () => {
-  it.concurrent.each([
-    ['keeps the linked org logo file and skips folders', 'org/org-123/logo/current.png', [{ name: 'current.png', isFolder: false }, { name: 'older.png', isFolder: false }, { name: 'nested-folder', isFolder: true }], ['older.png']],
-    ['treats signed logo URLs as the linked file path', 'https://example.supabase.co/storage/v1/object/sign/images/org/org-123/logo/facebook.com.png?token=abc', [{ name: 'facebook.com.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
-    ['decodes signed logo URLs before comparing file names', 'https://example.supabase.co/storage/v1/object/sign/images/org/org-123/logo/company%20logo.png?token=abc', [{ name: 'company logo.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
-    ['treats raw logo paths with a leading /images prefix as the linked file path', '/images/org/org-123/logo/current.png', [{ name: 'current.png', isFolder: false }, { name: 'older.png', isFolder: false }], ['older.png']],
-    ['keeps active logo files whose literal name contains percent-encoded sequences', 'org/org-123/logo/company%20logo.png', [{ name: 'company%20logo.png', isFolder: false }, { name: 'older.png', isFolder: false }], ['older.png']],
-    ['deletes all org logo files when no linked logo remains', null, [{ name: 'first.png', isFolder: false }, { name: 'second.png', isFolder: false }], ['first.png', 'second.png']],
-  ] as const)('%s', (_name, linkedLogo, files, stale) => {
-    expect(getStaleOrgLogoPaths('org-123', [...files], linkedLogo)).toEqual(stale.map(name => `org/org-123/logo/${name}`))
-  })
-})
-
-describe('runWithDeadline', () => {
-  it.concurrent('processes every item before the deadline with bounded concurrency', async () => {
-    let active = 0
-    let maxActive = 0
-    const seen: number[] = []
-    const started = await runWithDeadline([1, 2, 3, 4, 5], async (item) => {
-      active++
-      maxActive = Math.max(maxActive, active)
-      await new Promise(resolve => setTimeout(resolve, 1))
-      seen.push(item)
-      active--
-    }, { concurrency: 2, deadline: Date.now() + 60_000 })
-
-    expect(started).toBe(5)
-    expect(seen.sort()).toEqual([1, 2, 3, 4, 5])
-    expect(maxActive).toBe(2)
-  })
-
-  it.concurrent('stops starting items once the deadline passes', async () => {
-    let clock = 0
-    const seen: number[] = []
-    const started = await runWithDeadline([1, 2, 3, 4], async (item) => {
-      seen.push(item)
-      clock += 10
-    }, { concurrency: 1, deadline: 15, now: () => clock })
-
-    expect(started).toBe(2)
-    expect(seen).toEqual([1, 2])
-  })
 })
 
 describe('classifyImageObjectPath & isEligibleForOrphanCleanup', () => {
@@ -596,13 +550,13 @@ describe('cron_clean_orphan_images handler', () => {
   })
 
   it('handles storage list/delete failures and non-advancing cursors cleanly without crashing', async () => {
-    // Storage list failure
+    // Storage list failure returns 500 so pgmq retries from the starting cursor
     const failingListBucket = {
       list: vi.fn().mockRejectedValue(new Error('R2 temporary outage')),
       delete: vi.fn(),
     }
     const res1 = await invokeCron({ ATTACHMENT_BUCKET: failingListBucket })
-    expect(res1.status).toBe(200)
+    expect(res1.status).toBe(500)
     expect(failingListBucket.delete).not.toHaveBeenCalled()
     expect(mocks.cloudlogErr).toHaveBeenCalled()
 
@@ -645,7 +599,7 @@ describe('cron_clean_orphan_images handler', () => {
     expect(page1And2Bucket.delete).toHaveBeenCalledTimes(2)
     expect(page1And2Bucket.delete).toHaveBeenNthCalledWith(2, [`images/org/${ORG_DELETED}/logo/orphan.png`])
 
-    // Sustained outage stops after MAX_CONSECUTIVE_PAGE_ERRORS without enqueueing continuation
+    // Sustained outage stops after MAX_CONSECUTIVE_PAGE_ERRORS and returns 500 so pgmq retries from starting cursor
     let consecutivePageIndex = 0
     const sustainedFailureBucket = {
       list: vi.fn().mockImplementation(async () => ({
@@ -657,7 +611,7 @@ describe('cron_clean_orphan_images handler', () => {
       delete: vi.fn().mockRejectedValue(new Error('R2 outage')),
     }
     const res4 = await invokeCron({ ATTACHMENT_BUCKET: sustainedFailureBucket })
-    expect(res4.status).toBe(200)
+    expect(res4.status).toBe(500)
     expect(sustainedFailureBucket.list).toHaveBeenCalledTimes(MAX_CONSECUTIVE_PAGE_ERRORS)
     expect(mocks.db.enqueuedContinuations).toHaveLength(0)
   })
@@ -683,28 +637,28 @@ describe('cron_clean_orphan_images handler', () => {
     expect(mocks.db.enqueuedContinuations).toHaveLength(0)
   })
 
-  it('preserves active images whose literal filename contains percent-encoded characters like %20', async () => {
+  it('preserves active images whose literal filename contains %20 or ? characters', async () => {
     mocks.db.users.set(USER_ACTIVE, {
       id: USER_ACTIVE,
-      image_url: `${USER_ACTIVE}/my%20avatar.png`,
+      image_url: `${USER_ACTIVE}/my%20avatar?v=1.png`,
     })
     mocks.db.orgs.set(ORG_ACTIVE, {
       id: ORG_ACTIVE,
-      logo: `org/${ORG_ACTIVE}/logo/brand%20logo.png`,
+      logo: `org/${ORG_ACTIVE}/logo/brand%20logo?2.png`,
     })
 
     const r2 = createFakeR2Bucket([
-      { key: `images/${USER_ACTIVE}/my%20avatar.png`, lastModified: oldTime },
+      { key: `images/${USER_ACTIVE}/my%20avatar?v=1.png`, lastModified: oldTime },
       { key: `images/${USER_ACTIVE}/stale.png`, lastModified: oldTime },
-      { key: `images/org/${ORG_ACTIVE}/logo/brand%20logo.png`, lastModified: oldTime },
+      { key: `images/org/${ORG_ACTIVE}/logo/brand%20logo?2.png`, lastModified: oldTime },
       { key: `images/org/${ORG_ACTIVE}/logo/stale.png`, lastModified: oldTime },
     ])
 
     const res = await invokeCron({ ATTACHMENT_BUCKET: r2.bucket })
     expect(res.status).toBe(200)
     expect([...r2.stored.keys()].sort()).toEqual([
-      `images/${USER_ACTIVE}/my%20avatar.png`,
-      `images/org/${ORG_ACTIVE}/logo/brand%20logo.png`,
+      `images/${USER_ACTIVE}/my%20avatar?v=1.png`,
+      `images/org/${ORG_ACTIVE}/logo/brand%20logo?2.png`,
     ])
   })
 })
