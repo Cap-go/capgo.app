@@ -93,8 +93,144 @@ assert.doesNotMatch(softWrappedSecret, /capg_1234567890abcdef/, 'soft-wrapped AP
 assert.match(serializedNode, /data-capgo-terminal/, 'snapshot includes the terminal wrapper')
 assert.match(serializedNode, /hello replay/, 'snapshot includes visible terminal text')
 const terminalSnapshot = await createTerminalSnapshot('hello input replay')
-assert.equal(typeof terminalSnapshot.terminalNodeId, 'number', 'snapshot exposes terminal node id for input events')
-assert.ok(terminalSnapshot.terminalNodeId > 0, 'terminal node id is positive')
+assert.equal(terminalSnapshot.terminalNodeId, 5, 'snapshot uses deterministic terminal node id 5')
+const terminalSnapshotSecond = await createTerminalSnapshot(styledFrame, {
+  ariaLabel: 'Custom replay label',
+  currentUrl: 'capgo-cli://build-onboarding',
+})
+assert.equal(terminalSnapshotSecond.terminalNodeId, 5, 'subsequent snapshots keep deterministic terminal node id 5')
+assert.deepEqual(
+  {
+    id: terminalSnapshotSecond.node.id,
+    type: terminalSnapshotSecond.node.type,
+    html: {
+      attributes: terminalSnapshotSecond.node.childNodes[0].attributes,
+      id: terminalSnapshotSecond.node.childNodes[0].id,
+      tagName: terminalSnapshotSecond.node.childNodes[0].tagName,
+      type: terminalSnapshotSecond.node.childNodes[0].type,
+    },
+    head: terminalSnapshotSecond.node.childNodes[0].childNodes[0],
+    body: {
+      attributes: terminalSnapshotSecond.node.childNodes[0].childNodes[1].attributes,
+      id: terminalSnapshotSecond.node.childNodes[0].childNodes[1].id,
+      tagName: terminalSnapshotSecond.node.childNodes[0].childNodes[1].tagName,
+      type: terminalSnapshotSecond.node.childNodes[0].childNodes[1].type,
+    },
+    terminal: {
+      attributes: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].attributes,
+      id: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].id,
+      tagName: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].tagName,
+      type: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].type,
+    },
+    img: {
+      alt: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.alt,
+      childNodes: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].childNodes,
+      id: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].id,
+      style: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.style,
+      tagName: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].tagName,
+      type: terminalSnapshotSecond.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].type,
+    },
+  },
+  {
+    id: 1,
+    type: 0,
+    html: {
+      attributes: { style: 'margin:0;min-height:100%;background:#0d1117;color:#d6deeb;' },
+      id: 2,
+      tagName: 'html',
+      type: 2,
+    },
+    head: {
+      attributes: {},
+      childNodes: [],
+      id: 3,
+      tagName: 'head',
+      type: 2,
+    },
+    body: {
+      attributes: { style: 'margin:0;min-height:100%;background:#0d1117;color:#d6deeb;' },
+      id: 4,
+      tagName: 'body',
+      type: 2,
+    },
+    terminal: {
+      attributes: {
+        'aria-label': 'Custom replay label',
+        'aria-multiline': 'true',
+        'data-capgo-terminal': 'true',
+        'role': 'textbox',
+        'style': 'box-sizing:border-box;width:100vw;min-height:100vh;margin:0;padding:0;background:#0d1117;color:#d6deeb;overflow:hidden',
+      },
+      id: 5,
+      tagName: 'div',
+      type: 2,
+    },
+    img: {
+      alt: styledFrame.text,
+      childNodes: [],
+      id: 6,
+      style: 'display:block;width:100%;height:100vh;object-fit:contain;object-position:top left;background:#0d1117',
+      tagName: 'img',
+      type: 2,
+    },
+  },
+  'snapshot emits exact 6-node rrweb serialized tree with stable IDs and attributes',
+)
+
+const escapedFrame = await renderRedactedTerminalFrame('<script>alert("x" & \'y\')</script>\nline 2', 60, 4)
+assert.equal(escapedFrame.text, '<script>alert("x" & \'y\')</script>\nline 2', 'plain text keeps original characters')
+assert.match(
+  escapedFrame.html,
+  /^<pre><div style='color: #d6deeb; background-color: #0d1117; font-family: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size: 14px;'>/,
+  'terminal HTML keeps exact xterm outer container styling',
+)
+assert.match(
+  escapedFrame.html,
+  /&lt;script&gt;alert\(&quot;x&quot; &amp; &#39;y&#39;\)&lt;\/script&gt;/,
+  'terminal HTML escapes &, <, >, ", and single quotes',
+)
+assert.doesNotMatch(escapedFrame.html, /<script>/, 'terminal HTML does not contain unescaped script tags')
+const escapedSnapshot = await createTerminalSnapshot(escapedFrame)
+const escapedSvgBase64 = escapedSnapshot.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.src.replace('data:image/svg+xml;base64,', '')
+const escapedSvg = Buffer.from(escapedSvgBase64, 'base64').toString('utf8')
+assert.match(escapedSvg, /&lt;script&gt;alert\(&quot;x&quot; &amp; &#39;y&#39;\)&lt;\/script&gt;/, 'SVG embeds properly escaped HTML')
+assert.doesNotMatch(escapedSvg, /<script>/, 'SVG does not contain unescaped script tags')
+
+const wrappedFrame = await renderRedactedTerminalFrame(`${'a'.repeat(25)}\n\nnext`, 10, 6)
+const wrappedSpans = [...wrappedFrame.html.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1])
+assert.deepEqual(
+  wrappedSpans,
+  [
+    'aaaaaaaaaa',
+    'aaaaaaaaaa',
+    'aaaaa     ',
+    '          ',
+    'next      ',
+    '          ',
+  ],
+  'wrapped lines, blank rows, and column padding match xterm layout',
+)
+
+const scrollbackFrame = await renderRedactedTerminalFrame(
+  Array.from({ length: 35 }, (_, index) => `row ${index + 1}`).join('\n'),
+  40,
+  5,
+)
+assert.match(scrollbackFrame.text, /^row 1\n/, 'renderRedactedTerminalFrame text keeps full normalized output')
+assert.doesNotMatch(scrollbackFrame.html, /row 30/, 'terminal HTML slices to the last viewport rows')
+assert.match(scrollbackFrame.html, /row 31/, 'terminal HTML starts at the first visible viewport row')
+assert.match(scrollbackFrame.html, /row 35/, 'terminal HTML includes the final visible viewport row')
+
+const unicodeFrame = await renderRedactedTerminalFrame('123456789🚀abc\n│ 世界 ✅ │', 10, 5)
+assert.equal(unicodeFrame.text, '123456789🚀abc\n│ 世界 ✅ │', 'non-ASCII and emoji text is preserved')
+assert.match(unicodeFrame.html, /🚀/, 'emoji survives wrapping in HTML')
+assert.match(unicodeFrame.html, /世界/, 'CJK characters survive wrapping in HTML')
+assert.match(unicodeFrame.html, /✅/, 'wide symbol survives wrapping in HTML')
+assert.equal(
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(unicodeFrame.html),
+  false,
+  'wrapping never splits UTF-16 surrogate pairs',
+)
 
 const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
 Object.defineProperty(globalThis, 'navigator', {
@@ -104,7 +240,9 @@ Object.defineProperty(globalThis, 'navigator', {
 })
 try {
   const readonlyNavigatorSnapshot = await createTerminalSnapshot(styledFrame)
-  assert.ok(readonlyNavigatorSnapshot.terminalNodeId > 0, 'snapshot works when global navigator is getter-only')
+  assert.equal(readonlyNavigatorSnapshot.terminalNodeId, 5, 'snapshot works when global navigator is getter-only')
+  assert.equal(globalThis.navigator.userAgent, 'readonly-navigator-test', 'snapshot does not overwrite getter-only navigator')
+  assert.equal('document' in globalThis, false, 'snapshot does not leak global document')
 }
 finally {
   if (originalNavigatorDescriptor)
@@ -382,5 +520,69 @@ assert.equal(applyRawCommandAnalyticsOptOut(['node', 'capgo', 'bundle', 'upload'
   }
 }
 
+
+{
+  const captured = []
+  const restoreFns = []
+  const columnsDescriptor = Object.getOwnPropertyDescriptor(stdout, 'columns')
+  const rowsDescriptor = Object.getOwnPropertyDescriptor(stdout, 'rows')
+
+  try {
+    restoreFns.push(replaceProcessProperty(stdout, 'isTTY', true))
+    restoreFns.push(replaceProcessProperty(stdin, 'isTTY', true))
+    Object.defineProperty(stdout, 'columns', { configurable: true, enumerable: true, get: () => 24 })
+    Object.defineProperty(stdout, 'rows', { configurable: true, enumerable: true, get: () => 6 })
+
+    const replay = startInitReplay({
+      apikey: 'capgo-key',
+      isCi: false,
+      replayUrl: 'https://api.capgo.app/private/replay',
+      cols: 24,
+      rows: 6,
+      throttleMs: 20,
+      transport: async (_url, body) => {
+        captured.push(body)
+        return true
+      },
+    })
+    assert.ok(replay, 'replay starts for direct terminal capture redaction & viewport test')
+
+    stdout.write('scrolled-off-line-1\r\n')
+    stdout.write('scrolled-off-line-2\r\n')
+    stdout.write('scrolled-off-line-3\r\n')
+    stdout.write('capg_1234\u001B[31m567890abcdef\u001B[0m\r\n')
+    stdout.write(`wrap ${'x'.repeat(16)} capg_abcdef1234567890\r\n`)
+    stdout.write('<b>safe & "q"</b> 🚀\r\n')
+    await replay.finish()
+
+    const lastPayload = captured.at(-1)
+    assert.ok(lastPayload, 'direct capture emits final snapshot payload')
+    const fullSnapshot = lastPayload.properties.$snapshot_data.find(event => event.type === 2)
+    const inputEvent = lastPayload.properties.$snapshot_data.find(event => event.type === 3 && event.data.source === 5)
+    assert.ok(fullSnapshot, 'direct capture includes FullSnapshot event')
+    assert.ok(inputEvent, 'direct capture includes terminal Input event')
+    assert.equal(inputEvent.data.id, 5, 'direct capture targets terminal node id 5')
+    assert.doesNotMatch(inputEvent.data.text, /scrolled-off-line-1/, 'direct capture slices to active viewport rows')
+    assert.match(inputEvent.data.text, /\[REDACTED\]/, 'direct capture redacts secrets from live terminal buffer')
+    assert.doesNotMatch(inputEvent.data.text, /capg_1234567890abcdef/, 'direct capture redacts ANSI-split secret')
+    assert.doesNotMatch(inputEvent.data.text, /capg_abcdef1234567890/, 'direct capture redacts soft-wrapped secret')
+
+    const imgSrc = fullSnapshot.data.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.src
+    const decodedSvg = Buffer.from(imgSrc.replace('data:image/svg+xml;base64,', ''), 'base64').toString('utf8')
+    assert.doesNotMatch(decodedSvg, /capg_1234567890abcdef/, 'decoded SVG never leaks ANSI-split secret')
+    assert.doesNotMatch(decodedSvg, /capg_abcdef1234567890/, 'decoded SVG never leaks soft-wrapped secret')
+    assert.match(decodedSvg, /&lt;b&gt;safe &amp; &quot;q&quot;&lt;\/b&gt; 🚀/, 'decoded SVG escapes HTML and preserves emoji')
+  }
+  finally {
+    if (columnsDescriptor)
+      Object.defineProperty(stdout, 'columns', columnsDescriptor)
+    else delete stdout.columns
+    if (rowsDescriptor)
+      Object.defineProperty(stdout, 'rows', rowsDescriptor)
+    else delete stdout.rows
+    while (restoreFns.length > 0)
+      restoreFns.pop()()
+  }
+}
 
 console.log('✅ init replay telemetry tests passed')
