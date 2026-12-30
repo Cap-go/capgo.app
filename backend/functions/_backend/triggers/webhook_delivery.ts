@@ -266,7 +266,7 @@ function unwrapDelivery(body: Partial<DeliveryMessage> & { payload?: DeliveryMes
   // not already present on the body.
   return body?.delivery_id && body?.webhook_id && (body?.url || body.expire_attempt !== undefined)
     ? body as DeliveryMessage
-    : (body?.payload || body as DeliveryMessage)
+    : (body?.payload ?? body as DeliveryMessage)
 }
 
 /**
