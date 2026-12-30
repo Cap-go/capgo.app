@@ -1698,10 +1698,12 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.failFinalizeError = new Error('postgres write error')
     const response = await postDelivery({}, {
       'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-msg-id': '41',
       'x-capgo-queue-read-count': '5',
       'x-capgo-queue-max-reads': '5',
     })
     expect(response.status).toBe(500)
+    expect(state.claimOwner).toBe('41')
     const send = state.queries.find(q => q.text.includes('pgmq.send('))
     expect(send?.inTransaction).toBe(true)
     expect(send?.text).toContain('"webhook_expiry":true')

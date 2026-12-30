@@ -88,14 +88,21 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
       VALUES ($1, $2, 'pending', 2, $3)`, [deliveryId, webhookId, deadline])
     await db.query(`INSERT INTO pgmq.q_webhook_delivery (message, read_ct, vt)
       VALUES ($1, 5, now() + interval '90 seconds'), ($1, 4, now() + interval '90 seconds')`, [source])
+    await db.exec(`UPDATE pgmq.q_webhook_delivery SET headers = jsonb_build_object(
+      'webhook_claim_attempt', 2, 'webhook_claim_deadline', (SELECT next_retry_at::text FROM public.webhook_deliveries)
+    ) WHERE read_ct = 5`)
     await expire()
     const status = async () => (await db.query('SELECT status FROM public.webhook_deliveries')).rows[0]
     expect(await status()).toEqual({ status: 'pending' })
+    // pgmq increments read_ct before dispatch. Expiry races the new handler.
+    const sibling = await db.query<{ msg_id: bigint }>('UPDATE pgmq.q_webhook_delivery SET read_ct = 5 WHERE read_ct = 4 RETURNING msg_id')
+    await expire()
+    expect(await status()).toEqual({ status: 'pending' })
     await db.exec('BEGIN')
-    const claimed = await db.query(claimSql, [deliveryId, 2, null])
+    const claimed = await db.query(claimSql, [deliveryId, 2, String(sibling.rows[0].msg_id)])
     await db.exec('ROLLBACK')
     expect(claimed.rows).toMatchObject([{ attempt_count: 3 }])
-    await db.exec('UPDATE pgmq.q_webhook_delivery SET read_ct = 5')
+    await db.query('DELETE FROM pgmq.q_webhook_delivery WHERE msg_id = $1', [sibling.rows[0].msg_id])
     await expire()
     expect(await status()).toEqual({ status: 'failed' })
     await db.exec('DELETE FROM pgmq.q_webhook_delivery')

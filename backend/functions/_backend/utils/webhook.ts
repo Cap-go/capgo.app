@@ -777,7 +777,7 @@ export async function prepareWebhookDeliveryAttempt(
     const claim = () => {
       // A completed attempt requires the exact next tag. An expired unfinished
       // lease can still be recovered by redelivery of its original message.
-      const params = { deliveryId, messageId: finalRead ? undefined : messageId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry, forAttempt: options?.forAttempt }
+      const params = { deliveryId, messageId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry, forAttempt: options?.forAttempt }
       if (!finalRead)
         return incrementWebhookDeliveryAttemptCount.run(pg, params)
 
