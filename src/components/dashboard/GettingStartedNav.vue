@@ -62,8 +62,16 @@ const appEntries = computed(() => {
     else if (shouldShowCiCdNav(app.onboarding, showGettingStarted))
       cicd.push(app)
   }
-  cicd.sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)))
-  return { gettingStarted, cicd: cicd.slice(0, MAX_CICD_ENTRIES) }
+  if (cicd.length < 2)
+    return { gettingStarted, cicd }
+
+  // Parse each eligible app's ledger once for ranking, instead of on every comparison.
+  const recent = cicd
+    .map(app => ({ app, activity: lastActivity(app) }))
+    .sort((a, b) => b.activity.localeCompare(a.activity))
+    .slice(0, MAX_CICD_ENTRIES)
+    .map(entry => entry.app)
+  return { gettingStarted, cicd: recent }
 })
 const apps = computed(() => appEntries.value.gettingStarted)
 const cicdApps = computed(() => appEntries.value.cicd)
