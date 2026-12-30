@@ -3,6 +3,10 @@ WITH claimed AS (
   SET attempt_count = attempt_count + 1,
       status = 'pending',
       completed_at = NULL,
+      response_status = NULL,
+      response_body = NULL,
+      response_headers = NULL,
+      duration_ms = NULL,
       next_retry_at = clock_timestamp() + make_interval(secs => :claimLeaseSeconds::integer)
   WHERE id = :deliveryId
     AND (

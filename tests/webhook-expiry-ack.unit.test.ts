@@ -10,6 +10,12 @@ const claimSql = readFileSync(new URL('../backend/functions/_backend/utils/queri
   .replaceAll(':allowLegacyFailedRetry', 'false')
   .replaceAll(':forAttempt::nullable(int4)', '$2::int4')
   .replaceAll(':messageId::nullable(text)', '$3::text')
+const reconcileSql = readFileSync(new URL('../backend/functions/_backend/utils/queries/webhook/reconcile_stranded_webhook_delivery.sql', import.meta.url), 'utf8')
+  .replaceAll(':deliveryId', '$1')
+  .replaceAll(':effectiveMaxAttempts', '5')
+  .replaceAll(':forAttempt::nullable(int4)', 'NULL::int4')
+  .replaceAll(':maxRetryDelaySeconds', '7200')
+  .replaceAll(':messageId::nullable(text)', 'NULL::text')
 const expireSql = readFileSync(new URL('../backend/functions/_backend/utils/queries/webhook/expire_webhook_delivery_claim.sql', import.meta.url), 'utf8')
   .replaceAll(':deliveryId', '$1')
   .replaceAll(':webhookId', '$2')
@@ -40,6 +46,28 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
   })
 
   afterAll(async () => db.close())
+
+  it.each(['claim', 'interrupted', 'completed'])('keeps only the current attempt response on %s', async (phase) => {
+    await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
+    await db.query(`INSERT INTO public.webhook_deliveries
+      (id, webhook_id, status, attempt_count, completed_at, next_retry_at, response_status, response_body, response_headers, duration_ms)
+      VALUES ($1, $2, 'pending', $3, CASE WHEN $4 THEN NULL ELSE now() END, now() - interval '1 minute', 503, 'unavailable', '{"x-test":"old"}', 42)`,
+    [deliveryId, webhookId, phase === 'claim' ? 4 : 5, phase === 'interrupted'])
+    if (phase === 'claim')
+      await db.query(claimSql, [deliveryId, 5, null])
+    else
+      await db.query(reconcileSql, [deliveryId])
+    const result = await db.query('SELECT status, attempt_count, response_status, response_body, response_headers, duration_ms FROM public.webhook_deliveries')
+    const recorded = phase === 'completed'
+    expect(result.rows).toEqual([{
+      status: phase === 'claim' ? 'pending' : 'failed',
+      attempt_count: 5,
+      response_status: recorded ? 503 : null,
+      response_body: recorded ? 'unavailable' : null,
+      response_headers: recorded ? { 'x-test': 'old' } : null,
+      duration_ms: recorded ? 42 : null,
+    }])
+  })
 
   it('starts the lease at claim time even in a delayed final-read transaction', async () => {
     await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')

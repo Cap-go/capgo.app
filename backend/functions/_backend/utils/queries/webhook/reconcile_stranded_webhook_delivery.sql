@@ -1,6 +1,11 @@
 WITH reconciled AS (
   UPDATE public.webhook_deliveries
   SET status = 'failed',
+      -- Older claims may retain the prior response. Preserve only a completed result.
+      response_status = CASE WHEN completed_at IS NOT NULL THEN response_status END,
+      response_body = CASE WHEN completed_at IS NOT NULL THEN response_body END,
+      response_headers = CASE WHEN completed_at IS NOT NULL THEN response_headers END,
+      duration_ms = CASE WHEN completed_at IS NOT NULL THEN duration_ms END,
       completed_at = COALESCE(completed_at, now()),
       next_retry_at = NULL
   WHERE id = :deliveryId
