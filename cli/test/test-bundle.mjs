@@ -13,7 +13,11 @@ if (!existsSync(bundlePath)) {
   process.exit(1)
 }
 
-const bundleContent = readFileSync(bundlePath, 'utf-8')
+const cliDistJsFiles = readdirSync('./dist')
+  .filter(name => name.endsWith('.js'))
+  .sort()
+  .map(name => ({ name, path: join('./dist', name), content: readFileSync(join('./dist', name), 'utf-8') }))
+const bundleContent = cliDistJsFiles.map(file => file.content).join('\n')
 const sdkContent = existsSync(sdkPath) ? readFileSync(sdkPath, 'utf-8') : null
 const metaPath = './meta.json'
 const meta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, 'utf-8')) : null
@@ -32,9 +36,11 @@ else {
 
 // Test 2: Check bundle size
 console.log('\n2️⃣  Checking bundle sizes...')
-const cliSize = meta?.outputs?.['dist/index.js']?.bytes ?? statSync(bundlePath).size
+const cliEntrySize = meta?.outputs?.['dist/index.js']?.bytes ?? statSync(bundlePath).size
+const cliSize = cliDistJsFiles.reduce((sum, file) => sum + statSync(file.path).size, 0)
 const sdkSize = existsSync(sdkPath) ? (meta?.outputs?.['dist/src/sdk.js']?.bytes ?? statSync(sdkPath).size) : 0
-console.log(`   CLI bundle: ${(cliSize / 1024).toFixed(2)} KB`)
+console.log(`   CLI entry (dist/index.js): ${(cliEntrySize / 1024).toFixed(2)} KB`)
+console.log(`   CLI total (${cliDistJsFiles.length} JS files): ${(cliSize / 1024).toFixed(2)} KB`)
 if (sdkSize > 0) {
   console.log(`   SDK bundle: ${(sdkSize / 1024).toFixed(2)} KB`)
   console.log(`   Total: ${((cliSize + sdkSize) / 1024).toFixed(2)} KB`)

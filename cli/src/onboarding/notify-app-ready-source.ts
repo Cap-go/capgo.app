@@ -1,20 +1,33 @@
+import type * as tsTypes from 'typescript'
 import type { OnboardingScanProject } from './notify-app-ready-project'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { NodeTypes, parse as parseVue } from '@vue/compiler-dom'
-import ts from 'typescript'
 
 const UPDATER_PACKAGE = '@capgo/capacitor-updater'
+const NOTIFY_APP_READY = 'notifyAppReady'
 const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|vue)$/
 const EXCLUDED_DIRECTORY = /^(?:\..*|node_modules|dist|build|www|coverage|android|ios|test|tests|__tests__|__mocks__|fixtures|__fixtures__|e2e|cypress|playwright|scripts)$/
 const EXCLUDED_FILE = /\.(?:test|spec|d)\.[cm]?[jt]sx?$|^capacitor\.config\./
+const REQUIRE_DECLARATION = /\b(?:function|const|let|var|class)\s+require\b/
+const IMPORT_SPECIFIER = /\b(?:from|import)\s*['"]([^'"\r\n]+)['"]|\b(?:import|require)\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g
+const RELATIVE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue']
+
+let cachedTs: typeof tsTypes | undefined
+
+function loadTypeScript(): typeof tsTypes {
+  if (!cachedTs)
+    cachedTs = createRequire(import.meta.url)('typescript') as typeof tsTypes
+  return cachedTs
+}
 
 function contained(root: string, path: string): boolean {
   const fromRoot = relative(root, path)
   return !isAbsolute(fromRoot) && fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`)
 }
 
-function compilerOptions(dir: string): ts.CompilerOptions {
+function compilerOptions(ts: typeof tsTypes, dir: string): tsTypes.CompilerOptions {
   const path = ts.findConfigFile(dir, ts.sys.fileExists)
   if (!path)
     return {}
@@ -26,7 +39,7 @@ function compilerOptions(dir: string): ts.CompilerOptions {
 
 function vueScripts(content: string): string {
   // Only script blocks are JavaScript; markup/comments must not complete a todo.
-  const root = parseVue(content, { parseMode: 'sfc', onError: error => { throw error } })
+  const root = parseVue(content, { parseMode: 'sfc', onError: (error) => { throw error } })
   return root.children.flatMap((node) => {
     if (node.type !== NodeTypes.ELEMENT || node.tag !== 'script')
       return []
@@ -34,27 +47,118 @@ function vueScripts(content: string): string {
   }).join('\n')
 }
 
-function importDeclaration(node: ts.Node): ts.ImportDeclaration | undefined {
-  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+function extractImportSpecifiers(content: string): string[] {
+  const specs: string[] = []
+  IMPORT_SPECIFIER.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = IMPORT_SPECIFIER.exec(content)) !== null) {
+    const spec = match[1] ?? match[2]
+    if (spec && spec !== UPDATER_PACKAGE && !spec.startsWith('node:'))
+      specs.push(spec)
+  }
+  return specs
+}
+
+function packageNameFromSpecifier(spec: string): string | undefined {
+  if (spec.startsWith('.') || spec.startsWith('/'))
+    return undefined
+  if (spec.startsWith('@')) {
+    const parts = spec.split('/')
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : undefined
+  }
+  return spec.split('/')[0]
+}
+
+function resolveFastRelative(baseDir: string, spec: string): string | undefined {
+  const candidate = resolve(baseDir, spec)
+  if (SOURCE_EXTENSION.test(candidate) && existsSync(candidate))
+    return candidate
+  for (const ext of RELATIVE_EXTENSIONS) {
+    const withExt = `${candidate}${ext}`
+    if (existsSync(withExt))
+      return withExt
+  }
+  for (const ext of RELATIVE_EXTENSIONS) {
+    const indexFile = join(candidate, `index${ext}`)
+    if (existsSync(indexFile))
+      return indexFile
+  }
+  return undefined
+}
+
+function hasWorkspaceNodeModule(pkgName: string, startDir: string, workspaceRoot: string): boolean {
+  let current = startDir
+  while (true) {
+    const pkgDir = join(current, 'node_modules', pkgName)
+    if (existsSync(pkgDir)) {
+      try {
+        const real = realpathSync(pkgDir)
+        if (contained(workspaceRoot, real) && !relative(workspaceRoot, real).split(sep).some(part => EXCLUDED_DIRECTORY.test(part)))
+          return true
+      }
+      catch {
+        // Ignore broken symlinks.
+      }
+    }
+    if (current === workspaceRoot)
+      return false
+    const parent = dirname(current)
+    if (parent === current)
+      return false
+    current = parent
+  }
+}
+
+function findTsConfig(startDir: string): string | undefined {
+  let current = startDir
+  while (true) {
+    const candidate = join(current, 'tsconfig.json')
+    if (existsSync(candidate))
+      return candidate
+    const parent = dirname(current)
+    if (parent === current)
+      return undefined
+    current = parent
+  }
+}
+
+function tsConfigMayResolveAliases(tsConfigPath: string | undefined): boolean {
+  if (!tsConfigPath)
+    return false
+  try {
+    const parsed = JSON.parse(readFileSync(tsConfigPath, 'utf8')) as {
+      extends?: unknown
+      compilerOptions?: { paths?: unknown, baseUrl?: unknown }
+    }
+    return Boolean(parsed.extends || parsed.compilerOptions?.paths || parsed.compilerOptions?.baseUrl)
+  }
+  catch {
+    // JSONC / comments / trailing commas: let TypeScript parse it lazily.
+    return true
+  }
+}
+
+function importDeclaration(ts: typeof tsTypes, node: tsTypes.Node): tsTypes.ImportDeclaration | undefined {
+  for (let parent: tsTypes.Node | undefined = node.parent; parent; parent = parent.parent) {
     if (ts.isImportDeclaration(parent))
       return parent
   }
   return undefined
 }
 
-function updaterImport(node: ts.Node): boolean {
-  const declaration = importDeclaration(node)
+function updaterImport(ts: typeof tsTypes, node: tsTypes.Node): boolean {
+  const declaration = importDeclaration(ts, node)
   return !!declaration && ts.isStringLiteral(declaration.moduleSpecifier)
     && declaration.moduleSpecifier.text === UPDATER_PACKAGE
     && !declaration.importClause?.isTypeOnly
 }
 
-function isUpdaterReference(node: ts.Expression, checker: ts.TypeChecker): boolean {
+function isUpdaterReference(ts: typeof tsTypes, node: tsTypes.Expression, checker: tsTypes.TypeChecker): boolean {
   if (ts.isIdentifier(node)) {
     return !!checker.getSymbolAtLocation(node)?.declarations?.some((declaration) => {
       if (ts.isImportSpecifier(declaration)) {
         return !declaration.isTypeOnly && (declaration.propertyName ?? declaration.name).text === 'CapacitorUpdater'
-          && updaterImport(declaration)
+          && updaterImport(ts, declaration)
       }
       if (!ts.isBindingElement(declaration) || !ts.isObjectBindingPattern(declaration.parent))
         return false
@@ -73,22 +177,22 @@ function isUpdaterReference(node: ts.Expression, checker: ts.TypeChecker): boole
   }
   if (ts.isPropertyAccessExpression(node) && node.name.text === 'CapacitorUpdater' && ts.isIdentifier(node.expression)) {
     return !!checker.getSymbolAtLocation(node.expression)?.declarations?.some(declaration =>
-      ts.isNamespaceImport(declaration) && updaterImport(declaration),
+      ts.isNamespaceImport(declaration) && updaterImport(ts, declaration),
     )
   }
   return false
 }
 
-function hasCall(source: ts.SourceFile, checker: ts.TypeChecker): boolean {
-  function visit(node: ts.Node): boolean {
+function hasCall(ts: typeof tsTypes, source: tsTypes.SourceFile, checker: tsTypes.TypeChecker): boolean {
+  function visit(node: tsTypes.Node): boolean {
     if (ts.isCallExpression(node)) {
       const callee = node.expression
-      if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'notifyAppReady'
-        && isUpdaterReference(callee.expression, checker)) {
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === NOTIFY_APP_READY
+        && isUpdaterReference(ts, callee.expression, checker)) {
         return true
       }
       if (ts.isElementAccessExpression(callee) && ts.isStringLiteral(callee.argumentExpression)
-        && callee.argumentExpression.text === 'notifyAppReady' && isUpdaterReference(callee.expression, checker)) {
+        && callee.argumentExpression.text === NOTIFY_APP_READY && isUpdaterReference(ts, callee.expression, checker)) {
         return true
       }
     }
@@ -100,23 +204,69 @@ function hasCall(source: ts.SourceFile, checker: ts.TypeChecker): boolean {
 export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found' | 'not_found' | 'unknown' {
   try {
     const deadline = Date.now() + 5_000
-    const contents = new Map<string, string>()
-    const originalPaths = new Map<string, string>()
+    const canonicalProjectDir = realpathSync(project.dir)
+    const canonicalWebDir = project.webDir && project.webDir !== project.dir && existsSync(project.webDir)
+      ? realpathSync(project.webDir)
+      : project.webDir
     const seen = new Set<string>()
-    const options = compilerOptions(project.dir)
+    const walkedFiles: string[] = []
+    const skippedPackageDirs: string[] = []
+    let sawSymlink = false
     let bytes = 0
+
     const checkBudget = () => {
       if (Date.now() > deadline || seen.size > 10_000 || bytes > 20 * 1024 * 1024)
         throw new Error('Source scan budget exceeded')
     }
-    function addFile(path: string): void {
+
+    function walk(dir: string): void {
+      checkBudget()
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name)
+        if (entry.isSymbolicLink()) {
+          sawSymlink = true
+          continue
+        }
+        if (entry.isDirectory()) {
+          if (EXCLUDED_DIRECTORY.test(entry.name))
+            continue
+          // Other workspace packages/apps are only followed through imports.
+          if (existsSync(join(path, 'package.json'))) {
+            try {
+              skippedPackageDirs.push(realpathSync(path))
+            }
+            catch {
+              // Ignore unreadable nested package dirs.
+            }
+            continue
+          }
+          walk(path)
+        }
+        else if (entry.isFile() && SOURCE_EXTENSION.test(path) && !EXCLUDED_FILE.test(basename(path))) {
+          walkedFiles.push(path)
+        }
+      }
+    }
+    walk(canonicalProjectDir)
+
+    // When the entire workspace root is project.dir with no nested packages or symlinks,
+    // walk() has already discovered every reachable non-excluded file in the workspace.
+    const needsImportFollowing = project.workspaceRoot !== canonicalProjectDir || skippedPackageDirs.length > 0 || sawSymlink
+
+    const updaterCandidates = new Map<string, string>()
+    const notifyCandidates = new Map<string, string>()
+    const requireShadowCandidates = new Map<string, string>()
+    let anyUpdaterUsesRequire = false
+    const importQueue: Array<{ original: string, specs: string[] }> = []
+
+    function addFile(path: string, alreadyCanonical = false): void {
       checkBudget()
       if (!SOURCE_EXTENSION.test(path) || EXCLUDED_FILE.test(basename(path)))
         return
-      const canonical = realpathSync(path)
+      const canonical = alreadyCanonical ? path : realpathSync(path)
       if (seen.has(canonical) || !contained(project.workspaceRoot, canonical)
         || relative(project.workspaceRoot, canonical).split(sep).some(part => EXCLUDED_DIRECTORY.test(part))
-        || (project.webDir && project.webDir !== project.dir && contained(project.webDir, canonical))) {
+        || (canonicalWebDir && canonicalWebDir !== canonicalProjectDir && contained(canonicalWebDir, canonical))) {
         return
       }
       seen.add(canonical)
@@ -125,45 +275,131 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
         throw new Error('Source file too large')
       bytes += size
       checkBudget()
+
       const content = readFileSync(canonical, 'utf8')
+      const hasUpdater = content.includes(UPDATER_PACKAGE)
+      const hasNotify = content.includes(NOTIFY_APP_READY)
+      if (hasUpdater) {
+        updaterCandidates.set(canonical, content)
+        if (content.includes('require'))
+          anyUpdaterUsesRequire = true
+      }
+      if (hasNotify) {
+        notifyCandidates.set(canonical, content)
+      }
+      if (!hasUpdater && !hasNotify && content.includes('require') && REQUIRE_DECLARATION.test(content)) {
+        requireShadowCandidates.set(canonical, content)
+      }
+
+      if (needsImportFollowing) {
+        const specs = extractImportSpecifiers(content)
+        if (specs.length > 0)
+          importQueue.push({ original: canonical, specs })
+      }
+    }
+
+    for (const file of walkedFiles)
+      addFile(file, true)
+
+    if (needsImportFollowing && importQueue.length > 0) {
+      let cachedOptions: tsTypes.CompilerOptions | undefined
+      const tsConfigPath = findTsConfig(canonicalProjectDir)
+      const mayUseTsAliases = tsConfigMayResolveAliases(tsConfigPath)
+      const bareCache = new Map<string, string | null>()
+      const workspacePkgCache = new Map<string, boolean>()
+
+      const getOptions = (): { ts: typeof tsTypes, options: tsTypes.CompilerOptions } => {
+        const ts = loadTypeScript()
+        if (!cachedOptions)
+          cachedOptions = compilerOptions(ts, canonicalProjectDir)
+        return { ts, options: cachedOptions }
+      }
+
+      // Follow local shared modules, including tsconfig paths and workspace symlinks.
+      for (let i = 0; i < importQueue.length; i++) {
+        checkBudget()
+        const { original, specs } = importQueue[i]!
+        const fromProjectDir = contained(canonicalProjectDir, original)
+        const baseDir = dirname(original)
+        for (const name of specs) {
+          checkBudget()
+          if (name.startsWith('.')) {
+            const target = resolve(baseDir, name)
+            if (fromProjectDir && !sawSymlink && contained(canonicalProjectDir, target)
+              && !skippedPackageDirs.some(dir => contained(dir, target))) {
+              continue
+            }
+            let resolved = resolveFastRelative(baseDir, name)
+            if (!resolved && mayUseTsAliases) {
+              const { ts, options } = getOptions()
+              resolved = ts.resolveModuleName(name, original, options, ts.sys).resolvedModule?.resolvedFileName
+            }
+            if (resolved && existsSync(resolved))
+              addFile(resolved)
+            continue
+          }
+
+          const cacheKey = `${fromProjectDir ? canonicalProjectDir : baseDir}\0${name}`
+          if (bareCache.has(cacheKey)) {
+            const cached = bareCache.get(cacheKey)
+            if (cached)
+              addFile(cached)
+            continue
+          }
+
+          const pkgName = packageNameFromSpecifier(name)
+          let isWorkspacePkg = false
+          if (pkgName) {
+            const pkgKey = `${fromProjectDir ? canonicalProjectDir : baseDir}\0${pkgName}`
+            if (workspacePkgCache.has(pkgKey)) {
+              isWorkspacePkg = workspacePkgCache.get(pkgKey)!
+            }
+            else {
+              isWorkspacePkg = hasWorkspaceNodeModule(pkgName, baseDir, project.workspaceRoot)
+              workspacePkgCache.set(pkgKey, isWorkspacePkg)
+            }
+          }
+
+          if (!mayUseTsAliases && !isWorkspacePkg) {
+            bareCache.set(cacheKey, null)
+            continue
+          }
+
+          const { ts, options } = getOptions()
+          const resolved = ts.resolveModuleName(name, original, options, ts.sys).resolvedModule?.resolvedFileName
+          bareCache.set(cacheKey, resolved ?? null)
+          if (resolved && existsSync(resolved))
+            addFile(resolved)
+        }
+      }
+    }
+
+    // Fast path: without both a package reference and a notifyAppReady token anywhere in
+    // the reachable source files, hasCall() cannot match, so skip spinning up TypeScript.
+    if (updaterCandidates.size === 0 || notifyCandidates.size === 0)
+      return 'not_found'
+
+    const candidateFiles = new Map<string, string>()
+    for (const [canonical, content] of updaterCandidates)
+      candidateFiles.set(canonical, content)
+    for (const [canonical, content] of notifyCandidates)
+      candidateFiles.set(canonical, content)
+    if (anyUpdaterUsesRequire) {
+      for (const [canonical, content] of requireShadowCandidates)
+        candidateFiles.set(canonical, content)
+    }
+
+    const contents = new Map<string, string>()
+    for (const [canonical, raw] of candidateFiles) {
+      checkBudget()
       const normalizedPath = canonical.split(sep).join('/')
       const virtualPath = extname(canonical) === '.vue' ? `${normalizedPath}.tsx` : normalizedPath
-      const script = extname(canonical) === '.vue' ? vueScripts(content) : content
+      const script = extname(canonical) === '.vue' ? vueScripts(raw) : raw
       contents.set(virtualPath, script)
-      originalPaths.set(virtualPath, canonical)
-    }
-    function walk(dir: string): void {
-      checkBudget()
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const path = join(dir, entry.name)
-        if (entry.isDirectory()) {
-          // Other workspace packages/apps are only followed through imports.
-          if (!EXCLUDED_DIRECTORY.test(entry.name) && !existsSync(join(path, 'package.json')))
-            walk(path)
-        }
-        else if (entry.isFile()) {
-          addFile(path)
-        }
-      }
-    }
-    walk(project.dir)
-
-    // Follow local shared modules, including tsconfig paths and workspace symlinks.
-    for (const [virtualPath, content] of contents) {
-      checkBudget()
-      const original = originalPaths.get(virtualPath)!
-      for (const imported of ts.preProcessFile(content, true, true).importedFiles) {
-        const name = imported.fileName
-        if (name === UPDATER_PACKAGE)
-          continue
-        const resolved = ts.resolveModuleName(name, original, options, ts.sys).resolvedModule?.resolvedFileName
-          ?? (name.startsWith('.') && SOURCE_EXTENSION.test(name) ? resolve(dirname(original), name) : undefined)
-        if (resolved && existsSync(resolved))
-          addFile(resolved)
-      }
     }
 
-    const parseOptions: ts.CompilerOptions = { allowJs: true, noLib: true, noResolve: true, types: [], jsx: ts.JsxEmit.Preserve }
+    const ts = loadTypeScript()
+    const parseOptions: tsTypes.CompilerOptions = { allowJs: true, noLib: true, noResolve: true, types: [], jsx: ts.JsxEmit.Preserve }
     const host = ts.createCompilerHost(parseOptions)
     host.getSourceFile = (path, languageVersion) => {
       const content = contents.get(path)
@@ -178,7 +414,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
         unknown = true
         continue
       }
-      if (hasCall(source, checker))
+      if (hasCall(ts, source, checker))
         return 'found'
     }
     return unknown ? 'unknown' : 'not_found'

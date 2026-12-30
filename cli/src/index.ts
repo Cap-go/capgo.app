@@ -3,91 +3,14 @@ import type { IosProvisioningOptions } from './build/ios-provisioning-command'
 import type { CreateAppleKeyOptions } from './build/onboarding/asc-key/command'
 import type { OnboardingBuilderOptions } from './build/onboarding/command'
 import type { ObserveCliOptions } from './observe/command'
-import process, { cwd, exit } from 'node:process'
-import { log } from '@clack/prompts'
-import { isCI } from 'ci-info'
+import process, { exit } from 'node:process'
 import { InvalidArgumentError, Option, program } from 'commander'
-import pack from '../package.json'
-import { enableApiInstrumentation } from './analytics/api-perf'
-import { setCurrentCliCommand } from './analytics/cli-headers'
-import { categorizeCliError } from './analytics/error-category'
-import { applyCommandAnalyticsOptOut, applyRawCommandAnalyticsOptOut } from './analytics/opt-out'
-import { deferCommandInvocation, extractCommandContext, flushAnalytics, trackCommandFailed, trackCommandInvoked, trackCommandSucceeded } from './analytics/track'
-import { addApp } from './app/add'
-import { debugApp } from './app/debug'
-import { deleteApp } from './app/delete'
-import { getInfo } from './app/info'
-import { listApp } from './app/list'
-import { prewarmApp } from './app/prewarm'
-import { setApp } from './app/set'
-import { setSetting } from './app/setting'
-import { appTodo } from './app/todo'
-import { clearCredentialsCommand, listCredentialsCommand, migrateCredentialsCommand, saveCredentialsCommand, updateCredentialsCommand } from './build/credentials-command'
-import { exportCredentialsCommand, isCredentialsExportInvocation } from './build/credentials-export-command'
-import { sanitizeCredentialsExportTerminalText, writeCredentialsExportStderr } from './build/credentials-export-terminal'
-import { manageCredentialsCommand } from './build/credentials-manage'
-import { deleteKeyVaultCommand, keyVaultStatusCommand, pullKeyVaultCommand, pushKeyVaultCommand } from './key/vault'
-import { deleteRemoteCredentialsCommand, pushRemoteCredentialsCommand, remoteCredentialsStatusCommand, setupRemoteSigningCommand } from './build/credentials-remote'
-import { iosDevicesCommand, iosInstallCommand, iosRefreshCommand, iosResignCommand } from './build/ios-install'
-import { syncIosMarketingVersionCommand } from './build/ios-marketing-version'
-import { iosProvisioningCommand } from './build/ios-provisioning-command'
-import { lastOutputCommand } from './build/last-output-command'
-import { checkBuildNeeded } from './build/needed'
-import { createAppleKeyCommand } from './build/onboarding/asc-key/command'
-import { onboardingBuilderCommand } from './build/onboarding/command'
-import { prescanCommand } from './build/prescan/command'
-import { requestBuildCommand } from './build/request'
-import { listBuildVariantsCommand } from './build/variants'
-import { zipBuildCommand } from './build/zip-command'
-import { cleanupBundle } from './bundle/cleanup'
-import { checkCompatibility } from './bundle/compatibility'
-import { decryptZip } from './bundle/decrypt'
-import { deleteBundle } from './bundle/delete'
-import { encryptZip } from './bundle/encrypt'
-import { listBundle } from './bundle/list'
-import { recommendBundle } from './bundle/recommend'
-import { printReleaseType } from './bundle/releaseType'
-import { handleBundleUploadCommand } from './bundle/upload-command'
-import { zipBundle } from './bundle/zip'
-import { addChannel } from './channel/add'
-import { currentBundle } from './channel/currentBundle'
-import { deleteChannel } from './channel/delete'
-import { listChannels } from './channel/list'
-import { promoteChannel } from './channel/promote'
-import { channelSelfUpgradeCommand } from './channel/self-upgrade'
-import { setChannel } from './channel/set'
-import { getConfigWriteTarget, resolveCapacitorConfigTargetPath, setConfigWriteTarget } from './config'
-import { generateDocs } from './docs'
-import { submitDocFeedbackCommand } from './docs/feedback'
+import { version as cliVersion } from '../package.json'
+import { applyRawCommandAnalyticsOptOut } from './analytics/opt-out'
 import { CLI_PROJECT_MODES } from './framework/mode'
-import { defaultStarRepo } from './github'
-import { starAllRepositoriesCommand, starRepositoryCommand } from './github-command'
-import { initApp } from './init'
-import { finishActiveCliReplay } from './init/replay'
-import { createKey, deleteOldKey, saveKeyCommand } from './key'
-import { login } from './login'
-import { startMcpServer } from './mcp/server'
-import { hasMigrateAppflowApplyFailure, migrateAppflowCommand } from './migrate/appflow'
-import { setupNotifications } from './notifications/setup'
-import { observeCommand } from './observe/command'
-import { startOnboardingChecks } from './onboarding/background'
-import { waitForOnboardingChecks } from './onboarding/background-shutdown'
-import { finishOnboardingCommand } from './onboarding/background-workers'
-import { setupDebug } from './onboarding/setup-diagnostics'
-import { setNoticeOutputOptions } from './onboarding/setup-notice-policy'
-import { addOrganization, deleteOrganization, inviteMember, listMembers, listOrganizations, removeMember, setMemberRole, setOrganization } from './organization'
-import { capturePosthogException, getCommandPath, shouldCapturePosthogException } from './posthog'
-import { getPreviewQr } from './preview/qr'
-import { probe } from './probe'
-import { testRunDeviceCommand } from './run/device'
-import { CliUserError } from './shared/cli-user-error'
+import { normalizeAutoBumpInput } from './shared/auto-bump'
 import { ORG_EMAIL_PREFERENCE_KEYS, USER_EMAIL_PREFERENCE_KEYS } from './shared/email-preferences'
-import { TwoFactorComplianceNetworkError } from './shared/two-factor-compliance'
-import { getSimulatorCommand, sendSimulatorCommand, startSimulatorCommand, stopSimulatorCommand } from './simulator/session'
-import { getAccount, setAccount } from './user/settings'
-import { whoami } from './user/whoami'
-import { formatError, setCapgoHostOverride } from './utils'
-import { normalizeAutoBumpInput } from './versionHelpers'
+import { defaultStarRepo } from './shared/github-constants'
 
 // Common option descriptions used across multiple commands
 const optionDescriptions = {
@@ -109,10 +32,19 @@ function collect(value: string, previous: string[]): string[] {
   return previous.concat([value])
 }
 
+function lazyAction<TArgs extends unknown[]>(
+  loader: () => Promise<(...args: TArgs) => unknown>,
+): (...args: TArgs) => Promise<void> {
+  return async (...args: TArgs) => {
+    const handler = await loader()
+    await handler(...args)
+  }
+}
+
 program
   .name('capgo')
   .description(`📦 Manage packages and bundle versions in Capgo Cloud`)
-  .version(pack.version, '-v, --version', `output the current version`)
+  .version(cliVersion, '-v, --version', `output the current version`)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
   // Keep the top-level command list short: show only the first line of each
   // command description. `capgo <cmd> --help` still prints the full text.
@@ -123,16 +55,6 @@ program
     },
   })
 
-function isDocsFeedbackJsonArgv(argv: string[]): boolean {
-  return argv.includes('--json') && isDocsFeedbackArgv(argv)
-}
-
-function isDocsFeedbackArgv(argv: string[]): boolean {
-  const args = argv.slice(2)
-  const docs = args.indexOf('docs')
-  return docs !== -1 && args[docs + 1] === 'feedback'
-}
-
 program.exitOverride()
 // exitOverride turns parse errors into throws; suppress Commander's default stderr write so the
 // catch block can route stdout/stderr (credentials export sanitization, docs feedback JSON, etc.).
@@ -141,53 +63,25 @@ program.configureOutput({
   outputError: () => {},
 })
 
-// Turn on client-side API perf tracking for the CLI. (Off by default so
-// the SDK bundle, which transitively imports invokeCapgoCliApi, stays clean.)
-enableApiInstrumentation()
-
-/**
- * Pin the process to the selected backend so every request (API, files, uploads,
- * remote config) uses it.
- */
-function applyHostOptions(command: Command) {
-  const { apiHost, filesHost } = command.opts()
-  if (apiHost || filesHost)
-    setCapgoHostOverride({ apiHost, filesHost })
-}
-
 let currentCommandPath = 'unknown'
 let currentActionCommand: Command | undefined
+let cliRuntimePromise: Promise<typeof import('./cli-runtime')> | undefined
 
-program.hook('preAction', (_thisCommand, actionCommand) => {
-  currentCommandPath = getCommandPath(actionCommand)
+function getCliRuntime() {
+  cliRuntimePromise ??= import('./cli-runtime')
+  return cliRuntimePromise
+}
+
+program.hook('preAction', async (_thisCommand, actionCommand) => {
+  const runtime = await getCliRuntime()
+  currentCommandPath = runtime.getCommandPath(actionCommand)
   currentActionCommand = actionCommand
-  applyHostOptions(actionCommand)
-  setConfigWriteTarget(resolveCapacitorConfigTargetPath(actionCommand.optsWithGlobals().capacitorConfig, cwd(), {
-    logError: currentCommandPath !== 'docs feedback' || !process.argv.includes('--json'),
-  }))
-  setNoticeOutputOptions(actionCommand.optsWithGlobals())
-  setCurrentCliCommand(currentCommandPath)
-  applyCommandAnalyticsOptOut(currentCommandPath, actionCommand.opts())
-  startOnboardingChecks(actionCommand, currentCommandPath, isCI)
-  const commandContext = extractCommandContext(actionCommand)
-  if (currentCommandPath === 'login' || currentCommandPath === 'init' || currentCommandPath === 'build init' || currentCommandPath === 'build onboarding') {
-    deferCommandInvocation(currentCommandPath, commandContext)
-  }
-  else {
-    const optionKey = actionCommand.optsWithGlobals().apikey
-    trackCommandInvoked(currentCommandPath, commandContext, typeof optionKey === 'string' ? optionKey : undefined)
-  }
+  runtime.prepareCommandExecution(actionCommand, currentCommandPath)
 })
 
-program.hook('postAction', (_thisCommand, actionCommand) => {
-  try {
-    finishOnboardingCommand()
-    trackCommandSucceeded(getCommandPath(actionCommand))
-  }
-  finally {
-    if (getCommandPath(actionCommand) !== 'mcp')
-      setConfigWriteTarget()
-  }
+program.hook('postAction', async (_thisCommand, actionCommand) => {
+  const runtime = await getCliRuntime()
+  runtime.finishCommandExecution(actionCommand)
 })
 
 program
@@ -201,7 +95,7 @@ During the iOS run-on-device step, choose a physical iPhone/iPad or simulator. I
 If the selected Xcode uses Device Hub and Capacitor's native-run cannot open it, onboarding gives you a manual launch path. Run npx cap open ios, select the simulator in Xcode, choose Product > Run, and confirm that the baseline app opens before continuing. MCP live-update onboarding gives the same instructions and waits for deviceRunConfirmed: true. Run npx @capgo/cli@latest doctor for the upstream fix status and upgrade guidance.
 
 Example: npx @capgo/cli@latest init YOUR_API_KEY com.example.app`)
-  .action(initApp)
+  .action(lazyAction(() => import('./init').then(m => m.initApp)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('-n, --name <name>', `App name for display in Capgo Cloud`)
   .option('-i, --icon <icon>', `App icon path for display in Capgo Cloud`)
@@ -227,7 +121,7 @@ Use --no-launch to print the resolved command without starting the app.
 When the selected Xcode uses Device Hub and Capacitor's native-run lacks support, simulator selection prints instructions to run the app from Xcode with npx cap open ios and Product > Run. It does not attempt the incompatible simulator command. Physical-device selection remains available in interactive mode. Run npx @capgo/cli@latest doctor for the upstream fix status and upgrade guidance.
 
 Example: npx @capgo/cli@latest run device ios --no-launch`)
-  .action(testRunDeviceCommand)
+  .action(lazyAction(() => import('./run/device').then(m => m.testRunDeviceCommand)))
   .option('--no-launch', `Resolve and print the run command without starting the app`)
 
 program
@@ -235,7 +129,7 @@ program
   .description(`⭐ Star a Capgo GitHub repository to support the project.
 
 If you do not pass a repository name, this defaults to ${defaultStarRepo} in the Cap-go org.`)
-  .action(starRepositoryCommand)
+  .action(lazyAction(() => import('./github-command').then(m => m.starRepositoryCommand)))
 
 program
   .command('star-all [repositories...]')
@@ -245,7 +139,7 @@ If you do not pass repositories, this defaults to all Cap-go repositories whose 
   .option('--min-delay-ms <ms>', 'Minimum delay in ms between each star action (default: 20)')
   .option('--max-delay-ms <ms>', 'Maximum delay in ms between each star action (default: 180)')
   .option('--max-concurrency <count>', 'Maximum number of star requests running in parallel (default: 4)')
-  .action(starAllRepositoriesCommand)
+  .action(lazyAction(() => import('./github-command').then(m => m.starAllRepositoriesCommand)))
 
 const channelSelf = program
   .command('channel-self')
@@ -264,6 +158,7 @@ Example: npx @capgo/cli@latest channel-self upgrade`)
   .option('--package-json <packageJson>', optionDescriptions.packageJson)
   .option('--dry-run', 'Print the install command and do not run it')
   .action(async (options: { packageJson?: string, dryRun?: boolean }) => {
+    const { channelSelfUpgradeCommand } = await import('./channel/self-upgrade')
     await channelSelfUpgradeCommand(options)
   })
 
@@ -283,6 +178,7 @@ Example: npx @capgo/cli@latest doctor`)
   .option('--package-json <packageJson>', optionDescriptions.packageJson)
   .action(async (...args) => {
     const options = args.at(-1)
+    const { getInfo } = await import('./app/info')
     await getInfo(options)
   })
 
@@ -294,7 +190,7 @@ program
 Use --apikey=******** in any command to override it.
 
 Example: npx @capgo/cli@latest login YOUR_API_KEY`)
-  .action(login)
+  .action(lazyAction(() => import('./login').then(m => m.login)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--local', `Only save in local folder, git ignored for security.`)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
@@ -311,7 +207,7 @@ Examples:
   npx @capgo/cli@latest get-qr com.example.app --bundle 123
   npx @capgo/cli@latest get-qr com.example.app --channel production
   npx @capgo/cli@latest get-qr com.example.app production --type channel`)
-  .action(getPreviewQr)
+  .action(lazyAction(() => import('./preview/qr').then(m => m.getPreviewQr)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--bundle <bundle>', `Bundle name or id to preview`)
   .option('--channel <channel>', `Channel name or id to preview`)
@@ -339,7 +235,7 @@ bundle
   .option('--changelog', 'Also draft a Markdown changelog')
   .option('--json', 'Print the recommendation as JSON')
   .option('--dry-run', 'Print local context without sending it to Capgo or AI')
-  .action(recommendBundle)
+  .action(lazyAction(() => import('./bundle/recommend').then(m => m.recommendBundle)))
 
 bundle
   .command('upload [appId]')
@@ -353,7 +249,7 @@ Capgo never inspects external content. Add encryption for trustless security.
 
 Example: npx @capgo/cli@latest bundle upload com.example.app --path ./dist --channel production,beta
 Cordova example: npx @capgo/cli@latest bundle upload com.example.app --mode cordova --path www --channel production`)
-  .action(handleBundleUploadCommand)
+  .action(lazyAction(() => import('./bundle/upload-command').then(m => m.handleBundleUploadCommand)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .addOption(new Option('--mode <framework>', optionDescriptions.mode).choices([...CLI_PROJECT_MODES]))
   .option('-p, --path <path>', `Path of the folder to upload, if not provided it will use the webDir set in capacitor.config (or www with --mode cordova)`)
@@ -444,7 +340,7 @@ bundle
   .description(`🧪 Check compatibility of a bundle with a specific channel in Capgo Cloud to ensure updates are safe.
 
 Example: npx @capgo/cli@latest bundle compatibility com.example.app --channel production`)
-  .action(checkCompatibility)
+  .action(lazyAction(() => import('./bundle/compatibility').then(m => m.checkCompatibility)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('-c, --channel <channel>', `Channel to check the compatibility with`)
   .option('--text', `Output text instead of emojis`)
@@ -458,7 +354,7 @@ bundle
   .description(`🧭 Print "native" or "OTA" based on compatibility with a channel's latest metadata.
 
 Example: npx @capgo/cli@latest bundle releaseType com.example.app --channel production`)
-  .action(printReleaseType)
+  .action(lazyAction(() => import('./bundle/releaseType').then(m => m.printReleaseType)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('-c, --channel <channel>', `Channel to compare against`)
   .option('--package-json <packageJson>', optionDescriptions.packageJson)
@@ -473,6 +369,7 @@ bundle
 
 Example: npx @capgo/cli@latest bundle delete BUNDLE_ID com.example.app`)
   .action(async (bundleId: string, appId: string, options: any) => {
+    const { deleteBundle } = await import('./bundle/delete')
     await deleteBundle(bundleId, appId, options)
   })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -486,6 +383,7 @@ bundle
 
 Example: npx @capgo/cli@latest bundle list com.example.app`)
   .action(async (appId: string, options: any) => {
+    const { listBundle } = await import('./bundle/list')
     await listBundle(appId, options)
   })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -501,6 +399,7 @@ Bundles linked to channels are preserved unless --ignore-channel is used.
 
 Example: npx @capgo/cli@latest bundle cleanup com.example.app --bundle=1.0 --keep=3`)
   .action(async (appId: string, options: any) => {
+    const { cleanupBundle } = await import('./bundle/cleanup')
     await cleanupBundle(appId, options)
   })
   .option('-b, --bundle <bundle>', `Bundle version number of the app to delete`)
@@ -519,7 +418,7 @@ Returns ivSessionKey for upload/decryption. Get checksum using 'bundle zip --jso
 For @capgo/capacitor-updater 9+ (and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+), the returned checksum also signs the SHA-256 of the encrypted zip (V4), so the input checksum must be SHA-256.
 
 Example: npx @capgo/cli@latest bundle encrypt ./myapp.zip CHECKSUM`)
-  .action(encryptZip)
+  .action(lazyAction(() => import('./bundle/encrypt').then(m => m.encryptZip)))
   .option('--key <key>', `Custom path for private signing key`)
   .option('--key-data <keyData>', `Private signing key`)
   .option('-j, --json', `Output in JSON`)
@@ -532,7 +431,7 @@ bundle
 Prints base64 session key for verification.
 
 Example: npx @capgo/cli@latest bundle decrypt ./myapp_encrypted.zip IV_BASE64:SESSION_KEY_BASE64`)
-  .action(decryptZip)
+  .action(lazyAction(() => import('./bundle/decrypt').then(m => m.decryptZip)))
   .option('--key <key>', `Custom path for private signing key`)
   .option('--key-data <keyData>', `Private signing key`)
   .option('--checksum <checksum>', `Checksum of the bundle, to verify the integrity of the bundle`)
@@ -551,7 +450,7 @@ A custom server size limit can make 'bundle upload' compress large videos differ
 
 Example: npx @capgo/cli@latest bundle zip com.example.app --path ./dist
 Example: npx @capgo/cli@latest bundle zip com.example.app --for-upload --delta-pack ./delta.zip --json`)
-  .action(zipBundle)
+  .action(lazyAction(() => import('./bundle/zip').then(m => m.zipBundle)))
   .option('-p, --path <path>', `Path of the folder to upload, if not provided it will use the webDir set in capacitor.config`)
   .option('-b, --bundle <bundle>', `Bundle version number to name the zip file`)
   .option('-n, --name <name>', `Name of the zip file`)
@@ -587,7 +486,7 @@ All options can be guessed from config if not provided.
 When the app ID matches a public App Store or Google Play listing, the store link is saved; interactive terminals ask you to confirm each detected listing first.
 
 Example: npx @capgo/cli@latest app add com.example.app --name "My App" --icon ./icon.png`)
-  .action(addApp)
+  .action(lazyAction(() => import('./app/add').then(m => m.addApp)))
   .option('-n, --name <name>', `App name for display in Capgo Cloud`)
   .option('-i, --icon <icon>', `App icon path for display in Capgo Cloud`)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -600,6 +499,7 @@ app
 
 Example: npx @capgo/cli@latest app delete com.example.app`)
   .action(async (appId: string, options: any) => {
+    const { deleteApp } = await import('./app/delete')
     await deleteApp(appId, options)
   })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -613,6 +513,7 @@ app
 
 Example: npx @capgo/cli@latest app list`)
   .action(async (options: any) => {
+    const { listApp } = await import('./app/list')
     await listApp(options)
   })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -633,7 +534,7 @@ Uses the same live progress checks as the Capgo dashboard. The app ID can be inf
 Apps with both Builder and OTA checklists show interactive tabs. For scripts and AI agents, choose --list builder or --list ota to print one list and exit.
 
 Example: npx @capgo/cli@latest app todo com.example.app`)
-  .action(appTodo)
+  .action(lazyAction(() => import('./app/todo').then(m => m.appTodo)))
   .addOption(new Option('--list <list>', 'Show one todo list and exit; required for dual checklists in non-interactive mode').choices(['builder', 'ota']))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
@@ -641,7 +542,7 @@ Example: npx @capgo/cli@latest app todo com.example.app`)
 
 app
   .command('debug  [appId]')
-  .action(debugApp)
+  .action(lazyAction(() => import('./app/debug').then(m => m.debugApp)))
   .description(`🐞 Listen for live update events in Capgo Cloud to debug your app.
 
 Optionally target a specific device for detailed diagnostics.
@@ -660,7 +561,7 @@ app
 Each region keeps a cache of your app's channels and bundles; until it fills, the first device requests after a change are slower. Uploads and channel changes already prewarm automatically; use this to warm regions on demand, for example right before a release reaches users. Pass the app id to run it outside a Capacitor project, for example from CI. Requires the app.upload_bundle permission for the app.
 
 Example: npx @capgo/cli@latest app prewarm com.example.app`)
-  .action(prewarmApp)
+  .action(lazyAction(() => import('./app/prewarm').then(m => m.prewarmApp)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
 
@@ -674,7 +575,7 @@ Example: npx @capgo/cli@latest app setting plugins.CapacitorUpdater.defaultChann
   .option('--bool <bool>', `A value for the setting to modify as a boolean, ex: --bool true`)
   .option('--string <string>', `A value for the setting to modify as a string, ex: --string "Production"`)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
-  .action(setSetting)
+  .action(lazyAction(() => import('./app/setting').then(m => m.setSetting)))
 
 app
   .command('set [appId]')
@@ -686,6 +587,7 @@ If a store link is still missing and --ios-store-url / --android-store-url are n
 
 Example: npx @capgo/cli@latest app set com.example.app --name "Updated App" --retention 30`)
   .action(async (appId: string, options: any) => {
+    const { setApp } = await import('./app/set')
     await setApp(appId, options)
   })
   .option('-n, --name <name>', `App name for display in Capgo Cloud`)
@@ -734,7 +636,7 @@ channel
   .description(`➕ Create a new channel for app distribution in Capgo Cloud to manage update delivery.
 
 Example: npx @capgo/cli@latest channel add production com.example.app --default`)
-  .action(addChannel)
+  .action(lazyAction(() => import('./channel/add').then(m => m.addChannel)))
   .option('-d, --default', `Set the channel as default`)
   .option('--self-assign', `Allow device to self-assign to this channel`)
   .option('--create-only', `Only create the channel if it does not already exist; preserve existing channels`)
@@ -749,6 +651,7 @@ channel
 
 Example: npx @capgo/cli@latest channel delete production com.example.app`)
   .action(async (channelId: string, appId: string, options: any) => {
+    const { deleteChannel } = await import('./channel/delete')
     await deleteChannel(channelId, appId, options)
   })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -764,6 +667,7 @@ channel
 
 Example: npx @capgo/cli@latest channel list com.example.app`)
   .action(async (appId: string, options: any) => {
+    const { listChannels } = await import('./channel/list')
     await listChannels(appId, options)
   })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -776,6 +680,7 @@ channel
 
 Example: npx @capgo/cli@latest channel currentBundle production com.example.app`)
   .action(async (channelId: string, appId: string, options: any) => {
+    const { currentBundle } = await import('./channel/currentBundle')
     await currentBundle(channelId, appId, options)
   })
   .option('-c, --channel <channel>', `Channel to get the current bundle from`)
@@ -791,7 +696,7 @@ channel
 Runs the same compatibility and permission checks as channel set --bundle.
 
 Example: npx @capgo/cli@latest channel promote staging production com.example.app`)
-  .action(promoteChannel)
+  .action(lazyAction(() => import('./channel/promote').then(m => m.promoteChannel)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--send-update-notification', `Send a native update-check notification to devices after updating the linked channel bundle`)
   .option('--ignore-metadata-check', `Ignore checking node_modules compatibility if present in the bundle`)
@@ -808,6 +713,7 @@ One channel must be default.
 
 Example: npx @capgo/cli@latest channel set production com.example.app --bundle 1.0.0 --state default`)
   .action(async (channelId: string, appId: string, options: any) => {
+    const { setChannel } = await import('./channel/set')
     await setChannel(channelId, appId, options)
   })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -875,7 +781,7 @@ key
 Recommended not to commit the key for security.
 
 Example: npx @capgo/cli@latest key save --key ./path/to/key.pub`)
-  .action(saveKeyCommand)
+  .action(lazyAction(() => import('./key').then(m => m.saveKeyCommand)))
   .option('-f, --force', `Force generate a new one`)
   .option('--key <key>', `Key path to save in Capacitor config`)
   .option('--key-data <keyData>', `Key data to save in Capacitor config`)
@@ -890,7 +796,7 @@ Public key is saved to capacitor.config for mobile app decryption.
 NEVER commit the private key - store it securely!
 
 Example: npx @capgo/cli@latest key create`)
-  .action(createKey)
+  .action(lazyAction(() => import('./key').then(m => m.createKey)))
   .option('-f, --force', `Force generate a new one`)
   .option('--skip-capgo-app-id-prompt', `Skip the optional prompt to create a Capgo app with a random app ID after key creation`)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
@@ -900,7 +806,7 @@ key
   .description(`🧹 Delete the old encryption key from the Capacitor config to ensure only the current key is used.
 
 Example: npx @capgo/cli@latest key delete_old`)
-  .action(deleteOldKey)
+  .action(lazyAction(() => import('./key').then(m => m.deleteOldKey)))
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
 
 const keyVault = key
@@ -923,7 +829,7 @@ Example: npx @capgo/cli@latest key vault push --generate-secret
 To replace a stored key or rotate the secret, add --replace (with --vault-secret-file for an existing secret).
 
 Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.`)
-  .action(pushKeyVaultCommand)
+  .action(lazyAction(() => import('./key/vault').then(m => m.pushKeyVaultCommand)))
   .option('--key <key>', `Private key path (default .capgo_key_v2)`)
   .option('--generate-secret', `Generate a new 256-bit vault secret and print it once (ignores CAPGO_KEY_VAULT_SECRET)`)
   .option('--vault-secret-file <path>', `File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt)`)
@@ -939,7 +845,7 @@ keyVault
   .description(`Decrypt the key stored in the Capgo key vault on this machine and write it (mode 600). Needs app.upload_bundle. Prefer bundle upload --key-vault, which never writes the key to disk.
 
 Example: npx @capgo/cli@latest key vault pull com.example.app --out .capgo_key_v2`)
-  .action(pullKeyVaultCommand)
+  .action(lazyAction(() => import('./key/vault').then(m => m.pullKeyVaultCommand)))
   .option('--out <path>', `Where to write the private key (default .capgo_key_v2)`)
   .option('--vault-secret-file <path>', `File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt)`)
   .option('-f, --force', `Overwrite a different existing key file`)
@@ -953,7 +859,7 @@ keyVault
   .description(`Show the stored key's revision and public key fingerprint, and whether it matches this project.
 
 Example: npx @capgo/cli@latest key vault status com.example.app`)
-  .action(keyVaultStatusCommand)
+  .action(lazyAction(() => import('./key/vault').then(m => m.keyVaultStatusCommand)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
@@ -964,7 +870,7 @@ keyVault
   .description(`Delete the encrypted key from the Capgo key vault. Keep your own backup first.
 
 Example: npx @capgo/cli@latest key vault delete com.example.app --yes`)
-  .action(deleteKeyVaultCommand)
+  .action(lazyAction(() => import('./key/vault').then(m => m.deleteKeyVaultCommand)))
   .option('-y, --yes', `Skip the confirmation`)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
@@ -978,7 +884,7 @@ account.command('whoami')
   .description(`🪪 Retrieve your account ID and email address.
 
 Example: npx @capgo/cli@latest account whoami`)
-  .action(whoami)
+  .action(lazyAction(() => import('./user/whoami').then(m => m.whoami)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
 
 account.command('get')
@@ -986,7 +892,7 @@ account.command('get')
   .description(`📇 Show your account profile and email notification settings.
 
 Example: npx @capgo/cli@latest account get`)
-  .action(getAccount)
+  .action(lazyAction(() => import('./user/settings').then(m => m.getAccount)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
@@ -999,7 +905,7 @@ Email, password, 2FA and account deletion stay in the web dashboard because they
 
 Example: npx @capgo/cli@latest account set --first-name Ada --last-name Lovelace
 Example: npx @capgo/cli@latest account set --no-newsletter --email-preference weekly_stats=false`)
-  .action(setAccount)
+  .action(lazyAction(() => import('./user/settings').then(m => m.setAccount)))
   .option('--first-name <firstName>', `First name`)
   .option('--last-name <lastName>', `Last name`)
   .option('--country <country>', `Country`)
@@ -1024,7 +930,7 @@ organization
   .description(`📋 List all organizations you have access to in Capgo Cloud.
 
 Example: npx @capgo/cli@latest organization list`)
-  .action(listOrganizations)
+  .action(lazyAction(() => import('./organization').then(m => m.listOrganizations)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
@@ -1035,7 +941,7 @@ organization
   .description(`➕ Create a new organization in Capgo Cloud for team collaboration.
 
 Example: npx @capgo/cli@latest organization add --name "My Company" --email admin@mycompany.com`)
-  .action(addOrganization)
+  .action(lazyAction(() => import('./organization').then(m => m.addOrganization)))
   .option('-n, --name <name>', `Organization name`)
   .option('-e, --email <email>', `Management email for the organization`)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -1053,7 +959,7 @@ Useful before enabling 2FA enforcement to see which members will be affected.
 Note: Viewing 2FA status requires super_admin rights in the organization.
 
 Example: npx @capgo/cli@latest organization members ORG_ID`)
-  .action(listMembers)
+  .action(lazyAction(() => import('./organization').then(m => m.listMembers)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
@@ -1065,7 +971,7 @@ organization
   .description(`✉️ Invite a user to an organization by email with a role.
 
 Example: npx @capgo/cli@latest organization members-invite ORG_ID --email teammate@example.com --role org_admin`)
-  .action(inviteMember)
+  .action(lazyAction(() => import('./organization').then(m => m.inviteMember)))
   .option('-e, --email <email>', `Email of the user to invite`)
   .option('-r, --role <role>', memberRoleDescription)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -1077,7 +983,7 @@ organization
   .description(`🎚️ Change the role of an organization member or pending invite.
 
 Example: npx @capgo/cli@latest organization members-role ORG_ID --email teammate@example.com --role org_member`)
-  .action(setMemberRole)
+  .action(lazyAction(() => import('./organization').then(m => m.setMemberRole)))
   .option('-e, --email <email>', `Email of the member`)
   .option('-r, --role <role>', memberRoleDescription)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -1089,7 +995,7 @@ organization
   .description(`🚪 Remove a member from an organization.
 
 Example: npx @capgo/cli@latest organization members-remove ORG_ID --email teammate@example.com`)
-  .action(removeMember)
+  .action(lazyAction(() => import('./organization').then(m => m.removeMember)))
   .option('-e, --email <email>', `Email of the member to remove`)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
@@ -1107,7 +1013,7 @@ Example: npx @capgo/cli@latest organization set ORG_ID --enforce-2fa
 Example: npx @capgo/cli@latest organization set ORG_ID --password-policy --min-length 12
 Example: npx @capgo/cli@latest organization set ORG_ID --require-apikey-expiration --max-apikey-expiration-days 90
 Example: npx @capgo/cli@latest organization set ORG_ID --enforce-hashed-api-keys`)
-  .action(setOrganization)
+  .action(lazyAction(() => import('./organization').then(m => m.setOrganization)))
   .option('-n, --name <name>', `Organization name`)
   .option('-e, --email <email>', `Management email for the organization`)
   .option('--enforce-2fa', `Enable 2FA enforcement for all organization members`)
@@ -1155,7 +1061,7 @@ organization
 Only organization owners can delete organizations.
 
 Example: npx @capgo/cli@latest organization delete ORG_ID`)
-  .action(deleteOrganization)
+  .action(lazyAction(() => import('./organization').then(m => m.deleteOrganization)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
@@ -1174,7 +1080,7 @@ organisation
   .command('list')
   .alias('l')
   .description(`[DEPRECATED] Use "organization list" instead.`)
-  .action(listOrganizations)
+  .action(lazyAction(() => import('./organization').then(m => m.listOrganizations)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
@@ -1183,7 +1089,7 @@ organisation
   .command('add')
   .alias('a')
   .description(`[DEPRECATED] Use "organization add" instead.`)
-  .action(addOrganization)
+  .action(lazyAction(() => import('./organization').then(m => m.addOrganization)))
   .option('-n, --name <name>', `Organization name`)
   .option('-e, --email <email>', `Management email for the organization`)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -1194,7 +1100,7 @@ organisation
   .command('set [orgId]')
   .alias('s')
   .description(`[DEPRECATED] Use "organization set" instead.`)
-  .action(setOrganization)
+  .action(lazyAction(() => import('./organization').then(m => m.setOrganization)))
   .option('-n, --name <name>', `Organization name`)
   .option('-e, --email <email>', `Management email for the organization`)
   .option('--enforce-2fa', `Enable 2FA enforcement for all organization members`)
@@ -1238,7 +1144,7 @@ organisation
   .command('delete [orgId]')
   .alias('d')
   .description(`[DEPRECATED] Use "organization delete" instead.`)
-  .action(deleteOrganization)
+  .action(lazyAction(() => import('./organization').then(m => m.deleteOrganization)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
@@ -1271,7 +1177,7 @@ build
 
 Example:
   npx @capgo/cli@latest build needed com.example.app --channel production --verbose`)
-  .action(checkBuildNeeded)
+  .action(lazyAction(() => import('./build/needed').then(m => m.checkBuildNeeded)))
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('-c, --channel <channel>', `Channel to compare against. Defaults to CapacitorUpdater.defaultChannel or the public default channel`)
   .option('--package-json <packageJson>', optionDescriptions.packageJson)
@@ -1293,11 +1199,14 @@ build
   // Self-update and workspace discovery are enabled ONLY here (the genuine
   // `build init` entrypoint), never for wrapper commands that reach onboarding
   // as a sub-step (bundle upload / credentials).
-  .action((options: OnboardingBuilderOptions) => onboardingBuilderCommand({
-    ...options,
-    enableSelfUpdate: true,
-    enableProjectDiscovery: true,
-  }))
+  .action(async (options: OnboardingBuilderOptions) => {
+    const { onboardingBuilderCommand } = await import('./build/onboarding/command')
+    await onboardingBuilderCommand({
+      ...options,
+      enableSelfUpdate: true,
+      enableProjectDiscovery: true,
+    })
+  })
 
 build
   .command('request [appId]')
@@ -1341,7 +1250,7 @@ Examples:
   Use a separate compilation cache:
     npx @capgo/cli@latest build request com.example.app \\
       --platform ios --cache-key prod`)
-  .action(requestBuildCommand)
+  .action(lazyAction(() => import('./build/request').then(m => m.requestBuildCommand)))
   .optionsGroup('General options:')
   .helpOption('-h, --help', 'Display help for command')
   .option('--path <path>', `Path to the project directory to build (default: current directory)`)
@@ -1429,7 +1338,7 @@ through a signed URL (Capgo MCP). With --json, prints the archive path, size, sh
 non-secret build options derived from the project.
 
 Example: npx @capgo/cli@latest build zip com.example.app --platform ios --json`)
-  .action(zipBuildCommand)
+  .action(lazyAction(() => import('./build/zip-command').then(m => m.zipBuildCommand)))
   .option('--platform <platform>', `Target platform: ios or android (required)`)
   .option('--path <path>', `Path to the project directory to build (default: current directory)`)
   .option('--node-modules <nodeModules>', optionDescriptions.nodeModules)
@@ -1460,7 +1369,7 @@ buildIos
 Example:
   npx @capgo/cli@latest build ios devices`)
   .option('-j, --json', 'Output JSON')
-  .action(iosDevicesCommand)
+  .action(lazyAction(() => import('./build/ios-install').then(m => m.iosDevicesCommand)))
 
 buildIos
   .command('install [ipaPath]')
@@ -1488,7 +1397,7 @@ Examples:
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('-j, --json', 'Output JSON')
-  .action(iosInstallCommand)
+  .action(lazyAction(() => import('./build/ios-install').then(m => m.iosInstallCommand)))
 
 buildIos
   .command('resign <ipaPath>')
@@ -1508,7 +1417,7 @@ Example:
   .option('--storage-dir <dir>', 'Store generated development certificate state in a directory instead of the OS keyring')
   .option('--revoke-oldest-cert', 'Automatically revoke the oldest development certificate if Apple\'s certificate limit is reached')
   .option('-j, --json', 'Output JSON')
-  .action(iosResignCommand)
+  .action(lazyAction(() => import('./build/ios-install').then(m => m.iosResignCommand)))
 
 buildIos
   .command('refresh')
@@ -1536,7 +1445,7 @@ Examples:
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('-j, --json', 'Output JSON')
-  .action(iosRefreshCommand)
+  .action(lazyAction(() => import('./build/ios-install').then(m => m.iosRefreshCommand)))
 
 build
   .command('sync-ios-version')
@@ -1549,7 +1458,7 @@ Example:
   npx @capgo/cli@latest build sync-ios-version --path .`)
   .option('--path <path>', 'Path to the project directory (default: current directory)')
   .option('--check', 'Check only; exit non-zero when MARKETING_VERSION or CFBundleShortVersionString is out of sync')
-  .action(syncIosMarketingVersionCommand)
+  .action(lazyAction(() => import('./build/ios-marketing-version').then(m => m.syncIosMarketingVersionCommand)))
 
 build
   .command('prescan [appId]')
@@ -1574,7 +1483,7 @@ Example:
   .option('--verbose', optionDescriptions.verbose)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
-  .action(prescanCommand)
+  .action(lazyAction(() => import('./build/prescan/command').then(m => m.prescanCommand)))
 
 build
   .command('last-output')
@@ -1590,7 +1499,7 @@ Examples:
   npx @capgo/cli@latest build last-output --path /tmp/build.json --field outputUrl
   npx @capgo/cli@latest build last-output --path /tmp/build.json --field symbolsUrl
   npx @capgo/cli@latest build last-output --path /tmp/build.json --qr`)
-  .action(lastOutputCommand)
+  .action(lazyAction(() => import('./build/last-output-command').then(m => m.lastOutputCommand)))
   .option('--path <path>', 'Path to the JSON record written by --output-record (required)')
   .option('--field <field>', 'Print a single field (one of: jobId, appId, platform, buildMode, status, outputUrl, symbolsUrl, qrCodeAscii, qrCodePngPath, finishedAt, schemaVersion)')
   .option('--qr', 'Print the rendered ASCII QR code (shortcut for --field qrCodeAscii)')
@@ -1608,7 +1517,7 @@ version is set.
 Examples:
   npx @capgo/cli@latest build variants
   npx @capgo/cli@latest build variants --json`)
-  .action(listBuildVariantsCommand)
+  .action(lazyAction(() => import('./build/variants').then(m => m.listBuildVariantsCommand)))
   .option('--platform <platform>', 'Platform to list variants for: ios or android (default: ios)')
   .option('--json', 'Print the variants as JSON')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -1642,7 +1551,10 @@ Progress statistics are forwarded to Capgo analytics (disable with CAPGO_DISABLE
 
 Example:
   npx @capgo/cli@latest build credentials apple-key --appId com.example.app`)
-  .action((options: CreateAppleKeyOptions) => createAppleKeyCommand(options))
+  .action(async (options: CreateAppleKeyOptions) => {
+    const { createAppleKeyCommand } = await import('./build/onboarding/asc-key/command')
+    await createAppleKeyCommand(options)
+  })
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--appId <appId>', 'Save the captured key into this app iOS build credentials')
   .option('--local', 'Save into the per-project .capgo-credentials.json instead of the global file')
@@ -1660,7 +1572,10 @@ Example:
   npx @capgo/cli@latest build credentials ios-provisioning`)
   .option('--local', 'Use credentials from the current project')
   .option('--global', 'Use credentials from the global store')
-  .action((options: IosProvisioningOptions) => iosProvisioningCommand(options))
+  .action(async (options: IosProvisioningOptions) => {
+    const { iosProvisioningCommand } = await import('./build/ios-provisioning-command')
+    await iosProvisioningCommand(options)
+  })
 
 buildCredentials
   .command('save')
@@ -1690,7 +1605,7 @@ Examples:
       --keystore ./release.keystore --keystore-alias "my-key" \\
       --keystore-key-password "key-pass" \\
       --play-config ./service-account.json`)
-  .action(saveCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-command').then(m => m.saveCredentialsCommand)))
   .optionsGroup('General options:')
   .helpOption('-h, --help', 'Display help for command')
   .option('--appId <appId>', 'App ID (e.g., com.example.app) (required)')
@@ -1740,7 +1655,7 @@ Examples:
   npx @capgo/cli@latest build credentials list
   npx @capgo/cli@latest build credentials list --appId com.example.app
   npx @capgo/cli@latest build credentials list --local`)
-  .action(listCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-command').then(m => m.listCredentialsCommand)))
   .option('--appId <appId>', 'App ID to list (optional, lists all if omitted)')
   .option('--local', 'List credentials from local .capgo-credentials.json only')
 
@@ -1756,7 +1671,7 @@ Examples:
   npx @capgo/cli@latest build credentials clear
   npx @capgo/cli@latest build credentials clear --local
   npx @capgo/cli@latest build credentials clear --appId com.example.app --platform ios`)
-  .action(clearCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-command').then(m => m.clearCredentialsCommand)))
   .option('--appId <appId>', 'App ID to clear (optional, clears all apps if omitted)')
   .option('--platform <platform>', 'Platform to clear: ios or android (optional, clears all platforms if omitted)')
   .option('--local', 'Clear from local .capgo-credentials.json instead of global')
@@ -1772,7 +1687,7 @@ Platform is auto-detected from the options you provide.
 Examples:
   npx @capgo/cli@latest build credentials update --ios-provisioning-profile ./new-profile.mobileprovision
   npx @capgo/cli@latest build credentials update --local --keystore ./new-keystore.jks`)
-  .action(updateCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-command').then(m => m.updateCredentialsCommand)))
   .optionsGroup('General options:')
   .helpOption('-h, --help', 'Display help for command')
   .option('--appId <appId>', 'App ID (auto-detected from capacitor.config if omitted)')
@@ -1825,7 +1740,7 @@ Examples:
   npx @capgo/cli@latest build credentials manage --appId com.example.app
   npx @capgo/cli@latest build credentials manage --appId com.example.app --platform ios
   npx @capgo/cli@latest build credentials manage --local`)
-  .action(manageCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-manage').then(m => m.manageCredentialsCommand)))
   .option('--appId <appId>', 'App ID to manage (optional, prompts to pick if omitted)')
   .option('--platform <platform>', 'Platform to manage: ios or android (optional, prompts to pick if omitted)')
   .option('--local', 'Only browse local .capgo-credentials.json')
@@ -1841,7 +1756,7 @@ configuration is used; environment variables are never exported.
 
 Example:
   npx @capgo/cli@latest build credentials export BUILD_CERTIFICATE_BASE64 --app-id com.example.app --platform ios --raw`)
-  .action(exportCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-export-command').then(m => m.exportCredentialsCommand)))
   .option('--app-id <appId>', 'App ID whose saved Builder value will be exported (required)')
   .addOption(new Option('--appId <appId>', 'Compatibility alias for --app-id').hideHelp())
   .option('--platform <platform>', 'Platform: ios or android (required when saved platform values are ambiguous)')
@@ -1861,7 +1776,7 @@ Discovers the main bundle ID from your Xcode project automatically.
 
 Example:
   npx @capgo/cli@latest build credentials migrate --platform ios`)
-  .action(migrateCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-command').then(m => m.migrateCredentialsCommand)))
   .option('--appId <appId>', 'App ID (auto-detected from capacitor.config if omitted)')
   .option('--platform <platform>', 'Platform (only ios is supported)')
   .option('--local', 'Migrate from local .capgo-credentials.json instead of global')
@@ -1881,7 +1796,7 @@ Only key names are printed; values never are.
 Examples:
   npx @capgo/cli@latest build credentials push com.example.app --platform ios
   npx @capgo/cli@latest build credentials push --platform android --mode merge`)
-  .action(pushRemoteCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-remote').then(m => m.pushRemoteCredentialsCommand)))
   .option('--platform <platform>', 'Platform to store: ios or android (required)')
   .addOption(new Option('--mode <mode>', 'replace: overwrite stored keys (default). merge: keep stored keys not in the local set').choices(['replace', 'merge']))
   .option('--local', 'Read from local .capgo-credentials.json only')
@@ -1896,7 +1811,7 @@ buildCredentials
 non-secret facts only) and what is still missing to build.
 
 Example: npx @capgo/cli@latest build credentials remote-status com.example.app`)
-  .action(remoteCredentialsStatusCommand)
+  .action(lazyAction(() => import('./build/credentials-remote').then(m => m.remoteCredentialsStatusCommand)))
   .option('--platform <platform>', 'Only show ios or android')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
@@ -1908,7 +1823,7 @@ buildCredentials
 credentials are not touched.
 
 Example: npx @capgo/cli@latest build credentials remote-delete com.example.app --platform ios --yes`)
-  .action(deleteRemoteCredentialsCommand)
+  .action(lazyAction(() => import('./build/credentials-remote').then(m => m.deleteRemoteCredentialsCommand)))
   .option('--platform <platform>', 'Platform to delete: ios or android (required)')
   .option('-y, --yes', 'Do not ask for confirmation')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
@@ -1926,7 +1841,7 @@ keystore if none is stored. Requires app admin rights (app settings permission).
 Examples:
   npx @capgo/cli@latest build credentials remote-setup --platform ios
   npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store`)
-  .action(setupRemoteSigningCommand)
+  .action(lazyAction(() => import('./build/credentials-remote').then(m => m.setupRemoteSigningCommand)))
   .option('--platform <platform>', 'Platform to set up: ios or android (required)')
   .addOption(new Option('--distribution <mode>', 'iOS: distribution mode (default: app_store)').choices(['app_store', 'ad_hoc']))
   .option('--bundle-id <bundleId>', 'iOS: bundle identifier to sign (auto-detected from Xcode project if omitted)')
@@ -1943,7 +1858,7 @@ The notifications and updater packages are installed at the major that matches y
 Before sending production notifications, configure Android and iOS push credentials in the Capgo app Notifications tab.
 
 Example: npx @capgo/cli@latest notifications setup com.example.app`)
-  .action(setupNotifications)
+  .action(lazyAction(() => import('./notifications/setup').then(m => m.setupNotifications)))
   .option('--server-url <serverUrl>', 'Capgo API server URL')
   .option('--file <file>', 'Helper file to create (default: src/capgo-notifications.ts)')
   .option('--force', 'Overwrite the helper file if it already exists')
@@ -1960,7 +1875,7 @@ and reports whether an update would be delivered, or explains why not.
 
 Example: npx @capgo/cli@latest probe --platform ios`)
   .option('--platform <platform>', 'Platform to probe: ios or android')
-  .action(probe)
+  .action(lazyAction(() => import('./probe').then(m => m.probe)))
 
 function addObserveQueryOptions(command: Command) {
   const view = command.name()
@@ -2004,6 +1919,7 @@ for (const view of ['logs', 'errors', 'release'] as const) {
     observe.command(`${view} [appId]`)
       .description(view === 'release' ? 'Live release adoption, success, failures and rollout stats.' : `${view === 'errors' ? 'Native and updater error trends' : 'Native and updater event logs'} with metadata and documented explanations.`)
       .action(async (appId: string | undefined, options: ObserveCliOptions) => {
+        const { observeCommand } = await import('./observe/command')
         await observeCommand(view, appId, options)
       }),
   )
@@ -2018,6 +1934,7 @@ Start here. Each finding includes a next view to query.
 
 Example: npx @capgo/cli@latest observe summary`)
     .action(async (appId: string | undefined, options: ObserveCliOptions) => {
+      const { observeCommand } = await import('./observe/command')
       await observeCommand('summary', appId, options)
     }),
 )
@@ -2031,6 +1948,7 @@ Use --action app_launch_ready or app_nav, and --sort slowest to find outliers.
 
 Example: npx @capgo/cli@latest observe metrics --action app_launch_ready --sort slowest --json`)
     .action(async (appId: string | undefined, options: ObserveCliOptions) => {
+      const { observeCommand } = await import('./observe/command')
       await observeCommand('metrics', appId, options)
     }),
 )
@@ -2042,6 +1960,7 @@ addObserveQueryOptions(
 
 Example: npx @capgo/cli@latest observe events --action app_crash_native`)
     .action(async (appId: string | undefined, options: ObserveCliOptions) => {
+      const { observeCommand } = await import('./observe/command')
       await observeCommand('events', appId, options)
     }),
 )
@@ -2056,6 +1975,7 @@ Capgo has no session id. Read events in time order to see launch, WebView, crash
 Example: npx @capgo/cli@latest observe device DEVICE_ID --json`)
     .option('-d, --device <device>', 'Device ID')
     .action(async (deviceId: string | undefined, appId: string | undefined, options: ObserveCliOptions) => {
+      const { observeCommand } = await import('./observe/command')
       await observeCommand('device', appId, options, deviceId)
     }),
 )
@@ -2067,6 +1987,7 @@ addObserveQueryOptions(
 
 Example: npx @capgo/cli@latest observe versions`)
     .action(async (appId: string | undefined, options: ObserveCliOptions) => {
+      const { observeCommand } = await import('./observe/command')
       await observeCommand('versions', appId, options)
     }),
 )
@@ -2080,6 +2001,7 @@ No Expo Router required. The app should listen to history/popstate/hashchange/ap
 
 Example: npx @capgo/cli@latest observe routes --json`)
     .action(async (appId: string | undefined, options: ObserveCliOptions) => {
+      const { observeCommand } = await import('./observe/command')
       await observeCommand('routes', appId, options)
     }),
 )
@@ -2099,6 +2021,7 @@ docs
   .option('--api-host <url>', optionDescriptions.apiHost)
   .option('--json', 'Print the API response as JSON')
   .action(async (options) => {
+    const { submitDocFeedbackCommand } = await import('./docs/feedback')
     process.exitCode = await submitDocFeedbackCommand({
       page: options.page,
       message: options.message,
@@ -2116,7 +2039,8 @@ program
   .command('generate-docs [filePath]')
   .description('Generate Markdown documentation for CLI commands - either for README or individual files')
   .option('--folder <folderPath>', 'Generate individual markdown files for each command in the specified folder (instead of updating README)')
-  .action((filePath, options) => {
+  .action(async (filePath, options) => {
+    const { generateDocs } = await import('./docs')
     generateDocs(filePath, options.folder)
   })
 
@@ -2167,6 +2091,10 @@ Example usage with Claude Desktop:
 Example: npx @capgo/cli@latest mcp`)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
   .action(async () => {
+    const [{ startMcpServer }, { getConfigWriteTarget }] = await Promise.all([
+      import('./mcp/server'),
+      import('./config'),
+    ])
     await startMcpServer(getConfigWriteTarget())
   })
 
@@ -2177,7 +2105,7 @@ const simulator = program
 simulator
   .command('start [appId]')
   .description('Start an iOS or Android simulator and print its session URL.')
-  .action(startSimulatorCommand)
+  .action(lazyAction(() => import('./simulator/session').then(m => m.startSimulatorCommand)))
   .option('-p, --platform <platform>', 'ios or android', 'ios')
   .option('-n, --name <name>', 'Session name')
   .option('--build-job <buildJobId>', 'Saved iOS build job to install into the simulator')
@@ -2188,7 +2116,7 @@ simulator
 simulator
   .command('get [sessionId] [appId]')
   .description('Read one simulator session.')
-  .action(getSimulatorCommand)
+  .action(lazyAction(() => import('./simulator/session').then(m => m.getSimulatorCommand)))
   .option('--json', 'Print the session JSON')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
@@ -2196,7 +2124,7 @@ simulator
 simulator
   .command('command <deviceCommand> [sessionId] [appId]')
   .description('Send one agent-device command to a running simulator: devices, screenshot, snapshot, home, lock, tap, or open.')
-  .action(sendSimulatorCommand)
+  .action(lazyAction(() => import('./simulator/session').then(m => m.sendSimulatorCommand)))
   .option('--x <x>', 'Tap x. 0 to 1 is a fraction of the screen. Above 1 is a point.', value => Number(value))
   .option('--y <y>', 'Tap y. 0 to 1 is a fraction of the screen. Above 1 is a point.', value => Number(value))
   .option('--bundle-id <bundleId>', 'Bundle id for open')
@@ -2207,7 +2135,7 @@ simulator
 simulator
   .command('stop [sessionId] [appId]')
   .description('Stop a simulator session and record its build minutes.')
-  .action(stopSimulatorCommand)
+  .action(lazyAction(() => import('./simulator/session').then(m => m.stopSimulatorCommand)))
   .option('--json', 'Print the session JSON')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
@@ -2237,6 +2165,10 @@ Examples:
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--json', 'Output the migration report as JSON')
   .action(async (options) => {
+    const [{ hasMigrateAppflowApplyFailure, migrateAppflowCommand }, { CliUserError }] = await Promise.all([
+      import('./migrate/appflow'),
+      import('./shared/cli-user-error'),
+    ])
     const result = await migrateAppflowCommand(options)
     if (hasMigrateAppflowApplyFailure(result))
       throw new CliUserError('Migration apply completed with errors.')
@@ -2247,73 +2179,22 @@ applyRawCommandAnalyticsOptOut(process.argv)
 void (async () => {
   try {
     await program.parseAsync()
-    const analyticsStarted = Date.now()
-    setupDebug('analytics before wait started')
-    await flushAnalytics()
-    setupDebug('analytics before wait finished', { duration_ms: Date.now() - analyticsStarted })
-    if (currentActionCommand)
-      await waitForOnboardingChecks(currentActionCommand, currentCommandPath, analyticsStarted)
+    if (cliRuntimePromise || currentActionCommand) {
+      const runtime = await getCliRuntime()
+      await runtime.finalizeAfterParse(currentActionCommand, currentCommandPath)
+    }
   }
   catch (error: unknown) {
     if (typeof error === 'object' && error !== null && 'code' in error) {
       const commanderError = error as { code: string, exitCode?: number, message?: string }
       // These are normal Commander.js exits (help, version, etc.) - exit silently
       if (commanderError.code === 'commander.version' || commanderError.code === 'commander.helpDisplayed') {
-        await flushAnalytics()
+        if (cliRuntimePromise)
+          await (await cliRuntimePromise).flushAnalytics()
         exit(0)
       }
     }
-    if (isDocsFeedbackJsonArgv(process.argv)) {
-      console.log(JSON.stringify({ error: 'doc_feedback_failed', message: formatError(error) }, null, 2))
-      trackCommandFailed(currentCommandPath, { errorCategory: categorizeCliError(error), exitCode: 1 })
-      await Promise.all([flushAnalytics(), finishActiveCliReplay().catch(() => {})])
-      exit(1)
-    }
-    if (typeof error === 'object' && error !== null && 'code' in error) {
-      const commanderError = error as { code: string, exitCode?: number, message?: string }
-      const capturePromise = shouldCapturePosthogException(error)
-        ? capturePosthogException({
-            error,
-            functionName: currentCommandPath,
-            kind: 'unhandled_error',
-            status: commanderError.exitCode ?? 1,
-          })
-        : Promise.resolve(false)
-      // For actual errors, show just the message without the full stack trace
-      if (commanderError.message) {
-        if (isDocsFeedbackJsonArgv(process.argv)) {
-          console.log(JSON.stringify({ error: 'doc_feedback_failed', message: commanderError.message }, null, 2))
-          trackCommandFailed('docs feedback', { errorCategory: categorizeCliError(error), exitCode: commanderError.exitCode ?? 1 })
-          await Promise.all([flushAnalytics(), finishActiveCliReplay().catch(() => {})])
-          exit(commanderError.exitCode ?? 1)
-        }
-        if (isCredentialsExportInvocation(process.argv))
-          await writeCredentialsExportStderr(`${sanitizeCredentialsExportTerminalText(commanderError.message)}\n`).catch(() => {})
-        else
-          process.stdout.write(`${commanderError.message}\n`)
-      }
-      const exitCode = commanderError.exitCode ?? 1
-      // Track the failure for usage analytics regardless of exception-capture
-      // policy (commander usage errors are real failures, categorized 'commander').
-      trackCommandFailed(currentCommandPath, { errorCategory: categorizeCliError(error), exitCode })
-      await Promise.all([capturePromise, flushAnalytics(), finishActiveCliReplay().catch(() => {})])
-      exit(exitCode)
-    }
-    const capturePromise = shouldCapturePosthogException(error)
-      ? capturePosthogException({
-          error,
-          functionName: currentCommandPath,
-          kind: 'unhandled_error',
-          status: 1,
-        })
-      : Promise.resolve(false)
-    // For non-Commander errors, show full error details. A CliUserError already
-    // printed a clear message at the call site, so skip the redundant and
-    // alarming `Error: …` line for it.
-    if (!(error instanceof CliUserError) && !(error instanceof TwoFactorComplianceNetworkError))
-      log.error(`Error: ${formatError(error)}`)
-    trackCommandFailed(currentCommandPath, { errorCategory: categorizeCliError(error), exitCode: 1 })
-    await Promise.all([capturePromise, flushAnalytics(), finishActiveCliReplay().catch(() => {})])
-    exit(1)
+    const runtime = await getCliRuntime()
+    await runtime.handleCliError(error, currentCommandPath)
   }
 })()

@@ -224,6 +224,20 @@ test('follows imported local workspace code through tsconfig paths and package s
   symlinkSync(join(root, 'packages/shared'), join(project.dir, 'node_modules/@example/shared'), 'junction')
   write(join(project.dir, 'src/main.ts'), "import '@example/shared'")
   assert.equal(scanNotifyAppReadySource(project), 'found')
+
+  // Transitive barrel re-export inside workspace package.
+  write(join(root, 'packages/shared/package.json'), { name: '@example/shared', main: 'src/index.ts' })
+  write(join(root, 'packages/shared/src/index.ts'), "export * from './ready'")
+  assert.equal(scanNotifyAppReadySource(project), 'found')
+})
+
+test('preserves cross-file global require shadowing and skips unrelated files cleanly', () => {
+  const project = app(fixture())
+  write(join(project.dir, 'src/a.ts'), "const { CapacitorUpdater } = require('@capgo/capacitor-updater'); CapacitorUpdater.notifyAppReady()")
+  assert.equal(scanNotifyAppReadySource(project), 'found')
+
+  write(join(project.dir, 'src/c.ts'), 'function require() { return {} }')
+  assert.equal(scanNotifyAppReadySource(project), 'not_found')
 })
 
 test('resolves the nearest app from a nested directory and skips mismatched app IDs', async () => {
