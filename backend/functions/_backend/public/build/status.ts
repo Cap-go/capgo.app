@@ -139,6 +139,7 @@ export async function getBuildStatus(
     | 'status'
     | 'build_mode'
     | 'queue_priority'
+    | 'is_trial'
     | 'created_at'
   >
   let buildRequest: StatusBuildRow | null
@@ -373,7 +374,8 @@ export async function getBuildStatus(
   // below stays unconditional: it's idempotent at the DB layer, and skipping
   // it would let billing miss a build.
 
-  const shouldRecordBuildTime = !!builderJob.job.started_at
+  // A trial build is free: its time is never recorded.
+  const shouldRecordBuildTime = !buildRequest.is_trial && !!builderJob.job.started_at
     && (timeoutApplied || ((effectiveStatus === 'succeeded' || effectiveStatus === 'failed') && !!builderJob.job.completed_at))
 
   if (shouldRecordBuildTime && effectiveBuildTimeSeconds !== null && effectiveCompletedAt) {

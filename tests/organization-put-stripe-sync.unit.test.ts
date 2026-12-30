@@ -95,6 +95,7 @@ function createOrgRow(overrides: Partial<OrgRow> = {}): OrgRow {
     created_at: null,
     default_channels_enabled: false,
     created_by: USER_ID,
+    created_via_apikey_rbac_id: null,
     customer_id: 'cus_123',
     email_preferences: {},
     enforce_encrypted_bundles: false,

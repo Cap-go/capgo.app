@@ -1575,6 +1575,33 @@ export declare namespace insertSimulatorSession {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
+export const insertTrialBuildRequest = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- The attempts and the success of an app id are read across orgs: an app deleted in one org\n-- and recreated under the same id in another one gets no new trial.\nWITH eligibility AS (\n  SELECT\n    EXISTS (\n      SELECT 1 FROM public.build_requests\n      WHERE app_id = :appId AND platform = :platform AND is_trial AND status IN ('succeeded', 'released', 'completed')\n    ) OR EXISTS (\n      SELECT 1 FROM public.build_trial_attempts\n      WHERE app_id = :appId AND platform = :platform AND succeeded\n    ) AS succeeded,\n    COALESCE((\n      SELECT sum(attempts)::int FROM public.build_trial_attempts\n      WHERE app_id = :appId AND platform = :platform\n    ), 0) AS attempts,\n    (\n      SELECT count(DISTINCT app_id)::int FROM public.build_trial_attempts\n      WHERE owner_org = :ownerOrg AND app_id <> :appId\n    ) AS other_trial_apps,\n    (\n      SELECT count(DISTINCT app_id)::int FROM public.build_trial_attempts\n      WHERE user_id = :requestedBy AND app_id <> :appId\n    ) AS user_other_trial_apps\n),\ninserted AS (\n  INSERT INTO public.build_requests (\n    app_id, owner_org, requested_by, platform, build_mode, build_config, ios_dependency_manager,\n    status, builder_job_id, upload_session_key, upload_path, upload_url, upload_expires_at, uses_stored_credentials, queue_priority,\n    is_trial\n  )\n  SELECT\n    :appId, :ownerOrg, :requestedBy, :platform, :buildMode, :buildConfig::nullable(jsonb), :iosDependencyManager::nullable(text),\n    'pending', :builderJobId, :uploadSessionKey, :uploadPath, :uploadUrl, :uploadExpiresAt::timestamptz, false, :queuePriority,\n    true\n  FROM eligibility\n  WHERE NOT succeeded AND attempts < :maxAttempts\n    AND other_trial_apps < :maxOrgApps AND user_other_trial_apps < :maxUserApps\n  ON CONFLICT DO NOTHING\n  RETURNING id, status\n),\ncounted AS (\n  INSERT INTO public.build_trial_attempts (owner_org, app_id, platform, user_id, attempts)\n  SELECT :ownerOrg, :appId, :platform, :requestedBy, 1 FROM inserted\n  ON CONFLICT (owner_org, app_id, platform, user_id)\n  DO UPDATE SET attempts = build_trial_attempts.attempts + 1, updated_at = now()\n)\nSELECT\n  eligibility.succeeded, eligibility.attempts, eligibility.other_trial_apps, eligibility.user_other_trial_apps,\n  inserted.id, inserted.status\nFROM eligibility\nLEFT JOIN inserted ON true\n",
+  params: ["appId","platform","ownerOrg","requestedBy","buildMode","buildConfig","iosDependencyManager","builderJobId","uploadSessionKey","uploadPath","uploadUrl","uploadExpiresAt","queuePriority","maxAttempts","maxOrgApps","maxUserApps"],
+  cardinality: "one",
+  text: "-- The attempts and the success of an app id are read across orgs: an app deleted in one org\n-- and recreated under the same id in another one gets no new trial.\nWITH eligibility AS (\n  SELECT\n    EXISTS (\n      SELECT 1 FROM public.build_requests\n      WHERE app_id = $1 AND platform = $2 AND is_trial AND status IN ('succeeded', 'released', 'completed')\n    ) OR EXISTS (\n      SELECT 1 FROM public.build_trial_attempts\n      WHERE app_id = $1 AND platform = $2 AND succeeded\n    ) AS succeeded,\n    COALESCE((\n      SELECT sum(attempts)::int FROM public.build_trial_attempts\n      WHERE app_id = $1 AND platform = $2\n    ), 0) AS attempts,\n    (\n      SELECT count(DISTINCT app_id)::int FROM public.build_trial_attempts\n      WHERE owner_org = $3 AND app_id <> $1\n    ) AS other_trial_apps,\n    (\n      SELECT count(DISTINCT app_id)::int FROM public.build_trial_attempts\n      WHERE user_id = $4 AND app_id <> $1\n    ) AS user_other_trial_apps\n),\ninserted AS (\n  INSERT INTO public.build_requests (\n    app_id, owner_org, requested_by, platform, build_mode, build_config, ios_dependency_manager,\n    status, builder_job_id, upload_session_key, upload_path, upload_url, upload_expires_at, uses_stored_credentials, queue_priority,\n    is_trial\n  )\n  SELECT\n    $1, $3, $4, $2, $5, $6::jsonb, $7::text,\n    'pending', $8, $9, $10, $11, $12::timestamptz, false, $13,\n    true\n  FROM eligibility\n  WHERE NOT succeeded AND attempts < $14\n    AND other_trial_apps < $15 AND user_other_trial_apps < $16\n  ON CONFLICT DO NOTHING\n  RETURNING id, status\n),\ncounted AS (\n  INSERT INTO public.build_trial_attempts (owner_org, app_id, platform, user_id, attempts)\n  SELECT $3, $1, $2, $4, 1 FROM inserted\n  ON CONFLICT (owner_org, app_id, platform, user_id)\n  DO UPDATE SET attempts = build_trial_attempts.attempts + 1, updated_at = now()\n)\nSELECT\n  eligibility.succeeded, eligibility.attempts, eligibility.other_trial_apps, eligibility.user_other_trial_apps,\n  inserted.id, inserted.status\nFROM eligibility\nLEFT JOIN inserted ON true",
+  order: ["appId","platform","ownerOrg","requestedBy","buildMode","buildConfig","iosDependencyManager","builderJobId","uploadSessionKey","uploadPath","uploadUrl","uploadExpiresAt","queuePriority","maxAttempts","maxOrgApps","maxUserApps"],
+  marks: [[269,271],[287,289],[443,445],[461,463],[599,601],[617,619],[747,749],[764,766],[896,898],[913,915],[1262,1264],[1266,1268],[1270,1272],[1274,1276],[1278,1280],[1282,1284],[1293,1295],[1318,1320],[1322,1324],[1326,1329],[1331,1334],[1336,1339],[1361,1364],[1431,1434],[1462,1465],[1494,1497],[1662,1664],[1666,1668],[1670,1672],[1674,1676]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"platform":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"requestedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"buildMode":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"buildConfig":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"iosDependencyManager":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"builderJobId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"uploadSessionKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"uploadPath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"uploadUrl":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"uploadExpiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"queuePriority":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"maxAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"maxOrgApps":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"maxUserApps":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["succeeded","bool"],["attempts","int"],["other_trial_apps","int"],["user_other_trial_apps","int"],["id","text"],["status","text"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber },
+  row: (v) => ({ "succeeded": v[0], "attempts": v[1], "other_trial_apps": v[2], "user_other_trial_apps": v[3], "id": v[4], "status": v[5] }),
+  jsonWriter: reylo.jsonWriter,
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"writes":true},
+  source: "backend/functions/_backend/public/queries/builds/insert_trial_build_request.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<insertTrialBuildRequest.Params, insertTrialBuildRequest.Row, "one", "postgres", insertTrialBuildRequest.QueryError> & QueryColumns<insertTrialBuildRequest.Row> & {
+  readonly source: string;
+  readonly "~standard": insertTrialBuildRequest.StandardQuery;
+};
+export declare namespace insertTrialBuildRequest {
+  type Params = { appId: string; platform: string; ownerOrg: string; requestedBy: string; buildMode: string; buildConfig?: JsonInput; iosDependencyManager?: string | null; builderJobId?: string | null; uploadSessionKey: string; uploadPath: string; uploadUrl: string; uploadExpiresAt: string; queuePriority?: number | null; maxAttempts: number; maxOrgApps: number; maxUserApps: number };
+  type Row = { succeeded: boolean; attempts: number; other_trial_apps: number; user_other_trial_apps: number; id: string | null; status: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "succeeded"; decode(value: string): boolean }, { readonly name: "attempts"; decode(value: string): number }, { readonly name: "other_trial_apps"; decode(value: string): number }, { readonly name: "user_other_trial_apps"; decode(value: string): number }, { readonly name: "id"; decode(value: string): string }, { readonly name: "status"; decode(value: string): string }] } }
+}
+
 export const insertWebhook = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "INSERT INTO public.webhooks (org_id, name, url, events, enabled, delivery_version, created_by)\nVALUES (:orgId, :name, :url, :events::text[], :enabled, :deliveryVersion, :createdBy)\nRETURNING id, org_id, name, url, enabled, events, delivery_version, created_at, updated_at, created_by, source, expires_at, mcp_event, mcp_arguments, mcp_verified_at, secret\n",
   params: ["orgId","name","url","events","enabled","deliveryVersion","createdBy"],
@@ -2248,6 +2275,30 @@ export declare namespace lockRbacApikeyPrincipal {
   type Row = string | null;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
+}
+
+export const lockUserForUpdate = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.users\nWHERE id = :userId\nFOR UPDATE\n",
+  params: ["userId"],
+  cardinality: "maybeOne",
+  text: "SELECT id\nFROM public.users\nWHERE id = $1\nFOR UPDATE",
+  order: ["userId"],
+  marks: [[39,41]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/public/queries/builds/lock_user_for_update.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockUserForUpdate.Params, lockUserForUpdate.Row, "maybeOne", "postgres", lockUserForUpdate.QueryError> & QueryColumns<lockUserForUpdate.Row> & {
+  readonly source: string;
+  readonly "~standard": lockUserForUpdate.StandardQuery;
+};
+export declare namespace lockUserForUpdate {
+  type Params = { userId: string };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const markBuildIosDeviceFailedById = /*#__PURE__*/ reylo.definePostgresQuery({

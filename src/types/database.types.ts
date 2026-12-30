@@ -1146,6 +1146,7 @@ export type Database = {
           created_at: string
           id: string
           ios_dependency_manager: string | null
+          is_trial: boolean
           last_error: string | null
           owner_org: string
           platform: string
@@ -1173,6 +1174,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org: string
           platform: string
@@ -1199,6 +1201,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org?: string
           platform?: string
@@ -1231,6 +1234,40 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      build_trial_attempts: {
+        Row: {
+          app_id: string
+          attempts: number
+          created_at: string
+          owner_org: string
+          platform: string
+          succeeded: boolean
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          attempts?: number
+          created_at?: string
+          owner_org: string
+          platform: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          app_id?: string
+          attempts?: number
+          created_at?: string
+          owner_org?: string
+          platform?: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       cancel_attempts: {
         Row: {
@@ -7067,6 +7104,15 @@ export type Database = {
           open_app: number
         }[]
       }
+      grant_apikey_org_super_admin_on_org_create: {
+        Args: {
+          p_apikey_rbac_id: string
+          p_granted_by: string
+          p_org_id: string
+          p_role_id: string
+        }
+        Returns: undefined
+      }
       group_max_role_priority: { Args: { p_group_id: string }; Returns: number }
       groups_is_insert_returning_row: {
         Args: { p_created_by: string; p_id: string }
@@ -7253,6 +7299,10 @@ export type Database = {
       }
       lock_rbac_apikey_principal: {
         Args: { p_rbac_id: string }
+        Returns: undefined
+      }
+      lock_rbac_apikey_principals: {
+        Args: { p_rbac_ids: string[] }
         Returns: undefined
       }
       lock_rbac_orgs: {
