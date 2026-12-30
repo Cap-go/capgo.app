@@ -416,6 +416,133 @@ describe('sendNotifToOrgMembersOnce', () => {
     expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
   })
 
+  it('never runs overlapping queries on a single shared pg.Client across orgs or role binding lookups', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    let totalQueries = 0
+
+    const sequentialOnlyClient = mockPgExecutor(async (sql: string, params?: readonly unknown[]) => {
+      inFlight++
+      totalQueries++
+      if (inFlight > maxInFlight)
+        maxInFlight = inFlight
+      if (inFlight > 1)
+        throw new Error(`Overlapping query on single pg.Client: ${sql}`)
+      // Yield a macrotask/microtask boundary so any Promise.all / concurrent pool overlaps.
+      await Promise.resolve()
+      await Promise.resolve()
+      try {
+        const table = /FROM public\.(\w+)/i.exec(sql)?.[1]
+        if (table === 'orgs')
+          return { rows: [{ management_email: '', email_preferences: { weekly_stats: true } }] }
+        if (table === 'role_bindings') {
+          const principalType = String(params?.[1])
+          return { rows: principalType === 'user' ? [{ principal_id: ADMIN_1_ID, expires_at: null }] : [] }
+        }
+        if (table === 'users')
+          return { rows: [{ id: ADMIN_1_ID, email: 'admin@example.com', email_preferences: { weekly_stats: true } }] }
+        return { rows: [] }
+      }
+      finally {
+        inFlight--
+      }
+    })
+    getPgExecutorMock.mockReturnValue(sequentialOnlyClient)
+    trackBentoEventBatchMock.mockResolvedValueOnce(true)
+
+    const sent = await sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [
+        { orgId: ORG_ID, eventData: { app_id: 'app.a1' } },
+        { orgId: TEST_ORG_ID, eventData: { app_id: 'app.b1' } },
+      ],
+      undefined,
+      { requireCompleteRecipients: true },
+    )
+
+    expect(sent).toBe(2)
+    expect(totalQueries).toBe(8)
+    expect(maxInFlight).toBe(1)
+  })
+
+  it('logs and returns 0 when sendEmailBatchToOrgMembers Bento delivery fails', async () => {
+    trackBentoEventBatchMock.mockResolvedValueOnce(false)
+
+    const sent = await sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
+    )
+
+    expect(sent).toBe(0)
+    expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'sendEmailBatchToOrgMembers: delivery failed',
+      eventName: 'user:weekly_stats',
+      totalEvents: 2,
+    }))
+  })
+
+  it('throws on retryable explicit rejection when retryOnExplicitRejection is enabled, but does not throw on partial/ambiguous failure', async () => {
+    trackBentoEventBatchMock.mockImplementationOnce(async (_c, _events, _signal, options) => {
+      options?.onOutcome?.({
+        acceptedChunks: 0,
+        acceptedEvents: 0,
+        failedChunks: 1,
+        failedEvents: 2,
+        retryable: true,
+      })
+      return false
+    })
+
+    await expect(sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
+      undefined,
+      { requireCompleteRecipients: true, retryOnExplicitRejection: true },
+    )).rejects.toThrow('Bento batch delivery rejected before acceptance')
+
+    trackBentoEventBatchMock.mockImplementationOnce(async (_c, _events, _signal, options) => {
+      options?.onOutcome?.({
+        acceptedChunks: 1,
+        acceptedEvents: 1,
+        failedChunks: 1,
+        failedEvents: 1,
+        retryable: false,
+      })
+      return false
+    })
+
+    await expect(sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
+      undefined,
+      { requireCompleteRecipients: true, retryOnExplicitRejection: true },
+    )).resolves.toBe(1)
+  })
+
+  it('logs background Bento batch failure from prepareEmailToOrgMembers.send', async () => {
+    trackBentoEventBatchMock.mockResolvedValueOnce(false)
+    const delivery = await prepareEmailToOrgMembers(createContext(), 'user:weekly_stats', 'weekly_stats', TEST_ORG_ID)
+    expect(delivery?.send({ app_id: 'com.example.app' })).toBe(2)
+
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'orgEmailNotifications: background Bento batch delivery failed',
+      caller: 'sendEmailToOrgMembers',
+      eventName: 'user:weekly_stats',
+      totalEvents: 2,
+    }))
+  })
+
   it('treats an existing org-level claim as already delivered without sending recipients again', async () => {
     hasNotifOrgClaimMock.mockResolvedValue(true)
 

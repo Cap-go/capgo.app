@@ -274,7 +274,7 @@ describe('org-batched weekly/monthly reports', () => {
           { orgId: orgB, eventData: expect.objectContaining({ app_id: 'app.b1' }) },
         ],
         undefined,
-        { requireCompleteRecipients: true },
+        { requireCompleteRecipients: true, retryOnExplicitRejection: true },
       )
       expect(mocks.sendWeekly).not.toHaveBeenCalled()
       expect(mocks.close).toHaveBeenCalledOnce()
@@ -304,6 +304,14 @@ describe('org-batched weekly/monthly reports', () => {
     expect(mocks.send).not.toHaveBeenCalled()
   })
 
+  it('propagates explicit Bento batch rejection so the queue message retries', async () => {
+    mocks.queryJson.mockResolvedValue([
+      { app_id: 'app.a1', owner_org: orgA, all_updates: '20', failed_updates: '0', update_checks: '5' },
+    ])
+    mocks.sendBatch.mockRejectedValueOnce(new Error('Bento batch delivery rejected before acceptance for user:weekly_stats'))
+    expect((await batch('weekly_install_stats', ['app.a1'])).status).toBe(500)
+  })
+
   it('emails monthly stats for apps with bundles or publishes in one org batch', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-03-01T12:00:00Z'))
@@ -325,7 +333,7 @@ describe('org-batched weekly/monthly reports', () => {
           { orgId: orgA, eventData: { app_id: 'app.a2', month_name: 'February', monthly_bundles_created: '0', monthly_publishes: '4' } },
         ],
         undefined,
-        { requireCompleteRecipients: true },
+        { requireCompleteRecipients: true, retryOnExplicitRejection: true },
       )
     }
     finally {

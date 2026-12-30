@@ -62,6 +62,8 @@ function parseRetryAfterSeconds(header: string | null): number | null {
   if (!header)
     return null
   const trimmed = header.trim()
+  if (!trimmed)
+    return null
   const asNumber = Number(trimmed)
   if (Number.isFinite(asNumber) && asNumber >= 0)
     return asNumber
@@ -222,6 +224,11 @@ function bentoFields(fields: Record<string, unknown>): Record<string, unknown> {
 }
 
 export const BENTO_BATCH_EVENTS_MAX_SIZE = 1000
+export const BENTO_BATCH_CHUNK_TIMEOUT_MS = 10_000
+export const BENTO_BATCH_MAX_429_RETRIES = 1
+export const BENTO_BATCH_DEFAULT_RETRY_AFTER_MS = 1_000
+export const BENTO_BATCH_MAX_RETRY_AFTER_MS = 5_000
+export const BENTO_BATCH_MAX_TOTAL_RETRY_DELAY_MS = 10_000
 
 export interface BentoBatchEvent {
   data?: Record<string, unknown>
@@ -231,6 +238,79 @@ export interface BentoBatchEvent {
 
 export interface BentoMultiEmailBatchEvent extends BentoBatchEvent {
   email: string
+}
+
+export interface BentoBatchOutcome {
+  acceptedChunks: number
+  acceptedEvents: number
+  failedChunks: number
+  failedEvents: number
+  /**
+   * True only when zero chunks were accepted and delivery stopped due to an
+   * explicit Bento rejection (HTTP 401/403/429 or `{ results: 0, failed: N }`),
+   * so callers can safely retry without duplicating events.
+   */
+  retryable: boolean
+}
+
+export interface TrackBentoEventBatchOptions {
+  chunkTimeoutMs?: number
+  max429Retries?: number
+  defaultRetryAfterMs?: number
+  maxRetryAfterMs?: number
+  maxTotalRetryDelayMs?: number
+  onOutcome?: (outcome: BentoBatchOutcome) => void
+}
+
+async function withChunkAbortSignal<T>(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+  run: (signal: AbortSignal | undefined) => Promise<T>,
+): Promise<T> {
+  if (timeoutMs === undefined)
+    return run(callerSignal)
+
+  const controller = new AbortController()
+  const onCallerAbort = () => controller.abort(callerSignal?.reason)
+  if (callerSignal?.aborted) {
+    controller.abort(callerSignal.reason)
+  }
+  else {
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+  }
+
+  // Always clear this timer in finally so Durable Objects never stay billed
+  // for a leftover timeout after a chunk finishes (see docs/durable-objects.md).
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException(`Bento request timed out after ${timeoutMs}ms`, 'TimeoutError'))
+  }, timeoutMs)
+
+  try {
+    return await run(controller.signal)
+  }
+  finally {
+    clearTimeout(timer)
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+  }
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted)
+    return Promise.resolve(false)
+  if (ms <= 0)
+    return Promise.resolve(true)
+
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 // A caller holding a durable claim can retry an explicit rejection. A lost
@@ -259,22 +339,52 @@ async function sendBentoEventChunks(
   events: readonly BentoMultiEmailBatchEvent[],
   logLabel: 'trackBentoEvents' | 'trackBentoEventBatch',
   signal?: AbortSignal,
+  options?: TrackBentoEventBatchOptions,
 ) {
   if (!isBentoConfigured(c))
     return
-  if (events.length === 0)
+  if (events.length === 0) {
+    options?.onOutcome?.({
+      acceptedChunks: 0,
+      acceptedEvents: 0,
+      failedChunks: 0,
+      failedEvents: 0,
+      retryable: false,
+    })
     return true
+  }
 
   const siteUuid = getEnv(c, 'BENTO_SITE_UUID')
-  let allAccepted = true
+  const totalChunks = Math.ceil(events.length / BENTO_BATCH_EVENTS_MAX_SIZE)
+  // Preserve exact signal forwarding for trackBentoEvents callers that pass
+  // their own AbortController; enforce a bounded per-chunk timeout for
+  // trackBentoEventBatch and for any caller that passes no signal.
+  const chunkTimeoutMs = options?.chunkTimeoutMs !== undefined
+    ? Math.max(1, options.chunkTimeoutMs)
+    : (logLabel === 'trackBentoEventBatch' || !signal ? BENTO_BATCH_CHUNK_TIMEOUT_MS : undefined)
+  const max429Retries = Math.max(0, options?.max429Retries ?? BENTO_BATCH_MAX_429_RETRIES)
+  const defaultRetryAfterMs = Math.max(0, options?.defaultRetryAfterMs ?? BENTO_BATCH_DEFAULT_RETRY_AFTER_MS)
+  const maxRetryAfterMs = Math.max(0, options?.maxRetryAfterMs ?? BENTO_BATCH_MAX_RETRY_AFTER_MS)
+  const maxTotalRetryDelayMs = Math.max(0, options?.maxTotalRetryDelayMs ?? BENTO_BATCH_MAX_TOTAL_RETRY_DELAY_MS)
 
-  for (let i = 0; i < events.length; i += BENTO_BATCH_EVENTS_MAX_SIZE) {
+  let acceptedChunks = 0
+  let acceptedEvents = 0
+  let failedChunks = 0
+  let failedEvents = 0
+  let sawAmbiguousFailure = false
+  let sawExplicitRejection = false
+  let remainingRetryDelayMs = maxTotalRetryDelayMs
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    const start = chunkIndex * BENTO_BATCH_EVENTS_MAX_SIZE
+    const chunk = events.slice(start, start + BENTO_BATCH_EVENTS_MAX_SIZE)
+
     if (signal?.aborted) {
-      allAccepted = false
+      failedChunks += totalChunks - chunkIndex
+      failedEvents += events.length - start
       break
     }
 
-    const chunk = events.slice(i, i + BENTO_BATCH_EVENTS_MAX_SIZE)
     const payload = {
       events: chunk.map(item => ({
         type: item.event,
@@ -284,20 +394,102 @@ async function sendBentoEventChunks(
       })),
     }
 
-    try {
-      const res = await bentoFetch(c, 'batch/events', siteUuid, payload, signal)
-      if (!acceptedBentoBatchResult(res, payload.events.length)) {
-        cloudlogErr({ requestId: c.get('requestId'), message: logLabel, error: bentoBatchResultSummary(res) })
-        allAccepted = false
+    let stopRemainingChunks = false
+    let retriesUsed = 0
+
+    while (true) {
+      try {
+        const res = await withChunkAbortSignal(
+          signal,
+          chunkTimeoutMs,
+          chunkSignal => bentoFetch(c, 'batch/events', siteUuid, payload, chunkSignal),
+        )
+        if (acceptedBentoBatchResult(res, payload.events.length)) {
+          acceptedChunks++
+          acceptedEvents += chunk.length
+        }
+        else {
+          const summary = bentoBatchResultSummary(res)
+          cloudlogErr({ requestId: c.get('requestId'), message: logLabel, error: summary })
+          failedChunks++
+          failedEvents += chunk.length
+          if (summary.results === 0 && summary.failed === payload.events.length)
+            sawExplicitRejection = true
+          else
+            sawAmbiguousFailure = true
+        }
+        break
+      }
+      catch (error) {
+        if (error instanceof BentoApiError && error.status === 429 && !signal?.aborted) {
+          const retryAfterMs = error.retryAfterSeconds !== null
+            ? error.retryAfterSeconds * 1000
+            : defaultRetryAfterMs
+          const canRetry = retriesUsed < max429Retries
+            && retryAfterMs <= maxRetryAfterMs
+            && retryAfterMs <= remainingRetryDelayMs
+
+          if (canRetry) {
+            retriesUsed++
+            remainingRetryDelayMs -= retryAfterMs
+            const completedSleep = await sleepWithSignal(retryAfterMs, signal)
+            if (completedSleep && !signal?.aborted)
+              continue
+            cloudlogErr({ requestId: c.get('requestId'), message: `${logLabel} error`, error: serializeError(error) })
+            failedChunks += totalChunks - chunkIndex
+            failedEvents += events.length - start
+            stopRemainingChunks = true
+            break
+          }
+
+          // Rate limit retries exhausted or Retry-After exceeds budget: stop
+          // remaining chunks cleanly instead of hammering Bento.
+          cloudlogErr({ requestId: c.get('requestId'), message: `${logLabel} error`, error: serializeError(error) })
+          sawExplicitRejection = true
+          failedChunks += totalChunks - chunkIndex
+          failedEvents += events.length - start
+          stopRemainingChunks = true
+          break
+        }
+
+        cloudlogErr({ requestId: c.get('requestId'), message: `${logLabel} error`, error: serializeError(error) })
+
+        if (signal?.aborted) {
+          failedChunks += totalChunks - chunkIndex
+          failedEvents += events.length - start
+          stopRemainingChunks = true
+          break
+        }
+
+        if (error instanceof BentoApiError && (error.status === 401 || error.status === 403)) {
+          sawExplicitRejection = true
+          failedChunks += totalChunks - chunkIndex
+          failedEvents += events.length - start
+          stopRemainingChunks = true
+          break
+        }
+
+        // Ambiguous failure (5xx, dropped connection, or per-chunk timeout):
+        // do not blindly retry to avoid duplicates, but continue later chunks.
+        sawAmbiguousFailure = true
+        failedChunks++
+        failedEvents += chunk.length
+        break
       }
     }
-    catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: `${logLabel} error`, error: serializeError(error) })
-      allAccepted = false
-      if (signal?.aborted || (error instanceof BentoApiError && (error.status === 401 || error.status === 403)))
-        break
-    }
+
+    if (stopRemainingChunks)
+      break
   }
+
+  const allAccepted = failedChunks === 0
+  options?.onOutcome?.({
+    acceptedChunks,
+    acceptedEvents,
+    failedChunks,
+    failedEvents,
+    retryable: !allAccepted && acceptedChunks === 0 && sawExplicitRejection && !sawAmbiguousFailure && !signal?.aborted,
+  })
 
   return allAccepted
 }
@@ -306,8 +498,9 @@ export async function trackBentoEventBatch(
   c: Context,
   events: readonly BentoMultiEmailBatchEvent[],
   signal?: AbortSignal,
+  options?: TrackBentoEventBatchOptions,
 ) {
-  return sendBentoEventChunks(c, events, 'trackBentoEventBatch', signal)
+  return sendBentoEventChunks(c, events, 'trackBentoEventBatch', signal, options)
 }
 
 export async function trackBentoEvents(

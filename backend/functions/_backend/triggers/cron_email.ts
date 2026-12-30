@@ -292,7 +292,7 @@ async function sendOrgReports(c: Context, eventName: string, preferenceKey: 'wee
     preferenceKey,
     reports.map(({ orgId, metadata }) => ({ orgId, eventData: metadata })),
     undefined,
-    { requireCompleteRecipients: true },
+    { requireCompleteRecipients: true, retryOnExplicitRejection: true },
   )
 }
 
