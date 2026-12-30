@@ -234,7 +234,7 @@ async function readOrgBillingRows(c: Context, validOrgIds: readonly string[]): P
   if (validOrgIds.length === 0)
     return new Map()
   // Sort canonical UUIDs so equivalent org sets share Hyperdrive cache entries and chunk boundaries.
-  const sortedIds = [...new Set(validOrgIds)].sort()
+  const sortedIds = [...new Set(validOrgIds)].sort((a, b) => a.localeCompare(b))
   const rows = await withServicePg(c, async (pg) => {
     const found: OrgBillingRow[] = []
     for (let i = 0; i < sortedIds.length; i += ORG_BILLING_BATCH_SIZE)
@@ -429,6 +429,37 @@ export async function requireOrgBillingActive(c: Context, target: OrgBillingTarg
   await throwOrgBillingRequired(c, row, options)
 }
 
+function normalizeAppBillingTargets(appTargets?: readonly OrgBillingAppTarget[]): OrgBillingAppTarget[] {
+  const normalized: OrgBillingAppTarget[] = []
+  const seen = new Set<string>()
+  for (const target of appTargets ?? []) {
+    const appId = typeof target.appId === 'string' ? target.appId.trim() : ''
+    const orgId = normalizePgUuid(target.orgId)
+    if (!appId || !orgId)
+      continue
+    const key = `${appId}\0${orgId}`
+    if (seen.has(key))
+      continue
+    seen.add(key)
+    normalized.push({ appId, orgId })
+  }
+  return normalized
+}
+
+async function assertOrgBillingRowAllowed(
+  c: Context,
+  target: OrgBillingTarget,
+  row: OrgBillingRow | undefined,
+  options: OrgBillingGateOptions,
+  now: Date,
+): Promise<void> {
+  if (!row || evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed)
+    return
+  if (!options.callerAuthorized && !(await callerCanReadTarget(c, target, row)))
+    return
+  await throwOrgBillingRequired(c, row, options)
+}
+
 /**
  * Batched `requireOrgBillingActive` for distinct orgs (and optional pre-resolved app targets, such
  * as an API key bound to several orgs/apps). Reads all billing rows via `listOrgsBillingGate`
@@ -445,20 +476,7 @@ export async function requireOrgsBillingActive(
     return
   const uniqueOrgIds = [...new Set(orgIds.map(id => (typeof id === 'string' ? (normalizePgUuid(id) ?? id.trim()) : '')).filter(Boolean))]
   const validOrgIds = uniqueOrgIds.filter(id => normalizePgUuid(id) !== null)
-
-  const normalizedAppTargets: OrgBillingAppTarget[] = []
-  const seenAppTargets = new Set<string>()
-  for (const target of options.appTargets ?? []) {
-    const appId = typeof target.appId === 'string' ? target.appId.trim() : ''
-    const orgId = normalizePgUuid(target.orgId)
-    if (!appId || !orgId)
-      continue
-    const key = `${appId}\0${orgId}`
-    if (seenAppTargets.has(key))
-      continue
-    seenAppTargets.add(key)
-    normalizedAppTargets.push({ appId, orgId })
-  }
+  const normalizedAppTargets = normalizeAppBillingTargets(options.appTargets)
 
   if (uniqueOrgIds.length === 0 && normalizedAppTargets.length === 0) {
     if (userId)
@@ -473,16 +491,8 @@ export async function requireOrgsBillingActive(
   const byOrg = await readOrgBillingRows(c, lookupOrgIds)
   const now = new Date()
 
-  for (const target of normalizedAppTargets) {
-    const row = byOrg.get(target.orgId)
-    if (!row)
-      continue
-    if (evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed)
-      continue
-    if (!options.callerAuthorized && !(await callerCanReadTarget(c, { appId: target.appId }, row)))
-      continue
-    await throwOrgBillingRequired(c, row, options)
-  }
+  for (const target of normalizedAppTargets)
+    await assertOrgBillingRowAllowed(c, { appId: target.appId }, byOrg.get(target.orgId), options, now)
 
   if (uniqueOrgIds.length === 0) {
     if (userId)
@@ -490,16 +500,8 @@ export async function requireOrgsBillingActive(
     return
   }
 
-  for (const orgId of validOrgIds) {
-    const row = byOrg.get(orgId)
-    if (!row)
-      continue
-    if (evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed)
-      continue
-    if (!options.callerAuthorized && !(await callerCanReadTarget(c, { orgId }, row)))
-      continue
-    await throwOrgBillingRequired(c, row, options)
-  }
+  for (const orgId of validOrgIds)
+    await assertOrgBillingRowAllowed(c, { orgId }, byOrg.get(orgId), options, now)
 }
 
 /** Billing rows of every org the user belongs to (live direct or group role bindings). */
