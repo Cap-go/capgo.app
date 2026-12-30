@@ -1,7 +1,8 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
--- 20261229171500_fix_channel_devices_normalized_index.sql and
--- 20261231001000_delta_unfinished_upload_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230071000_optimize_get_orgs_v7.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -42,7 +43,9 @@ WHERE n.nspname = 'public'
     'idx_daily_version_app_id_date_installed',
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_stripe_info_active_paying_anchor_end',
+    'idx_orgs_id_cover_customer_id'
   )
 ORDER BY c.relname
 \gexec
@@ -71,7 +74,12 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- get_orgs_v7: partial covering indexes for active paying stripe_info and orgs id -> customer_id rank lookup.
+    (6, 'idx_stripe_info_active_paying_anchor_end',
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stripe_info_active_paying_anchor_end ON public.stripe_info USING btree (subscription_anchor_end) INCLUDE (customer_id, canceled_at) WHERE (status = 'succeeded');$idx$),
+    (7, 'idx_orgs_id_cover_customer_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orgs_id_cover_customer_id ON public.orgs USING btree (id) INCLUDE (customer_id) WHERE (customer_id IS NOT NULL);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
