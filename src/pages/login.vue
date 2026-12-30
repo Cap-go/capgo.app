@@ -352,13 +352,13 @@ async function login(form: { email: string, password: string }) {
     return
   }
 
-  let { data: { session }, error } = await signInWithPasswordOnce(form)
+  let { error } = await signInWithPasswordOnce(form)
   if (error?.code === 'captcha_failed' && !captchaLoginRetried.value) {
     captchaLoginRetried.value = true
     resetCaptchaWidget()
     try {
       await waitForTurnstileToken(() => turnstileToken.value)
-      ;({ data: { session }, error } = await signInWithPasswordOnce(form))
+      ;({ error } = await signInWithPasswordOnce(form))
     }
     catch {
       isLoading.value = false
@@ -394,7 +394,7 @@ async function login(form: { email: string, password: string }) {
     await checkReviewAccount(form)
   }
 
-  await withSignInReads(session, checkMfa)
+  await withSignInReads(checkMfa)
 }
 
 async function checkDomain(email: string): Promise<{ has_sso: boolean, enforce_sso?: boolean, provider_id?: string, org_id?: string }> {

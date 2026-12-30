@@ -58,11 +58,14 @@ let signInReads: { token: string, startedAt: number, reads: ReturnType<typeof st
  * Runs `finishSignIn` (the /user check, then the navigation) with the reads of the first page sent
  * beside it. Never for an account with a second factor. What the navigation did not take is dropped.
  */
-export async function withSignInReads(session: { access_token: string, user: User } | null, finishSignIn: () => Promise<unknown>) {
+export async function withSignInReads(finishSignIn: () => Promise<unknown>) {
+  const capgo = useConsole()
+  // The session the sign-in just saved, read without a request.
+  const { data: { session } } = await capgo.auth.getSession()
   if (session && !session.user.factors?.length) {
     const main = useMainStore()
     if (!main.auth)
-      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(useConsole(), main, session.user) }
+      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(capgo, main, session.user) }
     startSignInSsoCheck(session)
   }
   try {

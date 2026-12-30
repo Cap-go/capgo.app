@@ -138,9 +138,9 @@ describe('reads sent beside the /user check of a password sign-in', () => {
 
     /** What login.vue does: password, then /user (checkMfa), then the navigation. */
     async function signIn(afterUserCheck: () => Promise<unknown> = navigate) {
-      const { data } = await client.auth.signInWithPassword({ email: 'user-1@example.com', password: 'secret' })
+      await client.auth.signInWithPassword({ email: 'user-1@example.com', password: 'secret' })
       let result: unknown = 'stayed on /login'
-      await auth.withSignInReads(data.session, async () => {
+      await auth.withSignInReads(async () => {
         const factors = await client.auth.mfa.listFactors()
         if (!factors.error && !factors.data.all.length)
           result = await afterUserCheck()
