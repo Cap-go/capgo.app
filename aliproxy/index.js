@@ -57,12 +57,21 @@ function safeDecodePathname(pathPart) {
   }
 }
 
+const EXCLUDED_FAST_STALE_PREFIXES = [
+  '/stats',
+  '/channel_self',
+  '/ok',
+  '/latency',
+  '/serving_policy',
+  '/plugin_state',
+  '/cache_purge_local',
+]
+
 /**
- * Normalize a request path to a decoded, lowercase pathname without
- * query/fragment, collapsed slashes, or trailing slash (except root `/`).
+ * Extract the pathname portion before `?` or `#`.
  * @param {string} reqPath
  */
-function normalizePathname(reqPath) {
+function extractRawPathname(reqPath) {
   const raw = String(reqPath || '/')
   let end = raw.length
   const qIdx = raw.indexOf('?')
@@ -71,10 +80,37 @@ function normalizePathname(reqPath) {
   const hIdx = raw.indexOf('#')
   if (hIdx !== -1 && hIdx < end)
     end = hIdx
-  if (end === 0)
-    return '/'
+  return end === 0 ? '/' : raw.slice(0, end)
+}
 
-  const decoded = safeDecodePathname(raw.slice(0, end))
+/**
+ * Reject backslashes and `.` / `..` segments so path traversal or separator
+ * ambiguity can never bypass fast-stale route exclusions.
+ * Strictly linear scan with no regular expressions.
+ * @param {string} decodedPathname
+ */
+function hasUnsafePathSyntax(decodedPathname) {
+  if (decodedPathname.includes('\\'))
+    return true
+  const segments = decodedPathname.split('/')
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i] === '.' || segments[i] === '..')
+      return true
+  }
+  return false
+}
+
+/**
+ * Normalize a request path to a decoded, lowercase pathname without
+ * query/fragment, collapsed slashes, or trailing slash (except root `/`).
+ * Returns `null` when the decoded pathname contains `\` or `.` / `..` segments.
+ * @param {string} reqPath
+ */
+function normalizePathname(reqPath) {
+  const rawPathname = extractRawPathname(reqPath)
+  const decoded = safeDecodePathname(rawPathname)
+  if (hasUnsafePathSyntax(decoded))
+    return null
 
   let collapsed = ''
   let prevSlash = false
@@ -104,7 +140,7 @@ function normalizePathname(reqPath) {
 
 /**
  * Strip the legacy `/plugin` mount prefix (e.g. `/plugin/updates` -> `/updates`)
- * without matching unrelated prefixes such as `/plugin_state`.
+ * without matching unrelated prefixes such as `/plugins` or `/plugin_state`.
  * @param {string} pathname
  */
 function stripPluginPrefix(pathname) {
@@ -114,30 +150,54 @@ function stripPluginPrefix(pathname) {
 }
 
 /**
- * Write/override/telemetry endpoints must never be short-circuited by
- * degraded fast-stale serving.
+ * Match a route prefix on exact path or path segment boundary (`/`).
+ * @param {string} routePath
+ * @param {string} prefix
+ */
+function matchesRoutePrefix(routePath, prefix) {
+  return routePath === prefix || routePath.startsWith(`${prefix}/`)
+}
+
+/**
+ * Write/override/telemetry, healthcheck, latency, and control endpoints must
+ * never be short-circuited by degraded fast-stale serving or affect degraded
+ * state for `/updates`.
  * @param {string} pathname
  */
 function isExcludedFromFastStale(pathname) {
   const routePath = stripPluginPrefix(pathname)
-  return (
-    routePath === '/stats'
-    || routePath.startsWith('/stats/')
-    || routePath === '/channel_self'
-    || routePath.startsWith('/channel_self/')
-  )
+  for (let i = 0; i < EXCLUDED_FAST_STALE_PREFIXES.length; i += 1) {
+    if (matchesRoutePrefix(routePath, EXCLUDED_FAST_STALE_PREFIXES[i]))
+      return true
+  }
+  return false
+}
+
+/**
+ * Returns true when `routePath` (already normalized & `/plugin`-stripped)
+ * targets the `/updates` endpoint.
+ * @param {string} routePath
+ */
+function isUpdatesPath(routePath) {
+  return matchesRoutePrefix(routePath, '/updates')
 }
 
 /**
  * Eligible reads for immediate degraded STALE serving:
- * - `GET` requests (excluding `/stats` and `/channel_self`, plus `/plugin/*` aliases)
+ * - `GET` requests (excluding `/stats`, `/channel_self`, `/ok`, `/latency`,
+ *   `/serving_policy`, `/plugin_state`, `/cache_purge_local`, `/plugin/*`
+ *   aliases, and paths containing `\` or `.` / `..` segments)
  * - `POST` requests to `/updates` (and `/plugin/updates`)
  * @param {string} method
  * @param {string} reqPath
  */
 function isFastStaleEligible(method, reqPath) {
+  const normalized = normalizePathname(reqPath)
+  if (normalized === null)
+    return false
+
   const upperMethod = String(method || '').toUpperCase()
-  const routePath = stripPluginPrefix(normalizePathname(reqPath))
+  const routePath = stripPluginPrefix(normalized)
 
   if (isExcludedFromFastStale(routePath))
     return false
@@ -145,7 +205,7 @@ function isFastStaleEligible(method, reqPath) {
   if (upperMethod === 'GET')
     return true
 
-  if (routePath === '/updates' || routePath.startsWith('/updates/'))
+  if (isUpdatesPath(routePath))
     return upperMethod === 'POST'
 
   return false
@@ -362,8 +422,9 @@ function createProxy(config = {}) {
    * @param {import('https').RequestOptions} options
    * @param {Buffer | null} bodyBuffer
    * @param {number} timeoutMs
+   * @param {{ enforceTotalDeadline?: boolean }} [fetchOptions]
    */
-  function fetchUpstream(options, bodyBuffer, timeoutMs) {
+  function fetchUpstream(options, bodyBuffer, timeoutMs, { enforceTotalDeadline = false } = {}) {
     return new Promise((resolve) => {
       let settled = false
       /** @type {ReturnType<typeof setTimeout> | null} */
@@ -408,14 +469,19 @@ function createProxy(config = {}) {
         })
       })
 
-      // Enforce a total wall-clock deadline in addition to socket inactivity
-      // timeout so a trickling upstream response cannot hold a probe open.
-      deadlineTimer = setTimeout(() => {
-        if (settled)
-          return
-        req?.destroy()
-        fail(new Error(`upstream timeout after ${timeoutMs}ms`), true)
-      }, timeoutMs)
+      if (enforceTotalDeadline) {
+        // Enforce a total wall-clock deadline in addition to socket inactivity
+        // timeout so a trickling upstream response cannot hold a recovery probe
+        // open or exceed the cached client budget. Ordinary uncached requests
+        // keep socket inactivity-timeout semantics so legitimate slow streams
+        // are not cut off mid-transfer.
+        deadlineTimer = setTimeout(() => {
+          if (settled)
+            return
+          req?.destroy()
+          fail(new Error(`upstream timeout after ${timeoutMs}ms`), true)
+        }, timeoutMs)
+      }
 
       req.on('timeout', () => {
         req.destroy()
@@ -486,10 +552,11 @@ function createProxy(config = {}) {
     }
   }
 
-  function storeFreshUpstream(cacheKey, result) {
+  function storeFreshUpstream(cacheKey, result, canClearDegraded) {
     const response = buildProxyResponse(result)
     maybeCacheResponse(cacheKey, response, result.headers)
-    setDegraded(false)
+    if (canClearDegraded)
+      setDegraded(false)
     return response
   }
 
@@ -499,7 +566,15 @@ function createProxy(config = {}) {
     const cacheKey = makeCacheKey(method, reqPath, bodyBuffer)
     const cached = getCache(cacheKey)
     const degraded = isDegraded()
+    const normalizedPath = normalizePathname(reqPath)
+    const routePath = normalizedPath === null ? null : stripPluginPrefix(normalizedPath)
     const eligibleForFastStale = isFastStaleEligible(method, reqPath)
+    const isUpdatesRequest = eligibleForFastStale && routePath !== null && isUpdatesPath(routePath)
+    // Only `/updates` requests and already-cached fast-stale-eligible reads may
+    // trip or clear `upstreamDegraded`; excluded endpoints (`/stats`,
+    // `/channel_self`, `/ok`, `/latency`, etc.) and uncached unrelated GETs
+    // never interfere with degraded state.
+    const canTrackDegraded = eligibleForFastStale && (isUpdatesRequest || !!cached)
     const fastStaleEligible = degraded && !!cached && eligibleForFastStale
 
     let isRecoveryProbe = false
@@ -547,11 +622,13 @@ function createProxy(config = {}) {
     // With cache (healthy or recovery probe): revalidate in-request within client budget,
     // then fall back to stale. Never depend on work after the response is sent.
     const waitMs = cached ? clientBudgetMs : fetchTimeoutMs
+    const enforceTotalDeadline = isRecoveryProbe || !!cached
     try {
-      const result = await fetchUpstream(options, bodyBuffer, waitMs)
+      const result = await fetchUpstream(options, bodyBuffer, waitMs, { enforceTotalDeadline })
 
       if (isUpstreamUsable(result)) {
-        const response = storeFreshUpstream(cacheKey, result)
+        const canClearDegraded = canTrackDegraded && (!isRecoveryProbe || activeProbeToken === myProbeToken)
+        const response = storeFreshUpstream(cacheKey, result, canClearDegraded)
         logger.log('[DEBUG] Response:', {
           statusCode: response.statusCode,
           contentType: result.headers['content-type'],
@@ -565,7 +642,7 @@ function createProxy(config = {}) {
         ? `upstream status ${result.statusCode}`
         : result.error.message
       logger.error('[ERROR] Request failed:', failureReason, { timeout: !result.ok && result.timeout })
-      if (eligibleForFastStale && (!isRecoveryProbe || activeProbeToken === myProbeToken))
+      if (canTrackDegraded && (!isRecoveryProbe || activeProbeToken === myProbeToken))
         setDegraded(true, { updateProbeTimestamp: isRecoveryProbe })
 
       if (cached) {

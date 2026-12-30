@@ -54,9 +54,10 @@ const silentLogger = {
 }
 
 interface StubControl {
-  mode: 'healthy' | 'hang' | 'error' | 'delayed-error' | 'trickle'
+  mode: 'healthy' | 'hang' | 'error' | 'delayed-error' | 'trickle' | 'slow-stream'
   delayMs: number
   trickleIntervalMs: number
+  slowStreamChunks: number
   version: number
   failPathPrefix: string | null
   requests: Array<{ method: string, url: string, body: string }>
@@ -67,6 +68,7 @@ async function startStubServer() {
     mode: 'healthy',
     delayMs: 0,
     trickleIntervalMs: 40,
+    slowStreamChunks: 6,
     version: 1,
     failPathPrefix: null,
     requests: [],
@@ -105,6 +107,33 @@ async function startStubServer() {
             return
           }
           res.write(' ')
+        }, control.trickleIntervalMs)
+        interval.unref()
+        activeTimers.add(interval)
+        res.on('close', () => {
+          clearInterval(interval)
+          activeTimers.delete(interval)
+        })
+        return
+      }
+
+      if (control.mode === 'slow-stream') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{"chunks":[')
+        let sent = 0
+        const interval = setInterval(() => {
+          if (res.writableEnded || res.destroyed) {
+            clearInterval(interval)
+            activeTimers.delete(interval)
+            return
+          }
+          sent += 1
+          res.write(`${sent > 1 ? ',' : ''}${sent}`)
+          if (sent >= control.slowStreamChunks) {
+            clearInterval(interval)
+            activeTimers.delete(interval)
+            res.end(`],"version":${control.version}}`)
+          }
         }, control.trickleIntervalMs)
         interval.unref()
         activeTimers.add(interval)
@@ -211,7 +240,7 @@ describe('aliproxy degraded fast-stale', () => {
     expect(aliproxy.isFastStaleEligible('POST', '/plugin/updates')).toBe(true)
     expect(aliproxy.isFastStaleEligible('POST', '/plugin/updates/')).toBe(true)
     expect(aliproxy.isFastStaleEligible('POST', '/%70lugin/%75pdates?v=1')).toBe(true)
-    expect(aliproxy.isFastStaleEligible('GET', '/plugin_state/health')).toBe(true)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugins/manifest.json')).toBe(true)
 
     // Excluded endpoints — NEVER fast-stale (including /plugin/* aliases and percent-encoding)
     expect(aliproxy.isFastStaleEligible('GET', '/stats')).toBe(false)
@@ -234,6 +263,32 @@ describe('aliproxy degraded fast-stale', () => {
     expect(aliproxy.isFastStaleEligible('POST', '/plugin/channel_self')).toBe(false)
     expect(aliproxy.isFastStaleEligible('GET', '/%63hannel_self')).toBe(false)
     expect(aliproxy.isFastStaleEligible('GET', '/plugin/%63hannel_self?device_id=1')).toBe(false)
+
+    // Operational/health/control endpoints — NEVER fast-stale
+    expect(aliproxy.isFastStaleEligible('GET', '/ok')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/ok/')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/ok?check=1')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin/ok')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%6fk')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/latency')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin/latency')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/serving_policy/com.example.app')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin_state/health')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/cache_purge_local')).toBe(false)
+
+    // Dot segments and backslashes must never bypass exclusions
+    expect(aliproxy.isFastStaleEligible('POST', '/updates/../channel_self')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/updates/%2e%2e/stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/updates/%2e%2e%2fchannel_self')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/updates/%2e%2e/%ZZ')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/updates/.')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/updates/..')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/x/../stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/./stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%2e/stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/\\stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%5cstats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%5Cstats')).toBe(false)
 
     // Non-read methods on other paths (and malformed percent-encoding doesn't throw)
     expect(aliproxy.isFastStaleEligible('POST', '/other')).toBe(false)
@@ -494,13 +549,34 @@ describe('aliproxy degraded fast-stale', () => {
     expect(stub.control.requests).toHaveLength(10)
     expect(stub.control.requests[9].method).toBe('DELETE')
 
-    // When upstream recovers, /stats immediately receives fresh response (never short-circuited)
+    // When upstream responds cleanly to /stats or /channel_self, they receive
+    // fresh responses immediately, but MUST NOT clear upstreamDegraded set by /updates
     stub.control.mode = 'healthy'
     stub.control.version = 2
     const freshStats = await proxy.handleRequest(statsEvent)
     expect(freshStats.statusCode).toBe(200)
     expect(freshStats.headers['x-aliproxy-cache']).toBe('MISS')
     expect(JSON.parse(freshStats.body).version).toBe(2)
+    expect(proxy.isDegraded()).toBe(true)
+
+    const freshChannelSelf = await proxy.handleRequest(channelSelfGet)
+    expect(freshChannelSelf.statusCode).toBe(200)
+    expect(freshChannelSelf.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(freshChannelSelf.body).version).toBe(2)
+    expect(proxy.isDegraded()).toBe(true)
+
+    // Cached /updates inside the probe window still returns fast STALE with 0 upstream hits
+    const requestsBeforeStaleUpdates = stub.control.requests.length
+    const stillStaleUpdates = await proxy.handleRequest(updatesEvent)
+    expect(stillStaleUpdates.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(stub.control.requests).toHaveLength(requestsBeforeStaleUpdates)
+
+    // Once the probe interval elapses, an eligible /updates success clears degraded state
+    currentTime += 5000
+    const recoveredUpdates = await proxy.handleRequest(updatesEvent)
+    expect(recoveredUpdates.statusCode).toBe(200)
+    expect(recoveredUpdates.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(recoveredUpdates.body).version).toBe(2)
     expect(proxy.isDegraded()).toBe(false)
   })
 
@@ -855,5 +931,138 @@ describe('aliproxy degraded fast-stale', () => {
     expect(freshUpdates2.headers['x-aliproxy-cache']).toBe('MISS')
     expect(JSON.parse(freshUpdates2.body).version).toBe(3)
     expect(proxy.isDegraded()).toBe(false)
+  })
+
+  it('does not let unrelated GET routes (/ok, /latency, uncached GETs) trip or clear upstreamDegraded for /updates', async () => {
+    const stub = await startStubServer()
+    cleanupFns.push(stub.close)
+
+    let currentTime = 1_700_000_000_000
+    const proxy = aliproxy.createProxy({
+      protocol: 'http:',
+      targetHostname: '127.0.0.1',
+      targetPort: stub.port,
+      clientBudgetMs: 1000,
+      probeIntervalMs: 5000,
+      now: () => currentTime,
+      logger: silentLogger,
+    })
+
+    const updatesEvent = makeEvent('POST', '/updates', { app_id: 'com.example.app' })
+    const okEvent = makeEvent('GET', '/ok')
+    const pluginOkEvent = makeEvent('GET', '/plugin/ok')
+    const latencyEvent = makeEvent('GET', '/latency')
+    const unrelatedUncachedEvent = makeEvent('GET', '/unrelated-status')
+
+    // Prime /updates (v1) and also warm /ok to prove even cached /ok never affects degraded state
+    await proxy.handleRequest(updatesEvent)
+    await proxy.handleRequest(okEvent)
+    expect(proxy.isDegraded()).toBe(false)
+
+    // 500s on /ok, /plugin/ok, /latency, and an uncached unrelated GET must NOT trip upstreamDegraded
+    stub.control.version = 2
+    stub.control.failPathPrefix = '/ok'
+    await proxy.handleRequest(okEvent)
+    expect(proxy.isDegraded()).toBe(false)
+
+    stub.control.failPathPrefix = '/plugin/ok'
+    await proxy.handleRequest(pluginOkEvent)
+    expect(proxy.isDegraded()).toBe(false)
+
+    stub.control.failPathPrefix = '/latency'
+    await proxy.handleRequest(latencyEvent)
+    expect(proxy.isDegraded()).toBe(false)
+
+    stub.control.failPathPrefix = '/unrelated-status'
+    const failedUnrelated = await proxy.handleRequest(unrelatedUncachedEvent)
+    expect(failedUnrelated.statusCode).toBe(502)
+    expect(proxy.isDegraded()).toBe(false)
+
+    // Healthy /updates still revalidates fresh (MISS, v2)
+    stub.control.failPathPrefix = null
+    currentTime += 100
+    const freshUpdates = await proxy.handleRequest(updatesEvent)
+    expect(freshUpdates.statusCode).toBe(200)
+    expect(freshUpdates.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(freshUpdates.body).version).toBe(2)
+
+    // Now trip degraded via /updates failing
+    stub.control.failPathPrefix = '/updates'
+    const tripped = await proxy.handleRequest(updatesEvent)
+    expect(tripped.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.isDegraded()).toBe(true)
+
+    // Healthy 200 responses on /ok, /latency, and an uncached unrelated GET must NOT clear upstreamDegraded
+    stub.control.version = 3
+    const ok200 = await proxy.handleRequest(okEvent)
+    expect(ok200.statusCode).toBe(200)
+    expect(ok200.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(proxy.isDegraded()).toBe(true)
+
+    const latency200 = await proxy.handleRequest(latencyEvent)
+    expect(latency200.statusCode).toBe(200)
+    expect(proxy.isDegraded()).toBe(true)
+
+    const unrelated200 = await proxy.handleRequest(makeEvent('GET', '/another-uncached-route'))
+    expect(unrelated200.statusCode).toBe(200)
+    expect(proxy.isDegraded()).toBe(true)
+
+    // /updates still gets fast STALE inside the probe window (zero upstream hits)
+    const countBefore = stub.control.requests.length
+    const fastStale = await proxy.handleRequest(updatesEvent)
+    expect(fastStale.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(stub.control.requests).toHaveLength(countBefore)
+
+    // Once /updates recovers after the probe interval, degraded state clears cleanly
+    stub.control.failPathPrefix = null
+    currentTime += 5000
+    const recovered = await proxy.handleRequest(updatesEvent)
+    expect(recovered.statusCode).toBe(200)
+    expect(recovered.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(recovered.body).version).toBe(3)
+    expect(proxy.isDegraded()).toBe(false)
+  })
+
+  it('keeps inactivity-timeout semantics for uncached streaming responses while enforcing a hard deadline on probes', async () => {
+    const stub = await startStubServer()
+    cleanupFns.push(stub.close)
+
+    let currentTime = 1_700_000_000_000
+    const proxy = aliproxy.createProxy({
+      protocol: 'http:',
+      targetHostname: '127.0.0.1',
+      targetPort: stub.port,
+      clientBudgetMs: 180,
+      fetchTimeoutMs: 180,
+      probeIntervalMs: 500,
+      now: () => currentTime,
+      logger: silentLogger,
+    })
+
+    // Ordinary uncached streaming response: 6 chunks * 45ms = ~270ms > 180ms fetchTimeoutMs,
+    // with each chunk well within the 180ms inactivity timeout -> MUST succeed with 200
+    stub.control.mode = 'slow-stream'
+    stub.control.trickleIntervalMs = 45
+    stub.control.slowStreamChunks = 6
+    stub.control.version = 7
+
+    const streamStart = performance.now()
+    const streamRes = await proxy.handleRequest(makeEvent('GET', '/files/streamed.json'))
+    const streamElapsedMs = performance.now() - streamStart
+
+    expect(streamRes.statusCode).toBe(200)
+    expect(streamRes.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(streamRes.body)).toEqual({ chunks: [1, 2, 3, 4, 5, 6], version: 7 })
+    expect(streamElapsedMs).toBeGreaterThanOrEqual(220)
+
+    // Idle hanging uncached request STILL times out after ~180ms inactivity and returns 502
+    stub.control.mode = 'hang'
+    const hangStart = performance.now()
+    const hangRes = await proxy.handleRequest(makeEvent('GET', '/files/hung.json'))
+    const hangElapsedMs = performance.now() - hangStart
+
+    expect(hangRes.statusCode).toBe(502)
+    expect(hangElapsedMs).toBeGreaterThanOrEqual(150)
+    expect(hangElapsedMs).toBeLessThan(1000)
   })
 })
