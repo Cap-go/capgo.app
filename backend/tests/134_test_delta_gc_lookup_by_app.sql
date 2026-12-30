@@ -114,14 +114,14 @@ FROM fx, (VALUES
   ('{gc}missing.js', false)
 ) AS l (path, kept);
 
-CREATE FUNCTION pg_temp.sorted(p text[]) RETURNS text[] LANGUAGE sql AS
+CREATE FUNCTION pg_temp.sorted(p text[]) RETURNS text[] LANGUAGE sql SET search_path = '' AS
 $$ SELECT coalesce(array_agg(x ORDER BY x COLLATE "C"), '{}') FROM unnest(p) AS x $$;
-CREATE FUNCTION pg_temp.mixed_page() RETURNS text[] LANGUAGE sql AS
-$$ SELECT array_agg(path) FROM listed $$;
-CREATE FUNCTION pg_temp.deletable() RETURNS text[] LANGUAGE sql AS
-$$ SELECT pg_temp.sorted(array_agg(path)) FROM listed WHERE NOT kept $$;
-CREATE FUNCTION pg_temp.wrong_alone() RETURNS text[] LANGUAGE sql AS
-$$ SELECT pg_temp.sorted(array_agg(path)) FROM listed
+CREATE FUNCTION pg_temp.mixed_page() RETURNS text[] LANGUAGE sql SET search_path = '' AS
+$$ SELECT array_agg(path) FROM pg_temp.listed $$;
+CREATE FUNCTION pg_temp.deletable() RETURNS text[] LANGUAGE sql SET search_path = '' AS
+$$ SELECT pg_temp.sorted(array_agg(path)) FROM pg_temp.listed WHERE NOT kept $$;
+CREATE FUNCTION pg_temp.wrong_alone() RETURNS text[] LANGUAGE sql SET search_path = '' AS
+$$ SELECT pg_temp.sorted(array_agg(path)) FROM pg_temp.listed
    WHERE (cardinality(public.delta_gc_unreferenced_paths_by_app(ARRAY[path])) = 0) IS DISTINCT FROM kept $$;
 
 SELECT is(pg_temp.sorted(public.delta_gc_unreferenced_paths(pg_temp.mixed_page())), pg_temp.deletable(), 'original lookup: mixed page');
@@ -140,8 +140,8 @@ INSERT INTO public.delta_files (id, app_id, s3_path, file_name, file_hash, file_
 SELECT -134300 - g, CASE WHEN g % 2 = 0 THEN 'com.pgtap.gc' ELSE 'com.pgtap.other' END, p, 'f', 'h', 1, public.delta_path_key(p), public.delta_entry_key(p, 'f', 'h')
 FROM fx, generate_series(1, 80) AS g, LATERAL (SELECT 'orgs/' || fx.org || '/apps/com.pgtap.gc/delta/many-' || g || '.js' AS p) AS x;
 UPDATE public.version_files SET file_ids = file_ids || ARRAY(SELECT (-134300 - g)::bigint FROM generate_series(1, 60) AS g) WHERE app_version_id = -134006;
-CREATE FUNCTION pg_temp.many_page() RETURNS text[] LANGUAGE sql AS
-$$ SELECT array_agg('orgs/' || fx.org || '/apps/com.pgtap.gc/delta/many-' || g || '.js') FROM fx, generate_series(1, 100) AS g $$;
+CREATE FUNCTION pg_temp.many_page() RETURNS text[] LANGUAGE sql SET search_path = '' AS
+$$ SELECT array_agg('orgs/' || fx.org || '/apps/com.pgtap.gc/delta/many-' || g || '.js') FROM pg_temp.fx, generate_series(1, 100) AS g $$;
 SELECT is(cardinality(public.delta_gc_unreferenced_paths_by_app(pg_temp.many_page())), 40, 'batched branch keeps the 60 used files');
 SELECT is(
   pg_temp.sorted(public.delta_gc_unreferenced_paths_by_app(pg_temp.many_page())),
@@ -152,8 +152,8 @@ SELECT is(
 -- Deletes stay authorized by the lookup over all apps.
 INSERT INTO private.settings (name, value) VALUES ('CAPGO_DELTA_STORAGE_GC_ENABLED', 'true')
 ON CONFLICT (name) DO UPDATE SET value = 'true';
-CREATE FUNCTION pg_temp.gc_path(p text) RETURNS text LANGUAGE sql AS
-$$ SELECT 'orgs/' || org || '/apps/com.pgtap.gc/delta/' || p FROM fx $$;
+CREATE FUNCTION pg_temp.gc_path(p text) RETURNS text LANGUAGE sql SET search_path = '' AS
+$$ SELECT 'orgs/' || org || '/apps/com.pgtap.gc/delta/' || p FROM pg_temp.fx $$;
 
 -- A reference added after the page was read.
 SELECT is(
@@ -169,7 +169,7 @@ SELECT is(
 );
 
 -- A candidate list that is wrong for every path must not delete a used file.
-CREATE FUNCTION pg_temp.original_def() RETURNS text LANGUAGE sql AS
+CREATE FUNCTION pg_temp.original_def() RETURNS text LANGUAGE sql SET search_path = '' AS
 $$ SELECT pg_get_functiondef('public.delta_gc_unreferenced_paths_by_app(text[])'::regprocedure) $$;
 CREATE TEMP TABLE saved ON COMMIT DROP AS SELECT pg_temp.original_def() AS def;
 CREATE OR REPLACE FUNCTION public.delta_gc_unreferenced_paths_by_app(p_paths text[]) RETURNS text[]
