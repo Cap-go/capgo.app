@@ -231,6 +231,54 @@ assert.equal(
   false,
   'wrapping never splits UTF-16 surrogate pairs',
 )
+assert.deepEqual(
+  [...unicodeFrame.html.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1]),
+  [
+    '123456789🚀',
+    'abc       ',
+    '│ 世界 ✅ │',
+    '          ',
+    '          ',
+  ],
+  'unicode wrapping matches active xterm Unicode6 cell widths',
+)
+
+const emojiViewportFrame = await renderRedactedTerminalFrame('123456789🚀\nnext\nthird', 10, 3)
+const emojiViewportSnapshot = await createTerminalSnapshot(emojiViewportFrame)
+const emojiViewportSvgBase64 = emojiViewportSnapshot.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.src.replace('data:image/svg+xml;base64,', '')
+const emojiViewportSvg = Buffer.from(emojiViewportSvgBase64, 'base64').toString('utf8')
+assert.deepEqual(
+  [...emojiViewportSvg.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1]),
+  [
+    '123456789🚀',
+    'next      ',
+    'third     ',
+  ],
+  'decoded SVG keeps all nine digits and emoji on row 1 of a full 10x3 viewport',
+)
+
+const fractionalColsFrame = await renderRedactedTerminalFrame('abcdef', 0.5, 3)
+assert.equal(fractionalColsFrame.text, 'abcdef', 'fractional cols terminates cleanly and preserves text')
+assert.deepEqual(
+  [...fractionalColsFrame.html.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1]),
+  ['ab', 'cd', 'ef'],
+  'fractional cols=0.5 clamps to xterm minimum width 2 without looping',
+)
+
+const fractionalBothFrame = await renderRedactedTerminalFrame('hello', 0.5, 0.5)
+assert.equal(fractionalBothFrame.text, 'hello', 'fractional cols and rows terminate cleanly')
+assert.deepEqual(
+  [...fractionalBothFrame.html.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1]),
+  ['o '],
+  'fractional cols=0.5 and rows=0.5 clamp to xterm minimum 2x1 viewport',
+)
+
+const fractionalAboveMinFrame = await renderRedactedTerminalFrame('hello', 2.9, 1.9)
+assert.deepEqual(
+  [...fractionalAboveMinFrame.html.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1]),
+  ['o '],
+  'fractional dimensions above minimum floor cleanly to integers for xterm and HTML',
+)
 
 const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
 Object.defineProperty(globalThis, 'navigator', {

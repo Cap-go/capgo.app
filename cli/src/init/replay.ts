@@ -4,7 +4,6 @@ import { env, stderr, stdin, stdout } from 'node:process'
 import { EventType, IncrementalSource, MouseInteractions, NodeType, PointerTypes } from '@rrweb/types'
 import { Terminal } from '@xterm/headless'
 import { isCI } from 'ci-info'
-import stringWidth from 'string-width'
 import pack from '../../package.json'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { isTruthyEnvValue } from '../posthog'
@@ -14,6 +13,8 @@ import { defaultApiHost, getRemoteConfig, trimTrailingSlashes } from '../utils'
 const DEFAULT_REPLAY_API_HOST = defaultApiHost
 const DEFAULT_COLS = 100
 const DEFAULT_ROWS = 30
+const MIN_TERMINAL_COLS = 2
+const MIN_TERMINAL_ROWS = 1
 const REPLAY_CHAR_WIDTH_PX = 9
 const REPLAY_LINE_HEIGHT_PX = 20
 const REPLAY_PADDING_PX = 32
@@ -63,11 +64,240 @@ const HTML_ESCAPE_MAP: Record<string, string> = {
   '>': '&gt;',
 }
 
+const UNICODE6_BMP_COMBINING_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [768, 879],
+  [1155, 1158],
+  [1160, 1161],
+  [1425, 1469],
+  [1471, 1471],
+  [1473, 1474],
+  [1476, 1477],
+  [1479, 1479],
+  [1536, 1539],
+  [1552, 1557],
+  [1611, 1630],
+  [1648, 1648],
+  [1750, 1764],
+  [1767, 1768],
+  [1770, 1773],
+  [1807, 1807],
+  [1809, 1809],
+  [1840, 1866],
+  [1958, 1968],
+  [2027, 2035],
+  [2305, 2306],
+  [2364, 2364],
+  [2369, 2376],
+  [2381, 2381],
+  [2385, 2388],
+  [2402, 2403],
+  [2433, 2433],
+  [2492, 2492],
+  [2497, 2500],
+  [2509, 2509],
+  [2530, 2531],
+  [2561, 2562],
+  [2620, 2620],
+  [2625, 2626],
+  [2631, 2632],
+  [2635, 2637],
+  [2672, 2673],
+  [2689, 2690],
+  [2748, 2748],
+  [2753, 2757],
+  [2759, 2760],
+  [2765, 2765],
+  [2786, 2787],
+  [2817, 2817],
+  [2876, 2876],
+  [2879, 2879],
+  [2881, 2883],
+  [2893, 2893],
+  [2902, 2902],
+  [2946, 2946],
+  [3008, 3008],
+  [3021, 3021],
+  [3134, 3136],
+  [3142, 3144],
+  [3146, 3149],
+  [3157, 3158],
+  [3260, 3260],
+  [3263, 3263],
+  [3270, 3270],
+  [3276, 3277],
+  [3298, 3299],
+  [3393, 3395],
+  [3405, 3405],
+  [3530, 3530],
+  [3538, 3540],
+  [3542, 3542],
+  [3633, 3633],
+  [3636, 3642],
+  [3655, 3662],
+  [3761, 3761],
+  [3764, 3769],
+  [3771, 3772],
+  [3784, 3789],
+  [3864, 3865],
+  [3893, 3893],
+  [3895, 3895],
+  [3897, 3897],
+  [3953, 3966],
+  [3968, 3972],
+  [3974, 3975],
+  [3984, 3991],
+  [3993, 4028],
+  [4038, 4038],
+  [4141, 4144],
+  [4146, 4146],
+  [4150, 4151],
+  [4153, 4153],
+  [4184, 4185],
+  [4448, 4607],
+  [4959, 4959],
+  [5906, 5908],
+  [5938, 5940],
+  [5970, 5971],
+  [6002, 6003],
+  [6068, 6069],
+  [6071, 6077],
+  [6086, 6086],
+  [6089, 6099],
+  [6109, 6109],
+  [6155, 6157],
+  [6313, 6313],
+  [6432, 6434],
+  [6439, 6440],
+  [6450, 6450],
+  [6457, 6459],
+  [6679, 6680],
+  [6912, 6915],
+  [6964, 6964],
+  [6966, 6970],
+  [6972, 6972],
+  [6978, 6978],
+  [7019, 7027],
+  [7616, 7626],
+  [7678, 7679],
+  [8203, 8207],
+  [8234, 8238],
+  [8288, 8291],
+  [8298, 8303],
+  [8400, 8431],
+  [12330, 12335],
+  [12441, 12442],
+  [43014, 43014],
+  [43019, 43019],
+  [43045, 43046],
+  [64286, 64286],
+  [65024, 65039],
+  [65056, 65059],
+  [65279, 65279],
+  [65529, 65531],
+]
+const UNICODE6_NON_BMP_COMBINING_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [68097, 68099],
+  [68101, 68102],
+  [68108, 68111],
+  [68152, 68154],
+  [68159, 68159],
+  [119143, 119145],
+  [119155, 119170],
+  [119173, 119179],
+  [119210, 119213],
+  [119362, 119364],
+  [917505, 917505],
+  [917536, 917631],
+  [917760, 917999],
+]
+
 let cachedGraphemeSegmenter: Intl.Segmenter | undefined
+let cachedUnicode6WidthTable: Uint8Array | undefined
 
 function getGraphemeSegmenter() {
   cachedGraphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   return cachedGraphemeSegmenter
+}
+
+// Mirrors @xterm/headless default UnicodeV6 cell widths so replay wrapping
+// matches the active headless terminal (e.g. U+1F680 🚀 is 1 cell, CJK is 2).
+function getUnicode6WidthTable() {
+  if (!cachedUnicode6WidthTable) {
+    const table = new Uint8Array(65536)
+    table.fill(1)
+    table.fill(0, 0, 32)
+    table.fill(0, 127, 160)
+    table.fill(2, 4352, 4448)
+    table[9001] = 2
+    table[9002] = 2
+    table.fill(2, 11904, 42192)
+    table[12351] = 1
+    table.fill(2, 44032, 55204)
+    table.fill(2, 63744, 64256)
+    table.fill(2, 65040, 65050)
+    table.fill(2, 65072, 65136)
+    table.fill(2, 65280, 65377)
+    table.fill(2, 65504, 65511)
+    for (const [start, end] of UNICODE6_BMP_COMBINING_RANGES)
+      table.fill(0, start, end + 1)
+    cachedUnicode6WidthTable = table
+  }
+  return cachedUnicode6WidthTable
+}
+
+function isUnicode6NonBmpCombining(codePoint: number) {
+  let lo = 0
+  let hi = UNICODE6_NON_BMP_COMBINING_RANGES.length - 1
+  if (codePoint < UNICODE6_NON_BMP_COMBINING_RANGES[0]![0] || codePoint > UNICODE6_NON_BMP_COMBINING_RANGES[hi]![1])
+    return false
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const [start, end] = UNICODE6_NON_BMP_COMBINING_RANGES[mid]!
+    if (codePoint > end)
+      lo = mid + 1
+    else if (codePoint < start)
+      hi = mid - 1
+    else
+      return true
+  }
+  return false
+}
+
+function xtermUnicode6Wcwidth(codePoint: number) {
+  if (codePoint < 32)
+    return 0
+  if (codePoint < 127)
+    return 1
+  if (codePoint < 65536)
+    return getUnicode6WidthTable()[codePoint] ?? 1
+  if (isUnicode6NonBmpCombining(codePoint))
+    return 0
+  return (codePoint >= 0x20000 && codePoint <= 0x2FFFD) || (codePoint >= 0x30000 && codePoint <= 0x3FFFD) ? 2 : 1
+}
+
+function measureTerminalSegmentWidth(segment: string) {
+  let width = 0
+  for (let i = 0; i < segment.length; i++) {
+    const codePoint = segment.codePointAt(i)
+    if (codePoint === undefined)
+      continue
+    if (codePoint > 0xFFFF)
+      i++
+    width += xtermUnicode6Wcwidth(codePoint)
+  }
+  return width
+}
+
+function normalizeTerminalCols(cols: number | undefined, fallback = DEFAULT_COLS) {
+  if (typeof cols !== 'number' || !Number.isFinite(cols) || cols <= 0)
+    return fallback
+  return Math.max(MIN_TERMINAL_COLS, Math.floor(cols))
+}
+
+function normalizeTerminalRows(rows: number | undefined, fallback = DEFAULT_ROWS) {
+  if (typeof rows !== 'number' || !Number.isFinite(rows) || rows <= 0)
+    return fallback
+  return Math.max(MIN_TERMINAL_ROWS, Math.floor(rows))
 }
 
 type CliStream = typeof stdout | typeof stderr
@@ -218,18 +448,20 @@ export function getReplayViewportSize(cols = DEFAULT_COLS, rows = DEFAULT_ROWS, 
   if (isUsableTerminalPixelSize(terminalPixelSize))
     return { height: Math.round(terminalPixelSize.height), width: Math.round(terminalPixelSize.width) }
 
+  const safeCols = normalizeTerminalCols(cols)
+  const safeRows = normalizeTerminalRows(rows)
   return {
-    height: Math.max(480, Math.round(rows * REPLAY_LINE_HEIGHT_PX + REPLAY_PADDING_PX)),
-    width: Math.max(800, Math.round(cols * REPLAY_CHAR_WIDTH_PX + REPLAY_PADDING_PX)),
+    height: Math.max(480, Math.round(safeRows * REPLAY_LINE_HEIGHT_PX + REPLAY_PADDING_PX)),
+    width: Math.max(800, Math.round(safeCols * REPLAY_CHAR_WIDTH_PX + REPLAY_PADDING_PX)),
   }
 }
 
 function createTerminal(cols: number, rows: number) {
   return new Terminal({
     allowProposedApi: true,
-    cols,
+    cols: normalizeTerminalCols(cols),
     convertEol: true,
-    rows,
+    rows: normalizeTerminalRows(rows),
   })
 }
 
@@ -303,7 +535,7 @@ function pushWrappedLine(target: VisualRow[], line: string, cols: number) {
     const code = chunk.charCodeAt(0)
     const segmentWidth = chunk.length === 1 && code >= 0x20 && code <= 0x7E
       ? 1
-      : stringWidth(chunk)
+      : measureTerminalSegmentWidth(chunk)
     if (currentWidth > 0 && currentWidth + segmentWidth > cols) {
       target.push({ text: currentText, width: currentWidth })
       currentText = chunk
@@ -318,8 +550,8 @@ function pushWrappedLine(target: VisualRow[], line: string, cols: number) {
 }
 
 function formatTerminalHtml(text: string, cols: number, rows: number) {
-  const safeCols = Number.isFinite(cols) && cols > 0 ? Math.floor(cols) : DEFAULT_COLS
-  const safeRows = Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : DEFAULT_ROWS
+  const safeCols = normalizeTerminalCols(cols)
+  const safeRows = normalizeTerminalRows(rows)
   const logicalLines = text.split('\n')
   const visualRows: VisualRow[] = []
 
@@ -356,10 +588,12 @@ function formatTerminalHtml(text: string, cols: number, rows: number) {
 }
 
 function buildTerminalReplayFrame(text: string, cols = DEFAULT_COLS, rows = DEFAULT_ROWS, terminalPixelSize?: TerminalPixelSize): TerminalReplayFrame {
-  const viewport = getReplayViewportSize(cols, rows, terminalPixelSize)
+  const safeCols = normalizeTerminalCols(cols)
+  const safeRows = normalizeTerminalRows(rows)
+  const viewport = getReplayViewportSize(safeCols, safeRows, terminalPixelSize)
   return {
     height: viewport.height,
-    html: formatTerminalHtml(text, cols, rows),
+    html: formatTerminalHtml(text, safeCols, safeRows),
     text,
     width: viewport.width,
   }
@@ -369,8 +603,10 @@ export async function renderRedactedTerminalFrame(rawAnsi: string, cols = DEFAUL
   const normalizedTerminal = createTerminal(cols, rows)
   await writeTerminal(normalizedTerminal, rawAnsi)
   const text = redactSecrets(visibleTerminalText(normalizedTerminal))
+  const terminalCols = normalizedTerminal.cols
+  const terminalRows = normalizedTerminal.rows
   normalizedTerminal.dispose()
-  return buildTerminalReplayFrame(text, cols, rows, terminalPixelSize)
+  return buildTerminalReplayFrame(text, terminalCols, terminalRows, terminalPixelSize)
 }
 
 export async function renderRedactedTerminalText(rawAnsi: string, cols = DEFAULT_COLS, rows = DEFAULT_ROWS) {
@@ -566,6 +802,9 @@ class InitReplayRecorder implements InitReplayController {
   private terminalPixelSizeSource: Promise<TerminalPixelSize | undefined>
   private readonly windowId = `cli-${randomUUID()}`
 
+  private readonly cols: number
+  private readonly rows: number
+
   constructor(
     private readonly apikey: string,
     private readonly replayUrl: Promise<string | undefined>,
@@ -573,15 +812,17 @@ class InitReplayRecorder implements InitReplayController {
     private readonly transport: InitReplayTransport,
     private readonly currentUrl: string,
     private readonly ariaLabel: string | undefined,
-    private readonly cols: number,
-    private readonly rows: number,
+    cols: number,
+    rows: number,
     private readonly throttleMs: number,
     terminalPixelSize: Promise<TerminalPixelSize | undefined>,
     sessionPrefix: string,
   ) {
+    this.cols = normalizeTerminalCols(cols)
+    this.rows = normalizeTerminalRows(rows)
     this.terminalPixelSizeSource = terminalPixelSize
     this.sessionId = `${sessionPrefix}-${randomUUID()}`
-    this.term = createTerminal(cols, rows)
+    this.term = createTerminal(this.cols, this.rows)
     this.patchStream(stdout)
     this.patchStream(stderr)
     stdout.on('resize', this.resize)
@@ -643,8 +884,8 @@ class InitReplayRecorder implements InitReplayController {
     if (this.disposed)
       return
 
-    const cols = stdout.columns || this.cols
-    const rows = stdout.rows || this.rows
+    const cols = normalizeTerminalCols(stdout.columns, this.cols)
+    const rows = normalizeTerminalRows(stdout.rows, this.rows)
     this.lastSnapshotText = ''
     this.hasSentMeta = false
     this.metaGeneration += 1
@@ -703,8 +944,8 @@ class InitReplayRecorder implements InitReplayController {
     if (!force && text === this.lastSnapshotText)
       return
 
-    const cols = stdout.columns || this.cols
-    const rows = stdout.rows || this.rows
+    const cols = normalizeTerminalCols(stdout.columns, this.cols)
+    const rows = normalizeTerminalRows(stdout.rows, this.rows)
     const frame = buildTerminalReplayFrame(text, cols, rows, terminalPixelSize)
 
     this.lastSnapshotText = frame.text
