@@ -371,7 +371,7 @@ SELECT is(
 
 SELECT set_config('request.headers', '{}', true);
 
-CREATE FUNCTION pg_temp.grant_on_create(p_rbac_id uuid) RETURNS void LANGUAGE sql AS $$
+CREATE FUNCTION pg_temp.grant_on_create(p_rbac_id uuid) RETURNS void LANGUAGE sql SET search_path = '' AS $$
   SELECT public.grant_apikey_org_super_admin_on_org_create(
     p_rbac_id,
     (SELECT id FROM public.roles WHERE name = public.rbac_role_org_super_admin() AND scope_type = public.rbac_scope_org()),
