@@ -617,4 +617,50 @@ describe('organization logo token refresh and large-account reactivity', () => {
     // Transient network drop on legacy-only list -> returns false so recovery retries when back online.
     await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(false)
   })
+
+  it('treats error.context.status 400/403 as permanent and does not fail shared token refresh on a legacy 502', async () => {
+    mockInvoke
+      .mockResolvedValueOnce(issuedToken('tok-ctx-1', baseSeconds + 7 * 24 * 3600))
+      .mockResolvedValueOnce(issuedToken('tok-ctx-2', baseSeconds + 7 * 24 * 3600))
+    mockCreateSignedUrl
+      .mockResolvedValueOnce({ data: null, error: { context: { status: 403 }, message: 'Forbidden origin' } })
+      .mockResolvedValueOnce({ data: null, error: { context: { status: 502 }, message: 'Bad Gateway' } })
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        makeOrg(0),
+        {
+          ...makeOrg(1),
+          logo: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/1/logo/disallowed.png?token=old',
+        },
+      ],
+      error: null,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(pinia)
+    await store.fetchOrganizations()
+
+    // Shared token succeeds -> returns true even when a legacy logo returns 502.
+    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(true)
+    expect(store.organizations.find(o => o.gid === makeOrg(0).gid)?.logo).toContain('t=tok-ctx-2')
+
+    // Legacy-only list with error.context.status === 400 returns true (permanent).
+    mockCreateSignedUrl
+      .mockResolvedValueOnce({ data: null, error: { context: { status: 400 }, message: 'Invalid path' } })
+      .mockResolvedValueOnce({ data: null, error: { context: { status: 400 }, message: 'Invalid path' } })
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        {
+          ...makeOrg(2),
+          logo: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/2/logo/bad.png?token=old',
+        },
+      ],
+      error: null,
+    })
+    await store.fetchOrganizations()
+    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(true)
+  })
 })

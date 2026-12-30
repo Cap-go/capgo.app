@@ -284,6 +284,9 @@ async function refreshOrganizationLogosIfNeeded(force = false): Promise<boolean>
     if (refreshed) {
       needsForcedLogoRefresh.value = false
       lastOrganizationLogoRefreshAt.value = Date.now()
+      // Allow logos to recover again on a subsequent @error after a routine interval elapses.
+      if (!force)
+        refreshedBrokenLogoKeys.clear()
     }
     return refreshed
   }

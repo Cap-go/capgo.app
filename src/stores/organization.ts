@@ -290,10 +290,14 @@ export const useOrganizationStore = defineStore('organization', () => {
 
   const signImagePathsBatch = async (
     paths: readonly (string | null | undefined)[],
-    options: { forceRefresh?: boolean, onPartial?: (results: string[]) => void, onStatus?: (status: { hasTransientFailure: boolean }) => void } = {},
+    options: {
+      forceRefresh?: boolean
+      onPartial?: (results: string[]) => void
+      onStatus?: (status: { hasTransientFailure: boolean, hasTokenTransientFailure: boolean, hasLegacyTransientFailure: boolean }) => void
+    } = {},
   ): Promise<string[]> => {
     if (paths.length === 0) {
-      options.onStatus?.({ hasTransientFailure: false })
+      options.onStatus?.({ hasTransientFailure: false, hasTokenTransientFailure: false, hasLegacyTransientFailure: false })
       return []
     }
     let batchSigner: typeof storageService.createSignedImageUrls | undefined
@@ -310,7 +314,8 @@ export const useOrganizationStore = defineStore('organization', () => {
       paths.map(path => createSignedImageUrl(path, options)),
     )
     const values = settled.map(result => result.status === 'fulfilled' ? result.value : '')
-    options.onStatus?.({ hasTransientFailure: settled.some(result => result.status === 'rejected') || values.every(value => !value) })
+    const failed = settled.some(result => result.status === 'rejected') || values.every(value => !value)
+    options.onStatus?.({ hasTransientFailure: failed, hasTokenTransientFailure: failed, hasLegacyTransientFailure: failed })
     return values
   }
 
@@ -1156,18 +1161,19 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     const invalidationVersion = organizationInvalidationVersion
     const appliedFetchRun = lastAppliedOrganizationListFetchRun
-    const candidates: Array<{ orgId: string, logoStoragePath: string, signInput: string }> = []
+    const candidates: Array<{ orgId: string, logoStoragePath: string, signInput: string, isRelative: boolean }> = []
 
     for (const [orgId, org] of _organizations.value.entries()) {
       const logoSource = org.logo_storage_path ?? org.logo
       if (!logoSource)
         continue
 
-      const logoStoragePath = resolveImagePath(logoSource).normalized
+      const { normalized: logoStoragePath, shouldSign } = resolveImagePath(logoSource)
       candidates.push({
         orgId,
         logoStoragePath,
         signInput: logoStoragePath || org.logo || '',
+        isRelative: shouldSign && !logoStoragePath.includes('://'),
       })
     }
 
@@ -1175,14 +1181,16 @@ export const useOrganizationStore = defineStore('organization', () => {
       return true
 
     let signedUrls: string[]
-    let hasTransientFailure = false
+    let hasTokenTransientFailure = false
+    let hasLegacyTransientFailure = false
     try {
       signedUrls = await signImagePathsBatch(
         candidates.map(candidate => candidate.signInput),
         {
           forceRefresh: options.forceRefresh ?? false,
           onStatus: (status) => {
-            hasTransientFailure = status.hasTransientFailure
+            hasTokenTransientFailure = status.hasTokenTransientFailure
+            hasLegacyTransientFailure = status.hasLegacyTransientFailure
           },
         },
       )
@@ -1195,9 +1203,14 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
       return false
 
-    // Permanent missing-object 404s do not mark a transient failure, so they never
-    // hold global force-refresh or throttling open (even on legacy-only org lists).
-    const refreshSucceeded = !hasTransientFailure
+    // Shared-token health governs global retry when relative logos exist so a
+    // transient 502 on a single legacy URL never spams new shared tokens on focus.
+    // On legacy-only org lists, permanent 400/403/404s stay non-transient while
+    // genuine transient failures (5xx / network drop) return false to retry.
+    const hasRelativeCandidates = candidates.some(candidate => candidate.isRelative)
+    const refreshSucceeded = hasRelativeCandidates
+      ? !hasTokenTransientFailure
+      : !hasLegacyTransientFailure
     let nextOrganizations: Map<string, Organization> | null = null
     for (let index = 0; index < candidates.length; index++) {
       const { orgId, logoStoragePath } = candidates[index]!

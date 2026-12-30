@@ -160,8 +160,8 @@ interface LegacySignResult {
 function isPermanentMissingStorageError(error: unknown): boolean {
   if (!error || typeof error !== 'object')
     return false
-  const record = error as { status?: unknown, statusCode?: unknown, message?: unknown }
-  const status = Number(record.status ?? record.statusCode)
+  const record = error as { status?: unknown, statusCode?: unknown, message?: unknown, context?: { status?: unknown, statusCode?: unknown } }
+  const status = Number(record.status ?? record.statusCode ?? record.context?.status ?? record.context?.statusCode)
   if (status === 400 || status === 403 || status === 404)
     return true
   return typeof record.message === 'string' && /\b(?:404|not\s+found)\b/i.test(record.message)
@@ -237,10 +237,14 @@ export async function createSignedImageUrl(path?: string | null, options: { forc
  */
 export async function createSignedImageUrls(
   paths: readonly (string | null | undefined)[],
-  options: { forceRefresh?: boolean, onPartial?: (results: string[]) => void, onStatus?: (status: { hasTransientFailure: boolean }) => void } = {},
+  options: {
+    forceRefresh?: boolean
+    onPartial?: (results: string[]) => void
+    onStatus?: (status: { hasTransientFailure: boolean, hasTokenTransientFailure: boolean, hasLegacyTransientFailure: boolean }) => void
+  } = {},
 ): Promise<string[]> {
   if (paths.length === 0) {
-    options.onStatus?.({ hasTransientFailure: false })
+    options.onStatus?.({ hasTransientFailure: false, hasTokenTransientFailure: false, hasLegacyTransientFailure: false })
     return []
   }
 
@@ -248,7 +252,8 @@ export async function createSignedImageUrls(
   const results = Array.from<string>({ length: paths.length }).fill('')
   const relativeEntries: Array<{ index: number, normalized: string }> = []
   const legacyEntries: Array<{ index: number, normalized: string }> = []
-  let hasTransientFailure = false
+  let hasTokenTransientFailure = false
+  let hasLegacyTransientFailure = false
 
   for (let index = 0; index < paths.length; index++) {
     const { normalized, shouldSign } = resolveImagePath(paths[index])
@@ -270,7 +275,7 @@ export async function createSignedImageUrls(
     tasks.push((async () => {
       const token = await getImageToken(forceRefresh)
       if (!token) {
-        hasTransientFailure = true
+        hasTokenTransientFailure = true
         return
       }
       for (const entry of relativeEntries)
@@ -291,11 +296,11 @@ export async function createSignedImageUrls(
             const signed = await signLegacyStorageUrlWithStatus(entry.normalized, forceRefresh)
             results[entry.index] = signed.url
             if (signed.transientFailure)
-              hasTransientFailure = true
+              hasLegacyTransientFailure = true
           }
           catch {
             results[entry.index] = ''
-            hasTransientFailure = true
+            hasLegacyTransientFailure = true
           }
         }
       })())
@@ -305,7 +310,11 @@ export async function createSignedImageUrls(
   if (tasks.length > 0)
     await Promise.allSettled(tasks)
 
-  options.onStatus?.({ hasTransientFailure })
+  options.onStatus?.({
+    hasTransientFailure: hasTokenTransientFailure || hasLegacyTransientFailure,
+    hasTokenTransientFailure,
+    hasLegacyTransientFailure,
+  })
   return results
 }
 
