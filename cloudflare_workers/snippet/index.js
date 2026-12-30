@@ -19,6 +19,7 @@ import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugi
 // Every fetch and cache call goes through the budget below; optional cache
 // writes and secondary lookups are skipped instead of failing the request.
 const MAX_SUBREQUESTS = 3
+const TIMEOUT_MS = 3000
 
 // Regional serving policy (enforcing builds only, servingRegionRollout.js).
 // No policy request: a worker answer for a restricted app carries its allowed
@@ -1244,6 +1245,16 @@ async function handleEdgeHints(budget, response, request, ctx) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
+function stripEdgeHintHeaders(response) {
+  if (!response.headers.has(EDGE_FILL_HEADER) && !response.headers.has(EDGE_IP_LIMIT_HEADER) && !response.headers.has(EDGE_INVALID_HEADER))
+    return response
+  const headers = new Headers(response.headers)
+  headers.delete(EDGE_FILL_HEADER)
+  headers.delete(EDGE_IP_LIMIT_HEADER)
+  headers.delete(EDGE_INVALID_HEADER)
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url)
@@ -1255,7 +1266,7 @@ export default {
 
     const isCacheable = isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)
     if (!isCacheable)
-      return fetch(new Request(request, { headers: forwardedHeaders }))
+      return stripEdgeHintHeaders(await fetch(new Request(request, { headers: forwardedHeaders })))
 
     // Cache API entries of hosts that reach the single EU plugin worker are shared.
     const hostname = cacheHost(url.hostname)
@@ -1371,10 +1382,26 @@ export default {
     // All plugin hostnames route to the single EU-placed Worker (capgo_plugin-eu-prod).
     // One pass-through fetch leaves slot #3 guaranteed for IP-limit, policy, or fill writes.
     budget.used++
-    const response = await fetch(new Request(request, {
-      headers: forwardedHeaders,
-      redirect: 'manual',
-    }))
+    const abortController = new AbortController()
+    const timeoutId = setTimeout(() => abortController.abort(), TIMEOUT_MS)
+    let response
+    try {
+      response = await fetch(new Request(request, {
+        headers: forwardedHeaders,
+        redirect: 'manual',
+        signal: abortController.signal,
+      }))
+    }
+    catch {
+      abortController.abort()
+      return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
+        status: 503,
+        headers: { [CT]: JSON_CT, [RA]: '30' },
+      })
+    }
+    finally {
+      clearTimeout(timeoutId)
+    }
 
     if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
       if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
@@ -1390,7 +1417,7 @@ export default {
     }
 
     if (response.status >= 500)
-      return response
+      return stripEdgeHintHeaders(response)
 
     // A KV canary response must not seed any cache shared with DB/control
     // devices. Keep rate-limit hints, but never learn its app-wide answers.
@@ -1447,6 +1474,6 @@ export default {
       })
     }
 
-    return response
+    return stripEdgeHintHeaders(response)
   },
 }

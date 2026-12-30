@@ -2044,4 +2044,40 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
       expect(cache.put).not.toHaveBeenCalled()
     }
   })
+
+  it('returns 503 with Retry-After when upstream fetch rejects', async () => {
+    const failingWorker = vi.fn(async () => {
+      throw new TypeError('network error')
+    })
+    installFetch(failingWorker)
+    const res = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('30')
+    expect(await res.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
+    expect(subrequests(cache, failingWorker)).toBeLessThanOrEqual(2)
+  })
+
+  it('strips internal X-Capgo-Edge-* headers on /plugin/* aliases and 5xx responses', async () => {
+    const hintHeaders = {
+      'Content-Type': 'application/json',
+      'X-Capgo-Edge-Fill': updatesFill,
+      'X-Capgo-Edge-Ip-Limit': '1800000000',
+      'X-Capgo-Edge-Invalid': '1',
+    }
+    const aliasWorker = vi.fn(async () => new Response(JSON.stringify(NO_NEW_BODY), { status: 200, headers: hintHeaders }))
+    installFetch(aliasWorker)
+    const aliasRes = await snippet.fetch(buildRequest('/plugin/updates', updatesBody()))
+    expect(aliasRes.status).toBe(200)
+    expect(aliasRes.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+    expect(aliasRes.headers.get('X-Capgo-Edge-Ip-Limit')).toBeNull()
+    expect(aliasRes.headers.get('X-Capgo-Edge-Invalid')).toBeNull()
+
+    const errorWorker = vi.fn(async () => new Response(JSON.stringify({ error: 'internal' }), { status: 500, headers: hintHeaders }))
+    installFetch(errorWorker)
+    const errorRes = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(errorRes.status).toBe(500)
+    expect(errorRes.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+    expect(errorRes.headers.get('X-Capgo-Edge-Ip-Limit')).toBeNull()
+    expect(errorRes.headers.get('X-Capgo-Edge-Invalid')).toBeNull()
+  })
 })
