@@ -12,8 +12,6 @@ const EXCLUDED_DIRECTORY = /^(?:\..*|node_modules|dist|build|www|coverage|androi
 const EXCLUDED_FILE = /\.(?:test|spec|d)\.[cm]?[jt]sx?$|^capacitor\.config\./
 const REQUIRE_TOKEN = /\brequire\b/
 const IMPORT_PREFILTER = /\b(?:import|export|require)\b/
-const JS_EXTENSION = /\.[cm]?jsx?$/
-const RELATIVE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue']
 
 let cachedTs: typeof tsTypes | undefined
 
@@ -67,29 +65,6 @@ function packageNameFromSpecifier(spec: string): string | undefined {
     return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : undefined
   }
   return spec.split('/')[0]
-}
-
-function resolveFastRelative(baseDir: string, spec: string): string | undefined {
-  const candidate = resolve(baseDir, spec)
-  // Let TypeScript resolve explicit JS extensions so .js -> .ts substitution wins when both exist.
-  if (JS_EXTENSION.test(candidate))
-    return undefined
-  if (SOURCE_EXTENSION.test(candidate) && existsSync(candidate))
-    return candidate
-  for (const ext of RELATIVE_EXTENSIONS) {
-    const withExt = `${candidate}${ext}`
-    if (existsSync(withExt))
-      return withExt
-  }
-  // Let TypeScript resolve package directories with package.json so "main"/"exports" wins over root index.*.
-  if (existsSync(join(candidate, 'package.json')))
-    return undefined
-  for (const ext of RELATIVE_EXTENSIONS) {
-    const indexFile = join(candidate, `index${ext}`)
-    if (existsSync(indexFile))
-      return indexFile
-  }
-  return undefined
 }
 
 function findNearestPackageName(startDir: string, workspaceRoot: string, cache: Map<string, string | null>): string | null {
@@ -166,19 +141,23 @@ function findTsConfig(startDir: string): string | undefined {
   }
 }
 
-function tsConfigMayResolveAliases(tsConfigPath: string | undefined): boolean {
+function inspectTsConfigResolution(tsConfigPath: string | undefined): { mayUseAliases: boolean, mayUseRootDirs: boolean } {
   if (!tsConfigPath)
-    return false
+    return { mayUseAliases: false, mayUseRootDirs: false }
   try {
     const parsed = JSON.parse(readFileSync(tsConfigPath, 'utf8')) as {
       extends?: unknown
-      compilerOptions?: { paths?: unknown, baseUrl?: unknown }
+      compilerOptions?: { paths?: unknown, baseUrl?: unknown, rootDirs?: unknown }
     }
-    return Boolean(parsed.extends || parsed.compilerOptions?.paths || parsed.compilerOptions?.baseUrl)
+    const hasExtends = Boolean(parsed.extends)
+    return {
+      mayUseAliases: Boolean(hasExtends || parsed.compilerOptions?.paths || parsed.compilerOptions?.baseUrl),
+      mayUseRootDirs: Boolean(hasExtends || parsed.compilerOptions?.rootDirs),
+    }
   }
   catch {
     // JSONC / comments / trailing commas: let TypeScript parse it lazily.
-    return true
+    return { mayUseAliases: true, mayUseRootDirs: true }
   }
 }
 
@@ -347,17 +326,20 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
 
     if (needsImportFollowing && importQueue.length > 0) {
       let cachedOptions: tsTypes.CompilerOptions | undefined
+      let resolutionCache: tsTypes.ModuleResolutionCache | undefined
       const tsConfigPath = findTsConfig(canonicalProjectDir)
-      const mayUseTsAliases = tsConfigMayResolveAliases(tsConfigPath)
+      const { mayUseAliases: mayUseTsAliases, mayUseRootDirs } = inspectTsConfigResolution(tsConfigPath)
       const bareCache = new Map<string, string | null>()
       const workspacePkgCache = new Map<string, boolean>()
       const nearestPkgNameCache = new Map<string, string | null>()
 
-      const getOptions = (): { ts: typeof tsTypes, options: tsTypes.CompilerOptions } => {
+      const getResolver = (): { ts: typeof tsTypes, options: tsTypes.CompilerOptions, cache: tsTypes.ModuleResolutionCache } => {
         const ts = loadTypeScript()
-        if (!cachedOptions)
+        if (!cachedOptions) {
           cachedOptions = compilerOptions(ts, canonicalProjectDir)
-        return { ts, options: cachedOptions }
+          resolutionCache = ts.createModuleResolutionCache(canonicalProjectDir, s => s, cachedOptions)
+        }
+        return { ts, options: cachedOptions, cache: resolutionCache! }
       }
 
       // Follow local shared modules, including tsconfig paths and workspace symlinks.
@@ -370,15 +352,12 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
           checkBudget()
           if (name.startsWith('.')) {
             const target = resolve(baseDir, name)
-            if (fromProjectDir && !sawSymlink && contained(canonicalProjectDir, target)
+            if (!mayUseRootDirs && fromProjectDir && !sawSymlink && contained(canonicalProjectDir, target)
               && !skippedPackageDirs.some(dir => contained(dir, target))) {
               continue
             }
-            let resolved = resolveFastRelative(baseDir, name)
-            if (!resolved) {
-              const { ts, options } = getOptions()
-              resolved = ts.resolveModuleName(name, original, options, ts.sys).resolvedModule?.resolvedFileName
-            }
+            const { ts, options, cache } = getResolver()
+            const resolved = ts.resolveModuleName(name, original, options, ts.sys, cache).resolvedModule?.resolvedFileName
             if (resolved && existsSync(resolved))
               addFile(resolved)
             continue
@@ -412,8 +391,8 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
             continue
           }
 
-          const { ts, options } = getOptions()
-          const resolved = ts.resolveModuleName(name, original, options, ts.sys).resolvedModule?.resolvedFileName
+          const { ts, options, cache } = getResolver()
+          const resolved = ts.resolveModuleName(name, original, options, ts.sys, cache).resolvedModule?.resolvedFileName
           bareCache.set(cacheKey, resolved ?? null)
           if (resolved && existsSync(resolved))
             addFile(resolved)

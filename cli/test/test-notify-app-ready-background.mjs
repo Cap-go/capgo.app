@@ -878,6 +878,19 @@ test('workspace import scanning ignores comments/strings/Vue markup and supports
     assert.equal(scanNotifyAppReadySource(project), 'found')
   }
 
+  // Honors trailing-slash directory imports and tsconfig moduleSuffixes in relative cross-package resolution.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/lib.ts'), `export const fileVersion = true`)
+    write(join(root, 'packages/shared/lib/index.ts'), `export * from './ready'`)
+    write(join(root, 'packages/shared/lib/ready.ts'), `export const webOnly = true`)
+    write(join(root, 'packages/shared/lib/ready.mobile.ts'), call)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { moduleSuffixes: ['.mobile', ''] } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared/lib/'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
   // Package self-reference through "exports" without a workspace-root node_modules symlink (pnpm layout).
   {
     const root = fixture()
