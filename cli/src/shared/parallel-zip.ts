@@ -166,6 +166,17 @@ async function shouldStoreVideo(name: string, data: Buffer): Promise<boolean> {
   if (!isMp4 && !isWebm)
     return false
 
+  // Padding can sit entirely between samples. Every 4 KiB run of a single
+  // byte contains an aligned pair of identical 1 KiB blocks. Compare the
+  // first words before creating views so ordinary video stays cheap.
+  const block = 1024
+  for (let start = 0; start + 2 * block <= data.length; start += 2 * block) {
+    const mid = start + block
+    if (data.readUInt32LE(start) === data.readUInt32LE(mid)
+      && data.subarray(start, mid).equals(data.subarray(mid, mid + block)))
+      return false
+  }
+
   // Container metadata near either end often compresses well.
   // Keep DEFLATE if those savings alone exceed 8 KiB or 0.1% of the file.
   const edgeSize = 32 * 1024

@@ -97,6 +97,9 @@ describe('async parallel zip compression', () => {
         ['mixed.mp4', Buffer.from(mp4).fill(0, mp4.length / 4, mp4.length / 2)],
         // Between two of the original 31 probe windows, with random edges.
         ['gap.mp4', Buffer.from(mp4).fill(0, 2056 * 1024, 2168 * 1024)],
+        // Unaligned padding entirely between the narrow interior slices.
+        ['free.mp4', Buffer.from(mp4).fill(0, 40001, 40001 + 4096)],
+        ['fill.webm', Buffer.from(webm).fill(0xFF, 48001, 48001 + 4096)],
       ])
       for (const [name, data] of files)
         await writeFile(join(root, name), data)
