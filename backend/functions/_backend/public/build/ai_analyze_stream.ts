@@ -1,6 +1,7 @@
 // backend/functions/_backend/public/build/ai_analyze_stream.ts
 import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
+import { createSseParser } from '../../../../../cli/src/ai/sse.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
@@ -22,6 +23,19 @@ export const IDLE_TIMEOUT_MS = 30_000
 export const MAX_LOGS_BYTES = 10 * 1024 * 1024
 
 const SSE_HEADERS = { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }
+
+// The CLI cancels immediately after a terminal event, potentially before
+// builder EOF. Use its parser only on disconnect, over the last bytes sent.
+function deliveredDone(tail: Uint8Array): boolean {
+  let done = false
+  const feed = createSseParser(({ event }) => {
+    if (event === 'done' || event === 'error')
+      done = event === 'done'
+  })
+  // The tail can start mid-line. Treat that first fragment as an SSE comment.
+  feed(`:${new TextDecoder().decode(tail)}`)
+  return done
+}
 
 export async function aiAnalyzeStreamBuild(
   c: Context,
@@ -202,40 +216,55 @@ export async function aiAnalyzeStreamBuild(
   const pump = (async () => {
     const reader = builderResp.body!.getReader()
     let result: 'success' | 'mid_stream_error' = 'success'
+    // Builder terminal frames contain only durationMs or a short error code.
+    // Bound memory even on malformed streams and pad shorter tails with LF.
+    const tail = new Uint8Array(512).fill(10)
     // A disconnected client rejects writer.closed even while we're waiting
     // for the next builder byte. Normal completion resolves it instead.
     let disconnected = false
-    void writer.closed.catch(() => {
+    const disconnect = () => {
+      if (disconnected)
+        return
       disconnected = true
       controller.abort()
       void reader.cancel().catch(() => {})
-    })
+    }
+    void writer.closed.catch(disconnect)
     try {
       while (true) {
         const { done, value } = await reader.read()
-        // Cancelling a pending read can deliver EOF instead of throwing.
-        if (disconnected) {
-          result = 'mid_stream_error'
-          break
-        }
-        if (done)
+        if (done || disconnected)
           break
         clearTimeout(watchdog)
         watchdog = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS)
-        await writer.write(value)
+        try {
+          await writer.write(value)
+        }
+        catch {
+          // A blocked write can reject before writer.closed. The builder
+          // didn't fail and these bytes weren't delivered.
+          disconnect()
+          break
+        }
+        const suffix = value.subarray(-tail.length)
+        tail.copyWithin(0, suffix.length)
+        tail.set(suffix, tail.length - suffix.length)
       }
     }
     catch (err) {
       // No refund here ever: the AI run was in progress. Slot stays consumed.
-      result = 'mid_stream_error'
       if (disconnected)
         return
+      result = 'mid_stream_error'
       const code = controller.signal.aborted ? 'idle_timeout' : 'ai_error'
       cloudlogErr({ requestId: c.get('requestId'), message: 'AI analyze stream interrupted', job_id: jobId, code, error: serializeError(err) })
       await writer.write(encoder.encode(`event: error\ndata: {"code":"${code}"}\n\n`)).catch(() => {})
     }
     finally {
       clearTimeout(watchdog)
+      // reader.cancel() may resolve a pending read with EOF or reject it.
+      if (disconnected && !deliveredDone(tail))
+        result = 'mid_stream_error'
       await writer.close().catch(() => {})
       await emitAiAnalysisResult(c, { appId, jobId, result, ownerOrg, userId: apikey.user_id, logsBytes, durationMs: Date.now() - startedAt })
     }

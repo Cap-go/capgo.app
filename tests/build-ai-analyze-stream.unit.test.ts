@@ -1,7 +1,10 @@
 // tests/build-ai-analyze-stream.test.ts
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { aiAnalyzeStreamBuild } from '../backend/functions/_backend/public/build/ai_analyze_stream'
+import { postAnalyzeStreamRequest } from '../cli/src/ai/analyze.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
+
+vi.mock('../cli/src/utils.ts', () => ({ resolveCapgoPublicApiHost: vi.fn() }))
 
 const { mockRlsQuery, mockAdminQuery, mockCheckPermission, mockGetEnv, mockSendEventToTracking } = vi.hoisted(() => ({
   mockRlsQuery: vi.fn(),
@@ -152,13 +155,16 @@ describe('aiAnalyzeStreamBuild', () => {
     vi.useFakeTimers()
     try {
       const { updateCalls } = mockDb()
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
       // This body ignores fetch abort and its cleanup fails. The locked reader
       // must still be cancelled and its pending read must not count as EOF.
       const cancel = vi.fn().mockRejectedValue(new Error('already disconnected'))
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          if (phase !== 'before first byte')
-            controller.enqueue(new TextEncoder().encode('data: hello\n\n'))
+          if (phase === 'during a blocked write')
+            controller.enqueue(new TextEncoder().encode('event: done\ndata: {}\n\n'))
+          if (phase === 'between chunks')
+            controller.enqueue(new TextEncoder().encode('event: chunk\ndata: {"text":"event: done"}\n\nevent: done\ndata: {}\n'))
         },
         cancel,
       })
@@ -176,6 +182,7 @@ describe('aiAnalyzeStreamBuild', () => {
       expect(signal.aborted).toBe(true)
       expect(cancel).toHaveBeenCalledTimes(1)
       await Promise.all(waitUntilPromises)
+      expect(log).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
       expect(updateCalls).toEqual([{ ai_analyzed: true }])
       expect(resultEvents()).toEqual(['mid_stream_error'])
@@ -185,7 +192,7 @@ describe('aiAnalyzeStreamBuild', () => {
     }
   })
 
-  it('reports one interruption when cancellation races builder EOF after the last frame', async () => {
+  it('keeps success when cancellation races builder EOF after the last frame', async () => {
     const { updateCalls } = mockDb()
     let upstream!: ReadableStreamDefaultController<Uint8Array>
     const frame = 'event: done\ndata: {}\n\n'
@@ -202,7 +209,39 @@ describe('aiAnalyzeStreamBuild', () => {
     upstream.close()
     await cancelled
     await Promise.all(waitUntilPromises)
-    expect(resultEvents()).toEqual(['mid_stream_error'])
+    expect(resultEvents()).toEqual(['success'])
+    expect(updateCalls).toEqual([{ ai_analyzed: true }])
+  })
+
+  it.each(['done', 'error'])('handles the real CLI cancelling after a split %s frame before builder EOF', async (event) => {
+    const { updateCalls } = mockDb()
+    const cancel = vi.fn()
+    const text = 'complete 💡'.repeat(100)
+    const encoder = new TextEncoder()
+    const chunk = encoder.encode(`event: chunk\ndata: ${JSON.stringify({ text })}\n\n`)
+    const terminal = encoder.encode(`event: ${event}\r\ndata: {}\r\n\r\n`)
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Split every byte of the final frame, including both CRLFs. Leave
+        // the stream open until the CLI cancels instead of waiting for EOF.
+        controller.enqueue(chunk)
+        for (const byte of terminal)
+          controller.enqueue(Uint8Array.of(byte))
+      },
+      cancel,
+    })
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(body))
+    const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
+    const signal = vi.mocked(fetch).mock.calls[0][1]!.signal!
+    vi.mocked(fetch).mockResolvedValueOnce(res)
+    const result = await postAnalyzeStreamRequest({ apiHost: 'https://api.test', jobId, appId, apikey: apikey.key, logs: 'logs' })
+    expect(result).toEqual(event === 'done'
+      ? { kind: 'ok', analysis: text }
+      : { kind: 'error', message: 'ai_error', partial: text })
+    await Promise.all(waitUntilPromises)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(signal.aborted).toBe(true)
+    expect(resultEvents()).toEqual([event === 'done' ? 'success' : 'mid_stream_error'])
     expect(updateCalls).toEqual([{ ai_analyzed: true }])
   })
 
