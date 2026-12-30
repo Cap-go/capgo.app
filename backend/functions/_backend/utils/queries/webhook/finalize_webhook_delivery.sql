@@ -8,4 +8,5 @@ SET status = :status,
 WHERE id = :deliveryId
   AND status = 'pending'
   AND attempt_count = :attemptCount
+  AND completed_at IS NULL
 RETURNING id

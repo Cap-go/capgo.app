@@ -1,5 +1,6 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { WebhookDeliveryPayload } from '../utils/webhook.ts'
+import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -103,6 +104,15 @@ app.post('/', middlewareAPISecret, async (c) => {
         deliveryId: deliveryData.delivery_id,
       })
       return c.json(BRES)
+    }
+
+    if (prepared.kind === 'in_flight_exhausted') {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'Exhausted webhook delivery claim is still in flight, deferring reconciliation via queue retry',
+        deliveryId: deliveryData.delivery_id,
+      })
+      return quickError(500, 'webhook_delivery_in_flight', 'Webhook delivery final attempt is still in flight')
     }
 
     if (prepared.kind === 'not_claimable') {
@@ -327,6 +337,8 @@ app.post('/', middlewareAPISecret, async (c) => {
     return c.json(BRES)
   }
   catch (error) {
+    if (error instanceof HTTPException)
+      throw error
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Webhook delivery handler error',

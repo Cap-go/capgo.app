@@ -169,6 +169,10 @@ export function isWebhookEventType(value: string): value is WebhookEventType {
 }
 
 const WEBHOOK_DELIVERY_TIMEOUT_MS = 20000
+// Claim lease stored on `next_retry_at` while an attempt is in flight: covers
+// the 20s outbound HTTP timeout plus DNS and DB persistence headroom, while
+// remaining well below the webhook_delivery pgmq visibility timeout (120s).
+export const WEBHOOK_CLAIM_LEASE_SECONDS = 30
 const WEBHOOK_RESPONSE_BODY_LIMIT_BYTES = 10000
 const WEBHOOK_MAX_RETRY_AFTER_SECONDS = 2 * 60 * 60
 // HARD RULE: same ceiling as MAX_QUEUE_READS — never more than 5 delivery attempts.
@@ -642,6 +646,7 @@ export type PreparedWebhookDeliveryAttempt
   = | { kind: 'delivery_not_found' }
     | { kind: 'already_succeeded' }
     | { kind: 'reconciled_stranded' }
+    | { kind: 'in_flight_exhausted' }
     | { kind: 'not_claimable' }
     | { kind: 'webhook_not_found' }
     | {
@@ -668,10 +673,11 @@ export type PreparedWebhookDeliveryAttempt
  * Pre-HTTP step for webhook delivery (1 PG connection, closed and ended before
  * outbound HTTP): loads delivery + webhook + org management_email, skips
  * already-succeeded deliveries, and atomically claims a pending delivery below
- * the effective attempt cap (`attempt_count < LEAST(COALESCE(max_attempts, 5), 5)`).
- * If the claim matches 0 rows, reconciles any stranded pending delivery that has
- * already exhausted its attempt cap to `status = 'failed'` without sending
- * another outbound HTTP request.
+ * the effective attempt cap (`attempt_count < LEAST(COALESCE(max_attempts, 5), 5)`),
+ * clearing `completed_at` and setting a claim lease on `next_retry_at`.
+ * If the claim matches 0 rows, reconciles an exhausted pending delivery to
+ * `status = 'failed'` only once its claim lease has expired, or reports
+ * `in_flight_exhausted` while the final attempt's lease is still live.
  */
 export async function prepareWebhookDeliveryAttempt(
   c: Context,
@@ -687,15 +693,20 @@ export async function prepareWebhookDeliveryAttempt(
     if (!row.webhook_id)
       return { kind: 'webhook_not_found' }
 
-    const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, { deliveryId })
+    const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, {
+      deliveryId,
+      claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
+    })
     if (!incremented) {
       const effectiveMaxAttempts = getEffectiveWebhookMaxAttempts(row.max_attempts)
-      const reconciled = await reconcileStrandedWebhookDelivery.run(pg, {
+      const reconciliation = await reconcileStrandedWebhookDelivery.run(pg, {
         deliveryId,
         effectiveMaxAttempts,
       })
-      if (reconciled)
+      if (reconciliation?.reconciled)
         return { kind: 'reconciled_stranded' }
+      if (reconciliation?.in_flight_exhausted)
+        return { kind: 'in_flight_exhausted' }
       return { kind: 'not_claimable' }
     }
 
@@ -757,16 +768,19 @@ async function withPostHttpAdminPgRetry<T>(
   c: Context,
   run: (pg: PgClient) => Promise<T>,
 ): Promise<T> {
-  const firstPg = await getPgClient(c)
+  let firstPg: PgClient | undefined
   let closed = false
   try {
+    firstPg = await getPgClient(c)
     return await run(firstPg)
   }
   catch (error) {
     if (!isRetryablePostHttpDbError(error))
       throw error
-    closed = true
-    await closeClientNow(c, firstPg).catch(() => undefined)
+    if (firstPg) {
+      closed = true
+      await closeClientNow(c, firstPg).catch(() => undefined)
+    }
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Transient DB error persisting webhook delivery outcome, retrying once',
@@ -776,7 +790,7 @@ async function withPostHttpAdminPgRetry<T>(
     return await withAdminPg(c, run)
   }
   finally {
-    if (!closed)
+    if (firstPg && !closed)
       closeClient(c, firstPg)
   }
 }
@@ -785,8 +799,8 @@ async function withPostHttpAdminPgRetry<T>(
  * Post-HTTP step for webhook delivery (1 PG connection on happy path, plus 1
  * short DB-only retry on transient PG errors without re-sending outbound HTTP):
  * writes the final webhook_deliveries state in one guarded UPDATE
- * (`status = 'pending' AND attempt_count = :attemptCount RETURNING id`) and, on
- * the same connection/transaction, either enqueues the pgmq retry message or
+ * (`status = 'pending' AND attempt_count = :attemptCount AND completed_at IS NULL RETURNING id`)
+ * and, on the same connection/transaction, either enqueues the pgmq retry message or
  * disables the webhook endpoint (410 Gone / max attempts reached) only when the
  * guarded UPDATE matched.
  */
@@ -864,7 +878,8 @@ export async function completeWebhookDelivery(
 
   try {
     const result = await withPostHttpAdminPgRetry(c, async (pg) => {
-      let finalizeSucceeded = false
+      let delayedSendFailed = false
+      let rollbackConfirmed = false
       try {
         // Single UPDATE + pgmq.send with delay in one transaction so Hyperdrive
         // never answers pgmq.send from its query cache and the delivery row never
@@ -880,20 +895,34 @@ export async function completeWebhookDelivery(
             durationMs,
             nextRetryAt: outcome.nextRetryAt,
           })
-          finalizeSucceeded = true
           if (!updated)
             return false
-          await queueWebhookDeliveryWithDelayQuery.run(tx, {
-            queueName: 'webhook_delivery',
-            message: message as unknown as JsonInput,
-            delaySeconds: outcome.retryDelaySeconds,
-          })
+          try {
+            await queueWebhookDeliveryWithDelayQuery.run(tx, {
+              queueName: 'webhook_delivery',
+              message: message as unknown as JsonInput,
+              delaySeconds: outcome.retryDelaySeconds,
+            })
+          }
+          catch (error) {
+            delayedSendFailed = true
+            throw error
+          }
           return true
+        }, {
+          onRollback: () => {
+            rollbackConfirmed = true
+          },
         })
         return applied ? 'delayed' as const : 'stale' as const
       }
       catch (error) {
-        if (!finalizeSucceeded)
+        // Only fall back to immediate send when delayed pgmq.send itself failed
+        // AND the enclosing transaction was confirmed rolled back. On a lost
+        // COMMIT ack or dropped connection, rethrow so withPostHttpAdminPgRetry
+        // retries on a fresh connection where `completed_at IS NULL` guarantees
+        // at-most-once retry enqueue.
+        if (!delayedSendFailed || !rollbackConfirmed)
           throw error
         cloudlogErr({
           requestId: c.get('requestId'),
@@ -974,7 +1003,10 @@ export async function incrementAttemptCount(
   deliveryId: string,
 ): Promise<number> {
   return withAdminPg(c, async (pg) => {
-    const row = await incrementWebhookDeliveryAttemptCount.run(pg, { deliveryId })
+    const row = await incrementWebhookDeliveryAttemptCount.run(pg, {
+      deliveryId,
+      claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
+    })
     if (!row) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(null) })
       return 0

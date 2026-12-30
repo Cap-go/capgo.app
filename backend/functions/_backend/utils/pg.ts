@@ -702,7 +702,11 @@ export function transactionBeginSql(accessMode: 'read only' | 'read write', appe
   return `${statement}; ${appendSql}`
 }
 
-export async function withPgTransaction<T>(pgPool: PgClient, run: (client: PgQueryClient) => Promise<T>, options?: { appendSql?: string }): Promise<T> {
+export async function withPgTransaction<T>(
+  pgPool: PgClient,
+  run: (client: PgQueryClient) => Promise<T>,
+  options?: { appendSql?: string, onRollback?: () => void },
+): Promise<T> {
   const client = await checkoutPgClient(pgPool)
   let releaseError: Error | boolean | undefined
   try {
@@ -720,9 +724,14 @@ export async function withPgTransaction<T>(pgPool: PgClient, run: (client: PgQue
     catch (error) {
       if (isBrokenPgConnectionError(error))
         releaseError = error instanceof Error ? error : true
-      await client.query('ROLLBACK').catch((rollbackError) => {
+      try {
+        await client.query('ROLLBACK')
+        if (!releaseError)
+          options?.onRollback?.()
+      }
+      catch (rollbackError) {
         releaseError ??= rollbackError instanceof Error ? rollbackError : true
-      })
+      }
       throw error
     }
   }

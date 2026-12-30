@@ -705,10 +705,10 @@ export declare namespace finalizeDeletedVersionManifest {
 }
 
 export const finalizeWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.webhook_deliveries\nSET status = :status,\n    response_status = :responseStatus::nullable(int4),\n    response_body = :responseBody::nullable(text),\n    completed_at = :completedAt::timestamptz,\n    duration_ms = :durationMs,\n    next_retry_at = :nextRetryAt::nullable(timestamptz)\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count = :attemptCount\nRETURNING id\n",
+  sql: "UPDATE public.webhook_deliveries\nSET status = :status,\n    response_status = :responseStatus::nullable(int4),\n    response_body = :responseBody::nullable(text),\n    completed_at = :completedAt::timestamptz,\n    duration_ms = :durationMs,\n    next_retry_at = :nextRetryAt::nullable(timestamptz)\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count = :attemptCount\n  AND completed_at IS NULL\nRETURNING id\n",
   params: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId","attemptCount"],
   cardinality: "maybeOne",
-  text: "UPDATE public.webhook_deliveries\nSET status = $1,\n    response_status = $2::int4,\n    response_body = $3::text,\n    completed_at = $4::timestamptz,\n    duration_ms = $5,\n    next_retry_at = $6::timestamptz\nWHERE id = $7\n  AND status = 'pending'\n  AND attempt_count = $8\nRETURNING id",
+  text: "UPDATE public.webhook_deliveries\nSET status = $1,\n    response_status = $2::int4,\n    response_body = $3::text,\n    completed_at = $4::timestamptz,\n    duration_ms = $5,\n    next_retry_at = $6::timestamptz\nWHERE id = $7\n  AND status = 'pending'\n  AND attempt_count = $8\n  AND completed_at IS NULL\nRETURNING id",
   order: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId","attemptCount"],
   marks: [[46,48],[72,74],[102,104],[131,133],[166,168],[190,192],[217,219],[267,269]],
   inputs: {"status":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"responseStatus":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"responseBody":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"completedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"durationMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"nextRetryAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
@@ -1622,13 +1622,13 @@ export declare namespace incrementAppManifestBundleCount {
 }
 
 export const incrementWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)\nRETURNING attempt_count\n",
-  params: ["deliveryId"],
+  sql: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1,\n    completed_at = NULL,\n    next_retry_at = now() + make_interval(secs => :claimLeaseSeconds::integer)\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)\nRETURNING attempt_count\n",
+  params: ["claimLeaseSeconds","deliveryId"],
   cardinality: "maybeOne",
-  text: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = $1\n  AND status = 'pending'\n  AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)\nRETURNING attempt_count",
-  order: ["deliveryId"],
-  marks: [[82,84]],
-  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  text: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1,\n    completed_at = NULL,\n    next_retry_at = now() + make_interval(secs => $1::integer)\nWHERE id = $2\n  AND status = 'pending'\n  AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)\nRETURNING attempt_count",
+  order: ["claimLeaseSeconds","deliveryId"],
+  marks: [[147,149],[171,173]],
+  inputs: {"claimLeaseSeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["attempt_count","int"]],
   readers: { int: reylo.readNumber },
   row: (v) => ({ "attempt_count": v[0] }),
@@ -1639,7 +1639,7 @@ export const incrementWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePo
   readonly "~standard": incrementWebhookDeliveryAttemptCount.StandardQuery;
 };
 export declare namespace incrementWebhookDeliveryAttemptCount {
-  type Params = { deliveryId: string };
+  type Params = { claimLeaseSeconds: number; deliveryId: string };
   type Row = { attempt_count: number };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "attempt_count"; decode(value: string): number }] } }
@@ -3240,15 +3240,17 @@ export declare namespace reconcileAndUpsertChannelDevice {
 }
 
 export const reconcileStrandedWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.webhook_deliveries\nSET status = 'failed',\n    completed_at = now(),\n    next_retry_at = NULL\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count >= :effectiveMaxAttempts\nRETURNING id\n",
+  sql: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      completed_at = now(),\n      next_retry_at = NULL\n  WHERE id = :deliveryId\n    AND status = 'pending'\n    AND attempt_count >= :effectiveMaxAttempts\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.attempt_count >= :effectiveMaxAttempts\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS in_flight_exhausted\nFROM public.webhook_deliveries AS d\nWHERE d.id = :deliveryId\nLIMIT 1\n",
   params: ["deliveryId","effectiveMaxAttempts"],
   cardinality: "maybeOne",
-  text: "UPDATE public.webhook_deliveries\nSET status = 'failed',\n    completed_at = now(),\n    next_retry_at = NULL\nWHERE id = $1\n  AND status = 'pending'\n  AND attempt_count >= $2\nRETURNING id",
+  text: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      completed_at = now(),\n      next_retry_at = NULL\n  WHERE id = $1\n    AND status = 'pending'\n    AND attempt_count >= $2\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.attempt_count >= $2\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS in_flight_exhausted\nFROM public.webhook_deliveries AS d\nWHERE d.id = $1\nLIMIT 1",
   order: ["deliveryId","effectiveMaxAttempts"],
-  marks: [[118,120],[169,171]],
+  marks: [[149,151],[204,206],[405,407],[567,569]],
   inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"effectiveMaxAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
+  columns: [["reconciled","bool"],["in_flight_exhausted","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "reconciled": v[0], "in_flight_exhausted": v[1] }),
+  outer: {"limit":true,"writes":true},
   source: "backend/functions/_backend/utils/queries/webhook/reconcile_stranded_webhook_delivery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<reconcileStrandedWebhookDelivery.Params, reconcileStrandedWebhookDelivery.Row, "maybeOne", "postgres", reconcileStrandedWebhookDelivery.QueryError> & QueryColumns<reconcileStrandedWebhookDelivery.Row> & {
@@ -3257,9 +3259,9 @@ export const reconcileStrandedWebhookDelivery = /*#__PURE__*/ reylo.definePostgr
 };
 export declare namespace reconcileStrandedWebhookDelivery {
   type Params = { deliveryId: string; effectiveMaxAttempts: number };
-  type Row = { id: string };
+  type Row = { reconciled: boolean; in_flight_exhausted: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "reconciled"; decode(value: string): boolean }, { readonly name: "in_flight_exhausted"; decode(value: string): boolean }] } }
 }
 
 export const recordAppCicdDeploy = /*#__PURE__*/ reylo.definePostgresQuery({

@@ -35,6 +35,10 @@ const state = vi.hoisted(() => ({
   failIncrementError: null as Error | null,
   failFinalizeError: null as Error | null,
   failFinalizeOnceError: null as Error | null,
+  failPostHttpGetPgClientOnceError: null as Error | null,
+  failCommitAfterApplyingOnceError: null as Error | null,
+  failDelayedQueueSendError: null as Error | null,
+  failRollbackOnce: false,
   staleCachedAttemptCount: null as number | null,
   failDelayedQueueSendOnce: false,
   failDelayedQueueSendAlways: false,
@@ -85,29 +89,45 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       const effectiveMax = Math.min(rawMax, 5)
       if (status !== 'pending' || state.currentAttemptCount >= effectiveMax)
         return Promise.resolve({ rows: [] })
+      const claimLeaseSeconds = typeof values?.[0] === 'number' ? values[0] : 30
       state.currentAttemptCount += 1
+      state.deliveryRow = {
+        ...row!,
+        attempt_count: state.currentAttemptCount,
+        completed_at: null,
+        next_retry_at: new Date(Date.now() + claimLeaseSeconds * 1000).toISOString(),
+      }
       return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount }] })
     }
     return Promise.resolve({
       rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount }],
     })
   }
-  if (text.includes('UPDATE public.webhook_deliveries') && text.includes('completed_at = now()') && text.includes('RETURNING id')) {
+  if (text.includes('WITH reconciled AS') && text.includes('in_flight_exhausted')) {
     if (state.enforceStatefulAttemptClaim) {
       const row = state.deliveryRow
-      const status = typeof row?.status === 'string' ? row.status : 'failed'
-      const effectiveMax = typeof values?.[1] === 'number' ? values[1] : 5
-      if (status !== 'pending' || state.currentAttemptCount < effectiveMax)
+      if (!row)
         return Promise.resolve({ rows: [] })
-      state.deliveryRow = {
-        ...row!,
-        status: 'failed',
-        completed_at: new Date().toISOString(),
-        next_retry_at: null,
+      const status = typeof row.status === 'string' ? row.status : 'failed'
+      const effectiveMax = typeof values?.[1] === 'number' ? values[1] : 5
+      const nextRetryAtMs = typeof row.next_retry_at === 'string' ? Date.parse(row.next_retry_at) : null
+      const leaseExpired = nextRetryAtMs === null || nextRetryAtMs <= Date.now()
+      if (status === 'pending' && state.currentAttemptCount >= effectiveMax && leaseExpired) {
+        state.deliveryRow = {
+          ...row,
+          status: 'failed',
+          completed_at: new Date().toISOString(),
+          next_retry_at: null,
+        }
+        return Promise.resolve({ rows: [{ reconciled: true, in_flight_exhausted: false }] })
       }
-      return Promise.resolve({ rows: [{ id: String(values?.[0] ?? DELIVERY_ID) }] })
+      const inFlightExhausted = status === 'pending'
+        && state.currentAttemptCount >= effectiveMax
+        && nextRetryAtMs !== null
+        && nextRetryAtMs > Date.now()
+      return Promise.resolve({ rows: [{ reconciled: false, in_flight_exhausted: inFlightExhausted }] })
     }
-    return Promise.resolve({ rows: [] })
+    return Promise.resolve({ rows: [{ reconciled: false, in_flight_exhausted: false }] })
   }
   if (text.includes('UPDATE public.webhook_deliveries') && text.includes('next_retry_at = $6::timestamptz')) {
     if (state.failFinalizeOnceError) {
@@ -120,7 +140,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     if (state.enforceStatefulAttemptClaim) {
       const row = state.deliveryRow
       const expectedAttempt = typeof values?.[7] === 'number' ? values[7] : -1
-      if (!row || row.status !== 'pending' || state.currentAttemptCount !== expectedAttempt)
+      if (!row || row.status !== 'pending' || state.currentAttemptCount !== expectedAttempt || row.completed_at !== null)
         return Promise.resolve({ rows: [] })
       state.deliveryRow = {
         ...row,
@@ -138,6 +158,11 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     return Promise.resolve({ rows: [] })
   }
   if (text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)')) {
+    if (state.failDelayedQueueSendError) {
+      const err = state.failDelayedQueueSendError
+      state.failDelayedQueueSendError = null
+      return Promise.reject(err)
+    }
     if (state.failDelayedQueueSendAlways)
       return Promise.reject(new Error('delayed pgmq.send failed'))
     if (state.failDelayedQueueSendOnce) {
@@ -180,6 +205,12 @@ vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
 
 vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async (_c: unknown, readOnly = false) => {
+    if (state.failPostHttpGetPgClientOnceError && state.nextConnId >= 2) {
+      const err = state.failPostHttpGetPgClientOnceError
+      state.failPostHttpGetPgClientOnceError = null
+      state.events.push('pg:open:error')
+      throw err
+    }
     const id = state.nextConnId++
     state.openConns.add(id)
     state.getPgClientCalls.push({ id, readOnly: Boolean(readOnly) })
@@ -205,19 +236,44 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
     state.events.push(`pg:closeNow:${conn.id}`)
   }),
   getPgExecutor: vi.fn((conn: MockPgConn) => conn),
-  withPgTransaction: vi.fn(async (conn: MockPgConn, run: (tx: ReturnType<typeof mockPgClient>) => Promise<unknown>) => {
+  withPgTransaction: vi.fn(async (
+    conn: MockPgConn,
+    run: (tx: ReturnType<typeof mockPgClient>) => Promise<unknown>,
+    options?: { appendSql?: string, onRollback?: () => void },
+  ) => {
     const txRecord = { connId: conn.id, committed: false }
     state.transactions.push(txRecord)
     state.events.push(`tx:begin:${conn.id}`)
+    const deliverySnapshot = state.deliveryRow ? { ...state.deliveryRow } : null
     const tx = mockPgClient((text, values) => runMockQuery(conn.id, true, text, values))
     try {
       const result = await run(tx)
+      if (state.failCommitAfterApplyingOnceError) {
+        const err = state.failCommitAfterApplyingOnceError
+        state.failCommitAfterApplyingOnceError = null
+        // Simulate Postgres committing the transaction while the COMMIT ack is lost in flight.
+        txRecord.committed = true
+        state.events.push(`tx:commit-ack-lost:${conn.id}`)
+        throw err
+      }
       txRecord.committed = true
       state.events.push(`tx:commit:${conn.id}`)
       return result
     }
     catch (error) {
-      state.events.push(`tx:rollback:${conn.id}`)
+      if (!txRecord.committed) {
+        state.deliveryRow = deliverySnapshot
+        if (state.failRollbackOnce) {
+          state.failRollbackOnce = false
+          state.events.push(`tx:rollback-failed:${conn.id}`)
+        }
+        else {
+          state.events.push(`tx:rollback:${conn.id}`)
+          const isBrokenConn = error instanceof Error && /connection terminated/i.test(error.message)
+          if (!isBrokenConn)
+            options?.onRollback?.()
+        }
+      }
       throw error
     }
   }),
@@ -251,6 +307,8 @@ function defaultContextRow(overrides: Record<string, unknown> = {}) {
     status: 'pending',
     attempt_count: 0,
     max_attempts: 5,
+    completed_at: null,
+    next_retry_at: null,
     delivery_delivery_version: 'standard',
     webhook_id: WEBHOOK_ID,
     webhook_org_id: ORG_ID,
@@ -311,6 +369,10 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.failIncrementError = null
     state.failFinalizeError = null
     state.failFinalizeOnceError = null
+    state.failPostHttpGetPgClientOnceError = null
+    state.failCommitAfterApplyingOnceError = null
+    state.failDelayedQueueSendError = null
+    state.failRollbackOnce = false
     state.staleCachedAttemptCount = null
     state.failDelayedQueueSendOnce = false
     state.failDelayedQueueSendAlways = false
@@ -350,12 +412,15 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[0]!.text).toContain('FROM public.webhook_deliveries AS d')
     expect(state.queries[1]!.connId).toBe(1)
     expect(state.queries[1]!.text).toContain('SET attempt_count = attempt_count + 1')
+    expect(state.queries[1]!.text).toContain('completed_at = NULL')
+    expect(state.queries[1]!.text).toContain('next_retry_at = now() + make_interval')
     expect(state.queries[1]!.text).toContain(`status = 'pending'`)
     expect(state.queries[1]!.text).toContain('attempt_count < LEAST(COALESCE(max_attempts, 5), 5)')
     expect(state.queries[2]!.connId).toBe(2)
     expect(state.queries[2]!.text).toContain('UPDATE public.webhook_deliveries')
     expect(state.queries[2]!.text).toContain(`status = 'pending'`)
     expect(state.queries[2]!.text).toContain('attempt_count = $8')
+    expect(state.queries[2]!.text).toContain('AND completed_at IS NULL')
     expect(state.queries[2]!.text).toContain('RETURNING id')
     expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID, 1])
   })
@@ -763,9 +828,14 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     const webhookCallsAfterAttempt5 = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
     expect(webhookCallsAfterAttempt5).toHaveLength(1)
 
-    // DB recovers and pgmq replays the message (even if Hyperdrive cached stale attempt_count = 4!)
+    // DB recovers and pgmq replays the message after the claim lease has expired
+    // (even if Hyperdrive cached stale attempt_count = 4!)
     state.failFinalizeError = null
     state.staleCachedAttemptCount = 4
+    state.deliveryRow = {
+      ...state.deliveryRow!,
+      next_retry_at: new Date(Date.now() - 1000).toISOString(),
+    }
 
     const replayRes = await postDelivery()
     expect(replayRes.status).toBe(200)
@@ -779,6 +849,160 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.openConns.size).toBe(0)
     const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
     expect(loggedMessages).toContain('Reconciled stranded exhausted webhook delivery to failed, skipping outbound HTTP')
+  })
+
+  it('does NOT fail a live final attempt (attempt 5) on an early duplicate replay, returns 500 to defer recovery, and lets attempt 5 succeed', async () => {
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 4
+
+    let resolveAttempt5Fetch!: (response: Response) => void
+    let attempt5Started!: () => void
+    const attempt5StartedPromise = new Promise<void>((resolve) => {
+      attempt5Started = resolve
+    })
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'cloudflare-dns.com')
+        return new Response(JSON.stringify({ Answer: [{ data: '93.184.216.34' }] }), { status: 200 })
+      attempt5Started()
+      return await new Promise<Response>((resolve) => {
+        resolveAttempt5Fetch = resolve
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    // Start attempt 5 and hold its outbound HTTP response open
+    const attempt5Promise = postDelivery()
+    await attempt5StartedPromise
+    expect(state.currentAttemptCount).toBe(5)
+    expect(state.deliveryRow?.status).toBe('pending')
+    expect(state.deliveryRow?.completed_at).toBeNull()
+    expect(Date.parse(String(state.deliveryRow?.next_retry_at))).toBeGreaterThan(Date.now())
+
+    // Duplicate replay arrives while attempt 5's claim lease is still live
+    const earlyReplayRes = await postDelivery()
+    expect(earlyReplayRes.status).toBe(500)
+    // Live attempt 5 row MUST remain pending (NOT failed) and no second outbound HTTP call is made
+    expect(state.deliveryRow?.status).toBe('pending')
+    expect(state.deliveryRow?.completed_at).toBeNull()
+    const webhookCallsDuringReplay = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCallsDuringReplay).toHaveLength(1)
+
+    // Attempt 5 completes with HTTP 200 OK -> finalizes as 'success'
+    resolveAttempt5Fetch(new Response('accepted', { status: 200 }))
+    const attempt5Res = await attempt5Promise
+    expect(attempt5Res.status).toBe(200)
+    expect(state.deliveryRow?.status).toBe('success')
+    expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
+    expect(state.deliveryRow?.next_retry_at).toBeNull()
+    expect(state.openConns.size).toBe(0)
+
+    // A later replay after pgmq visibility timeout sees status = 'success' and exits 200 cleanly
+    const laterReplayRes = await postDelivery()
+    expect(laterReplayRes.status).toBe(200)
+    const webhookCallsAtEnd = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCallsAtEnd).toHaveLength(1)
+  })
+
+  it('does NOT enqueue a duplicate retry when a COMMIT ack is lost after delayed pgmq.send (completed_at IS NULL makes each claim at-most-once)', async () => {
+    stubOutboundFetch(500, 'upstream error')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 0
+    state.failCommitAfterApplyingOnceError = new Error('Connection terminated unexpectedly')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    // Pre-HTTP (conn 1) + lost-COMMIT Post-HTTP (conn 2, closed via closeClientNow) + retry Post-HTTP (conn 3)
+    expect(state.getPgClientCalls).toHaveLength(3)
+    expect(state.closeClientNowCalls).toEqual([1, 2])
+    expect(state.closeClientCalls).toEqual([3])
+    expect(state.openConns.size).toBe(0)
+
+    // Exactly ONE pgmq.send total (the committed delayed send); ZERO fallback immediate send and ZERO duplicate retry
+    const delayedSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)'))
+    const immediateSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1, $2::jsonb)'))
+    expect(delayedSendQueries).toHaveLength(1)
+    expect(immediateSendQueries).toHaveLength(0)
+
+    // Delivery row remains pending with completed_at set from the committed attempt
+    expect(state.deliveryRow?.status).toBe('pending')
+    expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).toContain('Webhook delivery attempt superseded before retry scheduling, skipping')
+  })
+
+  it('falls back to immediate pgmq.send once after a confirmed rollback when delayed pgmq.send fails with a SQL error', async () => {
+    stubOutboundFetch(502, 'bad gateway')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 0
+    state.failDelayedQueueSendOnce = true
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    // Confirmed rollback restored completed_at = NULL so fallback immediate tx succeeded on the same PG connection
+    expect(state.getPgClientCalls).toHaveLength(2)
+    expect(state.transactions).toEqual([
+      { connId: 2, committed: false },
+      { connId: 2, committed: true },
+    ])
+    const delayedSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)'))
+    const immediateSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1, $2::jsonb)'))
+    expect(delayedSendQueries).toHaveLength(1)
+    expect(immediateSendQueries).toHaveLength(1)
+    expect(state.deliveryRow?.status).toBe('pending')
+    expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
+  })
+
+  it('does NOT fall back to immediate pgmq.send on a broken-connection error during delayed send, and retries cleanly on a fresh PG connection', async () => {
+    stubOutboundFetch(502, 'bad gateway')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 0
+    state.failDelayedQueueSendError = new Error('Connection terminated unexpectedly')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    // Broken connection skipped immediate fallback, closed conn 2, and retried delayed send on fresh conn 3
+    expect(state.getPgClientCalls).toHaveLength(3)
+    expect(state.closeClientNowCalls).toEqual([1, 2])
+    expect(state.closeClientCalls).toEqual([3])
+    const delayedSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)'))
+    const immediateSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1, $2::jsonb)'))
+    expect(delayedSendQueries).toHaveLength(2)
+    expect(immediateSendQueries).toHaveLength(0)
+    expect(state.deliveryRow?.status).toBe('pending')
+    expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
+  })
+
+  it('retries once on a transient getPgClient acquisition failure after a 5th-attempt 410 and disables the webhook cleanly', async () => {
+    const fetchMock = stubOutboundFetch(410, 'gone')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 4
+    state.failPostHttpGetPgClientOnceError = new Error('timeout exceeded when trying to connect')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    // Outbound HTTP sent ONLY ONCE; failed Post-HTTP getPgClient was retried once on a fresh connection
+    const webhookFetchCalls = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookFetchCalls).toHaveLength(1)
+    expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(true)
+    // Pre-HTTP (conn 1) + failed Post-HTTP open (no conn created) + retry Post-HTTP (conn 2)
+    expect(state.getPgClientCalls).toHaveLength(2)
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2])
+    expect(state.events).toContain('pg:open:error')
+    expect(state.openConns.size).toBe(0)
   })
 })
 
@@ -887,5 +1111,55 @@ describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle'
     await scope.settle()
     expect(instances[0]!.end).toHaveBeenCalledTimes(1)
     expect(instances[1]!.end).toHaveBeenCalledTimes(1)
+  })
+
+  it('real withPgTransaction invokes onRollback only after a confirmed ROLLBACK on a healthy connection', async () => {
+    vi.resetModules()
+    vi.doUnmock('../backend/functions/_backend/utils/pg.ts')
+
+    const { withPgTransaction } = await import('../backend/functions/_backend/utils/pg.ts')
+
+    const makeFakePool = (opts: { failRollback?: boolean } = {}) => {
+      const queries: string[] = []
+      const client = {
+        query: vi.fn(async (sql: string) => {
+          queries.push(sql)
+          if (sql === 'ROLLBACK' && opts.failRollback)
+            throw new Error('rollback failed')
+          return { rows: [] }
+        }),
+        release: vi.fn(),
+      }
+      return {
+        pool: { connect: vi.fn(async () => client) } as any,
+        client,
+        queries,
+      }
+    }
+
+    // 1) Healthy SQL error -> ROLLBACK succeeds -> onRollback IS called
+    const healthy = makeFakePool()
+    const onRollbackHealthy = vi.fn()
+    await expect(withPgTransaction(healthy.pool, async () => {
+      throw new Error('delayed pgmq.send failed')
+    }, { onRollback: onRollbackHealthy })).rejects.toThrow('delayed pgmq.send failed')
+    expect(healthy.queries).toContain('ROLLBACK')
+    expect(onRollbackHealthy).toHaveBeenCalledTimes(1)
+
+    // 2) Failed ROLLBACK -> onRollback is NOT called
+    const failedRb = makeFakePool({ failRollback: true })
+    const onRollbackFailed = vi.fn()
+    await expect(withPgTransaction(failedRb.pool, async () => {
+      throw new Error('delayed pgmq.send failed')
+    }, { onRollback: onRollbackFailed })).rejects.toThrow('delayed pgmq.send failed')
+    expect(onRollbackFailed).not.toHaveBeenCalled()
+
+    // 3) Broken connection error -> onRollback is NOT called
+    const broken = makeFakePool()
+    const onRollbackBroken = vi.fn()
+    await expect(withPgTransaction(broken.pool, async () => {
+      throw new Error('Connection terminated unexpectedly')
+    }, { onRollback: onRollbackBroken })).rejects.toThrow('Connection terminated unexpectedly')
+    expect(onRollbackBroken).not.toHaveBeenCalled()
   })
 })
