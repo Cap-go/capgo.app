@@ -6,7 +6,7 @@ import { readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { renderBundleWithinGzCap, writeSupportBundleFiles } from '../src/onboarding-support.ts'
+import { renderBundleWithinGzCap, renderOnboardingSupportBundle, writeSupportBundleFiles } from '../src/onboarding-support.ts'
 import { contactSupport, resetSupportUploadCacheForTests } from '../src/support/contact-support.ts'
 import { buildHelpMenuOptions } from '../src/support/help-menu.ts'
 import { appendInternalLog, getInternalLogPath, safeHeaders, startInternalLog } from '../src/support/internal-log.ts'
@@ -219,6 +219,212 @@ t('renderBundleWithinGzCap terminates + degrades when non-trimmable content alon
   // falls back to attach. Pin termination with a tiny, bounded pass count.
   assert.ok(gz.length > 1000, 'cannot fit when the untrimmable section alone exceeds the cap')
   assert.ok(passes <= 60, `must still terminate in few passes, got ${passes}`)
+})
+
+function normalizeGeneratedLine(text) {
+  return text.replace(/^Generated: .*$/m, 'Generated: <ts>')
+}
+
+t('renderBundleWithinGzCap under-cap redacts identically to whole-text redactSecrets with exact round-trip', () => {
+  const input = {
+    kind: 'build-request',
+    appId: 'com.example.app',
+    error: 'failed with Authorization: Bearer TOPSECRET999',
+    sections: [{
+      title: 'Build output (full)',
+      lines: [
+        'step 1 capg_1234567890abcdef',
+        '-----BEGIN PRIVATE KEY-----',
+        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC',
+        '-----END PRIVATE KEY-----',
+        'step 2 done',
+      ],
+    }],
+    logs: ['log line password=supersecretvalue'],
+  }
+  const snapshot = JSON.stringify(input)
+  const { rendered, gz } = renderBundleWithinGzCap(input)
+  assert.equal(JSON.stringify(input), snapshot, 'input must not be mutated')
+  assert.equal(gunzipSync(gz).toString('utf8'), rendered)
+  assert.equal(
+    normalizeGeneratedLine(rendered),
+    normalizeGeneratedLine(redactSecrets(renderOnboardingSupportBundle(input))),
+  )
+  assert.ok(!rendered.includes('TOPSECRET999'))
+  assert.ok(!rendered.includes('capg_1234567890abcdef'))
+  assert.ok(!rendered.includes('MIIEvQIBADAN'))
+  assert.ok(!rendered.includes('supersecretvalue'))
+})
+
+t('renderBundleWithinGzCap over-cap preserves multi-line PEM redaction across chunk boundaries with exact parity', () => {
+  // Build ~140 KB of build output with multi-line PEM blocks placed every ~2 KB
+  // so several PEM blocks straddle 8 KB–24 KB chunk boundaries.
+  const buildLines = []
+  let x = 987654321
+  for (let i = 0; i < 1600; i++) {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+    const rand = x.toString(36).padStart(7, '0')
+    if (i % 30 === 10) {
+      buildLines.push(`-----BEGIN PRIVATE KEY-----`)
+      buildLines.push(`SECRET_PEM_BODY_${i}_LINE1_${rand}_AAAAAAAAAAAA`)
+      buildLines.push(`SECRET_PEM_BODY_${i}_LINE2_${rand}_BBBBBBBBBBBB`)
+      buildLines.push(`SECRET_PEM_BODY_${i}_LINE3_${rand}_CCCCCCCCCCCC`)
+      buildLines.push(`-----END PRIVATE KEY-----`)
+    }
+    else if (i % 30 === 20) {
+      buildLines.push(`{"private_key": "-----BEGIN RSA PRIVATE KEY-----`)
+      buildLines.push(`SECRET_JSON_PEM_${i}_${rand}`)
+      buildLines.push(`-----END RSA PRIVATE KEY-----"}`)
+    }
+    else if (i % 25 === 0) {
+      buildLines.push(`line ${i} Authorization: Bearer BEARER_SECRET_${i}_${rand} capg_ABCDEF12345678`)
+    }
+    else {
+      buildLines.push(`compile step ${i} hash=${rand} path=/app/src/Module_${i}_${rand}.swift`)
+    }
+  }
+  buildLines.push('FATAL: final xcodebuild error line')
+
+  const input = {
+    kind: 'build-request',
+    appId: 'com.example.app',
+    error: 'xcodebuild failed',
+    sections: [
+      { title: 'Build output (full)', lines: buildLines },
+      { title: 'AI analysis', lines: ['Verify signing certificate.'] },
+    ],
+    logs: ['recent log entry'],
+  }
+  const cap = 14000
+  const { rendered, gz } = renderBundleWithinGzCap(input, cap)
+  assert.ok(gz.length <= cap, `gz ${gz.length} must be <= ${cap}`)
+  assert.equal(gunzipSync(gz).toString('utf8'), rendered, 'exact gunzipSync round-trip')
+  assert.ok(rendered.includes('FATAL: final xcodebuild error line'), 'failure tail kept')
+  assert.ok(rendered.includes('[REDACTED PRIVATE KEY]'), 'PEM blocks redacted')
+  assert.ok(!rendered.includes('SECRET_PEM_BODY_'), 'no PEM body leaked across chunk boundary')
+  assert.ok(!rendered.includes('SECRET_JSON_PEM_'), 'no JSON-wrapped PEM body leaked')
+  assert.ok(!rendered.includes('BEARER_SECRET_'), 'no bearer token leaked')
+  assert.ok(!rendered.includes('capg_ABCDEF12345678'), 'no capgo key leaked')
+
+  // Verify exact whole-text redaction parity for the kept slice.
+  const markerMatch = rendered.match(/\[\.\.\. (\d+) earlier lines omitted to fit the \d+ MB support upload limit \.\.\.\]/)
+  assert.ok(markerMatch, 'expected omitted marker')
+  const removed = Number(markerMatch[1])
+  const expectedKeptInput = {
+    ...input,
+    sections: [
+      { title: 'Build output (full)', lines: [markerMatch[0], ...buildLines.slice(removed)] },
+      { title: 'AI analysis', lines: ['Verify signing certificate.'] },
+    ],
+  }
+  assert.equal(
+    normalizeGeneratedLine(rendered),
+    normalizeGeneratedLine(redactSecrets(renderOnboardingSupportBundle(expectedKeptInput))),
+    'chunked redaction must match whole-text redaction byte-for-byte',
+  )
+})
+
+t('renderBundleWithinGzCap handles consecutive BEGIN1 ... BEGIN2 ... END across chunk boundary identically to whole-text redaction', () => {
+  const buildLines = []
+  let x = 135792468
+  const randLine = (tag) => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+    const a = x.toString(36).padStart(7, '0')
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+    const b = x.toString(36).padStart(7, '0')
+    return `${tag}_${a}_${b}`
+  }
+  // Large prefix (> 120 KB) that exceeds cap and forces chunked trimming
+  for (let i = 0; i < 2000; i++)
+    buildLines.push(`dropped_${i}_${randLine('p')}_${randLine('q')}`)
+  // Keep BEGIN1 in an earlier kept chunk (~25 KB before BEGIN2..END) while
+  // chunkTargetChars = cap * 2 = 24 KB splits them into separate chunks.
+  buildLines.push('-----BEGIN PRIVATE KEY-----')
+  buildLines.push('BETWEEN_BEGIN1_AND_BEGIN2_SECRET_PAYLOAD')
+  for (let i = 0; i < 320; i++)
+    buildLines.push(`mid_${i}_${'y'.repeat(70)}`)
+  buildLines.push('-----BEGIN RSA PRIVATE KEY-----')
+  buildLines.push('INSIDE_BEGIN2_SECRET_PAYLOAD')
+  buildLines.push('-----END RSA PRIVATE KEY-----')
+  for (let i = 0; i < 40; i++)
+    buildLines.push(`tail_${i}_${randLine('t')}`)
+
+  const input = {
+    kind: 'build-request',
+    appId: 'com.example.app',
+    error: 'boom',
+    sections: [{ title: 'Build output (full)', lines: buildLines }],
+  }
+  const cap = 12000
+  const { rendered, gz } = renderBundleWithinGzCap(input, cap)
+  assert.ok(gz.length <= cap, `gz ${gz.length} must be <= ${cap}`)
+  assert.equal(gunzipSync(gz).toString('utf8'), rendered)
+  assert.ok(!rendered.includes('BETWEEN_BEGIN1_AND_BEGIN2_SECRET_PAYLOAD'), 'text between BEGIN1 and END must be redacted')
+  assert.ok(!rendered.includes('INSIDE_BEGIN2_SECRET_PAYLOAD'))
+
+  const markerMatch = rendered.match(/\[\.\.\. (\d+) earlier lines omitted to fit the \d+ MB support upload limit \.\.\.\]/)
+  assert.ok(markerMatch)
+  const removed = Number(markerMatch[1])
+  assert.ok(removed <= 2000, `expected BEGIN1 (at index 2000) to be retained, got removed=${removed}`)
+  const expected = redactSecrets(renderOnboardingSupportBundle({
+    ...input,
+    sections: [{ title: 'Build output (full)', lines: [markerMatch[0], ...buildLines.slice(removed)] }],
+  }))
+  assert.equal(normalizeGeneratedLine(rendered), normalizeGeneratedLine(expected))
+})
+
+t('renderBundleWithinGzCap respects trim priority (Build output -> Recent logs -> Internal log) and never mutates input', () => {
+  let x = 246813579
+  const makeLines = (prefix, count) => Array.from({ length: count }, (_, i) => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+    return `${prefix}_${i}_${x.toString(36).padStart(7, '0')}_${'q'.repeat(30)}`
+  })
+  const buildLines = makeLines('build', 600)
+  const recentLogs = makeLines('recent', 600)
+  const internalLines = makeLines('internal', 40)
+  const input = {
+    kind: 'build-init',
+    appId: 'com.example.app',
+    error: 'boom',
+    sections: [
+      { title: 'Build output (full)', lines: buildLines },
+      { title: 'Internal log', lines: internalLines },
+    ],
+    logs: recentLogs,
+  }
+  const beforeJson = JSON.stringify(input)
+  // Large enough for Internal log + partial Recent logs, too small for Build output.
+  const cap = 5000
+  const { rendered, gz } = renderBundleWithinGzCap(input, cap)
+  assert.equal(JSON.stringify(input), beforeJson, 'must not mutate input')
+  assert.ok(gz.length <= cap, `gz ${gz.length} must be <= ${cap}`)
+  assert.equal(gunzipSync(gz).toString('utf8'), rendered)
+  // Build output should be completely omitted (all 600 lines)
+  assert.ok(rendered.includes('[... 600 earlier lines omitted to fit'), 'Build output trimmed first and completely emptied')
+  // Recent logs should keep its tail and drop its front
+  assert.ok(rendered.includes(recentLogs[recentLogs.length - 1]), 'Recent logs tail preserved')
+  assert.ok(!rendered.includes(`${recentLogs[0]}\n`), 'Recent logs oldest lines trimmed')
+  // Internal log should remain completely intact
+  assert.ok(rendered.includes(internalLines[0]), 'Internal log kept intact when Recent logs trimming suffices')
+  assert.ok(rendered.includes(internalLines[internalLines.length - 1]))
+})
+
+t('renderBundleWithinGzCap keeps large-raw but under-cap bundle intact without omission marker', () => {
+  // > 64 KB raw so it enters the chunked path, but highly compressible so it fits under cap without trimming.
+  const buildLines = Array.from({ length: 2500 }, (_, i) => `repetitive log line number ${i} ${'a'.repeat(50)}`)
+  const input = {
+    kind: 'build-init',
+    appId: 'com.example.app',
+    error: 'boom',
+    sections: [{ title: 'Build output (full)', lines: buildLines }],
+  }
+  const cap = 50000
+  const { rendered, gz } = renderBundleWithinGzCap(input, cap)
+  assert.ok(gz.length <= cap)
+  assert.equal(gunzipSync(gz).toString('utf8'), rendered)
+  assert.ok(!/omitted to fit/.test(rendered), 'no omission marker when bundle fits under cap')
+  assert.ok(rendered.includes('repetitive log line number 0 '))
+  assert.ok(rendered.includes('repetitive log line number 2499 '))
 })
 
 // ── contact ──
