@@ -10,19 +10,16 @@
 // abandon around 3s.
 const { Buffer } = require('node:buffer')
 const crypto = require('node:crypto')
+const http = require('node:http')
 const https = require('node:https')
 
 const TARGET_HOST = 'updater.capgo.com.cn'
 const CLIENT_BUDGET_MS = 2500
 const FETCH_TIMEOUT_MS = 15000
+const PROBE_INTERVAL_MS = 5000
 const MAX_ENTRY_BYTES = 2 * 1024 * 1024
 const MAX_TOTAL_CACHE_BYTES = 20 * 1024 * 1024
 const MAX_MEMORY_ENTRIES = 200
-
-/** @type {Map<string, CacheEntry>} */
-const memoryCache = new Map()
-let memoryCacheBytes = 0
-let upstreamDegraded = false
 
 /**
  * @typedef {{
@@ -35,63 +32,59 @@ let upstreamDegraded = false
  * }} CacheEntry
  */
 
-function isDegraded() {
-  return upstreamDegraded
+/**
+ * Normalize a request path to a lowercase pathname without query/fragment,
+ * collapsed slashes, or trailing slash (except root `/`).
+ * @param {string} reqPath
+ */
+function normalizePathname(reqPath) {
+  const withoutQuery = String(reqPath || '/').split(/[?#]/, 1)[0]
+  if (!withoutQuery)
+    return '/'
+  const collapsed = (withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`).replace(/\/+/g, '/')
+  const trimmed = collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed
+  return trimmed.toLowerCase()
 }
 
-function setDegraded(value) {
-  upstreamDegraded = value
+/**
+ * Write/override/telemetry endpoints must never be short-circuited by
+ * degraded fast-stale serving.
+ * @param {string} pathname
+ */
+function isExcludedFromFastStale(pathname) {
+  return (
+    pathname === '/stats'
+    || pathname.startsWith('/stats/')
+    || pathname === '/channel_self'
+    || pathname.startsWith('/channel_self/')
+  )
+}
+
+/**
+ * Eligible reads for immediate degraded STALE serving:
+ * - `GET` requests (excluding `/stats` and `/channel_self`)
+ * - `POST` requests to `/updates`
+ * @param {string} method
+ * @param {string} reqPath
+ */
+function isFastStaleEligible(method, reqPath) {
+  const upperMethod = String(method || '').toUpperCase()
+  const pathname = normalizePathname(reqPath)
+
+  if (isExcludedFromFastStale(pathname))
+    return false
+
+  if (upperMethod === 'GET')
+    return true
+
+  if (pathname === '/updates' || pathname.startsWith('/updates/'))
+    return upperMethod === 'POST'
+
+  return false
 }
 
 function entryByteLength(entry) {
   return entry.byteLength ?? Buffer.byteLength(entry.body, entry.isBase64Encoded ? 'base64' : 'utf8')
-}
-
-/**
- * @param {string} key
- * @returns {CacheEntry | null}
- */
-function getCache(key) {
-  const mem = memoryCache.get(key)
-  if (!mem)
-    return null
-  memoryCache.delete(key)
-  memoryCache.set(key, mem)
-  return mem
-}
-
-function trimMemoryCache() {
-  while (
-    memoryCache.size > MAX_MEMORY_ENTRIES
-    || memoryCacheBytes > MAX_TOTAL_CACHE_BYTES
-  ) {
-    const oldest = memoryCache.keys().next().value
-    if (oldest === undefined)
-      break
-    const oldestEntry = memoryCache.get(oldest)
-    if (oldestEntry)
-      memoryCacheBytes -= entryByteLength(oldestEntry)
-    memoryCache.delete(oldest)
-  }
-}
-
-/**
- * @param {string} key
- * @param {CacheEntry} entry
- */
-function setCache(key, entry) {
-  if (entry.byteLength > MAX_ENTRY_BYTES) {
-    console.log('[CACHE] skip oversized entry', { key: key.slice(0, 120), bodyBytes: entry.byteLength })
-    return
-  }
-
-  const previous = memoryCache.get(key)
-  if (previous)
-    memoryCacheBytes -= entryByteLength(previous)
-
-  memoryCache.set(key, entry)
-  memoryCacheBytes += entry.byteLength
-  trimMemoryCache()
 }
 
 /**
@@ -144,50 +137,6 @@ function respondFromCache(entry, cacheState) {
   }
 }
 
-/**
- * @param {import('https').RequestOptions} options
- * @param {Buffer | null} bodyBuffer
- * @param {number} timeoutMs
- */
-function fetchUpstream(options, bodyBuffer, timeoutMs) {
-  return new Promise((resolve) => {
-    let settled = false
-    const fail = (err, timeout = false) => {
-      if (settled)
-        return
-      settled = true
-      resolve({ ok: false, error: err, timeout })
-    }
-
-    const req = https.request({ ...options, timeout: timeoutMs }, (res) => {
-      const chunks = []
-      res.on('data', d => chunks.push(d))
-      res.on('error', err => fail(err, false))
-      res.on('end', () => {
-        if (settled)
-          return
-        settled = true
-        resolve({
-          ok: true,
-          statusCode: res.statusCode || 502,
-          headers: res.headers,
-          body: Buffer.concat(chunks),
-        })
-      })
-    })
-
-    req.on('timeout', () => {
-      req.destroy()
-      fail(new Error(`upstream timeout after ${timeoutMs}ms`), true)
-    })
-    req.on('error', err => fail(err, false))
-
-    if (bodyBuffer)
-      req.write(bodyBuffer)
-    req.end()
-  })
-}
-
 function isUpstreamUsable(result) {
   return result.ok && result.statusCode < 500
 }
@@ -215,70 +164,12 @@ function buildProxyResponse(upstream) {
   }
 }
 
-/**
- * @param {string} key
- * @param {ReturnType<typeof buildProxyResponse>} response
- * @param {any} upstreamHeaders
- */
-function maybeCacheResponse(key, response, upstreamHeaders) {
-  if (response.statusCode < 200 || response.statusCode >= 300)
-    return
-
-  setCache(key, {
-    statusCode: response.statusCode,
-    headers: sanitizeResponseHeaders(upstreamHeaders),
-    body: response.body,
-    isBase64Encoded: response.isBase64Encoded,
-    cachedAt: Date.now(),
-    byteLength: Buffer.byteLength(response.body, response.isBase64Encoded ? 'base64' : 'utf8'),
-  })
-}
-
 function parseRequestData(event) {
   if (Buffer.isBuffer(event))
     return JSON.parse(event.toString('utf8'))
   if (typeof event === 'string')
     return JSON.parse(event)
   return event
-}
-
-function buildUpstreamRequest(requestData) {
-  const method = requestData.requestContext?.http?.method || requestData.httpMethod || 'POST'
-  const reqPath = requestData.rawPath || requestData.path || '/'
-  const headers = requestData.headers || {}
-  const bodyString = requestData.body || ''
-
-  const proxyHeaders = { ...headers, host: TARGET_HOST }
-  if (!proxyHeaders['user-agent'])
-    proxyHeaders['user-agent'] = 'CapgoAlibabaProxy/1.0'
-
-  let bodyBuffer = null
-  if (bodyString) {
-    bodyBuffer = requestData.isBase64Encoded
-      ? Buffer.from(bodyString, 'base64')
-      : Buffer.from(bodyString, 'utf8')
-    proxyHeaders['content-length'] = bodyBuffer.length
-  }
-
-  return {
-    method,
-    reqPath,
-    bodyBuffer,
-    options: {
-      hostname: TARGET_HOST,
-      port: 443,
-      path: reqPath,
-      method,
-      headers: proxyHeaders,
-    },
-  }
-}
-
-function storeFreshUpstream(cacheKey, result) {
-  const response = buildProxyResponse(result)
-  maybeCacheResponse(cacheKey, response, result.headers)
-  setDegraded(false)
-  return response
 }
 
 function upstreamErrorResponse() {
@@ -293,61 +184,316 @@ function upstreamErrorResponse() {
   }
 }
 
-async function handleRequest(event) {
-  const requestData = parseRequestData(event)
-  const { method, reqPath, bodyBuffer, options } = buildUpstreamRequest(requestData)
-  const cacheKey = makeCacheKey(method, reqPath, bodyBuffer)
-  const cached = getCache(cacheKey)
-  const degraded = isDegraded()
+/**
+ * Create an isolated proxy instance (default instance is exported as `exports.handler`).
+ * @param {{
+ *   targetHost?: string,
+ *   targetHostname?: string,
+ *   targetPort?: number,
+ *   protocol?: 'http:' | 'https:',
+ *   requestFn?: typeof https.request | typeof http.request,
+ *   clientBudgetMs?: number,
+ *   fetchTimeoutMs?: number,
+ *   probeIntervalMs?: number,
+ *   maxEntryBytes?: number,
+ *   maxTotalCacheBytes?: number,
+ *   maxMemoryEntries?: number,
+ *   now?: () => number,
+ *   logger?: Pick<Console, 'log' | 'error'>,
+ * }} [config]
+ */
+function createProxy(config = {}) {
+  const targetHost = config.targetHost ?? TARGET_HOST
+  const targetHostname = config.targetHostname ?? targetHost
+  const targetProtocol = config.protocol ?? 'https:'
+  const targetPort = config.targetPort ?? (targetProtocol === 'http:' ? 80 : 443)
+  const requestFn = config.requestFn ?? (targetProtocol === 'http:' ? http.request : https.request)
+  const clientBudgetMs = config.clientBudgetMs ?? CLIENT_BUDGET_MS
+  const fetchTimeoutMs = config.fetchTimeoutMs ?? FETCH_TIMEOUT_MS
+  const probeIntervalMs = config.probeIntervalMs ?? PROBE_INTERVAL_MS
+  const maxEntryBytes = config.maxEntryBytes ?? MAX_ENTRY_BYTES
+  const maxTotalCacheBytes = config.maxTotalCacheBytes ?? MAX_TOTAL_CACHE_BYTES
+  const maxMemoryEntries = config.maxMemoryEntries ?? MAX_MEMORY_ENTRIES
+  const now = config.now ?? Date.now
+  const logger = config.logger ?? console
 
-  console.log('[DEBUG] Proxying request:', {
-    url: `https://${TARGET_HOST}${reqPath}`,
-    method,
-    hasBody: !!bodyBuffer,
-    bodySize: bodyBuffer ? bodyBuffer.length : 0,
-    degraded,
-    hasCache: !!cached,
-  })
+  /** @type {Map<string, CacheEntry>} */
+  const memoryCache = new Map()
+  let memoryCacheBytes = 0
+  let upstreamDegraded = false
+  let lastProbeAt = 0
+  let probeInFlight = false
 
-  // With cache (healthy or degraded): revalidate in-request within client budget,
-  // then fall back to stale. Never depend on work after the response is sent.
-  const waitMs = cached ? CLIENT_BUDGET_MS : FETCH_TIMEOUT_MS
-  const result = await fetchUpstream(options, bodyBuffer, waitMs)
+  function isDegraded() {
+    return upstreamDegraded
+  }
 
-  if (isUpstreamUsable(result)) {
-    const response = storeFreshUpstream(cacheKey, result)
-    console.log('[DEBUG] Response:', {
-      statusCode: response.statusCode,
-      contentType: result.headers['content-type'],
-      bodySize: result.body.length,
-      cache: 'MISS',
+  function setDegraded(value, { updateProbeTimestamp = false } = {}) {
+    if (value) {
+      if (!upstreamDegraded || updateProbeTimestamp)
+        lastProbeAt = now()
+      upstreamDegraded = true
+    }
+    else {
+      upstreamDegraded = false
+      lastProbeAt = 0
+    }
+  }
+
+  /**
+   * @param {string} key
+   * @returns {CacheEntry | null}
+   */
+  function getCache(key) {
+    const mem = memoryCache.get(key)
+    if (!mem)
+      return null
+    memoryCache.delete(key)
+    memoryCache.set(key, mem)
+    return mem
+  }
+
+  function trimMemoryCache() {
+    while (
+      memoryCache.size > maxMemoryEntries
+      || memoryCacheBytes > maxTotalCacheBytes
+    ) {
+      const oldest = memoryCache.keys().next().value
+      if (oldest === undefined)
+        break
+      const oldestEntry = memoryCache.get(oldest)
+      if (oldestEntry)
+        memoryCacheBytes -= entryByteLength(oldestEntry)
+      memoryCache.delete(oldest)
+    }
+  }
+
+  /**
+   * @param {string} key
+   * @param {CacheEntry} entry
+   */
+  function setCache(key, entry) {
+    if (entry.byteLength > maxEntryBytes) {
+      logger.log('[CACHE] skip oversized entry', { key: key.slice(0, 120), bodyBytes: entry.byteLength })
+      return
+    }
+
+    const previous = memoryCache.get(key)
+    if (previous)
+      memoryCacheBytes -= entryByteLength(previous)
+
+    memoryCache.set(key, entry)
+    memoryCacheBytes += entry.byteLength
+    trimMemoryCache()
+  }
+
+  /**
+   * @param {import('https').RequestOptions} options
+   * @param {Buffer | null} bodyBuffer
+   * @param {number} timeoutMs
+   */
+  function fetchUpstream(options, bodyBuffer, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false
+      const fail = (err, timeout = false) => {
+        if (settled)
+          return
+        settled = true
+        resolve({ ok: false, error: err, timeout })
+      }
+
+      const req = requestFn({ ...options, timeout: timeoutMs }, (res) => {
+        const chunks = []
+        res.on('data', d => chunks.push(d))
+        res.on('error', err => fail(err, false))
+        res.on('end', () => {
+          if (settled)
+            return
+          settled = true
+          resolve({
+            ok: true,
+            statusCode: res.statusCode || 502,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          })
+        })
+      })
+
+      req.on('timeout', () => {
+        req.destroy()
+        fail(new Error(`upstream timeout after ${timeoutMs}ms`), true)
+      })
+      req.on('error', err => fail(err, false))
+
+      if (bodyBuffer)
+        req.write(bodyBuffer)
+      req.end()
     })
+  }
+
+  /**
+   * @param {string} key
+   * @param {ReturnType<typeof buildProxyResponse>} response
+   * @param {any} upstreamHeaders
+   */
+  function maybeCacheResponse(key, response, upstreamHeaders) {
+    if (response.statusCode < 200 || response.statusCode >= 300)
+      return
+
+    setCache(key, {
+      statusCode: response.statusCode,
+      headers: sanitizeResponseHeaders(upstreamHeaders),
+      body: response.body,
+      isBase64Encoded: response.isBase64Encoded,
+      cachedAt: now(),
+      byteLength: Buffer.byteLength(response.body, response.isBase64Encoded ? 'base64' : 'utf8'),
+    })
+  }
+
+  function buildUpstreamRequest(requestData) {
+    const method = requestData.requestContext?.http?.method || requestData.httpMethod || 'POST'
+    const reqPath = requestData.rawPath || requestData.path || '/'
+    const headers = requestData.headers || {}
+    const bodyString = requestData.body || ''
+
+    const proxyHeaders = { ...headers, host: targetHost }
+    if (!proxyHeaders['user-agent'])
+      proxyHeaders['user-agent'] = 'CapgoAlibabaProxy/1.0'
+
+    let bodyBuffer = null
+    if (bodyString) {
+      bodyBuffer = requestData.isBase64Encoded
+        ? Buffer.from(bodyString, 'base64')
+        : Buffer.from(bodyString, 'utf8')
+      proxyHeaders['content-length'] = bodyBuffer.length
+    }
+
+    return {
+      method,
+      reqPath,
+      bodyBuffer,
+      options: {
+        hostname: targetHostname,
+        port: targetPort,
+        path: reqPath,
+        method,
+        headers: proxyHeaders,
+      },
+    }
+  }
+
+  function storeFreshUpstream(cacheKey, result) {
+    const response = buildProxyResponse(result)
+    maybeCacheResponse(cacheKey, response, result.headers)
+    setDegraded(false)
     return response
   }
 
-  const failureReason = result.ok
-    ? `upstream status ${result.statusCode}`
-    : result.error.message
-  console.error('[ERROR] Request failed:', failureReason, { timeout: !result.ok && result.timeout })
-  setDegraded(true)
+  async function handleRequest(event) {
+    const requestData = parseRequestData(event)
+    const { method, reqPath, bodyBuffer, options } = buildUpstreamRequest(requestData)
+    const cacheKey = makeCacheKey(method, reqPath, bodyBuffer)
+    const cached = getCache(cacheKey)
+    const degraded = isDegraded()
+    const fastStaleEligible = degraded && !!cached && isFastStaleEligible(method, reqPath)
 
-  if (cached) {
-    console.log('[DEBUG] Serving STALE within client budget')
-    return respondFromCache(cached, 'STALE')
+    let isRecoveryProbe = false
+    if (fastStaleEligible) {
+      const currentTime = now()
+      if (currentTime < lastProbeAt)
+        lastProbeAt = currentTime
+      if (probeInFlight || currentTime - lastProbeAt < probeIntervalMs) {
+        logger.log('[DEBUG] Serving fast STALE while upstreamDegraded:', {
+          url: `${targetProtocol}//${targetHost}${reqPath}`,
+          method,
+          probeInFlight,
+          msSinceLastProbe: currentTime - lastProbeAt,
+        })
+        return respondFromCache(cached, 'STALE')
+      }
+      probeInFlight = true
+      lastProbeAt = currentTime
+      isRecoveryProbe = true
+    }
+
+    logger.log('[DEBUG] Proxying request:', {
+      url: `${targetProtocol}//${targetHost}${reqPath}`,
+      method,
+      hasBody: !!bodyBuffer,
+      bodySize: bodyBuffer ? bodyBuffer.length : 0,
+      degraded,
+      hasCache: !!cached,
+      isRecoveryProbe,
+    })
+
+    // With cache (healthy or recovery probe): revalidate in-request within client budget,
+    // then fall back to stale. Never depend on work after the response is sent.
+    const waitMs = cached ? clientBudgetMs : fetchTimeoutMs
+    try {
+      const result = await fetchUpstream(options, bodyBuffer, waitMs)
+
+      if (isUpstreamUsable(result)) {
+        const response = storeFreshUpstream(cacheKey, result)
+        logger.log('[DEBUG] Response:', {
+          statusCode: response.statusCode,
+          contentType: result.headers['content-type'],
+          bodySize: result.body.length,
+          cache: 'MISS',
+        })
+        return response
+      }
+
+      const failureReason = result.ok
+        ? `upstream status ${result.statusCode}`
+        : result.error.message
+      logger.error('[ERROR] Request failed:', failureReason, { timeout: !result.ok && result.timeout })
+      setDegraded(true, { updateProbeTimestamp: isRecoveryProbe })
+
+      if (cached) {
+        logger.log('[DEBUG] Serving STALE within client budget')
+        return respondFromCache(cached, 'STALE')
+      }
+
+      return upstreamErrorResponse()
+    }
+    finally {
+      if (isRecoveryProbe)
+        probeInFlight = false
+    }
   }
 
-  return upstreamErrorResponse()
+  function handler(event, _context, callback) {
+    handleRequest(event)
+      .then(result => callback(null, result))
+      .catch((err) => {
+        logger.error('[ERROR] Handler exception:', err)
+        callback(null, {
+          statusCode: 500,
+          headers: { 'content-type': 'text/plain' },
+          body: 'internal error',
+        })
+      })
+  }
+
+  return {
+    handler,
+    handleRequest,
+    isDegraded,
+    getState: () => ({
+      upstreamDegraded,
+      lastProbeAt,
+      probeInFlight,
+      cacheSize: memoryCache.size,
+      cacheBytes: memoryCacheBytes,
+    }),
+  }
 }
 
-exports.handler = function (event, _context, callback) {
-  handleRequest(event)
-    .then(result => callback(null, result))
-    .catch((err) => {
-      console.error('[ERROR] Handler exception:', err)
-      callback(null, {
-        statusCode: 500,
-        headers: { 'content-type': 'text/plain' },
-        body: 'internal error',
-      })
-    })
-}
+const defaultProxy = createProxy()
+
+exports.handler = defaultProxy.handler
+exports.createProxy = createProxy
+exports.isFastStaleEligible = isFastStaleEligible
+exports.CLIENT_BUDGET_MS = CLIENT_BUDGET_MS
+exports.FETCH_TIMEOUT_MS = FETCH_TIMEOUT_MS
+exports.PROBE_INTERVAL_MS = PROBE_INTERVAL_MS
