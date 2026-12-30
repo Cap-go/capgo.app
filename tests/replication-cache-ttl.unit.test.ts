@@ -1,13 +1,38 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
+
+const mockGetPgClient = vi.hoisted(() => vi.fn())
+const mockCloseClient = vi.hoisted(() => vi.fn(async () => {}))
+const mockValidateAccess = vi.hoisted(() => vi.fn(async () => {}))
+const mockSendDiscordAlert = vi.hoisted(() => vi.fn(async () => {}))
+
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
+  return {
+    ...actual,
+    getPgClient: mockGetPgClient,
+    closeClient: mockCloseClient,
+    logPgError: vi.fn(),
+  }
+})
+
+vi.mock('../backend/functions/_backend/utils/platform_admin_access.ts', () => ({
+  validatePlatformAdminOrApiSecret: mockValidateAccess,
+}))
+
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
+  sendDiscordAlert: mockSendDiscordAlert,
+}))
+
 import {
+  app,
   clearDataCanaryCacheForTests,
   DATA_CANARY_KO_TTL_SECONDS,
   DATA_CANARY_OK_TTL_SECONDS,
   dataCanaryTtlSeconds,
   getCachedDataCanary,
 } from '../backend/functions/_backend/public/replication.ts'
-import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 function createFakeContext(url = 'https://api.capgo.test/replication') {
   return {
@@ -61,6 +86,7 @@ function mockCountExecutor(counts: number[]) {
 describe('replication data canary cache TTL', () => {
   afterEach(() => {
     clearDataCanaryCacheForTests()
+    vi.clearAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
@@ -200,5 +226,155 @@ describe('replication data canary cache TTL', () => {
     expect(result.reasons).toEqual(['replica_empty'])
     expect(result.expires_at).toBe(new Date(t0.getTime() + 300 * 1000).toISOString())
     expect(putCalls[0].cacheControl).toBe('public, s-maxage=300')
+  })
+
+  it('skips querying and caching when replica session is routed to primary so a healed replica is checked live', async () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-30T12:00:00.000Z')
+    vi.setSystemTime(t0)
+
+    const { cachesGlobal, putCalls } = createFakeCacheStorage()
+    vi.stubGlobal('caches', cachesGlobal)
+
+    const primary = mockCountExecutor([354_000])
+    const replica = mockCountExecutor([300_000])
+    const ctx = createFakeContext()
+    const source = `HYPERDRIVE_CAPGO_READ_EU_MISROUTED_${crypto.randomUUID()}`
+
+    const misrouted = await getCachedDataCanary(
+      ctx,
+      primary.executor as never,
+      replica.executor as never,
+      source,
+      { routedToPrimary: true },
+    )
+    expect(misrouted).toEqual({
+      status: 'skipped',
+      table: 'app_versions',
+      primary_count: null,
+      replica_count: null,
+      diff: null,
+      diff_percent: null,
+      threshold_percent: 0.01,
+      checked_at: t0.toISOString(),
+      expires_at: t0.toISOString(),
+      cached: false,
+      reasons: ['replica_routed_to_primary'],
+    })
+    expect(primary.query).not.toHaveBeenCalled()
+    expect(replica.query).not.toHaveBeenCalled()
+    expect(putCalls).toHaveLength(0)
+
+    // Next probe after healing lands on the real replica: no stale primary-vs-primary 'ok'
+    // was cached, so the count mismatch is caught immediately.
+    vi.setSystemTime(new Date(t0.getTime() + 30 * 1000))
+    const healed = await getCachedDataCanary(
+      ctx,
+      primary.executor as never,
+      replica.executor as never,
+      source,
+      { routedToPrimary: false },
+    )
+    expect(healed.cached).toBe(false)
+    expect(healed.status).toBe('ko')
+    expect(healed.reasons).toEqual(['count_mismatch'])
+    expect(primary.query).toHaveBeenCalledTimes(1)
+    expect(replica.query).toHaveBeenCalledTimes(1)
+    expect(putCalls).toHaveLength(1)
+    expect(putCalls[0].cacheControl).toBe('public, s-maxage=300')
+  })
+
+  it('does not cache a primary-vs-primary ok canary through the /replication handler when replica is misrouted', async () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-30T12:00:00.000Z')
+    vi.setSystemTime(t0)
+
+    const { cachesGlobal, putCalls } = createFakeCacheStorage()
+    vi.stubGlobal('caches', cachesGlobal)
+
+    const replicaSource = `HYPERDRIVE_CAPGO_READ_EU_HANDLER_${crypto.randomUUID()}`
+    const primaryIdentity = {
+      in_recovery: false,
+      server_addr: '10.206.6.45/32',
+      started_at: '2026-12-30 00:00:00+00',
+    }
+    const standbyIdentity = {
+      in_recovery: true,
+      server_addr: '10.206.129.1/32',
+      started_at: '2026-12-30 00:01:00+00',
+    }
+
+    const makeClient = (identity: typeof primaryIdentity, appVersionsCount: number) =>
+      mockPgClient(async (sql: string) => {
+        if (sql.includes('pg_replication_slots'))
+          return { rows: [] }
+        if (sql.includes('pg_subscription'))
+          return { rows: [] }
+        if (sql.includes('pg_last_xact_replay_timestamp'))
+          return { rows: [{ in_recovery: identity.in_recovery, marker_age_seconds: '2', replay_age_seconds: '2' }] }
+        if (sql.includes('inet_server_addr'))
+          return { rows: [{ ...identity, checked_at: new Date().toISOString() }] }
+        if (sql.includes('plugin_state_sync_pending'))
+          return { rows: [{ pending_count: '0', stale_count: '0', oldest_age_seconds: null, failed_count: '0' }] }
+        if (sql.includes('updates_cache_purge_pending'))
+          return { rows: [{ pending_count: '0', stale_count: '0', oldest_overdue_seconds: null }] }
+        if (sql.includes('app_versions'))
+          return { rows: [{ count: appVersionsCount }] }
+        throw new Error(`Unexpected SQL: ${sql}`)
+      })
+
+    // Probe 1: replica binding lands on primary (same server_addr & started_at, in_recovery=false).
+    const misroutedPrimaryClient = makeClient(primaryIdentity, 354_000)
+    const misroutedReplicaClient = makeClient(primaryIdentity, 354_000)
+    mockGetPgClient.mockImplementationOnce(async () => misroutedPrimaryClient)
+    mockGetPgClient.mockImplementationOnce(async (c: Context) => {
+      c.header('X-Database-Source', replicaSource)
+      return misroutedReplicaClient
+    })
+
+    const res1 = await app.request('http://localhost/')
+    expect(res1.status).toBe(200)
+    const body1 = await res1.json() as Record<string, any>
+    expect(body1.replica_routing).toMatchObject({
+      status: 'warning',
+      routed_to_primary: true,
+    })
+    expect(body1.data_canary).toMatchObject({
+      status: 'skipped',
+      cached: false,
+      primary_count: null,
+      replica_count: null,
+      reasons: ['replica_routed_to_primary'],
+    })
+    const canaryPutCallsAfterMisrouted = putCalls.filter(call => call.url.includes('/cache/replication-data-canary'))
+    expect(canaryPutCallsAfterMisrouted).toHaveLength(0)
+
+    // Probe 2 (30s later): replica session healed onto a standby whose app_versions count lags.
+    vi.setSystemTime(new Date(t0.getTime() + 30 * 1000))
+    const healedPrimaryClient = makeClient(primaryIdentity, 354_000)
+    const healedReplicaClient = makeClient(standbyIdentity, 300_000)
+    mockGetPgClient.mockImplementationOnce(async () => healedPrimaryClient)
+    mockGetPgClient.mockImplementationOnce(async (c: Context) => {
+      c.header('X-Database-Source', replicaSource)
+      return healedReplicaClient
+    })
+
+    const res2 = await app.request('http://localhost/')
+    expect(res2.status).toBe(503)
+    const body2 = await res2.json() as Record<string, any>
+    expect(body2.replica_routing).toMatchObject({
+      status: 'ok',
+      routed_to_primary: false,
+    })
+    expect(body2.data_canary).toMatchObject({
+      status: 'ko',
+      cached: false,
+      primary_count: 354_000,
+      replica_count: 300_000,
+      reasons: ['count_mismatch'],
+    })
+    const canaryPutCallsAfterHealed = putCalls.filter(call => call.url.includes('/cache/replication-data-canary'))
+    expect(canaryPutCallsAfterHealed).toHaveLength(1)
+    expect(canaryPutCallsAfterHealed[0].cacheControl).toBe('public, s-maxage=300')
   })
 })

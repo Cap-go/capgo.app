@@ -501,7 +501,11 @@ export async function getCachedDataCanary(
   primaryPgSession: ReturnType<typeof getPgExecutor>,
   replicaPgSession: ReturnType<typeof getPgExecutor>,
   replicaSource: string,
+  options?: { routedToPrimary?: boolean },
 ): Promise<DataCanaryResult> {
+  if (options?.routedToPrimary)
+    return skippedDataCanary('replica_routed_to_primary')
+
   const cacheKey = `app_versions:${replicaSource}`
   const memoryEntry = getFreshDataCanaryMemoryEntry(cacheKey)
   if (memoryEntry)
@@ -725,9 +729,8 @@ app.get('/', async (c) => {
       }
       else {
         const replicaPgSession = getPgExecutor(replicaPgClient)
-        const [subscriptionSettled, canarySettled, freshnessSettled, replicaIdentitySettled, primaryIdentitySettled] = await Promise.allSettled([
+        const [subscriptionSettled, freshnessSettled, replicaIdentitySettled, primaryIdentitySettled] = await Promise.allSettled([
           querySubscriptionHealth(replicaPgSession, thresholdSeconds),
-          getCachedDataCanary(c, pgDb, replicaPgSession, replicaSource),
           queryFreshnessRow(replicaPgSession),
           queryServerIdentity(replicaPgSession),
           queryServerIdentity(pgDb),
@@ -747,11 +750,13 @@ app.get('/', async (c) => {
         if (subscriptionSettled.status === 'rejected')
           cloudlogErr({ requestId: c.get('requestId'), message: 'replication_subscription_check_failed', error: subscriptionSettled.reason })
         subscription = resolveSubscriptionCheck(replicaIdentity?.in_recovery ?? replicaFreshnessRow?.in_recovery ?? null, subscriptionSettled, routedToPrimary)
-        if (canarySettled.status === 'fulfilled') {
-          dataCanary = canarySettled.value
+        // Run after identity checks so a replica session routed to the primary
+        // skips the canary instead of caching a primary-vs-primary 'ok' for 1 hour.
+        try {
+          dataCanary = await getCachedDataCanary(c, pgDb, replicaPgSession, replicaSource, { routedToPrimary })
         }
-        else {
-          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_canary_check_failed', error: canarySettled.reason })
+        catch (error) {
+          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_canary_check_failed', error })
           dataCanary = {
             ...skippedDataCanary('replica_check_failed'),
             status: 'ko',

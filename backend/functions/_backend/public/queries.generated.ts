@@ -2007,10 +2007,10 @@ export declare namespace listOrgWebhooksPublic {
 }
 
 export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  queue_name,\n  pg_catalog.to_regclass('pgmq.q_' || queue_name) IS NOT NULL AS queue_table_exists,\n  pg_catalog.to_regclass('pgmq.a_' || queue_name) IS NOT NULL AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
+  sql: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
   params: [],
   cardinality: "many",
-  text: "SELECT\n  queue_name,\n  pg_catalog.to_regclass('pgmq.q_' || queue_name) IS NOT NULL AS queue_table_exists,\n  pg_catalog.to_regclass('pgmq.a_' || queue_name) IS NOT NULL AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name",
+  text: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name",
   order: [],
   marks: [],
   inputs: {},
