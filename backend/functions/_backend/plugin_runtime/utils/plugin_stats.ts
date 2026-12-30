@@ -127,16 +127,26 @@ export function createStatsMau(c: Context, device_id: string, app_id: string, or
   return Promise.resolve(supabaseFallbacks!.trackDeviceUsageSB(c, lowerDeviceId, app_id, org_id, platform, version_build)).then(() => undefined)
 }
 
+export interface ExternalStatsFallbackEvent {
+  device_id: string
+  action: ExternalStatsLogAction
+  versionName?: string
+  metadata?: StatsMetadata
+}
+
 export interface OnPremStatsOptions {
   /**
    * Coalesced batch mode for `/stats` batches: records all valid on-prem events
    * in one weighted `APP_LOG_EXTERNAL` point per action kind (`doubles: [0, count]`)
    * and one `cloudlog` entry, without allocating a 429 `Response` or mutating 429
    * headers on `c` (and without adding D1 writes beyond single-event behavior).
+   * When `APP_LOG_EXTERNAL` is not bound (self-hosted Postgres fallback),
+   * `fallbackEvents` preserves per-event device, version, and metadata fields.
    */
   batch?: {
     statsCount: number
     getCount: number
+    fallbackEvents?: ExternalStatsFallbackEvent[]
   }
 }
 
@@ -151,10 +161,26 @@ export async function onPremStats(c: Context, app_id: string, action: string, de
       return undefined
 
     const dimensions = getStatsLogDimensions(c, device, c.get('deviceDataCollection') ?? DEFAULT_DEVICE_DATA_COLLECTION)
-    if (statsCount > 0)
-      await createStatsLogsExternalBatch(c, device.app_id, device.device_id, 'stats', statsCount, device.version_name, dimensions)
-    if (getCount > 0)
-      await createStatsLogsExternalBatch(c, device.app_id, device.device_id, 'get', getCount, device.version_name, dimensions)
+    if (c.env?.APP_LOG_EXTERNAL || !options.batch.fallbackEvents?.length) {
+      if (statsCount > 0)
+        await createStatsLogsExternalBatch(c, device.app_id, device.device_id, 'stats', statsCount, device.version_name, dimensions)
+      if (getCount > 0)
+        await createStatsLogsExternalBatch(c, device.app_id, device.device_id, 'get', getCount, device.version_name, dimensions)
+    }
+    else if (canUseSupabaseFallback(c)) {
+      const fallbackEvents = options.batch.fallbackEvents
+      await backgroundTask(c, (async () => {
+        for (const ev of fallbackEvents) {
+          const finalVersionName = ev.versionName && ev.versionName !== '' ? ev.versionName : 'unknown'
+          const finalMetadata = normalizeStatsMetadata(ev.metadata)
+          const supabaseAction: Database['public']['Enums']['stats_action'] = ev.action === 'stats' ? 'get' : ev.action
+          await supabaseFallbacks!.trackLogsSB(c, device.app_id, ev.device_id, supabaseAction, finalVersionName, finalMetadata)
+        }
+      })())
+    }
+    else {
+      logSkippedSupabaseWrite(c, 'trackLogsSB(external)')
+    }
 
     cloudlog({
       requestId: c.get('requestId'),

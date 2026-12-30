@@ -185,7 +185,14 @@ interface CoalescedOnPremBatch {
   statsCount: number
   getCount: number
   sampleDevice: DeviceWithoutCreatedAt
+  allowDeviceCustomId: boolean | undefined
   deviceDataCollection: ReturnType<typeof parseDeviceDataCollection>
+  fallbackEvents?: Array<{
+    device_id: string
+    action: 'stats' | 'get'
+    versionName?: string
+    metadata?: StatsMetadata
+  }>
 }
 
 function recordCoalescedOnPremEvent(
@@ -193,6 +200,7 @@ function recordCoalescedOnPremEvent(
   body: AppStats,
   allowDeviceCustomId: boolean | undefined,
   deviceDataCollection: ReturnType<typeof parseDeviceDataCollection>,
+  collectFallbackEvents: boolean,
 ): CoalescedOnPremBatch {
   const isGet = body.action === 'get'
   if (batch) {
@@ -200,15 +208,35 @@ function recordCoalescedOnPremEvent(
       batch.getCount++
     else
       batch.statsCount++
+    if (collectFallbackEvents) {
+      const evDevice = makeDevice(body, batch.allowDeviceCustomId)
+      batch.fallbackEvents ??= []
+      batch.fallbackEvents.push({
+        device_id: evDevice.device_id,
+        action: isGet ? 'get' : 'stats',
+        versionName: body.version_name,
+        metadata: body.metadata,
+      })
+    }
     return batch
   }
+  const sampleDevice = makeDevice(body, allowDeviceCustomId)
   return {
     appId: body.app_id,
     action: body.action,
     statsCount: isGet ? 0 : 1,
     getCount: isGet ? 1 : 0,
-    sampleDevice: makeDevice(body, allowDeviceCustomId),
+    sampleDevice,
+    allowDeviceCustomId,
     deviceDataCollection,
+    fallbackEvents: collectFallbackEvents
+      ? [{
+          device_id: sampleDevice.device_id,
+          action: isGet ? 'get' : 'stats',
+          versionName: body.version_name,
+          metadata: body.metadata,
+        }]
+      : undefined,
   }
 }
 
@@ -706,13 +734,14 @@ async function processStatsEvents(
   const results: BatchStatsResult[] = []
   let snippetFill: SnippetStatsFillInput | null = { planValidUntil: null }
   let onPremBatch: CoalescedOnPremBatch | null = null
+  const collectOnPremFallbackEvents = !c.env?.APP_LOG_EXTERNAL
 
   for (let i = 0; i < events.length; i++) {
     const event = events[i]
     try {
       const bodyParsed = resolveParsedStatsEvent(c, event, parsedEvents?.[i])
       if (onPremBatch && onPremBatch.appId === bodyParsed.app_id) {
-        recordCoalescedOnPremEvent(onPremBatch, bodyParsed, true, onPremBatch.deviceDataCollection)
+        recordCoalescedOnPremEvent(onPremBatch, bodyParsed, onPremBatch.allowDeviceCustomId, onPremBatch.deviceDataCollection, collectOnPremFallbackEvents)
         results.push({
           status: 'error',
           error: 'on_premise_app',
@@ -737,6 +766,7 @@ async function processStatsEvents(
           bodyParsed,
           result.onPremAllowDeviceCustomId,
           result.onPremDeviceDataCollection ?? parseDeviceDataCollection(eventAppStatus.device_data_collection),
+          collectOnPremFallbackEvents,
         )
         // Keep batch HTTP 200 + per-event results for backward compatibility.
         // Single-event path still returns onPremiseAppResponse (429 + headers).
@@ -783,6 +813,7 @@ async function processStatsEvents(
       batch: {
         statsCount: onPremBatch.statsCount,
         getCount: onPremBatch.getCount,
+        fallbackEvents: onPremBatch.fallbackEvents,
       },
     })
   }

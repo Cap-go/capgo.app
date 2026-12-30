@@ -364,7 +364,7 @@ describe('on-prem /stats batch coalescing', () => {
 
     vi.clearAllMocks()
 
-    // 2. Self-hosted fallback (no APP_LOG_EXTERNAL): preserves all N event writes to trackLogsSB
+    // 2. Self-hosted fallback (no APP_LOG_EXTERNAL): preserves each event's own device_id, version, and metadata
     const { registerPluginStatsSupabaseFallbacks } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
     const trackLogsSBMock = vi.fn(async () => undefined)
     registerPluginStatsSupabaseFallbacks({
@@ -375,12 +375,22 @@ describe('on-prem /stats batch coalescing', () => {
       trackLogsSB: trackLogsSBMock,
     })
     try {
-      const resSelfhost = await postStats(Array.from({ length: 5 }, () => statsEvent()), {
+      const selfhostEvents = [
+        statsEvent({ device_id: '11111111-1111-4111-8111-111111111111', action: 'set', version_name: '1.0.0', metadata: { attempt_id: 'att-1' } }),
+        statsEvent({ device_id: '22222222-2222-4222-8222-222222222222', action: 'get', version_name: '2.0.0', metadata: { attempt_id: 'att-2' } }),
+        statsEvent({ device_id: '33333333-3333-4333-8333-333333333333', action: 'download_complete', version_name: '3.1.0', metadata: { attempt_id: 'att-3' } }),
+      ]
+      const resSelfhost = await postStats(selfhostEvents, {
         SELFHOSTED: 'true',
       })
       expect(resSelfhost.status).toBe(200)
       expect(resSelfhost.headers.get('Cache-Control')).toBe('public, max-age=3600')
-      expect(trackLogsSBMock).toHaveBeenCalledTimes(5)
+      expect(trackLogsSBMock).toHaveBeenCalledTimes(3)
+      expect(trackLogsSBMock.mock.calls.map(call => [call[1], call[2], call[3], call[4], call[5]])).toEqual([
+        [APP_ID, '11111111-1111-4111-8111-111111111111', 'get', '1.0.0', { attempt_id: 'att-1' }],
+        [APP_ID, '22222222-2222-4222-8222-222222222222', 'get', '2.0.0', { attempt_id: 'att-2' }],
+        [APP_ID, '33333333-3333-4333-8333-333333333333', 'get', '3.1.0', { attempt_id: 'att-3' }],
+      ])
     }
     finally {
       registerPluginStatsSupabaseFallbacks(null as any)
