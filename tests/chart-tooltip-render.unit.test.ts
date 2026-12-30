@@ -13,13 +13,13 @@ interface MockChartSetup {
   canvas: HTMLCanvasElement
   chart: {
     canvas: HTMLCanvasElement
-    ctx: { save: ReturnType<typeof vi.fn>, canvas: HTMLCanvasElement }
+    ctx: { save: ReturnType<typeof vi.fn<() => void>>, canvas: HTMLCanvasElement }
     width: number
     height: number
     data: { datasets: Array<{ label: string, appId?: string, data: number[] }> }
-    setActiveElements: ReturnType<typeof vi.fn>
-    update: ReturnType<typeof vi.fn>
-    destroy: ReturnType<typeof vi.fn>
+    setActiveElements: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>
+    update: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>
+    destroy: ReturnType<typeof vi.fn<() => void>>
   }
   makeContext: (opts?: {
     dataIndex?: number
@@ -49,13 +49,13 @@ function createMockChart(seriesCount: number, mountToBody = true): MockChartSetu
 
   const chart = {
     canvas,
-    ctx: { save: vi.fn(), canvas },
+    ctx: { save: vi.fn<() => void>(), canvas },
     width: 800,
     height: 360,
     data: { datasets },
-    setActiveElements: vi.fn(),
-    update: vi.fn(),
-    destroy: vi.fn(),
+    setActiveElements: vi.fn<(...args: unknown[]) => void>(),
+    update: vi.fn<(...args: unknown[]) => void>(),
+    destroy: vi.fn<() => void>(),
   }
 
   const makeContext: MockChartSetup['makeContext'] = (opts = {}) => {
