@@ -61,6 +61,7 @@ async function fetchDeployedVersion(): Promise<string | null> {
 }
 
 const pendingVersion = ref<string | null>(null)
+let queuedTimer: ReturnType<typeof setTimeout> | undefined
 
 async function openUpdateDialog(version: string) {
   // Sign-in and authorization pages (CLI login, MCP connect) stay uninterrupted: ask once the user leaves.
@@ -118,6 +119,9 @@ async function checkForUpdate() {
   if (unmounted || !deployed || id < latestSuccessfulCheck)
     return
   latestSuccessfulCheck = id
+  // A rollback can withdraw an update even during the delay after another dialog closes.
+  clearTimeout(queuedTimer)
+  pendingVersion.value = null
   if (!isNewerVersion(deployed, runningVersion) || dismissedVersion() === deployed)
     return
   await openUpdateDialog(deployed)
@@ -141,8 +145,6 @@ function announceWhatsNew() {
     },
   })
 }
-
-let queuedTimer: ReturnType<typeof setTimeout> | undefined
 
 watch(() => dialogStore.showDialog, (open) => {
   const version = pendingVersion.value

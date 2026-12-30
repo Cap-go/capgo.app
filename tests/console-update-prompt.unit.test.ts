@@ -33,6 +33,16 @@ async function setVisibility(state: DocumentVisibilityState) {
   await nextTick()
 }
 
+async function checkOnReturn(version: string | null) {
+  await setVisibility('hidden')
+  if (version)
+    fetchVersion.mockResolvedValueOnce(Response.json({ version }))
+  else
+    fetchVersion.mockRejectedValueOnce(new TypeError('Offline'))
+  await setVisibility('visible')
+  await vi.advanceTimersByTimeAsync(0)
+}
+
 async function mountPrompt(path = '/apps') {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -43,7 +53,12 @@ async function mountPrompt(path = '/apps') {
   app = createApp(ConsoleUpdatePrompt)
     .use(pinia)
     .use(router)
-    .use(createI18n({ legacy: false, locale: 'en', missingWarn: false }))
+    .use(createI18n({
+      legacy: false,
+      locale: 'en',
+      missingWarn: false,
+      messages: { en: { 'console-update-title': '{version}' } },
+    }))
   app.mount('#app')
   await vi.advanceTimersByTimeAsync(0)
   return { dialog: useDialogV2Store(pinia), router }
@@ -109,10 +124,7 @@ describe('console update checks', () => {
   it('checks again on return even if a slow request is still in flight', async () => {
     delayNextVersion('1.0.0')
     const { dialog } = await mountPrompt()
-    await setVisibility('hidden')
-    fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.1.0' }))
-    await setVisibility('visible')
-    await vi.advanceTimersByTimeAsync(0)
+    await checkOnReturn('1.1.0')
     expect(dialog.dialogOptions.id).toBe('console-update-available')
     await vi.advanceTimersByTimeAsync(5_000)
     expect(dialog.showDialog).toBe(true)
@@ -131,10 +143,7 @@ describe('console update checks', () => {
   it('ignores an older response after Later but still offers a subsequent rollback', async () => {
     delayNextVersion('1.1.0')
     const { dialog } = await mountPrompt()
-    await setVisibility('hidden')
-    fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.2.0' }))
-    await setVisibility('visible')
-    await vi.advanceTimersByTimeAsync(0)
+    await checkOnReturn('1.2.0')
     expect(dialog.showDialog).toBe(true)
     await dialog.closeDialog(dialog.dialogOptions.buttons?.find(button => button.role === 'cancel'))
     await vi.advanceTimersByTimeAsync(5_000)
@@ -187,10 +196,7 @@ describe('console update checks', () => {
 
   it('defers a release found on return through sign-in and an existing dialog', async () => {
     const { dialog, router } = await mountPrompt('/login')
-    await setVisibility('hidden')
-    fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.2.0' }))
-    await setVisibility('visible')
-    await vi.advanceTimersByTimeAsync(0)
+    await checkOnReturn('1.2.0')
     expect(dialog.showDialog).toBe(false)
     dialog.openDialog({ id: 'existing' })
     await router.push('/apps')
@@ -198,5 +204,47 @@ describe('console update checks', () => {
     await dialog.closeDialog()
     await vi.advanceTimersByTimeAsync(400)
     expect(dialog.dialogOptions.id).toBe('console-update-available')
+  })
+
+  it('drops a release withdrawn during sign-in', async () => {
+    const { dialog, router } = await mountPrompt('/login')
+    await checkOnReturn('1.1.0')
+    await checkOnReturn('1.0.0')
+    await router.push('/apps')
+    expect(dialog.showDialog).toBe(false)
+  })
+
+  it.each(['before', 'after'])('drops a release withdrawn %s the other dialog closes', async (when) => {
+    const { dialog } = await mountPrompt()
+    dialog.openDialog({ id: 'existing' })
+    await checkOnReturn('1.1.0')
+    if (when === 'before')
+      await checkOnReturn('1.0.0')
+    expect(dialog.dialogOptions.id).toBe('existing')
+    await dialog.closeDialog()
+    if (when === 'after') {
+      await vi.advanceTimersByTimeAsync(200)
+      await checkOnReturn('1.0.0')
+    }
+    await vi.advanceTimersByTimeAsync(400)
+    expect(dialog.showDialog).toBe(false)
+  })
+
+  it.each([null, '1.2.0'])('keeps the latest confirmed release queued after a check returns %s', async (version) => {
+    const { dialog } = await mountPrompt()
+    dialog.openDialog({ id: 'existing' })
+    await checkOnReturn('1.1.0')
+    await checkOnReturn(version)
+    await dialog.closeDialog()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(dialog.dialogOptions.title).toBe(version ?? '1.1.0')
+  })
+
+  it('leaves an already open update dialog alone on rollback', async () => {
+    const { dialog } = await mountPrompt()
+    await checkOnReturn('1.1.0')
+    await checkOnReturn('1.0.0')
+    expect(dialog.showDialog).toBe(true)
+    expect(dialog.dialogOptions.title).toBe('1.1.0')
   })
 })
