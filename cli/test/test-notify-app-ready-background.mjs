@@ -909,17 +909,44 @@ test('workspace import scanning ignores comments/strings/Vue markup and supports
     assert.equal(scanNotifyAppReadySource(project), 'found')
   }
 
-  // Global require shadowed via destructuring or multi-declarator var must still suppress require()-based detection.
+  // Nested packages beneath project.dir with distinct "#ready" mappings must not share bareCache entries.
+  {
+    const root = fixture()
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'packages/a/package.json'), { name: 'pkg-a', type: 'module', imports: { '#ready': './src/noop.ts' } })
+    write(join(project.dir, 'packages/a/src/noop.ts'), `export const noop = true`)
+    write(join(project.dir, 'packages/a/src/index.ts'), `import '#ready'`)
+    write(join(project.dir, 'packages/b/package.json'), { name: 'pkg-b', type: 'module', imports: { '#ready': './src/ready.ts' } })
+    write(join(project.dir, 'packages/b/src/ready.ts'), call)
+    write(join(project.dir, 'packages/b/src/index.ts'), `import '#ready'`)
+    write(join(project.dir, 'src/main.ts'), `import '../packages/a/src/index.js'\nimport '../packages/b/src/index.js'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Unicode/hex escaped package strings, notifyAppReady identifiers, and require shadows stay in candidate sets.
+  {
+    const project = app(fixture())
+    write(join(project.dir, 'src/main.ts'), `
+      import { CapacitorUpdater } from '@capgo/capacitor\\u002dupdater'
+      CapacitorUpdater['notify\\u0041ppReady']()
+    `)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Global require shadowed via destructuring, multi-declarator var, or escaped identifier must suppress detection.
   for (const shadowDecl of [
     `const { require } = globalThis.loader`,
     `var other = 1, require = globalThis.loader`,
+    `function \\u0072equire() { return {} }`,
   ]) {
     const project = app(fixture())
-    write(join(project.dir, 'src/shadow.js'), shadowDecl)
-    write(join(project.dir, 'src/main.js'), `
+    write(join(project.dir, 'src/main.ts'), `
       const { CapacitorUpdater } = require('@capgo/capacitor-updater')
       CapacitorUpdater.notifyAppReady()
     `)
+    assert.equal(scanNotifyAppReadySource(project), 'found', `control before ${shadowDecl}`)
+    write(join(project.dir, 'src/shadow.ts'), shadowDecl)
     assert.equal(scanNotifyAppReadySource(project), 'not_found', shadowDecl)
   }
 })

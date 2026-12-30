@@ -12,6 +12,14 @@ const EXCLUDED_DIRECTORY = /^(?:\..*|node_modules|dist|build|www|coverage|androi
 const EXCLUDED_FILE = /\.(?:test|spec|d)\.[cm]?[jt]sx?$|^capacitor\.config\./
 const REQUIRE_TOKEN = /\brequire\b/
 const IMPORT_PREFILTER = /\b(?:import|export|require)\b/
+const JS_ESCAPE = /\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})/g
+
+function decodeJsEscapes(content: string): string {
+  return content.replace(JS_ESCAPE, (match, braced: string | undefined, hex4: string | undefined, hex2: string | undefined) => {
+    const codePoint = Number.parseInt(braced ?? hex4 ?? hex2 ?? '', 16)
+    return codePoint <= 0x10FFFF ? String.fromCodePoint(codePoint) : match
+  })
+}
 
 let cachedTs: typeof tsTypes | undefined
 
@@ -300,17 +308,18 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
       checkBudget()
 
       const content = readFileSync(canonical, 'utf8')
-      const hasUpdater = content.includes(UPDATER_PACKAGE)
-      const hasNotify = content.includes(NOTIFY_APP_READY)
+      const searchText = content.includes('\\u') || content.includes('\\x') ? decodeJsEscapes(content) : content
+      const hasUpdater = searchText.includes(UPDATER_PACKAGE)
+      const hasNotify = searchText.includes(NOTIFY_APP_READY)
       if (hasUpdater) {
         updaterCandidates.set(canonical, content)
-        if (content.includes('require'))
+        if (REQUIRE_TOKEN.test(searchText))
           anyUpdaterUsesRequire = true
       }
       if (hasNotify) {
         notifyCandidates.set(canonical, content)
       }
-      if (!hasUpdater && !hasNotify && REQUIRE_TOKEN.test(content)) {
+      if (!hasUpdater && !hasNotify && REQUIRE_TOKEN.test(searchText)) {
         requireShadowCandidates.set(canonical, content)
       }
 
@@ -363,7 +372,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
             continue
           }
 
-          const cacheKey = `${fromProjectDir ? canonicalProjectDir : baseDir}\0${name}`
+          const cacheKey = `${baseDir}\0${name}`
           if (bareCache.has(cacheKey)) {
             const cached = bareCache.get(cacheKey)
             if (cached)
@@ -375,7 +384,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
           const pkgName = isSubpathImport ? undefined : packageNameFromSpecifier(name)
           let isWorkspacePkg = false
           if (pkgName) {
-            const pkgKey = `${fromProjectDir ? canonicalProjectDir : baseDir}\0${pkgName}`
+            const pkgKey = `${baseDir}\0${pkgName}`
             if (workspacePkgCache.has(pkgKey)) {
               isWorkspacePkg = workspacePkgCache.get(pkgKey)!
             }
