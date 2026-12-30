@@ -40,6 +40,9 @@ const state = vi.hoisted(() => ({
   failDelayedQueueSendError: null as Error | null,
   failRollbackOnce: false,
   staleCachedAttemptCount: null as number | null,
+  onBeforeReconcile: null as (() => void) | null,
+  onBeforeRetryClaim: null as (() => void) | null,
+  claimAttemptCalls: 0,
   failDelayedQueueSendOnce: false,
   failDelayedQueueSendAlways: false,
   failImmediateQueueSend: false,
@@ -82,6 +85,12 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
   if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count')) {
     if (state.failIncrementError)
       return Promise.reject(state.failIncrementError)
+    state.claimAttemptCalls += 1
+    if (state.claimAttemptCalls === 2 && state.onBeforeRetryClaim) {
+      const hook = state.onBeforeRetryClaim
+      state.onBeforeRetryClaim = null
+      hook()
+    }
     if (state.enforceStatefulAttemptClaim) {
       const row = state.deliveryRow
       const status = typeof row?.status === 'string' ? row.status : 'failed'
@@ -106,6 +115,11 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     })
   }
   if (text.includes('WITH reconciled AS') && text.includes('retry_scheduled')) {
+    if (state.onBeforeReconcile) {
+      const hook = state.onBeforeReconcile
+      state.onBeforeReconcile = null
+      hook()
+    }
     if (state.enforceStatefulAttemptClaim) {
       const row = state.deliveryRow
       if (!row)
@@ -115,16 +129,18 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       const maxDelay = typeof values?.[2] === 'number' ? values[2] : 7200
       const nextRetryAtMs = typeof row.next_retry_at === 'string' ? Date.parse(row.next_retry_at) : null
       const leaseExpired = nextRetryAtMs === null || nextRetryAtMs <= Date.now()
-      if (status === 'pending' && state.currentAttemptCount >= effectiveMax && leaseExpired) {
+      const completedAt = row.completed_at ?? null
+      if (status === 'pending' && state.currentAttemptCount >= effectiveMax && (completedAt !== null || leaseExpired)) {
         state.deliveryRow = {
           ...row,
           status: 'failed',
-          completed_at: new Date().toISOString(),
+          completed_at: typeof completedAt === 'string' ? completedAt : new Date().toISOString(),
           next_retry_at: null,
         }
         return Promise.resolve({
           rows: [{
             reconciled: true,
+            is_claimable_now: false,
             in_flight: false,
             retry_scheduled: false,
             attempt_count: state.currentAttemptCount,
@@ -132,11 +148,15 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
           }],
         })
       }
-      const completedAt = row.completed_at ?? null
+      const isClaimableNow = status === 'pending'
+        && state.currentAttemptCount < effectiveMax
+        && (nextRetryAtMs === null || nextRetryAtMs <= Date.now())
       const inFlight = status === 'pending'
         && completedAt === null
-        && ((nextRetryAtMs !== null && nextRetryAtMs > Date.now()) || state.currentAttemptCount < effectiveMax)
+        && nextRetryAtMs !== null
+        && nextRetryAtMs > Date.now()
       const retryScheduled = status === 'pending'
+        && state.currentAttemptCount < effectiveMax
         && completedAt !== null
         && nextRetryAtMs !== null
         && nextRetryAtMs > Date.now()
@@ -146,6 +166,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       return Promise.resolve({
         rows: [{
           reconciled: false,
+          is_claimable_now: isClaimableNow,
           in_flight: inFlight,
           retry_scheduled: retryScheduled,
           attempt_count: state.currentAttemptCount,
@@ -156,6 +177,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     return Promise.resolve({
       rows: [{
         reconciled: false,
+        is_claimable_now: false,
         in_flight: false,
         retry_scheduled: false,
         attempt_count: 0,
@@ -413,6 +435,9 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.failDelayedQueueSendError = null
     state.failRollbackOnce = false
     state.staleCachedAttemptCount = null
+    state.onBeforeReconcile = null
+    state.onBeforeRetryClaim = null
+    state.claimAttemptCalls = 0
     state.failDelayedQueueSendOnce = false
     state.failDelayedQueueSendAlways = false
     state.failImmediateQueueSend = false
@@ -1320,6 +1345,108 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.closeClientNowCalls).toEqual([1])
     expect(state.closeClientCalls).toEqual([2])
     expect(state.events).toContain('pg:open:error')
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('retries the guarded claim once on the same PG connection when a pending retry becomes due between claim and reconciliation', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 1
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 1,
+      max_attempts: 5,
+      completed_at: new Date(Date.now() - 5_000).toISOString(),
+      // Claim runs just before next_retry_at (e.g. 89ms left on a legacy fallback)
+      next_retry_at: new Date(Date.now() + 500).toISOString(),
+    })
+    // Before reconciliation runs, next_retry_at has elapsed so is_claimable_now is true
+    state.onBeforeReconcile = () => {
+      state.deliveryRow = {
+        ...state.deliveryRow!,
+        next_retry_at: new Date(Date.now() - 100).toISOString(),
+      }
+    }
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+    expect(state.currentAttemptCount).toBe(2)
+    expect(state.deliveryRow?.status).toBe('success')
+    expect(state.deliveryRow?.next_retry_at).toBeNull()
+
+    // Both claim attempts + reconcile ran on the single Pre-HTTP PG connection (conn 1)
+    const preHttpClaims = state.queries.filter(q => q.connId === 1 && q.text.includes('SET attempt_count = attempt_count + 1'))
+    expect(preHttpClaims).toHaveLength(2)
+    const webhookCalls = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCalls).toHaveLength(1)
+    expect(state.getPgClientCalls).toHaveLength(2)
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2])
+    expect(state.openConnsDuringFetch).toBe(0)
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('returns retryable 500 (never silently acknowledges 200) if a concurrent worker claims a just-due row before the retried guarded claim', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 1
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 1,
+      max_attempts: 5,
+      completed_at: new Date(Date.now() - 5_000).toISOString(),
+      next_retry_at: new Date(Date.now() + 500).toISOString(),
+    })
+    state.onBeforeReconcile = () => {
+      state.deliveryRow = {
+        ...state.deliveryRow!,
+        next_retry_at: new Date(Date.now() - 100).toISOString(),
+      }
+    }
+    state.onBeforeRetryClaim = () => {
+      state.currentAttemptCount = 2
+      state.deliveryRow = {
+        ...state.deliveryRow!,
+        attempt_count: 2,
+        completed_at: null,
+        next_retry_at: new Date(Date.now() + 30_000).toISOString(),
+      }
+    }
+
+    const res = await postDelivery()
+    expect(res.status).toBe(500)
+    expect(state.currentAttemptCount).toBe(2)
+    expect(state.deliveryRow?.status).toBe('pending')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const preHttpClaims = state.queries.filter(q => q.connId === 1 && q.text.includes('SET attempt_count = attempt_count + 1'))
+    expect(preHttpClaims).toHaveLength(2)
+    expect(state.getPgClientCalls).toHaveLength(1)
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.openConns.size).toBe(0)
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).toContain('Webhook delivery claim is still in flight, deferring via queue retry')
+  })
+
+  it('reconciles a completed exhausted pending row even if next_retry_at is still in the future', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 5
+    const originalCompletedAt = new Date(Date.now() - 1_000).toISOString()
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 5,
+      max_attempts: 5,
+      completed_at: originalCompletedAt,
+      next_retry_at: new Date(Date.now() + 60_000).toISOString(),
+    })
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+    expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.deliveryRow?.completed_at).toBe(originalCompletedAt)
+    expect(state.deliveryRow?.next_retry_at).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(state.openConns.size).toBe(0)
   })
 })

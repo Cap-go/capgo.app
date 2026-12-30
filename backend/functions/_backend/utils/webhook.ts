@@ -663,10 +663,11 @@ export type PreparedWebhookDeliveryAttempt
  * below the effective attempt cap (`attempt_count < LEAST(COALESCE(max_attempts, 5), 5)`
  * and `next_retry_at IS NULL OR next_retry_at <= now()`), clearing
  * `completed_at` and setting a claim lease on `next_retry_at`.
- * If the claim matches 0 rows, reconciles an exhausted pending delivery to
- * `status = 'failed'` only once its claim lease has expired, reports `in_flight`
- * when any live claim is still uncompleted, or reports `retry_scheduled` when a
- * delayed retry is already queued for a future `next_retry_at`.
+ * If the claim matches 0 rows, exhaustively partitions pending rows on a single
+ * statement timestamp: reconciles exhausted pending rows once completed or lease-expired,
+ * retries the guarded claim once if the row became due between statements (returning
+ * `in_flight` if a concurrent worker claimed it in between), reports `in_flight` for a
+ * live claim lease, or reports `retry_scheduled` when a delayed retry is still future.
  */
 export async function prepareWebhookDeliveryAttempt(
   c: Context,
@@ -682,34 +683,8 @@ export async function prepareWebhookDeliveryAttempt(
     if (!row.webhook_id)
       return { kind: 'webhook_not_found' }
 
-    const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, {
-      deliveryId,
-      claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
-    })
-    if (!incremented) {
-      const effectiveMaxAttempts = getEffectiveWebhookMaxAttempts(row.max_attempts)
-      const reconciliation = await reconcileStrandedWebhookDelivery.run(pg, {
-        deliveryId,
-        effectiveMaxAttempts,
-        maxRetryDelaySeconds: WEBHOOK_MAX_RETRY_AFTER_SECONDS,
-      })
-      if (reconciliation?.reconciled)
-        return { kind: 'reconciled_stranded' }
-      if (reconciliation?.in_flight)
-        return { kind: 'in_flight' }
-      if (reconciliation?.retry_scheduled) {
-        const rawDelay = reconciliation.retry_delay_seconds ?? 1
-        const retryDelaySeconds = Math.max(1, Math.min(WEBHOOK_MAX_RETRY_AFTER_SECONDS, Math.ceil(rawDelay)))
-        return {
-          kind: 'retry_scheduled',
-          attemptCount: reconciliation.attempt_count,
-          retryDelaySeconds,
-        }
-      }
-      return { kind: 'not_claimable' }
-    }
-
-    return {
+    const resolvedWebhookId = row.webhook_id
+    const readyAttempt = (attemptCount: number): PreparedWebhookDeliveryAttempt => ({
       kind: 'ready',
       delivery: {
         status: row.status,
@@ -717,7 +692,7 @@ export async function prepareWebhookDeliveryAttempt(
         delivery_version: row.delivery_delivery_version,
       },
       webhook: {
-        id: row.webhook_id,
+        id: resolvedWebhookId,
         org_id: row.webhook_org_id!,
         name: row.webhook_name!,
         url: row.webhook_url!,
@@ -726,8 +701,45 @@ export async function prepareWebhookDeliveryAttempt(
         source: row.webhook_source ?? 'console',
         orgs: { management_email: row.org_management_email! },
       },
-      attemptCount: incremented.attempt_count,
+      attemptCount,
+    })
+
+    const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, {
+      deliveryId,
+      claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
+    })
+    if (incremented)
+      return readyAttempt(incremented.attempt_count)
+
+    const effectiveMaxAttempts = getEffectiveWebhookMaxAttempts(row.max_attempts)
+    const reconciliation = await reconcileStrandedWebhookDelivery.run(pg, {
+      deliveryId,
+      effectiveMaxAttempts,
+      maxRetryDelaySeconds: WEBHOOK_MAX_RETRY_AFTER_SECONDS,
+    })
+    if (reconciliation?.reconciled)
+      return { kind: 'reconciled_stranded' }
+    if (reconciliation?.is_claimable_now) {
+      const retried = await incrementWebhookDeliveryAttemptCount.run(pg, {
+        deliveryId,
+        claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
+      })
+      if (retried)
+        return readyAttempt(retried.attempt_count)
+      return { kind: 'in_flight' }
     }
+    if (reconciliation?.in_flight)
+      return { kind: 'in_flight' }
+    if (reconciliation?.retry_scheduled) {
+      const rawDelay = reconciliation.retry_delay_seconds ?? 1
+      const retryDelaySeconds = Math.max(1, Math.min(WEBHOOK_MAX_RETRY_AFTER_SECONDS, Math.ceil(rawDelay)))
+      return {
+        kind: 'retry_scheduled',
+        attemptCount: reconciliation.attempt_count,
+        retryDelaySeconds,
+      }
+    }
+    return { kind: 'not_claimable' }
   })
 }
 
