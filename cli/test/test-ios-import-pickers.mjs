@@ -43,6 +43,10 @@ const {
   applyIosInput,
 } = await import('../src/build/onboarding/ios/flow.ts')
 
+const {
+  createProfileIndexCache,
+} = await import('../src/build/onboarding/apple-api.ts')
+
 console.log('🧪 iOS BATCH 6 — import pickers (identity/profile) + apple-cert check\n')
 
 let testsPassed = 0
@@ -553,6 +557,150 @@ await test('NO ephemeral state is ever persisted across the picker chain (savePr
   // The reducers persist nothing either.
   assertEquals(JSON.stringify(applyIosInput('import-pick-identity', baseline, { step: 'import-pick-identity', value: IDENTITY_A.sha1 })), snapshot, 'pick-identity reducer is a no-op')
   assertEquals(JSON.stringify(applyIosInput('import-pick-profile', baseline, { step: 'import-pick-profile', value: ONDISK_MATCH.uuid })), snapshot, 'pick-profile reducer is a no-op')
+})
+
+await test('K valid local certs + cert selection trigger only 1 team-wide /profiles pagination and reuse profilePrefetch', async () => {
+  const ASC_BASE = 'https://api.appstoreconnect.apple.com/v1'
+  const identities = Array.from({ length: 4 }, (_, i) => ({
+    sha1: String(i + 1).repeat(40),
+    name: `Apple Distribution: Team ${i + 1}`,
+    type: 'distribution',
+    teamName: `Team ${i + 1}`,
+    teamId: `TEAM000${i + 1}`,
+  }))
+  const matches = identities.map(identity => ({ identity, profiles: [] }))
+
+  const fetchCalls = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.url
+    fetchCalls.push(url)
+    if (url.includes('cursor=PAGE2')) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({
+          data: [
+            {
+              id: 'PROF_3',
+              type: 'profiles',
+              attributes: { name: 'P3', profileType: 'IOS_APP_STORE', profileContent: 'UDM=', expirationDate: '2027-01-01T00:00:00.000Z' },
+              relationships: {
+                certificates: { data: [{ type: 'certificates', id: 'APPLE_CERT_3' }] },
+                bundleId: { data: { type: 'bundleIds', id: 'bid-app' } },
+              },
+            },
+            {
+              id: 'PROF_4',
+              type: 'profiles',
+              attributes: { name: 'P4', profileType: 'IOS_APP_STORE', profileContent: 'UDQ=', expirationDate: '2027-01-01T00:00:00.000Z' },
+              relationships: {
+                certificates: { data: [{ type: 'certificates', id: 'APPLE_CERT_4' }] },
+                bundleId: { data: { type: 'bundleIds', id: 'bid-app' } },
+              },
+            },
+          ],
+          included: [{ id: 'bid-app', type: 'bundleIds', attributes: { identifier: APP_ID } }],
+          links: {},
+        }),
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({
+        data: [
+          {
+            id: 'PROF_1',
+            type: 'profiles',
+            attributes: { name: 'P1', profileType: 'IOS_APP_STORE', profileContent: 'UDE=', expirationDate: '2027-01-01T00:00:00.000Z' },
+            relationships: {
+              certificates: { data: [{ type: 'certificates', id: 'APPLE_CERT_1' }] },
+              bundleId: { data: { type: 'bundleIds', id: 'bid-app' } },
+            },
+          },
+          {
+            id: 'PROF_2',
+            type: 'profiles',
+            attributes: { name: 'P2', profileType: 'IOS_APP_STORE', profileContent: 'UDI=', expirationDate: '2027-01-01T00:00:00.000Z' },
+            relationships: {
+              certificates: { data: [{ type: 'certificates', id: 'APPLE_CERT_2' }] },
+              bundleId: { data: { type: 'bundleIds', id: 'bid-app' } },
+            },
+          },
+        ],
+        included: [{ id: 'bid-app', type: 'bundleIds', attributes: { identifier: APP_ID } }],
+        links: { next: `${ASC_BASE}/profiles?cursor=PAGE2&include=certificates,bundleId&fields[certificates]=name&fields[bundleIds]=identifier&limit=200` },
+      }),
+    }
+  }
+
+  try {
+    const profileCache = createProfileIndexCache(async () => 'fake-token')
+    const validateDeps = makeDeps({
+      carried: { importMatches: matches },
+      classifyCertAvailability: async (identity) => {
+        const idx = identities.findIndex(i => i.sha1 === identity.sha1)
+        return { available: true, appleCertId: `APPLE_CERT_${idx + 1}` }
+      },
+      listProfilesForCert: async certId => profileCache.getForCert(certId),
+    })
+
+    // Step 1: validate all K=4 local certs (prefetches profiles for all 4 in parallel).
+    const validateRes = await runIosEffect('import-validating-all-certs', iosProgress(), validateDeps)
+    assertEquals(validateRes.next, 'import-pick-identity', 'validation advances to identity picker')
+    assertEquals(fetchCalls.length, 2, 'K=4 certs paginate the 2-page team /profiles list exactly ONCE (2 HTTP calls, not 4*2=8)')
+    assert(fetchCalls[0].includes('fields[certificates]=name&fields[bundleIds]=identifier'), 'sparse fieldset query param sent')
+
+    // Step 2: user selects cert #2 and enters import-checking-apple-cert with carried profilePrefetch + identityAvailability.
+    let listCallsInCheck = 0
+    let findCertCallsInCheck = 0
+    const checkDeps = makeDeps({
+      carried: {
+        chosenIdentity: identities[1],
+        importMatches: matches,
+        identityAvailability: validateRes.transient.identityAvailability,
+        profilePrefetch: validateRes.transient.profilePrefetch,
+      },
+      findCertIdBySha1: async () => {
+        findCertCallsInCheck += 1
+        return 'APPLE_CERT_2'
+      },
+      listProfilesForCert: async (certId) => {
+        listCallsInCheck += 1
+        return profileCache.getForCert(certId)
+      },
+    })
+
+    const checkRes = await runIosEffect('import-checking-apple-cert', iosProgress(), checkDeps)
+    assertEquals(checkRes.next, 'import-pick-profile', 'cert selection finds prefetched usable profile and opens picker')
+    assertEquals(listCallsInCheck, 0, 'import-checking-apple-cert reuses carried profilePrefetch (no (K+1)th listProfilesForCert call)')
+    assertEquals(findCertCallsInCheck, 0, 'import-checking-apple-cert reuses carried identityAvailability appleCertId')
+    assertEquals(fetchCalls.length, 2, 'still only 1 team-wide pagination across the entire K+1 flow')
+    const injected = checkRes.transient.importMatches.find(m => m.identity.sha1 === identities[1].sha1)
+    assertEquals(injected.profiles.map(p => p.uuid).join(','), 'PROF_2', 'prefetched profile injected into chosen identity')
+  }
+  finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+await test("import-checking-apple-cert reuses empty profilePrefetch array → 'apple-no-profiles-linked' without re-fetching", async () => {
+  const deps = makeDeps({
+    carried: {
+      chosenIdentity: IDENTITY_A,
+      importMatches: MATCHES_NO_PROFILES,
+      identityAvailability: { [IDENTITY_A.sha1]: { available: true, appleCertId: 'APPLECERT1' } },
+      profilePrefetch: { [IDENTITY_A.sha1]: [] },
+    },
+  })
+  const res = await runIosEffect('import-checking-apple-cert', iosProgress(), deps)
+  assertEquals(res.next, 'import-no-match-recovery', 'empty prefetched list routes to recovery')
+  assertEquals(res.transient?.noMatchReason, 'apple-no-profiles-linked', 'sets apple-no-profiles-linked')
+  assert(!deps.__calls.some(c => c.name === 'listProfilesForCert'), 'does not re-fetch when profilePrefetch already recorded []')
+  assert(!deps.__calls.some(c => c.name === 'findCertIdBySha1'), 'reuses appleCertId from identityAvailability')
 })
 
 // ─── Summary ─────────────────────────────────────────────────────────────────────

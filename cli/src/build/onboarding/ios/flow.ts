@@ -544,6 +544,10 @@ export interface IosEffectDeps {
      */
     importMatches?: IdentityProfileMatch[]
     importProfiles?: DiscoveredProfile[]
+    /** Per-identity Apple-side availability from `import-validating-all-certs`. */
+    identityAvailability?: Record<string, EnrichedIdentityAvailability>
+    /** Per-identity prefetched Apple profiles from `import-validating-all-certs`. */
+    profilePrefetch?: Record<string, DiscoveredProfile[]>
     /** Resolved cert/profile/team export payloads carried into saving-credentials. */
     certData?: CertificateData
     profileData?: ProfileData
@@ -2855,21 +2859,26 @@ export async function runIosEffect(
       const matches = deps.carried?.importMatches ?? []
 
       try {
-        const certId = await deps.findCertIdBySha1!(chosenIdentity.sha1)
+        const cachedAvailability = deps.carried?.identityAvailability?.[chosenIdentity.sha1]
+        const certId = cachedAvailability?.available && cachedAvailability.appleCertId
+          ? cachedAvailability.appleCertId
+          : await deps.findCertIdBySha1!(chosenIdentity.sha1)
         if (!certId) {
           deps.onLog?.(`⚠ Apple lookup returned no match for "${chosenIdentity.name}".`, 'yellow')
           return { progress, next: 'import-no-match-recovery', transient: { noMatchReason: 'apple-no-cert-match' } }
         }
         deps.onLog?.(`✔ Apple recognizes this certificate (ASC id ${certId.slice(0, 8)}…)`)
 
-        // listProfilesForCert returns RAW AscProfileSummary[] — synthesize each
-        // into a DiscoveredProfile here, exactly as the TUI does inline at
-        // app.tsx:1556–1567 (populating profileBase64 ← profileContent and
-        // certificateSha1s ← [chosenIdentity.sha1], teamId ← chosenIdentity.teamId).
-        // The synthesized list is what gets filtered + injected below, so the
-        // import-pick-profile picker / cert-trust validation see ready profiles.
-        const summaries = await deps.listProfilesForCert!(certId)
-        const synthesized = summaries.map(s => synthesizeProfileFromAscSummary(s, chosenIdentity))
+        // Reuse the profiles already fetched + synthesized by
+        // `import-validating-all-certs` when present in `carried.profilePrefetch`
+        // instead of paginating the team's profiles on Apple a (K+1)th time.
+        // Fall back to `deps.listProfilesForCert` when the prefetch wasn't run
+        // or failed for this identity.
+        const hasPrefetchedProfiles = !!deps.carried?.profilePrefetch
+          && Object.prototype.hasOwnProperty.call(deps.carried.profilePrefetch, chosenIdentity.sha1)
+        const synthesized = hasPrefetchedProfiles
+          ? deps.carried!.profilePrefetch![chosenIdentity.sha1]
+          : (await deps.listProfilesForCert!(certId)).map(s => synthesizeProfileFromAscSummary(s, chosenIdentity))
         if (synthesized.length === 0) {
           deps.onLog?.('ℹ️  Apple has the cert but no profiles linked to it yet.', 'yellow')
           return {
@@ -2881,10 +2890,15 @@ export async function runIosEffect(
 
         // Inject the synthesized Apple-side profiles into the chosen identity's
         // match so the import-pick-profile picker lists them like on-disk profiles
-        // (app.tsx:1568–1571). Immutable update — a fresh matches array.
-        const injectedMatches = matches.map(m => m.identity.sha1 === chosenIdentity.sha1
-          ? { ...m, profiles: [...m.profiles, ...synthesized] }
-          : m)
+        // (app.tsx:1568–1571). Immutable update — a fresh matches array, deduped
+        // by UUID in case prefetched profiles were already injected.
+        const injectedMatches = matches.map((m) => {
+          if (m.identity.sha1 !== chosenIdentity.sha1)
+            return m
+          const existingUuids = new Set(m.profiles.map(p => p.uuid))
+          const newProfiles = synthesized.filter(p => !existingUuids.has(p.uuid))
+          return { ...m, profiles: [...m.profiles, ...newProfiles] }
+        })
 
         const usableHere = filterProfilesForApp(synthesized, appId, dist)
         if (usableHere.length === 0) {

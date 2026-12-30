@@ -3,7 +3,7 @@ import type { FC } from 'react'
 import type { BuildCredentials } from '../../../schemas/build.js'
 import type { BuildOnboardingWorkflowDecision, BuildOnboardingWorkflowEvent, WorkflowDiffTelemetry } from '../analytics.js'
 import type { AscAppLike, GatePath } from '../app-verification.js'
-import type { AscApp, AscDistributionCert } from '../apple-api.js'
+import type { AscApp, AscDistributionCert, ProfileIndexCache } from '../apple-api.js'
 import type { CiSecretEntry, CiSecretSetupAdvice, CiSecretTarget } from '../ci-secrets.js'
 import type { DiffLine } from '../diff-utils.js'
 import type { DiscoveredProfile, IdentityProfileMatch, SigningIdentity } from '../macos-signing.js'
@@ -52,7 +52,7 @@ import { exitAfterOnboardingBeforeExit } from './exit.js'
 import { trackGuidedKeyValidationFailure, trackVerifiedIosKey, verifyIosKeyWithTelemetry } from './ios-credential-action.js'
 import { trackCreatedIosCertificateResult, trackImportedIosCertificateSaveResult, trackIosCertificateCreationThrow, trackIosKeychainExportResult } from './ios-certificate-action.js'
 import { trackCreatedIosProfileResult, trackImportedIosProfileResult } from './ios-profile-action.js'
-import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, listProfilesForCert, revokeCertificate, verifyApiKey } from '../apple-api.js'
+import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, createProfileIndexCache, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, revokeCertificate, verifyApiKey } from '../apple-api.js'
 import { runAscKeyHelper } from '../asc-key/helper.js'
 import { sanitizeBuildLogLines } from '../build-log.js'
 import { detectIosBundleIds } from '../bundle-id-detector.js'
@@ -1063,6 +1063,11 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   // so a re-render between effects doesn't lose it and reads see the freshest
   // value synchronously, exactly like p8ContentRef.
   const iosCarriedRef = useRef<NonNullable<IosEffectDeps['carried']>>({})
+  // Session-level memoized team-wide provisioning profile index (mirrors
+  // certIndexPromise, but held at session scope so import-validating-all-certs
+  // and any follow-up import-checking-apple-cert share a single /profiles sweep).
+  // Cleared on reset, key verification, and profile mutations.
+  const profileIndexCacheRef = useRef<ProfileIndexCache | null>(null)
 
   const addLog = useCallback((text: string, color = 'green') => {
     // Mirror every activity-log line into the support bundle's internal log.
@@ -1458,6 +1463,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // otherwise they'd write stale 'available'/'unavailable' entries into
     // the freshly-emptied prefetch map AFTER the user has already restarted.
     prefetchGenerationRef.current += 1
+    profileIndexCacheRef.current?.clear()
     // Credential outputs
     setCertData(null)
     setProfileData(null)
@@ -2358,6 +2364,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
 
         // ── apple-api (token-adapted) ──
         verifyApiKey: async () => {
+          profileIndexCacheRef.current?.clear()
           const token = await getFreshToken()
           const r = await verifyIosKeyWithTelemetry(
             () => verifyApiKey(token), journeyId, trackAction, () => cancelled,
@@ -2372,6 +2379,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           const token = await getFreshToken()
           const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
           const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+          profileIndexCacheRef.current?.clear()
           return {
             profileId: p.profileId,
             profileName: p.profileName,
@@ -2380,6 +2388,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         },
         deleteProfile: async (profileId) => {
           await deleteProfile(await getFreshToken(), profileId)
+          profileIndexCacheRef.current?.clear()
         },
         // Scoped to the DISTRIBUTION pool — same reasoning as createCertificate's
         // limit recovery: only same-type revocations free a slot.
@@ -2716,7 +2725,10 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
               : {}),
           }
         },
-        listProfilesForCert: async certId => listProfilesForCert(await getFreshToken(), certId),
+        listProfilesForCert: async (certId) => {
+          profileIndexCacheRef.current ??= createProfileIndexCache(() => getFreshToken())
+          return profileIndexCacheRef.current.getForCert(certId)
+        },
         findCertIdBySha1: async sha1 => findCertIdBySha1(await getFreshToken(), sha1),
         ensureBundleId: async (bundleId) => {
           await ensureBundleId(await getFreshToken(), bundleId)
@@ -2725,6 +2737,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           const token = await getFreshToken()
           const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
           const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+          profileIndexCacheRef.current?.clear()
           return {
             profileId: p.profileId,
             profileName: p.profileName,
