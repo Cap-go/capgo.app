@@ -92,6 +92,10 @@ SELECT
     '' AS icon_url
 FROM fx_onboarding;
 
+-- Isolate the fixture on an empty heap page within the rolled-back test
+-- transaction so page occupancy cannot prevent deterministic HOT updates.
+TRUNCATE TABLE public.app_onboarding;
+
 INSERT INTO public.app_onboarding (app_id, queued_refresh_at, refreshed_at)
 SELECT
     app_id,
