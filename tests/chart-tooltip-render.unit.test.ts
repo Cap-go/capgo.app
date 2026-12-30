@@ -142,6 +142,10 @@ describe('chartTooltip hover caching, delegation, and touch leak cleanup', () =>
     createCustomTooltip(makeContext({ dataIndex: 0, caretX: 120, caretY: 50 }), false, true, false, clickHandler)
     const tooltipEl = parent.querySelector<HTMLElement>('.chartjs-tooltip')!
     expect(tooltipEl).toBeTruthy()
+    // Sizing properties (maxWidth/minWidth/maxHeight) must not be animated by `transition: all`
+    // so getBoundingClientRect() never caches intermediate dimensions on resize.
+    expect(tooltipEl.style.transition).not.toContain('all')
+    expect(tooltipEl.style.transition).toContain('opacity')
 
     const replaceSpy = vi.spyOn(tooltipEl, 'replaceChildren')
     const rectSpy = vi.spyOn(tooltipEl, 'getBoundingClientRect')

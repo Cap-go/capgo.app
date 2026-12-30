@@ -516,7 +516,7 @@ function getOrCreateTooltipState(chart: Chart, canvas: HTMLCanvasElement, isDark
     // Default to non-interactive; we'll enable pointer events when needed
     tooltipEl.style.pointerEvents = 'none'
     tooltipEl.style.transform = 'translate(-50%, 0)'
-    tooltipEl.style.transition = 'all .1s ease'
+    tooltipEl.style.transition = 'opacity .1s ease, left .1s ease, top .1s ease, transform .1s ease'
     tooltipEl.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.15), 0 4px 10px rgba(0, 0, 0, 0.1)'
     tooltipEl.style.zIndex = '1000'
     tooltipEl.style.fontSize = '12px'
