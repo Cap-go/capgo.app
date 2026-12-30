@@ -26,7 +26,9 @@ BEGIN
     WHERE id = (payload ->> 'delivery_id')::uuid
       AND webhook_id = (payload ->> 'webhook_id')::uuid
       AND status = 'pending'
-      AND (next_retry_at IS NULL OR next_retry_at <= pg_catalog.now())
+      -- A future timestamp protects an unfinished HTTP claim. After completion
+      -- it only schedules a retry, which cannot run without a queue source.
+      AND (completed_at IS NOT NULL OR next_retry_at IS NULL OR next_retry_at <= pg_catalog.now())
       AND (
         CASE WHEN OLD.headers @> '{"webhook_expiry":true}'::jsonb THEN
           completed_at IS NULL
@@ -36,7 +38,7 @@ BEGIN
                    ELSE false END
         ELSE
           -- A failed final-read enqueue rolls back the claim. The next read
-          -- archives the source without dispatch, so settle only its due work.
+          -- archives the source without dispatch, even for an early fallback.
           OLD.read_ct > 5 AND OLD.message ->> 'function_name' = 'webhook_delivery'
           AND payload ->> 'url' IS NOT NULL
           -- Apply the same claim rule to the removed source and its siblings.

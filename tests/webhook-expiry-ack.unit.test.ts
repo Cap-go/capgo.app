@@ -133,6 +133,31 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     }
   })
 
+  it.each([
+    { live: false, sibling: false, expected: 'failed' },
+    { live: false, sibling: true, expected: 'pending' },
+    { live: true, sibling: false, expected: 'pending' },
+  ])('archives an early fallback with live=$live and sibling=$sibling', async ({ live, sibling, expected }) => {
+    await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
+    await db.query(`INSERT INTO public.webhook_deliveries
+      (id, webhook_id, status, attempt_count, completed_at, next_retry_at)
+      VALUES ($1, $2, 'pending', 1, CASE WHEN $3 THEN NULL ELSE now() END, now() + interval '2 hours')`, [deliveryId, webhookId, live])
+    const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com' }
+    const message = JSON.stringify({ function_name: 'webhook_delivery', payload })
+    await db.query('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, 5)', [message])
+    if (sibling) {
+      await db.query('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, 0)', [
+        JSON.stringify({ function_name: 'webhook_delivery', payload: { ...payload, for_attempt: 2 } }),
+      ])
+    }
+    // A replacement failure rolls back the source deletion on the final read.
+    await db.exec('BEGIN; DELETE FROM pgmq.q_webhook_delivery WHERE read_ct = 5; ROLLBACK')
+    await db.exec('UPDATE pgmq.q_webhook_delivery SET read_ct = 6 WHERE read_ct = 5; DELETE FROM pgmq.q_webhook_delivery WHERE read_ct = 6')
+    const result = await db.query('SELECT status, next_retry_at IS NULL AS cleared FROM public.webhook_deliveries')
+    expect(result.rows).toEqual([{ status: expected, cleared: expected === 'failed' }])
+    await db.exec('DELETE FROM pgmq.q_webhook_delivery')
+  })
+
   it.each([0, 1])('settles a rolled-back fifth claim after %i prior attempts without taking another lease', async (prior) => {
     await db.exec('TRUNCATE public.webhook_deliveries')
     await db.query(`INSERT INTO public.webhook_deliveries
