@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
+import { applyAppOnboardingPatch } from '../utils/appOnboarding.ts'
 import {
   BUILD_TIMEOUT_STATUS,
   calculateBuildRuntimeSeconds,
@@ -16,14 +17,15 @@ import {
 import { emitBuildTransitionEvent } from '../utils/build_tracking.ts'
 import { isoFromBuilderTimestamp } from '../utils/builder_capacity.ts'
 import { getBuilderXcodeVersion } from '../utils/builder_machine.ts'
-import { persistBuilderBuildOutcome } from '../utils/builder_onboarding_checklist.ts'
+import { buildBuilderBuildOutcomePatch, persistBuilderBuildOutcome } from '../utils/builder_onboarding_checklist.ts'
+import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { recordBuildTime } from '../utils/supabase.ts'
 import { limit, orderBy, where } from '../utils/reylo_clauses.ts'
-import { buildRequestsRef } from '../utils/shared_queries/ops.generated.ts'
-import { appsRef } from '../utils/shared_queries/tenancy.generated.ts'
+import { buildRequestsRef, updateBuildRequestsIfStatusBatch } from '../utils/shared_queries/ops.generated.ts'
+import { appsFull } from '../utils/shared_queries/tenancy.generated.ts'
+import { recordBuildTime } from '../utils/supabase.ts'
 import { getEnv } from '../utils/utils.ts'
 import { updateBuildRequestIfStatus as updateBuildRequestIfStatusQuery } from './queries.generated.ts'
 
@@ -42,7 +44,11 @@ interface BuilderStatusResponse {
 const STALE_THRESHOLD_MINUTES = 5
 const ORPHAN_THRESHOLD_HOURS = 1
 const BATCH_LIMIT = 500
+const BUILDER_FETCH_CONCURRENCY = 5
+const BUILDER_FETCH_TIMEOUT_MS = 4_000
+const RECONCILE_DEADLINE_MS = 10_000
 
+const ORPHAN_BUILD_ERROR = 'Build request was never submitted to builder'
 const MISSING_BUILDER_JOB_ERROR = 'Build job no longer exists in builder'
 
 interface StaleBuild {
@@ -92,17 +98,52 @@ function isMissingBuilderJob(status: number, body: string): boolean {
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
-async function cancelTimedOutBuilderJob(builderUrl: string, builderApiKey: string, jobId: string): Promise<Response> {
+type BuilderStatusFetchResult
+  = | { ok: true, data: BuilderStatusResponse }
+    | { ok: false, status: number, errorText: string }
+
+async function fetchBuilderJobStatus(builderUrl: string, builderApiKey: string, jobId: string): Promise<BuilderStatusFetchResult> {
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 5000)
+  const timeoutId = setTimeout(() => controller.abort(), BUILDER_FETCH_TIMEOUT_MS)
   try {
-    return await fetch(`${builderUrl}/jobs/${jobId}/cancel`, {
+    const response = await fetch(`${builderUrl}/jobs/${jobId}`, {
+      method: 'GET',
+      headers: { 'x-api-key': builderApiKey },
+      signal: controller.signal,
+    })
+
+    if (!response.ok) {
+      // Always drain the body: unread responses pin one of the few concurrent
+      // connection slots and Workers cancels them as a stalled deadlock.
+      const errorText = await response.text().catch(() => '')
+      return { ok: false, status: response.status, errorText }
+    }
+
+    const data = await response.json() as BuilderStatusResponse
+    return { ok: true, data }
+  }
+  finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+async function cancelTimedOutBuilderJob(builderUrl: string, builderApiKey: string, jobId: string): Promise<{ ok: true } | { ok: false, status: number, errorText: string }> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), BUILDER_FETCH_TIMEOUT_MS)
+  try {
+    const response = await fetch(`${builderUrl}/jobs/${jobId}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': builderApiKey },
       // The builder logs why the build stopped instead of "cancelled by user".
       body: JSON.stringify({ reason: 'timeout' }),
       signal: controller.signal,
     })
+    if (response.ok) {
+      await response.body?.cancel()
+      return { ok: true }
+    }
+    const errorText = await response.text().catch(() => '')
+    return { ok: false, status: response.status, errorText }
   }
   finally {
     clearTimeout(timeoutId)
@@ -129,7 +170,9 @@ app.post('/', middlewareAPISecret, async (c) => {
 
 async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<ReturnType<typeof getPgClient>>, builderUrl: string, builderApiKey: string) {
   const startTime = Date.now()
+  const deadlineAt = startTime + RECONCILE_DEADLINE_MS
   let reconciled = 0
+  let deferred = 0
   let timedOut = 0
   let orphaned = 0
   let missing = 0
@@ -160,50 +203,102 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
   const orphanBuilds = staleBuilds.filter(b => !b.builder_job_id && new Date(b.created_at).getTime() < orphanCutoff)
   const builderBuilds = staleBuilds.filter(b => !!b.builder_job_id)
 
-  const orphanResults = await Promise.allSettled(
-    orphanBuilds.map(async (build) => {
-      const updatedRows = await updateBuildRequestIfStatus(pg, build.id, build.status, {
-        status: BUILD_TIMEOUT_STATUS,
-        last_error: 'Build request was never submitted to builder',
-        updated_at: new Date().toISOString(),
-      })
-      if (!updatedRows.length)
-        return false
-      if (build.platform === 'ios' || build.platform === 'android')
-        await persistBuilderBuildOutcome(c, { appId: build.app_id, platform: build.platform, status: BUILD_TIMEOUT_STATUS })
-      return true
-    }),
-  )
-
-  for (let i = 0; i < orphanResults.length; i++) {
-    const result = orphanResults[i]
-    if (result.status === 'fulfilled') {
-      if (result.value)
-        orphaned++
-    }
-    else {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to mark orphan build as failed', buildId: orphanBuilds[i].id, error: result.reason })
-      errors++
-    }
-  }
-
   const appTimeouts = new Map<string, { timeoutSeconds: number, timeoutUpdatedAt: string }>()
-  if (builderBuilds.length > 0) {
-    const appIds = [...new Set(builderBuilds.map(build => build.app_id))]
-    let appTimeoutRows: { app_id: string, build_timeout_seconds: bigint, build_timeout_updated_at: string }[]
+  const appOnboarding = new Map<string, unknown>()
+  const relevantAppIds = [...new Set([
+    ...orphanBuilds.map(build => build.app_id),
+    ...builderBuilds.map(build => build.app_id),
+  ])]
+  if (relevantAppIds.length > 0) {
+    let appRows: { app_id: string, build_timeout_seconds: bigint, build_timeout_updated_at: string, onboarding: unknown }[]
     try {
-      appTimeoutRows = await appsRef.extend(where`${appsRef.$app_id} = ANY(${appIds})`).run(pg)
+      appRows = await appsFull.extend(where`${appsFull.$app_id} = ANY(${relevantAppIds})`).run(pg)
     }
     catch (appTimeoutError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to query app build timeouts', error: appTimeoutError instanceof Error ? appTimeoutError.message : String(appTimeoutError) })
       return c.json(BRES)
     }
 
-    for (const app of appTimeoutRows) {
+    for (const app of appRows) {
       appTimeouts.set(app.app_id, {
         timeoutSeconds: Number(app.build_timeout_seconds),
         timeoutUpdatedAt: app.build_timeout_updated_at,
       })
+      appOnboarding.set(app.app_id, app.onboarding)
+    }
+  }
+
+  // Pre-filter against the batch-loaded onboarding snapshot so apps outside
+  // active v4 builder onboarding skip the primary `apps FOR UPDATE` transaction.
+  async function persistBuilderBuildOutcomeIfNeeded(appId: string, platform: 'ios' | 'android', status: string) {
+    const onboarding = appOnboarding.get(appId)
+    if (buildBuilderBuildOutcomePatch(onboarding, [{ platform, status }]) === null)
+      return
+    const persisted = await persistBuilderBuildOutcome(c, { appId, platform, status })
+    if (persisted) {
+      const latest = appOnboarding.get(appId)
+      const appliedPatch = buildBuilderBuildOutcomePatch(latest, [{ platform, status }])
+      if (appliedPatch)
+        appOnboarding.set(appId, applyAppOnboardingPatch(latest, appliedPatch))
+    }
+  }
+
+  if (orphanBuilds.length > 0) {
+    // Sort by primary key before batching for deterministic row-lock ordering.
+    const sortedOrphans = [...orphanBuilds].sort((a, b) => a.id.localeCompare(b.id))
+    let updatedIds: Set<string> | null = null
+    try {
+      const updatedRows = await updateBuildRequestsIfStatusBatch.run(pg, {
+        ids: sortedOrphans.map(build => build.id),
+        previousStatuses: sortedOrphans.map(build => build.status),
+        status: BUILD_TIMEOUT_STATUS,
+        lastError: ORPHAN_BUILD_ERROR,
+        updatedAt: new Date().toISOString(),
+      })
+      updatedIds = new Set(updatedRows.map(row => row.id))
+      orphaned += updatedIds.size
+    }
+    catch (orphanError) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'Failed to mark orphan build as failed',
+        count: orphanBuilds.length,
+        error: orphanError instanceof Error ? orphanError.message : String(orphanError),
+      })
+      errors += orphanBuilds.length
+    }
+
+    if (updatedIds && updatedIds.size > 0) {
+      const onboardingUpdates = new Map<string, { appId: string, platform: 'ios' | 'android' }>()
+      for (const build of sortedOrphans) {
+        if (!updatedIds.has(build.id))
+          continue
+        if (build.platform !== 'ios' && build.platform !== 'android')
+          continue
+        const key = `${build.app_id}:${build.platform}`
+        if (onboardingUpdates.has(key))
+          continue
+        if (buildBuilderBuildOutcomePatch(appOnboarding.get(build.app_id), [{ platform: build.platform, status: BUILD_TIMEOUT_STATUS }]) !== null)
+          onboardingUpdates.set(key, { appId: build.app_id, platform: build.platform })
+      }
+
+      if (onboardingUpdates.size > 0) {
+        await mapWithConcurrency([...onboardingUpdates.values()], BUILDER_FETCH_CONCURRENCY, async ({ appId, platform }) => {
+          try {
+            await persistBuilderBuildOutcomeIfNeeded(appId, platform, BUILD_TIMEOUT_STATUS)
+          }
+          catch (error) {
+            cloudlogErr({
+              requestId: c.get('requestId'),
+              message: 'Failed to persist orphan build onboarding outcome',
+              appId,
+              platform,
+              error: error instanceof Error ? error.message : String(error),
+            })
+            errors++
+          }
+        })
+      }
     }
   }
 
@@ -220,168 +315,172 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
       return
     missing++
     if (build.platform === 'ios' || build.platform === 'android')
-      await persistBuilderBuildOutcome(c, { appId: build.app_id, platform: build.platform, status: BUILD_TIMEOUT_STATUS })
+      await persistBuilderBuildOutcomeIfNeeded(build.app_id, build.platform, BUILD_TIMEOUT_STATUS)
   }
 
-  const builderResults = await Promise.allSettled(
-    builderBuilds.map(async (build) => {
-      const response = await fetch(`${builderUrl}/jobs/${build.builder_job_id}`, {
-        method: 'GET',
-        headers: { 'x-api-key': builderApiKey },
-      })
+  async function reconcileOneBuilderBuild(build: StaleBuild) {
+    const fetchResult = await fetchBuilderJobStatus(builderUrl, builderApiKey, build.builder_job_id!)
 
-      if (!response.ok) {
-        // Always drain the body: unread responses pin one of the few concurrent
-        // connection slots and Workers cancels them as a stalled deadlock.
-        const errorText = await response.text().catch(() => '')
-        if (isMissingBuilderJob(response.status, errorText) && new Date(build.created_at).getTime() < orphanCutoff)
-          return await markMissingBuilderJobFailed(build)
-        throw new Error(`Builder status fetch failed: ${response.status} ${errorText.slice(0, 200)}`.trim())
-      }
+    if (!fetchResult.ok) {
+      if (isMissingBuilderJob(fetchResult.status, fetchResult.errorText) && new Date(build.created_at).getTime() < orphanCutoff)
+        return await markMissingBuilderJobFailed(build)
+      throw new Error(`Builder status fetch failed: ${fetchResult.status} ${fetchResult.errorText.slice(0, 200)}`.trim())
+    }
 
-      const builderJob = await response.json() as BuilderStatusResponse
-      const jobStatus = builderJob.job.status
-      const appTimeout = appTimeouts.get(build.app_id)
-      const timeoutSeconds = normalizeBuildTimeoutSeconds(appTimeout?.timeoutSeconds)
-      const runtimeSeconds = calculateBuildRuntimeSeconds(builderJob.job.started_at, builderJob.job.completed_at)
-      const runnerWaitSeconds = calculateRunnerWaitSeconds(builderJob.job.runner_wait_ms)
-      const buildTimedOut = shouldApplyBuildTimeout(
-        builderJob.job.started_at,
-        builderJob.job.completed_at,
-        jobStatus,
-        timeoutSeconds,
-        appTimeout?.timeoutUpdatedAt,
-      )
-      const timeoutCompletedAt = buildTimedOut && typeof builderJob.job.started_at === 'number'
-        ? calculateTimeoutCompletedAt(builderJob.job.started_at, timeoutSeconds)
-        : null
-      let timeoutApplied = false
+    const builderJob = fetchResult.data
+    const jobStatus = builderJob.job.status
+    const appTimeout = appTimeouts.get(build.app_id)
+    const timeoutSeconds = normalizeBuildTimeoutSeconds(appTimeout?.timeoutSeconds)
+    const runtimeSeconds = calculateBuildRuntimeSeconds(builderJob.job.started_at, builderJob.job.completed_at)
+    const runnerWaitSeconds = calculateRunnerWaitSeconds(builderJob.job.runner_wait_ms)
+    const buildTimedOut = shouldApplyBuildTimeout(
+      builderJob.job.started_at,
+      builderJob.job.completed_at,
+      jobStatus,
+      timeoutSeconds,
+      appTimeout?.timeoutUpdatedAt,
+    )
+    const timeoutCompletedAt = buildTimedOut && typeof builderJob.job.started_at === 'number'
+      ? calculateTimeoutCompletedAt(builderJob.job.started_at, timeoutSeconds)
+      : null
+    let timeoutApplied = false
 
-      if (buildTimedOut && builderJob.job.completed_at) {
-        timeoutApplied = true
-      }
-      else if (buildTimedOut) {
-        try {
-          const cancelResponse = await cancelTimedOutBuilderJob(builderUrl, builderApiKey, build.builder_job_id!)
-          if (cancelResponse.ok) {
-            await cancelResponse.body?.cancel()
-            timeoutApplied = true
-          }
-          else {
-            const errorText = await cancelResponse.text()
-            cloudlogErr({
-              requestId: c.get('requestId'),
-              message: 'Failed to cancel timed out build in builder',
-              buildId: build.id,
-              jobId: build.builder_job_id,
-              status: cancelResponse.status,
-              error: errorText,
-            })
-          }
+    if (buildTimedOut && builderJob.job.completed_at) {
+      timeoutApplied = true
+    }
+    else if (buildTimedOut) {
+      try {
+        const cancelResult = await cancelTimedOutBuilderJob(builderUrl, builderApiKey, build.builder_job_id!)
+        if (cancelResult.ok) {
+          timeoutApplied = true
         }
-        catch (error) {
+        else {
           cloudlogErr({
             requestId: c.get('requestId'),
             message: 'Failed to cancel timed out build in builder',
             buildId: build.id,
             jobId: build.builder_job_id,
-            error: String(error),
+            status: cancelResult.status,
+            error: cancelResult.errorText,
           })
         }
       }
-
-      const effectiveStatus = timeoutApplied ? BUILD_TIMEOUT_STATUS : jobStatus
-      const effectiveError = timeoutApplied ? formatBuildTimeoutError(timeoutSeconds) : builderJob.job.error || null
-      const effectiveCompletedAt = timeoutApplied ? timeoutCompletedAt : builderJob.job.completed_at
-      const effectiveBuildTimeSeconds = runtimeSeconds === null
-        ? null
-        : timeoutApplied
-          ? capBuildRuntimeSeconds(runtimeSeconds, timeoutSeconds)
-          : runtimeSeconds
-
-      if (timeoutApplied)
-        timedOut++
-
-      const previousStatus = build.status
-
-      // Optimistic concurrency-control (CAS) guard: `WHERE status = previousStatus`
-      // ensures only one writer wins when the cron races with a CLI/dashboard
-      // poller on the same row. `RETURNING id` lets us detect whether this
-      // writer actually advanced the row; if `updatedRows` is empty, another
-      // writer already moved the status and has emitted the transition — skip
-      // emission here. The cron's per-build loop is inside Promise.allSettled,
-      // so a lost race must NOT throw: we just skip the event and continue.
-      const updatedRows = await updateBuildRequestIfStatus(pg, build.id, previousStatus, {
-        status: effectiveStatus,
-        last_error: effectiveError,
-        runner_wait_seconds: runnerWaitSeconds,
-        started_at: isoFromBuilderTimestamp(builderJob.job.started_at) ?? undefined,
-        completed_at: isoFromBuilderTimestamp(effectiveCompletedAt) ?? undefined,
-        xcode_version: getBuilderXcodeVersion(builderJob.machine) ?? undefined,
-        updated_at: new Date().toISOString(),
-      })
-
-      const transitionApplied = updatedRows.length > 0
-
-      if (transitionApplied && (build.platform === 'ios' || build.platform === 'android'))
-        await persistBuilderBuildOutcome(c, { appId: build.app_id, platform: build.platform, status: effectiveStatus })
-
-      // recordBuildTime stays unconditional on terminal status: it's idempotent
-      // at the DB layer, and skipping it on the CAS-lost branch would let
-      // billing miss a build (worse than the rare duplicate).
-      if (
-        (isTerminalBuildStatus(effectiveStatus) || timeoutApplied)
-        && builderJob.job.started_at
-        && effectiveCompletedAt
-        && effectiveBuildTimeSeconds !== null
-      ) {
-        if (build.platform !== 'ios' && build.platform !== 'android') {
-          cloudlogErr({ requestId: c.get('requestId'), message: 'Unexpected platform, skipping recordBuildTime', buildId: build.id, platform: build.platform })
-        }
-        else {
-          await recordBuildTime(
-            c,
-            build.owner_org,
-            build.requested_by,
-            build.builder_job_id!,
-            build.platform,
-            effectiveBuildTimeSeconds,
-            effectiveCompletedAt,
-            build.app_id,
-          )
-        }
-      }
-
-      if (transitionApplied) {
-        await emitBuildTransitionEvent(c, {
-          jobId: build.builder_job_id!,
-          previousStatus,
-          effectiveStatus,
-          timeoutApplied,
-          effectiveError,
-          effectiveBuildTimeSeconds,
-          build: {
-            app_id: build.app_id,
-            platform: build.platform,
-            build_mode: build.build_mode,
-            owner_org: build.owner_org,
-            requested_by: build.requested_by,
-          },
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Failed to cancel timed out build in builder',
+          buildId: build.id,
+          jobId: build.builder_job_id,
+          error: String(error),
         })
       }
-      // else: another writer (start.ts/status.ts, or another cron tick) already
-      // advanced this row and emitted — skip to avoid double-firing.
-    }),
-  )
+    }
 
-  for (let i = 0; i < builderResults.length; i++) {
-    if (builderResults[i].status === 'fulfilled') {
-      reconciled++
+    const effectiveStatus = timeoutApplied ? BUILD_TIMEOUT_STATUS : jobStatus
+    const effectiveError = timeoutApplied ? formatBuildTimeoutError(timeoutSeconds) : builderJob.job.error || null
+    const effectiveCompletedAt = timeoutApplied ? timeoutCompletedAt : builderJob.job.completed_at
+    const effectiveBuildTimeSeconds = runtimeSeconds === null
+      ? null
+      : timeoutApplied
+        ? capBuildRuntimeSeconds(runtimeSeconds, timeoutSeconds)
+        : runtimeSeconds
+
+    if (timeoutApplied)
+      timedOut++
+
+    const previousStatus = build.status
+
+    // Optimistic concurrency-control (CAS) guard: `WHERE status = previousStatus`
+    // ensures only one writer wins when the cron races with a CLI/dashboard
+    // poller on the same row. `RETURNING id` lets us detect whether this
+    // writer actually advanced the row; if `updatedRows` is empty, another
+    // writer already moved the status and has emitted the transition — skip
+    // emission here. A lost race must NOT throw: we just skip the event and continue.
+    const updatedRows = await updateBuildRequestIfStatus(pg, build.id, previousStatus, {
+      status: effectiveStatus,
+      last_error: effectiveError,
+      runner_wait_seconds: runnerWaitSeconds,
+      started_at: isoFromBuilderTimestamp(builderJob.job.started_at) ?? undefined,
+      completed_at: isoFromBuilderTimestamp(effectiveCompletedAt) ?? undefined,
+      xcode_version: getBuilderXcodeVersion(builderJob.machine) ?? undefined,
+      updated_at: new Date().toISOString(),
+    })
+
+    const transitionApplied = updatedRows.length > 0
+
+    if (transitionApplied && (build.platform === 'ios' || build.platform === 'android'))
+      await persistBuilderBuildOutcomeIfNeeded(build.app_id, build.platform, effectiveStatus)
+
+    // recordBuildTime stays unconditional on terminal status: it's idempotent
+    // at the DB layer, and skipping it on the CAS-lost branch would let
+    // billing miss a build (worse than the rare duplicate).
+    if (
+      (isTerminalBuildStatus(effectiveStatus) || timeoutApplied)
+      && builderJob.job.started_at
+      && effectiveCompletedAt
+      && effectiveBuildTimeSeconds !== null
+    ) {
+      if (build.platform !== 'ios' && build.platform !== 'android') {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'Unexpected platform, skipping recordBuildTime', buildId: build.id, platform: build.platform })
+      }
+      else {
+        await recordBuildTime(
+          c,
+          build.owner_org,
+          build.requested_by,
+          build.builder_job_id!,
+          build.platform,
+          effectiveBuildTimeSeconds,
+          effectiveCompletedAt,
+          build.app_id,
+        )
+      }
     }
-    else {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Error reconciling build', buildId: builderBuilds[i].id, jobId: builderBuilds[i].builder_job_id, error: String((builderResults[i] as PromiseRejectedResult).reason) })
-      errors++
+
+    if (transitionApplied) {
+      await emitBuildTransitionEvent(c, {
+        jobId: build.builder_job_id!,
+        previousStatus,
+        effectiveStatus,
+        timeoutApplied,
+        effectiveError,
+        effectiveBuildTimeSeconds,
+        build: {
+          app_id: build.app_id,
+          platform: build.platform,
+          build_mode: build.build_mode,
+          owner_org: build.owner_org,
+          requested_by: build.requested_by,
+        },
+      })
     }
+    // else: another writer (start.ts/status.ts, or another cron tick) already
+    // advanced this row and emitted — skip to avoid double-firing.
+  }
+
+  if (builderBuilds.length > 0) {
+    let nextBuilderIndex = 0
+    const workerCount = Math.min(BUILDER_FETCH_CONCURRENCY, builderBuilds.length)
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextBuilderIndex < builderBuilds.length && Date.now() < deadlineAt) {
+        const build = builderBuilds[nextBuilderIndex++]!
+        try {
+          await reconcileOneBuilderBuild(build)
+          reconciled++
+        }
+        catch (error) {
+          cloudlogErr({
+            requestId: c.get('requestId'),
+            message: 'Error reconciling build',
+            buildId: build.id,
+            jobId: build.builder_job_id,
+            error: String(error),
+          })
+          errors++
+        }
+      }
+    }))
+    deferred = builderBuilds.length - nextBuilderIndex
   }
 
   cloudlog({
@@ -390,6 +489,7 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
     duration_ms: Date.now() - startTime,
     total: staleBuilds.length,
     reconciled,
+    deferred,
     timed_out: timedOut,
     orphaned,
     missing,

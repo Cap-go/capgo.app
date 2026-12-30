@@ -208,6 +208,30 @@ export declare namespace setLocalConfig {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "value"; decode(value: string): string }] } }
 }
 
+export const updateBuildRequestsIfStatusBatch = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.build_requests AS br\nSET\n  status = :status,\n  last_error = :lastError,\n  updated_at = :updatedAt::timestamptz\nFROM ROWS FROM (\n  pg_catalog.unnest(:ids::uuid[]),\n  pg_catalog.unnest(:previousStatuses::text[])\n) AS target(id, previous_status)\nWHERE br.id = target.id\n  AND br.status = target.previous_status\nRETURNING br.id\n",
+  params: ["status","lastError","updatedAt","ids","previousStatuses"],
+  cardinality: "many",
+  text: "UPDATE public.build_requests AS br\nSET\n  status = $1,\n  last_error = $2,\n  updated_at = $3::timestamptz\nFROM ROWS FROM (\n  pg_catalog.unnest($4::uuid[]),\n  pg_catalog.unnest($5::text[])\n) AS target(id, previous_status)\nWHERE br.id = target.id\n  AND br.status = target.previous_status\nRETURNING br.id",
+  order: ["status","lastError","updatedAt","ids","previousStatuses"],
+  marks: [[50,52],[69,71],[88,90],[141,143],[174,176]],
+  inputs: {"status":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"lastError":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"updatedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"ids":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"previousStatuses":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/utils/shared_queries/ops/update_build_requests_if_status_batch.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateBuildRequestsIfStatusBatch.Params, updateBuildRequestsIfStatusBatch.Row, "many", "postgres", updateBuildRequestsIfStatusBatch.QueryError> & QueryColumns<updateBuildRequestsIfStatusBatch.Row> & {
+  readonly source: string;
+  readonly "~standard": updateBuildRequestsIfStatusBatch.StandardQuery;
+};
+export declare namespace updateBuildRequestsIfStatusBatch {
+  type Params = { status: string; lastError?: string | null; updatedAt: string; ids: string[]; previousStatuses: string[] };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
 export const webhooksFull = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.webhooks\n",
   params: [],
