@@ -200,7 +200,7 @@ SELECT
 FROM fx;
 
 -- =============================================================================
--- 3. orgs: INSERT, ignored UPDATEs, audited UPDATE (incl. onboarding)
+-- 3. orgs: INSERT, ignored updates, audited UPDATE (incl. onboarding)
 -- =============================================================================
 SELECT
     is(
@@ -254,7 +254,7 @@ SELECT
             WHERE a.table_name = 'orgs' AND a.operation = 'UPDATE'
         ),
         0,
-        'orgs ignored-column and no-op UPDATEs create zero audit log rows'
+        'orgs ignored-column and no-op updates create zero audit log rows'
     );
 
 UPDATE public.orgs AS o
@@ -279,7 +279,7 @@ SELECT
     );
 
 -- =============================================================================
--- 4. apps: INSERT, ignored UPDATEs, audited UPDATE
+-- 4. apps: INSERT, ignored updates, audited UPDATE
 -- =============================================================================
 INSERT INTO public.apps (app_id, name, icon_url, owner_org, user_id)
 SELECT
@@ -331,7 +331,7 @@ SELECT
             WHERE a.table_name = 'apps' AND a.operation = 'UPDATE'
         ),
         0,
-        'apps ignored-column and no-op UPDATEs create zero audit rows'
+        'apps ignored-column and no-op updates create zero audit rows'
     );
 
 UPDATE fx
@@ -393,7 +393,7 @@ SELECT
     );
 
 -- =============================================================================
--- 5. app_versions: INSERT, ignored UPDATEs, audited UPDATEs, DELETE
+-- 5. app_versions: INSERT, ignored updates, audited updates, DELETE
 -- =============================================================================
 WITH ins AS (
     INSERT INTO
@@ -799,7 +799,7 @@ SELECT
             WHERE a.table_name = 'channels' AND a.operation = 'UPDATE'
         ),
         0,
-        'channels updated_at-only and no-op UPDATEs create zero audit rows'
+        'channels updated_at-only and no-op updates create zero audit rows'
     );
 
 UPDATE public.channels AS ch
@@ -923,7 +923,7 @@ SELECT
             WHERE a.table_name = 'org_users' AND a.operation = 'UPDATE'
         ),
         0,
-        'org_users updated_at-only and no-op UPDATEs create zero audit rows'
+        'org_users updated_at-only and no-op updates create zero audit rows'
     );
 
 UPDATE public.org_users AS ou
