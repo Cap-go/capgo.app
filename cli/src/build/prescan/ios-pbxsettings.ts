@@ -125,8 +125,11 @@ function parseScalarSettings(settingsText: string): Record<string, string> {
     if (!value || value.startsWith('(') || value.startsWith('{'))
       return
     // Strip a single pair of surrounding double quotes.
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
+    const isQuoted = value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+    if (isQuoted)
       value = value.slice(1, -1)
+    else if (value.includes('\n'))
+      return
     out[key] = value
   }
 
@@ -142,6 +145,20 @@ function parseScalarSettings(settingsText: string): Record<string, string> {
       else if (ch === 34 /* '"' */) {
         inQuote = false
       }
+      else if (ch === 10 /* '\n' */ && braceDepth === 0 && parenDepth === 0) {
+        // Recover at EOL from an unterminated quote so subsequent settings parse cleanly.
+        inQuote = false
+        escaped = false
+        entryStart = i + 1
+      }
+      continue
+    }
+
+    if (ch === 10 /* '\n' */ && braceDepth === 0 && parenDepth === 0) {
+      // Top-level scalar settings terminate with `;`; a bare line break means
+      // the previous line was incomplete/missing `;`, so resync here instead of
+      // merging two lines into one corrupt value.
+      entryStart = i + 1
       continue
     }
 
@@ -158,6 +175,8 @@ function parseScalarSettings(settingsText: string): Record<string, string> {
         const eol = settingsText.indexOf('\n', i + 2)
         if (eol === -1)
           break
+        if (braceDepth === 0 && parenDepth === 0)
+          entryStart = eol + 1
         i = eol
         continue
       }

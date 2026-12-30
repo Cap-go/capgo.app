@@ -220,32 +220,19 @@ function isEscapedAt(text: string, index: number, minPos: number): boolean {
 
 /**
  * Single-pass O(N) brace matcher from `start` to `text.length`, respecting
- * double-quoted strings and `/* ... *\/` / `// ...` comments. Invoked lazily
- * only when an unclosed `{` is encountered, keeping malformed inputs with
- * repeated unclosed objects strictly O(N) instead of O(N^2).
+ * single-line double-quoted strings and `/* ... *\/` / `// ...` comments.
+ * Invoked lazily only when an unclosed `{` is encountered, keeping malformed
+ * inputs with repeated unclosed objects linear while preventing an unterminated
+ * quote on one line from swallowing subsequent valid objects.
  */
 function buildBraceMatchMap(text: string, start: number): Map<number, number> {
   const matches = new Map<number, number>()
   const stack: number[] = []
-  let inDoubleQuote = false
-  let escaped = false
   const len = text.length
+  let noQuoteLineEnd = -1
 
   for (let i = start; i < len; i++) {
     const ch = text.charCodeAt(i)
-    if (inDoubleQuote) {
-      if (escaped) {
-        escaped = false
-      }
-      else if (ch === 92 /* '\\' */) {
-        escaped = true
-      }
-      else if (ch === 34 /* '"' */) {
-        inDoubleQuote = false
-      }
-      continue
-    }
-
     if (ch === 47 /* '/' */ && i + 1 < len) {
       const next = text.charCodeAt(i + 1)
       if (next === 42 /* '*' */) {
@@ -265,7 +252,33 @@ function buildBraceMatchMap(text: string, start: number): Map<number, number> {
     }
 
     if (ch === 34 /* '"' */) {
-      inDoubleQuote = true
+      if (i >= noQuoteLineEnd) {
+        // Only consume a quoted string when it closes before EOL so an
+        // unterminated quote cannot hide every later object in the file.
+        let j = i + 1
+        let escaped = false
+        let closed = -1
+        while (j < len) {
+          const c = text.charCodeAt(j)
+          if (c === 10 /* '\n' */)
+            break
+          if (escaped) {
+            escaped = false
+          }
+          else if (c === 92 /* '\\' */) {
+            escaped = true
+          }
+          else if (c === 34 /* '"' */) {
+            closed = j
+            break
+          }
+          j++
+        }
+        if (closed !== -1)
+          i = closed
+        else
+          noQuoteLineEnd = j
+      }
     }
     else if (ch === 123 /* '{' */) {
       stack.push(i)
@@ -280,41 +293,123 @@ function buildBraceMatchMap(text: string, start: number): Map<number, number> {
   return matches
 }
 
-/** Walk backwards from `from` (bounded by `minPos`) to find the enclosing `{`.
- * Returns `-2` on a clean miss (no unclosed `{` exists in `[minPos, from]`),
- * or `-1` when aborted by an unmatched quote or comment boundary. */
-function findEnclosingOpenBrace(text: string, from: number, minPos: number): number {
-  let depth = 0
-  for (let i = from; i >= minPos; i--) {
-    const ch = text.charCodeAt(i)
-    // Skip /* ... */ comments backwards
-    if (ch === 47 /* '/' */ && i - 1 >= minPos && text.charCodeAt(i - 1) === 42 /* '*' */) {
-      const openComment = text.lastIndexOf('/*', i - 2)
-      if (openComment < minPos)
-        return -1
-      i = openComment
-      continue
-    }
-    // Skip "..." quoted strings backwards
-    if (ch === 34 /* '"' */ && !isEscapedAt(text, i, minPos)) {
-      let j = i - 1
-      while (j >= minPos) {
-        if (text.charCodeAt(j) === 34 /* '"' */ && !isEscapedAt(text, j, minPos))
-          break
-        j--
+/**
+ * Find the index of the first `//` line comment in `text[lineStart..lineEnd]`
+ * (inclusive) that is outside double-quoted strings and inline `/* ... *\/`
+ * comments. Returns -1 when no line comment begins in that range.
+ */
+function findLineCommentStart(text: string, lineStart: number, lineEnd: number): number {
+  let inQuote = false
+  let escaped = false
+  let inBlockComment = false
+
+  for (let k = lineStart; k <= lineEnd; k++) {
+    const ch = text.charCodeAt(k)
+    if (inBlockComment) {
+      if (ch === 42 /* '*' */ && k + 1 <= lineEnd && text.charCodeAt(k + 1) === 47 /* '/' */) {
+        inBlockComment = false
+        k++
       }
-      if (j < minPos)
-        return -1
-      i = j
       continue
     }
-    if (ch === 125 /* '}' */) {
-      depth++
+    if (inQuote) {
+      if (escaped) {
+        escaped = false
+      }
+      else if (ch === 92 /* '\\' */) {
+        escaped = true
+      }
+      else if (ch === 34 /* '"' */) {
+        inQuote = false
+      }
+      continue
     }
-    else if (ch === 123 /* '{' */) {
-      if (depth === 0)
-        return i
-      depth--
+    if (ch === 34 /* '"' */) {
+      inQuote = true
+    }
+    else if (ch === 47 /* '/' */ && k + 1 <= lineEnd) {
+      const next = text.charCodeAt(k + 1)
+      if (next === 47 /* '/' */)
+        return k
+      if (next === 42 /* '*' */) {
+        inBlockComment = true
+        k++
+      }
+    }
+  }
+  return -1
+}
+
+/** Walk backwards from `from` (bounded by `minPos`) to find the enclosing `{`.
+ * Ignores `/* ... *\/` comments, `// ...` line comments, and `"..."` strings.
+ * Returns `-2` on a clean miss (no unclosed `{` exists in `[minPos, from]`),
+ * `-3` when `from` itself is inside a `//` line comment, or `-1` when aborted
+ * by an unmatched quote or block-comment boundary. */
+function findEnclosingOpenBrace(
+  text: string,
+  from: number,
+  minPos: number,
+  cachedPos = -1,
+  cachedResult = -2,
+): number {
+  let depth = 0
+  let i = from
+
+  while (i >= minPos) {
+    if (i === cachedPos && depth === 0)
+      return cachedResult
+    if (text.charCodeAt(i) === 10 /* '\n' */) {
+      i--
+      continue
+    }
+
+    const prevNl = text.lastIndexOf('\n', i)
+    const lineStart = prevNl < minPos ? minPos : prevNl + 1
+    const lineComment = findLineCommentStart(text, lineStart, i)
+    if (lineComment !== -1) {
+      if (i === from)
+        return -3
+      i = lineComment - 1
+    }
+
+    while (i >= lineStart) {
+      if (i === cachedPos && depth === 0)
+        return cachedResult
+      const ch = text.charCodeAt(i)
+      // Skip /* ... */ comments backwards
+      if (ch === 47 /* '/' */ && i - 1 >= minPos && text.charCodeAt(i - 1) === 42 /* '*' */) {
+        const openComment = text.lastIndexOf('/*', i - 2)
+        if (openComment < minPos)
+          return -1
+        i = openComment - 1
+        if (i < lineStart)
+          break
+        continue
+      }
+      // Skip "..." quoted strings backwards
+      if (ch === 34 /* '"' */ && !isEscapedAt(text, i, minPos)) {
+        let j = i - 1
+        while (j >= minPos) {
+          if (text.charCodeAt(j) === 34 /* '"' */ && !isEscapedAt(text, j, minPos))
+            break
+          j--
+        }
+        if (j < minPos)
+          return -1
+        i = j - 1
+        if (i < lineStart)
+          break
+        continue
+      }
+      if (ch === 125 /* '}' */) {
+        depth++
+      }
+      else if (ch === 123 /* '{' */) {
+        if (depth === 0)
+          return i
+        depth--
+      }
+      i--
     }
   }
   return -2
@@ -359,6 +454,8 @@ export function findPbxObjectsByIsa(text: string, isa: string): PbxObjectBlock[]
   const len = text.length
   let searchFrom = 0
   let lastEnd = 0
+  let failedScanPos = -1
+  let failedScanResult = -2
   let braceMatches: Map<number, number> | null = null
   let braceMatchesStart = 0
 
@@ -406,16 +503,24 @@ export function findPbxObjectsByIsa(text: string, isa: string): PbxObjectBlock[]
       }
     }
 
-    const openBrace = findEnclosingOpenBrace(text, isaStart - 1, lastEnd)
+    const openBrace = findEnclosingOpenBrace(text, isaStart - 1, lastEnd, failedScanPos, failedScanResult)
     if (openBrace < 0) {
-      if (openBrace === -2)
+      if (openBrace === -2) {
         lastEnd = isaStart
+        failedScanPos = -1
+      }
+      else if (openBrace === -1) {
+        failedScanPos = isaStart - 1
+        failedScanResult = -1
+      }
       searchFrom = idx + isa.length
       continue
     }
 
     const id = parseObjectIdBeforeBrace(text, openBrace, lastEnd)
     if (!id) {
+      failedScanPos = isaStart - 1
+      failedScanResult = openBrace
       searchFrom = idx + isa.length
       continue
     }
@@ -432,12 +537,15 @@ export function findPbxObjectsByIsa(text: string, isa: string): PbxObjectBlock[]
       }
     }
     if (closeBrace === -1) {
+      failedScanPos = isaStart - 1
+      failedScanResult = openBrace
       searchFrom = idx + isa.length
       continue
     }
 
     out.push({ id, body: text.slice(openBrace + 1, closeBrace) })
     lastEnd = closeBrace + 1
+    failedScanPos = -1
     searchFrom = closeBrace + 1
   }
 

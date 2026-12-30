@@ -520,4 +520,85 @@ t('findSignableTargets stays linear on repeated unclosed objects and still recov
   assert.ok(elapsedMs < 500, `Expected linear scan (<500ms), got ${elapsedMs.toFixed(1)}ms`)
 })
 
+t('findSignableTargets ignores // line comments containing braces or quotes before isa', () => {
+  const withLineComments = `// !$*UTF8*$!
+{
+  objects = {
+    AA01 /* App */ = {
+      // settings {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL01;
+      name = App;
+      productType = "com.apple.product-type.application";
+    };
+    AA02 /* ShareExt */ = {
+      // 5" screen
+      URL = "https://example.com"; // trailing { and " and */
+      // isa = PBXNativeTarget;
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL02;
+      name = ShareExt;
+      productType = "com.apple.product-type.app-extension";
+    };
+    LL01 = { isa = XCConfigurationList; buildConfigurations = ( CC01 ); };
+    LL02 = { isa = XCConfigurationList; buildConfigurations = ( CC02 ); };
+    CC01 = {
+      // config { "
+      isa = XCBuildConfiguration;
+      buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.app"; };
+      name = Release;
+    };
+    CC02 = {
+      isa = XCBuildConfiguration;
+      buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.app.share"; };
+      name = Release;
+    };
+  };
+}`
+  const targets = findSignableTargets(withLineComments)
+  assert.deepEqual(targets.map(x => [x.name, x.bundleId]), [
+    ['App', 'com.example.app'],
+    ['ShareExt', 'com.example.app.share'],
+  ])
+})
+
+t('findSignableTargets recovers later configs when an earlier config has an unterminated quote', () => {
+  const unterminated = `// !$*UTF8*$!
+{
+  objects = {
+    AA01 /* App */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL01;
+      name = App;
+      productType = "com.apple.product-type.application";
+    };
+    LL01 = { isa = XCConfigurationList; buildConfigurations = ( CC01, CC02, CC03 ); };
+    CC01 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        BAD = "oops;
+      };
+      name = Debug;
+    };
+    CC02 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = "com.example.recovered";
+      };
+      name = Release;
+    };
+    CC03 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = "com.example.staging";
+      };
+      name = Staging;
+    };
+  };
+}`
+  const targets = findSignableTargets(unterminated)
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0].bundleId, 'com.example.recovered')
+})
+
 process.stdout.write('OK\n')
