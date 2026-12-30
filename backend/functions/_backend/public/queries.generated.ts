@@ -1202,6 +1202,7 @@ export const getUserProfileById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at\nFROM public.users\nWHERE id = :userId\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at\nFROM public.users\nWHERE id = $1",
   order: ["userId"],
   marks: [[196,198]],

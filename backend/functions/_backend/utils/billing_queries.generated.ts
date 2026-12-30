@@ -183,6 +183,7 @@ export const checkEmailNotDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.is_not_deleted(email_check => :emailHash::varchar) AS not_deleted\n",
   params: ["emailHash"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.is_not_deleted(email_check => $1::varchar) AS not_deleted",
   order: ["emailHash"],
   marks: [[44,46]],
@@ -199,7 +200,7 @@ export const checkEmailNotDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace checkEmailNotDeleted {
   type Params = { emailHash: string };
-  type Row = { not_deleted: boolean | null };
+  type Row = { not_deleted: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "not_deleted"; decode(value: string): boolean }] } }
 }
@@ -1271,6 +1272,7 @@ export const getUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT email, onboarding\nFROM public.users\nWHERE id = :userId::uuid\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT email, onboarding\nFROM public.users\nWHERE id = $1::uuid",
   order: ["userId"],
   marks: [[54,56]],

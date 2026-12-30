@@ -1548,6 +1548,7 @@ export const getUserEmailById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT email\nFROM public.users\nWHERE id = :userId::uuid\nLIMIT 1\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT email\nFROM public.users\nWHERE id = $1::uuid\nLIMIT 1",
   order: ["userId"],
   marks: [[42,44]],
