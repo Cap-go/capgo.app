@@ -981,6 +981,34 @@ async function getBundleUsage(c: Context, appId: string, from: Date, to: Date, s
   }
 }
 
+function collectBundleUsage(byVersion: Map<string, AppUsageByVersion[]>, dates: string[]) {
+  const days = new Map(dates.map(date => [date, {
+    names: [] as string[],
+    counts: Object.create(null) as Record<string, number>,
+  }]))
+  const series = new Map<string, { label: string, data: number[], metaCounts: number[] }>()
+  for (const [label, entries] of byVersion) {
+    for (const row of entries) {
+      const day = days.get(row.date)
+      const count = Math.max(0, Math.round(row.get ?? 0))
+      if (!day || !count)
+        continue
+      if (!series.has(label)) {
+        series.set(label, {
+          label,
+          data: new Array<number>(dates.length).fill(0),
+          metaCounts: new Array<number>(dates.length).fill(0),
+        })
+      }
+      if (day.counts[label] === undefined)
+        day.names.push(label)
+      day.counts[label] = (day.counts[label] ?? 0) + count
+    }
+  }
+
+  return { days, series }
+}
+
 function buildBundleUsageChart(rows: AppUsageByVersion[], dates: string[]) {
   // First appearance (even a zero row) determines both series order and rounding ties.
   const byVersion = Map.groupBy(rows, row => row.version_name || '')
@@ -1000,29 +1028,7 @@ function buildBundleUsageChart(rows: AppUsageByVersion[], dates: string[]) {
     return { datasets: createDatasetsByName(activeVersions, dates, percentages, filledCounts), activeVersions, filledCounts }
   }
 
-  const days = new Map(dates.map(date => [date, {
-    names: [] as string[],
-    counts: Object.create(null) as Record<string, number>,
-  }]))
-  const series = new Map<string, { label: string, data: number[], metaCounts: number[] }>()
-  for (const [label, entries] of byVersion) {
-    for (const row of entries) {
-      const day = days.get(row.date)
-      const count = Math.max(0, Math.round(row.get ?? 0))
-      if (!day || !count)
-        continue
-      if (!series.has(label)) {
-        series.set(label, {
-          label,
-          data: Array<number>(dates.length).fill(0),
-          metaCounts: Array<number>(dates.length).fill(0),
-        })
-      }
-      if (day.counts[label] === undefined)
-        day.names.push(label)
-      day.counts[label] = (day.counts[label] ?? 0) + count
-    }
-  }
+  const { days, series } = collectBundleUsage(byVersion, dates)
 
   // Carry the entire previous distribution across empty historical days only.
   const today = new Date().toISOString().slice(0, 10)
