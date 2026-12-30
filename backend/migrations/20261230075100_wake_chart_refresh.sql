@@ -6,22 +6,42 @@
 -- http_dispatch_post writes the wake in the same transaction as the job, so no
 -- consumer can start before the job is committed.
 
+-- stat_app_queue reads at most 30 apps per minute, which bounds the Analytics
+-- Engine queries. A wake keeps that total: it only runs after this minute's
+-- tick, and only when the apps already done, running or ready this minute fit
+-- in the same 30. Otherwise the next tick reads the job, as before.
 CREATE FUNCTION private.wake_manual_stat_app_refresh()
 RETURNS void
 LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 DECLARE
-  v_now CONSTANT timestamp with time zone := pg_catalog.clock_timestamp();
-  v_ready integer;
+  v_minute timestamp with time zone;
+  v_apps integer;
 BEGIN
-  -- More than one manual slot (10 apps) ready means a backlog or a scheduled
-  -- slot: leave it to stat_app_queue, which reads at most 30 apps per minute.
-  SELECT pg_catalog.count(*)::integer
-  INTO v_ready
-  FROM (SELECT 1 FROM pgmq.q_cron_stat_app q WHERE q.vt <= v_now LIMIT 11) AS ready;
+  -- One refresh at a time, so that each counts the jobs of the one before it.
+  -- Only refreshes take this row: no scheduled job waits for it.
+  PERFORM 1 FROM private.manual_stat_app_refresh_cursor WHERE id = true FOR UPDATE;
 
-  IF v_ready BETWEEN 1 AND 10 THEN
+  v_minute := pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp());
+  IF NOT EXISTS (SELECT 1 FROM public.cron_scheduler_state WHERE last_minute_run >= v_minute) THEN
+    RETURN;
+  END IF;
+
+  -- UNION counts once an app that is done but whose message is not deleted yet.
+  SELECT pg_catalog.count(*)::integer
+  INTO v_apps
+  FROM (
+    SELECT q.message->'payload'->>'appId'
+    FROM pgmq.q_cron_stat_app q
+    WHERE q.vt <= pg_catalog.clock_timestamp() OR q.read_ct > 0
+    UNION
+    SELECT s.app_id
+    FROM public.app_stats_refresh_state s
+    WHERE s.stats_updated_at >= pg_catalog.timezone('UTC', v_minute)
+  ) AS apps_this_minute;
+
+  IF v_apps <= 30 THEN
     PERFORM public.process_function_queue('cron_stat_app', 3);
   END IF;
 EXCEPTION WHEN OTHERS THEN
@@ -608,7 +628,6 @@ DECLARE
   v_after_requested_at timestamp without time zone;
   v_request_started_at timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.clock_timestamp());
   v_queued boolean := false;
-  v_slot_minute timestamp with time zone;
 BEGIN
   IF request_app_chart_refresh.app_id IS NULL OR request_app_chart_refresh.app_id = '' THEN
     RAISE EXCEPTION 'App ID is required';
@@ -645,25 +664,7 @@ BEGIN
     AND (v_before_requested_at IS NULL OR v_after_requested_at IS DISTINCT FROM v_before_requested_at);
 
   IF v_queued THEN
-    -- Share the org refreshes' 10 per minute: past it the job stays queued and
-    -- the minute tick reads it, so calling this for many apps in a row cannot
-    -- push the consumer over its Analytics Engine budget.
-    INSERT INTO private.manual_stat_app_refresh_cursor (id)
-    VALUES (true)
-    ON CONFLICT (id) DO NOTHING;
-
-    v_slot_minute := pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp() + INTERVAL '10 seconds');
-    UPDATE private.manual_stat_app_refresh_cursor c
-    SET slot_minute = CASE
-          WHEN c.slot_minute = v_slot_minute AND c.slot_used = 9 THEN v_slot_minute + INTERVAL '1 minute'
-          ELSE v_slot_minute
-        END,
-        slot_used = CASE WHEN c.slot_minute = v_slot_minute THEN (c.slot_used + 1) % 10 ELSE 1 END
-    WHERE c.id = true
-      AND c.slot_minute <= v_slot_minute;
-    IF FOUND THEN
-      PERFORM private.wake_manual_stat_app_refresh();
-    END IF;
+    PERFORM private.wake_manual_stat_app_refresh();
   END IF;
 
   RETURN QUERY SELECT
@@ -674,70 +675,40 @@ BEGIN
 END;
 $$;
 
--- Same body as the baseline, plus the org step.
-CREATE OR REPLACE FUNCTION public.mark_app_stats_refreshed(p_app_id character varying) RETURNS timestamp without time zone
+-- The charts only reload once the org job has run too. cron_stat_app calls this
+-- after it has marked the app as refreshed, in its own transaction: it cannot
+-- fail or delay the mark, and of two apps finishing together the later one sees
+-- both as done.
+CREATE FUNCTION public.wake_org_stats_refresh(p_app_id character varying) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
 DECLARE
-  v_now_utc timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.clock_timestamp());
   v_org_id uuid;
-  v_someone_waits boolean;
 BEGIN
-  IF p_app_id IS NULL OR p_app_id = '' THEN
-    RETURN NULL;
-  END IF;
-
-  -- Somebody is looking at this refresh: an unfinished org refresh, or an app
-  -- asked for less than a minute ago. Scheduled refreshes are neither.
-  SELECT a.owner_org, COALESCE(
-    app_state.stats_refresh_requested_at > v_now_utc - INTERVAL '1 minute'
-    OR (
-      org_state.manual_refresh_requested_at IS NOT NULL
-      AND (org_state.stats_updated_at IS NULL OR org_state.stats_updated_at < org_state.manual_refresh_requested_at)
-    ),
-    false
-  )
-  INTO v_org_id, v_someone_waits
+  -- Only when somebody is looking: an unfinished org refresh, or an app asked
+  -- for less than a minute ago. Scheduled refreshes are neither.
+  SELECT a.owner_org
+  INTO v_org_id
   FROM public.apps a
   LEFT JOIN public.app_stats_refresh_state app_state ON app_state.app_id = a.app_id
   LEFT JOIN public.org_stats_refresh_state org_state ON org_state.org_id = a.owner_org
-  WHERE a.app_id = p_app_id;
-
-  -- One app of the org at a time, so that of two finishing together the second
-  -- sees the first as done. Org row before app row, as every other function
-  -- that takes both.
-  IF v_someone_waits THEN
-    PERFORM 1
-    FROM public.org_stats_refresh_state state
-    WHERE state.org_id = v_org_id
-    FOR UPDATE;
-  END IF;
-
-  INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_updated_at)
-  SELECT a.app_id, a.owner_org, v_now_utc
-  FROM public.apps a
   WHERE a.app_id = p_app_id
-  ON CONFLICT (app_id) DO UPDATE
-  SET owner_org = EXCLUDED.owner_org,
-      stats_updated_at = EXCLUDED.stats_updated_at;
-  IF NOT FOUND THEN
-    RETURN NULL;
-  END IF;
+    AND (
+      app_state.stats_refresh_requested_at > pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '1 minute'
+      OR (
+        org_state.manual_refresh_requested_at IS NOT NULL
+        AND (org_state.stats_updated_at IS NULL OR org_state.stats_updated_at < org_state.manual_refresh_requested_at)
+      )
+    );
 
-  -- The charts only reload once the org job has run too: queue and wake it now
-  -- if this was the last app, instead of at the next produce_org_stats_jobs and
-  -- org_stats_queue ticks.
-  IF v_someone_waits THEN
-    BEGIN
-      IF public.process_cron_stat_org_jobs(1, v_org_id) > 0 THEN
-        PERFORM public.process_function_queue('cron_stat_org', 100);
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE WARNING 'org stats wake failed: %', SQLERRM;
-    END;
+  -- Queues nothing while another app of the org is still running.
+  IF v_org_id IS NOT NULL AND public.process_cron_stat_org_jobs(1, v_org_id) > 0 THEN
+    PERFORM public.process_function_queue('cron_stat_org', 100);
   END IF;
-
-  RETURN v_now_utc;
 END;
 $$;
+
+ALTER FUNCTION public.wake_org_stats_refresh(character varying) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.wake_org_stats_refresh(character varying) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.wake_org_stats_refresh(character varying) TO service_role;

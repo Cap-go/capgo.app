@@ -5,7 +5,7 @@ import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { middlewareAPISecret, parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
-import { cloudlog } from '../utils/logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { where } from '../utils/reylo_clauses.ts'
@@ -23,6 +23,7 @@ import {
   replaceAppStorageHourly,
   upsertDailyMauBatch,
   upsertDailyVersionBatch,
+  wakeOrgStatsRefresh,
 } from './queries.generated.ts'
 
 interface DataToGet {
@@ -1012,6 +1013,13 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
 
   cloudlog({ requestId: c.get('requestId'), message: 'stats saved', mauLength: mau.length, bandwidthLength: bandwidth.length, storageHourlyLength: storageHourly.rows.length, versionUsageLength: versionUsage.length })
   await syncAppStatsRefresh(c, pg, appId)
+  try {
+    await withPgTransaction(pg, tx => wakeOrgStatsRefresh.run(tx, { appId }))
+  }
+  catch (error) {
+    // The app is saved, and the minute tick still queues the org job.
+    cloudlogErr({ requestId: c.get('requestId'), message: 'cron_stat_app org wake failed', error: serializeError(error) })
+  }
 
   return c.json({ status: 'Stats saved', mau, bandwidth, storageHourly, versionUsage })
 }

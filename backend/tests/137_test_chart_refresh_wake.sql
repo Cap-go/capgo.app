@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(23);
+SELECT plan(27);
 
 SELECT ok(
   NOT pg_catalog.has_function_privilege('anon', 'private.wake_manual_stat_app_refresh()', 'EXECUTE')
@@ -15,16 +15,16 @@ SELECT ok(
       p.prosecdef AND p.proconfig @> ARRAY['search_path=""'] AND p.proowner = 'postgres'::regrole
       AND NOT pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
       AND pg_catalog.has_function_privilege('service_role', p.oid, 'EXECUTE')
-      AND pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE') = (p.proname <> 'mark_app_stats_refreshed')
+      AND pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE') = (p.proname <> 'wake_org_stats_refresh')
     )
     FROM pg_catalog.pg_proc p
     WHERE p.oid IN (
       'public.request_org_chart_refresh(uuid)'::regprocedure,
       'public.request_app_chart_refresh(character varying)'::regprocedure,
-      'public.mark_app_stats_refreshed(character varying)'::regprocedure
+      'public.wake_org_stats_refresh(character varying)'::regprocedure
     )
   ),
-  'replaced functions keep owner, grants, SECURITY DEFINER and empty search_path'
+  'owner, grants, SECURITY DEFINER and empty search_path are as expected'
 );
 
 DELETE FROM pgmq.q_cron_stat_app;
@@ -33,13 +33,18 @@ DELETE FROM public.http_dispatch_outbox;
 UPDATE private.manual_stat_app_refresh_cursor
 SET slot_minute = pg_catalog.to_timestamp(0), slot_used = 0
 WHERE id = true;
+-- This minute's tick has run. Not a date: the test may cross a minute.
+INSERT INTO public.cron_scheduler_state (id, last_minute_run) VALUES (true, 'infinity')
+ON CONFLICT (id) DO UPDATE SET last_minute_run = EXCLUDED.last_minute_run;
+-- Nothing else counts as done this minute, whatever the seed did.
+UPDATE public.app_stats_refresh_state SET stats_updated_at = NULL;
 
 CREATE TEMP TABLE wake_orgs AS
 SELECT * FROM (VALUES
   ('00000000-0000-4000-8000-000000001371'::uuid, 'com.test.wake137.big', 25),
   ('00000000-0000-4000-8000-000000001372'::uuid, 'com.test.wake137.two', 2),
   ('00000000-0000-4000-8000-000000001373'::uuid, 'com.test.wake137.app', 4),
-  ('00000000-0000-4000-8000-000000001374'::uuid, 'com.test.wake137.backlog', 11),
+  ('00000000-0000-4000-8000-000000001374'::uuid, 'com.test.wake137.backlog', 30),
   ('00000000-0000-4000-8000-000000001375'::uuid, 'com.test.wake137.late', 1),
   ('00000000-0000-4000-8000-000000001376'::uuid, 'com.test.wake137.empty', 0)
 ) AS o(org_id, prefix, app_count);
@@ -87,49 +92,73 @@ SELECT is(
 );
 SELECT is((SELECT requests FROM wakes), 1, 'repeats do not wake the queue');
 
--- App refreshes share the 10 per minute.
+-- 30 apps per minute in total, the tick and the wakes together.
 DELETE FROM pgmq.q_cron_stat_app;
 DELETE FROM public.http_dispatch_outbox;
-UPDATE private.manual_stat_app_refresh_cursor
-SET slot_minute = pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp() + INTERVAL '10 seconds'), slot_used = 8
-WHERE id = true;
+SELECT pgmq.send('cron_stat_app', pg_catalog.jsonb_build_object('payload', pg_catalog.jsonb_build_object('appId', 'com.test.wake137.backlog.a' || gs)))
+FROM pg_catalog.generate_series(1, 28) AS gs;
+SELECT is(
+  (SELECT count(*)::int FROM pgmq.read('cron_stat_app', 120, 28)), 28, 'the tick reads 28 apps'
+);
 SELECT is(
   (SELECT sum(queued_count)::int FROM pg_catalog.generate_series(1, 2) AS gs,
     LATERAL public.request_app_chart_refresh('com.test.wake137.app.a' || gs)),
-  2, 'the 9th and 10th apps of the minute are queued'
+  2, 'two apps are refreshed in the same minute'
 );
-SELECT is((SELECT requests FROM wakes), 2, 'and both wake the queue');
+SELECT is((SELECT requests FROM wakes), 2, 'both fit in the 30 and wake the queue');
 SELECT is(
-  (SELECT sum(queued_count)::int FROM pg_catalog.generate_series(1, 4) AS gs,
-    LATERAL public.request_app_chart_refresh('com.test.wake137.app.a' || gs)),
-  2, 'the next two are queued, the first two are not queued twice'
+  (SELECT queued_count FROM public.request_app_chart_refresh('com.test.wake137.app.a3')),
+  1, 'a 31st app is still queued'
 );
-SELECT is((SELECT requests FROM wakes), 2, 'past 10 per minute an app refresh waits for the tick');
+SELECT is((SELECT requests FROM wakes), 2, 'but waits for the next tick');
 
--- A backlog is left to the tick, which reads at most 30 apps per minute.
+-- The apps of a full tick are done: their messages are deleted, they still count.
 DELETE FROM pgmq.q_cron_stat_app;
 DELETE FROM public.http_dispatch_outbox;
+UPDATE public.app_stats_refresh_state
+SET stats_updated_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) + INTERVAL '1 minute'
+WHERE app_id LIKE 'com.test.wake137.backlog.%';
 UPDATE private.manual_stat_app_refresh_cursor SET slot_minute = pg_catalog.to_timestamp(0), slot_used = 0 WHERE id = true;
-SELECT pgmq.send('cron_stat_app', pg_catalog.jsonb_build_object('payload', pg_catalog.jsonb_build_object('appId', 'com.test.wake137.backlog.a' || gs)))
-FROM pg_catalog.generate_series(1, 10) AS gs;
 SELECT is(
   (SELECT queued_count FROM public.request_org_chart_refresh('00000000-0000-4000-8000-000000001375')),
-  1, 'a refresh during a backlog is queued'
+  1, 'a refresh after a full tick is queued'
 );
-SELECT is_empty('SELECT * FROM wakes', 'but does not drain the backlog early');
+SELECT is(
+  (SELECT queued_count FROM public.request_app_chart_refresh('com.test.wake137.app.a4')),
+  1, 'and so is an app refresh'
+);
+SELECT is_empty('SELECT * FROM wakes', 'neither starts a 31st app in that minute');
+SELECT is(
+  (SELECT count(*)::int FROM pgmq.q_cron_stat_app WHERE vt <= pg_catalog.clock_timestamp()),
+  2, 'both jobs are ready for the next tick'
+);
+
+-- Before this minute's tick, which can still read 30 apps itself.
+DELETE FROM pgmq.q_cron_stat_app;
+UPDATE public.app_stats_refresh_state SET stats_refresh_requested_at = NULL, stats_updated_at = NULL;
+UPDATE public.cron_scheduler_state SET last_minute_run = '-infinity' WHERE id = true;
+SELECT is(
+  (SELECT queued_count FROM public.request_app_chart_refresh('com.test.wake137.app.a1')),
+  1, 'a refresh before the tick is queued'
+);
+SELECT is_empty('SELECT * FROM wakes', 'and left to the tick');
+UPDATE public.cron_scheduler_state SET last_minute_run = 'infinity' WHERE id = true;
 
 -- The org step: only after the last app, and only when somebody waits.
 DELETE FROM pgmq.q_cron_stat_app;
 DELETE FROM public.http_dispatch_outbox;
 UPDATE private.manual_stat_app_refresh_cursor SET slot_minute = pg_catalog.to_timestamp(0), slot_used = 0 WHERE id = true;
+UPDATE public.app_stats_refresh_state SET stats_refresh_requested_at = NULL, stats_updated_at = NULL;
 SELECT public.request_org_chart_refresh('00000000-0000-4000-8000-000000001372');
 DELETE FROM public.http_dispatch_outbox;
 SELECT public.mark_app_stats_refreshed('com.test.wake137.two.a1');
+SELECT public.wake_org_stats_refresh('com.test.wake137.two.a1');
 SELECT is(
   (SELECT count(*)::int FROM pgmq.q_cron_stat_org), 0,
   'no org job while an app of the refresh is still running'
 );
 SELECT public.mark_app_stats_refreshed('com.test.wake137.two.a2');
+SELECT public.wake_org_stats_refresh('com.test.wake137.two.a2');
 SELECT results_eq(
   'SELECT target, requests, calls, batch_size FROM wakes',
   $$VALUES ('cron_stat_org'::text, 1, 1, 100)$$,
@@ -147,12 +176,13 @@ UPDATE public.app_stats_refresh_state
 SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '30 minutes', stats_updated_at = NULL
 WHERE owner_org = '00000000-0000-4000-8000-000000001373';
 SELECT public.mark_app_stats_refreshed(app_id) FROM public.apps WHERE owner_org = '00000000-0000-4000-8000-000000001373';
+SELECT public.wake_org_stats_refresh(app_id) FROM public.apps WHERE owner_org = '00000000-0000-4000-8000-000000001373';
 SELECT is(
   (SELECT count(*)::int FROM pgmq.q_cron_stat_org) + (SELECT count(*)::int FROM wakes),
   0, 'a scheduled refresh leaves the org job to the ticks'
 );
 
--- A wake that fails must not fail the refresh or the stats job.
+-- A wake that fails must not fail the refresh.
 CREATE FUNCTION pg_temp.refuse_wake() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'outbox unavailable';
@@ -176,10 +206,5 @@ SELECT is(
   (SELECT count(*)::int FROM pgmq.q_cron_stat_app), 2,
   'both jobs stay queued for the tick'
 );
-SELECT isnt(
-  public.mark_app_stats_refreshed('com.test.wake137.late.a1'), NULL,
-  'the app is marked refreshed when the org wake fails'
-);
-
 SELECT * FROM finish();
 ROLLBACK;

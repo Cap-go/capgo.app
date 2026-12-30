@@ -3307,6 +3307,31 @@ export declare namespace validateAndClearPastDueOnPaidInvoice {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }, { readonly name: "cleared_past_due"; decode(value: string): boolean }] } }
 }
 
+export const wakeOrgStatsRefresh = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.wake_org_stats_refresh(p_app_id => :appId)\n",
+  params: ["appId"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.wake_org_stats_refresh(p_app_id => $1)",
+  order: ["appId"],
+  marks: [[49,51]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false}},
+  columns: [["wake_org_stats_refresh","text"]],
+  row: (v) => ({ "wake_org_stats_refresh": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/triggers/queries/cron_stat_app/wake_org_stats_refresh.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<wakeOrgStatsRefresh.Params, wakeOrgStatsRefresh.Row, "one", "postgres", wakeOrgStatsRefresh.QueryError> & QueryColumns<wakeOrgStatsRefresh.Row> & {
+  readonly source: string;
+  readonly "~standard": wakeOrgStatsRefresh.StandardQuery;
+};
+export declare namespace wakeOrgStatsRefresh {
+  type Params = { appId: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "wake_org_stats_refresh"; decode(value: string): string }] } }
+}
+
 export const writeStripeInfoPaidAt = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET paid_at = LEAST(COALESCE(paid_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = :customerId\n",
   params: ["occurredAt","customerId"],
