@@ -28,6 +28,9 @@ const EVENT_PROOF_PREFIX = 'event-proof:v1'
 const DELIVERY_EVENT_PROOF_PREFIX = 'delivery-event-proof:v1'
 const AES_GCM_AUTH_TAG_LENGTH = 16
 export const CF_QUEUE_SEND_BATCH_MAX = 100
+// Cloudflare Queues caps sendBatch() at 256 KB (262,144 bytes) including per-message envelope metadata.
+export const CF_QUEUE_SEND_BATCH_MAX_BYTES = 200_000
+const CF_QUEUE_SEND_BATCH_ITEM_OVERHEAD_BYTES = 64
 
 export interface NotificationQueueBinding {
   send?: (body: NativeNotificationQueueMessage, options?: { delaySeconds?: number }) => Promise<unknown>
@@ -814,6 +817,10 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
   })
 }
 
+function estimateQueueBatchItemBytes(body: NativeNotificationQueueMessage): number {
+  return Buffer.byteLength(JSON.stringify(body), 'utf8') + CF_QUEUE_SEND_BATCH_ITEM_OVERHEAD_BYTES
+}
+
 export async function enqueueNativeNotificationMessages(
   queue: NotificationQueueBinding,
   messages: NativeNotificationQueueMessage[],
@@ -823,8 +830,30 @@ export async function enqueueNativeNotificationMessages(
   if (typeof queue.sendBatch === 'function') {
     const sendBatch = queue.sendBatch.bind(queue)
     const batches: Array<Array<{ body: NativeNotificationQueueMessage }>> = []
-    for (let index = 0; index < messages.length; index += CF_QUEUE_SEND_BATCH_MAX)
-      batches.push(messages.slice(index, index + CF_QUEUE_SEND_BATCH_MAX).map(body => ({ body })))
+    let currentBatch: Array<{ body: NativeNotificationQueueMessage }> = []
+    let currentBytes = 0
+
+    for (const body of messages) {
+      const itemBytes = estimateQueueBatchItemBytes(body)
+      if (
+        currentBatch.length > 0
+        && (currentBatch.length >= CF_QUEUE_SEND_BATCH_MAX || currentBytes + itemBytes > CF_QUEUE_SEND_BATCH_MAX_BYTES)
+      ) {
+        batches.push(currentBatch)
+        currentBatch = []
+        currentBytes = 0
+      }
+      currentBatch.push({ body })
+      currentBytes += itemBytes
+      if (currentBatch.length >= CF_QUEUE_SEND_BATCH_MAX || currentBytes >= CF_QUEUE_SEND_BATCH_MAX_BYTES) {
+        batches.push(currentBatch)
+        currentBatch = []
+        currentBytes = 0
+      }
+    }
+    if (currentBatch.length > 0)
+      batches.push(currentBatch)
+
     await Promise.all(batches.map(batch => sendBatch(batch)))
     return
   }

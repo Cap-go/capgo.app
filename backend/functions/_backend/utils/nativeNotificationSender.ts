@@ -51,7 +51,7 @@ interface CachedAesKey {
 
 interface FcmAccessTokenResult {
   token: string
-  fromIsolateCache: boolean
+  refreshable: boolean
 }
 
 interface CachedFcmTokenEntry {
@@ -59,14 +59,15 @@ interface CachedFcmTokenEntry {
   resolvedToken?: string
 }
 
-interface ApnsJwtResult {
-  jwt: string
-  fromIsolateCache: boolean
+interface CachedApnsJwtEntry {
+  promise: Promise<string>
+  resolvedJwt?: string
 }
 
-interface CachedApnsJwtEntry {
-  promise: Promise<ApnsJwtResult>
-  resolvedJwt?: string
+interface CredentialAuthRefreshState<T> {
+  promise?: Promise<T>
+  refreshedValue?: T
+  terminalOutcome?: SendOutcome
 }
 
 // Isolate-level caches store ONLY resolved values with bounded size + TTL (never cross-request Promises).
@@ -141,7 +142,9 @@ interface SendCredentialCache {
   providerSecrets: Map<string, unknown>
   fcmAccessTokens: Map<string, CachedFcmTokenEntry>
   fcmTokenRetries: Map<string, number>
+  fcmAuthRefreshes: Map<string, CredentialAuthRefreshState<FcmAccessTokenResult>>
   apnsJwtTokens: Map<string, CachedApnsJwtEntry>
+  apnsAuthRefreshes: Map<string, CredentialAuthRefreshState<string>>
 }
 
 const MAX_FCM_TOKEN_TRANSIENT_RETRIES = 2
@@ -425,7 +428,9 @@ function createSendCredentialCache(): SendCredentialCache {
     providerSecrets: new Map(),
     fcmAccessTokens: new Map(),
     fcmTokenRetries: new Map(),
+    fcmAuthRefreshes: new Map(),
     apnsJwtTokens: new Map(),
+    apnsAuthRefreshes: new Map(),
   }
 }
 
@@ -640,12 +645,12 @@ async function loadFcmAccessToken(
   env: NotificationEnv,
   providerConfig: NativeNotificationProviderConfig,
   cache: SendCredentialCache,
-): Promise<{ accessToken: string, ttlMs: number, cacheable: boolean }> {
+): Promise<{ accessToken: string, ttlMs: number, cacheable: boolean, refreshable: boolean }> {
   const secretValue = resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
   const directAccessToken = getString(secretObject.access_token)
   if (directAccessToken)
-    return { accessToken: directAccessToken, ttlMs: 0, cacheable: false }
+    return { accessToken: directAccessToken, ttlMs: 0, cacheable: false, refreshable: false }
   const privateKey = getString(secretObject.private_key) || getString(secretValue)
   const clientEmail = getString(secretObject.client_email) || getString(providerConfig.config.serviceAccountEmail)
   if (!privateKey || !clientEmail)
@@ -683,6 +688,7 @@ async function loadFcmAccessToken(
     accessToken: json.access_token,
     ttlMs: computeFcmTokenTtlMs(json.expires_in),
     cacheable: true,
+    refreshable: true,
   }
 }
 
@@ -700,22 +706,26 @@ async function getFcmAccessToken(
   cache: SendCredentialCache,
   cacheKey: string,
 ): Promise<FcmAccessTokenResult> {
-  const isolateToken = getTimedCacheValue(isolateFcmTokenCache, cacheKey)
-  if (isolateToken)
-    return { token: isolateToken, fromIsolateCache: true }
+  const refreshState = cache.fcmAuthRefreshes.get(cacheKey)
+  if (refreshState?.promise)
+    return refreshState.promise
 
   const existing = cache.fcmAccessTokens.get(cacheKey)
   if (existing)
     return existing.promise
 
+  const isolateToken = getTimedCacheValue(isolateFcmTokenCache, cacheKey)
+  if (isolateToken)
+    return { token: isolateToken, refreshable: true }
+
   const entry: CachedFcmTokenEntry = {
     promise: null as unknown as Promise<FcmAccessTokenResult>,
   }
-  const tracked = loadFcmAccessToken(env, providerConfig, cache).then(({ accessToken, ttlMs, cacheable }) => {
+  const tracked = loadFcmAccessToken(env, providerConfig, cache).then(({ accessToken, ttlMs, cacheable, refreshable }) => {
     entry.resolvedToken = accessToken
     if (cacheable && ttlMs > 0)
       setTimedCacheValue(isolateFcmTokenCache, cacheKey, accessToken, ttlMs)
-    return { token: accessToken, fromIsolateCache: false }
+    return { token: accessToken, refreshable }
   }).catch((error) => {
     const isTransient = error instanceof FcmTokenExchangeError && error.transient
     const retries = cache.fcmTokenRetries.get(cacheKey) ?? 0
@@ -735,6 +745,46 @@ function evictFcmAccessToken(cache: SendCredentialCache, cacheKey: string, faile
     isolateFcmTokenCache.delete(cacheKey)
   if (cache.fcmAccessTokens.get(cacheKey)?.resolvedToken === failedToken)
     cache.fcmAccessTokens.delete(cacheKey)
+}
+
+async function refreshFcmAccessTokenOnce(
+  env: NotificationEnv,
+  providerConfig: NativeNotificationProviderConfig,
+  cache: SendCredentialCache,
+  cacheKey: string,
+  failedToken: string,
+): Promise<string | null> {
+  const existing = cache.fcmAuthRefreshes.get(cacheKey)
+  if (existing) {
+    if (existing.terminalOutcome)
+      return null
+    if (existing.refreshedValue)
+      return existing.refreshedValue.token === failedToken ? null : existing.refreshedValue.token
+    if (existing.promise) {
+      const refreshed = await existing.promise
+      if (existing.terminalOutcome)
+        return null
+      return refreshed.token === failedToken ? null : refreshed.token
+    }
+    return null
+  }
+
+  evictFcmAccessToken(cache, cacheKey, failedToken)
+  const state: CredentialAuthRefreshState<FcmAccessTokenResult> = {}
+  const promise = loadFcmAccessToken(env, providerConfig, cache).then(({ accessToken, ttlMs, cacheable, refreshable }) => {
+    const result: FcmAccessTokenResult = { token: accessToken, refreshable }
+    state.refreshedValue = result
+    if (cacheable && ttlMs > 0)
+      setTimedCacheValue(isolateFcmTokenCache, cacheKey, accessToken, ttlMs)
+    return result
+  })
+  promise.catch(() => undefined)
+  state.promise = promise
+  cache.fcmAuthRefreshes.set(cacheKey, state)
+  const refreshed = await promise
+  if (state.terminalOutcome)
+    return null
+  return refreshed.token
 }
 
 function isFcmInvalidAuthTokenError(responseStatus: number, json: FcmSendError): boolean {
@@ -828,6 +878,17 @@ function isInvalidFcmToken(json: FcmSendError): boolean {
   )
 }
 
+function buildFcmErrorOutcome(responseStatus: number, json: FcmSendError): SendOutcome {
+  const status = json.error?.status ?? ''
+  const invalidToken = isInvalidFcmToken(json)
+  return {
+    ok: false,
+    transient: responseStatus === 429 || responseStatus >= 500,
+    invalidToken,
+    error: invalidToken ? 'Invalid Android push token' : status || 'Android push rejected notification',
+  }
+}
+
 async function sendFcm(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, token: string, message: NativeNotificationQueueMessage, cache: SendCredentialCache): Promise<SendOutcome> {
   const secretValue = resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
@@ -836,6 +897,10 @@ async function sendFcm(env: NotificationEnv, providerConfig: NativeNotificationP
     return { ok: false, transient: false, error: 'Missing Android push project id' }
 
   const fcmCacheKey = getFcmTokenCacheKey(env, providerConfig, cache)
+  const terminalOutcome = cache.fcmAuthRefreshes.get(fcmCacheKey)?.terminalOutcome
+  if (terminalOutcome)
+    return { ...terminalOutcome }
+
   const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`
   const body = JSON.stringify(buildFcmBody(token, message))
   const postFcm = async (accessToken: string) => {
@@ -851,70 +916,86 @@ async function sendFcm(env: NotificationEnv, providerConfig: NativeNotificationP
     return { response, json }
   }
 
-  let { token: accessToken, fromIsolateCache } = await getFcmAccessToken(env, providerConfig, cache, fcmCacheKey)
+  const { token: initialToken, refreshable } = await getFcmAccessToken(env, providerConfig, cache, fcmCacheKey)
+  let accessToken = initialToken
   let { response, json } = await postFcm(accessToken)
 
-  if (!response.ok && isFcmInvalidAuthTokenError(response.status, json)) {
-    evictFcmAccessToken(cache, fcmCacheKey, accessToken)
-    if (fromIsolateCache) {
-      const refreshed = await getFcmAccessToken(env, providerConfig, cache, fcmCacheKey)
-      accessToken = refreshed.token
+  if (!response.ok && isFcmInvalidAuthTokenError(response.status, json) && refreshable) {
+    const refreshedToken = await refreshFcmAccessTokenOnce(env, providerConfig, cache, fcmCacheKey, accessToken)
+    if (refreshedToken) {
+      accessToken = refreshedToken
       ;({ response, json } = await postFcm(accessToken))
-      if (!response.ok && isFcmInvalidAuthTokenError(response.status, json))
-        evictFcmAccessToken(cache, fcmCacheKey, accessToken)
+    }
+    if (!response.ok && isFcmInvalidAuthTokenError(response.status, json)) {
+      evictFcmAccessToken(cache, fcmCacheKey, accessToken)
+      const outcome = buildFcmErrorOutcome(response.status, json)
+      const refreshState = cache.fcmAuthRefreshes.get(fcmCacheKey)
+      if (refreshState && !refreshState.terminalOutcome)
+        refreshState.terminalOutcome = { ...outcome }
+      return outcome
     }
   }
 
   if (response.ok)
     return { ok: true, transient: false, notificationId: json.name }
 
-  const status = json.error?.status ?? ''
-  const invalidToken = isInvalidFcmToken(json)
-  return {
-    ok: false,
-    transient: response.status === 429 || response.status >= 500,
-    invalidToken,
-    error: invalidToken ? 'Invalid Android push token' : status || 'Android push rejected notification',
-  }
+  return buildFcmErrorOutcome(response.status, json)
 }
 
-async function buildApnsJwt(
+function getApnsJwtCacheKey(
   env: NotificationEnv,
   providerConfig: NativeNotificationProviderConfig,
-  privateKey: string,
   cache: SendCredentialCache,
-): Promise<{ jwt: string, fromIsolateCache: boolean, cacheKey: string }> {
+): { cacheKey: string, teamId: string, keyId: string } {
   const teamId = getString(providerConfig.config.teamId)
   const keyId = getString(providerConfig.config.keyId)
   if (!teamId || !keyId)
     throw new Error('Missing iOS push team id or key id')
-  const cacheKey = `apns:${providerCredentialCacheKey(env, providerConfig, cache)}:${teamId}:${keyId}`
-  const isolateJwt = getTimedCacheValue(isolateApnsJwtCache, cacheKey)
-  if (isolateJwt)
-    return { jwt: isolateJwt, fromIsolateCache: true, cacheKey }
-
-  const existing = cache.apnsJwtTokens.get(cacheKey)
-  if (existing) {
-    const result = await existing.promise
-    return { ...result, cacheKey }
+  return {
+    cacheKey: `apns:${providerCredentialCacheKey(env, providerConfig, cache)}:${teamId}:${keyId}`,
+    teamId,
+    keyId,
   }
+}
 
-  const entry: CachedApnsJwtEntry = {
-    promise: null as unknown as Promise<ApnsJwtResult>,
-  }
-  const tracked = signEcJwt(
+function signApnsJwt(teamId: string, keyId: string, privateKey: string): Promise<string> {
+  return signEcJwt(
     { alg: 'ES256', kid: keyId },
     { iss: teamId, iat: Math.floor(Date.now() / 1000) },
     privateKey,
-  ).then((jwt) => {
+  )
+}
+
+async function buildApnsJwt(
+  cache: SendCredentialCache,
+  cacheKey: string,
+  teamId: string,
+  keyId: string,
+  privateKey: string,
+): Promise<string> {
+  const refreshState = cache.apnsAuthRefreshes.get(cacheKey)
+  if (refreshState?.promise)
+    return refreshState.promise
+
+  const existing = cache.apnsJwtTokens.get(cacheKey)
+  if (existing)
+    return existing.promise
+
+  const isolateJwt = getTimedCacheValue(isolateApnsJwtCache, cacheKey)
+  if (isolateJwt)
+    return isolateJwt
+
+  const entry: CachedApnsJwtEntry = {
+    promise: null as unknown as Promise<string>,
+  }
+  const tracked = signApnsJwt(teamId, keyId, privateKey).then((jwt) => {
     entry.resolvedJwt = jwt
     setTimedCacheValue(isolateApnsJwtCache, cacheKey, jwt, APNS_JWT_TTL_MS)
-    return { jwt, fromIsolateCache: false }
+    return jwt
   })
   entry.promise = tracked
   cache.apnsJwtTokens.set(cacheKey, entry)
-  const result = await tracked
-  return { ...result, cacheKey }
+  return tracked
 }
 
 function evictApnsJwt(cache: SendCredentialCache, cacheKey: string, failedJwt: string): void {
@@ -922,6 +1003,54 @@ function evictApnsJwt(cache: SendCredentialCache, cacheKey: string, failedJwt: s
     isolateApnsJwtCache.delete(cacheKey)
   if (cache.apnsJwtTokens.get(cacheKey)?.resolvedJwt === failedJwt)
     cache.apnsJwtTokens.delete(cacheKey)
+}
+
+async function refreshApnsJwtOnce(
+  cache: SendCredentialCache,
+  cacheKey: string,
+  teamId: string,
+  keyId: string,
+  privateKey: string,
+  failedJwt: string,
+): Promise<string | null> {
+  const existing = cache.apnsAuthRefreshes.get(cacheKey)
+  if (existing) {
+    if (existing.terminalOutcome)
+      return null
+    if (existing.refreshedValue !== undefined)
+      return existing.refreshedValue === failedJwt ? null : existing.refreshedValue
+    if (existing.promise) {
+      const refreshed = await existing.promise
+      if (existing.terminalOutcome)
+        return null
+      return refreshed === failedJwt ? null : refreshed
+    }
+    return null
+  }
+
+  evictApnsJwt(cache, cacheKey, failedJwt)
+  const state: CredentialAuthRefreshState<string> = {}
+  const promise = signApnsJwt(teamId, keyId, privateKey).then((jwt) => {
+    state.refreshedValue = jwt
+    setTimedCacheValue(isolateApnsJwtCache, cacheKey, jwt, APNS_JWT_TTL_MS)
+    return jwt
+  })
+  promise.catch(() => undefined)
+  state.promise = promise
+  cache.apnsAuthRefreshes.set(cacheKey, state)
+  const refreshed = await promise
+  if (state.terminalOutcome)
+    return null
+  return refreshed
+}
+
+function buildApnsErrorOutcome(responseStatus: number, reason: string): SendOutcome {
+  return {
+    ok: false,
+    transient: responseStatus === 429 || responseStatus >= 500,
+    invalidToken: responseStatus === 410 || reason === 'Unregistered' || reason === 'BadDeviceToken',
+    error: reason,
+  }
 }
 
 function isApnsProviderTokenError(reason: string): boolean {
@@ -993,29 +1122,34 @@ async function sendApns(env: NotificationEnv, providerConfig: NativeNotification
     return { response, reason: json.reason ?? 'iOS push rejected notification' }
   }
 
-  let { jwt, fromIsolateCache, cacheKey } = await buildApnsJwt(env, providerConfig, privateKey, cache)
+  const { cacheKey, teamId, keyId } = getApnsJwtCacheKey(env, providerConfig, cache)
+  const terminalOutcome = cache.apnsAuthRefreshes.get(cacheKey)?.terminalOutcome
+  if (terminalOutcome)
+    return { ...terminalOutcome }
+
+  let jwt = await buildApnsJwt(cache, cacheKey, teamId, keyId, privateKey)
   let { response, reason } = await postApns(jwt)
 
   if (!response.ok && isApnsProviderTokenError(reason)) {
-    evictApnsJwt(cache, cacheKey, jwt)
-    if (fromIsolateCache) {
-      const refreshed = await buildApnsJwt(env, providerConfig, privateKey, cache)
-      jwt = refreshed.jwt
+    const refreshedJwt = await refreshApnsJwtOnce(cache, cacheKey, teamId, keyId, privateKey, jwt)
+    if (refreshedJwt) {
+      jwt = refreshedJwt
       ;({ response, reason } = await postApns(jwt))
-      if (!response.ok && isApnsProviderTokenError(reason))
-        evictApnsJwt(cache, cacheKey, jwt)
+    }
+    if (!response.ok && isApnsProviderTokenError(reason)) {
+      evictApnsJwt(cache, cacheKey, jwt)
+      const outcome = buildApnsErrorOutcome(response.status, reason)
+      const refreshState = cache.apnsAuthRefreshes.get(cacheKey)
+      if (refreshState && !refreshState.terminalOutcome)
+        refreshState.terminalOutcome = { ...outcome }
+      return outcome
     }
   }
 
   if (response.ok)
     return { ok: true, transient: false, notificationId: response.headers.get('apns-id') ?? undefined }
 
-  return {
-    ok: false,
-    transient: response.status === 429 || response.status >= 500,
-    invalidToken: response.status === 410 || reason === 'Unregistered' || reason === 'BadDeviceToken',
-    error: reason,
-  }
+  return buildApnsErrorOutcome(response.status, reason)
 }
 
 function writeNotificationEvent(env: NotificationEnv, input: {

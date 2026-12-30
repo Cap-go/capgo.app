@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
@@ -5,6 +6,8 @@ import {
   buildNotificationBadgeStateQuery,
   buildNotificationRegistryLookupQuery,
   buildNotificationStatsQuery,
+  CF_QUEUE_SEND_BATCH_MAX,
+  CF_QUEUE_SEND_BATCH_MAX_BYTES,
   createNotificationDeliveryEventProof,
   createNotificationDeliveryEventProofSync,
   createNotificationEventProof,
@@ -15,6 +18,7 @@ import {
   deriveNotificationHmacKeyBuffer,
   encryptNotificationToken,
   enqueueNativeNotificationFanout,
+  enqueueNativeNotificationMessages,
   getAllNotificationBuckets,
   getNotificationBucket,
   getNotificationDeliveryEventId,
@@ -660,6 +664,106 @@ describe('native notification AE registry', () => {
     const flattenedBuckets = batches.flatMap(batch => batch.map(item => item.body.buckets[0]))
     expect(flattenedBuckets).toEqual(allBuckets)
     expect(batches[0]?.[0]?.body.devices).toBeUndefined()
+  })
+
+  it.concurrent('splits 256-bucket fanout with realistic ~2.7 KB encrypted FCM config strictly under 256 KB per sendBatch without duplicates', async () => {
+    const keyPair = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify'],
+    )
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+    let binary = ''
+    for (const byte of pkcs8)
+      binary += String.fromCodePoint(byte)
+    const realisticServiceAccount = JSON.stringify({
+      type: 'service_account',
+      project_id: 'demo-production-project',
+      private_key_id: 'a'.repeat(40),
+      private_key: `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----\n`,
+      client_email: 'firebase-adminsdk-prod@demo-production-project.iam.gserviceaccount.com',
+      client_id: '123456789012345678901',
+      auth_uri: 'https://accounts.google.com/o/oauth2/auth',
+      token_uri: 'https://oauth2.googleapis.com/token',
+      auth_provider_x509_cert_url: 'https://www.googleapis.com/oauth2/v1/certs',
+      client_x509_cert_url: 'https://www.googleapis.com/robot/v1/metadata/x509/firebase-adminsdk-prod%40demo-production-project.iam.gserviceaccount.com',
+    })
+    const secretCiphertext = await encryptToken('realistic-fanout-secret', realisticServiceAccount)
+
+    const batches: Array<Array<{ body: any }>> = []
+    const sendBatchSpy = vi.fn((batch: Array<{ body: any }>) => {
+      batches.push(batch)
+      return Promise.resolve()
+    })
+
+    const allBuckets = getAllNotificationBuckets()
+    const queued = await enqueueNativeNotificationFanout({
+      env: {
+        NOTIFICATION_QUEUE: {
+          sendBatch: sendBatchSpy,
+        },
+      },
+    } as any, {
+      kind: 'send',
+      appId: 'com.demo.large-fanout',
+      campaignId: 'campaign-large-broadcast',
+      payload: { title: 'Broadcast 🚀', body: 'Hello from a realistic production notification payload.' },
+      target: { broadcast: true },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretCiphertext,
+        config: {
+          projectId: 'demo-production-project',
+          serviceAccountEmail: 'firebase-adminsdk-prod@demo-production-project.iam.gserviceaccount.com',
+        },
+      }],
+    }, allBuckets)
+
+    expect(queued).toBe(true)
+    const sampleBytes = Buffer.byteLength(JSON.stringify(batches[0]![0]!.body), 'utf8')
+    expect(sampleBytes).toBeGreaterThan(2_500)
+    // Byte-bounded batching requires more than 3 batches because 100 * ~2.7 KB exceeds 256 KB.
+    expect(sendBatchSpy.mock.calls.length).toBeGreaterThan(3)
+    for (const batch of batches) {
+      expect(batch.length).toBeGreaterThan(0)
+      expect(batch.length).toBeLessThanOrEqual(CF_QUEUE_SEND_BATCH_MAX)
+      const batchBytes = Buffer.byteLength(JSON.stringify(batch), 'utf8')
+      expect(batchBytes).toBeLessThan(256 * 1024)
+      expect(batchBytes).toBeLessThanOrEqual(CF_QUEUE_SEND_BATCH_MAX_BYTES)
+    }
+
+    const flattenedBuckets = batches.flatMap(batch => batch.map(item => item.body.buckets[0]))
+    expect(flattenedBuckets).toEqual(allBuckets)
+    expect(new Set(flattenedBuckets).size).toBe(256)
+  })
+
+  it.concurrent('sends a single oversized message in an isolated 1-item sendBatch without looping', async () => {
+    const batches: Array<Array<{ body: any }>> = []
+    const sendBatchSpy = vi.fn((batch: Array<{ body: any }>) => {
+      batches.push(batch)
+      return Promise.resolve()
+    })
+
+    const makeMessage = (campaignId: string, bodyText: string) => ({
+      kind: 'send' as const,
+      appId: 'com.demo.oversize',
+      campaignId,
+      payload: { body: bodyText },
+    })
+
+    await enqueueNativeNotificationMessages({ sendBatch: sendBatchSpy }, [
+      makeMessage('before', 'small-1'),
+      makeMessage('oversize', 'x'.repeat(CF_QUEUE_SEND_BATCH_MAX_BYTES + 1024)),
+      makeMessage('after', 'small-2'),
+    ])
+
+    expect(sendBatchSpy).toHaveBeenCalledTimes(3)
+    expect(batches.map(batch => batch.map(item => item.body.campaignId))).toEqual([
+      ['before'],
+      ['oversize'],
+      ['after'],
+    ])
   })
 
   it.concurrent('falls back to queue.send for fanout when sendBatch is absent', async () => {
@@ -1392,6 +1496,62 @@ describe('native notification queue sender', () => {
     expect(fallbackSent).toHaveLength(3)
   })
 
+  it('splits large continuation sendBatch calls under 256 KB without duplicates', async () => {
+    const secret = 'continuation-byte-limit-secret'
+    const realisticConfig = await encryptToken(secret, JSON.stringify({
+      access_token: 'cont-token',
+      project_id: 'demo-project',
+      padding: 'k'.repeat(2_200),
+    }))
+    const devices = await Promise.all(Array.from({ length: 140 }, async (_, index) => ({
+      ...fcmDevice(await encryptToken(secret, `push-token-cont-large-${index}`)),
+      device_key: `device-cont-large-${index}`,
+    })))
+
+    const batches: Array<Array<{ body: any }>> = []
+    const sendBatchSpy = vi.fn((batch: Array<{ body: any }>) => {
+      batches.push(batch)
+      return Promise.resolve()
+    })
+    const ack = vi.fn()
+
+    await processNativeNotificationQueueBatch({
+      messages: [{
+        body: {
+          kind: 'send',
+          appId: 'com.demo.cont.large',
+          campaignId: 'campaign-cont-large',
+          payload: { title: 'Large Continuation' },
+          sendBatchSize: 1,
+          providerConfigs: [{
+            provider: 'fcm',
+            status: 'configured',
+            secretCiphertext: realisticConfig,
+            config: { projectId: 'demo-project' },
+          }],
+          devices,
+        },
+        ack,
+        retry: vi.fn(),
+      }],
+    } as any, {
+      API_SECRET: secret,
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+      NOTIFICATION_QUEUE: { sendBatch: sendBatchSpy },
+    })
+
+    expect(ack).toHaveBeenCalledOnce()
+    expect(sendBatchSpy.mock.calls.length).toBeGreaterThanOrEqual(3)
+    for (const batch of batches) {
+      expect(batch.length).toBeGreaterThan(0)
+      expect(batch.length).toBeLessThanOrEqual(CF_QUEUE_SEND_BATCH_MAX)
+      expect(Buffer.byteLength(JSON.stringify(batch), 'utf8')).toBeLessThan(256 * 1024)
+    }
+    const enqueuedKeys = batches.flat().map(item => item.body.devices[0].device_key)
+    expect(enqueuedKeys).toEqual(devices.slice(1).map(device => device.device_key))
+    expect(new Set(enqueuedKeys).size).toBe(devices.length - 1)
+  })
+
   it('reuses isolate-cached FCM OAuth2 token across separate batches, misses on credential rotation, and evicts immediately on HTTP 401', async () => {
     const makeRsaPem = async () => {
       const keyPair = await crypto.subtle.generateKey(
@@ -1588,7 +1748,7 @@ describe('native notification queue sender', () => {
     expect(seenAuthHeaders[6]).not.toBe(jwt3)
   })
 
-  it('respects FCM expires_in safety margin and APNs 45m TTL and coalesces concurrent 401 refreshes', async () => {
+  it('respects FCM expires_in safety margin and APNs 45m TTL, isolates APNs key rotation under same secretRef/keyId, and coalesces concurrent 401 refreshes', async () => {
     const makeRsaPem = async () => {
       const keyPair = await crypto.subtle.generateKey(
         { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
@@ -1601,9 +1761,23 @@ describe('native notification queue sender', () => {
         binary += String.fromCodePoint(byte)
       return `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
     }
+    const makeEcPem = async () => {
+      const keyPair = await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify'],
+      )
+      const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+      let binary = ''
+      for (const byte of pkcs8)
+        binary += String.fromCodePoint(byte)
+      return `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
+    }
 
     const secret = 'ttl-coalesce-secret'
     const pem = await makeRsaPem()
+    const ecPem1 = await makeEcPem()
+    const ecPem2 = await makeEcPem()
     const cipher = await encryptToken(secret, JSON.stringify({
       client_email: 'ttl@demo.iam.gserviceaccount.com',
       private_key: pem,
@@ -1613,6 +1787,12 @@ describe('native notification queue sender', () => {
       ...fcmDevice(await encryptToken(secret, `push-token-ttl-${idx}`)),
       device_key: `device-ttl-${idx}`,
     })))
+    const apnsDevice = {
+      ...fcmDevice(await encryptToken(secret, 'apns-device-token-ttl')),
+      device_key: 'apns-device-ttl',
+      provider: 'apns' as const,
+      platform: 'ios' as const,
+    }
 
     const baseNow = 1_800_000_000_000
     let fakeNow = baseNow
@@ -1620,6 +1800,7 @@ describe('native notification queue sender', () => {
 
     let oauthCalls = 0
     let revokeToken1 = false
+    const seenApnsHeaders: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       if (url.includes('oauth2.googleapis.com/token')) {
@@ -1627,13 +1808,17 @@ describe('native notification queue sender', () => {
         // 600s expires_in -> 600 - 120 = 480s (8 min) effective TTL
         return new Response(JSON.stringify({ access_token: `tok-${oauthCalls}`, expires_in: 600 }), { status: 200 })
       }
+      if (url.includes('push.apple.com')) {
+        seenApnsHeaders.push(new Headers(init?.headers).get('Authorization') ?? '')
+        return new Response('', { status: 200, headers: { 'apns-id': 'apns-ttl-ok' } })
+      }
       const auth = new Headers(init?.headers).get('Authorization') ?? ''
       if (revokeToken1 && auth === 'Bearer tok-1')
         return new Response(JSON.stringify({ error: { status: 'UNAUTHENTICATED' } }), { status: 401 })
       return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
     })
 
-    const run = async (batchDevices: typeof devices) => {
+    const runFcm = async (batchDevices: typeof devices) => {
       const ack = vi.fn()
       await processNativeNotificationQueueBatch({
         messages: [{
@@ -1661,23 +1846,330 @@ describe('native notification queue sender', () => {
     }
 
     // Batch 1 warms tok-1
-    await run(devices.slice(0, 1))
+    await runFcm(devices.slice(0, 1))
     expect(oauthCalls).toBe(1)
 
     // 7 min later (< 8 min TTL): still cached
     fakeNow = baseNow + 7 * 60 * 1000
-    await run(devices.slice(0, 1))
+    await runFcm(devices.slice(0, 1))
     expect(oauthCalls).toBe(1)
 
     // Revoke tok-1 across 6 concurrent devices: all 6 hit 401, coalesce onto ONE refresh (oauthCalls -> 2)
     revokeToken1 = true
-    await run(devices)
+    await runFcm(devices)
     expect(oauthCalls).toBe(2)
 
     // 9 min after tok-2 was minted (> 8 min TTL): expires and refreshes (oauthCalls -> 3)
     fakeNow += 9 * 60 * 1000
-    await run(devices.slice(0, 1))
+    await runFcm(devices.slice(0, 1))
     expect(oauthCalls).toBe(3)
+
+    // APNs 45-minute TTL + key rotation under the exact same secretRef, teamId, and keyId.
+    const signSpy = vi.spyOn(crypto.subtle, 'sign')
+    const runApns = async (apnsPrivateKey: string) => {
+      const ack = vi.fn()
+      await processNativeNotificationQueueBatch({
+        messages: [{
+          body: {
+            kind: 'send',
+            appId: 'com.demo.ttl',
+            campaignId: 'camp-apns-ttl',
+            payload: { title: 'APNs TTL' },
+            providerConfigs: [{
+              provider: 'apns',
+              status: 'configured',
+              secretRef: 'APNS_KEY_SECRET',
+              config: { teamId: 'TEAM123456', keyId: 'KEY1234567', bundleId: 'com.demo.ttl' },
+            }],
+            devices: [apnsDevice],
+          },
+          ack,
+          retry: vi.fn(),
+        }],
+      } as any, {
+        API_SECRET: secret,
+        APNS_KEY_SECRET: JSON.stringify({ private_key: apnsPrivateKey }),
+        NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+      })
+      expect(ack).toHaveBeenCalledOnce()
+    }
+
+    const apnsStart = fakeNow
+    await runApns(ecPem1)
+    expect(signSpy).toHaveBeenCalledTimes(1)
+    const apnsJwt1 = seenApnsHeaders.at(-1)!
+
+    // 44m later (< 45m TTL): reuses exact cached JWT without re-signing.
+    fakeNow = apnsStart + 44 * 60 * 1000
+    await runApns(ecPem1)
+    expect(signSpy).toHaveBeenCalledTimes(1)
+    expect(seenApnsHeaders.at(-1)).toBe(apnsJwt1)
+
+    // At 45m boundary (expiresAt <= now): re-signs a fresh JWT.
+    fakeNow = apnsStart + 45 * 60 * 1000
+    await runApns(ecPem1)
+    expect(signSpy).toHaveBeenCalledTimes(2)
+    const apnsJwt2 = seenApnsHeaders.at(-1)!
+    expect(apnsJwt2).not.toBe(apnsJwt1)
+
+    // Key rotation under the SAME secretRef, teamId, and keyId (1m later, well within 45m TTL) misses cache and re-signs.
+    fakeNow = apnsStart + 46 * 60 * 1000
+    await runApns(ecPem2)
+    expect(signSpy).toHaveBeenCalledTimes(3)
+    const apnsJwt3 = seenApnsHeaders.at(-1)!
+    expect(apnsJwt3).not.toBe(apnsJwt2)
+
+    // Subsequent batch with the rotated key reuses apnsJwt3 without re-signing.
+    fakeNow = apnsStart + 47 * 60 * 1000
+    await runApns(ecPem2)
+    expect(signSpy).toHaveBeenCalledTimes(3)
+    expect(seenApnsHeaders.at(-1)).toBe(apnsJwt3)
+  })
+
+  it('recovers cold FCM send on one-time 401 via single refresh retry and skips refresh for static direct access tokens', async () => {
+    const keyPair = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify'],
+    )
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+    let binary = ''
+    for (const byte of pkcs8)
+      binary += String.fromCodePoint(byte)
+    const rsaPem = `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
+
+    const secret = 'cold-401-secret'
+    const cipher = await encryptToken(secret, JSON.stringify({
+      client_email: 'cold@demo.iam.gserviceaccount.com',
+      private_key: rsaPem,
+      project_id: 'demo-project',
+    }))
+    const device = fcmDevice(await encryptToken(secret, 'push-token-cold-401'))
+
+    let oauthCalls = 0
+    let fcmPosts = 0
+    const seenAuth: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes('oauth2.googleapis.com/token')) {
+        oauthCalls += 1
+        return new Response(JSON.stringify({ access_token: `cold-tok-${oauthCalls}`, expires_in: 3600 }), { status: 200 })
+      }
+      fcmPosts += 1
+      const auth = new Headers(init?.headers).get('Authorization') ?? ''
+      seenAuth.push(auth)
+      if (auth === 'Bearer cold-tok-1')
+        return new Response(JSON.stringify({ error: { status: 'UNAUTHENTICATED', message: 'Revoked on cold send' } }), { status: 401 })
+      if (auth === 'Bearer static-direct-token')
+        return new Response(JSON.stringify({ error: { status: 'UNAUTHENTICATED', message: 'Bad static token' } }), { status: 401 })
+      return new Response(JSON.stringify({ name: 'projects/demo/messages/cold-ok' }), { status: 200 })
+    })
+
+    // Cold service-account send hits one-time 401 -> refreshes once -> succeeds!
+    const events: any[] = []
+    const coldResult = await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.cold',
+      campaignId: 'camp-cold',
+      payload: { title: 'Cold 401' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretCiphertext: cipher,
+        config: { projectId: 'demo-project', serviceAccountEmail: 'cold@demo.iam.gserviceaccount.com' },
+      }],
+      devices: [device],
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => events.push(point) },
+    })
+
+    expect(coldResult.retryDevices).toHaveLength(0)
+    expect(oauthCalls).toBe(2)
+    expect(fcmPosts).toBe(2)
+    expect(seenAuth).toEqual(['Bearer cold-tok-1', 'Bearer cold-tok-2'])
+    expect(events.some(point => point.blobs[0] === 'sent')).toBe(true)
+    expect(events.some(point => point.blobs[0] === 'failed')).toBe(false)
+
+    // Subsequent batch reuses cold-tok-2 from isolate cache without another OAuth call.
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.cold',
+      campaignId: 'camp-cold-2',
+      payload: { title: 'Warm Reuse' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretCiphertext: cipher,
+        config: { projectId: 'demo-project', serviceAccountEmail: 'cold@demo.iam.gserviceaccount.com' },
+      }],
+      devices: [device],
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+    })
+    expect(oauthCalls).toBe(2)
+
+    // Direct access_token (non-refreshable) hitting 401 does NOT refresh or retry.
+    const directEvents: any[] = []
+    const postsBeforeDirect = fcmPosts
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.direct',
+      campaignId: 'camp-direct',
+      payload: { title: 'Direct Token' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretRef: 'DIRECT_FCM_SECRET',
+        config: { projectId: 'demo-project' },
+      }],
+      devices: [device],
+    }, {
+      API_SECRET: secret,
+      DIRECT_FCM_SECRET: JSON.stringify({ access_token: 'static-direct-token', project_id: 'demo-project' }),
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => directEvents.push(point) },
+    })
+    expect(oauthCalls).toBe(2)
+    expect(fcmPosts - postsBeforeDirect).toBe(1)
+    expect(directEvents.filter(point => point.blobs[0] === 'failed')).toHaveLength(1)
+  })
+
+  it('bounds persistent FCM 401 and APNs ExpiredProviderToken refreshes to at most 1 per credential per batch across 10 devices', async () => {
+    const makeRsaPem = async () => {
+      const keyPair = await crypto.subtle.generateKey(
+        { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+        true,
+        ['sign', 'verify'],
+      )
+      const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+      let binary = ''
+      for (const byte of pkcs8)
+        binary += String.fromCodePoint(byte)
+      return `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
+    }
+    const makeEcPem = async () => {
+      const keyPair = await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify'],
+      )
+      const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+      let binary = ''
+      for (const byte of pkcs8)
+        binary += String.fromCodePoint(byte)
+      return `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
+    }
+
+    const secret = 'persistent-auth-reject-secret'
+    const rsaPem = await makeRsaPem()
+    const ecPem = await makeEcPem()
+    const fcmCipher = await encryptToken(secret, JSON.stringify({
+      client_email: 'persist@demo.iam.gserviceaccount.com',
+      private_key: rsaPem,
+      project_id: 'demo-project',
+    }))
+    const apnsCipher = await encryptToken(secret, JSON.stringify({ private_key: ecPem }))
+    const fcmDevices = await Promise.all(Array.from({ length: 10 }, async (_, idx) => ({
+      ...fcmDevice(await encryptToken(secret, `push-token-persist-fcm-${idx}`)),
+      device_key: `device-persist-fcm-${idx}`,
+    })))
+    const apnsDevices = await Promise.all(Array.from({ length: 10 }, async (_, idx) => ({
+      ...fcmDevice(await encryptToken(secret, `push-token-persist-apns-${idx}`)),
+      device_key: `device-persist-apns-${idx}`,
+      provider: 'apns' as const,
+      platform: 'ios' as const,
+    })))
+
+    let oauthCalls = 0
+    let fcmPosts = 0
+    let apnsPosts = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('oauth2.googleapis.com/token')) {
+        oauthCalls += 1
+        return new Response(JSON.stringify({ access_token: `persist-tok-${oauthCalls}`, expires_in: 3600 }), { status: 200 })
+      }
+      if (url.includes('push.apple.com')) {
+        apnsPosts += 1
+        return new Response(JSON.stringify({ reason: 'ExpiredProviderToken' }), { status: 403 })
+      }
+      fcmPosts += 1
+      return new Response(JSON.stringify({ error: { status: 'UNAUTHENTICATED', message: 'Always rejected' } }), { status: 401 })
+    })
+
+    // 1. Cold FCM batch with concurrency=1 across 10 devices -> 1 initial + 1 refresh = 2 OAuth calls (not 10!), terminal failure retained for remaining devices.
+    const fcmEvents: any[] = []
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.persist',
+      campaignId: 'camp-persist-fcm',
+      payload: { title: 'Persist FCM' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretCiphertext: fcmCipher,
+        config: { projectId: 'demo-project', serviceAccountEmail: 'persist@demo.iam.gserviceaccount.com' },
+      }],
+      devices: fcmDevices,
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_SEND_CONCURRENCY: '1',
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => fcmEvents.push(point) },
+    })
+
+    expect(oauthCalls).toBe(2)
+    expect(fcmPosts).toBe(2)
+    expect(fcmEvents.filter(point => point.blobs[0] === 'failed')).toHaveLength(10)
+
+    // 2. Cold APNs batch with concurrency=1 across 10 devices -> 1 initial + 1 refresh = 2 ES256 signs (not 10!), terminal failure retained.
+    const signSpy = vi.spyOn(crypto.subtle, 'sign')
+    const apnsEvents: any[] = []
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.persist',
+      campaignId: 'camp-persist-apns',
+      payload: { title: 'Persist APNs' },
+      providerConfigs: [{
+        provider: 'apns',
+        status: 'configured',
+        secretCiphertext: apnsCipher,
+        config: { teamId: 'TEAM123456', keyId: 'KEY1234567', bundleId: 'com.demo.persist' },
+      }],
+      devices: apnsDevices,
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_SEND_CONCURRENCY: '1',
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => apnsEvents.push(point) },
+    })
+
+    expect(signSpy).toHaveBeenCalledTimes(2)
+    expect(apnsPosts).toBe(2)
+    expect(apnsEvents.filter(point => point.blobs[0] === 'failed')).toHaveLength(10)
+
+    // 3. Concurrent cold APNs batch (concurrency=6) with persistent ExpiredProviderToken across 10 devices -> still at most 1 refresh (2 signs total).
+    signSpy.mockClear()
+    const apnsConcurrentEvents: any[] = []
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.persist',
+      campaignId: 'camp-persist-apns-concurrent',
+      payload: { title: 'Persist APNs Concurrent' },
+      providerConfigs: [{
+        provider: 'apns',
+        status: 'configured',
+        secretCiphertext: apnsCipher,
+        config: { teamId: 'TEAM123456', keyId: 'KEY1234567', bundleId: 'com.demo.persist' },
+      }],
+      devices: apnsDevices,
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_SEND_CONCURRENCY: '6',
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => apnsConcurrentEvents.push(point) },
+    })
+
+    expect(signSpy).toHaveBeenCalledTimes(2)
+    expect(apnsConcurrentEvents.filter(point => point.blobs[0] === 'failed')).toHaveLength(10)
   })
 
   it('preserves exact mixed success, retry, tombstone, and error outcomes under concurrency', async () => {
