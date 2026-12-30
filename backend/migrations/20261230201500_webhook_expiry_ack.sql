@@ -21,8 +21,15 @@ BEGIN
     END IF;
 
     UPDATE public.webhook_deliveries AS delivery
-    SET status = 'failed', completed_at = pg_catalog.now(), next_retry_at = NULL,
-        duration_ms = NULL, response_status = NULL, response_body = NULL, response_headers = NULL
+    SET status = 'failed',
+        completed_at = COALESCE(completed_at, pg_catalog.now()),
+        next_retry_at = NULL,
+        -- A rolled-back retry never replaced the previous completed response.
+        response_status = CASE WHEN completed_at IS NOT NULL THEN response_status END,
+        response_body = CASE WHEN completed_at IS NOT NULL THEN response_body END,
+        response_headers = CASE WHEN completed_at IS NOT NULL THEN response_headers END,
+        -- Legacy workers treat a recorded duration as permission to reopen failure.
+        duration_ms = NULL
     WHERE id = (payload ->> 'delivery_id')::uuid
       AND webhook_id = (payload ->> 'webhook_id')::uuid
       AND status = 'pending'

@@ -4,12 +4,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const migration = new URL('../backend/migrations/20261230201500_webhook_expiry_ack.sql', import.meta.url)
 // Bind the production claim SQL directly in PGlite without the pg driver.
-const claimSql = readFileSync(new URL('../backend/functions/_backend/utils/queries/webhook/increment_webhook_delivery_attempt_count.sql', import.meta.url), 'utf8')
+const claimTemplate = readFileSync(new URL('../backend/functions/_backend/utils/queries/webhook/increment_webhook_delivery_attempt_count.sql', import.meta.url), 'utf8')
   .replaceAll(':claimLeaseSeconds', '30')
   .replaceAll(':deliveryId', '$1')
-  .replaceAll(':allowLegacyFailedRetry', 'false')
   .replaceAll(':forAttempt::nullable(int4)', '$2::int4')
   .replaceAll(':messageId::nullable(text)', '$3::text')
+const claimSql = claimTemplate.replaceAll(':allowLegacyFailedRetry', 'false')
+const legacyClaimSql = claimTemplate.replaceAll(':allowLegacyFailedRetry', 'true')
 const reconcileSql = readFileSync(new URL('../backend/functions/_backend/utils/queries/webhook/reconcile_stranded_webhook_delivery.sql', import.meta.url), 'utf8')
   .replaceAll(':deliveryId', '$1')
   .replaceAll(':effectiveMaxAttempts', '5')
@@ -253,7 +254,8 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     await db.query(`INSERT INTO public.webhook_deliveries
       (id, webhook_id, status, attempt_count) VALUES ($1, $2, 'pending', 0)`, [deliveryId, webhookId])
     if (prior)
-      await db.exec("UPDATE public.webhook_deliveries SET attempt_count = 1, completed_at = now() - interval '1 minute', next_retry_at = now() - interval '1 second'")
+      await db.query(`UPDATE public.webhook_deliveries SET attempt_count = 1, completed_at = $1, next_retry_at = now() - interval '1 second',
+        event_type = 'app_versions.INSERT', response_status = 503, response_body = 'unavailable', response_headers = '{"retry-after":"60"}', duration_ms = 42`, [deadline])
     const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com' }
     await db.query('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, 5)', [JSON.stringify({ function_name: 'webhook_delivery', payload })])
     await db.exec(`BEGIN;
@@ -269,6 +271,20 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
       INSERT INTO archive SELECT * FROM archived;`)
     const status = async () => (await db.query('SELECT status FROM public.webhook_deliveries')).rows[0]
     expect(await status()).toEqual({ status: 'failed' })
+    if (prior) {
+      const result = await db.query(`SELECT completed_at = $1 AS original_time, response_status, response_body, response_headers, duration_ms
+        FROM public.webhook_deliveries`, [deadline])
+      expect(result.rows).toEqual([{
+        original_time: true,
+        response_status: 503,
+        response_body: 'unavailable',
+        response_headers: { 'retry-after': '60' },
+        duration_ms: null,
+      }])
+      await db.query('INSERT INTO public.webhooks (id, enabled) VALUES ($1, true)', [webhookId])
+      expect((await db.query(legacyClaimSql, [deliveryId, null, null])).rows).toEqual([])
+      await db.exec('TRUNCATE public.webhooks')
+    }
     await db.query("UPDATE public.webhook_deliveries SET status = 'pending', completed_at = NULL, attempt_count = 1, next_retry_at = $1", [deadline])
     // Keep an actual retry source queued while the exhausted duplicate is removed.
     await db.query('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, 1)', [
