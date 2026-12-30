@@ -24,6 +24,7 @@ import {
   queueWebhookDeliveriesBatch,
   queueWebhookDelivery as queueWebhookDeliveryQuery,
   queueWebhookDeliveryWithDelay as queueWebhookDeliveryWithDelayQuery,
+  queueWebhookExpiry,
   reconcileStrandedWebhookDelivery,
   scheduleWebhookDeliveryRetry,
   updateWebhookDeliveryResult,
@@ -758,7 +759,7 @@ export async function prepareWebhookDeliveryAttempt(
             throw new Error('Missing webhook claim deadline')
           // No target URL or customer data. Older workers cannot mistake
           // this maintenance message for another outbound delivery.
-          await queueWebhookDeliveryWithDelayQuery.run(tx, {
+          await queueWebhookExpiry.run(tx, {
             queueName: 'webhook_delivery',
             message: {
               function_name: 'webhook_delivery',

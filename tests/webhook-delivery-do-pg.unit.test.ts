@@ -288,7 +288,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     state.sourceDeleted = true
     return Promise.resolve({ rows })
   }
-  if (text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)')) {
+  if (text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)') || text.includes('"webhook_expiry":true')) {
     if (state.failDelayedQueueSendError) {
       const err = state.failDelayedQueueSendError
       state.failDelayedQueueSendError = null
@@ -1621,6 +1621,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(response.status).toBe(500)
     const send = state.queries.find(q => q.text.includes('pgmq.send('))
     expect(send?.inTransaction).toBe(true)
+    expect(send?.text).toContain('"webhook_expiry":true')
     expect(state.queries.find(q => q.text.includes('RETURNING attempt_count'))?.inTransaction).toBe(true)
     const recovery = JSON.parse(String(send?.values?.[1])).payload
     expect(recovery.expire_attempt).toBe(prior + 1)

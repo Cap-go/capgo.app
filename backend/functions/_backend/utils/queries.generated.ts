@@ -2903,6 +2903,32 @@ export declare namespace queueWebhookDeliveryWithDelay {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "msg_id"; decode(value: string): bigint }] } }
 }
 
+export const queueWebhookExpiry = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT pgmq.send(:queueName::text, :message::jsonb, '{\"webhook_expiry\":true}'::jsonb, :delaySeconds::integer) AS msg_id\nLIMIT 1\n",
+  params: ["queueName","message","delaySeconds"],
+  cardinality: "maybeOne",
+  text: "SELECT pgmq.send($1::text, $2::jsonb, '{\"webhook_expiry\":true}'::jsonb, $3::integer) AS msg_id\nLIMIT 1",
+  order: ["queueName","message","delaySeconds"],
+  marks: [[17,19],[27,29],[72,74]],
+  inputs: {"queueName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"message":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"delaySeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["msg_id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "msg_id": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  outer: {"limit":true},
+  source: "backend/functions/_backend/utils/queries/webhook/queue_webhook_expiry.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<queueWebhookExpiry.Params, queueWebhookExpiry.Row, "maybeOne", "postgres", queueWebhookExpiry.QueryError> & QueryColumns<queueWebhookExpiry.Row> & {
+  readonly source: string;
+  readonly "~standard": queueWebhookExpiry.StandardQuery;
+};
+export declare namespace queueWebhookExpiry {
+  type Params = { queueName: string; message: JsonInput; delaySeconds: number };
+  type Row = { msg_id: bigint | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "msg_id"; decode(value: string): bigint }] } }
+}
+
 export const raiseDailyBandwidth = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "INSERT INTO public.daily_bandwidth (\"app_id\", \"date\", \"bandwidth\")\nSELECT r.\"app_id\", r.\"date\", r.\"bandwidth\"\nFROM pg_catalog.jsonb_to_recordset(:rows::jsonb) AS r(\"app_id\" varchar, \"date\" date, \"bandwidth\" bigint)\nON CONFLICT (\"app_id\", \"date\") DO UPDATE SET \"bandwidth\" = GREATEST(public.daily_bandwidth.\"bandwidth\", EXCLUDED.\"bandwidth\")\n",
   params: ["rows"],
