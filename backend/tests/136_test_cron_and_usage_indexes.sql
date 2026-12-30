@@ -155,6 +155,7 @@ ANALYZE public.daily_build_time;
 CREATE FUNCTION pg_temp.plan_text(p_sql text)
 RETURNS text
 LANGUAGE plpgsql
+SET search_path = ''
 AS $$
 DECLARE
   v_line text;
