@@ -238,6 +238,7 @@ export async function analyticsStatements(): Promise<Record<string, string[]>> {
   const todo = await import('../backend/functions/_backend/utils/app_onboarding_todo_evidence.ts')
   const population = await import('../backend/functions/_backend/utils/channel_impact_population.ts')
   const rollout = await import('../backend/functions/_backend/utils/cloudflare_rollout_stats.ts')
+  const { buildLegacyChannelAppDeviceVersionsAeQuery } = await import('../backend/functions/_backend/utils/legacy_channel_shutdown_gate.ts')
   const { buildPublicLiveUpdateQueries } = await import('../backend/functions/_backend/utils/public_live_update_metrics.ts')
   const appId = 'com.example.test'
   const start = new Date('2026-01-01T00:00:00Z')
@@ -258,6 +259,7 @@ export async function analyticsStatements(): Promise<Record<string, string[]>> {
       population.buildChannelPopulationCountCFQuery(appId, channel.name, undefined, start),
     ],
     'utils/cloudflare_rollout_stats.ts': [rollout.buildRolloutVersionTotalsCFQuery(windows, end.toISOString()), rollout.buildRolloutLegacyFailsCFQuery(windows, end.toISOString())],
+    'utils/legacy_channel_shutdown_gate.ts': [buildLegacyChannelAppDeviceVersionsAeQuery(appId, start, end)],
     'utils/public_live_update_metrics.ts': Object.values(buildPublicLiveUpdateQueries(end)),
   }
 }
