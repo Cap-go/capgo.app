@@ -14,7 +14,12 @@ SELECT
   COALESCE(
     d.status = 'pending'
       AND d.attempt_count < :effectiveMaxAttempts
-      AND (d.next_retry_at IS NULL OR d.next_retry_at <= now()),
+      AND (d.next_retry_at IS NULL OR d.next_retry_at <= now())
+      AND (
+        :forAttempt::nullable(int4) IS NULL
+        OR :forAttempt::nullable(int4) = d.attempt_count + 1
+        OR (d.completed_at IS NULL AND d.attempt_count > 0 AND :forAttempt::nullable(int4) <= d.attempt_count)
+      ),
     false
   ) AS is_claimable_now,
   COALESCE(

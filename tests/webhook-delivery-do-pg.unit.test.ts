@@ -63,6 +63,11 @@ function assertNoNulBytes(values?: readonly unknown[]) {
   }
 }
 
+function matchesAttempt(tag: unknown, completedAt: unknown) {
+  return typeof tag !== 'number' || tag === state.currentAttemptCount + 1
+    || (completedAt == null && state.currentAttemptCount > 0 && tag <= state.currentAttemptCount)
+}
+
 function runMockQuery(connId: number, inTransaction: boolean, text: string, values?: readonly unknown[]): Promise<{ rows: Record<string, unknown>[] }> {
   state.queries.push({ connId, inTransaction, text, values })
   try {
@@ -116,7 +121,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       )
       if (isClaimableStatus && status === 'failed' && !isDue && state.currentAttemptCount < effectiveMax)
         state.deliveryRow = { ...row, status: 'pending' }
-      if (!isClaimableStatus || state.currentAttemptCount >= effectiveMax || !isDue)
+      if (!isClaimableStatus || state.currentAttemptCount >= effectiveMax || !isDue || !matchesAttempt(values?.[3], row?.completed_at))
         return Promise.resolve({ rows: [] })
       const claimLeaseSeconds = typeof values?.[0] === 'number' ? values[0] : 30
       state.currentAttemptCount += 1
@@ -153,7 +158,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
         return Promise.resolve({ rows: [] })
       const status = typeof row.status === 'string' ? row.status : 'failed'
       const effectiveMax = typeof values?.[1] === 'number' ? values[1] : 5
-      const maxDelay = typeof values?.[2] === 'number' ? values[2] : 7200
+      const maxDelay = typeof values?.[3] === 'number' ? values[3] : 7200
       const nextRetryAtMs = typeof row.next_retry_at === 'string' ? Date.parse(row.next_retry_at) : null
       const leaseExpired = nextRetryAtMs === null || nextRetryAtMs <= Date.now()
       const completedAt = row.completed_at ?? null
@@ -176,6 +181,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
         })
       }
       const isClaimableNow = status === 'pending'
+        && matchesAttempt(values?.[2], completedAt)
         && state.currentAttemptCount < effectiveMax
         && (nextRetryAtMs === null || nextRetryAtMs <= Date.now())
       const inFlight = status === 'pending'
@@ -1365,6 +1371,41 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.openConns.size).toBe(0)
     const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
     expect(loggedMessages).toContain('Webhook delivery retry is already scheduled for later, skipping stale duplicate')
+  })
+
+  it('ignores a stale tag after backoff expires and leaves the due attempt for its own message', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 2
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 2,
+      completed_at: new Date(Date.now() - 5000).toISOString(),
+      next_retry_at: new Date(Date.now() - 1000).toISOString(),
+    })
+    expect((await postDelivery({ for_attempt: 2 })).status).toBe(200)
+    expect(state.currentAttemptCount).toBe(2)
+    expect(state.claimAttemptCalls).toBe(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.queries.some(q => q.text.includes('pgmq.send'))).toBe(false)
+    expect((await postDelivery({ for_attempt: 3 })).status).toBe(200)
+    expect(state.currentAttemptCount).toBe(3)
+    expect(state.deliveryRow.status).toBe('success')
+  })
+
+  it('allows the original tagged message to recover an expired unfinished claim', async () => {
+    stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 2
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 2,
+      completed_at: null,
+      next_retry_at: new Date(Date.now() - 1000).toISOString(),
+    })
+    expect((await postDelivery({ for_attempt: 2 })).status).toBe(200)
+    expect(state.currentAttemptCount).toBe(3)
+    expect(state.deliveryRow.status).toBe('success')
   })
 
   it('never re-enqueues an already-rescheduled message arriving early (prevents amplification loop)', async () => {

@@ -679,6 +679,7 @@ export async function prepareWebhookDeliveryAttempt(
   webhookId: string,
   options?: {
     allowLegacyFailedRetry?: boolean
+    forAttempt?: number
     expireAttempt?: number
     finalRead?: Pick<WebhookDeliveryPayload, 'event' | 'event_id'>
   },
@@ -730,7 +731,9 @@ export async function prepareWebhookDeliveryAttempt(
     })
 
     const claim = () => {
-      const params = { deliveryId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry }
+      // A completed attempt requires the exact next tag. An expired unfinished
+      // lease can still be recovered by redelivery of its original message.
+      const params = { deliveryId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry, forAttempt: options?.forAttempt }
       const finalRead = options?.finalRead
       if (!finalRead)
         return incrementWebhookDeliveryAttemptCount.run(pg, params)
@@ -769,6 +772,7 @@ export async function prepareWebhookDeliveryAttempt(
     const reconciliation = await reconcileStrandedWebhookDelivery.run(pg, {
       deliveryId,
       effectiveMaxAttempts,
+      forAttempt: options?.forAttempt,
       maxRetryDelaySeconds: WEBHOOK_MAX_RETRY_AFTER_SECONDS,
     })
     if (reconciliation?.reconciled) {

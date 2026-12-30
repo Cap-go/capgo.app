@@ -319,6 +319,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       deliveryData.webhook_id,
       {
         allowLegacyFailedRetry,
+        forAttempt: deliveryData.for_attempt,
         expireAttempt: deliveryData.expire_attempt,
         finalRead: finalRead ? deliveryData.payload : undefined,
       },

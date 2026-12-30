@@ -24,6 +24,11 @@ WITH claimed AS (
     )
     AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)
     AND (next_retry_at IS NULL OR next_retry_at <= now())
+    AND (
+      :forAttempt::nullable(int4) IS NULL
+      OR :forAttempt::nullable(int4) = attempt_count + 1
+      OR (completed_at IS NULL AND attempt_count > 0 AND :forAttempt::nullable(int4) <= attempt_count)
+    )
   RETURNING attempt_count
 ), restored AS (
   UPDATE public.webhook_deliveries
