@@ -368,4 +368,27 @@ describe('request_manifest_upload', () => {
     expect(body.entries[0].action).toBeUndefined()
     expect(body.entries[0].upload_token).toMatch(/^[\w-]{43}$/)
   })
+
+  it('serializes the manifest upload response JSON only once and returns application/json', async () => {
+    const originalStringify = JSON.stringify
+    let responseStringifyCalls = 0
+    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
+      const value = args[0] as { default_upload_target?: unknown } | null | undefined
+      if (value && typeof value === 'object' && value.default_upload_target === 'capgo_tus_v1')
+        responseStringifyCalls++
+      return originalStringify(...args)
+    })
+    try {
+      const response = await postRequest(validRequestBody())
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe('application/json')
+      expect(responseStringifyCalls).toBe(1)
+      const body = await response.json() as any
+      expect(body.default_upload_target).toBe('capgo_tus_v1')
+      expect(body.entries).toHaveLength(1)
+    }
+    finally {
+      stringifySpy.mockRestore()
+    }
+  })
 })

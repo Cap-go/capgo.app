@@ -106,17 +106,24 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
       throw error
     }
 
+    const responseBody = JSON.stringify(response)
+    const responseBytes = encoder.encode(responseBody)
+    let reuseCount = 0
+    for (const entry of response.entries) {
+      if (entry.action === 'reuse')
+        reuseCount++
+    }
     cloudlog({
       requestId: c.get('requestId'),
       message: 'request_manifest_upload done',
       version_id: request.version_id,
       entry_count: request.entries.length,
-      reuse_count: response.entries.filter(entry => entry.action === 'reuse').length,
+      reuse_count: reuseCount,
       request_bytes: requestBytes,
-      response_bytes: encoder.encode(JSON.stringify(response)).byteLength,
+      response_bytes: responseBytes.byteLength,
       elapsed_ms: Date.now() - startedAt,
     })
-    return c.json(response)
+    return c.body(responseBytes, 200, { 'Content-Type': 'application/json' })
   }
   catch (error) {
     if (error instanceof HTTPException)

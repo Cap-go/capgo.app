@@ -9,6 +9,28 @@ import { requestServingAdmission } from './servingPolicyAdmission.ts'
 import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
 const BASE_PATH = 'files/read/attachments'
+// Characters left untouched by both encodeURIComponent and WHATWG URL.pathname.
+const UNSAFE_GATED_PATH_RE = /[^A-Za-z0-9\-_./]/
+// Standalone `.` or `..` segments trigger WHATWG URL path normalization.
+const DOT_SEGMENT_RE = /(?:^|\/)\.\.?(?:\/|$)/
+
+function isFastGatedPath(key: string): boolean {
+  if (!key || UNSAFE_GATED_PATH_RE.test(key))
+    return false
+  if (key.charCodeAt(0) === 46 || key.includes('/.'))
+    return !DOT_SEGMENT_RE.test(key)
+  return true
+}
+
+function buildGatedQuerySuffix(query: Record<string, string>, grant: string | null): string {
+  const params = new URLSearchParams()
+  for (const [name, value] of Object.entries(query))
+    params.set(name, value)
+  if (grant)
+    params.set(SERVING_GRANT_QUERY_PARAM, grant)
+  const serialized = params.toString()
+  return serialized ? `?${serialized}` : ''
+}
 
 /** A server-configured file ingress also works for custom API-only hostnames. */
 function enforcingDownloadBase(c: Context): URL {
@@ -24,7 +46,16 @@ function enforcingDownloadBase(c: Context): URL {
   }
 }
 
-function gatedDownloadUrl(c: Context, key: string, query: Record<string, string>, grant: string | null, base = enforcingDownloadBase(c)) {
+function gatedDownloadUrl(
+  c: Context,
+  key: string,
+  query: Record<string, string>,
+  grant: string | null,
+  base = enforcingDownloadBase(c),
+  querySuffix?: string,
+) {
+  if (isFastGatedPath(key))
+    return `${base.href}${key}${querySuffix ?? buildGatedQuerySuffix(query, grant)}`
   const url = new URL(base.href)
   url.pathname += key.split('/').map(encodeURIComponent).join('/')
   for (const [name, value] of Object.entries(query))
@@ -101,28 +132,46 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
   const gatedBase = servingRegionReaderEpoch ? enforcingDownloadBase(c) : null
   const includeDeviceId = !usesZoneBandwidth(c)
   try {
-    const url = new URL(c.req.url)
-    const finalPath = BASE_PATH
     const signKey = versionId
-    const gatedQuery: Record<string, string> = includeDeviceId
-      ? { key: String(signKey), device_id: deviceId }
-      : { key: String(signKey) }
-    const querySuffix = includeDeviceId
-      ? `?key=${signKey}&device_id=${deviceId}`
-      : `?key=${signKey}`
+    let basePrefix: string
+    let querySuffix: string
+    let gatedQuery: Record<string, string> | null = null
 
-    return manifest.map((entry) => {
-      if (!entry.s3_path)
-        return null
+    if (gatedBase) {
+      basePrefix = gatedBase.href
+      gatedQuery = includeDeviceId
+        ? { key: String(signKey), device_id: deviceId }
+        : { key: String(signKey) }
+      querySuffix = buildGatedQuerySuffix(gatedQuery, grant)
+    }
+    else {
+      const url = new URL(c.req.url)
+      basePrefix = `${url.protocol}//${url.host}/${BASE_PATH}/`
+      querySuffix = includeDeviceId
+        ? `?key=${signKey}&device_id=${deviceId}`
+        : `?key=${signKey}`
+    }
 
-      return {
-        file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path),
-        file_hash: entry.file_hash,
-        download_url: gatedBase
-          ? gatedDownloadUrl(c, entry.s3_path, gatedQuery, grant, gatedBase)
-          : `${url.protocol}//${url.host}/${finalPath}/${entry.s3_path}${querySuffix}`,
-      }
-    }).filter(entry => entry !== null) as ManifestEntry[]
+    const entries: ManifestEntry[] = []
+    for (let i = 0; i < manifest.length; i++) {
+      const entry = manifest[i]!
+      const s3Path = entry.s3_path
+      if (!s3Path)
+        continue
+
+      const downloadUrl = gatedBase
+        ? (isFastGatedPath(s3Path)
+            ? `${basePrefix}${s3Path}${querySuffix}`
+            : gatedDownloadUrl(c, s3Path, gatedQuery!, grant, gatedBase, querySuffix))
+        : `${basePrefix}${s3Path}${querySuffix}`
+
+      entries.push({
+        file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, s3Path),
+        file_hash: entry.file_hash as string | null,
+        download_url: downloadUrl,
+      })
+    }
+    return entries
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getManifestUrl', error, manifest })
