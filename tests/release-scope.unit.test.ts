@@ -7,9 +7,37 @@ import { parse } from 'yaml'
 import {
   capReleaseAs,
   matchesComponent,
+  parseBatchedGitLog,
   resolvePendingReleaseScope,
   resolveReleaseScope,
 } from '../scripts/release-scope.ts'
+
+const GIT_LOG_PREFIX = [
+  'log',
+  '--reverse',
+  '--root',
+  '--cc',
+  '--no-renames',
+  '--name-only',
+  '-z',
+  '--format=tformat:/COMMIT//%x00%H%x00%s%x00%b',
+].join(' ')
+
+function formatBatchedCommits(
+  commits: Array<{ sha: string, subject: string, body?: string, files?: string[], isMerge?: boolean }>,
+): string {
+  return commits.map((commit) => {
+    const header = `/COMMIT//\0${commit.sha}\0${commit.subject}\0${commit.body ?? ''}\0`
+    const files = commit.files ?? []
+    if (files.length === 0) {
+      return commit.isMerge ? `${header}\0` : header
+    }
+    if (commit.isMerge) {
+      return `${header}\0${files.join('\0')}\0`
+    }
+    return `${header}\n${files.join('\0')}\0`
+  }).join('')
+}
 
 function gitStub(responses: Record<string, string>, calls: string[][] = []) {
   return (args: string[]) => {
@@ -72,10 +100,14 @@ describe('release scope matching', () => {
     ]
 
     const run = gitStub({
-      'rev-list --reverse release-parent..release-fix': 'release-fix',
-      'show --format= --name-only --no-renames release-fix': files.join('\n'),
-      'log -1 --format=%s release-fix': 'fix(release): scope release tooling to capgo',
-      'log -1 --format=%b release-fix': '',
+      [`${GIT_LOG_PREFIX} release-parent..release-fix`]: formatBatchedCommits([
+        {
+          sha: 'release-fix',
+          subject: 'fix(release): scope release tooling to capgo',
+          body: '',
+          files,
+        },
+      ]),
     })
 
     expect(resolveReleaseScope('capgo', 'release-parent', 'release-fix', run)).toEqual({
@@ -138,13 +170,18 @@ describe('release scope matching', () => {
   it.concurrent('keeps a pending notifications patch at patch when a CLI feature edits the plugin README', () => {
     const run = gitStub({
       'describe --tags --match notifications-[0-9]* --exclude notifications-*-alpha.* --abbrev=0 head': 'notifications-9.1.0',
-      'rev-list --reverse notifications-9.1.0..head': 'fix\nhead',
-      'show --format= --name-only --no-renames fix': 'packages/capacitor-notifications/src/index.ts',
-      'log -1 --format=%s fix': 'fix: handle notifications',
-      'log -1 --format=%b fix': '',
-      'show --format= --name-only --no-renames head': 'cli/src/index.ts\npackages/capacitor-notifications/README.md',
-      'log -1 --format=%s head': 'feat(cli): support another Capacitor version',
-      'log -1 --format=%b head': '',
+      [`${GIT_LOG_PREFIX} notifications-9.1.0..head`]: formatBatchedCommits([
+        {
+          sha: 'fix',
+          subject: 'fix: handle notifications',
+          files: ['packages/capacitor-notifications/src/index.ts'],
+        },
+        {
+          sha: 'head',
+          subject: 'feat(cli): support another Capacitor version',
+          files: ['cli/src/index.ts', 'packages/capacitor-notifications/README.md'],
+        },
+      ]),
     })
     expect(resolvePendingReleaseScope('notifications', 'head', run)).toEqual({
       base: 'notifications-9.1.0',
@@ -195,10 +232,13 @@ describe('release scope matching', () => {
   it.concurrent('ignores an auto-sync commit when calculating pending release scope', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 auto-sync-head': 'capgo-12.0.0',
-      'rev-list --reverse capgo-12.0.0..auto-sync-head': 'auto-sync-head',
-      'show --format= --name-only --no-renames auto-sync-head': 'backend/schemas/prod.sql\nsrc/types/database.types.ts',
-      'log -1 --format=%s auto-sync-head': 'chore(auto-sync): update supabase schema and generated types',
-      'log -1 --format=%b auto-sync-head': '',
+      [`${GIT_LOG_PREFIX} capgo-12.0.0..auto-sync-head`]: formatBatchedCommits([
+        {
+          sha: 'auto-sync-head',
+          subject: 'chore(auto-sync): update supabase schema and generated types',
+          files: ['backend/schemas/prod.sql', 'src/types/database.types.ts'],
+        },
+      ]),
     })
 
     expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', run)).toEqual({
@@ -211,13 +251,18 @@ describe('release scope matching', () => {
   it.concurrent('lets an auto-sync run release earlier pending source changes', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 auto-sync-head': 'capgo-12.0.0',
-      'rev-list --reverse capgo-12.0.0..auto-sync-head': 'feature-head\nauto-sync-head',
-      'show --format= --name-only --no-renames feature-head': 'src/pages/index.vue',
-      'show --format= --name-only --no-renames auto-sync-head': 'backend/schemas/prod.sql\nsrc/types/database.types.ts',
-      'log -1 --format=%s feature-head': 'feat: pending console change',
-      'log -1 --format=%b feature-head': '',
-      'log -1 --format=%s auto-sync-head': 'chore(auto-sync): update supabase schema and generated types',
-      'log -1 --format=%b auto-sync-head': '',
+      [`${GIT_LOG_PREFIX} capgo-12.0.0..auto-sync-head`]: formatBatchedCommits([
+        {
+          sha: 'feature-head',
+          subject: 'feat: pending console change',
+          files: ['src/pages/index.vue'],
+        },
+        {
+          sha: 'auto-sync-head',
+          subject: 'chore(auto-sync): update supabase schema and generated types',
+          files: ['backend/schemas/prod.sql', 'src/types/database.types.ts'],
+        },
+      ]),
     })
 
     expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', run)).toEqual({
@@ -230,11 +275,18 @@ describe('release scope matching', () => {
   it.concurrent('keeps earlier failed component changes pending after a later merge', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 head-cli-only': 'capgo-12.0.0',
-      'rev-list --reverse capgo-12.0.0..head-cli-only': 'capgo-change\ncli-change',
-      'show --format= --name-only --no-renames capgo-change': 'src/pages/index.vue',
-      'show --format= --name-only --no-renames cli-change': 'cli/src/index.ts',
-      'log -1 --format=%s capgo-change': 'feat: pending console change',
-      'log -1 --format=%b capgo-change': '',
+      [`${GIT_LOG_PREFIX} capgo-12.0.0..head-cli-only`]: formatBatchedCommits([
+        {
+          sha: 'capgo-change',
+          subject: 'feat: pending console change',
+          files: ['src/pages/index.vue'],
+        },
+        {
+          sha: 'cli-change',
+          subject: 'fix(cli): update cli',
+          files: ['cli/src/index.ts'],
+        },
+      ]),
     })
 
     expect(resolvePendingReleaseScope('capgo', 'head-cli-only', run)).toEqual({
@@ -248,7 +300,7 @@ describe('release scope matching', () => {
     const calls: string[][] = []
     const run = gitStub({
       'describe --tags --match cli-[0-9]* --exclude cli-*-alpha.* --abbrev=0 head': 'cli-8.50.2',
-      'rev-list --reverse cli-8.50.2..head': '',
+      [`${GIT_LOG_PREFIX} cli-8.50.2..head`]: '',
     }, calls)
 
     expect(resolvePendingReleaseScope('cli', 'head', run)).toEqual({
@@ -286,11 +338,10 @@ describe('release scope matching', () => {
       }
 
       const responses: Record<string, string> = {
-        'rev-list --reverse divergent-head': 'root\ndivergent-head',
-        'show --format= --name-only --no-renames root': 'README.md',
-        'show --format= --name-only --no-renames divergent-head': 'src/main.ts',
-        'log -1 --format=%s divergent-head': 'fix: divergent release',
-        'log -1 --format=%b divergent-head': '',
+        [`${GIT_LOG_PREFIX} divergent-head`]: formatBatchedCommits([
+          { sha: 'root', subject: 'chore: initial', files: ['README.md'] },
+          { sha: 'divergent-head', subject: 'fix: divergent release', files: ['src/main.ts'] },
+        ]),
       }
 
       if (key in responses)
@@ -314,11 +365,10 @@ describe('release scope matching', () => {
       }
 
       const responses: Record<string, string> = {
-        'rev-list --reverse first-head': 'root\nfirst-head',
-        'show --format= --name-only --no-renames root': 'README.md',
-        'show --format= --name-only --no-renames first-head': 'src/main.ts',
-        'log -1 --format=%s first-head': 'fix: first release',
-        'log -1 --format=%b first-head': '',
+        [`${GIT_LOG_PREFIX} first-head`]: formatBatchedCommits([
+          { sha: 'root', subject: 'chore: initial', files: ['README.md'] },
+          { sha: 'first-head', subject: 'fix: first release', files: ['src/main.ts'] },
+        ]),
       }
 
       if (key in responses) {
@@ -333,5 +383,134 @@ describe('release scope matching', () => {
       shouldRelease: true,
       releaseAs: 'patch',
     })
+  })
+
+  it.concurrent('batches real git history with root commits, merges, spaces, empty commits, and special markers', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'release-scope-parity-'))
+    const calls: string[][] = []
+    const git = (args: string[]) => {
+      calls.push(args)
+      return execFileSync('git', [
+        '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+        '-c', 'diff.renames=true', '-c', 'core.quotepath=false', ...args,
+      ], { cwd, encoding: 'utf8' }).trim()
+    }
+
+    try {
+      git(['init', '-q', '-b', 'main'])
+
+      // 1. Root commit touching capgo
+      mkdirSync(join(cwd, 'src'), { recursive: true })
+      writeFileSync(join(cwd, 'src/root.ts'), 'export const root = 1\n')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'fix: initial root\n\n/COMMIT//\nnon-breaking body'])
+      const rootSha = git(['rev-parse', 'HEAD'])
+
+      // 2. Empty commit with marker literal as subject
+      git(['commit', '--allow-empty', '-qm', '/COMMIT//'])
+      const emptySha = git(['rev-parse', 'HEAD'])
+
+      // 3. Path with spaces and unicode under cli/src
+      mkdirSync(join(cwd, 'cli/src/dir with spaces'), { recursive: true })
+      writeFileSync(join(cwd, 'cli/src/dir with spaces/file café.ts'), 'export const cli = 1\n')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'feat(cli): handle spaces and unicode'])
+      const spacesSha = git(['rev-parse', 'HEAD'])
+
+      // 4. Clean merge commit (no conflict edits) whose message says feat!
+      git(['checkout', '-qb', 'docs-branch', spacesSha])
+      writeFileSync(join(cwd, 'README.md'), 'docs update\n')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'docs: update readme'])
+      git(['checkout', '-q', 'main'])
+      git(['merge', '--no-ff', 'docs-branch', '-m', 'feat!: clean merge with no conflict'])
+      const cleanMergeSha = git(['rev-parse', 'HEAD'])
+
+      // 5. Conflict-resolution merge commit editing a shipped notifications file
+      mkdirSync(join(cwd, 'packages/capacitor-notifications/src'), { recursive: true })
+      writeFileSync(join(cwd, 'packages/capacitor-notifications/src/index.ts'), 'export const v = 1\n')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'fix(notifications): base plugin file'])
+      const preConflictSha = git(['rev-parse', 'HEAD'])
+
+      git(['checkout', '-qb', 'conflict-branch', preConflictSha])
+      writeFileSync(join(cwd, 'packages/capacitor-notifications/src/index.ts'), 'export const v = 2\n')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'fix(notifications): side edit'])
+      git(['checkout', '-q', 'main'])
+      writeFileSync(join(cwd, 'packages/capacitor-notifications/src/index.ts'), 'export const v = 3\n')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'fix(notifications): main edit'])
+      try {
+        git(['merge', '--no-ff', 'conflict-branch', '-m', 'merge conflict'])
+      }
+      catch {
+        // Expected merge conflict; resolve manually below.
+      }
+      writeFileSync(join(cwd, 'packages/capacitor-notifications/src/index.ts'), 'export const v = 4\n')
+      git(['add', 'packages/capacitor-notifications/src/index.ts'])
+      git(['commit', '-m', 'feat!: resolve notifications conflict'])
+      const conflictMergeSha = git(['rev-parse', 'HEAD'])
+
+      // Verify single-invocation batching for multi-commit range
+      calls.length = 0
+      expect(resolveReleaseScope('cli', rootSha, conflictMergeSha, git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'minor',
+      })
+      expect(calls).toHaveLength(1)
+
+      // Root commit via zero before
+      expect(resolveReleaseScope('capgo', '', rootSha, git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'patch',
+      })
+      expect(resolveReleaseScope('cli', '0000000000000000000000000000000000000000', rootSha, git)).toEqual({
+        shouldRelease: false,
+        releaseAs: 'patch',
+      })
+
+      // Empty commit only -> no release
+      expect(resolveReleaseScope('capgo', rootSha, emptySha, git)).toEqual({
+        shouldRelease: false,
+        releaseAs: 'patch',
+      })
+
+      // Clean merge commit on docs -> does not trigger capgo/cli/notifications even though merge subject says feat!
+      for (const component of ['capgo', 'cli', 'notifications'] as const) {
+        expect(resolveReleaseScope(component, spacesSha, cleanMergeSha, git), component).toEqual({
+          shouldRelease: false,
+          releaseAs: 'patch',
+        })
+      }
+
+      // Conflict merge commit editing notifications/src/index.ts -> triggers notifications (capped major -> minor)
+      expect(resolveReleaseScope('notifications', preConflictSha, conflictMergeSha, git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'minor',
+      })
+      expect(resolveReleaseScope('capgo', preConflictSha, conflictMergeSha, git)).toEqual({
+        shouldRelease: false,
+        releaseAs: 'patch',
+      })
+
+      // Untagged pending release scope over entire history including root commit
+      expect(resolvePendingReleaseScope('capgo', conflictMergeSha, git)).toEqual({
+        base: null,
+        shouldRelease: true,
+        releaseAs: 'patch',
+      })
+      expect(resolvePendingReleaseScope('cli', conflictMergeSha, git)).toEqual({
+        base: null,
+        shouldRelease: true,
+        releaseAs: 'minor',
+      })
+
+      // Verify parseBatchedGitLog directly against empty string
+      expect(parseBatchedGitLog('')).toEqual([])
+    }
+    finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
   })
 })
