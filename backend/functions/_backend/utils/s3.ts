@@ -796,19 +796,84 @@ async function listObjectMetadataPage(c: Context, prefix: string, continuationTo
   return { objects, nextToken: result.value ?? null }
 }
 
-/** Server-side copy into the lifecycle trash; the source stays in place. */
-async function copyObjectToTrash(c: Context, fileId: string) {
+/**
+ * - copied: R2 confirmed the copy.
+ * - failed: R2 refused it, or its answer confirms nothing.
+ * - timeout: aborted, and its connection is closed.
+ * - stuck: aborted, but the request did not end; it may still hold a connection.
+ */
+export type TrashCopyOutcome = 'copied' | 'failed' | 'timeout' | 'stuck'
+
+// An aborted fetch rejects at once; this only covers a runtime that does not.
+export const COPY_ABORT_GRACE_MS = 250
+
+/**
+ * Server-side copy into the lifecycle trash; the source stays in place. The
+ * request is aborted after `timeoutMs`, body read included. R2 may still apply
+ * an aborted copy later: it only ever writes the trash key, with the bytes the
+ * source has at that time, and does nothing once the source is gone.
+ */
+async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number): Promise<TrashCopyOutcome> {
   if (fileId.startsWith(R2_TRASH_PREFIX))
-    return true
+    return 'copied'
+  const requestId = c.get('requestId')
+  const fail = (details: Record<string, unknown>): TrashCopyOutcome => {
+    cloudlogErr({ requestId, message: 'copy R2 object to trash failed', fileId, ...details })
+    return 'failed'
+  }
   try {
-    await initS3(c).copyObject({ sourceKey: fileId }, getTrashPath(fileId))
-    return true
+    // Signed here: the client's copyObject takes no AbortSignal.
+    const client = initS3(c, { serverSide: true })
+    const encodePath = (...segments: string[]) => segments.map(segment => encodeURIComponent(segment)).join('/')
+    const bucket = getEnv(c, 'S3_BUCKET')
+    const path = `${client.pathPrefix ?? ''}/${encodePath(bucket, ...getTrashPath(fileId).split('/'))}`
+    const url = new URL(`${client.protocol}//${client.host}${path}`)
+    // URL resolves '.' and '..' segments: the copy would land on another key,
+    // and be taken for the trash copy of this one.
+    if (url.pathname !== path)
+      return fail({ error: 'key cannot be sent in a URL' })
+    const headers = new Headers({ 'x-amz-copy-source': encodePath(bucket, ...fileId.split('/')) })
+    const body = new Uint8Array()
+    await signV4({
+      method: 'PUT',
+      url,
+      headers,
+      payloadHash: await sha256Hex(body),
+      accessKey: getEnv(c, 'S3_ACCESS_KEY_ID'),
+      secretKey: getEnv(c, 'S3_SECRET_ACCESS_KEY'),
+      region: client.region,
+      date: new Date(),
+    })
+    const controller = new AbortController()
+    const request = (async (): Promise<TrashCopyOutcome> => {
+      try {
+        const response = await fetch(url, { method: 'PUT', headers, body, signal: controller.signal })
+        const text = await response.text()
+        // S3 can answer 200 with an <Error> body when the copy itself failed.
+        if (response.status === 200 && /<CopyObjectResult\b[^>]*>[\s\S]*<LastModified>[\s\S]*<\/CopyObjectResult>/.test(text))
+          return 'copied'
+        return text.includes('<Code>NoSuchKey</Code>') ? 'failed' : fail({ status: response.status, body: text.slice(0, 500) })
+      }
+      catch (error) {
+        return controller.signal.aborted ? 'timeout' : fail({ error: serializeStorageError(error) })
+      }
+    })()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stuck = new Promise<TrashCopyOutcome>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        timer = setTimeout(resolve, COPY_ABORT_GRACE_MS, 'stuck')
+      }, timeoutMs)
+    })
+    try {
+      return await Promise.race([request, stuck])
+    }
+    finally {
+      clearTimeout(timer)
+    }
   }
   catch (error) {
-    if (isMissingObjectError(error))
-      return false
-    cloudlogErr({ requestId: c.get('requestId'), message: 'copy R2 object to trash failed', fileId, error: serializeStorageError(error) })
-    return false
+    return fail({ error: serializeStorageError(error) })
   }
 }
 

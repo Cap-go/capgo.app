@@ -196,7 +196,9 @@ an unrelated org query completed in 7.5 ms, including driver scheduling.
 - An object that cannot be copied is tried again by the next run. If the run that
   resumes at it cannot copy any object of that batch, the ones it tried (one when
   more than 6 failed: storage itself may be failing) are left in place until the
-  next pass, so they never hold back the app.
+  next pass, so they never hold back the app. If its copy times out again, it is
+  left in place too, with up to 5 right after it that also time out: large files
+  may always be too slow.
 - GC postpones an app while a version that keeps its files (live or deleted
   less than 7 days ago) still has an inline `app_versions.manifest` without a
   `version_files` row: GC cannot look those paths up.
@@ -214,14 +216,21 @@ budget is spent, one listing page each, so apps with an empty or small prefix
 cost one list call and a run covers many apps. Copies run 6 at a time: a
 Worker keeps at most 6 outbound connections waiting and queues the rest. Paths
 go through the lease in batches of 100, and each batch is deleted by a single
-S3 DeleteObjects request (signed by the worker itself, `utils/s3_sign.ts`, so
-it can be aborted), so the per-key copies bound throughput: a run copies and
-deletes a few hundred objects (several hundred thousand per day), well under
-the 10,000 subrequests a Worker invocation may make. R2 has no
+S3 DeleteObjects request. The worker signs both requests itself
+(`utils/s3_sign.ts`) so it can abort them. The per-key copies bound throughput.
+In December 2026 a run stopped at the first copy over 2 s and handled about 17
+objects (about 21,000 per day). Now such a copy is aborted, which frees its
+connection, and the run goes on: simulated with copy times that match those
+runs, that is 2 to 3 times more. The run still stops when an aborted copy does
+not end, or after 18 timeouts (`DELTA_GC_MAX_COPY_TIMEOUTS`; 1 restores the old
+stop). R2 may apply an aborted copy later. That is harmless in any order: it
+only writes the trash key, with the bytes the source has at that time, and does
+nothing once the source is gone; a file is only deleted after a copy the worker
+saw succeed. R2 has no
 request-rate limit on these calls besides 1 write per second per key, and
 every key is copied or deleted once per run. The `capgo` bucket held about
-9.7 million objects (2.1 TB) at rollout, so a first full drain takes days to a
-few weeks; to speed it up, schedule the `delta_storage_gc` queue task more often
+9.7 million objects (2.1 TB) at rollout, so a first full drain can take months;
+to speed it up, schedule the `delta_storage_gc` queue task more often
 (runs claim apps with `SKIP LOCKED` and may overlap). The run is an ordinary
 `cron_tasks` queue task, so its wakeup goes through `http_dispatch_post` and the
 QueueDispatcher Durable Object.
@@ -357,5 +366,5 @@ Onboarding demo seeding writes demo entries (`demo/` paths) to the new tables.
 
 Monitoring: `SELECT app_id, last_run_at, last_error FROM public.delta_gc_state WHERE last_error IS NOT NULL`
 lists failing GC passes; worker logs carry `delta gc page done` per app, and `delta gc run done` with the
-number of copies that worked, failed and timed out (`stalled`: a storage call
+number of copies that worked, failed and timed out (`stalled`: storage calls
 timed out and cut the run short).

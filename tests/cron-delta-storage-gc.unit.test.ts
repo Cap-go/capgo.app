@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TrashCopyOutcome } from '../backend/functions/_backend/utils/s3.ts'
 import { cloudlog } from '../backend/functions/_backend/utils/logging.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -63,8 +64,10 @@ vi.mock('../backend/functions/_backend/utils/hono.ts', async importOriginal => (
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-const { app, DELTA_GC_BUDGET_MS, DELTA_GC_DELETE_BATCH, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, DELTA_GC_LIST_PAGE_SIZE, DELTA_GC_LOOKUP_KEYS, deltaPrefix, parsePageCursor, partialPageCursor, selectAgedKeys } = await import('../backend/functions/_backend/triggers/cron_delta_storage_gc.ts')
+const { app, DELTA_GC_BUDGET_MS, DELTA_GC_DELETE_BATCH, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, DELTA_GC_LIST_PAGE_SIZE, DELTA_GC_LOOKUP_KEYS, DELTA_GC_MAX_COPY_TIMEOUTS, deltaPrefix, parsePageCursor, partialPageCursor, selectAgedKeys } = await import('../backend/functions/_backend/triggers/cron_delta_storage_gc.ts')
 
+// Mirrors utils/s3.ts, which is mocked here.
+const COPY_ABORT_GRACE_MS = 250
 const DAY = 24 * 60 * 60 * 1000
 const prefix = deltaPrefix('org-1', 'com.example.gc')
 
@@ -92,7 +95,7 @@ describe('delta storage GC worker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.unsettled = []
-    mocks.copyObjectToTrash.mockResolvedValue(true)
+    mocks.copyObjectToTrash.mockResolvedValue('copied')
     mocks.deleteObjectKeysBounded.mockResolvedValue({ failed: [] })
   })
 
@@ -150,7 +153,7 @@ describe('delta storage GC worker', () => {
     })
     mocks.copyObjectToTrash.mockImplementation(async (_c: unknown, key: string) => {
       calls.push(`copy:${key.slice(prefix.length)}`)
-      return true
+      return 'copied'
     })
     mocks.deleteObjectKeysBounded.mockImplementation(async (_c: unknown, keys: string[]) => {
       calls.push(`delete:${keys.map(key => key.slice(prefix.length)).join(',')}`)
@@ -270,7 +273,7 @@ describe('delta storage GC worker', () => {
     const calls: string[] = []
     mocks.copyObjectToTrash.mockImplementation(async () => {
       calls.push('copy')
-      return true
+      return 'copied'
     })
     mocks.deleteObjectKeysBounded.mockImplementation(async () => {
       calls.push('delete')
@@ -325,7 +328,7 @@ describe('delta storage GC worker', () => {
     const old = new Date(Date.now() - 2 * DAY)
     const keys = [`${prefix}a.js`, `${prefix}b.js`]
     mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: 'next' })
-    mocks.copyObjectToTrash.mockImplementation(async (_c: unknown, key: string) => key !== `${prefix}b.js`)
+    mocks.copyObjectToTrash.mockImplementation(async (_c: unknown, key: string) => key === `${prefix}b.js` ? 'failed' : 'copied')
     mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
@@ -577,14 +580,14 @@ describe('delta storage GC worker', () => {
     expect(rendered.find(query => query.sql.includes('delta_gc_finish('))?.params).toEqual(['com.example.gc', partialPageCursor(`${prefix}b.js`, 'token'), null, false])
   })
 
-  it('stops starting storage work for the whole run after a copy times out', async () => {
+  it('stops starting storage work for the whole run after a cancelled copy does not end', async () => {
     vi.useFakeTimers()
     try {
       const old = new Date(Date.now() - 2 * DAY)
       // More than one delete batch, and a second claimed app plus an orphan prefix.
       const keys = Array.from({ length: DELTA_GC_DELETE_BATCH + 50 }, (_, index) => `${prefix}f${index}.js`)
       mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: null })
-      mocks.copyObjectToTrash.mockReturnValue(new Promise(() => {}))
+      mocks.copyObjectToTrash.mockImplementation((_c: unknown, _key: string, timeoutMs: number) => new Promise(resolve => setTimeout(resolve, timeoutMs, 'stuck')))
       mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
         const text = sqlText(query)
         if (text.includes('delta_gc_claim_orphan_prefixes'))
@@ -600,7 +603,7 @@ describe('delta storage GC worker', () => {
       await vi.advanceTimersByTimeAsync(DELTA_GC_STORAGE_TIMEOUT_MS + 10)
       await pending
 
-      // One concurrency window was started; nothing after the first timeout:
+      // One concurrency window was started; nothing after the first stuck copy:
       // no second batch, no second app, no orphan prefix.
       expect(mocks.copyObjectToTrash).toHaveBeenCalledTimes(DELTA_GC_STORAGE_CONCURRENCY)
       expect(mocks.listObjectPage).toHaveBeenCalledOnce()
@@ -673,7 +676,9 @@ function fakeApp(keys: string[], referenced: Iterable<string> = []) {
     lastError: null as string | null,
     lookups: [] as string[][],
     copies: [] as string[],
-    copyOutcome: (_key: string): boolean | Promise<boolean> => true,
+    copyOutcome: (_key: string): boolean | Promise<TrashCopyOutcome> => true,
+    openCopies: 0,
+    maxOpenCopies: 0,
     beforeBegin: () => {},
     async run() {
       state.passDone = false
@@ -703,10 +708,12 @@ function fakeApp(keys: string[], referenced: Iterable<string> = []) {
   })
   mocks.copyObjectToTrash.mockImplementation(async (_c: unknown, key: string) => {
     state.copies.push(key)
-    const ok = await state.copyOutcome(key)
-    if (ok)
+    state.maxOpenCopies = Math.max(state.maxOpenCopies, ++state.openCopies)
+    const outcome = await state.copyOutcome(key)
+    state.openCopies--
+    if (outcome === true || outcome === 'copied')
       state.trash.add(key)
-    return ok
+    return typeof outcome === 'boolean' ? (outcome ? 'copied' : 'failed') : outcome
   })
   mocks.deleteObjectKeysBounded.mockImplementation(async (_c: unknown, deleted: string[]) => {
     for (const key of deleted) {
@@ -765,12 +772,32 @@ describe('delta storage GC page cursor', () => {
   const key = (index: number) => `${prefix}${String(index).padStart(5, '0')}_f.js`
   const keyList = (count: number) => Array.from({ length: count }, (_, index) => key(index))
 
-  /** Lets `copies` copies through, then every later one hangs until the timeout. */
+  const after = (ms: number, outcome: TrashCopyOutcome) => new Promise<TrashCopyOutcome>(resolve => setTimeout(resolve, ms, outcome))
+
+  /** Runs once on a fake clock; returns how long the run took on it. */
+  async function timedRun(state: ReturnType<typeof fakeApp>) {
+    vi.useFakeTimers({ now: Date.now() })
+    try {
+      const startedAt = Date.now()
+      let endedAt = 0
+      const pending = state.run().then(() => {
+        endedAt = Date.now()
+      })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await pending
+      return endedAt - startedAt
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  }
+
+  /** Lets `copies` copies through, then a stuck one ends the run. */
   async function runCutAfter(state: ReturnType<typeof fakeApp>, copies: number) {
     vi.useFakeTimers({ now: Date.now() })
     try {
       let started = 0
-      state.copyOutcome = () => ++started <= copies ? true : new Promise<boolean>(() => {})
+      state.copyOutcome = () => ++started <= copies ? true : after(DELTA_GC_STORAGE_TIMEOUT_MS, 'stuck')
       const pending = state.run()
       await vi.advanceTimersByTimeAsync(DELTA_GC_STORAGE_TIMEOUT_MS + 10)
       await pending
@@ -843,6 +870,82 @@ describe('delta storage GC page cursor', () => {
     await state.run()
     expect(state.bucket).toEqual([])
     expect(state.passDone).toBe(true)
+  })
+
+  it('goes on after slow copies are cancelled, keeps their files and comes back to them', async () => {
+    const keys = keyList(DELTA_GC_DELETE_BATCH + 50)
+    const slow = keys.filter((_, index) => index % 15 === 3)
+    const state = fakeApp(keys)
+    state.copyOutcome = name => slow.includes(name) ? after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout') : after(50, 'copied')
+    await timedRun(state)
+    // R2 may still write their trash copy later: not seen, so not deleted.
+    expect(state.bucket).toEqual(slow)
+    expect(state.copies).toHaveLength(keys.length)
+    expect(state.cursor).toBe(partialPageCursor(slow[0], null))
+    expect(state.maxOpenCopies).toBe(DELTA_GC_STORAGE_CONCURRENCY)
+    // One lease per batch, as before.
+    expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(cloudlog).mock.calls.map(([entry]) => entry as Record<string, unknown>).at(-1)).toMatchObject({ stalled: false, copied: 140, failed: 0, timedOut: slow.length })
+
+    state.copyOutcome = () => true
+    await state.run()
+    expect(state.bucket).toEqual([])
+    expect(state.passDone).toBe(true)
+  })
+
+  it('is not held back by many files that always take too long', async () => {
+    const keys = keyList(200)
+    // Side by side and scattered.
+    const slow = keys.filter((_, index) => index % 5 === 0 || (index > 90 && index < 120))
+    const state = fakeApp(keys)
+    state.copyOutcome = name => slow.includes(name) ? after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout') : true
+    let runs = 0
+    for (; runs < 30 && !state.passDone; runs++)
+      await timedRun(state)
+    expect(state.passDone).toBe(true)
+    expect(state.bucket).toEqual(slow)
+    // A run leaves up to 6 of these 63 to the next pass, not one.
+    expect(runs).toBeLessThan(20)
+
+    state.copyOutcome = () => true
+    await state.run()
+    expect(state.bucket).toEqual([])
+  })
+
+  it('stops a run in which too many copies time out', async () => {
+    const keys = keyList(DELTA_GC_LIST_PAGE_SIZE)
+    const state = fakeApp(keys)
+    state.copyOutcome = () => after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout')
+    await timedRun(state)
+    expect(state.copies.length).toBeGreaterThanOrEqual(DELTA_GC_MAX_COPY_TIMEOUTS)
+    // The others were already open.
+    expect(state.copies.length).toBeLessThan(DELTA_GC_MAX_COPY_TIMEOUTS + DELTA_GC_STORAGE_CONCURRENCY)
+    expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
+    expect(state.bucket).toEqual(keys)
+    expect(state.cursor).toBe(partialPageCursor(key(0), null))
+  })
+
+  it.each<[string, (index: number) => Promise<TrashCopyOutcome>]>([
+    ['slow', () => after(DELTA_GC_STORAGE_TIMEOUT_MS - 1, 'copied')],
+    ['failing slowly', () => after(DELTA_GC_STORAGE_TIMEOUT_MS - 1, 'failed')],
+    ['cancelled', () => after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout')],
+    ['stuck', () => after(DELTA_GC_STORAGE_TIMEOUT_MS + COPY_ABORT_GRACE_MS, 'stuck')],
+    ['a mix of all', index => [after(700, 'copied'), after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout'), after(1_300, 'copied'), after(400, 'failed'), after(1_900, 'copied')][index % 5]],
+    ['cancelled only at the end', index => index < 40 ? after(1_300, 'copied') : after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout')],
+  ])('ends in time when copies are %s', async (_name, outcome) => {
+    const state = fakeApp(keyList(DELTA_GC_LIST_PAGE_SIZE))
+    let started = 0
+    state.copyOutcome = () => outcome(started++)
+    // A delete that uses its whole time limit.
+    const deleteNow = mocks.deleteObjectKeysBounded.getMockImplementation()!
+    mocks.deleteObjectKeysBounded.mockImplementation(async (...args: unknown[]) => {
+      await new Promise(resolve => setTimeout(resolve, DELTA_GC_DELETE_TIMEOUT_MS))
+      return deleteNow(...args)
+    })
+    // The queue cancels the trigger after 15 s.
+    expect(await timedRun(state)).toBeLessThanOrEqual(DELTA_GC_BUDGET_MS + DELTA_GC_STORAGE_TIMEOUT_MS + COPY_ABORT_GRACE_MS + DELTA_GC_DELETE_TIMEOUT_MS)
+    expect(state.maxOpenCopies).toBe(DELTA_GC_STORAGE_CONCURRENCY)
+    expect(state.openCopies).toBe(0)
   })
 
   it('leaves files that can never be copied to the next pass, which tries them again', async () => {

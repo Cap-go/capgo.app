@@ -44,6 +44,10 @@ const dispatched: DispatchCall[] = []
 const storageCalls: string[] = []
 const alertCalls: string[] = []
 let holdDispatches = false
+let answerStorage = () => {}
+const storageAnswers = new Promise<void>((resolve) => {
+  answerStorage = resolve
+})
 
 async function call(path: string, init?: RequestInit): Promise<Response> {
   return await mf.dispatchFetch(`http://do-leak.test${path}`, init as never) as unknown as Response
@@ -192,6 +196,10 @@ beforeAll(async () => {
             const url = new URL(request.url)
             if (url.hostname === S3_HOST || url.hostname.endsWith(`.${S3_HOST}`)) {
               storageCalls.push(`${request.method} ${url.pathname}`)
+              if (url.pathname.includes('slow-headers'))
+                await storageAnswers
+              if (url.pathname.includes('slow-body'))
+                return new MiniflareResponse(new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode('<CopyObjectResult>')) }), { status: 200 })
               return new MiniflareResponse(request.method === 'HEAD' ? null : 'x', { status: 200, headers: { 'content-length': '123', 'last-modified': new Date(0).toUTCString() } })
             }
             if (url.hostname === BODY_HOST)
@@ -222,6 +230,7 @@ async function answerDispatch(url: string) {
 }
 
 afterAll(async () => {
+  answerStorage()
   for (const call of dispatched)
     call.release()
   await mf?.dispose()
@@ -288,6 +297,16 @@ describe('QueueMessage leaves nothing behind without its reset', () => {
   it('waits for background work and clears its own timeout timer', async () => {
     const object = freshName('message-background')
     expect((await runMessage(object, 'leak_background')).status).toBe(200)
+    await expectNothingLeft(`queue-message/${object}`)
+  })
+
+  it('cancels trash copies that storage does not finish', async () => {
+    const object = freshName('message-slow-copies')
+    const response = await runMessage(object, 'leak_slow_copies')
+    expect(response.status).toBe(200)
+    // Not one is 'stuck': workerd ends an aborted request at once.
+    expect(await response.json()).toEqual({ outcomes: Array.from({ length: 12 }).fill('timeout') })
+    expect(storageCalls).toHaveLength(12)
     await expectNothingLeft(`queue-message/${object}`)
   })
 })

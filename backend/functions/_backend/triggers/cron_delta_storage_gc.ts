@@ -63,9 +63,8 @@ export const DELTA_GC_STORAGE_CONCURRENCY = 6
 // keys took 1.2-1.3 s), measured from outside Cloudflare on 2026-12-01. 100
 // keys must be answered within DELTA_GC_DELETE_TIMEOUT_MS; the request starts
 // inside the start window, so start window + timeout (1.6 s) stays under the
-// 2 s lease. The copies before it (per-key CopyObject at 6 in flight, about
-// 100-200 ms each) take about 2-3.5 s, so a run still fits about 2-3 batches
-// in its budget. Copies stop starting at the budget either way, so the batch
+// 2 s lease. The copies before it (per-key CopyObject at 6 in flight) take most
+// of the budget in production, so a run fits about 1-2 batches. Copies stop starting at the budget either way, so the batch
 // size never extends a run past budget + one copy timeout + one lease. A batch
 // R2 does not answer in time confirms nothing ('DeleteObjects failed' logs),
 // keeps its lease to the end and is repaired and listed again.
@@ -78,6 +77,9 @@ export const DELTA_GC_DELETE_TIMEOUT_MS = 1_200
 // about budget + DELTA_GC_STORAGE_TIMEOUT_MS plus one progress write.
 export const DELTA_GC_BUDGET_MS = 9_000
 export const DELTA_GC_STORAGE_TIMEOUT_MS = 2_000
+// A copy over that limit is aborted and the run goes on. This many in one run
+// mean storage itself is struggling: stop there. 1 stops at the first one.
+export const DELTA_GC_MAX_COPY_TIMEOUTS = 18
 
 type Database = ReturnType<typeof getPgExecutor>
 
@@ -112,8 +114,7 @@ export function selectAgedKeys(objects: ListedObject[], now: number, minAgeMs = 
     .map(object => object.key)
 }
 
-// A copy that outlives the timeout is treated as not copied: copies are
-// idempotent, and an uncopied path is never authorized for deletion.
+// Gives up waiting, but the call may go on in the background.
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -140,9 +141,10 @@ async function withDeadline<T>(promise: Promise<T>, timeoutMs: number, label: st
 }
 
 /**
- * Per-run state. Once a storage call times out it may keep running in the
- * background, so no new storage work starts for the rest of the run (any
- * batch, app or orphan prefix): outstanding requests stay within the limits.
+ * Per-run state. Once a storage call that cannot be aborted times out it may
+ * keep running in the background, so no new storage work starts for the rest of
+ * the run (any batch, app or orphan prefix): outstanding requests stay within
+ * the limits. A copy is aborted instead, which frees its connection.
  */
 interface GcRun { deadline: number, stalled: boolean, copies: { copied: number, failed: number, timedOut: number } }
 
@@ -201,37 +203,59 @@ interface BatchResult {
    * gone), or the target refused the batch for now.
    */
   resumeAt: string | null
-  /** The target refused the batch, or its lease is still open: start no other. */
+  /**
+   * The target refused the batch, its lease is still open, or many copies
+   * failed and none worked: start no other.
+   */
   stop: boolean
-  /** Paths tried (the first ones) when not a single copy succeeded, else 0. */
-  uncopyable: number
+  /** First paths left in place until the next pass. */
+  skipped: number
 }
 
-/** Copies, then deletes inside one lease. */
-async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: string[], run: GcRun): Promise<BatchResult> {
+/**
+ * Copies, then deletes inside one lease. `resumed`: the last run stopped at the
+ * first path, so it was tried before.
+ */
+async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: string[], run: GcRun, resumed = false): Promise<BatchResult> {
   const copied: string[] = []
+  const timedOut = new Set<string>()
   let tried = 0
-  // A timed-out copy keeps running in the background: stop the whole run so
-  // outstanding copies never exceed DELTA_GC_STORAGE_CONCURRENCY.
+  // Each runner waits for its copy to end, also when it is aborted, so open
+  // copies never exceed DELTA_GC_STORAGE_CONCURRENCY. An uncopied path is never
+  // authorized for deletion.
   await forEachBounded(paths, DELTA_GC_STORAGE_CONCURRENCY, () => canStart(run), async (path) => {
     tried++
-    const result = await withTimeout(s3.copyObjectToTrash(c, path).then(ok => ok ? 'copied' as const : 'failed' as const), DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout' as const)
+    const result = await s3.copyObjectToTrash(c, path, DELTA_GC_STORAGE_TIMEOUT_MS)
     if (result === 'copied') {
       copied.push(path)
       run.copies.copied++
     }
-    else if (result === 'timeout') {
-      run.stalled = true
-      run.copies.timedOut++
+    else if (result === 'failed') {
+      run.copies.failed++
     }
     else {
-      run.copies.failed++
+      timedOut.add(path)
+      run.copies.timedOut++
+      // A stuck copy may still hold its connection: start nothing on top of it.
+      if (result === 'stuck' || run.copies.timedOut >= DELTA_GC_MAX_COPY_TIMEOUTS)
+        run.stalled = true
     }
   })
   // Every candidate must be copied: a skipped or failed copy keeps the cursor.
   const copyComplete = copied.length === paths.length
+  // A resumed path that still cannot be copied would hold back the rest of the
+  // app. Leave it until the next pass, with those right after it that were too
+  // slow as well (large files may always be), or with every one tried when no
+  // copy worked; only one when many fail, as storage itself may be failing.
+  let skipped = 0
+  if (resumed) {
+    const firstInTime = paths.findIndex(path => !timedOut.has(path))
+    skipped = Math.min(firstInTime === -1 ? paths.length : firstInTime, DELTA_GC_STORAGE_CONCURRENCY)
+    if (skipped === 0 && copied.length === 0)
+      skipped = tried > DELTA_GC_STORAGE_CONCURRENCY ? 1 : tried
+  }
   if (copied.length === 0)
-    return { deleted: 0, resumeAt: paths[0], stop: false, uncopyable: tried }
+    return { deleted: 0, resumeAt: paths[skipped] ?? null, stop: tried > DELTA_GC_STORAGE_CONCURRENCY && timedOut.size < tried, skipped }
 
   // Measured before the call: the database lease starts no earlier than this.
   const leaseStartedAt = Date.now()
@@ -239,9 +263,9 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   const begin = await db.write(tx => target.begin(tx, copied))
   const allowed = begin.paths?.filter((path): path is string => path !== null) ?? null
   if (allowed == null)
-    return { deleted: 0, resumeAt: paths[0], stop: true, uncopyable: 0 }
+    return { deleted: 0, resumeAt: paths[0], stop: true, skipped: 0 }
   if (allowed.length === 0)
-    return { deleted: 0, resumeAt: copyComplete ? null : paths[0], stop: !copyComplete, uncopyable: 0 }
+    return { deleted: 0, resumeAt: copyComplete ? null : paths[0], stop: !copyComplete, skipped: 0 }
   // One DeleteObjects request: it starts inside the window or not at all, and
   // is aborted after DELTA_GC_DELETE_TIMEOUT_MS. Only keys the response does
   // not list as errors are confirmed; an unknown outcome confirms none.
@@ -262,9 +286,9 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   const unconfirmed = new Set(allowed.filter(path => failed.has(path)))
   return {
     deleted: confirmed.length,
-    resumeAt: paths.find(path => !copiedPaths.has(path) || unconfirmed.has(path)) ?? null,
+    resumeAt: paths.slice(skipped).find(path => !copiedPaths.has(path) || unconfirmed.has(path)) ?? null,
     stop: unconfirmed.size > 0,
-    uncopyable: 0,
+    skipped,
   }
 }
 
@@ -318,22 +342,13 @@ async function collectAppPage(c: Context, db: GcDb, app: ClaimedApp, run: GcRun)
         break
       }
       const paths = found.slice(start, start + DELTA_GC_DELETE_BATCH)
-      const batch = await trashBatch(c, db, appTarget(app.app_id), paths, run)
+      const batch = await trashBatch(c, db, appTarget(app.app_id), paths, run, paths[0] === cursor.from)
       deleted += batch.deleted
-      let unfinished = batch.resumeAt
-      // This run resumed at a key it still cannot copy, nor any other key it
-      // tried. Leave them until the next pass, or they would hold back the rest
-      // of the app; only one when many fail, as storage itself may be failing.
-      if (batch.uncopyable > 0 && paths[0] === cursor.from) {
-        const skip = batch.uncopyable > DELTA_GC_STORAGE_CONCURRENCY ? 1 : batch.uncopyable
-        skipped += skip
-        unfinished = paths[skip] ?? null
-      }
-      resumeAt ??= unfinished
+      skipped += batch.skipped
+      resumeAt ??= batch.resumeAt
       // An unconfirmed delete keeps the app lease to its end; a later batch
       // must not release it (delta_gc_end_delete), so stop this app's page.
-      // Also stop when many copies fail and none works.
-      stop = batch.stop || batch.uncopyable > DELTA_GC_STORAGE_CONCURRENCY
+      stop = batch.stop
     }
   }
 
@@ -474,7 +489,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       run.stalled ||= orphanRun.stalled
     }
     const claimedApps = await pageClaimedApps(c, db, run)
-    // stalled: a storage call timed out and cut this run short.
+    // stalled: storage calls timed out and cut this run short.
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc run done', apps: claimedApps, durationMs: Date.now() - startedAt, stalled: run.stalled, ...run.copies })
     return c.json(BRES)
   }
