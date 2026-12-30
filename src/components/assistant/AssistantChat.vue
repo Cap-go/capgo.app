@@ -4,7 +4,7 @@ import type { ChatGptCredentials } from '~/services/chatgptAuth'
 import type { ChatGptCallback } from '~/utils/chatgptCallback'
 import { Capacitor } from '@capacitor/core'
 import { onKeyStroke, useEventListener, useLocalStorage } from '@vueuse/core'
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import chatGptLogoWhite from '~/assets/assistant/chatgpt-logo-white.svg'
@@ -109,6 +109,21 @@ const pageContext = computed(() => {
     appId: typeof appParam === 'string' ? appParam : undefined,
   }
 })
+
+const preview = ref('')
+let turnId = 0
+
+function invalidateTurn() {
+  turnId++
+  preview.value = ''
+}
+
+watch([userId, () => pageContext.value.orgId, apikey, needsConnect], invalidateTurn, { flush: 'sync' })
+// A page change hides provisional text but leaves the final result of a confirmed action intact.
+watch(pageContext, () => {
+  preview.value = ''
+}, { flush: 'sync' })
+onUnmounted(invalidateTurn)
 
 async function scrollToBottom() {
   await nextTick()
@@ -288,22 +303,34 @@ function cancelPaste() {
 }
 
 async function run(confirm?: { tool: string, arguments: Record<string, unknown> }) {
+  const id = ++turnId
+  const context = pageContext.value
+  function onPreview(text: string) {
+    if (id === turnId && context === pageContext.value)
+      preview.value = text
+  }
   const finishTurn = assistantAnalytics.start('Turn', confirm ? 'confirmation' : 'message')
   loading.value = true
   await scrollToBottom()
   try {
     const accessToken = await getChatGptAccessToken(userId.value)
+    if (id !== turnId)
+      return finishTurn('cancelled')
     if (!accessToken) {
       finishTurn('error', 'chatgpt_reconnect_required')
       reloadLocalState()
       return
     }
     const history = entries.value.filter(entry => !entry.error).map(({ role, content }) => ({ role, content }))
-    const response = await runAssistant({ accessToken, apikey: apikey.value, messages: history, context: pageContext.value, confirm })
+    const response = await runAssistant({ accessToken, apikey: apikey.value, messages: history, context, confirm, onPreview })
+    if (id !== turnId)
+      return finishTurn('cancelled')
     entries.value.push({ id: nextId++, role: 'assistant', content: response.reply, cards: response.cards, actions: response.actions })
     finishTurn('success')
   }
   catch (error) {
+    if (id !== turnId)
+      return finishTurn('cancelled')
     finishTurn('error', analyticsErrorCode(error))
     if (error instanceof ChatGptAuthError || (error instanceof AssistantUpstreamError && error.code === 'chatgpt_reconnect_required')) {
       // Expired, revoked in ChatGPT settings, or plan usage removed: show "Continue with ChatGPT" again.
@@ -331,6 +358,7 @@ async function run(confirm?: { tool: string, arguments: Record<string, unknown> 
     entries.value.push({ id: nextId++, role: 'assistant', content, cards: [], actions: [], error: true })
   }
   finally {
+    preview.value = ''
     loading.value = false
     await scrollToBottom()
     inputEl.value?.focus()
@@ -377,6 +405,7 @@ function onEnter(event: KeyboardEvent) {
 }
 
 function clear() {
+  invalidateTurn()
   entries.value = []
 }
 
@@ -659,6 +688,13 @@ watch(open, (value) => {
             </template>
           </div>
 
+          <div
+            v-if="loading && preview"
+            class="w-fit max-w-[90%] rounded-2xl rounded-bl-md bg-slate-100 px-3 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap text-slate-800 dark:bg-slate-700 dark:text-slate-100"
+            data-test="assistant-preview"
+          >
+            {{ preview }}
+          </div>
           <div v-if="loading" class="flex items-center gap-2 text-xs text-slate-500" data-test="assistant-loading">
             <Spinner inline class="size-5" />
             {{ t('assistant-thinking') }}

@@ -130,6 +130,54 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('assistant provisional replies', () => {
+  it.each(['complete', 'clear', 'navigate', 'disconnect', 'unmount'])('keeps the preview inert and discards stale updates on %s', async (action) => {
+    mocks.loadCredentials.mockReturnValue(savedCredentials)
+    mocks.loadKey.mockReturnValue('existing-assistant-key')
+    let finish!: (value: unknown) => void
+    mocks.runAssistant.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await mountAssistant()
+    const input = element<HTMLTextAreaElement>('[data-test="assistant-input"]')
+    input.value = 'Hello'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUpdates()
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledOnce())
+    const { onPreview, messages } = mocks.runAssistant.mock.calls[0][0]
+    const text = '<button>Confirm</button> ![image](/image) [link](/apps)'
+    onPreview(text)
+    await flushUpdates()
+    const preview = element('[data-test="assistant-preview"]')
+    expect(preview.textContent).toBe(text)
+    expect(preview.children).toHaveLength(0)
+    expect(messages).toEqual([{ role: 'user', content: 'Hello' }])
+    if (action === 'clear')
+      element(`button[title="${en['assistant-clear']}"]`).click()
+    if (action === 'navigate')
+      route.fullPath = '/apps'
+    if (action === 'disconnect') {
+      mocks.loadCredentials.mockReturnValue(null)
+      element('[data-test="assistant-chatgpt-disconnect"]').click()
+    }
+    if (action === 'unmount') {
+      app!.unmount()
+      app = undefined
+    }
+    if (action !== 'complete') {
+      onPreview('late update')
+      await flushUpdates()
+      expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    }
+    finish({ reply: '**Final**', cards: [], actions: [] })
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('late update')
+    if (action === 'complete')
+      expect(element('[data-test="assistant-markdown"] strong').textContent).toBe('Final')
+    route.fullPath = '/dashboard'
+  })
+})
+
 describe('assistant ChatGPT callback instructions', () => {
   it('keeps ChatGPT connected when the Capgo console session expires', async () => {
     mocks.loadCredentials.mockReturnValue(savedCredentials)
