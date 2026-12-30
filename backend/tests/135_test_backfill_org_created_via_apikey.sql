@@ -1,7 +1,7 @@
 -- Backfill of orgs.created_via_apikey_rbac_id (migration 20261230080700).
 BEGIN;
 
-SELECT plan(27);
+SELECT plan(35);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('backfill_key_creator', 'backfill_key_creator@test.local');
@@ -26,6 +26,7 @@ CREATE TEMP TABLE cases (
   key_owner text NOT NULL DEFAULT 'backfill_key_creator',
   has_key boolean NOT NULL DEFAULT true,
   key_expires_at timestamptz DEFAULT pg_catalog.now() + interval '7 days',
+  binding_expires_at timestamptz,
   granted_after interval NOT NULL DEFAULT interval '0',
   reason text NOT NULL DEFAULT 'Auto-granted to API key on org creation',
   role_name text NOT NULL DEFAULT public.rbac_role_org_super_admin(),
@@ -45,6 +46,12 @@ INSERT INTO cases (n, key_expires_at) VALUES
   (9, pg_catalog.now() + interval '90 days'), -- the org allows 30 days
   (10, pg_catalog.now() - interval '1 day'), -- match, key already expired
   (14, NULL); -- match, key without expiry
+INSERT INTO cases (n, binding_expires_at) VALUES
+  (15, pg_catalog.now() + interval '2 days'), -- match, binding ends before the key
+  (16, pg_catalog.now() + interval '30 days'), -- match, binding ends after the key
+  (17, pg_catalog.now() - interval '2 days'); -- match, binding already expired
+INSERT INTO cases (n, key_expires_at, binding_expires_at) VALUES
+  (18, NULL, pg_catalog.now() + interval '3 days'); -- match, only the binding ends
 INSERT INTO cases (n, role_name) VALUES (11, public.rbac_role_org_admin());
 INSERT INTO cases (n, is_direct) VALUES (12, false);
 
@@ -57,10 +64,10 @@ SELECT tests.get_supabase_uid(key_owner), pg_catalog.gen_random_uuid()::text, 'B
 FROM cases
 WHERE has_key;
 
-INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, granted_at, reason, is_direct)
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, granted_at, expires_at, reason, is_direct)
 SELECT
   public.rbac_principal_apikey(), pg_temp.key_id(cases.n), roles.id, public.rbac_scope_org(), pg_temp.org_id(cases.n),
-  tests.get_supabase_uid('backfill_key_creator'), '2026-01-02 03:04:05.678901+00'::timestamptz + cases.granted_after, cases.reason, cases.is_direct
+  tests.get_supabase_uid('backfill_key_creator'), '2026-01-02 03:04:05.678901+00'::timestamptz + cases.granted_after, cases.binding_expires_at, cases.reason, cases.is_direct
 FROM cases
 INNER JOIN public.roles AS roles ON roles.name = cases.role_name AND roles.scope_type = public.rbac_scope_org();
 
@@ -158,10 +165,11 @@ BEGIN
       o.max_apikey_expiration_days
   )
   UPDATE public.role_bindings AS rb
-  SET expires_at = s.key_expires_at
+  SET expires_at = LEAST(rb.expires_at, s.key_expires_at)
   FROM stamped AS s
   WHERE rb.id = s.binding_id
-    AND rb.expires_at IS DISTINCT FROM s.key_expires_at
+    -- LEAST ignores NULL (no end): an expiry already set never moves later or goes away.
+    AND rb.expires_at IS DISTINCT FROM LEAST(rb.expires_at, s.key_expires_at)
     -- role_bindings_enforce_apikey_expiration_policy rejects these keys.
     AND NOT (s.require_apikey_expiration AND s.key_expires_at IS NULL)
     AND NOT COALESCE(
@@ -193,11 +201,21 @@ SELECT is(pg_temp.stamp(9), pg_temp.key_id(9), 'an org with a maximum expiry sti
 SELECT is(pg_temp.stamp(10), pg_temp.key_id(10), 'an org created by a now expired key records that key');
 SELECT is(pg_temp.binding_expiry(10), pg_catalog.now() - interval '1 day', 'the binding of an expired key gets the past expiry of the key');
 
+SELECT is(pg_temp.stamp(15), pg_temp.key_id(15), 'an org whose binding ends before the key records that key');
+SELECT is(pg_temp.binding_expiry(15), pg_catalog.now() + interval '2 days', 'a binding that ends before the key keeps its expiry');
+SELECT is(pg_temp.stamp(16), pg_temp.key_id(16), 'an org whose binding ends after the key records that key');
+SELECT is(pg_temp.binding_expiry(16), pg_catalog.now() + interval '7 days', 'a binding that ends after the key gets the expiry of the key');
+SELECT is(pg_temp.stamp(17), pg_temp.key_id(17), 'an org whose binding already expired records that key');
+SELECT is(pg_temp.binding_expiry(17), pg_catalog.now() - interval '2 days', 'a binding that already expired stays expired');
+SELECT is(pg_temp.stamp(18), pg_temp.key_id(18), 'an org whose binding ends while the key does not records that key');
+SELECT is(pg_temp.binding_expiry(18), pg_catalog.now() + interval '3 days', 'a key without expiry does not clear the expiry of the binding');
+
 SELECT results_eq(
   $$SELECT * FROM public.role_bindings WHERE org_id IN (SELECT org_id FROM bindings_before) ORDER BY id$$,
   $$SELECT id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, channel_id, granted_by, granted_at,
       CASE
         WHEN principal_id = pg_temp.key_id(1) AND org_id = pg_temp.org_id(1) THEN pg_catalog.now() + interval '7 days'
+        WHEN principal_id = pg_temp.key_id(16) THEN pg_catalog.now() + interval '7 days'
         WHEN principal_id = pg_temp.key_id(10) THEN pg_catalog.now() - interval '1 day'
         ELSE expires_at
       END,

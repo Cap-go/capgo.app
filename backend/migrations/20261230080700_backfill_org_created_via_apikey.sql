@@ -1,5 +1,6 @@
 -- Record the creating API key on orgs that existed before created_via_apikey_rbac_id, and
--- give their bootstrap binding the key's expiry, like orgs created from 20261230080300 on.
+-- end their bootstrap binding with the key, like orgs created from 20261230080300 on. A
+-- binding that already ends earlier keeps its own expiry.
 --
 -- An org matches only when its single bootstrap binding belongs to a key of the org creator
 -- and was granted at the org's creation. The org row and the binding are written in one
@@ -77,10 +78,11 @@ BEGIN
       o.max_apikey_expiration_days
   )
   UPDATE public.role_bindings AS rb
-  SET expires_at = s.key_expires_at
+  SET expires_at = LEAST(rb.expires_at, s.key_expires_at)
   FROM stamped AS s
   WHERE rb.id = s.binding_id
-    AND rb.expires_at IS DISTINCT FROM s.key_expires_at
+    -- LEAST ignores NULL (no end): an expiry already set never moves later or goes away.
+    AND rb.expires_at IS DISTINCT FROM LEAST(rb.expires_at, s.key_expires_at)
     -- role_bindings_enforce_apikey_expiration_policy rejects these keys.
     AND NOT (s.require_apikey_expiration AND s.key_expires_at IS NULL)
     AND NOT COALESCE(
