@@ -366,7 +366,7 @@ describe('on-prem /stats batch coalescing', () => {
 
     // 2. Self-hosted fallback (no APP_LOG_EXTERNAL): preserves each event's own device_id, version, and metadata
     const { registerPluginStatsSupabaseFallbacks } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
-    const trackLogsSBMock = vi.fn(async () => undefined)
+    const trackLogsSBMock = vi.fn(async (..._args: unknown[]) => undefined)
     registerPluginStatsSupabaseFallbacks({
       trackVersionUsageSB: vi.fn(async () => undefined),
       trackDevicesSB: vi.fn(async () => undefined),
