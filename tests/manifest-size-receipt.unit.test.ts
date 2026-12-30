@@ -173,6 +173,19 @@ describe('manifest size receipts', () => {
       expect(entry.receipt).toBe(single)
     }
 
+    // Golden v2 wire-format vectors captured from the base implementation to catch any encoder/decoder drift.
+    const goldenVectors: Array<[receipts.ManifestSizeReceiptEvidence, string]> = [
+      [variants[0]!, 'v2.gQAAAAAAAGQBoxhcU-cBoxhcLNcBoxhbaYfUHYzZjwCyBOmACZjs-EJ-AAAAAAAAAAAAAAAAAAAAAAAAIzqYm0JeZbsGBNfih06PFhYvaaR1JxmZFlxZYAUWF4M'],
+      [variants[1]!, 'v2.gQAAAAAAAMgBoxhcU-cBoxhcLNcBoxhbaYeqqqqqqqqqqqqqqqqqqqqqAAQAAAAAAAAAAAAAAAAAAAAALC7r8MsXIo8xYOF_sMM2xEj96DE4PUvoiWgmOIzscRw'],
+      [variants[2]!, 'v2.AQAAAAAAASwBoxhcU-cBoxhcLNcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoNWaI6tuDnu6z6eSeoan2w1n3JQSrQ-qX2rmShoESCE'],
+      [variants[3]!, 'v2.AQAAAAAAAZABoxhcU-cBoxhcLNcAAAAAAABbjS7VTJuCwWV0LfJle1UhAAAi6skZm01wS96fDgYnAIWA67HYzU36tj65qucTDEcHVkqqOYjjivdHomqQBns1mk4'],
+      [variants[4]!, 'v2.ggAAAAAAAfQBoxhcU-cBoxhcPHgBoxhcQF-7u7u7u7u7u7u7u7u7u7u7AACOs_sFMHh_mir0DLkUjW42IURbbfoH_ki3KeUmoj4PYYzDXqXLOu60FHcb74Z6oUs'],
+    ]
+    for (const [variant, expectedToken] of goldenVectors) {
+      expect(await signer.create(path, variant)).toBe(expectedToken)
+      expect(await receipts.createManifestSizeReceipt('secret', bucket, path, variant)).toBe(expectedToken)
+    }
+
     const verified = await receipts.verifyManifestSizeReceiptFacts('secret', bucket, signedEntries.map(({ path: p, receipt }) => ({ path: p, receipt })))
     expect(verified).toHaveLength(count)
     for (let i = 0; i < count; i++) {

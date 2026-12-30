@@ -36,7 +36,8 @@ function buildGatedQuerySuffix(query: Record<string, string>, grant: string | nu
 function enforcingDownloadBase(c: Context): URL {
   try {
     const url = new URL(c.env?.PLUGIN_FILE_DOWNLOAD_BASE_URL ?? getEnv(c, 'PLUGIN_FILE_DOWNLOAD_BASE_URL'))
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+      || url.search || url.hash || url.href.includes('?') || url.href.includes('#')
       || !url.pathname.endsWith('/files/read/attachments/'))
       throw new Error('Invalid file ingress')
     return url
@@ -46,23 +47,31 @@ function enforcingDownloadBase(c: Context): URL {
   }
 }
 
-function gatedDownloadUrl(
-  c: Context,
+function gatedDownloadUrlSlow(
+  base: URL,
   key: string,
   query: Record<string, string>,
   grant: string | null,
-  base = enforcingDownloadBase(c),
-  querySuffix?: string,
 ) {
-  if (isFastGatedPath(key))
-    return `${base.href}${key}${querySuffix ?? buildGatedQuerySuffix(query, grant)}`
-  const url = new URL(base.href)
+  const url = new URL(`${base.origin}${base.pathname}`)
   url.pathname += key.split('/').map(encodeURIComponent).join('/')
   for (const [name, value] of Object.entries(query))
     url.searchParams.set(name, value)
   if (grant)
     url.searchParams.set(SERVING_GRANT_QUERY_PARAM, grant)
   return url.href
+}
+
+function gatedDownloadUrl(
+  c: Context,
+  key: string,
+  query: Record<string, string>,
+  grant: string | null,
+  base = enforcingDownloadBase(c),
+) {
+  if (isFastGatedPath(key))
+    return `${base.origin}${base.pathname}${key}${buildGatedQuerySuffix(query, grant)}`
+  return gatedDownloadUrlSlow(base, key, query, grant)
 }
 
 const grants = new WeakMap<Request, Promise<string | null>>()
@@ -138,7 +147,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
     let gatedQuery: Record<string, string> | null = null
 
     if (gatedBase) {
-      basePrefix = gatedBase.href
+      basePrefix = `${gatedBase.origin}${gatedBase.pathname}`
       gatedQuery = includeDeviceId
         ? { key: String(signKey), device_id: deviceId }
         : { key: String(signKey) }
@@ -162,7 +171,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
       const downloadUrl = gatedBase
         ? (isFastGatedPath(s3Path)
             ? `${basePrefix}${s3Path}${querySuffix}`
-            : gatedDownloadUrl(c, s3Path, gatedQuery!, grant, gatedBase, querySuffix))
+            : gatedDownloadUrlSlow(gatedBase, s3Path, gatedQuery!, grant))
         : `${basePrefix}${s3Path}${querySuffix}`
 
       entries.push({

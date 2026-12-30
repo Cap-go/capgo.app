@@ -30,6 +30,14 @@ describe('enforcing download URLs', () => {
     const response = await manifestOnly.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: 'not a url' })
     expect(response.status).toBe(503)
   })
+  it('rejects enforcing file ingress URLs containing bare trailing ? or # delimiters', async () => {
+    for (const invalidBase of [
+      'https://files.example.com/files/read/attachments/?',
+      'https://files.example.com/files/read/attachments/#',
+    ]) {
+      expect((await app.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: invalidBase })).status).toBe(503)
+    }
+  })
   it('signs the admitted policy once into every zip and manifest URL', async () => {
     const secret = 'local-download-grant-test-secret-32-characters'
     const signed = new Hono()
