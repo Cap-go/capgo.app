@@ -15,7 +15,7 @@ BEGIN
 END;
 $fn$;
 
-REVOKE ALL ON FUNCTION public.lock_rbac_apikey_principal_on_global_permission() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.lock_rbac_apikey_principal_on_global_permission() FROM PUBLIC, anon, authenticated;
 GRANT ALL ON FUNCTION public.lock_rbac_apikey_principal_on_global_permission() TO service_role;
 
 CREATE TRIGGER lock_rbac_apikey_principal_on_global_permission

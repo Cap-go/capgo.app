@@ -616,13 +616,13 @@ export declare namespace deleteOtaKeyVaultCas {
 }
 
 export const deleteOwnedApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "DELETE FROM public.apikeys\nWHERE user_id = :userId::uuid AND id = :id::bigint\nRETURNING id\n",
-  params: ["userId","id"],
+  sql: "DELETE FROM public.apikeys\nWHERE user_id = :userId::uuid AND id = :id::bigint AND rbac_id = :rbacId::uuid\nRETURNING id\n",
+  params: ["userId","id","rbacId"],
   cardinality: "maybeOne",
-  text: "DELETE FROM public.apikeys\nWHERE user_id = $1::uuid AND id = $2::bigint\nRETURNING id",
-  order: ["userId","id"],
-  marks: [[43,45],[61,63]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  text: "DELETE FROM public.apikeys\nWHERE user_id = $1::uuid AND id = $2::bigint AND rbac_id = $3::uuid\nRETURNING id",
+  order: ["userId","id","rbacId"],
+  marks: [[43,45],[61,63],[86,88]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["id","int8"]],
   readers: { int8: reylo.readInt8 },
   row: (v) => ({ "id": v[0] }),
@@ -633,31 +633,31 @@ export const deleteOwnedApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": deleteOwnedApikeyById.StandardQuery;
 };
 export declare namespace deleteOwnedApikeyById {
-  type Params = { userId: string; id: number | bigint | string };
+  type Params = { userId: string; id: number | bigint | string; rbacId: string };
   type Row = { id: bigint };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
 }
 
 export const deleteOwnedApikeyByKey = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "DELETE FROM public.apikeys\nWHERE user_id = :userId::uuid AND key = :key\nRETURNING id\n",
-  params: ["userId","key"],
-  cardinality: "many",
-  text: "DELETE FROM public.apikeys\nWHERE user_id = $1::uuid AND key = $2\nRETURNING id",
-  order: ["userId","key"],
-  marks: [[43,45],[62,64]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"key":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  sql: "DELETE FROM public.apikeys\nWHERE user_id = :userId::uuid AND key = :key AND rbac_id = :rbacId::uuid\nRETURNING id\n",
+  params: ["userId","key","rbacId"],
+  cardinality: "maybeOne",
+  text: "DELETE FROM public.apikeys\nWHERE user_id = $1::uuid AND key = $2 AND rbac_id = $3::uuid\nRETURNING id",
+  order: ["userId","key","rbacId"],
+  marks: [[43,45],[62,64],[79,81]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"key":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["id","int8"]],
   readers: { int8: reylo.readInt8 },
   row: (v) => ({ "id": v[0] }),
   source: "backend/functions/_backend/public/app_queries/apikey/delete_owned_apikey_by_key.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<deleteOwnedApikeyByKey.Params, deleteOwnedApikeyByKey.Row, "many", "postgres", deleteOwnedApikeyByKey.QueryError> & QueryColumns<deleteOwnedApikeyByKey.Row> & {
+}) as Query<deleteOwnedApikeyByKey.Params, deleteOwnedApikeyByKey.Row, "maybeOne", "postgres", deleteOwnedApikeyByKey.QueryError> & QueryColumns<deleteOwnedApikeyByKey.Row> & {
   readonly source: string;
   readonly "~standard": deleteOwnedApikeyByKey.StandardQuery;
 };
 export declare namespace deleteOwnedApikeyByKey {
-  type Params = { userId: string; key: string };
+  type Params = { userId: string; key: string; rbacId: string };
   type Row = { id: bigint };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
@@ -1108,6 +1108,62 @@ export declare namespace getOtaKeyVault {
   };
   type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "envelope"; decode(value: string): Json }, { readonly name: "public_key"; decode(value: string): string }, { readonly name: "public_key_sha256"; decode(value: string): string }, { readonly name: "revision"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
+}
+
+export const getOwnedApikeyPrincipalById = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT rbac_id\nFROM public.apikeys\nWHERE user_id = :userId::uuid AND id = :id::bigint\n",
+  params: ["userId","id"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT rbac_id\nFROM public.apikeys\nWHERE user_id = $1::uuid AND id = $2::bigint",
+  order: ["userId","id"],
+  marks: [[51,53],[69,71]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["rbac_id","text"]],
+  row: (v) => ({ "rbac_id": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/get_owned_apikey_principal_by_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getOwnedApikeyPrincipalById.Params, getOwnedApikeyPrincipalById.Row, "maybeOne", "postgres", getOwnedApikeyPrincipalById.QueryError> & QueryColumns<getOwnedApikeyPrincipalById.Row> & {
+  readonly source: string;
+  readonly "~standard": getOwnedApikeyPrincipalById.StandardQuery;
+};
+export declare namespace getOwnedApikeyPrincipalById {
+  type Params = { userId: string; id: number | bigint | string };
+  type Row = {
+    /** Stable UUID to bind RBAC roles to api keys. */
+    rbac_id: string;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "rbac_id"; decode(value: string): string }] } }
+}
+
+export const getOwnedApikeyPrincipalByKey = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT rbac_id\nFROM public.apikeys\nWHERE user_id = :userId::uuid AND key = :key\nLIMIT 1\n",
+  params: ["userId","key"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT rbac_id\nFROM public.apikeys\nWHERE user_id = $1::uuid AND key = $2\nLIMIT 1",
+  order: ["userId","key"],
+  marks: [[51,53],[70,72]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"key":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["rbac_id","text"]],
+  row: (v) => ({ "rbac_id": v[0] }),
+  outer: {"limit":true},
+  source: "backend/functions/_backend/public/app_queries/apikey/get_owned_apikey_principal_by_key.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getOwnedApikeyPrincipalByKey.Params, getOwnedApikeyPrincipalByKey.Row, "maybeOne", "postgres", getOwnedApikeyPrincipalByKey.QueryError> & QueryColumns<getOwnedApikeyPrincipalByKey.Row> & {
+  readonly source: string;
+  readonly "~standard": getOwnedApikeyPrincipalByKey.StandardQuery;
+};
+export declare namespace getOwnedApikeyPrincipalByKey {
+  type Params = { userId: string; key: string };
+  type Row = {
+    /** Stable UUID to bind RBAC roles to api keys. */
+    rbac_id: string;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "rbac_id"; decode(value: string): string }] } }
 }
 
 export const getOwnedApikeyPublic = /*#__PURE__*/ reylo.definePostgresQuery({

@@ -874,6 +874,23 @@ describe('api key renewal scope', () => {
     expect(replaceApiKeyGlobalPermissionsMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['expires_at', {}],
+    ['expires_at and global_permissions', { global_permissions: ['org.create'] }],
+  ])('checks the org expiry policies again under the locks when %s changes', async (_label, extra) => {
+    // The policy got stricter after the check that runs before the transaction.
+    assertExpirationMatchesOrgPoliciesMock.mockImplementation(() => {
+      if (events.includes('lock orgs'))
+        throw new HTTPException(400, { message: 'expiration_exceeds_max' })
+    })
+
+    const response = await put({ expires_at: EXPIRES_AT, ...extra })
+
+    expect(events).toContain('lock orgs')
+    expect(response.status).toBe(400)
+    expect(writes).toEqual([])
+  })
+
   it('keeps a permissions-only update on the current orgs', async () => {
     const response = await put({ global_permissions: ['org.create'] })
 

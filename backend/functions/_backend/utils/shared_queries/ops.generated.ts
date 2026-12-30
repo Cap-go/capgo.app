@@ -158,6 +158,31 @@ export declare namespace lockRbacOrgsPair {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_orgs"; decode(value: string): string }] } }
 }
 
+export const lockUserOrgApikeyPrincipals = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT rb.principal_id\n  FROM public.role_bindings rb\n  JOIN public.apikeys a ON a.rbac_id = rb.principal_id\n  WHERE rb.principal_type = public.rbac_principal_apikey()\n    AND rb.org_id = ANY(:orgIds::uuid[])\n    AND a.user_id = :userId::uuid\n))\n",
+  params: ["orgIds","userId"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT rb.principal_id\n  FROM public.role_bindings rb\n  JOIN public.apikeys a ON a.rbac_id = rb.principal_id\n  WHERE rb.principal_type = public.rbac_principal_apikey()\n    AND rb.org_id = ANY($1::uuid[])\n    AND a.user_id = $2::uuid\n))",
+  order: ["orgIds","userId"],
+  marks: [[243,245],[275,277]],
+  inputs: {"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["lock_rbac_apikey_principals","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principals": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/utils/shared_queries/ops/lock_user_org_apikey_principals.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockUserOrgApikeyPrincipals.Params, lockUserOrgApikeyPrincipals.Row, "one", "postgres", lockUserOrgApikeyPrincipals.QueryError> & QueryColumns<lockUserOrgApikeyPrincipals.Row> & {
+  readonly source: string;
+  readonly "~standard": lockUserOrgApikeyPrincipals.StandardQuery;
+};
+export declare namespace lockUserOrgApikeyPrincipals {
+  type Params = { orgIds: string[]; userId: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principals"; decode(value: string): string }] } }
+}
+
 export const selectOne = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT 1 AS ok\n",
   params: [],

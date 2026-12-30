@@ -61,5 +61,5 @@ BEGIN
 END;
 $fn$;
 
-REVOKE ALL ON FUNCTION public.grant_apikey_org_super_admin_on_org_create(uuid, uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.grant_apikey_org_super_admin_on_org_create(uuid, uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT ALL ON FUNCTION public.grant_apikey_org_super_admin_on_org_create(uuid, uuid, uuid, uuid) TO service_role;

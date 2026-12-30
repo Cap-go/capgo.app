@@ -2650,10 +2650,36 @@ describe('sSO provider shared with another org', () => {
       expect(await orgRole(ownerOrgId)).toEqual(['org_member'])
       expect(await orgRole(linkedOrgId)).toEqual(['org_member'])
 
+      // A login that revokes access waits for the user's API-key principals before it holds an org.
+      const keyRbacId = randomUUID()
+      await pool.query('INSERT INTO public.apikeys (user_id, key, name, rbac_id) VALUES ($1, $2, $3, $4)', [userId, randomUUID(), 'sso lock order', keyRbacId])
+      await pool.query(
+        `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+         SELECT 'apikey', $1::uuid, id, 'org', $2::uuid, $3::uuid, 'sso lock order', true FROM public.roles WHERE name = 'org_member'`,
+        [keyRbacId, linkedOrgId, userId],
+      )
       await setClaims(['owner-team'])
-      expect((await provision()).status).toBe(200)
+      const keyHolder = await pool.connect()
+      try {
+        await keyHolder.query('begin')
+        const { rows: [{ pid }] } = await keyHolder.query<{ pid: number }>('select pg_backend_pid() as pid, public.lock_rbac_apikey_principal($1::uuid)', [keyRbacId])
+        const login = provision()
+        await vi.waitFor(async () => {
+          const { rows } = await pool.query('select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))', [pid])
+          expect(rows).not.toHaveLength(0)
+        }, { timeout: 10_000, interval: 50 })
+        const { rows: [linkedLock] } = await keyHolder.query<{ free: boolean }>('select pg_try_advisory_xact_lock(hashtext($1)) as free', [linkedOrgId])
+        await keyHolder.query('rollback')
+        expect((await login).status).toBe(200)
+        expect(linkedLock?.free).toBe(true)
+      }
+      finally {
+        await keyHolder.query('rollback')
+        keyHolder.release()
+      }
       expect(await orgRole(ownerOrgId)).toEqual(['org_member'])
       expect(await orgRole(linkedOrgId)).toEqual([])
+      expect((await pool.query('select 1 from public.role_bindings where principal_id = $1', [keyRbacId])).rows).toEqual([])
       expect(await appRole()).toEqual([])
 
       await setClaims(['nobody'])

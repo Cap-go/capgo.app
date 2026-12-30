@@ -34,7 +34,7 @@ BEGIN
 END;
 $fn$;
 
-REVOKE ALL ON FUNCTION public.sync_apikey_org_create_bootstrap_binding_expiry() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.sync_apikey_org_create_bootstrap_binding_expiry() FROM PUBLIC, anon, authenticated;
 GRANT ALL ON FUNCTION public.sync_apikey_org_create_bootstrap_binding_expiry() TO service_role;
 
 CREATE TRIGGER apikeys_sync_org_create_bootstrap_binding_expiry

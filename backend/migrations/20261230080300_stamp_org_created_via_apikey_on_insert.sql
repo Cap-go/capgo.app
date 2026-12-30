@@ -1,6 +1,8 @@
 -- Stamp created_via_apikey_rbac_id on trusted API-key org INSERT paths.
 -- BEFORE triggers fire in name order: guard_org_created_via_apikey_rbac_id checks the
 -- value the client sent, then this trigger sets the trusted one.
+-- Migrations deploy before the API worker: a worker that does not send the column yet
+-- still gets its orgs stamped here.
 
 CREATE OR REPLACE FUNCTION public.stamp_org_created_via_apikey_on_insert() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -9,13 +11,16 @@ CREATE OR REPLACE FUNCTION public.stamp_org_created_via_apikey_on_insert() RETUR
 DECLARE
   api_key_text text;
   api_key public.apikeys%ROWTYPE;
+  v_request_role text := public.current_request_role();
 BEGIN
   IF NEW.created_via_apikey_rbac_id IS NOT NULL THEN
     RETURN NEW;
   END IF;
 
-  IF public.current_request_role() IS DISTINCT FROM 'anon'
-     AND public.current_request_role() IS DISTINCT FROM 'service_role' THEN
+  -- POST /organization inserts on a direct backend connection that only sets the key
+  -- header, so its request role is 'none': is_internal_request_role() covers it.
+  IF v_request_role IS DISTINCT FROM 'anon'
+     AND NOT public.is_internal_request_role(v_request_role) THEN
     RETURN NEW;
   END IF;
 
@@ -67,5 +72,5 @@ CREATE TRIGGER stamp_org_created_via_apikey_on_insert
   FOR EACH ROW
   EXECUTE FUNCTION public.stamp_org_created_via_apikey_on_insert();
 
-REVOKE ALL ON FUNCTION public.stamp_org_created_via_apikey_on_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.stamp_org_created_via_apikey_on_insert() FROM PUBLIC, anon, authenticated;
 GRANT ALL ON FUNCTION public.stamp_org_created_via_apikey_on_insert() TO service_role;

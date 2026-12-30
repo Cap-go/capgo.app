@@ -6,15 +6,18 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { quickError } from '../../utils/hono.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { authPrincipal, queryJson, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { applyRlsContext, authPrincipal, queryJson, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
 import {
   deleteOwnedApikeyById,
   deleteOwnedApikeyByKey,
+  getOwnedApikeyPrincipalById,
+  getOwnedApikeyPrincipalByKey,
   listApikeyBindingOrgIds,
   listApikeyOrgCreateBootstrapOrgIds,
   listApikeyOrgRoleBindings,
 } from '../app_queries.generated.ts'
+import { lockRbacApikeyPrincipal } from '../queries.generated.ts'
 
 type ApiKeyRow = Database['public']['Tables']['apikeys']['Row']
 type ApiKeyManagementOrgMap = Map<string, string[]>
@@ -375,15 +378,28 @@ export async function selectOwnedApiKeyByIdentifier<T = ApiKeyRow>(
   }
 }
 
+/**
+ * Deleting a key also deletes its bindings, which takes the API-key principal lock.
+ * Resolve the principal without locking the row, lock it, then delete the row only if
+ * it still matches: the same order as PUT /apikey.
+ */
 export async function deleteOwnedApiKeyByIdentifier(c: Context<MiddlewareKeyVariables>, auth: AuthInfo, id: string): Promise<{ deleted: boolean, error: unknown }> {
   try {
-    const deleted = await withRlsContext(c, apiKeyManagerPrincipal(c, auth), async (client) => {
-      if (isNumericApiKeyId(id)) {
-        const row = await deleteOwnedApikeyById.run(client, { userId: auth.userId, id: Number(id) })
-        return row !== null
-      }
-      const rows = await deleteOwnedApikeyByKey.run(client, { userId: auth.userId, key: id })
-      return rows.length > 0
+    const principal = apiKeyManagerPrincipal(c, auth)
+    // Client roles cannot take the principal lock, so the caller's context starts after it.
+    const deleted = await withRlsContext(c, servicePrincipal, async (client) => {
+      const target = isNumericApiKeyId(id)
+        ? await getOwnedApikeyPrincipalById.run(client, { userId: auth.userId, id: Number(id) })
+        : await getOwnedApikeyPrincipalByKey.run(client, { userId: auth.userId, key: id })
+      if (!target)
+        return false
+      const rbacId = target.rbac_id
+      await lockRbacApikeyPrincipal.run(client, { rbacId })
+      await applyRlsContext(client, principal)
+      const row = isNumericApiKeyId(id)
+        ? await deleteOwnedApikeyById.run(client, { userId: auth.userId, id: Number(id), rbacId })
+        : await deleteOwnedApikeyByKey.run(client, { userId: auth.userId, key: id, rbacId })
+      return row !== null
     })
     return { deleted, error: null }
   }
