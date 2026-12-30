@@ -81,6 +81,20 @@ async function discardResponseBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined)
 }
 
+/**
+ * Node's fetch closes the connection after every HTTP/1.1 HEAD, so each check would open a new one.
+ * Undici's `reset: false` keeps it open. Requests still go through fetch's own global dispatcher
+ * (proxy, certificates). Undefined where there is none (Bun, Workers): fetch then runs as usual.
+ */
+function keepAliveHeadOptions(): object | undefined {
+  // Undici 8 (Node 26) reads its dispatcher from a second symbol.
+  const version = Number.parseInt(globalThis.process?.versions?.undici ?? '') >= 8 ? 2 : 1
+  const dispatcher = (globalThis as any)[Symbol.for(`undici.globalDispatcher.${version}`)]
+  if (!dispatcher)
+    return undefined
+  return { dispatcher: { dispatch: (options: object, handler: unknown) => dispatcher.dispatch({ ...options, reset: false }, handler) } }
+}
+
 async function probeUploadTarget(url: URL, method: 'HEAD' | 'GET'): Promise<ExistenceProbeResult> {
   const retryDelays = TUS_UPLOAD_RETRY_DELAYS.slice(0, 3)
 
@@ -91,6 +105,8 @@ async function probeUploadTarget(url: URL, method: 'HEAD' | 'GET'): Promise<Exis
         method,
         redirect: 'manual',
         headers: buildCliRequestHeaders({ 'cache-control': 'no-cache' }),
+        // Retries use plain fetch, in case the server cannot reuse a connection after HEAD.
+        ...(method === 'HEAD' && attempt === 0 ? keepAliveHeadOptions() : undefined),
       })
       await discardResponseBody(response)
       if (response.status === 404)
