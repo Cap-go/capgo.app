@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs'
 import { Buffer } from 'node:buffer'
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
 
 const SCRIPT_TAG_RE = /<script\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
@@ -51,6 +51,8 @@ function resolveIndexHtmlScriptCandidate(rootDir: string, rawSrc: string): strin
 function searchIndexHtmlScripts(rootDir: string, needle: Buffer, checkedFiles: Set<string>): boolean {
   let indexHtml: string
   try {
+    if (!readdirSync(rootDir).includes('index.html'))
+      return false
     indexHtml = readFileSync(join(rootDir, 'index.html'), 'utf8')
   }
   catch {
@@ -154,5 +156,5 @@ export function searchInDirectory(dirPath: string, searchString: string): boolea
 }
 
 export function checkIndexPosition(dirPath: string): boolean {
-  return existsSync(join(dirPath, 'index.html'))
+  return readdirSync(dirPath).includes('index.html')
 }

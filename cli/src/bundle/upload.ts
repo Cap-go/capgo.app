@@ -974,9 +974,14 @@ export async function findFreeAutoBumpCandidate(
     }
     attempts += batch.length
 
-    const existsList = await Promise.all(batch.map(version => checkExists(version)))
-    for (let i = 0; i < existsList.length; i++) {
-      if (!existsList[i]) {
+    const results = await Promise.allSettled(
+      batch.map(version => Promise.resolve().then(() => checkExists(version))),
+    )
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i]
+      if (result.status === 'rejected')
+        throw result.reason
+      if (!result.value) {
         const freeCandidate = batch[i]
         if (freeCandidate !== baseVersion)
           log.info(`🔢 Auto-bumped (${level}) version from ${baseVersion} to ${freeCandidate}`)

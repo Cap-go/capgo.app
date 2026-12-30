@@ -109,4 +109,73 @@ describe('findFreeAutoBumpCandidate batched probing', () => {
     expect(probed100[0]).toBe('1.0.1')
     expect(probed100[99]).toBe('1.0.100')
   })
+
+  it('ignores speculative probe errors after the first free candidate in ascending order', async () => {
+    const probed: string[] = []
+    const selected = await runWithUploadReporter(silentReporter(), () => findFreeAutoBumpCandidate(
+      'api-key',
+      'com.example.app',
+      '1.0.1',
+      'patch',
+      '1.0.0',
+      undefined,
+      async (candidate) => {
+        probed.push(candidate)
+        if (candidate === '1.0.1')
+          return true
+        if (candidate === '1.0.2')
+          return false
+        if (candidate === '1.0.17')
+          throw new Error('transport error on 1.0.17')
+        return false
+      },
+    ))
+
+    expect(selected).toBe('1.0.2')
+    expect(probed[0]).toBe('1.0.1')
+    expect(probed).toContain('1.0.2')
+    expect(probed).toContain('1.0.17')
+  })
+
+  it('propagates probe errors that occur before the first free candidate', async () => {
+    // Error on the initial startCandidate (1.0.1) when 1.0.2 would be free.
+    const probedInitial: string[] = []
+    await expect(runWithUploadReporter(silentReporter(), () => findFreeAutoBumpCandidate(
+      'api-key',
+      'com.example.app',
+      '1.0.1',
+      'patch',
+      '1.0.0',
+      undefined,
+      async (candidate) => {
+        probedInitial.push(candidate)
+        if (candidate === '1.0.1')
+          throw new Error('transport error on 1.0.1')
+        return false
+      },
+    ))).rejects.toThrow('transport error on 1.0.1')
+    expect(probedInitial).toEqual(['1.0.1'])
+
+    // Error on an earlier candidate inside a speculative batch (1.0.3) when 1.0.4 is free.
+    const probedBatch: string[] = []
+    await expect(runWithUploadReporter(silentReporter(), () => findFreeAutoBumpCandidate(
+      'api-key',
+      'com.example.app',
+      '1.0.1',
+      'patch',
+      '1.0.0',
+      undefined,
+      async (candidate) => {
+        probedBatch.push(candidate)
+        if (candidate === '1.0.1' || candidate === '1.0.2')
+          return true
+        if (candidate === '1.0.3')
+          throw new Error('transport error on 1.0.3')
+        return false
+      },
+    ))).rejects.toThrow('transport error on 1.0.3')
+    expect(probedBatch[0]).toBe('1.0.1')
+    expect(probedBatch).toContain('1.0.3')
+    expect(probedBatch).toContain('1.0.4')
+  })
 })

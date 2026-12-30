@@ -130,6 +130,22 @@ describe('searchInDirectory & checkIndexPosition', () => {
     expect(searchInDirectory(dir2, 'notifyAppReady')).toBe(true)
   })
 
+  it('rejects mixed-case Index.html on case-insensitive volumes while still falling back during script search', async () => {
+    for (const wrongCaseName of ['Index.html', 'INDEX.HTML']) {
+      const dir = makeTempDir('capgo-case-index-')
+      writeFileSync(join(dir, wrongCaseName), '<script src="/main.js"></script>')
+      writeFileSync(join(dir, 'main.js'), 'window.CapacitorUpdater.notifyAppReady();')
+
+      expect(checkIndexPosition(dir)).toBe(false)
+      expect(searchInDirectory(dir, 'notifyAppReady')).toBe(true)
+      await expect(runWithUploadReporter(silentReporter(), () => checkNotifyAppReady(
+        {} as OptionsUpload,
+        dir,
+        false,
+      ))).rejects.toThrow(`index.html is missing in the root folder of ${dir}`)
+    }
+  })
+
   it('maintains parity across a 5,000-file bundle for fast-path hit, fallback hit, and miss', () => {
     const dir = makeTempDir('capgo-5k-bundle-')
     const assetsDir = join(dir, 'assets')
@@ -179,7 +195,7 @@ describe('checkNotifyAppReady', () => {
         },
         ensureNotifyAppReadyInBuildFolder: async () => {
           recoveryCalls++
-          return 'fixed'
+          return 'recovered'
         },
         checkIndexPosition: () => {
           indexCalls++
@@ -208,7 +224,7 @@ describe('checkNotifyAppReady', () => {
         },
         ensureNotifyAppReadyInBuildFolder: async () => {
           recoveryCalls++
-          return 'fixed'
+          return 'recovered'
         },
         checkIndexPosition: () => true,
       },
@@ -245,7 +261,7 @@ describe('checkNotifyAppReady', () => {
           searchCalls++
           return false
         },
-        ensureNotifyAppReadyInBuildFolder: async () => 'missing',
+        ensureNotifyAppReadyInBuildFolder: async () => 'recovered',
         checkIndexPosition: () => true,
       },
     ))).rejects.toThrow('notifyAppReady() is missing')
