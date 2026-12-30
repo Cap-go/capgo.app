@@ -934,14 +934,33 @@ test('workspace import scanning ignores comments/strings/Vue markup and supports
     assert.equal(scanNotifyAppReadySource(project), 'found')
   }
 
-  // Unicode/hex escaped package strings, notifyAppReady identifiers, and require shadows stay in candidate sets.
+  // Nested packages where only the second has a workspace symlink for the same bare package name
+  // must not share workspacePkgCache entries across different baseDirs (without tsconfig aliases).
   {
-    const project = app(fixture())
-    write(join(project.dir, 'src/main.ts'), `
-      import { CapacitorUpdater } from '@capgo/capacitor\\u002dupdater'
-      CapacitorUpdater['notify\\u0041ppReady']()
-    `)
+    const root = fixture()
+    const project = app(root, 'apps/mobile')
+    write(join(root, 'packages/shared-dep/package.json'), { name: 'shared-dep', main: 'src/index.ts' })
+    write(join(root, 'packages/shared-dep/src/index.ts'), call)
+    write(join(project.dir, 'packages/a/package.json'), { name: 'pkg-a' })
+    write(join(project.dir, 'packages/a/src/index.ts'), `import 'shared-dep'`)
+    write(join(project.dir, 'packages/b/package.json'), { name: 'pkg-b' })
+    write(join(project.dir, 'packages/b/src/index.ts'), `import 'shared-dep'`)
+    mkdirSync(join(project.dir, 'packages/b/node_modules'), { recursive: true })
+    symlinkSync(join(root, 'packages/shared-dep'), join(project.dir, 'packages/b/node_modules/shared-dep'), 'junction')
+    write(join(project.dir, 'src/main.ts'), `import '../packages/a/src/index'\nimport '../packages/b/src/index'`)
     assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Unicode/hex, backslash non-escape, and line-continuation escapes stay in candidate sets.
+  for (const escapedSource of [
+    `import { CapacitorUpdater } from '@capgo/capacitor\\u002dupdater'\nCapacitorUpdater['notify\\u0041ppReady']()`,
+    `import { CapacitorUpdater } from '@capgo\\/capacitor-updater'\nCapacitorUpdater['notify\\AppReady']()`,
+    `import { CapacitorUpdater } from '@capgo/\\\ncapacitor-updater'\nCapacitorUpdater['notify\\\nAppReady']()`,
+    `import { CapacitorUpdater } from '@capgo/\\\r\ncapacitor-updater'\nCapacitorUpdater['notify\\\r\nAppReady']()`,
+  ]) {
+    const project = app(fixture())
+    write(join(project.dir, 'src/main.ts'), escapedSource)
+    assert.equal(scanNotifyAppReadySource(project), 'found', escapedSource)
   }
 
   // Global require shadowed via destructuring, multi-declarator var, or escaped identifier must suppress detection.

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { findSignableTargets } from '../../pbxproj-parser'
 import { getPlatformDirFromCapacitorConfig } from '../../platform-paths'
+import { findSignableTargets, readPbxproj } from '../../pbxproj-parser'
 import { gradleApplicationId, readTextIfExists } from '../gradle'
 import { readPbxprojForScan } from '../pbxproj-cache'
 

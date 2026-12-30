@@ -12,13 +12,30 @@ const EXCLUDED_DIRECTORY = /^(?:\..*|node_modules|dist|build|www|coverage|androi
 const EXCLUDED_FILE = /\.(?:test|spec|d)\.[cm]?[jt]sx?$|^capacitor\.config\./
 const REQUIRE_TOKEN = /\brequire\b/
 const IMPORT_PREFILTER = /\b(?:import|export|require)\b/
-const JS_ESCAPE = /\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})/g
+const JS_ESCAPE = /\\(?:\r\n|[\r\n\u2028\u2029]|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([bfnrtv0])|(.))/g
+const SINGLE_ESCAPES: Record<string, string> = {
+  b: '\b',
+  f: '\f',
+  n: '\n',
+  r: '\r',
+  t: '\t',
+  v: '\v',
+  0: '\0',
+}
 
 function decodeJsEscapes(content: string): string {
-  return content.replace(JS_ESCAPE, (match, braced: string | undefined, hex4: string | undefined, hex2: string | undefined) => {
-    const codePoint = Number.parseInt(braced ?? hex4 ?? hex2 ?? '', 16)
-    return codePoint <= 0x10FFFF ? String.fromCodePoint(codePoint) : match
-  })
+  return content.replace(
+    JS_ESCAPE,
+    (match, braced: string | undefined, hex4: string | undefined, hex2: string | undefined, single: string | undefined, other: string | undefined) => {
+      if (braced !== undefined || hex4 !== undefined || hex2 !== undefined) {
+        const codePoint = Number.parseInt(braced ?? hex4 ?? hex2 ?? '', 16)
+        return codePoint <= 0x10FFFF ? String.fromCodePoint(codePoint) : match
+      }
+      if (single !== undefined)
+        return SINGLE_ESCAPES[single]!
+      return other ?? ''
+    },
+  )
 }
 
 let cachedTs: typeof tsTypes | undefined
@@ -58,7 +75,7 @@ function extractImportSpecifiers(ts: typeof tsTypes, filePath: string, content: 
   const isVue = extname(filePath) === '.vue'
   const script = isVue ? vueScripts(content) : content
   if (isVue) {
-    const scriptSearch = script.includes('\\u') || script.includes('\\x') ? decodeJsEscapes(script) : script
+    const scriptSearch = script.includes('\\') ? decodeJsEscapes(script) : script
     if (!IMPORT_PREFILTER.test(scriptSearch))
       return []
   }
@@ -310,7 +327,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
       checkBudget()
 
       const content = readFileSync(canonical, 'utf8')
-      const searchText = content.includes('\\u') || content.includes('\\x') ? decodeJsEscapes(content) : content
+      const searchText = content.includes('\\') ? decodeJsEscapes(content) : content
       const hasUpdater = searchText.includes(UPDATER_PACKAGE)
       const hasNotify = searchText.includes(NOTIFY_APP_READY)
       if (hasUpdater) {
