@@ -216,6 +216,7 @@ describe('single-request delta upload', () => {
     ['the connection drops', 0],
     ['the server answers 503', 503],
     ['the server answers 409', 409],
+    ['a firewall answers 200 with its own page', 200],
   ])('retries as a resumable POST then PATCH when %s', async (_name, status) => {
     await withTusServer((seen, req, res, state) => {
       if (state.requests.length > 1)
