@@ -21,6 +21,7 @@ import {
   fetchAppChartRefreshState,
   fetchOrgChartRefreshState,
   getChartRefreshPollDeadlineMs,
+  getChartRefreshPollDelayMs,
   getChartRefreshTimeoutMs,
   isChartDataStale,
   isChartRefreshInProgress,
@@ -136,6 +137,7 @@ let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let refreshPollStartedAt = 0
+let refreshPollCount = 0
 let refreshClockTimer: ReturnType<typeof setInterval> | null = null
 const effectiveOrganization = computed(() => {
   if (props.appId)
@@ -393,7 +395,7 @@ async function pollRefreshState() {
 
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
-  }, CHART_REFRESH_POLL_MS)
+  }, getChartRefreshPollDelayMs(refreshPollCount++))
 }
 
 function startRefreshPolling() {
@@ -401,9 +403,10 @@ function startRefreshPolling() {
   stopRefreshPolling()
   isRefreshPolling.value = true
   refreshPollStartedAt = Date.now()
+  refreshPollCount = 0
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
-  }, CHART_REFRESH_POLL_MS)
+  }, getChartRefreshPollDelayMs(refreshPollCount++))
 }
 
 async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
