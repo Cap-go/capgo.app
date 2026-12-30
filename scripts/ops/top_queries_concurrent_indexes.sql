@@ -1,7 +1,8 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
--- 20261229171500_fix_channel_devices_normalized_index.sql and
--- 20261231001000_delta_unfinished_upload_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230093000_stats_audit_builds_devices_indexes.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -42,7 +43,13 @@ WHERE n.nspname = 'public'
     'idx_daily_version_app_id_date_installed',
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_stats_app_id_action_created_at',
+    'idx_stats_app_id_version_name_created_at',
+    'idx_audit_logs_table_record_created_at',
+    'idx_audit_logs_org_table_operation_created_at',
+    'idx_build_requests_owner_org_created_at',
+    'idx_devices_app_id_updated_at'
   )
 ORDER BY c.relname
 \gexec
@@ -71,7 +78,20 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- Composite time-range indexes for stats, audit_logs, build_requests, and devices.
+    (6, 'idx_stats_app_id_action_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_action_created_at ON public.stats USING btree (app_id, action, created_at);'),
+    (7, 'idx_stats_app_id_version_name_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_version_name_created_at ON public.stats USING btree (app_id, version_name, created_at);'),
+    (8, 'idx_audit_logs_table_record_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_table_record_created_at ON public.audit_logs USING btree (table_name, record_id, created_at DESC);'),
+    (9, 'idx_audit_logs_org_table_operation_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_org_table_operation_created_at ON public.audit_logs USING btree (org_id, table_name, operation, created_at DESC);'),
+    (10, 'idx_build_requests_owner_org_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
+    (11, 'idx_devices_app_id_updated_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
@@ -112,7 +132,11 @@ FROM (
   VALUES
     ('delta_files_entry_key_idx', 'delta_files_entry_key_cover_idx'),
     ('delta_files_path_key_idx', 'delta_files_path_key_cover_idx'),
-    ('idx_channel_devices_app_normalized_device_id', 'idx_channel_devices_normalized_device_id_app')
+    ('idx_channel_devices_app_normalized_device_id', 'idx_channel_devices_normalized_device_id_app'),
+    ('idx_stats_app_id_action', 'idx_stats_app_id_action_created_at'),
+    ('idx_stats_app_id_version_name', 'idx_stats_app_id_version_name_created_at'),
+    ('idx_audit_logs_table_name', 'idx_audit_logs_table_record_created_at'),
+    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at')
 ) AS pairs(old_idx, cover_idx)
 WHERE EXISTS (
   SELECT 1
