@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 const ROOT = resolve(import.meta.dirname, '..')
 const SNIPPET_BUNDLE = readFileSync(resolve(ROOT, 'cloudflare_workers/snippet/index.min.js'), 'utf8')
 
-type UpstreamHandler = (url: URL, method: string, bodyText: string) => MiniflareResponse
+type UpstreamHandler = (url: URL, method: string, bodyText: string) => MiniflareResponse | Promise<MiniflareResponse>
 
 describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () => {
   let mf: Miniflare
@@ -318,6 +318,57 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(upstreamCalls).toHaveLength(1)
     expect(upstreamCalls[0].forwardHeader).toBe('1')
     expect(receivedLength).toBe(payload.length)
+  })
+
+  it('does not abort a slow >3 s /updates/manifest_size request in workerd while still aborting slow /updates with JSON 503', async () => {
+    upstreamCalls = []
+    upstreamHandler = async (url) => {
+      await new Promise(resolve => setTimeout(resolve, 3200))
+      if (url.pathname === '/updates/manifest_size') {
+        return new MiniflareResponse(JSON.stringify({ totalSize: 271_000, knownFiles: 42, unknownFiles: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new MiniflareResponse(JSON.stringify({ message: 'no_new_version_available' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    const basePayload = {
+      app_id: 'com.workerd.manifest.slow',
+      device_id: '88888888-8888-4888-8888-888888888888',
+      platform: 'ios',
+      version_name: '1.0.0',
+      version_build: '1.0.0',
+      plugin_version: '7.40.0',
+      is_emulator: false,
+      is_prod: true,
+    }
+
+    const [slowManifestRes, slowUpdatesRes] = await Promise.all([
+      mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...basePayload, manifest: [{ file_name: 'assets/app.js', file_hash: 'a'.repeat(64) }] }),
+        cf: { colo: 'CDG', asn: 64512 },
+      }),
+      mf.dispatchFetch('https://plugin.capgo.app/updates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(basePayload),
+        cf: { colo: 'CDG', asn: 64512 },
+      }),
+    ])
+
+    expect(slowManifestRes.status).toBe(200)
+    expect(await slowManifestRes.json()).toEqual({ totalSize: 271_000, knownFiles: 42, unknownFiles: 0 })
+
+    expect(slowUpdatesRes.status).toBe(503)
+    expect(slowUpdatesRes.headers.get('Content-Type')).toBe('application/json')
+    expect(slowUpdatesRes.headers.get('Retry-After')).toBe('30')
+    expect(await slowUpdatesRes.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
   })
 })
 

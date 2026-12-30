@@ -1413,9 +1413,10 @@ export default {
     // Clone before reading so the pass-through Request preserves Cloudflare's
     // original routing metadata (including SSL-for-SaaS custom hostnames).
     // On /updates/manifest_size, never buffer or JSON.parse the multi-MB body:
-    // ordinary builds stream straight through with the 3 s timeout/503 wrapper
-    // (no cloning or Cache API lookups), while enforcing builds read at most a
-    // 4 KB prefix for serving-region checks only (never learning/writing cache).
+    // ordinary builds stream straight through with the JSON 503 error fallback
+    // (no cloning, Cache API lookups, or 3 s abort timer while uploading), while
+    // enforcing builds read at most a 4 KB prefix for serving-region checks only
+    // (never learning/writing cache).
     let rawBody = ''
     let body
     if (isManifestSize) {
@@ -1529,15 +1530,16 @@ export default {
 
     // All plugin hostnames route to the single EU-placed Worker (capgo_plugin-eu-prod).
     // One pass-through fetch leaves slot #3 guaranteed for IP-limit, policy, or fill writes.
+    // Streaming /updates/manifest_size uploads can take >3 s over mobile networks, so
+    // skip the 3 s abort timer there while keeping the JSON 503 fallback on fetch failure.
     budget.used++
-    const abortController = new AbortController()
-    const timeoutId = setTimeout(() => abortController.abort(), TIMEOUT_MS)
+    const abortController = isManifestSize ? null : new AbortController()
+    const timeoutId = abortController ? setTimeout(() => abortController.abort(), TIMEOUT_MS) : null
     try {
-      const response = await fetch(new Request(request, {
-        headers: forwardedHeaders,
-        redirect: 'manual',
-        signal: abortController.signal,
-      }))
+      const requestInit = abortController
+        ? { headers: forwardedHeaders, redirect: 'manual', signal: abortController.signal }
+        : { headers: forwardedHeaders, redirect: 'manual' }
+      const response = await fetch(new Request(request, requestInit))
 
       if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
         if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
@@ -1617,7 +1619,7 @@ export default {
       return stripEdgeHintHeaders(response)
     }
     catch (error) {
-      abortController.abort()
+      abortController?.abort()
       console.log(`Upstream request failed: ${error?.message ?? error}`)
       return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
         status: 503,
@@ -1625,7 +1627,8 @@ export default {
       })
     }
     finally {
-      clearTimeout(timeoutId)
+      if (timeoutId !== null)
+        clearTimeout(timeoutId)
     }
   },
 }
