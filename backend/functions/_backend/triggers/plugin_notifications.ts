@@ -2,10 +2,12 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PluginNotificationQueueItem } from '../utils/plugin_notification_queue.ts'
 import { Hono } from 'hono/tiny'
+import { extractLegacyChannelShutdownOrgClaimUniqId, LEGACY_CHANNEL_UPGRADE_EVENT } from '../plugin_runtime/utils/legacy_channel_shutdown_contract.ts'
 import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
+import { checkLegacyChannelShutdownEligibility } from '../utils/legacy_channel_shutdown_gate.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { sendNotifOrgWithResult } from '../utils/notifications.ts'
+import { hasNotifOrgClaim, sendNotifOrgWithResult } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersOnceWithResult } from '../utils/org_email_notifications.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { MAX_PLUGIN_NOTIFICATION_BATCH } from '../utils/plugin_notification_queue.ts'
@@ -41,7 +43,7 @@ function isValidPluginNotificationItem(item: unknown): item is PluginNotificatio
   return false
 }
 
-export type PluginNotificationSettledReason = 'already_claimed' | 'no_recipients' | 'org_not_found' | 'plan_valid'
+export type PluginNotificationSettledReason = 'already_claimed' | 'no_recipients' | 'org_not_found' | 'plan_valid' | 'below_legacy_threshold' | 'analytics_unavailable'
 type PluginNotificationSendResult
   = | boolean
     | { lastSendAt: string, sent: true }
@@ -74,7 +76,41 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
     return result
   }
 
-  const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, pgDb, item.audience)
+  let eventData = item.eventData
+  let claimUniqId = item.uniqId
+
+  const isLegacyChannelShutdown = item.eventName === LEGACY_CHANNEL_UPGRADE_EVENT
+  if (isLegacyChannelShutdown) {
+    claimUniqId = extractLegacyChannelShutdownOrgClaimUniqId(item.uniqId)
+    const alreadyClaimed = await hasNotifOrgClaim(c, pgDb, item.eventName, item.orgId, claimUniqId)
+    if (alreadyClaimed === null)
+      return false
+    if (alreadyClaimed)
+      return { settled: true, reason: 'already_claimed' }
+
+    const appId = typeof item.eventData.app_id === 'string' ? item.eventData.app_id.trim() : ''
+    const eligibility = await checkLegacyChannelShutdownEligibility(c, appId)
+    if (eligibility.status === 'error')
+      return false
+    if (eligibility.status === 'analytics_unavailable')
+      return { settled: true, reason: 'analytics_unavailable' }
+    if (eligibility.status === 'below_threshold')
+      return { settled: true, reason: 'below_legacy_threshold' }
+
+    eventData = {
+      ...item.eventData,
+      legacy_device_share_pct: eligibility.legacySharePct,
+      legacy_device_count: eligibility.legacyDevices,
+      total_device_count: eligibility.totalDevices,
+    }
+  }
+
+  // Multiple eligible apps in the same org share one per-org stage claim and
+  // can deliver concurrently. Require recorded delivery markers so a racing
+  // second app never backfills the org claim if the first send fails.
+  const result = isLegacyChannelShutdown
+    ? await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, eventData, item.orgId, claimUniqId, pgDb, item.audience, { recordDelivery: true })
+    : await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, eventData, item.orgId, claimUniqId, pgDb, item.audience)
   if (result === 'sent')
     return true
   // Terminal outcomes (already claimed, no recipients, org gone) can never be

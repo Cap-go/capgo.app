@@ -703,4 +703,74 @@ describe('plugin notification flush', () => {
     expect(baseStore.values.has(okKey)).toBe(true)
     expect(baseStore.values.has('plugin:notif:processing:v1:org:org-1:ok:hash')).toBe(false)
   })
+
+  it('throttles below_legacy_threshold and analytics_unavailable for 24h while already_claimed uses 7d', async () => {
+    const belowKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:plugin%3Alegacy_channel_upgrade:hash-below`
+    const unavailKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:plugin%3Alegacy_channel_upgrade:hash-unavail`
+    const claimedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:plugin%3Alegacy_channel_upgrade:hash-claimed`
+    const store = createStore({
+      [belowKey]: orgMembersQueueItem('plugin:legacy_channel_upgrade'),
+      [unavailKey]: orgMembersQueueItem('plugin:legacy_channel_upgrade'),
+      [claimedKey]: orgMembersQueueItem('plugin:legacy_channel_upgrade'),
+    })
+    deliverMock.mockResolvedValue({
+      processed: 3,
+      failed: 0,
+      throttled: 0,
+      invalid: 0,
+      results: [
+        { status: 'settled', reason: 'below_legacy_threshold' },
+        { status: 'settled', reason: 'analytics_unavailable' },
+        { status: 'settled', reason: 'already_claimed' },
+      ],
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 3, transferred: 3, deleted: 3, failed: 0 })
+    expect(store.values.has(belowKey)).toBe(false)
+    expect(store.values.has(unavailKey)).toBe(false)
+    expect(store.values.has(claimedKey)).toBe(false)
+    expect(store.puts.find(({ key }) => key === buildPluginNotificationThrottleKey(belowKey))?.options?.expirationTtl).toBe(24 * 60 * 60)
+    expect(store.puts.find(({ key }) => key === buildPluginNotificationThrottleKey(unavailKey))?.options?.expirationTtl).toBe(24 * 60 * 60)
+    expect(store.puts.find(({ key }) => key === buildPluginNotificationThrottleKey(claimedKey))?.options?.expirationTtl).toBe(7 * 24 * 60 * 60)
+  })
+
+  it('uses distinct queue keys per app in the same org so a <70% app cannot suppress a >=70% app', async () => {
+    const store = createStore({})
+    const ctx = {
+      env: { PLUGIN_NOTIFICATION_QUEUE: store },
+      req: { url: 'https://plugin.eu.capgo.app/channel_self' },
+      get: () => 'req-1',
+    } as any
+
+    await queueRuntimePluginOrgMembersNotification(ctx, {
+      eventName: 'plugin:legacy_channel_upgrade',
+      preferenceKey: 'channel_self_rejected',
+      eventData: { app_id: 'com.example.low' },
+      orgId: 'org-1',
+      uniqId: 'legacy-channel-shutdown:2027-03-31:90d:com.example.low',
+      cron: '0 0 * * *',
+      audience: 'admins',
+    })
+    const lowKey = Array.from(store.values.keys()).find(key => key.startsWith(PLUGIN_NOTIFICATION_QUEUE_PREFIX))!
+    // Simulate 24h suppression after the low-share app settled as below_legacy_threshold.
+    await store.put(buildPluginNotificationThrottleKey(lowKey), new Date().toISOString(), { expirationTtl: 24 * 60 * 60 })
+
+    await queueRuntimePluginOrgMembersNotification(ctx, {
+      eventName: 'plugin:legacy_channel_upgrade',
+      preferenceKey: 'channel_self_rejected',
+      eventData: { app_id: 'com.example.high' },
+      orgId: 'org-1',
+      uniqId: 'legacy-channel-shutdown:2027-03-31:90d:com.example.high',
+      cron: '0 0 * * *',
+      audience: 'admins',
+    })
+
+    const queuedKeys = Array.from(store.values.keys()).filter(key => key.startsWith(PLUGIN_NOTIFICATION_QUEUE_PREFIX))
+    expect(queuedKeys).toHaveLength(2)
+    expect(new Set(queuedKeys).size).toBe(2)
+  })
 })

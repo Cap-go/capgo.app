@@ -1,5 +1,6 @@
 import type { ManifestUploadObjectReader, StoredManifestObject } from '../backend/functions/_backend/utils/manifest_upload_reuse.ts'
-import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveManifestUploadResponse } from '../cli/src/bundle/manifest-upload.ts'
 import { verifyManifestSizeReceipts } from '../backend/functions/_backend/utils/manifest_size_receipt.ts'
 import { createManifestUploadResponse, validateManifestUploadRequest } from '../backend/functions/_backend/utils/manifest_upload.ts'
@@ -75,10 +76,11 @@ describe('server-side manifest existence check', () => {
       objects.set(`${PREFIX}!unrelated-${String(index).padStart(3, "0")}`, storedObject(1))
     const { reader, calls } = fakeReader(objects, { pageSize: 10 })
     const result = await findExistingManifestObjects(reader, PREFIX, wanted, { listPageBudget: 2, subrequestBudget: 40 })
-    expect(calls.listPages).toBe(2)
-    expect(calls.heads.length).toBe(38)
+    // The first page went past no wanted key, so the budget goes to HEADs instead of a second one.
+    expect(calls.listPages).toBe(1)
+    expect(calls.heads.length).toBe(39)
     // Only what the budget proved; the rest stays a client-side check.
-    expect(result.found.size).toBe(38)
+    expect(result.found.size).toBe(39)
   })
 
   it('treats storage errors as unknown, never as existing', async () => {
@@ -142,6 +144,224 @@ describe('server-side manifest existence check', () => {
     const { receipts } = await createManifestReuseReceipts(reader, '', BUCKET, PREFIX, wanted)
     expect(receipts.size).toBe(0)
     expect(calls.heads).toEqual([])
+  })
+})
+
+/** Keys as production builds them: sha256 of the file hash, then the file name. */
+function hashedPaths(label: string, count: number) {
+  return Array.from({ length: count }, (_, index) => `${PREFIX}${createHash('sha256').update(`${label}-${index}`).digest('hex')}_${label}-${index}.js`)
+}
+
+/** R2 as a Worker sees it: a fixed latency per call and at most 6 calls waiting, on fake timers. */
+function simulatedR2(stored: Iterable<string>, options: {
+  headMs?: number
+  listMs?: number
+  onList?: (prefix: string, token: string | null) => Promise<void> | void
+} = {}) {
+  const objects = new Set(stored)
+  let sorted = [...objects].sort()
+  const calls = { heads: 0, lists: [] as string[] }
+  const waiting: Array<() => void> = []
+  let free = 6
+  const slot = async <T>(ms: number, run: () => T | Promise<T>): Promise<T> => {
+    if (free > 0)
+      free--
+    else
+      await new Promise<void>(resolve => waiting.push(resolve))
+    try {
+      await new Promise(resolve => setTimeout(resolve, ms))
+      return await run()
+    }
+    finally {
+      const next = waiting.shift()
+      if (next)
+        next()
+      else
+        free++
+    }
+  }
+  const lowerBound = (value: string) => {
+    let low = 0
+    let high = sorted.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (sorted[middle]! < value)
+        low = middle + 1
+      else
+        high = middle
+    }
+    return low
+  }
+  const meta = { size: 7, etag: 'etag', lastModified: 1 }
+  const reader: ManifestUploadObjectReader = {
+    head: key => slot(options.headMs ?? 280, () => {
+      calls.heads++
+      return objects.has(key) ? meta : null
+    }),
+    listPage: (prefix, token) => slot(options.listMs ?? 400, async () => {
+      calls.lists.push(prefix)
+      await options.onList?.(prefix, token)
+      // A cursor is the last key already returned, so deletes do not shift later pages.
+      const start = token ? lowerBound(`${token}\0`) : lowerBound(prefix)
+      const page: string[] = []
+      let index = start
+      for (; index < sorted.length && page.length < 1_000 && sorted[index]!.startsWith(prefix); index++)
+        page.push(sorted[index]!)
+      const more = index < sorted.length && sorted[index]!.startsWith(prefix)
+      return { objects: page.map(key => ({ key, ...meta })), nextToken: more ? page.at(-1)! : null }
+    }),
+  }
+  const remove = (key: string) => {
+    objects.delete(key)
+    sorted = sorted.filter(candidate => candidate !== key)
+  }
+  return { reader, calls, objects, remove }
+}
+
+describe('server-side manifest existence check against a large folder', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Runs the check on the fake clock and asserts no answer contradicts the bucket. */
+  async function check(r2: ReturnType<typeof simulatedR2>, wanted: string[], options: Parameters<typeof findExistingManifestObjects>[3] = {}) {
+    const startedAt = Date.now()
+    let elapsedMs = -1
+    const pending = findExistingManifestObjects(r2.reader, PREFIX, wanted, options).then((result) => {
+      elapsedMs = Date.now() - startedAt
+      return result
+    })
+    await vi.advanceTimersByTimeAsync(30_000)
+    const result = await pending
+    expect([...result.found.keys()].filter(key => !r2.objects.has(key))).toEqual([])
+    expect([...result.checkedMissing].filter(key => r2.objects.has(key))).toEqual([])
+    const unproven = wanted.filter(key => !result.found.has(key) && !result.checkedMissing.has(key))
+    expect(result.allMissingProven).toBe(unproven.length === 0 && result.failures === 0 && !result.timedOut)
+    return { ...result, unproven, elapsedMs }
+  }
+
+  it.each([
+    { stored: 0, reused: 0, added: 5_000 },
+    { stored: 900, reused: 300, added: 50 },
+    { stored: 3_500, reused: 300, added: 50 },
+    { stored: 20_000, reused: 900, added: 100 },
+    { stored: 50_000, reused: 4_500, added: 500 },
+    { stored: 60_000, reused: 9_000, added: 1_000 },
+  ])('proves every file with listings only: $stored stored, $reused reused, $added new', async ({ stored, reused, added }) => {
+    const storedKeys = hashedPaths('stored', stored)
+    const r2 = simulatedR2(storedKeys)
+    const result = await check(r2, [...storedKeys.slice(0, reused), ...hashedPaths('new', added)])
+    expect(result.found.size).toBe(reused)
+    expect(result.checkedMissing.size).toBe(added)
+    expect(result.allMissingProven).toBe(true)
+    expect(r2.calls.heads).toBe(0)
+  })
+
+  it('leaves the files to the CLI after one page when the folder is too large for the manifest', async () => {
+    const storedKeys = hashedPaths('stored', 150_000)
+    const r2 = simulatedR2(storedKeys)
+    const result = await check(r2, storedKeys.slice(0, 351))
+    expect(r2.calls).toEqual({ heads: 0, lists: [PREFIX] })
+    expect(result.checkedMissing.size).toBe(0)
+    expect(result.unproven.length).toBeGreaterThan(300)
+    expect(result.timedOut).toBe(false)
+  })
+
+  it.each([5_000, 10_000])('keeps what completed shards proved when 150k stored objects outlast the deadline (%i files)', async (count) => {
+    const storedKeys = hashedPaths('stored', 150_000)
+    const r2 = simulatedR2(storedKeys, { listMs: 600 })
+    const result = await check(r2, [...storedKeys.slice(0, count - 500), ...hashedPaths('new', 500)])
+    expect(result.timedOut).toBe(true)
+    expect(result.elapsedMs).toBeLessThanOrEqual(10_000)
+    expect(result.found.size).toBeGreaterThan(count / 4)
+    expect(result.checkedMissing.size).toBeGreaterThan(0)
+    expect(result.unproven.length).toBeGreaterThan(0)
+  })
+
+  it('never calls a file missing when its shard failed, and still proves the other shards', async () => {
+    const storedKeys = hashedPaths('stored', 20_000)
+    const wanted = [...storedKeys.slice(0, 1_500), ...hashedPaths('new', 500)]
+    const r2 = simulatedR2(storedKeys, {
+      onList: (prefix, token) => {
+        // The first page of the shard succeeds: a partial listing must not count as a proof either.
+        if (prefix === `${PREFIX}7` && token)
+          throw new Error('list unavailable')
+      },
+    })
+    const result = await check(r2, wanted)
+    expect(result.failures).toBe(1)
+    expect(result.firstFailure).toBe('list:Error')
+    expect([...result.checkedMissing].some(key => key.startsWith(`${PREFIX}7`))).toBe(false)
+    expect(result.unproven.length).toBeGreaterThan(0)
+    expect(result.unproven.every(key => key.startsWith(`${PREFIX}7`))).toBe(true)
+  })
+
+  it('returns the finished shards at the deadline when one shard stalls', async () => {
+    const storedKeys = hashedPaths('stored', 20_000)
+    const r2 = simulatedR2(storedKeys, {
+      onList: prefix => prefix === `${PREFIX}7` ? new Promise<void>(() => {}) : undefined,
+    })
+    const result = await check(r2, [...storedKeys.slice(0, 400), ...hashedPaths('new', 100)])
+    expect(result.timedOut).toBe(true)
+    // 500 files cost the CLI about 5 s to check: the server never waits longer than that.
+    expect(result.elapsedMs).toBe(5_000)
+    expect(result.unproven.length).toBeGreaterThan(0)
+    expect(result.unproven.every(key => key.startsWith(`${PREFIX}7`))).toBe(true)
+  })
+
+  it('does not return a file that was deleted before its shard was read', async () => {
+    const storedKeys = hashedPaths('stored', 20_000)
+    const deleted = [...storedKeys].sort()[10]!
+    const r2 = simulatedR2(storedKeys, {
+      onList: (prefix) => {
+        if (prefix !== PREFIX)
+          r2.remove(deleted)
+      },
+    })
+    const result = await check(r2, [...new Set([deleted, ...storedKeys.slice(0, 1_000)])])
+    expect(result.found.has(deleted)).toBe(false)
+    expect(result.checkedMissing.has(deleted)).toBe(true)
+  })
+
+  it('keeps concurrent checks of the same app independent', async () => {
+    const storedKeys = hashedPaths('stored', 20_000)
+    const r2 = simulatedR2(storedKeys)
+    const results = await Promise.all([
+      check(r2, [...storedKeys.slice(0, 1_000), ...hashedPaths('first', 50)]),
+      check(r2, [...storedKeys.slice(500, 1_500), ...hashedPaths('second', 70)]),
+    ])
+    expect(results.map(result => [result.found.size, result.checkedMissing.size])).toEqual([[1_000, 50], [1_000, 70]])
+  })
+
+  it('finds keys that do not start with a hash', async () => {
+    const odd = ['Zebra.js', '_x.js', 'é.js', '😀.js'].map(name => `${PREFIX}${name}`)
+    const oddMissing = ['Yak.js', '😁.js'].map(name => `${PREFIX}${name}`)
+    const storedKeys = hashedPaths('stored', 20_000)
+    const r2 = simulatedR2([...storedKeys, ...odd])
+    const result = await check(r2, [...storedKeys.slice(0, 1_000), ...odd, ...oddMissing])
+    expect(odd.every(key => result.found.has(key))).toBe(true)
+    expect(oddMissing.every(key => result.checkedMissing.has(key))).toBe(true)
+    expect(r2.calls.heads).toBe(0)
+    expect(result.unproven).toEqual([])
+  })
+
+  it('stops an encrypted check as soon as every file is found', async () => {
+    const storedKeys = hashedPaths('stored', 5_000).sort()
+    const r2 = simulatedR2(storedKeys)
+    const result = await check(r2, storedKeys.slice(0, 10), { preferList: true })
+    expect(result.found.size).toBe(10)
+    expect(r2.calls).toEqual({ heads: 0, lists: [PREFIX] })
+  })
+
+  it('stays within the page budget without guessing', async () => {
+    const storedKeys = hashedPaths('stored', 20_000)
+    const r2 = simulatedR2(storedKeys)
+    const result = await check(r2, [...storedKeys.slice(0, 1_500), ...hashedPaths('new', 500)], { listPageBudget: 5 })
+    expect(r2.calls.lists).toHaveLength(5)
+    expect(result.unproven.length).toBeGreaterThan(0)
   })
 })
 

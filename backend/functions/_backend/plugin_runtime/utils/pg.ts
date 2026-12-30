@@ -1511,6 +1511,7 @@ export async function getChannelDeviceOverridePg(
   appId: string,
   deviceId: string,
   pgDb: ReturnType<typeof getPgExecutor>,
+  options?: { rethrowErrors?: boolean },
 ): Promise<{ app_id: string, device_id: string, channel_id: { id: number, allow_device_self_set: boolean, name: string } } | null> {
   try {
     const state = pluginStateQueriesFor(pgDb, appId)
@@ -1537,7 +1538,7 @@ export async function getChannelDeviceOverridePg(
   }
   catch (e: unknown) {
     logPgError(c, 'getChannelDeviceOverridePg', e)
-    if (isPluginStateMiss(e))
+    if (options?.rethrowErrors || isPluginStateMiss(e))
       throw e
     return null
   }

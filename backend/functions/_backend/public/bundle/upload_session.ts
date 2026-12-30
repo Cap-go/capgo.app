@@ -85,7 +85,7 @@ const MAX_NOTIFY_SCAN_FILE_BYTES = 32 * 1024 * 1024
 const STORAGE_CONCURRENCY = 6
 /** Cloudflare Workers caps simultaneous open connections (including R2 bindings) at 6 per request. */
 export const R2_DELTA_STORAGE_CONCURRENCY = 6
-/** Match manifest_upload_reuse.ts: use direct R2 head() for small uploads instead of scanning a large app prefix. */
+/** Use direct R2 head() for small uploads instead of scanning a large app prefix. */
 export const R2_DELTA_LIST_MIN_FILES = 256
 const R2_DELTA_LIST_PAGE_LIMIT = 1_000
 export const R2_DELTA_LIST_MAX_PAGES = 50
