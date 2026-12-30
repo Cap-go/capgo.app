@@ -214,7 +214,7 @@ export async function createSignedImageUrl(path?: string | null, options: { forc
  */
 export async function createSignedImageUrls(
   paths: readonly (string | null | undefined)[],
-  options: { forceRefresh?: boolean } = {},
+  options: { forceRefresh?: boolean, onPartial?: (results: string[]) => void } = {},
 ): Promise<string[]> {
   if (paths.length === 0)
     return []
@@ -247,6 +247,8 @@ export async function createSignedImageUrls(
         return
       for (const entry of relativeEntries)
         results[entry.index] = buildImageReadUrl(entry.normalized, token)
+      if (legacyEntries.length > 0)
+        options.onPartial?.(results.slice())
     })())
   }
 

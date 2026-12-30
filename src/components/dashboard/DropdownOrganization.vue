@@ -254,6 +254,8 @@ function getLogoRefreshKey(org?: Organization | null) {
   return ''
 }
 
+const needsForcedLogoRefresh = ref(false)
+
 async function refreshBrokenOrganizationLogo(org?: Organization | null) {
   const failedLogo = org?.logo?.trim()
   const refreshKey = getLogoRefreshKey(org)
@@ -261,23 +263,33 @@ async function refreshBrokenOrganizationLogo(org?: Organization | null) {
     return
 
   refreshedBrokenLogoKeys.add(refreshKey)
-  await refreshOrganizationLogosIfNeeded(true)
+  const refreshed = await refreshOrganizationLogosIfNeeded(true)
+  if (!refreshed) {
+    refreshedBrokenLogoKeys.delete(refreshKey)
+    needsForcedLogoRefresh.value = true
+  }
 }
 
-async function refreshOrganizationLogosIfNeeded(force = false) {
+async function refreshOrganizationLogosIfNeeded(force = false): Promise<boolean> {
   if (isRefreshingBrokenLogos.value)
-    return
+    return false
 
-  if (!force && Date.now() - lastOrganizationLogoRefreshAt.value < ORGANIZATION_LOGO_REFRESH_INTERVAL_MS)
-    return
+  const shouldForce = force || needsForcedLogoRefresh.value
+  if (!shouldForce && Date.now() - lastOrganizationLogoRefreshAt.value < ORGANIZATION_LOGO_REFRESH_INTERVAL_MS)
+    return true
 
   isRefreshingBrokenLogos.value = true
   try {
-    await organizationStore.refreshOrganizationLogos({ forceRefresh: force })
-    lastOrganizationLogoRefreshAt.value = Date.now()
+    const refreshed = await organizationStore.refreshOrganizationLogos({ forceRefresh: shouldForce })
+    if (refreshed) {
+      needsForcedLogoRefresh.value = false
+      lastOrganizationLogoRefreshAt.value = Date.now()
+    }
+    return refreshed
   }
   catch (error) {
     console.error('Failed to refresh organization logos', error)
+    return false
   }
   finally {
     isRefreshingBrokenLogos.value = false

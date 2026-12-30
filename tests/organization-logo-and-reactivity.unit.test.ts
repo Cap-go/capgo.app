@@ -190,9 +190,9 @@ describe('organization logo token refresh and large-account reactivity', () => {
     expect(store.currentOrganization?.logo).toContain('t=tok-2')
 
     // Dropped connection during forceRefresh:
-    // 1 failed attempt, does not throw, does not wipe working cached logo URLs.
+    // 1 failed attempt, does not throw, returns false, does not wipe working cached logo URLs.
     const workingLogos = store.organizations.map(org => org.logo)
-    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBeUndefined()
+    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(false)
     expect(mockInvoke).toHaveBeenCalledTimes(3)
     expect(orgMapCommits).toBe(1)
     expect(store.organizations.map(org => org.logo)).toEqual(workingLogos)
@@ -377,5 +377,137 @@ describe('organization logo token refresh and large-account reactivity', () => {
       mountedApp?.unmount()
       container.remove()
     }
+  })
+
+  it('recovers broken logos after a failed offline forced refresh once the connection returns', async () => {
+    vi.stubGlobal('computed', computed)
+    vi.stubGlobal('watch', watch)
+    vi.stubGlobal('nextTick', nextTick)
+    vi.stubGlobal('useTemplateRef', useTemplateRef)
+    vi.stubGlobal('useRoute', () => routeState)
+    vi.stubGlobal('useRouter', () => ({ push: vi.fn(), replace: vi.fn(), currentRoute: { value: routeState } }))
+    vi.stubGlobal('onClickOutside', vi.fn())
+    vi.stubGlobal('onKeyStroke', vi.fn())
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+
+    mockInvoke
+      .mockResolvedValueOnce(issuedToken('tok-initial', baseSeconds + 7 * 24 * 3600))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(issuedToken('tok-online-again', baseSeconds + 7 * 24 * 3600))
+
+    mockRpc.mockResolvedValueOnce({
+      data: [makeOrg(0)],
+      error: null,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const { default: DropdownOrganization } = await import('../src/components/dashboard/DropdownOrganization.vue')
+    const store = useOrganizationStore(pinia)
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let mountedApp: App | undefined
+    try {
+      mountedApp = createApp(DropdownOrganization)
+      mountedApp.use(pinia)
+      mountedApp.use(createI18n({ legacy: false, locale: 'en', messages: { en: {} }, missingWarn: false, fallbackWarn: false }))
+      mountedApp.mount(container)
+
+      await vi.waitFor(() => {
+        expect(store.currentOrganization?.logo).toContain('t=tok-initial')
+      })
+
+      // First @error while offline fails to refresh token, so logo stays on old URL.
+      const triggerLogo = container.querySelector<HTMLImageElement>('[data-test="org-switcher"] img')!
+      triggerLogo.dispatchEvent(new Event('error'))
+      await vi.waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledTimes(2)
+      })
+      expect(store.currentOrganization?.logo).toContain('t=tok-initial')
+
+      // Once back online, the next routine focus/interval check forces a refresh and recovers the logo.
+      window.dispatchEvent(new Event('focus'))
+      await vi.waitFor(() => {
+        expect(store.currentOrganization?.logo).toContain('t=tok-online-again')
+      })
+      expect(mockInvoke).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      mountedApp?.unmount()
+      container.remove()
+    }
+  })
+
+  it('preserves deep reactivity on getOrgByAppId() for in-place stats_updated_at writes', async () => {
+    mockRpc.mockResolvedValueOnce({
+      data: [{ ...makeOrg(0, 1), logo: null, stats_updated_at: '2026-01-01T00:00:00Z' }],
+      error: null,
+    })
+    mockIn.mockResolvedValueOnce({
+      data: [{ app_id: 'com.example.app0', name: 'App 0', owner_org: makeOrg(0, 1).gid, need_onboarding: false, icon_url: null }],
+      error: null,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(pinia)
+    await store.fetchOrganizations()
+    await store.awaitInitialLoad()
+
+    const org = store.getOrgByAppId('com.example.app0')
+    expect(org).toBeDefined()
+
+    const seenUpdates: Array<string | null | undefined> = []
+    const stop = watch(() => store.getOrgByAppId('com.example.app0')?.stats_updated_at, value => seenUpdates.push(value), { flush: 'sync' })
+    org!.stats_updated_at = '2026-01-02T00:00:00Z'
+    expect(seenUpdates).toEqual(['2026-01-02T00:00:00Z'])
+    stop()
+  })
+
+  it('commits relative-path organization logos immediately without waiting for a slow legacy storage URL', async () => {
+    mockInvoke.mockResolvedValueOnce(issuedToken('tok-fast-relative', baseSeconds + 7 * 24 * 3600))
+    let resolveLegacy!: (value: { data: { signedUrl: string }, error: null }) => void
+    mockCreateSignedUrl.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveLegacy = resolve
+    }))
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        makeOrg(0),
+        {
+          ...makeOrg(1),
+          logo: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/1/logo/old.png?token=old',
+        },
+      ],
+      error: null,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(pinia)
+
+    const fetchPromise = store.fetchOrganizations()
+
+    // Relative-path org logo commits while the legacy storage URL request is still pending.
+    await vi.waitFor(() => {
+      const fastOrg = store.organizations.find(o => o.gid === makeOrg(0).gid)
+      expect(fastOrg?.logo).toContain('t=tok-fast-relative')
+      expect(fastOrg?.logo_is_loading).toBe(false)
+    })
+    const slowOrgPending = store.organizations.find(o => o.gid === makeOrg(1).gid)
+    expect(slowOrgPending?.logo_is_loading).toBe(true)
+
+    resolveLegacy({ data: { signedUrl: 'https://signed.example.com/legacy-org-1.png' }, error: null })
+    await fetchPromise
+
+    await vi.waitFor(() => {
+      const slowOrgDone = store.organizations.find(o => o.gid === makeOrg(1).gid)
+      expect(slowOrgDone?.logo).toBe('https://signed.example.com/legacy-org-1.png')
+      expect(slowOrgDone?.logo_is_loading).toBe(false)
+    })
   })
 })
