@@ -5,6 +5,7 @@ import BuildTimeChart from '~/components/dashboard/BuildTimeChart.vue'
 import ChartCard from '~/components/dashboard/ChartCard.vue'
 import { buildCardProps, useBuildCardStats } from '~/composables/useBuildCardStats'
 import { computeLastDayEvolution } from '~/services/buildCharts'
+import { fetchBuildTimeSeconds } from '~/services/buildTime'
 
 const props = defineProps(buildCardProps)
 
@@ -17,20 +18,12 @@ interface BuildTimeResult { minutesPerDay: number[], total: number, evolution: n
 const { isLoading, result, error: loadError } = useBuildCardStats<BuildTimeResult>(props, emit, {
   empty: () => ({ minutesPerDay: [], total: 0, evolution: 0 }),
   load: async (window, { capgo }) => {
-    const orgId = props.orgId.trim()
-    const { data, error } = await capgo.rpc('get_build_time_daily_seconds', {
-      ...(orgId ? { p_org_id: orgId } : { p_app_id: props.appId.trim() }),
-      p_start: window.startISO,
-      p_end: window.endISO,
+    const secondsPerDay = await fetchBuildTimeSeconds(capgo, window, {
+      orgId: props.orgId.trim(),
+      appId: props.appId.trim(),
     })
-    if (error)
-      throw error
 
-    // The RPC returns only populated UTC days. Round the total independently of the daily points.
-    const secondsPerDay = Array.from({ length: window.dayCount }).fill(0) as number[]
-    for (const row of data ?? [])
-      secondsPerDay[row.day_index] = row.billable_seconds
-
+    // Round the total independently of the daily points.
     const minutesPerDay = secondsPerDay.map(seconds => Math.round((seconds / 60) * 10) / 10)
     return {
       minutesPerDay,
