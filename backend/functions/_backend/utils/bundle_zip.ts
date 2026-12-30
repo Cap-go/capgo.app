@@ -1,6 +1,7 @@
 import type { SemVer } from '@std/semver'
 import { Buffer } from 'node:buffer'
-import { brotliCompressSync, constants as zlibConstants } from 'node:zlib'
+import { createHash } from 'node:crypto'
+import { brotliCompressSync, inflateRawSync, constants as zlibConstants } from 'node:zlib'
 import { lessThan, parse } from '@std/semver'
 
 // Server-side mirror of the CLI bundle rules (cli/src/utils.ts, cli/src/bundle/check.ts,
@@ -112,9 +113,8 @@ export class Crc32 {
   }
 }
 
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +320,7 @@ export function assertReadableEntry(entry: ZipEntry, maxBytes = MAX_INFLATED_ENT
 }
 
 /** Inflate one entry. Output never exceeds the declared size, itself capped by `maxBytes`. */
-export async function inflateEntry(entry: ZipEntry, compressed: Uint8Array, maxBytes = MAX_INFLATED_ENTRY_BYTES): Promise<Uint8Array> {
+export function inflateEntry(entry: ZipEntry, compressed: Uint8Array, maxBytes = MAX_INFLATED_ENTRY_BYTES): Uint8Array {
   assertReadableEntry(entry, maxBytes)
   if (compressed.byteLength !== entry.compressedSize)
     throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} is truncated`)
@@ -329,39 +329,23 @@ export async function inflateEntry(entry: ZipEntry, compressed: Uint8Array, maxB
       throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} has an invalid size`)
     return compressed
   }
-  const stream = new Blob([compressed as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
-  const reader = stream.getReader()
-  // Collect chunks instead of trusting the declared size for an up-front allocation.
-  const chunks: Uint8Array[] = []
-  let length = 0
+  // `inflateRawSync` requires `maxOutputLength >= 1` in Node, Bun, and workerd;
+  // for a declared 0-byte entry, cap at 1 byte and reject any non-empty output below.
+  const maxOutputLength = Math.max(1, entry.uncompressedSize)
+  let inflated: Buffer
   try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done)
-        break
-      if (length + value.byteLength > entry.uncompressedSize)
-        throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} inflates past its declared size`)
-      chunks.push(value)
-      length += value.byteLength
-    }
+    inflated = inflateRawSync(compressed, { maxOutputLength })
   }
   catch (error) {
-    await reader.cancel().catch(() => undefined)
-    if (error instanceof BundleZipError)
-      throw error
+    if ((error as { code?: unknown } | null)?.code === 'ERR_BUFFER_TOO_LARGE')
+      throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} inflates past its declared size`)
     throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} cannot be decompressed`)
   }
-  if (length !== entry.uncompressedSize)
+  if (inflated.byteLength > entry.uncompressedSize)
+    throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} inflates past its declared size`)
+  if (inflated.byteLength !== entry.uncompressedSize)
     throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} has an invalid size`)
-  if (chunks.length === 1)
-    return chunks[0]!
-  const output = new Uint8Array(length)
-  let offset = 0
-  for (const chunk of chunks) {
-    output.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return output
+  return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength)
 }
 
 /**
@@ -471,7 +455,9 @@ export async function walkZipStream(
       if (headerView.getUint32(0, true) !== LOCAL_HEADER_SIGNATURE)
         throw new BundleZipError('invalid_zip', `ZIP local header for ${entry.name} is corrupted`)
       await sequential.skip(headerView.getUint16(26, true) + headerView.getUint16(28, true))
-      await onEntry(entry, await sequential.read(entry.compressedSize))
+      const result = onEntry(entry, await sequential.read(entry.compressedSize))
+      if (result)
+        await result
     }
     await sequential.drain()
   }
@@ -601,7 +587,7 @@ export interface DeltaPackLimits {
 export const MAX_DELTA_PACK_MANIFEST_BYTES = 8 * 1024 * 1024
 
 /** Read and verify an in-memory CLI delta pack within fixed memory budgets. */
-export async function extractDeltaPack(bytes: Uint8Array, limits: DeltaPackLimits): Promise<{ manifest: DeltaPackManifest, files: DeltaPackFile[] }> {
+export function extractDeltaPack(bytes: Uint8Array, limits: DeltaPackLimits): { manifest: DeltaPackManifest, files: DeltaPackFile[] } {
   const hint = limits.hint ? ` ${limits.hint}` : ''
   const entries = readZipDirectory(bytes)
   const byName = new Map(entries.map(entry => [entry.name, entry]))
@@ -610,7 +596,7 @@ export async function extractDeltaPack(bytes: Uint8Array, limits: DeltaPackLimit
     throw new BundleZipError('delta_pack_invalid', `The delta pack has no ${DELTA_PACK_MANIFEST_NAME}`)
   let manifestJson: unknown
   try {
-    const manifestBytes = await inflateEntry(manifestEntry, entryDataFromBuffer(bytes, manifestEntry), limits.maxManifestBytes ?? MAX_DELTA_PACK_MANIFEST_BYTES)
+    const manifestBytes = inflateEntry(manifestEntry, entryDataFromBuffer(bytes, manifestEntry), limits.maxManifestBytes ?? MAX_DELTA_PACK_MANIFEST_BYTES)
     manifestJson = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes))
   }
   catch (error) {
@@ -641,9 +627,9 @@ export async function extractDeltaPack(bytes: Uint8Array, limits: DeltaPackLimit
       throw new BundleZipError('delta_pack_invalid', `Delta pack blob ${entry.pack_path} does not match its manifest entry`, { index })
     if (inflatedBytes + blob.uncompressedSize > limits.maxPayloadBytes)
       throw new BundleZipError('delta_too_large_for_server', `The delta pack is larger than the server limit of ${Math.floor(limits.maxPayloadBytes / 1024 / 1024)} MB.${hint}`)
-    const payload = await inflateEntry(blob, entryDataFromBuffer(bytes, blob), entry.uploaded_bytes_size)
+    const payload = inflateEntry(blob, entryDataFromBuffer(bytes, blob), entry.uploaded_bytes_size)
     inflatedBytes += payload.byteLength
-    const digest = await sha256Hex(payload)
+    const digest = sha256Hex(payload)
     if (payload.byteLength !== entry.uploaded_bytes_size || digest !== entry.uploaded_bytes_sha256)
       throw new BundleZipError('delta_pack_invalid', `Delta pack blob ${entry.pack_path} does not match its manifest entry`, { index })
     files.push({ file_name: entry.file_name, file_hash: entry.file_hash, compression: entry.compression, payload, sha256: digest })
