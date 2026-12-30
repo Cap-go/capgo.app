@@ -12,6 +12,7 @@ import { isFreshPgClientRetryError, readPgErrorCode } from './pg_errors.ts'
 import { getPublicHostnameValidationError, getPublicUrlSyntaxValidationError } from './publicUrl.ts'
 import {
   disableWebhook as disableWebhookQuery,
+  expireWebhookDeliveryClaim,
   finalizeWebhookDelivery,
   getWebhookDeliveryById,
   getWebhookDeliveryContext,
@@ -676,7 +677,11 @@ export async function prepareWebhookDeliveryAttempt(
   c: Context,
   deliveryId: string,
   webhookId: string,
-  options?: { allowLegacyFailedRetry?: boolean },
+  options?: {
+    allowLegacyFailedRetry?: boolean
+    expireAttempt?: number
+    finalRead?: Pick<WebhookDeliveryPayload, 'event' | 'event_id'>
+  },
 ): Promise<PreparedWebhookDeliveryAttempt> {
   const allowLegacyFailedRetry = options?.allowLegacyFailedRetry === true
   return withDirectEndedAdminPg(c, async (pg) => {
@@ -698,6 +703,19 @@ export async function prepareWebhookDeliveryAttempt(
       source: row.webhook_source ?? 'console',
       orgs: { management_email: row.org_management_email! },
     }
+    // A final-read recovery message can only close its own expired claim.
+    // It must never claim another attempt or dispatch an HTTP request.
+    if (options?.expireAttempt !== undefined) {
+      const expired = await expireWebhookDeliveryClaim.run(pg, {
+        deliveryId,
+        webhookId,
+        attemptCount: options.expireAttempt,
+      })
+      return expired
+        ? { kind: 'reconciled_stranded', webhook, attemptCount: expired.attempt_count }
+        : { kind: 'not_claimable' }
+    }
+
     const readyAttempt = (attemptCount: number): PreparedWebhookDeliveryAttempt => ({
       kind: 'ready',
       delivery: {
@@ -709,11 +727,39 @@ export async function prepareWebhookDeliveryAttempt(
       attemptCount,
     })
 
-    const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, {
-      deliveryId,
-      claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
-      allowLegacyFailedRetry,
-    })
+    const claim = () => {
+      const params = { deliveryId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry }
+      const finalRead = options?.finalRead
+      if (!finalRead)
+        return incrementWebhookDeliveryAttemptCount.run(pg, params)
+
+      // The next queue read archives the source without dispatch. Persist a
+      // delayed expiry check in the same transaction as the last-read claim.
+      return withPgTransaction(pg, async (tx) => {
+        const claimed = await incrementWebhookDeliveryAttemptCount.run(tx, params)
+        if (claimed) {
+          // No target URL or customer data. Older workers cannot mistake
+          // this maintenance message for another outbound delivery.
+          await queueWebhookDeliveryWithDelayQuery.run(tx, {
+            queueName: 'webhook_delivery',
+            message: {
+              function_name: 'webhook_delivery',
+              function_type: 'cloudflare',
+              payload: {
+                delivery_id: deliveryId,
+                webhook_id: webhookId,
+                expire_attempt: claimed.attempt_count,
+                payload: { event: finalRead.event, event_id: finalRead.event_id },
+              },
+            },
+            delaySeconds: WEBHOOK_CLAIM_LEASE_SECONDS + 1,
+          })
+        }
+        return claimed
+      })
+    }
+
+    const incremented = await claim()
     if (incremented)
       return readyAttempt(incremented.attempt_count)
 
@@ -731,11 +777,7 @@ export async function prepareWebhookDeliveryAttempt(
       }
     }
     if (reconciliation?.is_claimable_now) {
-      const retried = await incrementWebhookDeliveryAttemptCount.run(pg, {
-        deliveryId,
-        claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
-        allowLegacyFailedRetry,
-      })
+      const retried = await claim()
       if (retried)
         return readyAttempt(retried.attempt_count)
       return { kind: 'in_flight' }

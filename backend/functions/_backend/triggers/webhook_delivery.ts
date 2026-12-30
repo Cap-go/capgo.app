@@ -40,6 +40,7 @@ interface DeliveryMessage {
   webhook_id: string
   url: string
   payload: WebhookDeliveryPayload
+  expire_attempt?: number
   for_attempt?: number
   rescheduled?: boolean
 }
@@ -280,7 +281,7 @@ app.post('/', middlewareAPISecret, async (c) => {
     // queue_consumer posts the queue payload directly, while direct trigger calls may
     // still send the full pgmq envelope. Only unwrap when the delivery envelope is
     // not already present on the body.
-    const deliveryData: DeliveryMessage = body?.delivery_id && body?.webhook_id && body?.url
+    const deliveryData: DeliveryMessage = body?.delivery_id && body?.webhook_id && (body?.url || body.expire_attempt !== undefined)
       ? body as DeliveryMessage
       : (body?.payload || body as DeliveryMessage)
     const urlInfo = getWebhookLogUrlMetadata(typeof deliveryData?.url === 'string' ? deliveryData.url : '')
@@ -290,7 +291,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       urlInfo,
     })
 
-    if (!deliveryData.delivery_id || !deliveryData.webhook_id || !deliveryData.url || !deliveryData.payload) {
+    if (!deliveryData.delivery_id || !deliveryData.webhook_id || (!deliveryData.url && deliveryData.expire_attempt === undefined) || !deliveryData.payload) {
       logDelivery(
         c,
         undefined,
@@ -309,11 +310,18 @@ app.post('/', middlewareAPISecret, async (c) => {
 
     // Pre-HTTP (1 PG connection, closed before outbound HTTP fetch)
     const allowLegacyFailedRetry = typeof deliveryData.for_attempt !== 'number' && deliveryData.rescheduled !== true
+    const readCount = c.req.header('x-capgo-queue-read-count')
+    const finalRead = c.req.header('x-capgo-queue-name') === 'webhook_delivery'
+      && readCount && readCount === c.req.header('x-capgo-queue-max-reads')
     const prepared = await prepareWebhookDeliveryAttempt(
       c,
       deliveryData.delivery_id,
       deliveryData.webhook_id,
-      { allowLegacyFailedRetry },
+      {
+        allowLegacyFailedRetry,
+        expireAttempt: deliveryData.expire_attempt,
+        finalRead: finalRead ? deliveryData.payload : undefined,
+      },
     )
     if (prepared.kind !== 'ready')
       return await handleNonReadyAttempt(c, deliveryData, prepared)

@@ -132,6 +132,14 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount }],
     })
   }
+  if (text.includes("SET status = 'failed', completed_at = now()")) {
+    const row = state.deliveryRow
+    if (row?.status !== 'pending' || row.completed_at !== null || state.currentAttemptCount !== values?.[2]
+      || Date.parse(String(row.next_retry_at)) > Date.now())
+      return Promise.resolve({ rows: [] })
+    state.deliveryRow = { ...row, status: 'failed', completed_at: new Date().toISOString(), next_retry_at: null }
+    return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount }] })
+  }
   if (text.includes('WITH reconciled AS') && text.includes('retry_scheduled')) {
     if (state.onBeforeReconcile) {
       const hook = state.onBeforeReconcile
@@ -454,7 +462,7 @@ function stubOutboundFetch(status: number, body: BodyInit = 'ok') {
   return fetchMock
 }
 
-function postDelivery(overrides: { for_attempt?: number, rescheduled?: boolean } = {}, queueHeaders: Record<string, string> = {}) {
+function postDelivery(overrides: { expire_attempt?: number, for_attempt?: number, rescheduled?: boolean } = {}, queueHeaders: Record<string, string> = {}) {
   return app.request(new Request('http://local/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...queueHeaders },
@@ -1535,6 +1543,43 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.deliveryRow?.completed_at).toBe(originalCompletedAt)
     expect(state.deliveryRow?.next_retry_at).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it.each([0, 4])('closes an interrupted claim after %i prior attempts on the last queue read without another HTTP call', async (prior) => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = prior
+    state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: prior, next_retry_at: null })
+    state.failFinalizeError = new Error('postgres write error')
+    const response = await postDelivery({}, {
+      'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-read-count': '5',
+      'x-capgo-queue-max-reads': '5',
+    })
+    expect(response.status).toBe(500)
+    const send = state.queries.find(q => q.text.includes('pgmq.send('))
+    expect(send?.inTransaction).toBe(true)
+    expect(state.queries.find(q => q.text.includes('RETURNING attempt_count'))?.inTransaction).toBe(true)
+    const recovery = JSON.parse(String(send?.values?.[1])).payload
+    expect(recovery.expire_attempt).toBe(prior + 1)
+    expect(recovery).not.toHaveProperty('url')
+    const expire = () => app.request('http://local/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(recovery),
+    })
+    expect(Number(send?.values?.[2])).toBeGreaterThan(30)
+    const calls = fetchMock.mock.calls.length
+    state.deliveryRow = { ...state.deliveryRow!, next_retry_at: new Date(Date.now() - 1000).toISOString() }
+    await postDelivery({ expire_attempt: prior + 2 })
+    expect(state.deliveryRow.status).toBe('pending')
+    expect((await expire()).status).toBe(200)
+    expect(state.deliveryRow.status).toBe('failed')
+    await expire()
+    expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(calls)
+    expect(state.currentAttemptCount).toBe(prior + 1)
     expect(state.openConns.size).toBe(0)
   })
 

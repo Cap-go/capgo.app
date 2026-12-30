@@ -682,6 +682,30 @@ export declare namespace disableWebhook {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const expireWebhookDeliveryClaim = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.webhook_deliveries\nSET status = 'failed', completed_at = now(), next_retry_at = NULL\nWHERE id = :deliveryId\n  AND webhook_id = :webhookId\n  AND status = 'pending'\n  AND attempt_count = :attemptCount\n  AND completed_at IS NULL\n  AND next_retry_at <= now()\nRETURNING attempt_count\n",
+  params: ["deliveryId","webhookId","attemptCount"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.webhook_deliveries\nSET status = 'failed', completed_at = now(), next_retry_at = NULL\nWHERE id = $1\n  AND webhook_id = $2\n  AND status = 'pending'\n  AND attempt_count = $3\n  AND completed_at IS NULL\n  AND next_retry_at <= now()\nRETURNING attempt_count",
+  order: ["deliveryId","webhookId","attemptCount"],
+  marks: [[110,112],[132,134],[182,184]],
+  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"webhookId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["attempt_count","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "attempt_count": v[0] }),
+  source: "backend/functions/_backend/utils/queries/webhook/expire_webhook_delivery_claim.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<expireWebhookDeliveryClaim.Params, expireWebhookDeliveryClaim.Row, "maybeOne", "postgres", expireWebhookDeliveryClaim.QueryError> & QueryColumns<expireWebhookDeliveryClaim.Row> & {
+  readonly source: string;
+  readonly "~standard": expireWebhookDeliveryClaim.StandardQuery;
+};
+export declare namespace expireWebhookDeliveryClaim {
+  type Params = { deliveryId: string; webhookId: string; attemptCount: number };
+  type Row = { attempt_count: number };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "attempt_count"; decode(value: string): number }] } }
+}
+
 export const finalizeDeletedVersionManifest = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH prev AS (\n  SELECT av.id, av.app_id, av.manifest_count,\n    (av.manifest IS NOT NULL AND EXISTS (SELECT 1 FROM public.version_files AS vf WHERE vf.app_version_id = av.id)) AS clear_json\n  FROM public.app_versions AS av WHERE av.id = :versionId\n), upd AS (\n  UPDATE public.app_versions AS av\n  SET manifest_count = 0, manifest = CASE WHEN prev.clear_json THEN NULL ELSE av.manifest END\n  FROM prev WHERE av.id = prev.id AND (prev.manifest_count > 0 OR prev.clear_json)\n  RETURNING prev.app_id, prev.manifest_count AS prev_count\n)\nUPDATE public.apps AS a\nSET manifest_bundle_count = GREATEST(a.manifest_bundle_count - 1, 0), updated_at = now()\nFROM upd WHERE a.app_id = upd.app_id AND upd.prev_count > 0\n",
   params: ["versionId"],
