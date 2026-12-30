@@ -8,6 +8,14 @@ BEGIN
   SET LOCAL lock_timeout = '5s';
 
   IF pg_catalog.to_regclass('public.idx_version_meta_app_id_recorded_at') IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_index AS i
+      WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_version_meta_app_id_recorded_at')
+        AND NOT i.indisvalid
+    ) THEN
+      RAISE NOTICE 'Invalid idx_version_meta_app_id_recorded_at, rebuild via scripts/ops/top_queries_concurrent_indexes.sql';
+    END IF;
     RETURN;
   END IF;
 
