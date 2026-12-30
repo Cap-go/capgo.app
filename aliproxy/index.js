@@ -33,8 +33,33 @@ const MAX_MEMORY_ENTRIES = 200
  */
 
 /**
- * Normalize a request path to a lowercase pathname without query/fragment,
- * collapsed slashes, or trailing slash (except root `/`).
+ * Safely decode percent-encoding in a pathname without throwing on malformed
+ * escape sequences. Falls back to per-segment decoding if the full string has
+ * a stray malformed `%` sequence alongside valid escapes like `/%73tats/%ZZ`.
+ * @param {string} pathPart
+ */
+function safeDecodePathname(pathPart) {
+  try {
+    return decodeURIComponent(pathPart)
+  }
+  catch {
+    return pathPart
+      .split('/')
+      .map((segment) => {
+        try {
+          return decodeURIComponent(segment)
+        }
+        catch {
+          return segment
+        }
+      })
+      .join('/')
+  }
+}
+
+/**
+ * Normalize a request path to a decoded, lowercase pathname without
+ * query/fragment, collapsed slashes, or trailing slash (except root `/`).
  * @param {string} reqPath
  */
 function normalizePathname(reqPath) {
@@ -49,10 +74,12 @@ function normalizePathname(reqPath) {
   if (end === 0)
     return '/'
 
+  const decoded = safeDecodePathname(raw.slice(0, end))
+
   let collapsed = ''
   let prevSlash = false
-  for (let i = 0; i < end; i += 1) {
-    const ch = raw[i]
+  for (let i = 0; i < decoded.length; i += 1) {
+    const ch = decoded[i]
     if (ch === '/') {
       if (!prevSlash) {
         collapsed += '/'
@@ -76,37 +103,49 @@ function normalizePathname(reqPath) {
 }
 
 /**
+ * Strip the legacy `/plugin` mount prefix (e.g. `/plugin/updates` -> `/updates`)
+ * without matching unrelated prefixes such as `/plugin_state`.
+ * @param {string} pathname
+ */
+function stripPluginPrefix(pathname) {
+  if (pathname.startsWith('/plugin/'))
+    return pathname.slice('/plugin'.length)
+  return pathname
+}
+
+/**
  * Write/override/telemetry endpoints must never be short-circuited by
  * degraded fast-stale serving.
  * @param {string} pathname
  */
 function isExcludedFromFastStale(pathname) {
+  const routePath = stripPluginPrefix(pathname)
   return (
-    pathname === '/stats'
-    || pathname.startsWith('/stats/')
-    || pathname === '/channel_self'
-    || pathname.startsWith('/channel_self/')
+    routePath === '/stats'
+    || routePath.startsWith('/stats/')
+    || routePath === '/channel_self'
+    || routePath.startsWith('/channel_self/')
   )
 }
 
 /**
  * Eligible reads for immediate degraded STALE serving:
- * - `GET` requests (excluding `/stats` and `/channel_self`)
- * - `POST` requests to `/updates`
+ * - `GET` requests (excluding `/stats` and `/channel_self`, plus `/plugin/*` aliases)
+ * - `POST` requests to `/updates` (and `/plugin/updates`)
  * @param {string} method
  * @param {string} reqPath
  */
 function isFastStaleEligible(method, reqPath) {
   const upperMethod = String(method || '').toUpperCase()
-  const pathname = normalizePathname(reqPath)
+  const routePath = stripPluginPrefix(normalizePathname(reqPath))
 
-  if (isExcludedFromFastStale(pathname))
+  if (isExcludedFromFastStale(routePath))
     return false
 
   if (upperMethod === 'GET')
     return true
 
-  if (pathname === '/updates' || pathname.startsWith('/updates/'))
+  if (routePath === '/updates' || routePath.startsWith('/updates/'))
     return upperMethod === 'POST'
 
   return false
@@ -252,6 +291,9 @@ function createProxy(config = {}) {
   let upstreamDegraded = false
   let lastProbeAt = 0
   let probeInFlight = false
+  let probeStartedAt = 0
+  let probeTokenSeq = 0
+  let activeProbeToken = 0
 
   function isDegraded() {
     return upstreamDegraded
@@ -324,14 +366,27 @@ function createProxy(config = {}) {
   function fetchUpstream(options, bodyBuffer, timeoutMs) {
     return new Promise((resolve) => {
       let settled = false
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let deadlineTimer = null
+      /** @type {import('http').ClientRequest | null} */
+      let req = null
+
+      const clearDeadline = () => {
+        if (deadlineTimer !== null) {
+          clearTimeout(deadlineTimer)
+          deadlineTimer = null
+        }
+      }
+
       const fail = (err, timeout = false) => {
         if (settled)
           return
         settled = true
+        clearDeadline()
         resolve({ ok: false, error: err, timeout })
       }
 
-      const req = requestFn({ ...options, timeout: timeoutMs }, (res) => {
+      req = requestFn({ ...options, timeout: timeoutMs }, (res) => {
         const chunks = []
         res.on('data', d => chunks.push(d))
         res.on('error', err => fail(err, false))
@@ -339,6 +394,7 @@ function createProxy(config = {}) {
           if (settled)
             return
           settled = true
+          clearDeadline()
           resolve({
             ok: true,
             statusCode: res.statusCode || 502,
@@ -346,7 +402,20 @@ function createProxy(config = {}) {
             body: Buffer.concat(chunks),
           })
         })
+        res.on('close', () => {
+          if (!settled && !res.complete)
+            fail(new Error('upstream response closed prematurely'), false)
+        })
       })
+
+      // Enforce a total wall-clock deadline in addition to socket inactivity
+      // timeout so a trickling upstream response cannot hold a probe open.
+      deadlineTimer = setTimeout(() => {
+        if (settled)
+          return
+        req?.destroy()
+        fail(new Error(`upstream timeout after ${timeoutMs}ms`), true)
+      }, timeoutMs)
 
       req.on('timeout', () => {
         req.destroy()
@@ -354,9 +423,15 @@ function createProxy(config = {}) {
       })
       req.on('error', err => fail(err, false))
 
-      if (bodyBuffer)
-        req.write(bodyBuffer)
-      req.end()
+      try {
+        if (bodyBuffer)
+          req.write(bodyBuffer)
+        req.end()
+      }
+      catch (err) {
+        clearDeadline()
+        throw err
+      }
     })
   }
 
@@ -424,13 +499,23 @@ function createProxy(config = {}) {
     const cacheKey = makeCacheKey(method, reqPath, bodyBuffer)
     const cached = getCache(cacheKey)
     const degraded = isDegraded()
-    const fastStaleEligible = degraded && !!cached && isFastStaleEligible(method, reqPath)
+    const eligibleForFastStale = isFastStaleEligible(method, reqPath)
+    const fastStaleEligible = degraded && !!cached && eligibleForFastStale
 
     let isRecoveryProbe = false
+    let myProbeToken = 0
     if (fastStaleEligible) {
       const currentTime = now()
       if (currentTime < lastProbeAt)
         lastProbeAt = currentTime
+      if (probeInFlight) {
+        const probeElapsed = currentTime - probeStartedAt
+        if (probeElapsed < 0 || probeElapsed >= fetchTimeoutMs) {
+          probeInFlight = false
+          probeStartedAt = 0
+          activeProbeToken = 0
+        }
+      }
       if (probeInFlight || currentTime - lastProbeAt < probeIntervalMs) {
         logger.log('[DEBUG] Serving fast STALE while upstreamDegraded:', {
           url: `${targetProtocol}//${targetHost}${reqPath}`,
@@ -441,7 +526,11 @@ function createProxy(config = {}) {
         return respondFromCache(cached, 'STALE')
       }
       probeInFlight = true
+      probeStartedAt = currentTime
       lastProbeAt = currentTime
+      probeTokenSeq += 1
+      myProbeToken = probeTokenSeq
+      activeProbeToken = myProbeToken
       isRecoveryProbe = true
     }
 
@@ -476,7 +565,8 @@ function createProxy(config = {}) {
         ? `upstream status ${result.statusCode}`
         : result.error.message
       logger.error('[ERROR] Request failed:', failureReason, { timeout: !result.ok && result.timeout })
-      setDegraded(true, { updateProbeTimestamp: isRecoveryProbe })
+      if (eligibleForFastStale && (!isRecoveryProbe || activeProbeToken === myProbeToken))
+        setDegraded(true, { updateProbeTimestamp: isRecoveryProbe })
 
       if (cached) {
         logger.log('[DEBUG] Serving STALE within client budget')
@@ -486,8 +576,11 @@ function createProxy(config = {}) {
       return upstreamErrorResponse()
     }
     finally {
-      if (isRecoveryProbe)
+      if (isRecoveryProbe && activeProbeToken === myProbeToken) {
         probeInFlight = false
+        probeStartedAt = 0
+        activeProbeToken = 0
+      }
     }
   }
 
@@ -512,6 +605,7 @@ function createProxy(config = {}) {
       upstreamDegraded,
       lastProbeAt,
       probeInFlight,
+      probeStartedAt,
       cacheSize: memoryCache.size,
       cacheBytes: memoryCacheBytes,
     }),

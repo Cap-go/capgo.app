@@ -1,4 +1,5 @@
 import type { AddressInfo } from 'node:net'
+import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -18,6 +19,7 @@ interface ProxyInstance {
     upstreamDegraded: boolean
     lastProbeAt: number
     probeInFlight: boolean
+    probeStartedAt: number
     cacheSize: number
     cacheBytes: number
   }
@@ -30,6 +32,7 @@ interface AliproxyModule {
     targetHostname?: string
     targetPort?: number
     protocol?: 'http:' | 'https:'
+    requestFn?: typeof http.request
     clientBudgetMs?: number
     fetchTimeoutMs?: number
     probeIntervalMs?: number
@@ -51,9 +54,11 @@ const silentLogger = {
 }
 
 interface StubControl {
-  mode: 'healthy' | 'hang' | 'error' | 'delayed-error'
+  mode: 'healthy' | 'hang' | 'error' | 'delayed-error' | 'trickle'
   delayMs: number
+  trickleIntervalMs: number
   version: number
+  failPathPrefix: string | null
   requests: Array<{ method: string, url: string, body: string }>
 }
 
@@ -61,11 +66,14 @@ async function startStubServer() {
   const control: StubControl = {
     mode: 'healthy',
     delayMs: 0,
+    trickleIntervalMs: 40,
     version: 1,
+    failPathPrefix: null,
     requests: [],
   }
 
   const openSockets = new Set<import('node:net').Socket>()
+  const activeTimers = new Set<ReturnType<typeof setInterval>>()
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = []
@@ -76,8 +84,34 @@ async function startStubServer() {
       const url = req.url || '/'
       control.requests.push({ method, url, body })
 
+      if (control.failPathPrefix && url.startsWith(control.failPathPrefix)) {
+        res.writeHead(500, { 'content-type': 'text/plain' })
+        res.end('endpoint error')
+        return
+      }
+
       if (control.mode === 'hang') {
         // Intentionally never respond to simulate an upstream blackhole/timeout
+        return
+      }
+
+      if (control.mode === 'trickle') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{')
+        const interval = setInterval(() => {
+          if (res.writableEnded || res.destroyed) {
+            clearInterval(interval)
+            activeTimers.delete(interval)
+            return
+          }
+          res.write(' ')
+        }, control.trickleIntervalMs)
+        interval.unref()
+        activeTimers.add(interval)
+        res.on('close', () => {
+          clearInterval(interval)
+          activeTimers.delete(interval)
+        })
         return
       }
 
@@ -124,6 +158,9 @@ async function startStubServer() {
   const { port } = server.address() as AddressInfo
 
   const close = async () => {
+    for (const timer of activeTimers)
+      clearInterval(timer)
+    activeTimers.clear()
     for (const socket of openSockets)
       socket.destroy()
     openSockets.clear()
@@ -162,7 +199,7 @@ describe('aliproxy degraded fast-stale', () => {
   })
 
   it('classifies only GET and /updates reads as eligible and always excludes /stats and /channel_self', () => {
-    // Eligible reads
+    // Eligible reads (including legacy /plugin/updates alias and percent-encoded variants)
     expect(aliproxy.isFastStaleEligible('GET', '/')).toBe(true)
     expect(aliproxy.isFastStaleEligible('GET', '/manifest.json')).toBe(true)
     expect(aliproxy.isFastStaleEligible('GET', '/files/bundle.zip?v=1')).toBe(true)
@@ -171,23 +208,40 @@ describe('aliproxy degraded fast-stale', () => {
     expect(aliproxy.isFastStaleEligible('POST', '/updates/')).toBe(true)
     expect(aliproxy.isFastStaleEligible('POST', '/updates?channel=prod')).toBe(true)
     expect(aliproxy.isFastStaleEligible('post', '/UPDATES')).toBe(true)
+    expect(aliproxy.isFastStaleEligible('POST', '/plugin/updates')).toBe(true)
+    expect(aliproxy.isFastStaleEligible('POST', '/plugin/updates/')).toBe(true)
+    expect(aliproxy.isFastStaleEligible('POST', '/%70lugin/%75pdates?v=1')).toBe(true)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin_state/health')).toBe(true)
 
-    // Excluded endpoints — NEVER fast-stale
+    // Excluded endpoints — NEVER fast-stale (including /plugin/* aliases and percent-encoding)
     expect(aliproxy.isFastStaleEligible('GET', '/stats')).toBe(false)
     expect(aliproxy.isFastStaleEligible('POST', '/stats')).toBe(false)
     expect(aliproxy.isFastStaleEligible('POST', '/stats/')).toBe(false)
     expect(aliproxy.isFastStaleEligible('POST', '/stats?batch=1')).toBe(false)
     expect(aliproxy.isFastStaleEligible('GET', '//stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin/stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/plugin/stats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%73tats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%73tats/%ZZ')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%2fstats')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin/%73tats')).toBe(false)
     expect(aliproxy.isFastStaleEligible('GET', '/channel_self')).toBe(false)
     expect(aliproxy.isFastStaleEligible('POST', '/channel_self')).toBe(false)
     expect(aliproxy.isFastStaleEligible('DELETE', '/channel_self')).toBe(false)
     expect(aliproxy.isFastStaleEligible('GET', '/channel_self?device_id=test')).toBe(false)
     expect(aliproxy.isFastStaleEligible('GET', '//channel_self/')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin/channel_self')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/plugin/channel_self')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%63hannel_self')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/plugin/%63hannel_self?device_id=1')).toBe(false)
 
-    // Non-read methods on other paths
+    // Non-read methods on other paths (and malformed percent-encoding doesn't throw)
     expect(aliproxy.isFastStaleEligible('POST', '/other')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('POST', '/plugin/other')).toBe(false)
     expect(aliproxy.isFastStaleEligible('PUT', '/updates')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('PUT', '/plugin/updates')).toBe(false)
     expect(aliproxy.isFastStaleEligible('DELETE', '/updates')).toBe(false)
+    expect(aliproxy.isFastStaleEligible('GET', '/%E0%A4%A')).toBe(true)
   })
 
   it('keeps the healthy path 100% unchanged and always serves fresh upstream responses', async () => {
@@ -543,6 +597,263 @@ describe('aliproxy degraded fast-stale', () => {
     const recovered = await proxy.handleRequest(getEvent)
     expect(recovered.headers['x-aliproxy-cache']).toBe('MISS')
     expect(JSON.parse(recovered.body).version).toBe(2)
+    expect(proxy.isDegraded()).toBe(false)
+  })
+
+  it('aborts a trickling upstream probe via total deadline so recovery is never wedged', async () => {
+    const stub = await startStubServer()
+    cleanupFns.push(stub.close)
+
+    let currentTime = 1_700_000_000_000
+    const proxy = aliproxy.createProxy({
+      protocol: 'http:',
+      targetHostname: '127.0.0.1',
+      targetPort: stub.port,
+      clientBudgetMs: 200,
+      fetchTimeoutMs: 1000,
+      probeIntervalMs: 500,
+      now: () => currentTime,
+      logger: silentLogger,
+    })
+
+    const updatesEvent = makeEvent('POST', '/updates', { app_id: 'com.example.app' })
+
+    // Prime v1 while healthy
+    const warm = await proxy.handleRequest(updatesEvent)
+    expect(warm.statusCode).toBe(200)
+    expect(JSON.parse(warm.body).version).toBe(1)
+
+    // Trip degraded with 503
+    stub.control.mode = 'error'
+    const tripped = await proxy.handleRequest(updatesEvent)
+    expect(tripped.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.isDegraded()).toBe(true)
+
+    // Switch upstream to trickle mode (1 byte every 40ms, never ending)
+    stub.control.mode = 'trickle'
+    stub.control.trickleIntervalMs = 40
+    currentTime += 500
+
+    const probeStart = performance.now()
+    const trickledProbeRes = await proxy.handleRequest(updatesEvent)
+    const probeElapsedMs = performance.now() - probeStart
+
+    expect(trickledProbeRes.statusCode).toBe(200)
+    expect(trickledProbeRes.headers['x-aliproxy-cache']).toBe('STALE')
+    // Total deadline (~200ms) must cut off the trickling response instead of hanging forever
+    expect(probeElapsedMs).toBeGreaterThanOrEqual(150)
+    expect(probeElapsedMs).toBeLessThan(1000)
+    expect(proxy.getState().probeInFlight).toBe(false)
+    expect(proxy.getState().probeStartedAt).toBe(0)
+    expect(proxy.isDegraded()).toBe(true)
+
+    // Upstream recovers: next probe after cooldown restores fresh serving cleanly
+    stub.control.mode = 'healthy'
+    stub.control.version = 2
+    currentTime += 500
+    const recovered = await proxy.handleRequest(updatesEvent)
+    expect(recovered.statusCode).toBe(200)
+    expect(recovered.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(recovered.body).version).toBe(2)
+    expect(proxy.isDegraded()).toBe(false)
+    expect(proxy.getState().probeInFlight).toBe(false)
+  })
+
+  it('expires wedged probeInFlight via probeStartedAt without letting the old probe clobber a newer probe', async () => {
+    interface DeferredCall {
+      req: EventEmitter & { write: () => void, end: () => void, destroy: () => void }
+      resolveResponse: (statusCode: number, body: string) => void
+      rejectError: (err: Error) => void
+    }
+
+    const deferredCalls: DeferredCall[] = []
+    const mockRequestFn = ((_options: unknown, cb: (res: unknown) => void) => {
+      const req = Object.assign(new EventEmitter(), {
+        write: () => {},
+        end: () => {},
+        destroy: () => {},
+      })
+      const call: DeferredCall = {
+        req,
+        resolveResponse: (statusCode: number, body: string) => {
+          const res = Object.assign(new EventEmitter(), {
+            statusCode,
+            headers: { 'content-type': 'application/json' },
+            complete: true,
+          })
+          cb(res)
+          res.emit('data', Buffer.from(body))
+          res.emit('end')
+        },
+        rejectError: (err: Error) => {
+          req.emit('error', err)
+        },
+      }
+      deferredCalls.push(call)
+      return req
+    }) as unknown as typeof http.request
+
+    let currentTime = 1_700_000_000_000
+    const proxy = aliproxy.createProxy({
+      protocol: 'http:',
+      targetHostname: '127.0.0.1',
+      targetPort: 80,
+      requestFn: mockRequestFn,
+      clientBudgetMs: 60_000,
+      fetchTimeoutMs: 15_000,
+      probeIntervalMs: 5000,
+      now: () => currentTime,
+      logger: silentLogger,
+    })
+
+    const updatesEvent = makeEvent('POST', '/updates', { app_id: 'com.example.app' })
+
+    // Prime v1
+    const pWarm = proxy.handleRequest(updatesEvent)
+    deferredCalls[0].resolveResponse(200, JSON.stringify({ version: 1 }))
+    expect(JSON.parse((await pWarm).body).version).toBe(1)
+
+    // Trip degraded with 503
+    const pTrip = proxy.handleRequest(updatesEvent)
+    deferredCalls[1].resolveResponse(503, 'unavailable')
+    expect((await pTrip).headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.isDegraded()).toBe(true)
+
+    // Start Probe #1 and leave it hanging in-flight
+    currentTime += 5000
+    const pProbe1 = proxy.handleRequest(updatesEvent)
+    expect(deferredCalls).toHaveLength(3)
+    expect(proxy.getState().probeInFlight).toBe(true)
+    expect(proxy.getState().probeStartedAt).toBe(currentTime)
+
+    // Before fetchTimeoutMs, concurrent request sees probeInFlight and returns STALE
+    currentTime += 10_000
+    const midStale = await proxy.handleRequest(updatesEvent)
+    expect(midStale.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(deferredCalls).toHaveLength(3)
+
+    // Once probeStartedAt exceeds fetchTimeoutMs (15s), guard expires and Probe #2 starts
+    currentTime += 5000
+    const pProbe2 = proxy.handleRequest(updatesEvent)
+    expect(deferredCalls).toHaveLength(4)
+    expect(proxy.getState().probeInFlight).toBe(true)
+    expect(proxy.getState().probeStartedAt).toBe(currentTime)
+
+    // Old expired Probe #1 finally fails: its finally must NOT clobber Probe #2's probeInFlight!
+    deferredCalls[2].rejectError(new Error('late probe 1 failure'))
+    const probe1Res = await pProbe1
+    expect(probe1Res.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.getState().probeInFlight).toBe(true)
+    expect(proxy.getState().probeStartedAt).toBe(currentTime)
+
+    // Concurrent request during Probe #2 still respects Probe #2's singleflight guard
+    const duringProbe2 = await proxy.handleRequest(updatesEvent)
+    expect(duringProbe2.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(deferredCalls).toHaveLength(4)
+
+    // Probe #2 succeeds -> clears degraded and resets probeInFlight cleanly
+    deferredCalls[3].resolveResponse(200, JSON.stringify({ version: 2 }))
+    const probe2Res = await pProbe2
+    expect(probe2Res.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(probe2Res.body).version).toBe(2)
+    expect(proxy.isDegraded()).toBe(false)
+    expect(proxy.getState().probeInFlight).toBe(false)
+    expect(proxy.getState().probeStartedAt).toBe(0)
+
+    // Backward clock step while a probe is in-flight also expires the guard cleanly
+    const pTrip2 = proxy.handleRequest(updatesEvent)
+    deferredCalls[4].resolveResponse(503, 'unavailable')
+    await pTrip2
+    expect(proxy.isDegraded()).toBe(true)
+
+    currentTime += 5000
+    const pProbe3 = proxy.handleRequest(updatesEvent)
+    expect(deferredCalls).toHaveLength(6)
+    expect(proxy.getState().probeInFlight).toBe(true)
+
+    // Step clock backward by 60s -> expires probeInFlight and clamps lastProbeAt
+    currentTime -= 60_000
+    const clampedStale = await proxy.handleRequest(updatesEvent)
+    expect(clampedStale.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.getState().probeInFlight).toBe(false)
+    expect(proxy.getState().probeStartedAt).toBe(0)
+
+    // 5s later, Probe #4 can launch and recover even before Probe #3 settles
+    currentTime += 5000
+    const pProbe4 = proxy.handleRequest(updatesEvent)
+    expect(deferredCalls).toHaveLength(7)
+    expect(proxy.getState().probeInFlight).toBe(true)
+
+    deferredCalls[6].resolveResponse(200, JSON.stringify({ version: 3 }))
+    const probe4Res = await pProbe4
+    expect(probe4Res.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(probe4Res.body).version).toBe(3)
+    expect(proxy.isDegraded()).toBe(false)
+
+    // Late failure of expired Probe #3 must NOT re-trip upstreamDegraded after Probe #4 recovered
+    deferredCalls[5].rejectError(new Error('late probe 3 failure'))
+    const probe3Res = await pProbe3
+    expect(probe3Res.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.isDegraded()).toBe(false)
+    expect(proxy.getState().probeInFlight).toBe(false)
+  })
+
+  it('does not let /stats or /channel_self 5xx failures trip upstreamDegraded for healthy /updates', async () => {
+    const stub = await startStubServer()
+    cleanupFns.push(stub.close)
+
+    let currentTime = 1_700_000_000_000
+    const proxy = aliproxy.createProxy({
+      protocol: 'http:',
+      targetHostname: '127.0.0.1',
+      targetPort: stub.port,
+      clientBudgetMs: 1000,
+      probeIntervalMs: 5000,
+      now: () => currentTime,
+      logger: silentLogger,
+    })
+
+    const updatesEvent = makeEvent('POST', '/updates', { app_id: 'com.example.app' })
+    const statsEvent = makeEvent('POST', '/stats', { action: 'set', app_id: 'com.example.app' })
+    const pluginStatsEvent = makeEvent('POST', '/plugin/stats', { action: 'set', app_id: 'com.example.app' })
+    const channelSelfEvent = makeEvent('GET', '/channel_self?device_id=dev-1')
+
+    // Prime /updates cache with v1
+    const warmUpdates = await proxy.handleRequest(updatesEvent)
+    expect(warmUpdates.statusCode).toBe(200)
+    expect(warmUpdates.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(warmUpdates.body).version).toBe(1)
+
+    // /stats starts returning 500 while /updates stays healthy on v2
+    stub.control.version = 2
+    stub.control.failPathPrefix = '/stats'
+    const failedStats = await proxy.handleRequest(statsEvent)
+    expect(failedStats.statusCode).toBe(502)
+    expect(proxy.isDegraded()).toBe(false)
+
+    // /updates MUST revalidate fresh against upstream (MISS, v2), NOT serve stale v1
+    currentTime += 100
+    const freshUpdates1 = await proxy.handleRequest(updatesEvent)
+    expect(freshUpdates1.statusCode).toBe(200)
+    expect(freshUpdates1.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(freshUpdates1.body).version).toBe(2)
+    expect(proxy.isDegraded()).toBe(false)
+
+    // /plugin/stats and /channel_self 500s also never trip upstreamDegraded
+    stub.control.version = 3
+    stub.control.failPathPrefix = '/plugin/stats'
+    await proxy.handleRequest(pluginStatsEvent)
+    expect(proxy.isDegraded()).toBe(false)
+
+    stub.control.failPathPrefix = '/channel_self'
+    await proxy.handleRequest(channelSelfEvent)
+    expect(proxy.isDegraded()).toBe(false)
+
+    currentTime += 100
+    const freshUpdates2 = await proxy.handleRequest(updatesEvent)
+    expect(freshUpdates2.statusCode).toBe(200)
+    expect(freshUpdates2.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(freshUpdates2.body).version).toBe(3)
     expect(proxy.isDegraded()).toBe(false)
   })
 })
