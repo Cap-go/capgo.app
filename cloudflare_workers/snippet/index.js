@@ -1444,7 +1444,9 @@ export default {
               return stripEdgeHintHeaders(buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers))
             }
           }
-          catch {
+          catch (error) {
+            if (!(error instanceof SyntaxError) && error?.name !== 'SyntaxError')
+              throw error
             // Response is not JSON or parsing failed - skip on-prem cache check and return original response
           }
         }

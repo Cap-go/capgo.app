@@ -2075,6 +2075,35 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     expect(failingBodyWorker).toHaveBeenCalledTimes(1)
   })
 
+  it('returns 503 on aborted/errored /stats 200 body while passing invalid JSON through', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(LEARN_TIME)
+    try {
+      const abortError = new DOMException('body timed out', 'AbortError')
+      const abortedStats = vi.fn(async () => new Response(new ReadableStream({
+        start(controller) {
+          controller.error(abortError)
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      installFetch(abortedStats)
+      const abortedRes = await snippet.fetch(buildRequest('/stats', statsEvent()))
+      expect(abortedStats).toHaveBeenCalledTimes(1)
+      expect(abortedRes.status).toBe(503)
+      expect(abortedRes.headers.get('Retry-After')).toBe('30')
+      expect(await abortedRes.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
+
+      const invalidJsonStats = vi.fn(async () => new Response('not json', { status: 200, headers: { 'Content-Type': 'text/plain' } }))
+      installFetch(invalidJsonStats)
+      const invalidRes = await snippet.fetch(buildRequest('/stats', statsEvent()))
+      expect(invalidJsonStats).toHaveBeenCalledTimes(1)
+      expect(invalidRes.status).toBe(200)
+      expect(await invalidRes.text()).toBe('not json')
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('strips internal X-Capgo-Edge-* headers on /plugin/* aliases and 5xx responses', async () => {
     const hintHeaders = {
       'Content-Type': 'application/json',
