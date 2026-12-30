@@ -1,7 +1,7 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { WebhookDeliveryPayload } from '../utils/webhook.ts'
 import { Hono } from 'hono/tiny'
-import { BRES, middlewareAPISecret } from '../utils/hono.ts'
+import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { sendNotifOrg } from '../utils/notifications.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
@@ -15,6 +15,7 @@ import {
   getWebhookRetryDelaySeconds,
   normalizeWebhookDeliveryVersion,
   prepareWebhookDeliveryAttempt,
+  sanitizePostgresText,
   WEBHOOK_MAX_ATTEMPTS,
 } from '../utils/webhook.ts'
 
@@ -95,6 +96,15 @@ app.post('/', middlewareAPISecret, async (c) => {
       return c.json(BRES)
     }
 
+    if (prepared.kind === 'not_claimable') {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'Delivery is not pending or has reached max attempts, skipping',
+        deliveryId: deliveryData.delivery_id,
+      })
+      return c.json(BRES)
+    }
+
     if (prepared.kind === 'webhook_not_found') {
       cloudlogErr({
         requestId: c.get('requestId'),
@@ -119,7 +129,8 @@ app.post('/', middlewareAPISecret, async (c) => {
     )
 
     const responseStatus = result.status || null
-    const responseBody = result.body || null
+    const sanitizedResponseBody = result.body ? sanitizePostgresText(result.body) : ''
+    const responseBody = sanitizedResponseBody || null
     const durationMs = result.duration || 0
 
     if (result.success) {
@@ -212,10 +223,13 @@ app.post('/', middlewareAPISecret, async (c) => {
         maxAttempts,
       })
 
-      // Send failure notification via Bento (webhook already fetched above)
-      const pgClient = await getPgClient(c, true)
-      const pgDb = getPgExecutor(pgClient)
+      // Send failure notification via Bento (webhook already fetched above).
+      // Keep notification best-effort so a Bento blip never triggers a retry
+      // after the terminal delivery failure and webhook disable already committed.
+      let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
       try {
+        pgClient = await getPgClient(c, true)
+        const pgDb = getPgExecutor(pgClient)
         await backgroundTask(c, sendNotifOrg(
           c,
           'webhook:delivery_failed',
@@ -225,7 +239,7 @@ app.post('/', middlewareAPISecret, async (c) => {
             webhook_url_info: getWebhookLogUrlMetadata(webhook.url),
             event_type: getWebhookPayloadEvent(deliveryData.payload),
             attempts: attemptCount,
-            last_error: result.body?.slice(0, 500) || 'Unknown error',
+            last_error: sanitizedResponseBody.slice(0, 500) || 'Unknown error',
             delivery_id: deliveryData.delivery_id,
           },
           webhook.org_id,
@@ -243,8 +257,18 @@ app.post('/', middlewareAPISecret, async (c) => {
           orgId: webhook.org_id,
         })
       }
+      catch (notifError) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Error sending webhook failure notification',
+          webhookId: webhook.id,
+          deliveryId: deliveryData.delivery_id,
+          error: serializeError(notifError),
+        })
+      }
       finally {
-        closeClient(c, pgClient)
+        if (pgClient)
+          closeClient(c, pgClient)
       }
     }
 
@@ -256,6 +280,6 @@ app.post('/', middlewareAPISecret, async (c) => {
       message: 'Webhook delivery handler error',
       error: serializeError(error),
     })
-    return c.json(BRES)
+    return quickError(500, 'webhook_delivery_failed', 'Webhook delivery handler error', {}, error)
   }
 })

@@ -24,10 +24,14 @@ const {
   mockSendNotifOrg: vi.fn(),
 }))
 
-vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
-  BRES: { status: 'ok' },
-  middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
-}))
+vi.mock('../backend/functions/_backend/utils/hono.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/hono.ts')>()
+  return {
+    BRES: actual.BRES,
+    middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
+    quickError: actual.quickError,
+  }
+})
 
 vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: mockCloudlog,

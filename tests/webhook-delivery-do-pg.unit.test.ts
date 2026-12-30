@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -24,33 +25,76 @@ const state = vi.hoisted(() => ({
   transactions: [] as Array<{ connId: number, committed: boolean }>,
   getPgClientCalls: [] as Array<{ id: number, readOnly: boolean }>,
   closeClientCalls: [] as number[],
+  closeClientNowCalls: [] as number[],
   openConnsDuringFetch: -1,
   deliveryRow: null as Record<string, unknown> | null,
   incrementedAttemptCount: 1 as number | null,
+  enforceStatefulAttemptClaim: false,
+  currentAttemptCount: 0,
+  failContextLoadError: null as Error | null,
+  failIncrementError: null as Error | null,
+  failFinalizeError: null as Error | null,
   failDelayedQueueSendOnce: false,
+  failDelayedQueueSendAlways: false,
+  failImmediateQueueSend: false,
   mockSendNotifOrg: vi.fn(),
   mockCloudlog: vi.fn(),
   mockCloudlogErr: vi.fn(),
 }))
 
+function assertNoNulBytes(values?: readonly unknown[]) {
+  if (!values)
+    return
+  for (const value of values) {
+    if (typeof value === 'string' && value.includes('\0'))
+      throw new Error('invalid byte sequence for encoding "UTF8": 0x00')
+  }
+}
+
 function runMockQuery(connId: number, inTransaction: boolean, text: string, values?: readonly unknown[]): Promise<{ rows: Record<string, unknown>[] }> {
   state.queries.push({ connId, inTransaction, text, values })
+  try {
+    assertNoNulBytes(values)
+  }
+  catch (error) {
+    return Promise.reject(error)
+  }
 
   if (text.includes('FROM public.webhook_deliveries AS d') && text.includes('LEFT JOIN')) {
+    if (state.failContextLoadError)
+      return Promise.reject(state.failContextLoadError)
     return Promise.resolve({ rows: state.deliveryRow ? [state.deliveryRow] : [] })
   }
   if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count')) {
+    if (state.failIncrementError)
+      return Promise.reject(state.failIncrementError)
+    if (state.enforceStatefulAttemptClaim) {
+      const row = state.deliveryRow
+      const status = typeof row?.status === 'string' ? row.status : 'failed'
+      const rawMax = typeof row?.max_attempts === 'number' ? row.max_attempts : 5
+      const effectiveMax = Math.min(rawMax, 5)
+      if (status !== 'pending' || state.currentAttemptCount >= effectiveMax)
+        return Promise.resolve({ rows: [] })
+      state.currentAttemptCount += 1
+      return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount }] })
+    }
     return Promise.resolve({
       rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount }],
     })
   }
   if (text.includes('UPDATE public.webhook_deliveries') && text.includes('next_retry_at = $6::timestamptz')) {
+    if (state.failFinalizeError)
+      return Promise.reject(state.failFinalizeError)
+    if (state.enforceStatefulAttemptClaim && state.deliveryRow && typeof values?.[0] === 'string')
+      state.deliveryRow = { ...state.deliveryRow, status: values[0] }
     return Promise.resolve({ rows: [] })
   }
   if (text.includes('UPDATE public.webhooks') && text.includes('SET enabled = false')) {
     return Promise.resolve({ rows: [] })
   }
   if (text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)')) {
+    if (state.failDelayedQueueSendAlways)
+      return Promise.reject(new Error('delayed pgmq.send failed'))
     if (state.failDelayedQueueSendOnce) {
       state.failDelayedQueueSendOnce = false
       return Promise.reject(new Error('delayed pgmq.send failed'))
@@ -58,6 +102,8 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     return Promise.resolve({ rows: [{ msg_id: 101n }] })
   }
   if (text.includes('pgmq.send($1, $2::jsonb)')) {
+    if (state.failImmediateQueueSend)
+      return Promise.reject(new Error('immediate pgmq.send failed'))
     return Promise.resolve({ rows: [{ msg_id: 102n }] })
   }
   return Promise.reject(new Error(`Unexpected SQL in test: ${text}`))
@@ -66,6 +112,9 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
 vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
+  quickError: (status: number, _errorCode: string, message: string) => {
+    throw new HTTPException(status as 500, { message })
+  },
 }))
 
 vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
@@ -80,6 +129,7 @@ vi.mock('../backend/functions/_backend/utils/notifications.ts', () => ({
 
 vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: async (_c: unknown, task: Promise<unknown>) => task,
+  existInEnv: () => false,
   getEnv: (_c: unknown, key: string) => key === 'CAPGO_ALLOW_LOCAL_WEBHOOK_URLS' ? 'false' : '',
 }))
 
@@ -102,6 +152,12 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
     state.openConns.delete(conn.id)
     state.closeClientCalls.push(conn.id)
     state.events.push(`pg:close:${conn.id}`)
+  }),
+  closeClientNow: vi.fn(async (_c: unknown, conn: MockPgConn) => {
+    conn.closed = true
+    state.openConns.delete(conn.id)
+    state.closeClientNowCalls.push(conn.id)
+    state.events.push(`pg:closeNow:${conn.id}`)
   }),
   getPgExecutor: vi.fn((conn: MockPgConn) => conn),
   withPgTransaction: vi.fn(async (conn: MockPgConn, run: (tx: ReturnType<typeof mockPgClient>) => Promise<unknown>) => {
@@ -162,7 +218,7 @@ function defaultContextRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function stubOutboundFetch(status: number, body = 'ok') {
+function stubOutboundFetch(status: number, body: BodyInit = 'ok') {
   const fetchMock = vi.fn(async (input: string | URL | Request) => {
     const url = new URL(String(input))
     if (url.hostname === 'cloudflare-dns.com') {
@@ -199,10 +255,18 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.transactions.length = 0
     state.getPgClientCalls.length = 0
     state.closeClientCalls.length = 0
+    state.closeClientNowCalls.length = 0
     state.openConnsDuringFetch = -1
     state.deliveryRow = defaultContextRow()
     state.incrementedAttemptCount = 1
+    state.enforceStatefulAttemptClaim = false
+    state.currentAttemptCount = 0
+    state.failContextLoadError = null
+    state.failIncrementError = null
+    state.failFinalizeError = null
     state.failDelayedQueueSendOnce = false
+    state.failDelayedQueueSendAlways = false
+    state.failImmediateQueueSend = false
     state.mockSendNotifOrg.mockResolvedValue(true)
   })
 
@@ -210,7 +274,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     vi.unstubAllGlobals()
   })
 
-  it('uses exactly 2 PG connections on success, closes pre-HTTP socket before fetch, and uses atomic increment + single final UPDATE', async () => {
+  it('uses exactly 2 PG connections on success, ends pre-HTTP socket before fetch, and uses atomic pending+cap claim + single final UPDATE', async () => {
     stubOutboundFetch(200, 'accepted')
 
     const res = await postDelivery()
@@ -218,14 +282,15 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
 
     // Exactly 2 PG connections (Pre-HTTP + Post-HTTP), all cleanly closed
     expect(state.getPgClientCalls).toHaveLength(2)
-    expect(state.closeClientCalls).toEqual([1, 2])
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2])
     expect(state.openConns.size).toBe(0)
 
     // DO socket hygiene: zero open PG connections during outbound HTTP fetch
     expect(state.openConnsDuringFetch).toBe(0)
     expect(state.events).toEqual([
       'pg:open:1:rw',
-      'pg:close:1',
+      'pg:closeNow:1',
       'http:fetch:200',
       'pg:open:2:rw',
       'pg:close:2',
@@ -237,6 +302,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[0]!.text).toContain('FROM public.webhook_deliveries AS d')
     expect(state.queries[1]!.connId).toBe(1)
     expect(state.queries[1]!.text).toContain('SET attempt_count = attempt_count + 1')
+    expect(state.queries[1]!.text).toContain(`status = 'pending'`)
+    expect(state.queries[1]!.text).toContain('attempt_count < LEAST(COALESCE(max_attempts, 5), 5)')
     expect(state.queries[2]!.connId).toBe(2)
     expect(state.queries[2]!.text).toContain('UPDATE public.webhook_deliveries')
     expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID])
@@ -250,7 +317,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(res.status).toBe(200)
 
     expect(state.getPgClientCalls).toHaveLength(2)
-    expect(state.closeClientCalls).toEqual([1, 2])
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2])
     expect(state.openConnsDuringFetch).toBe(0)
     expect(state.openConns.size).toBe(0)
 
@@ -276,7 +344,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
 
     // Still only 2 PG connections total!
     expect(state.getPgClientCalls).toHaveLength(2)
-    expect(state.closeClientCalls).toEqual([1, 2])
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2])
     expect(state.transactions).toEqual([
       { connId: 2, committed: false },
       { connId: 2, committed: true },
@@ -292,7 +361,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(res.status).toBe(200)
 
     expect(state.getPgClientCalls).toHaveLength(2)
-    expect(state.closeClientCalls).toEqual([1, 2])
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2])
     expect(state.openConnsDuringFetch).toBe(0)
     expect(state.transactions).toEqual([{ connId: 2, committed: true }])
 
@@ -320,7 +390,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
       { id: 2, readOnly: false },
       { id: 3, readOnly: true },
     ])
-    expect(state.closeClientCalls).toEqual([1, 2, 3])
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2, 3])
     expect(state.openConnsDuringFetch).toBe(0)
 
     const postQueries = state.queries.filter(q => q.connId === 2)
@@ -340,12 +411,12 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(res.status).toBe(200)
 
     expect(state.getPgClientCalls).toHaveLength(1)
-    expect(state.closeClientCalls).toEqual([1])
+    expect(state.closeClientNowCalls).toEqual([1])
     expect(state.queries).toHaveLength(1)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('skips delivery if atomic increment sees concurrent transition to success (stale Hyperdrive read guard)', async () => {
+  it('skips delivery if atomic claim returns 0 rows (stale Hyperdrive read / concurrent transition)', async () => {
     const fetchMock = stubOutboundFetch(200)
     state.deliveryRow = defaultContextRow({ status: 'pending' })
     state.incrementedAttemptCount = null
@@ -354,8 +425,262 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(res.status).toBe(200)
 
     expect(state.getPgClientCalls).toHaveLength(1)
-    expect(state.closeClientCalls).toEqual([1])
+    expect(state.closeClientNowCalls).toEqual([1])
     expect(state.queries).toHaveLength(2)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('returns retryable 500 error and does NOT call outbound HTTP when atomic increment throws a DB error', async () => {
+    const fetchMock = stubOutboundFetch(200)
+    state.failIncrementError = new Error('pg connection reset during claim')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(500)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.getPgClientCalls).toHaveLength(1)
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('returns retryable 500 error and does NOT call outbound HTTP when pre-HTTP context load throws a DB error', async () => {
+    const fetchMock = stubOutboundFetch(200)
+    state.failContextLoadError = new Error('pg timeout loading context')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(500)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.getPgClientCalls).toHaveLength(1)
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('skips duplicate/replayed message after attempt 5 without sending a 6th outbound HTTP request', async () => {
+    const fetchMock = stubOutboundFetch(500, 'still failing')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 5
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.getPgClientCalls).toHaveLength(1)
+    expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.queries).toHaveLength(2)
+  })
+
+  it('enforces lower configured max_attempts (3) and skips any 4th replayed message without HTTP fetch', async () => {
+    const fetchMock = stubOutboundFetch(500, 'failing')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 3 })
+    state.currentAttemptCount = 0
+
+    // Attempts 1 and 2 retry
+    expect((await postDelivery()).status).toBe(200)
+    expect(state.currentAttemptCount).toBe(1)
+    expect(state.deliveryRow?.status).toBe('pending')
+
+    expect((await postDelivery()).status).toBe(200)
+    expect(state.currentAttemptCount).toBe(2)
+    expect(state.deliveryRow?.status).toBe('pending')
+
+    // Attempt 3 hits max_attempts = 3 -> marks failed and disables webhook
+    expect((await postDelivery()).status).toBe(200)
+    expect(state.currentAttemptCount).toBe(3)
+    expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(true)
+
+    const webhookFetchCallsAfter3 = fetchMock.mock.calls.filter(([input]) => !String(input).includes('cloudflare-dns.com')).length
+    expect(webhookFetchCallsAfter3).toBe(3)
+
+    // 4th replayed message must skip cleanly without HTTP fetch (even if status were stale pending)
+    expect((await postDelivery()).status).toBe(200)
+    state.deliveryRow = { ...state.deliveryRow!, status: 'pending' }
+    expect((await postDelivery()).status).toBe(200)
+
+    const webhookFetchCallsAfterReplay = fetchMock.mock.calls.filter(([input]) => !String(input).includes('cloudflare-dns.com')).length
+    expect(webhookFetchCallsAfterReplay).toBe(3)
+  })
+
+  it('strips NUL bytes from 410 Gone binary response preview so finalization and auto-disable succeed', async () => {
+    const binaryBodyWithNul = new Uint8Array([0x67, 0x6f, 0x6e, 0x65, 0x00, 0x21, 0x00]) // "gone\0!\0"
+    stubOutboundFetch(410, binaryBodyWithNul)
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    const postQueries = state.queries.filter(q => q.connId === 2)
+    expect(postQueries).toHaveLength(2)
+    expect(postQueries[0]!.values?.[0]).toBe('failed')
+    expect(postQueries[0]!.values?.[1]).toBe(410)
+    expect(postQueries[0]!.values?.[2]).toBe('gone!')
+    expect(postQueries[1]!.text).toContain('SET enabled = false')
+    expect(state.transactions).toEqual([{ connId: 2, committed: true }])
+  })
+
+  it('strips NUL bytes from 5xx binary response preview so finalization and retry enqueue succeed', async () => {
+    const binaryBodyWithNul = new Uint8Array([0x65, 0x72, 0x72, 0x00, 0x35, 0x30, 0x30]) // "err\0500"
+    stubOutboundFetch(500, binaryBodyWithNul)
+    state.incrementedAttemptCount = 1
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    const postQueries = state.queries.filter(q => q.connId === 2)
+    expect(postQueries).toHaveLength(2)
+    expect(postQueries[0]!.values?.[0]).toBe('pending')
+    expect(postQueries[0]!.values?.[1]).toBe(500)
+    expect(postQueries[0]!.values?.[2]).toBe('err500')
+    expect(postQueries[1]!.text).toContain('pgmq.send($1::text, $2::jsonb, $3::integer)')
+    expect(state.transactions).toEqual([{ connId: 2, committed: true }])
+  })
+
+  it('surfaces 500 failure (not 200) when post-HTTP persistence fails on 410 disable', async () => {
+    stubOutboundFetch(410, 'gone')
+    state.failFinalizeError = new Error('postgres write error')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(500)
+
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).not.toContain('Disabled webhook endpoint')
+    expect(loggedMessages).not.toContain('Webhook endpoint disabled after 410 Gone response')
+  })
+
+  it('surfaces 500 failure (not 200) when post-HTTP persistence fails on 5xx retry', async () => {
+    stubOutboundFetch(500, 'upstream error')
+    state.failFinalizeError = new Error('postgres write error')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(500)
+
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).not.toContain('Scheduling webhook retry')
+    expect(loggedMessages).not.toContain('Scheduled webhook retry')
+    // Must not attempt fallback immediate pgmq.send when finalize itself failed
+    expect(state.queries.some(q => q.text.includes('pgmq.send($1, $2::jsonb)'))).toBe(false)
+  })
+
+  it('surfaces 500 failure (not 200) when both delayed and immediate retry pgmq.send fail', async () => {
+    stubOutboundFetch(502, 'bad gateway')
+    state.failDelayedQueueSendAlways = true
+    state.failImmediateQueueSend = true
+
+    const res = await postDelivery()
+    expect(res.status).toBe(500)
+
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).not.toContain('Scheduling webhook retry')
+    expect(loggedMessages).not.toContain('Scheduled webhook retry')
+  })
+})
+
+describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.doUnmock('hono/adapter')
+    vi.doUnmock('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+  })
+
+  it('actually calls client.end() on the pre-HTTP Hyperdrive Client BEFORE deliverWebhook fetch starts, and does not double-end on scope.settle()', async () => {
+    vi.resetModules()
+    vi.doUnmock('../backend/functions/_backend/utils/pg.ts')
+
+    const instances: Array<{
+      id: number
+      connect: ReturnType<typeof vi.fn>
+      end: ReturnType<typeof vi.fn>
+      query: ReturnType<typeof vi.fn>
+      ended: boolean
+    }> = []
+
+    const FakeClient = vi.fn(function FakeClient(this: any) {
+      const id = instances.length + 1
+      this.id = id
+      this.ended = false
+      this.readyForQuery = true
+      this.getTransactionStatus = () => 'I'
+      this.on = vi.fn()
+      this.connect = vi.fn(async () => undefined)
+      this.end = vi.fn(async () => {
+        this.ended = true
+      })
+      const reyloClient = mockPgClient((text) => {
+        if (text.includes('FROM public.webhook_deliveries AS d') && text.includes('LEFT JOIN'))
+          return Promise.resolve({ rows: [defaultContextRow()] })
+        if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count'))
+          return Promise.resolve({ rows: [{ attempt_count: 1 }] })
+        if (text.includes('UPDATE public.webhook_deliveries') && text.includes('next_retry_at = $6::timestamptz'))
+          return Promise.resolve({ rows: [] })
+        return Promise.reject(new Error(`Unexpected SQL in real pg lifecycle test: ${text}`))
+      })
+      Object.assign(this, reyloClient)
+      this.query = vi.fn((text: string, values?: readonly unknown[], options?: Parameters<typeof reyloClient.query>[2]) =>
+        reyloClient.query(text, values, options))
+      instances.push(this)
+      return this
+    })
+
+    vi.doMock('hono/adapter', () => ({
+      getRuntimeKey: () => 'workerd',
+    }))
+    vi.doMock('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts', () => ({
+      Client: FakeClient,
+      Pool: vi.fn(),
+    }))
+
+    const { DoRequestScope } = await import('../backend/functions/_backend/utils/do_request_scope.ts')
+    const { app: realApp } = await import('../backend/functions/_backend/triggers/webhook_delivery.ts')
+
+    let clientsCreatedAtFetch = -1
+    let preHttpEndCallsAtFetch = -1
+    let openClientsAtFetch = -1
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'cloudflare-dns.com')
+        return new Response(JSON.stringify({ Answer: [{ data: '93.184.216.34' }] }), { status: 200 })
+      clientsCreatedAtFetch = instances.length
+      preHttpEndCallsAtFetch = instances[0]?.end.mock.calls.length ?? -1
+      openClientsAtFetch = instances.filter(client => !client.ended).length
+      return new Response('ok', { status: 200 })
+    }))
+
+    const scope = new DoRequestScope()
+    const env = {
+      HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://hyperdrive-do-real-lease' },
+    }
+    const res = await realApp.fetch(
+      new Request('https://do.capgo.internal/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          delivery_id: DELIVERY_ID,
+          webhook_id: WEBHOOK_ID,
+          url: WEBHOOK_URL,
+          payload,
+        }),
+      }),
+      env as any,
+      scope,
+    )
+
+    expect(res.status).toBe(200)
+    // Pre-HTTP Hyperdrive Client was actually ended BEFORE outbound HTTP fetch ran
+    expect(clientsCreatedAtFetch).toBe(1)
+    expect(preHttpEndCallsAtFetch).toBe(1)
+    expect(openClientsAtFetch).toBe(0)
+
+    // Post-HTTP opened a fresh 2nd Client (did not reuse the ended pre-HTTP Client)
+    expect(instances).toHaveLength(2)
+    expect(instances[0]!.end).toHaveBeenCalledTimes(1)
+    expect(instances[1]!.end).toHaveBeenCalledTimes(0)
+
+    // scope.settle() ends only the post-HTTP Client and does NOT double-end the pre-HTTP Client
+    await scope.settle()
+    expect(instances[0]!.end).toHaveBeenCalledTimes(1)
+    expect(instances[1]!.end).toHaveBeenCalledTimes(1)
   })
 })

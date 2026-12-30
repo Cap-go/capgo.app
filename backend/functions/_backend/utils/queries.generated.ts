@@ -1620,10 +1620,10 @@ export declare namespace incrementAppManifestBundleCount {
 }
 
 export const incrementWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = :deliveryId\n  AND status <> 'success'\nRETURNING attempt_count\n",
+  sql: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)\nRETURNING attempt_count\n",
   params: ["deliveryId"],
   cardinality: "maybeOne",
-  text: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = $1\n  AND status <> 'success'\nRETURNING attempt_count",
+  text: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = $1\n  AND status = 'pending'\n  AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)\nRETURNING attempt_count",
   order: ["deliveryId"],
   marks: [[82,84]],
   inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},

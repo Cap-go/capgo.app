@@ -5,7 +5,7 @@ import type { Database } from './supabase.types.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
-import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
+import { closeClient, closeClientNow, getPgClient, withPgTransaction } from './pg.ts'
 import { getPublicHostnameValidationError, getPublicUrlSyntaxValidationError } from './publicUrl.ts'
 import {
   disableWebhook as disableWebhookQuery,
@@ -44,6 +44,21 @@ async function withAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Pr
   finally {
     closeClient(c, pg)
   }
+}
+
+async function withDirectEndedAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Promise<T> {
+  const pg = await getPgClient(c)
+  try {
+    return await run(pg)
+  }
+  finally {
+    await closeClientNow(c, pg)
+  }
+}
+
+/** Strip NUL bytes that PostgreSQL `text` columns reject (UTF8 0x00). */
+export function sanitizePostgresText(value: string): string {
+  return value.replaceAll('\0', '')
 }
 
 // Runs an UPDATE whose failure the callers only log.
@@ -459,7 +474,7 @@ async function readWebhookResponsePreview(response: Response, maxBytes: number):
     }
 
     preview += decoder.decode()
-    return preview
+    return sanitizePostgresText(preview)
   }
   finally {
     if (shouldCancel)
@@ -610,7 +625,7 @@ export async function updateDeliveryResult(
       deliveryId,
       status: success ? 'success' : 'failed',
       responseStatus,
-      responseBody,
+      responseBody: responseBody === null ? null : sanitizePostgresText(responseBody),
       completedAt: new Date().toISOString(),
       durationMs: duration,
     }),
@@ -620,6 +635,7 @@ export async function updateDeliveryResult(
 export type PreparedWebhookDeliveryAttempt
   = | { kind: 'delivery_not_found' }
     | { kind: 'already_succeeded' }
+    | { kind: 'not_claimable' }
     | { kind: 'webhook_not_found' }
     | {
         kind: 'ready'
@@ -642,16 +658,17 @@ export type PreparedWebhookDeliveryAttempt
       }
 
 /**
- * Pre-HTTP step for webhook delivery (1 PG connection, closed before outbound HTTP):
- * loads delivery + webhook + org management_email, skips already-succeeded deliveries,
- * and atomically increments attempt_count = attempt_count + 1 RETURNING attempt_count.
+ * Pre-HTTP step for webhook delivery (1 PG connection, closed and ended before
+ * outbound HTTP): loads delivery + webhook + org management_email, skips
+ * already-succeeded deliveries, and atomically claims a pending delivery below
+ * the effective attempt cap (`attempt_count < LEAST(COALESCE(max_attempts, 5), 5)`).
  */
 export async function prepareWebhookDeliveryAttempt(
   c: Context,
   deliveryId: string,
   webhookId: string,
 ): Promise<PreparedWebhookDeliveryAttempt> {
-  return withAdminPg(c, async (pg) => {
+  return withDirectEndedAdminPg(c, async (pg) => {
     const row = await getWebhookDeliveryContext.run(pg, { deliveryId, webhookId })
     if (!row)
       return { kind: 'delivery_not_found' }
@@ -660,16 +677,9 @@ export async function prepareWebhookDeliveryAttempt(
     if (!row.webhook_id)
       return { kind: 'webhook_not_found' }
 
-    let attemptCount = 0
-    try {
-      const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, { deliveryId })
-      if (!incremented)
-        return { kind: 'already_succeeded' }
-      attemptCount = incremented.attempt_count
-    }
-    catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(error) })
-    }
+    const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, { deliveryId })
+    if (!incremented)
+      return { kind: 'not_claimable' }
 
     return {
       kind: 'ready',
@@ -688,7 +698,7 @@ export async function prepareWebhookDeliveryAttempt(
         source: row.webhook_source ?? 'console',
         orgs: { management_email: row.org_management_email! },
       },
-      attemptCount,
+      attemptCount: incremented.attempt_count,
     }
   })
 }
@@ -728,13 +738,12 @@ export async function completeWebhookDelivery(
   input: CompleteWebhookDeliveryInput,
 ): Promise<void> {
   const completedAt = new Date().toISOString()
-  const { deliveryId, responseStatus, responseBody, durationMs, outcome } = input
+  const { deliveryId, responseStatus, durationMs, outcome } = input
+  const responseBody = input.responseBody === null ? null : (sanitizePostgresText(input.responseBody) || null)
 
   if (outcome.kind === 'success') {
-    await updateOrLog(
-      c,
-      'Error updating delivery result',
-      pg => finalizeWebhookDelivery.run(pg, {
+    try {
+      await withAdminPg(c, pg => finalizeWebhookDelivery.run(pg, {
         deliveryId,
         status: 'success',
         responseStatus,
@@ -742,16 +751,18 @@ export async function completeWebhookDelivery(
         completedAt,
         durationMs,
         nextRetryAt: null,
-      }),
-    )
+      }))
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Error updating delivery result', error: serializeError(error) })
+      throw error
+    }
     return
   }
 
   if (outcome.kind === 'disable') {
-    const ok = await updateOrLog(
-      c,
-      'Error finalizing failed webhook delivery',
-      pg => withPgTransaction(pg, async (tx) => {
+    try {
+      await withAdminPg(c, pg => withPgTransaction(pg, async (tx) => {
         await finalizeWebhookDelivery.run(tx, {
           deliveryId,
           status: 'failed',
@@ -762,15 +773,17 @@ export async function completeWebhookDelivery(
           nextRetryAt: null,
         })
         await disableWebhookQuery.run(tx, { webhookId: outcome.webhookId })
-      }),
-    )
-    if (ok) {
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Disabled webhook endpoint',
-        webhookId: outcome.webhookId,
-      })
+      }))
     }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Error finalizing failed webhook delivery', error: serializeError(error) })
+      throw error
+    }
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'Disabled webhook endpoint',
+      webhookId: outcome.webhookId,
+    })
     return
   }
 
@@ -787,6 +800,7 @@ export async function completeWebhookDelivery(
 
   try {
     await withAdminPg(c, async (pg) => {
+      let finalizeSucceeded = false
       try {
         // Single UPDATE + pgmq.send with delay in one transaction so Hyperdrive
         // never answers pgmq.send from its query cache and the delivery row never
@@ -801,6 +815,7 @@ export async function completeWebhookDelivery(
             durationMs,
             nextRetryAt: outcome.nextRetryAt,
           })
+          finalizeSucceeded = true
           await queueWebhookDeliveryWithDelayQuery.run(tx, {
             queueName: 'webhook_delivery',
             message: message as unknown as JsonInput,
@@ -825,6 +840,8 @@ export async function completeWebhookDelivery(
         })
       }
       catch (error) {
+        if (!finalizeSucceeded)
+          throw error
         cloudlogErr({
           requestId: c.get('requestId'),
           message: 'Error queuing webhook delivery with delay, falling back to immediate',
@@ -846,6 +863,15 @@ export async function completeWebhookDelivery(
               message: message as unknown as JsonInput,
             })
           })
+          cloudlog({
+            requestId: c.get('requestId'),
+            message: 'Scheduled webhook retry',
+            deliveryId,
+            attemptCount: outcome.attemptCount,
+            nextRetryAt: outcome.nextRetryAt,
+            retryDelaySeconds: 0,
+            responseStatus,
+          })
         }
         catch (fallbackError) {
           cloudlogErr({
@@ -853,21 +879,7 @@ export async function completeWebhookDelivery(
             message: 'Error in fallback queue',
             error: serializeError(fallbackError),
           })
-          await finalizeWebhookDelivery.run(pg, {
-            deliveryId,
-            status: 'failed',
-            responseStatus,
-            responseBody,
-            completedAt,
-            durationMs,
-            nextRetryAt: null,
-          }).catch((persistError) => {
-            cloudlogErr({
-              requestId: c.get('requestId'),
-              message: 'Error updating delivery result',
-              error: serializeError(persistError),
-            })
-          })
+          throw fallbackError
         }
       }
     })
@@ -878,6 +890,7 @@ export async function completeWebhookDelivery(
       message: 'Error scheduling retry',
       error: serializeError(error),
     })
+    throw error
   }
 }
 
