@@ -25,13 +25,13 @@ import { shouldShowBuilderPromo } from '~/utils/builderPromoVisibility'
 const { t } = useI18n()
 const organizationStore = useOrganizationStore()
 
+const bannerRef = ref<HTMLElement | null>(null)
 const leftEye = ref<HTMLElement | null>(null)
 const rightEye = ref<HTMLElement | null>(null)
-const ctaRef = ref<ComponentPublicInstance | null>(null)
+const leftPupilEl = ref<HTMLElement | null>(null)
+const rightPupilEl = ref<HTMLElement | null>(null)
+const ctaRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const excited = ref(false)
-
-const leftPupil = ref({ x: 0, y: 0 })
-const rightPupil = ref({ x: 0, y: 0 })
 
 const currentOrg = computed(() => organizationStore.currentOrganization)
 const config = getLocalConfig()
@@ -128,17 +128,70 @@ const needsTick = computed(() => {
 })
 
 const maxTravel = 4 // How far the pupil can move from center (px)
+const exciteDistance = 80 // px from CTA edge to trigger excitement
 
-function calcOffset(eye: HTMLElement | null, ev: MouseEvent) {
-  if (!eye)
-    return { x: 0, y: 0 }
+interface CachedBannerGeometry {
+  leftCx: number
+  leftCy: number
+  rightCx: number
+  rightCy: number
+  ctaRect: DOMRect | null
+}
 
-  const rect = eye.getBoundingClientRect()
-  const cx = rect.left + rect.width / 2
-  const cy = rect.top + rect.height / 2
+let cachedGeometry: CachedBannerGeometry | null = null
+let rafId: number | null = null
+let pendingClientX = 0
+let pendingClientY = 0
+let lastLeftTransform = ''
+let lastRightTransform = ''
+let listenersAttached = false
+let bannerResizeObserver: ResizeObserver | null = null
 
-  const dx = ev.clientX - cx
-  const dy = ev.clientY - cy
+function resolveCtaElement(): HTMLElement | null {
+  const raw = ctaRef.value
+  if (!raw)
+    return null
+  const el = '$el' in raw ? (raw as ComponentPublicInstance).$el : raw
+  return el && typeof (el as HTMLElement).getBoundingClientRect === 'function'
+    ? (el as HTMLElement)
+    : null
+}
+
+function invalidateRects() {
+  cachedGeometry = null
+}
+
+function handleBannerAnimationEnd(e: AnimationEvent) {
+  if (e.target === bannerRef.value)
+    invalidateRects()
+}
+
+function getCachedGeometry(): CachedBannerGeometry | null {
+  if (cachedGeometry)
+    return cachedGeometry
+
+  const leftEl = leftEye.value
+  const rightEl = rightEye.value
+  if (!leftEl || !rightEl)
+    return null
+
+  const leftRect = leftEl.getBoundingClientRect()
+  const rightRect = rightEl.getBoundingClientRect()
+  const ctaEl = resolveCtaElement()
+
+  cachedGeometry = {
+    leftCx: leftRect.left + leftRect.width / 2,
+    leftCy: leftRect.top + leftRect.height / 2,
+    rightCx: rightRect.left + rightRect.width / 2,
+    rightCy: rightRect.top + rightRect.height / 2,
+    ctaRect: ctaEl ? ctaEl.getBoundingClientRect() : null,
+  }
+  return cachedGeometry
+}
+
+function calcOffset(cx: number, cy: number, clientX: number, clientY: number) {
+  const dx = clientX - cx
+  const dy = clientY - cy
 
   const dist = Math.hypot(dx, dy)
   if (dist === 0)
@@ -153,24 +206,94 @@ function calcOffset(eye: HTMLElement | null, ev: MouseEvent) {
   }
 }
 
-const exciteDistance = 80 // px from CTA edge to trigger excitement
-
 function distToRect(x: number, y: number, rect: DOMRect): number {
   const dx = Math.max(rect.left - x, 0, x - rect.right)
   const dy = Math.max(rect.top - y, 0, y - rect.bottom)
   return Math.hypot(dx, dy)
 }
 
+function formatPupilTransform(x: number, y: number, isExcited: boolean): string {
+  return `translate3d(calc(-50% + ${x}px), calc(-50% + ${y}px), 0)${isExcited ? ' scale(1.4)' : ''}`
+}
+
+function flushPointerUpdate() {
+  rafId = null
+  if (!showBanner.value)
+    return
+
+  const geometry = getCachedGeometry()
+  if (!geometry)
+    return
+
+  const nextExcited = geometry.ctaRect !== null
+    ? distToRect(pendingClientX, pendingClientY, geometry.ctaRect) < exciteDistance
+    : excited.value
+
+  if (excited.value !== nextExcited)
+    excited.value = nextExcited
+
+  const leftOffset = calcOffset(geometry.leftCx, geometry.leftCy, pendingClientX, pendingClientY)
+  const rightOffset = calcOffset(geometry.rightCx, geometry.rightCy, pendingClientX, pendingClientY)
+
+  const leftTransform = formatPupilTransform(leftOffset.x, leftOffset.y, nextExcited)
+  if (leftPupilEl.value && leftTransform !== lastLeftTransform) {
+    leftPupilEl.value.style.transform = leftTransform
+    lastLeftTransform = leftTransform
+  }
+
+  const rightTransform = formatPupilTransform(rightOffset.x, rightOffset.y, nextExcited)
+  if (rightPupilEl.value && rightTransform !== lastRightTransform) {
+    rightPupilEl.value.style.transform = rightTransform
+    lastRightTransform = rightTransform
+  }
+}
+
 function handleMouseMove(e: MouseEvent) {
   if (!showBanner.value)
     return
-  leftPupil.value = calcOffset(leftEye.value, e)
-  rightPupil.value = calcOffset(rightEye.value, e)
-  if (ctaRef.value) {
-    const el = ctaRef.value.$el ?? ctaRef.value
-    const ctaRect = (el as HTMLElement).getBoundingClientRect()
-    excited.value = distToRect(e.clientX, e.clientY, ctaRect) < exciteDistance
+  pendingClientX = e.clientX
+  pendingClientY = e.clientY
+  if (rafId !== null)
+    return
+  rafId = window.requestAnimationFrame(flushPointerUpdate)
+}
+
+function cancelPendingFrame() {
+  if (rafId !== null) {
+    window.cancelAnimationFrame(rafId)
+    rafId = null
   }
+}
+
+function disconnectBannerObserver() {
+  if (bannerResizeObserver) {
+    bannerResizeObserver.disconnect()
+    bannerResizeObserver = null
+  }
+}
+
+function attachTrackingListeners() {
+  if (listenersAttached)
+    return
+  window.addEventListener('mousemove', handleMouseMove, { passive: true })
+  window.addEventListener('resize', invalidateRects, { passive: true })
+  window.addEventListener('scroll', invalidateRects, { capture: true, passive: true })
+  listenersAttached = true
+}
+
+function detachTrackingListeners() {
+  cancelPendingFrame()
+  invalidateRects()
+  lastLeftTransform = ''
+  lastRightTransform = ''
+  if (excited.value)
+    excited.value = false
+  if (!listenersAttached)
+    return
+  window.removeEventListener('mousemove', handleMouseMove)
+  window.removeEventListener('resize', invalidateRects)
+  window.removeEventListener('scroll', invalidateRects, { capture: true })
+  listenersAttached = false
 }
 
 // Start the time tick whenever the account-age check could still flip (trial
@@ -188,19 +311,29 @@ watch(needsTick, (needed) => {
   }
 }, { immediate: true })
 
-// Only attach the mousemove listener (expensive) when the banner is visible.
+watch(bannerRef, (el) => {
+  disconnectBannerObserver()
+  invalidateRects()
+  if (el && typeof ResizeObserver !== 'undefined') {
+    bannerResizeObserver = new ResizeObserver(invalidateRects)
+    bannerResizeObserver.observe(el)
+  }
+})
+
+// Only attach the mousemove/invalidation listeners when the banner is visible.
 watch(showBanner, (visible) => {
   if (visible) {
     trackBannerEvent('trial_banner_shown')
-    window.addEventListener('mousemove', handleMouseMove)
+    attachTrackingListeners()
   }
   else {
-    window.removeEventListener('mousemove', handleMouseMove)
+    detachTrackingListeners()
   }
 }, { immediate: true })
 
 onUnmounted(() => {
-  window.removeEventListener('mousemove', handleMouseMove)
+  detachTrackingListeners()
+  disconnectBannerObserver()
   if (tickInterval)
     clearInterval(tickInterval)
 })
@@ -209,21 +342,17 @@ onUnmounted(() => {
 <template>
   <div
     v-if="showBanner"
+    ref="bannerRef"
     class="mb-4 flex items-center gap-4 rounded-xl border border-blue-300/60 bg-gradient-to-r from-blue-50 via-blue-100/80 to-blue-50 px-5 py-3.5 shadow-sm animate-fade-in dark:border-blue-600/40 dark:from-[#0d1d3a] dark:via-[#112244] dark:to-[#0d1d3a]"
+    @animationend="handleBannerAnimationEnd"
   >
     <!-- CSS Eyes that follow the cursor natively -->
     <div class="eyes-container" :class="{ 'eyes-excited': excited }" aria-hidden="true">
       <div ref="leftEye" class="eye">
-        <div
-          class="pupil"
-          :style="{ transform: `translate(calc(-50% + ${leftPupil.x}px), calc(-50% + ${leftPupil.y}px))${excited ? ' scale(1.4)' : ''}` }"
-        />
+        <div ref="leftPupilEl" class="pupil" />
       </div>
       <div ref="rightEye" class="eye">
-        <div
-          class="pupil"
-          :style="{ transform: `translate(calc(-50% + ${rightPupil.x}px), calc(-50% + ${rightPupil.y}px))${excited ? ' scale(1.4)' : ''}` }"
-        />
+        <div ref="rightPupilEl" class="pupil" />
       </div>
     </div>
 
