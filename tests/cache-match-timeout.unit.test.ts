@@ -53,6 +53,43 @@ describe('CacheHelper.matchJson timeout', () => {
     await expect(pending).resolves.toBeNull()
   })
 
+  it('gives only the body of a confirmed hit its own bound, and still fails open', async () => {
+    vi.useFakeTimers()
+    const slowBody = (delayMs: number, fail = false) => new Response(new ReadableStream({
+      start(controller) {
+        setTimeout(() => {
+          if (fail) {
+            controller.error(new Error('connection lost'))
+            return
+          }
+          controller.enqueue(new TextEncoder().encode('[1]'))
+          controller.close()
+        }, delayMs)
+      },
+    }))
+    const read = async (match: () => Promise<Response | undefined>, options?: { bodyTimeoutMs: number }) => {
+      stubCaches({ match: vi.fn(match) })
+      const helper = new CacheHelper(makeContext())
+      const pending = helper.matchJson(helper.buildRequest('/.manifest-rows-v1', { version_id: '1' }), options)
+      await vi.advanceTimersByTimeAsync(300)
+      return pending
+    }
+    const own = { bodyTimeoutMs: 150 }
+
+    // Callers without bodyTimeoutMs keep one 20 ms bound for everything.
+    await expect(read(async () => slowBody(60))).resolves.toBeNull()
+    await expect(read(async () => slowBody(60), own)).resolves.toEqual([1])
+    await expect(read(async () => slowBody(200), own)).resolves.toBeNull()
+    await expect(read(async () => slowBody(60, true), own)).resolves.toBeNull()
+    await expect(read(async () => new Response('[1'), own)).resolves.toBeNull()
+    await expect(read(async () => undefined, own)).resolves.toBeNull()
+    // The lookup itself keeps its 20 ms bound, and a late hit is released.
+    const late = slowBody(0)
+    const cancel = vi.spyOn(late.body!, 'cancel')
+    await expect(read(() => new Promise(resolve => setTimeout(() => resolve(late), 60)), own)).resolves.toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('fails open with null when ensureCache open stalls', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('caches', {
