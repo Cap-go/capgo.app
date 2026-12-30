@@ -618,3 +618,84 @@ describe('onError PostHog capture', () => {
     })
   })
 })
+
+describe('rejected TUS chunks', () => {
+  const path = '/files/upload/attachments/test.zip'
+  const conflict = { error: 'bundle_already_ready', message: 'Already uploaded', moreInfo: {} }
+
+  async function rejectUpload(request: Request, error = new HTTPException(409, { res: Response.json(conflict) }), name = 'files') {
+    const { Hono } = await import('hono/tiny')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
+    const app = new Hono()
+    app.onError(onError(name))
+    app.all('*', () => { throw error })
+    return app.fetch(request)
+  }
+
+  it('drains a byte stream without cloning or alerting and preserves the conflict', async () => {
+    const readSizes: number[] = []
+    const body = new ReadableStream({
+      type: 'bytes',
+      pull(controller) {
+        const read = controller.byobRequest!
+        readSizes.push(read.view!.byteLength)
+        read.respond(1024)
+        if (readSizes.length === 3)
+          controller.close()
+      },
+    })
+    const request = new Request(`https://example.com${path}`, { method: 'PATCH', body, duplex: 'half' } as RequestInit)
+    const clone = vi.spyOn(request, 'clone')
+    const response = await rejectUpload(request)
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(conflict)
+    expect(clone).not.toHaveBeenCalled()
+    expect(request.bodyUsed).toBe(true)
+    expect(body.locked).toBe(false)
+    expect(readSizes).toEqual([65536, 65536, 65536])
+    expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({ status: 409, errorCode: conflict.error }))
+    expect(cloudlogErrMock).not.toHaveBeenCalled()
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+    expect(capturePosthogExceptionMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves the rejection when the client disconnects', async () => {
+    const body = new ReadableStream({ type: 'bytes', pull(controller) { controller.error(new Error('disconnected')) } })
+    const request = new Request(`https://example.com${path}`, { method: 'PATCH', body, duplex: 'half' } as RequestInit)
+    const response = await rejectUpload(request)
+    expect(response.status).toBe(409)
+    expect(body.locked).toBe(false)
+    expect(cloudlogErrMock).toHaveBeenCalledWith(expect.objectContaining({ message: 'failToReadBody' }))
+  })
+
+  it('leaves locked and consumed bodies alone', async () => {
+    const request = new Request(`https://example.com${path}`, { method: 'PATCH', body: 'chunk' })
+    const reader = request.body!.getReader()
+    expect((await rejectUpload(request)).status).toBe(409)
+    expect(request.bodyUsed).toBe(false)
+    reader.releaseLock()
+    expect(await request.text()).toBe('chunk')
+    const clone = vi.spyOn(request, 'clone')
+    expect((await rejectUpload(request)).status).toBe(409)
+    expect(clone).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['files', 'POST', path],
+    ['files', 'PATCH', '/files/config'],
+    ['TUS handler', 'PATCH', path],
+    ['files', 'PATCH', `${path}/build/credentials`],
+  ])('does not consume %s %s %s', async (name, method, route) => {
+    const request = new Request(`https://example.com${route}`, { method, body: 'chunk' })
+    expect((await rejectUpload(request, undefined, name)).status).toBe(409)
+    expect(request.bodyUsed).toBe(false)
+  })
+
+  it('keeps the alert body for server errors', async () => {
+    const request = new Request(`https://example.com${path}`, { method: 'PATCH', body: 'chunk' })
+    expect((await rejectUpload(request, new HTTPException(500))).status).toBe(500)
+    expect(sendDiscordAlert500Mock.mock.calls[0]?.[2]).toBe('chunk')
+    expect(request.bodyUsed).toBe(false)
+  })
+})
