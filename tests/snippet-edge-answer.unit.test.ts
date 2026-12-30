@@ -11,7 +11,7 @@ import { simpleError } from '../backend/functions/_backend/plugin_runtime/utils/
 import { onError } from '../backend/functions/_backend/plugin_runtime/utils/on_error.ts'
 import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetOfferFill, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { DEFAULT_DEVICE_DATA_COLLECTION } from '../backend/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts'
-import { buildReplayRequest, chunkSnippetEdgeRecords, coalesceSnippetEdgeLogpushRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, estimateSnippetEdgeRecordPoints, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, unpackSnippetEdgeChunk } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { buildReplayRequest, chunkSnippetEdgeRecords, chunkSnippetEdgeRecordsWithEnds, coalesceSnippetEdgeLogpushRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, estimateSnippetEdgeRecordPoints, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgeGzipChunkMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, SnippetEdgeCorruptChunkError, unpackSnippetEdgeChunk } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { createPluginStateDatabase, PluginStateSession } from '../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { pluginStateImmutableKey, type PluginStateAppDoc } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 
@@ -320,6 +320,97 @@ describe('snippet edge stats replay', () => {
     for await (const record of readLogpushRecords(new Response(file).body!))
       records.push(record)
     expect(records.map(record => record.e)).toEqual(['updates', 'stats'])
+  })
+
+  it('produces exact parity across multi-chunk NDJSON streams with split UTF-8, CRLF, empty lines, and trailing lines', async () => {
+    const emojiStat = { e: 'stats' as const, b: JSON.stringify({ app_id: 'com.edge.app', note: 'hello 😀 café 日本語' }) }
+    const channelStat = { e: 'channel_self' as const, b: JSON.stringify({ app_id: 'com.edge.app', device_id: 'dev-1' }) }
+    const onPremLine = JSON.stringify({
+      ClientRequestPath: '/updates',
+      ResponseHeaders: { 'x-onprem-cached': 'true', 'x-onprem-app-id': 'com.oss.stream' },
+    })
+    const invalidLine = JSON.stringify({ ResponseHeaders: { 'x-capgo-edge-stat': '!!!bad!!!' } })
+    const rawText = [
+      '',
+      logLine(updatesStat),
+      `${logLine(emojiStat)}\r`,
+      '',
+      '\r',
+      onPremLine,
+      invalidLine,
+      logLine(channelStat),
+    ].join('\n') // intentionally no trailing newline
+
+    const rawBytes = new TextEncoder().encode(rawText)
+    const gzipBytes = gzipSync(rawBytes)
+
+    async function collect(bytes: Uint8Array, chunkSize: number) {
+      let offset = 0
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= bytes.byteLength) {
+            controller.close()
+            return
+          }
+          const end = Math.min(offset + chunkSize, bytes.byteLength)
+          controller.enqueue(bytes.subarray(offset, end))
+          offset = end
+        },
+      })
+      const stats = { invalid: 0 }
+      const onPremTotals = new Map<string, { appId: string, kind: 'get' | 'stats', count: number }>()
+      const records = []
+      for await (const record of readLogpushRecords(stream, stats, onPremTotals))
+        records.push(record)
+      return { records, stats, onPrem: [...onPremTotals.values()] }
+    }
+
+    const baseline = await collect(rawBytes, rawBytes.byteLength)
+    expect(baseline.records).toHaveLength(3)
+    expect(baseline.records[1]!.b).toBe(emojiStat.b)
+    expect(baseline.stats.invalid).toBe(1)
+    expect(baseline.onPrem).toEqual([{ appId: 'com.oss.stream', kind: 'get', count: 1 }])
+
+    // Tiny odd chunk sizes split both UTF-8 multi-byte characters and JSON lines across many stream chunks.
+    for (const chunkSize of [1, 3, 7, 19, 64, 256]) {
+      expect(await collect(rawBytes, chunkSize)).toEqual(baseline)
+      expect(await collect(gzipBytes, chunkSize)).toEqual(baseline)
+    }
+  })
+
+  it('parses record.b once during chunking, reuses serialized JSON chunks, and matches TextEncoder UTF-8 byte lengths', () => {
+    const records = [
+      { e: 'updates' as const, b: JSON.stringify({ app_id: 'com.edge.app', device_id: 'd1', note: 'café 😀' }), n: '1.2.3' },
+      { e: 'stats' as const, b: JSON.stringify([{ app_id: 'com.edge.app', device_id: 'd1', action: 'app_moved_to_foreground', platform: 'ios', version_build: '1.0.0' }]) },
+      { e: 'stats' as const, b: JSON.stringify({ app_id: 'com.edge.app', device_id: 'd2', action: 'ping', text: '日本語' }) },
+      { e: 'channel_self' as const, b: JSON.stringify({ app_id: 'com.edge.app', device_id: 'd3' }) },
+    ]
+
+    const encoder = new TextEncoder()
+    for (const record of records)
+      expect(recordSize(record)).toBe(encoder.encode(JSON.stringify(record)).byteLength)
+    // Valid surrogate pairs (4-byte UTF-8) and lone surrogates both match TextEncoder byte lengths.
+    const surrogateCases = [
+      { e: 'stats' as const, b: `{"pair":"😀","loneHigh":"\uD800x","loneLow":"x\uDC00","trailingHigh":"\uD800"}` },
+    ]
+    for (const record of surrogateCases)
+      expect(recordSize(record)).toBe(encoder.encode(JSON.stringify(record)).byteLength)
+
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    const { chunks, ends, serializedChunks } = chunkSnippetEdgeRecordsWithEnds(
+      records,
+      100_000,
+      (record, setParsed) => {
+        setParsed?.(JSON.parse(record.b))
+        return true
+      },
+    )
+    expect(parseSpy).toHaveBeenCalledTimes(records.length)
+    parseSpy.mockRestore()
+
+    expect(chunks).toHaveLength(1)
+    expect(ends).toEqual([records.length])
+    expect(serializedChunks).toEqual(chunks.map(chunk => JSON.stringify(chunk)))
   })
 
   it('chunks records under the Analytics Engine and queue limits', () => {
@@ -695,16 +786,18 @@ describe('snippet edge stats queue', () => {
     expect(sent).toHaveLength(1)
   })
 
-  it('delivers every chunk of a packed message on its own', async () => {
+  it('delivers every chunk of a packed message on its own as raw gzip bytes', async () => {
     const { env } = buildEnv(null)
     const chunks = [[stat(1), stat(2)], [stat(3)]]
-    const body = { snippetEdgeStatsPacked: await Promise.all(chunks.map(packSnippetEdgeChunk)) }
+    const parts = await Promise.all(chunks.map(packSnippetEdgeChunk))
+    const body = { snippetEdgeStatsPacked: parts }
     const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
     await consumeSnippetEdgeStatsMessage(env, 'm1', body, deliver)
     expect(deliver.mock.calls).toEqual([
-      ['m1:0', { snippetEdgeStats: chunks[0] }, { attempt: 1, maxAttempts: 3 }],
-      ['m1:1', { snippetEdgeStats: chunks[1] }, { attempt: 1, maxAttempts: 3 }],
+      ['m1:0', { snippetEdgeStatsGzipChunk: parts[0] }, { attempt: 1, maxAttempts: 3 }],
+      ['m1:1', { snippetEdgeStatsGzipChunk: parts[1] }, { attempt: 1, maxAttempts: 3 }],
     ])
+    expect(isSnippetEdgeGzipChunkMessage(deliver.mock.calls[0]![1])).toBe(true)
     expect(env.SNIPPET_EDGE_STATS_REPLAY.send).not.toHaveBeenCalled()
   })
 
@@ -790,10 +883,11 @@ describe('snippet edge stats queue', () => {
     const parts = await Promise.all(Array.from({ length: wave * 2 }, (_, index) => packSnippetEdgeChunk([stat(index + 1)])))
     const deliveredLater: string[] = []
     const deliver = vi.fn(async (_id: string, chunk: any) => {
-      const idx = Number(JSON.parse(chunk.snippetEdgeStats[0].b).n) - 1
+      const records = await unpackSnippetEdgeChunk(chunk.snippetEdgeStatsGzipChunk)
+      const idx = Number(JSON.parse(records[0]!.b).n) - 1
       if (idx < wave)
         throw new Error('relay 503')
-      deliveredLater.push(chunk.snippetEdgeStats[0].b)
+      deliveredLater.push(records[0]!.b)
     })
 
     // Round 1: wave 1 (0..wave-1) fails; wave 2 is not launched and keeps attempt count 0.
@@ -852,7 +946,8 @@ describe('snippet edge stats queue', () => {
     // Backward-compatible asymmetric attempts carried over from prior partial failures:
     // chunk 0 hits attempt 3 (dropped), chunks 1 & 2 stay under limit, chunk 3 succeeds.
     await consumeSnippetEdgeStatsMessage(env, 'r0', { snippetEdgeStatsPacked: parts, attempts: [2, 1, 0, 0] }, async (_id: string, chunk: any) => {
-      const b = chunk.snippetEdgeStats[0].b
+      const records = await unpackSnippetEdgeChunk(chunk.snippetEdgeStatsGzipChunk)
+      const b = records[0]!.b
       if (b !== stat(4).b)
         throw new Error('relay 503')
     })
@@ -874,9 +969,18 @@ describe('snippet edge stats queue', () => {
   it('drops a corrupt packed chunk and still delivers the others', async () => {
     const { env } = buildEnv(null)
     const parts = [new Uint8Array([1, 2, 3]), await packSnippetEdgeChunk([stat(1)])]
-    const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
+    const delivered: unknown[] = []
+    const deliver = vi.fn(async (id: string, chunk: any) => {
+      try {
+        delivered.push([id, await unpackSnippetEdgeChunk(chunk.snippetEdgeStatsGzipChunk)])
+      }
+      catch (error) {
+        throw new SnippetEdgeCorruptChunkError(String(error))
+      }
+    })
     await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)
-    expect(deliver.mock.calls).toEqual([['m1:1', { snippetEdgeStats: [stat(1)] }, { attempt: 1, maxAttempts: 3 }]])
+    expect(delivered).toEqual([['m1:1', [stat(1)]]])
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).not.toHaveBeenCalled()
   })
 
   it('replays a packed message in process', async () => {
