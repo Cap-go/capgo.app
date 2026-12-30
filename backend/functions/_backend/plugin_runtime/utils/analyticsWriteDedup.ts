@@ -25,11 +25,84 @@ const APP_LOG_GET_MEMORY_MAX_ENTRIES = 50_000
 const APP_LOG_DOWNLOAD_START_MEMORY_MAX_ENTRIES = 50_000
 const UTC_HOUR_MS = 60 * 60 * 1000
 
-const deviceUsageMemory = new Map<string, number>()
+/**
+ * Restarting Map.keys() on each eviction repeatedly scans deleted slots in V8.
+ * Keep recency in a doubly linked list of reusable slots instead. Slot zero is
+ * the sentinel: next[0] is the oldest slot and prev[0] is the newest. Allocate
+ * links on first use so isolates that never write pay no per-slot cost.
+ */
+function createLru<T>(limit: number) {
+  const slots = new Map<string, number>()
+  const keys: string[] = []
+  const values: T[] = []
+  const Links = limit <= 0xFFFF ? Uint16Array : Uint32Array
+  let next = new Links(0)
+  let prev = new Links(0)
+
+  function promote(slot: number) {
+    if (slot === prev[0])
+      return
+    next[prev[slot]] = next[slot]
+    prev[next[slot]] = prev[slot]
+    append(slot)
+  }
+
+  function append(slot: number) {
+    prev[slot] = prev[0]
+    next[slot] = 0
+    next[prev[0]] = slot
+    prev[0] = slot
+  }
+
+  return {
+    get(key: string) {
+      const slot = slots.get(key)
+      if (slot === undefined)
+        return undefined
+      promote(slot)
+      return values[slot]
+    },
+    set(key: string, value: T) {
+      const existing = slots.get(key)
+      if (existing !== undefined) {
+        values[existing] = value
+        promote(existing)
+        return
+      }
+
+      let slot: number
+      if (slots.size === limit) {
+        slot = next[0]
+        slots.delete(keys[slot])
+        promote(slot)
+      }
+      else {
+        if (slots.size === 0) {
+          next = new Links(limit + 1)
+          prev = new Links(limit + 1)
+        }
+        slot = slots.size + 1
+        append(slot)
+      }
+      slots.set(key, slot)
+      keys[slot] = key
+      values[slot] = value
+    },
+    clear() {
+      slots.clear()
+      keys.length = 0
+      values.length = 0
+      next = new Links(0)
+      prev = new Links(0)
+    },
+  }
+}
+
+const deviceUsageMemory = createLru<number>(DEVICE_USAGE_MEMORY_MAX_ENTRIES)
 const deviceUsageInFlight = new Map<string, Promise<void>>()
-const manifestFileFailCounts = new Map<string, { count: number, windowStartMs: number }>()
-const appLogGetMemory = new Map<string, number>()
-const appLogDownloadStartMemory = new Map<string, number>()
+const manifestFileFailCounts = createLru<{ count: number, windowStartMs: number }>(MANIFEST_FILE_FAIL_MEMORY_MAX_ENTRIES)
+const appLogGetMemory = createLru<number>(APP_LOG_GET_MEMORY_MAX_ENTRIES)
+const appLogDownloadStartMemory = createLru<number>(APP_LOG_DOWNLOAD_START_MEMORY_MAX_ENTRIES)
 
 // DEVICE_INFO intentionally coalesces only concurrent in-flight writes per
 // isolate (no long-lived isolate-local snapshot), so non-concurrent calls always
@@ -37,28 +110,8 @@ const appLogDownloadStartMemory = new Map<string, number>()
 // rollbacks (v1 -> v2 on isolate B -> v1 on isolate A).
 const deviceInfoInFlight = new Map<string, { comparable: DeviceComparable, promise: Promise<void> }>()
 
-function getLru<T>(map: Map<string, T>, key: string): T | undefined {
-  const value = map.get(key)
-  if (value === undefined)
-    return undefined
-  map.delete(key)
-  map.set(key, value)
-  return value
-}
-
-function setLru<T>(map: Map<string, T>, key: string, value: T, maxEntries: number) {
-  if (map.has(key))
-    map.delete(key)
-  map.set(key, value)
-  if (map.size > maxEntries) {
-    const oldest = map.keys().next().value
-    if (oldest !== undefined)
-      map.delete(oldest)
-  }
-}
-
 function rememberDeviceUsageMemory(key: string, nowMs = Date.now()) {
-  setLru(deviceUsageMemory, key, nowMs, DEVICE_USAGE_MEMORY_MAX_ENTRIES)
+  deviceUsageMemory.set(key, nowMs)
 }
 
 /**
@@ -72,7 +125,7 @@ export function dedupeDeviceUsageWrite(
   run: (rememberWritten: () => void) => Promise<void>,
 ): Promise<boolean> {
   const now = Date.now()
-  const cachedAt = getLru(deviceUsageMemory, key)
+  const cachedAt = deviceUsageMemory.get(key)
   if (cachedAt !== undefined && now - cachedAt < DEVICE_USAGE_MEMORY_TTL_MS)
     return Promise.resolve(true)
 
@@ -135,7 +188,7 @@ export function dedupeDeviceInfoWrite(
 
 /**
  * Cap per-file `download_manifest_file_fail` bursts in-isolate to the first 3
- * failures per `(app_id, device_id, bundle_version)` per 5-minute window.
+ * failures per `(app_id, device_id, bundle_version)` per 30-minute window.
  * Preserves affected-device counts and initial failing file diagnostics while
  * stopping 50-500x retry storms from a single broken manifest download.
  */
@@ -148,9 +201,9 @@ export function allowManifestFileFailLog(
   const colonIdx = versionName.indexOf(':')
   const bundleVersion = colonIdx > 0 ? versionName.slice(0, colonIdx) : versionName
   const key = `${appId}\0${deviceId.toLowerCase()}\0${bundleVersion}`
-  const existing = getLru(manifestFileFailCounts, key)
+  const existing = manifestFileFailCounts.get(key)
   if (!existing || nowMs - existing.windowStartMs >= MANIFEST_FILE_FAIL_WINDOW_MS) {
-    setLru(manifestFileFailCounts, key, { count: 1, windowStartMs: nowMs }, MANIFEST_FILE_FAIL_MEMORY_MAX_ENTRIES)
+    manifestFileFailCounts.set(key, { count: 1, windowStartMs: nowMs })
     return true
   }
   if (existing.count >= MANIFEST_FILE_FAIL_MAX_PER_WINDOW)
@@ -175,9 +228,9 @@ export function allowAppLogGet(
     return true
   const utcHour = Math.floor(nowMs / UTC_HOUR_MS)
   const key = `${appId}\0${deviceId.toLowerCase()}\0${versionName}\0${utcHour}`
-  if (getLru(appLogGetMemory, key) === utcHour)
+  if (appLogGetMemory.get(key) === utcHour)
     return false
-  setLru(appLogGetMemory, key, utcHour, APP_LOG_GET_MEMORY_MAX_ENTRIES)
+  appLogGetMemory.set(key, utcHour)
   return true
 }
 
@@ -202,9 +255,9 @@ export function allowAppLogDownloadStart(
     return true
   const utcHour = Math.floor(nowMs / UTC_HOUR_MS)
   const key = `${appId}\0${deviceId.toLowerCase()}\0${versionName}\0${utcHour}\0${normalizedAttemptId}`
-  if (getLru(appLogDownloadStartMemory, key) === utcHour)
+  if (appLogDownloadStartMemory.get(key) === utcHour)
     return false
-  setLru(appLogDownloadStartMemory, key, utcHour, APP_LOG_DOWNLOAD_START_MEMORY_MAX_ENTRIES)
+  appLogDownloadStartMemory.set(key, utcHour)
   return true
 }
 
