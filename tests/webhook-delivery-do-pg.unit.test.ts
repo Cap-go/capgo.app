@@ -34,6 +34,8 @@ const state = vi.hoisted(() => ({
   failContextLoadError: null as Error | null,
   failIncrementError: null as Error | null,
   failFinalizeError: null as Error | null,
+  failFinalizeOnceError: null as Error | null,
+  staleCachedAttemptCount: null as number | null,
   failDelayedQueueSendOnce: false,
   failDelayedQueueSendAlways: false,
   failImmediateQueueSend: false,
@@ -63,7 +65,15 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
   if (text.includes('FROM public.webhook_deliveries AS d') && text.includes('LEFT JOIN')) {
     if (state.failContextLoadError)
       return Promise.reject(state.failContextLoadError)
-    return Promise.resolve({ rows: state.deliveryRow ? [state.deliveryRow] : [] })
+    if (!state.deliveryRow)
+      return Promise.resolve({ rows: [] })
+    const row = state.enforceStatefulAttemptClaim
+      ? {
+          ...state.deliveryRow,
+          attempt_count: state.staleCachedAttemptCount ?? state.currentAttemptCount,
+        }
+      : state.deliveryRow
+    return Promise.resolve({ rows: [row] })
   }
   if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count')) {
     if (state.failIncrementError)
@@ -82,12 +92,47 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount }],
     })
   }
+  if (text.includes('UPDATE public.webhook_deliveries') && text.includes('completed_at = now()') && text.includes('RETURNING id')) {
+    if (state.enforceStatefulAttemptClaim) {
+      const row = state.deliveryRow
+      const status = typeof row?.status === 'string' ? row.status : 'failed'
+      const effectiveMax = typeof values?.[1] === 'number' ? values[1] : 5
+      if (status !== 'pending' || state.currentAttemptCount < effectiveMax)
+        return Promise.resolve({ rows: [] })
+      state.deliveryRow = {
+        ...row!,
+        status: 'failed',
+        completed_at: new Date().toISOString(),
+        next_retry_at: null,
+      }
+      return Promise.resolve({ rows: [{ id: String(values?.[0] ?? DELIVERY_ID) }] })
+    }
+    return Promise.resolve({ rows: [] })
+  }
   if (text.includes('UPDATE public.webhook_deliveries') && text.includes('next_retry_at = $6::timestamptz')) {
+    if (state.failFinalizeOnceError) {
+      const err = state.failFinalizeOnceError
+      state.failFinalizeOnceError = null
+      return Promise.reject(err)
+    }
     if (state.failFinalizeError)
       return Promise.reject(state.failFinalizeError)
-    if (state.enforceStatefulAttemptClaim && state.deliveryRow && typeof values?.[0] === 'string')
-      state.deliveryRow = { ...state.deliveryRow, status: values[0] }
-    return Promise.resolve({ rows: [] })
+    if (state.enforceStatefulAttemptClaim) {
+      const row = state.deliveryRow
+      const expectedAttempt = typeof values?.[7] === 'number' ? values[7] : -1
+      if (!row || row.status !== 'pending' || state.currentAttemptCount !== expectedAttempt)
+        return Promise.resolve({ rows: [] })
+      state.deliveryRow = {
+        ...row,
+        status: typeof values?.[0] === 'string' ? values[0] : row.status,
+        response_status: values?.[1] ?? null,
+        response_body: values?.[2] ?? null,
+        completed_at: values?.[3] ?? null,
+        next_retry_at: values?.[5] ?? null,
+      }
+      return Promise.resolve({ rows: [{ id: String(values?.[6] ?? DELIVERY_ID) }] })
+    }
+    return Promise.resolve({ rows: [{ id: String(values?.[6] ?? DELIVERY_ID) }] })
   }
   if (text.includes('UPDATE public.webhooks') && text.includes('SET enabled = false')) {
     return Promise.resolve({ rows: [] })
@@ -204,6 +249,7 @@ const payload = {
 function defaultContextRow(overrides: Record<string, unknown> = {}) {
   return {
     status: 'pending',
+    attempt_count: 0,
     max_attempts: 5,
     delivery_delivery_version: 'standard',
     webhook_id: WEBHOOK_ID,
@@ -264,6 +310,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.failContextLoadError = null
     state.failIncrementError = null
     state.failFinalizeError = null
+    state.failFinalizeOnceError = null
+    state.staleCachedAttemptCount = null
     state.failDelayedQueueSendOnce = false
     state.failDelayedQueueSendAlways = false
     state.failImmediateQueueSend = false
@@ -306,7 +354,10 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[1]!.text).toContain('attempt_count < LEAST(COALESCE(max_attempts, 5), 5)')
     expect(state.queries[2]!.connId).toBe(2)
     expect(state.queries[2]!.text).toContain('UPDATE public.webhook_deliveries')
-    expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID])
+    expect(state.queries[2]!.text).toContain(`status = 'pending'`)
+    expect(state.queries[2]!.text).toContain('attempt_count = $8')
+    expect(state.queries[2]!.text).toContain('RETURNING id')
+    expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID, 1])
   })
 
   it('uses exactly 2 PG connections on retry: single final UPDATE + pgmq.send in one Post-HTTP transaction', async () => {
@@ -426,7 +477,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
 
     expect(state.getPgClientCalls).toHaveLength(1)
     expect(state.closeClientNowCalls).toEqual([1])
-    expect(state.queries).toHaveLength(2)
+    expect(state.queries).toHaveLength(3)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -468,7 +519,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(fetchMock).not.toHaveBeenCalled()
     expect(state.getPgClientCalls).toHaveLength(1)
     expect(state.closeClientNowCalls).toEqual([1])
-    expect(state.queries).toHaveLength(2)
+    expect(state.queries).toHaveLength(3)
+    expect(state.deliveryRow?.status).toBe('failed')
   })
 
   it('enforces lower configured max_attempts (3) and skips any 4th replayed message without HTTP fetch', async () => {
@@ -492,15 +544,16 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.deliveryRow?.status).toBe('failed')
     expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(true)
 
-    const webhookFetchCallsAfter3 = fetchMock.mock.calls.filter(([input]) => !String(input).includes('cloudflare-dns.com')).length
+    const webhookFetchCallsAfter3 = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com').length
     expect(webhookFetchCallsAfter3).toBe(3)
 
     // 4th replayed message must skip cleanly without HTTP fetch (even if status were stale pending)
     expect((await postDelivery()).status).toBe(200)
     state.deliveryRow = { ...state.deliveryRow!, status: 'pending' }
     expect((await postDelivery()).status).toBe(200)
+    expect(state.deliveryRow?.status).toBe('failed')
 
-    const webhookFetchCallsAfterReplay = fetchMock.mock.calls.filter(([input]) => !String(input).includes('cloudflare-dns.com')).length
+    const webhookFetchCallsAfterReplay = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com').length
     expect(webhookFetchCallsAfterReplay).toBe(3)
   })
 
@@ -575,6 +628,158 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(loggedMessages).not.toContain('Scheduling webhook retry')
     expect(loggedMessages).not.toContain('Scheduled webhook retry')
   })
+
+  it('prevents an older in-flight attempt (attempt 4 returning 503) from overwriting a newer success (attempt 5) or queuing a bogus retry', async () => {
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 3
+
+    let resolveAttempt4Fetch!: (response: Response) => void
+    let attempt4Started!: () => void
+    const attempt4StartedPromise = new Promise<void>((resolve) => {
+      attempt4Started = resolve
+    })
+    let webhookCallIndex = 0
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'cloudflare-dns.com')
+        return new Response(JSON.stringify({ Answer: [{ data: '93.184.216.34' }] }), { status: 200 })
+      webhookCallIndex += 1
+      if (webhookCallIndex === 1) {
+        attempt4Started()
+        return await new Promise<Response>((resolve) => {
+          resolveAttempt4Fetch = resolve
+        })
+      }
+      return new Response('accepted', { status: 200 })
+    }))
+
+    // Start attempt 4 and hold its HTTP response open
+    const attempt4Promise = postDelivery()
+    await attempt4StartedPromise
+    expect(state.currentAttemptCount).toBe(4)
+
+    // Attempt 5 arrives concurrently, claims attempt 5, gets 200 OK, and finalizes to 'success'
+    const attempt5Res = await postDelivery()
+    expect(attempt5Res.status).toBe(200)
+    expect(state.currentAttemptCount).toBe(5)
+    expect(state.deliveryRow?.status).toBe('success')
+
+    // Now older slow attempt 4 completes with 503
+    resolveAttempt4Fetch(new Response('service unavailable', { status: 503 }))
+    const attempt4Res = await attempt4Promise
+    expect(attempt4Res.status).toBe(200)
+
+    // Row MUST stay 'success', with ZERO retries queued and ZERO webhook disables
+    expect(state.deliveryRow?.status).toBe('success')
+    expect(state.queries.some(q => q.text.includes('pgmq.send'))).toBe(false)
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(false)
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).not.toContain('Scheduled webhook retry')
+    expect(loggedMessages).not.toContain('Scheduling webhook retry')
+    expect(loggedMessages).toContain('Webhook delivery attempt superseded before retry scheduling, skipping')
+  })
+
+  it('prevents an older in-flight attempt returning 410 Gone from disabling the webhook after a newer attempt succeeded', async () => {
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 3
+
+    let resolveAttempt4Fetch!: (response: Response) => void
+    let attempt4Started!: () => void
+    const attempt4StartedPromise = new Promise<void>((resolve) => {
+      attempt4Started = resolve
+    })
+    let webhookCallIndex = 0
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'cloudflare-dns.com')
+        return new Response(JSON.stringify({ Answer: [{ data: '93.184.216.34' }] }), { status: 200 })
+      webhookCallIndex += 1
+      if (webhookCallIndex === 1) {
+        attempt4Started()
+        return await new Promise<Response>((resolve) => {
+          resolveAttempt4Fetch = resolve
+        })
+      }
+      return new Response('accepted', { status: 200 })
+    }))
+
+    const attempt4Promise = postDelivery()
+    await attempt4StartedPromise
+
+    const attempt5Res = await postDelivery()
+    expect(attempt5Res.status).toBe(200)
+    expect(state.deliveryRow?.status).toBe('success')
+
+    resolveAttempt4Fetch(new Response('gone', { status: 410 }))
+    const attempt4Res = await attempt4Promise
+    expect(attempt4Res.status).toBe(200)
+
+    expect(state.deliveryRow?.status).toBe('success')
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(false)
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).not.toContain('Disabled webhook endpoint')
+    expect(loggedMessages).toContain('Webhook delivery attempt superseded before 410 disable, skipping')
+  })
+
+  it('retries post-HTTP DB persistence once on a transient PG error without re-sending outbound HTTP', async () => {
+    const fetchMock = stubOutboundFetch(410, 'gone')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 4
+    state.failFinalizeOnceError = new Error('Connection terminated unexpectedly')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    // Outbound webhook HTTP sent ONLY ONCE; DB retried on a fresh connection after ending the broken one
+    const webhookFetchCalls = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookFetchCalls).toHaveLength(1)
+    expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(true)
+    // Pre-HTTP (conn 1) + failed Post-HTTP (conn 2, closed via closeClientNow) + retry Post-HTTP (conn 3)
+    expect(state.getPgClientCalls).toHaveLength(3)
+    expect(state.closeClientNowCalls).toEqual([1, 2])
+    expect(state.closeClientCalls).toEqual([3])
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('reconciles a stranded exhausted pending delivery to failed on queue replay after a failed final write with ZERO extra outbound HTTP calls', async () => {
+    const fetchMock = stubOutboundFetch(410, 'gone')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.currentAttemptCount = 4
+    // Persistent DB failure so even the inline DB retry fails and the handler returns 500
+    state.failFinalizeError = new Error('Connection terminated unexpectedly')
+
+    const attempt5Res = await postDelivery()
+    expect(attempt5Res.status).toBe(500)
+    expect(state.currentAttemptCount).toBe(5)
+    expect(state.deliveryRow?.status).toBe('pending')
+
+    const webhookCallsAfterAttempt5 = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCallsAfterAttempt5).toHaveLength(1)
+
+    // DB recovers and pgmq replays the message (even if Hyperdrive cached stale attempt_count = 4!)
+    state.failFinalizeError = null
+    state.staleCachedAttemptCount = 4
+
+    const replayRes = await postDelivery()
+    expect(replayRes.status).toBe(200)
+
+    // Reconciled cleanly to 'failed' with completed_at set, ZERO extra outbound HTTP calls
+    expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
+    expect(state.deliveryRow?.next_retry_at).toBeNull()
+    const webhookCallsAfterReplay = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCallsAfterReplay).toHaveLength(1)
+    expect(state.openConns.size).toBe(0)
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).toContain('Reconciled stranded exhausted webhook delivery to failed, skipping outbound HTTP')
+  })
 })
 
 describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle', () => {
@@ -613,7 +818,7 @@ describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle'
         if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count'))
           return Promise.resolve({ rows: [{ attempt_count: 1 }] })
         if (text.includes('UPDATE public.webhook_deliveries') && text.includes('next_retry_at = $6::timestamptz'))
-          return Promise.resolve({ rows: [] })
+          return Promise.resolve({ rows: [{ id: DELIVERY_ID }] })
         return Promise.reject(new Error(`Unexpected SQL in real pg lifecycle test: ${text}`))
       })
       Object.assign(this, reyloClient)

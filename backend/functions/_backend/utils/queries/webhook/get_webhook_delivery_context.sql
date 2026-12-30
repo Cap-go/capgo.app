@@ -1,5 +1,6 @@
 SELECT
   d.status,
+  d.attempt_count,
   d.max_attempts,
   d.delivery_version AS delivery_delivery_version,
   w.id AS webhook_id,

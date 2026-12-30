@@ -705,26 +705,27 @@ export declare namespace finalizeDeletedVersionManifest {
 }
 
 export const finalizeWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.webhook_deliveries\nSET status = :status,\n    response_status = :responseStatus::nullable(int4),\n    response_body = :responseBody::nullable(text),\n    completed_at = :completedAt::timestamptz,\n    duration_ms = :durationMs,\n    next_retry_at = :nextRetryAt::nullable(timestamptz)\nWHERE id = :deliveryId\n",
-  params: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId"],
-  cardinality: "none",
-  text: "UPDATE public.webhook_deliveries\nSET status = $1,\n    response_status = $2::int4,\n    response_body = $3::text,\n    completed_at = $4::timestamptz,\n    duration_ms = $5,\n    next_retry_at = $6::timestamptz\nWHERE id = $7",
-  order: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId"],
-  marks: [[46,48],[72,74],[102,104],[131,133],[166,168],[190,192],[217,219]],
-  inputs: {"status":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"responseStatus":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"responseBody":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"completedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"durationMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"nextRetryAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
+  sql: "UPDATE public.webhook_deliveries\nSET status = :status,\n    response_status = :responseStatus::nullable(int4),\n    response_body = :responseBody::nullable(text),\n    completed_at = :completedAt::timestamptz,\n    duration_ms = :durationMs,\n    next_retry_at = :nextRetryAt::nullable(timestamptz)\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count = :attemptCount\nRETURNING id\n",
+  params: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId","attemptCount"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.webhook_deliveries\nSET status = $1,\n    response_status = $2::int4,\n    response_body = $3::text,\n    completed_at = $4::timestamptz,\n    duration_ms = $5,\n    next_retry_at = $6::timestamptz\nWHERE id = $7\n  AND status = 'pending'\n  AND attempt_count = $8\nRETURNING id",
+  order: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId","attemptCount"],
+  marks: [[46,48],[72,74],[102,104],[131,133],[166,168],[190,192],[217,219],[267,269]],
+  inputs: {"status":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"responseStatus":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"responseBody":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"completedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"durationMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"nextRetryAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
   valueChecks: { time: reylo.timeCheck },
   source: "backend/functions/_backend/utils/queries/webhook/finalize_webhook_delivery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<finalizeWebhookDelivery.Params, finalizeWebhookDelivery.Row, "none", "postgres", finalizeWebhookDelivery.QueryError> & QueryColumns<finalizeWebhookDelivery.Row> & {
+}) as Query<finalizeWebhookDelivery.Params, finalizeWebhookDelivery.Row, "maybeOne", "postgres", finalizeWebhookDelivery.QueryError> & QueryColumns<finalizeWebhookDelivery.Row> & {
   readonly source: string;
   readonly "~standard": finalizeWebhookDelivery.StandardQuery;
 };
 export declare namespace finalizeWebhookDelivery {
-  type Params = { status: string; responseStatus?: number | null; responseBody?: string | null; completedAt: string; durationMs?: number | null; nextRetryAt?: string | null; deliveryId: string };
-  type Row = never;
+  type Params = { status: string; responseStatus?: number | null; responseBody?: string | null; completedAt: string; durationMs?: number | null; nextRetryAt?: string | null; deliveryId: string; attemptCount: number };
+  type Row = { id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const findActiveApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1457,16 +1458,16 @@ export declare namespace getWebhookDeliveryById {
 }
 
 export const getWebhookDeliveryContext = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  d.status,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = :webhookId\nWHERE d.id = :deliveryId\nLIMIT 1\n",
+  sql: "SELECT\n  d.status,\n  d.attempt_count,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = :webhookId\nWHERE d.id = :deliveryId\nLIMIT 1\n",
   params: ["webhookId","deliveryId"],
   cardinality: "maybeOne",
-  text: "SELECT\n  d.status,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = $1\nWHERE d.id = $2\nLIMIT 1",
+  text: "SELECT\n  d.status,\n  d.attempt_count,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = $1\nWHERE d.id = $2\nLIMIT 1",
   order: ["webhookId","deliveryId"],
-  marks: [[477,479],[493,495]],
+  marks: [[496,498],[512,514]],
   inputs: {"webhookId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["status","text"],["max_attempts","int"],["delivery_delivery_version","text"],["webhook_id","text"],["webhook_org_id","text"],["webhook_name","text"],["webhook_url","text"],["webhook_secret","text"],["webhook_delivery_version","text"],["webhook_source","text"],["org_management_email","text"]],
+  columns: [["status","text"],["attempt_count","int"],["max_attempts","int"],["delivery_delivery_version","text"],["webhook_id","text"],["webhook_org_id","text"],["webhook_name","text"],["webhook_url","text"],["webhook_secret","text"],["webhook_delivery_version","text"],["webhook_source","text"],["org_management_email","text"]],
   readers: { int: reylo.readNumber },
-  row: (v) => ({ "status": v[0], "max_attempts": v[1], "delivery_delivery_version": v[2], "webhook_id": v[3], "webhook_org_id": v[4], "webhook_name": v[5], "webhook_url": v[6], "webhook_secret": v[7], "webhook_delivery_version": v[8], "webhook_source": v[9], "org_management_email": v[10] }),
+  row: (v) => ({ "status": v[0], "attempt_count": v[1], "max_attempts": v[2], "delivery_delivery_version": v[3], "webhook_id": v[4], "webhook_org_id": v[5], "webhook_name": v[6], "webhook_url": v[7], "webhook_secret": v[8], "webhook_delivery_version": v[9], "webhook_source": v[10], "org_management_email": v[11] }),
   outer: {"limit":true},
   source: "backend/functions/_backend/utils/queries/webhook/get_webhook_delivery_context.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -1478,6 +1479,7 @@ export declare namespace getWebhookDeliveryContext {
   type Params = { webhookId: string; deliveryId: string };
   type Row = {
     status: string;
+    attempt_count: number;
     max_attempts: number;
     /** Delivery format version used for this webhook attempt. */
     delivery_delivery_version: string;
@@ -1494,7 +1496,7 @@ export declare namespace getWebhookDeliveryContext {
     org_management_email: string | null;
   };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): string }, { readonly name: "max_attempts"; decode(value: string): number }, { readonly name: "delivery_delivery_version"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }, { readonly name: "webhook_org_id"; decode(value: string): string }, { readonly name: "webhook_name"; decode(value: string): string }, { readonly name: "webhook_url"; decode(value: string): string }, { readonly name: "webhook_secret"; decode(value: string): string }, { readonly name: "webhook_delivery_version"; decode(value: string): string }, { readonly name: "webhook_source"; decode(value: string): "console" | "mcp" }, { readonly name: "org_management_email"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): string }, { readonly name: "attempt_count"; decode(value: string): number }, { readonly name: "max_attempts"; decode(value: string): number }, { readonly name: "delivery_delivery_version"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }, { readonly name: "webhook_org_id"; decode(value: string): string }, { readonly name: "webhook_name"; decode(value: string): string }, { readonly name: "webhook_url"; decode(value: string): string }, { readonly name: "webhook_secret"; decode(value: string): string }, { readonly name: "webhook_delivery_version"; decode(value: string): string }, { readonly name: "webhook_source"; decode(value: string): "console" | "mcp" }, { readonly name: "org_management_email"; decode(value: string): string }] } }
 }
 
 export const getWebhookWithOrgEmail = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3235,6 +3237,29 @@ export declare namespace reconcileAndUpsertChannelDevice {
   type Row = { has_legacy_conflict: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_legacy_conflict"; decode(value: string): boolean }] } }
+}
+
+export const reconcileStrandedWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.webhook_deliveries\nSET status = 'failed',\n    completed_at = now(),\n    next_retry_at = NULL\nWHERE id = :deliveryId\n  AND status = 'pending'\n  AND attempt_count >= :effectiveMaxAttempts\nRETURNING id\n",
+  params: ["deliveryId","effectiveMaxAttempts"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.webhook_deliveries\nSET status = 'failed',\n    completed_at = now(),\n    next_retry_at = NULL\nWHERE id = $1\n  AND status = 'pending'\n  AND attempt_count >= $2\nRETURNING id",
+  order: ["deliveryId","effectiveMaxAttempts"],
+  marks: [[118,120],[169,171]],
+  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"effectiveMaxAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/utils/queries/webhook/reconcile_stranded_webhook_delivery.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<reconcileStrandedWebhookDelivery.Params, reconcileStrandedWebhookDelivery.Row, "maybeOne", "postgres", reconcileStrandedWebhookDelivery.QueryError> & QueryColumns<reconcileStrandedWebhookDelivery.Row> & {
+  readonly source: string;
+  readonly "~standard": reconcileStrandedWebhookDelivery.StandardQuery;
+};
+export declare namespace reconcileStrandedWebhookDelivery {
+  type Params = { deliveryId: string; effectiveMaxAttempts: number };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const recordAppCicdDeploy = /*#__PURE__*/ reylo.definePostgresQuery({

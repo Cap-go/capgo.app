@@ -6,3 +6,6 @@ SET status = :status,
     duration_ms = :durationMs,
     next_retry_at = :nextRetryAt::nullable(timestamptz)
 WHERE id = :deliveryId
+  AND status = 'pending'
+  AND attempt_count = :attemptCount
+RETURNING id

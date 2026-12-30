@@ -125,7 +125,7 @@ function resetMocks() {
     body: 'ok',
     duration: 10,
   })
-  mockCompleteWebhookDelivery.mockResolvedValue(undefined)
+  mockCompleteWebhookDelivery.mockResolvedValue('applied')
   mockSendNotifOrg.mockResolvedValue(true)
 }
 
