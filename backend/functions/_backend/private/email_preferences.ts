@@ -3,11 +3,10 @@ import type { Json } from '../utils/supabase.types.ts'
 import { z } from 'zod'
 import { getBentoSubscriberEmailByUuid, isBentoConfigured, unsubscribeBento } from '../utils/bento.ts'
 import { bentoVisitorIdRateLimitKey, isBentoVisitorId, normalizeBentoVisitorId } from '../utils/bento_visitor_id.ts'
-import { CacheHelper } from '../utils/cache.ts'
 import { verifyCaptchaToken } from '../utils/captcha.ts'
 import { BRES, createHono, parseBody, simpleErrorWithStatus, simpleRateLimit, useCors } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { getClientIP } from '../utils/rate_limit.ts'
+import { getClientIP, incrementFixedWindowLimit } from '../utils/rate_limit.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { usersRef } from '../utils/shared_queries/identity.generated.ts'
@@ -60,6 +59,7 @@ const uuidQuerySchema = z.object({
 
 const RATE_LIMIT_PATH = '/rate-limit/email-preferences'
 const RATE_LIMIT_EMAIL_PATH = '/rate-limit/email-preferences-email'
+const RATE_LIMIT_LOOKUP_EMAIL_PATH = '/rate-limit/email-preferences-lookup-email'
 const RATE_LIMIT_TTL_SECONDS = 60 * 15
 const RATE_LIMIT_MAX_PER_IP = 20
 const RATE_LIMIT_MAX_PER_EMAIL = 10
@@ -154,32 +154,19 @@ async function hashRateLimitKey(value: string) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-interface EmailPreferencesRateLimitData {
-  count: number
-  resetAt?: number
-}
-
 async function bumpRateLimit(
   c: Parameters<typeof getClientIP>[0],
   path: string,
   keyParams: Record<string, string>,
   max: number,
 ) {
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(path, keyParams)
-  const existing = await cacheHelper.matchJson<EmailPreferencesRateLimitData>(cacheKey)
-  const now = Date.now()
-  const windowOpen = typeof existing?.resetAt === 'number' && existing.resetAt > now
-
-  // Fixed window: once the limit is reached for this window, reject without rewriting or extending TTL.
-  if (windowOpen && existing.count >= max)
-    return true
-
-  const resetAt = windowOpen ? existing.resetAt! : now + RATE_LIMIT_TTL_SECONDS * 1000
-  const count = (windowOpen ? existing.count : 0) + 1
-  const ttlSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
-  await cacheHelper.putJson(cacheKey, { count, resetAt } satisfies EmailPreferencesRateLimitData, ttlSeconds)
-  return false
+  const { alreadyLimited } = await incrementFixedWindowLimit(c, {
+    path,
+    params: keyParams,
+    limit: max,
+    windowSeconds: RATE_LIMIT_TTL_SECONDS,
+  })
+  return alreadyLimited
 }
 
 async function isEmailPreferencesIpRateLimited(
@@ -194,18 +181,19 @@ async function isEmailPreferencesIpRateLimited(
 async function isEmailPreferencesTargetRateLimited(
   c: Parameters<typeof getClientIP>[0],
   target: string,
+  path: string = RATE_LIMIT_EMAIL_PATH,
 ): Promise<boolean> {
   const emailKey = await hashRateLimitKey(target)
-  return await bumpRateLimit(c, RATE_LIMIT_EMAIL_PATH, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
+  return await bumpRateLimit(c, path, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
 }
 
-async function isEmailPreferencesRateLimited(
+async function isEmailPreferencesLookupRateLimited(
   c: Parameters<typeof getClientIP>[0],
   target: string,
 ): Promise<boolean> {
   if (await isEmailPreferencesIpRateLimited(c))
     return true
-  return await isEmailPreferencesTargetRateLimited(c, target)
+  return await isEmailPreferencesTargetRateLimited(c, target, RATE_LIMIT_LOOKUP_EMAIL_PATH)
 }
 
 async function resolvePreferenceEmail(
@@ -238,7 +226,7 @@ app.get('/', async (c) => {
     return simpleErrorWithStatus(c, 400, 'invalid_payload', 'Invalid email preferences payload')
   }
 
-  if (await isEmailPreferencesRateLimited(c, bentoVisitorIdRateLimitKey(parsed.data.uuid)))
+  if (await isEmailPreferencesLookupRateLimited(c, bentoVisitorIdRateLimitKey(parsed.data.uuid)))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const email = await getBentoSubscriberEmailByUuid(c, parsed.data.uuid)

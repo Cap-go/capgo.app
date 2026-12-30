@@ -1,11 +1,10 @@
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
-import { CacheHelper } from '../../utils/cache.ts'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { isTransientDatabaseError } from '../../utils/pg_errors.ts'
-import { getClientIP } from '../../utils/rate_limit.ts'
+import { getClientIP, incrementFixedWindowLimit } from '../../utils/rate_limit.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { version } from '../../utils/version.ts'
 import { checkDomainSso } from '../auth_queries.generated.ts'
@@ -17,31 +16,18 @@ const RATE_LIMIT_WINDOW_SECONDS = 60
 const RATE_LIMIT_MAX_REQUESTS = 60
 const RATE_LIMIT_CACHE_PATH = '/.sso-check-domain-rate'
 
-interface RateLimitCounter {
-  count: number
-  resetAt: number
-}
-
 async function checkDomainRateLimit(c: Context): Promise<boolean> {
   const ip = getClientIP(c)
-
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(RATE_LIMIT_CACHE_PATH, { ip })
-  const existing = await cacheHelper.matchJson<RateLimitCounter>(cacheKey)
-
-  const now = Date.now()
-  const inWindow = Boolean(existing && existing.resetAt > now)
-  // Fixed window: once over the limit, reject without rewriting the cache entry.
-  if (inWindow && existing!.count >= RATE_LIMIT_MAX_REQUESTS) {
-    cloudlog({ requestId: c.get('requestId'), message: 'check-domain rate limited', ip, count: existing!.count })
+  const result = await incrementFixedWindowLimit(c, {
+    path: RATE_LIMIT_CACHE_PATH,
+    params: { ip },
+    limit: RATE_LIMIT_MAX_REQUESTS,
+    windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
+  })
+  if (result.alreadyLimited) {
+    cloudlog({ requestId: c.get('requestId'), message: 'check-domain rate limited', ip, count: result.count })
     return true
   }
-
-  const count = inWindow ? existing!.count + 1 : 1
-  const resetAt = inWindow ? existing!.resetAt : now + RATE_LIMIT_WINDOW_SECONDS * 1000
-
-  await cacheHelper.putJson(cacheKey, { count, resetAt } satisfies RateLimitCounter, Math.max(1, Math.ceil((resetAt - now) / 1000)))
-
   return false
 }
 
