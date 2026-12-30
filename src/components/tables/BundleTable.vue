@@ -524,6 +524,8 @@ async function prepareBulkUnlink(appId: string, selection: Element[], selectionC
   }
   catch (error) {
     console.error('Error checking channels:', error)
+    if (!selectionChanged())
+      toast.error(t('error-checking-channels'))
     return null
   }
   if (selectionChanged())
@@ -588,8 +590,11 @@ async function massDelete() {
     return
   }
 
-  if (selectionChanged())
+  if (selectionChanged()) {
+    if (unlink.length)
+      toast.error(t('cannot-delete-bundles'), { description: t('channels-unlinked-successfully') })
     return
+  }
   const selectedIds = selection.map(bundle => bundle.id)
   const { data: deletedRows, error: delAppError } = await (didCancelRes === 'normal'
     ? capgo

@@ -4,6 +4,7 @@ import type { ConsoleQueryRequest, QueryCatalog } from '../backend/functions/_ba
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
 import { compileConsoleQuery } from '../backend/functions/_backend/private/console_query_sql'
 import messages from '../messages/en.json'
 import BundleTable from '../src/components/tables/BundleTable.vue'
@@ -34,6 +35,7 @@ function requests(): ConsoleQueryRequest[] {
 let app: App | undefined
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.mocked(toast.error).mockClear()
   vi.stubEnv('VITE_API_HOST', 'https://api.example.test')
   vi.stubGlobal('fetch', fetchMock.mockReset())
   openDialog.mockReset().mockImplementation(dialog => dialog.buttons.find((button: { text: string }) => [messages.normal, messages['unlink-channels']].includes(button.text))?.handler())
@@ -168,6 +170,7 @@ describe('BundleTable mass delete', () => {
     await run()
     expect(requests().map(q => q.name)).toEqual(['channels'])
     expect(checkPermissionsBatch).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith(messages['error-checking-channels'])
   })
 
   it('stops after the read retry budget is exhausted', async () => {
@@ -177,6 +180,33 @@ describe('BundleTable mass delete', () => {
     await run()
     expect(requests().map(q => q.name)).toEqual(['channels', 'channels', 'channels'])
     expect(checkPermissionsBatch).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(messages['error-checking-channels'])
+  })
+
+  it('ignores a failed channel read for a selection that has since changed', async () => {
+    const run = await mountTable()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchMock.mockImplementationOnce(async () => {
+      clearSelection()
+      return new Response(null, { status: 403 })
+    })
+    await run()
+    expect(requests().map(q => q.name)).toEqual(['channels'])
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('reports the completed unlink without deleting bundles when the selection changes during the write', async () => {
+    const run = await mountTable()
+    fetchMock.mockResolvedValueOnce(response([shared])).mockImplementation(async () => {
+      clearSelection()
+      return response([{ id: shared.id }])
+    })
+    await run()
+    expect(requests().map(q => q.name)).toEqual(['channels', 'channels', 'channels'])
+    expect(requests().slice(1).map(q => q.operations[0].method)).toEqual(['update', 'update'])
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(messages['cannot-delete-bundles'], {
+      description: messages['channels-unlinked-successfully'],
+    })
   })
 
   it('checks both references and stops on a failed permission check', async () => {
