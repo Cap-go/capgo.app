@@ -8,6 +8,7 @@
 const JWKS_PATH = '/.well-known/jwks.json'
 const JWKS_TTL_SECONDS = 600
 const JWKS_TTL_MS = JWKS_TTL_SECONDS * 1000
+const IN_FLIGHT_MAX_AGE_MS = 15_000
 const JWKS_CACHE_CONTROL = `public, max-age=${JWKS_TTL_SECONDS}`
 const DEFAULT_CONTENT_TYPE = 'application/json'
 const JSON_CONTENT_TYPE = /^application\/(?:[\w.+-]+\+)?json(?:\s*;\s*charset=[\w-]+)?$/i
@@ -20,12 +21,18 @@ interface CachedJwksEntry {
   expiresAt: number
 }
 
+interface InFlightEntry {
+  promise: Promise<JwksLoadResult>
+  expiresAt: number
+  settled: boolean
+}
+
 type JwksLoadResult =
   | { cached: true, entry: CachedJwksEntry }
   | { cached: false, status: number, statusText: string, body: string, headers: [string, string][] }
 
 const isolateCache = new Map<string, CachedJwksEntry>()
-const inFlight = new Map<string, Promise<JwksLoadResult>>()
+const inFlight = new Map<string, InFlightEntry>()
 
 function defaultCache(): Cache | undefined {
   return (globalThis.caches as (CacheStorage & { default?: Cache }) | undefined)?.default
@@ -41,9 +48,10 @@ function isValidJwksBody(body: string): boolean {
     return false
   try {
     const parsed: unknown = JSON.parse(body)
-    return typeof parsed === 'object'
-      && parsed !== null
-      && Array.isArray((parsed as { keys?: unknown }).keys)
+    if (typeof parsed !== 'object' || parsed === null)
+      return false
+    const { keys } = parsed as { keys?: unknown }
+    return Array.isArray(keys) && keys.length > 0
   }
   catch {
     return false
@@ -151,6 +159,43 @@ export function jwksCacheKey(request: Request, versionId: string | undefined): R
   return new Request(`https://gotrue.internal${JWKS_PATH}?version=${encodeURIComponent(versionId)}`)
 }
 
+function joinOrStartInFlight(
+  cacheKey: string,
+  key: Request,
+  ctx: ExecutionContext,
+  origin: () => Promise<Response>,
+): { entry: InFlightEntry, isLeader: boolean } {
+  const now = Date.now()
+  const existing = inFlight.get(cacheKey)
+  if (existing) {
+    if (now < existing.expiresAt)
+      return { entry: existing, isLeader: false }
+    inFlight.delete(cacheKey)
+  }
+
+  const entry: InFlightEntry = {
+    promise: loadJwks(cacheKey, key, ctx, origin).then(
+      (result) => {
+        entry.settled = true
+        if (inFlight.get(cacheKey) === entry)
+          inFlight.delete(cacheKey)
+        return result
+      },
+      (error) => {
+        entry.settled = true
+        if (inFlight.get(cacheKey) === entry)
+          inFlight.delete(cacheKey)
+        throw error
+      },
+    ),
+    expiresAt: now + IN_FLIGHT_MAX_AGE_MS,
+    settled: false,
+  }
+  inFlight.set(cacheKey, entry)
+  ctx.waitUntil(entry.promise.catch(() => {}))
+  return { entry, isLeader: true }
+}
+
 export async function cachedJwks(key: Request, ctx: ExecutionContext, origin: () => Promise<Response>): Promise<Response> {
   const cacheKey = key.url
   const hit = readIsolateCache(cacheKey, Date.now())
@@ -159,17 +204,28 @@ export async function cachedJwks(key: Request, ctx: ExecutionContext, origin: ()
 
   // Share only plain resolved data across concurrent callers (never Response or
   // ReadableStream objects) so workerd never raises cross-request I/O errors.
-  let pending = inFlight.get(cacheKey)
-  if (!pending) {
-    const leader = loadJwks(cacheKey, key, ctx, origin).finally(() => {
-      if (inFlight.get(cacheKey) === leader)
-        inFlight.delete(cacheKey)
-    })
-    inFlight.set(cacheKey, leader)
-    ctx.waitUntil(leader.catch(() => {}))
-    pending = leader
+  const { entry, isLeader } = joinOrStartInFlight(cacheKey, key, ctx, origin)
+
+  let result: JwksLoadResult
+  try {
+    result = await entry.promise
+  }
+  catch (error) {
+    // Only recover when a follower awaited a leader whose context was cancelled
+    // before settling; real origin errors set entry.settled and must not fan out.
+    if (isLeader || entry.settled)
+      throw error
+
+    if (inFlight.get(cacheKey) === entry)
+      inFlight.delete(cacheKey)
+
+    const retryHit = readIsolateCache(cacheKey, Date.now())
+    if (retryHit)
+      return buildCachedResponse(retryHit)
+
+    const retry = joinOrStartInFlight(cacheKey, key, ctx, origin)
+    result = await retry.entry.promise
   }
 
-  const result = await pending
   return result.cached ? buildCachedResponse(result.entry) : buildUncachedResponse(result)
 }

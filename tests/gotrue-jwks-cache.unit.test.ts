@@ -205,13 +205,64 @@ describe('cachedJwks', () => {
     expect(failingOrigin).toHaveBeenCalledTimes(2)
   })
 
-  it('never caches non-200 or invalid JSON JWKS responses and recovers on the next call', async () => {
+  it('evicts an in-flight entry once it exceeds IN_FLIGHT_MAX_AGE_MS (15s) and lets newer callers recover', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-30T00:00:00.000Z'))
+    vi.stubGlobal('caches', { default: noopCache() })
+
+    const key = jwksCacheKey(new Request(JWKS_URL), 'v-stale-inflight')!
+    let resolveStaleLeader!: (res: Response) => void
+    const origin = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolveFn) => {
+        resolveStaleLeader = resolveFn
+      }))
+      .mockImplementationOnce(async () => new Response(JWKS_BODY_V2, { headers: { 'content-type': 'application/json' } }))
+
+    const leaderCtx = executionContext()
+    const staleLeader = cachedJwks(key, leaderCtx.ctx, origin)
+    // Flush microtasks (cache.match -> origin) without advancing fake timers.
+    for (let i = 0; i < 4; i++)
+      await Promise.resolve()
+    expect(origin).toHaveBeenCalledTimes(1)
+
+    // Before 15s, a follower still coalesces onto the existing in-flight load.
+    vi.advanceTimersByTime(14_999)
+    const earlyFollowerCtx = executionContext()
+    const earlyFollower = cachedJwks(key, earlyFollowerCtx.ctx, origin)
+    for (let i = 0; i < 4; i++)
+      await Promise.resolve()
+    expect(origin).toHaveBeenCalledTimes(1)
+
+    // At 15s, the stale in-flight entry is evicted immediately before joining.
+    vi.advanceTimersByTime(1)
+    const freshCtx = executionContext()
+    const fresh = await cachedJwks(key, freshCtx.ctx, origin)
+    await Promise.all(freshCtx.pending)
+    expect(origin).toHaveBeenCalledTimes(2)
+    expect(fresh.status).toBe(200)
+    expect(await fresh.text()).toBe(JWKS_BODY_V2)
+
+    // Settle the old abandoned leader and ensure no unhandled rejection occurs.
+    resolveStaleLeader(new Response('stale', { status: 503 }))
+    const [staleRes, earlyRes] = await Promise.all([staleLeader, earlyFollower])
+    await Promise.all([...leaderCtx.pending, ...earlyFollowerCtx.pending])
+    expect(staleRes.status).toBe(503)
+    expect(earlyRes.status).toBe(503)
+
+    // Subsequent hits are served from the fresh L1 cache with 0 extra origin calls.
+    const cachedHit = await cachedJwks(key, executionContext().ctx, origin)
+    expect(await cachedHit.text()).toBe(JWKS_BODY_V2)
+    expect(origin).toHaveBeenCalledTimes(2)
+  })
+
+  it('never caches non-200, invalid JSON, or empty-keyset JWKS responses and recovers on the next call', async () => {
     const badResponses = [
       () => new Response('down', { status: 503, headers: { 'content-type': 'text/plain' } }),
       () => new Response(null, { status: 204 }),
       () => new Response('not-json', { status: 200, headers: { 'content-type': 'text/html' } }),
       () => new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } }),
       () => new Response('{"keys":"bad"}', { status: 200, headers: { 'content-type': 'application/json' } }),
+      () => new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } }),
     ]
 
     for (const [index, makeBad] of badResponses.entries()) {
@@ -235,6 +286,19 @@ describe('cachedJwks', () => {
       expect(origin).toHaveBeenCalledTimes(2)
       cache.put.mockClear()
     }
+
+    // An empty keyset already sitting in L2 caches.default is ignored and refetched from origin.
+    const l2Key = jwksCacheKey(new Request(JWKS_URL), 'bad-l2-empty-keys')!
+    cache.entries.set(l2Key.url, new Response('{"keys":[]}', {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=600' },
+    }))
+    const l2Origin = vi.fn(async () => new Response(JWKS_BODY, { headers: { 'content-type': 'application/json' } }))
+    const l2Ctx = executionContext()
+    const l2Res = await cachedJwks(l2Key, l2Ctx.ctx, l2Origin)
+    await Promise.all(l2Ctx.pending)
+    expect(l2Origin).toHaveBeenCalledTimes(1)
+    expect(await l2Res.text()).toBe(JWKS_BODY)
   })
 
   it('sanitizes headers before caching in L1 and L2 caches.default', async () => {
@@ -333,6 +397,9 @@ describe('cachedJwks in real workerd (Miniflare)', () => {
               if (mode === 'invalidJson') {
                 return new Response('<html>bad gateway</html>', { status: 200, headers: { 'content-type': 'text/html' } })
               }
+              if (mode === 'emptyKeys') {
+                return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+              }
               const version = url.searchParams.get('version') ?? 'v1'
               return new Response(JSON.stringify({ keys: [{ kid: 'kid-' + version, kty: 'EC' }] }), {
                 status: 200,
@@ -362,7 +429,10 @@ describe('cachedJwks in real workerd (Miniflare)', () => {
                 return env.GOTRUE.get(id).fetch(request)
               }
               const key = jwksCacheKey(request, version)
-              return key ? cachedJwks(key, ctx, toGoTrue) : toGoTrue()
+              const effectiveCtx = url.searchParams.get('dropWaitUntil') === '1'
+                ? { waitUntil() {}, passThroughOnException() {} }
+                : ctx
+              return key ? cachedJwks(key, effectiveCtx, toGoTrue) : toGoTrue()
             },
           }
         `,
@@ -383,26 +453,68 @@ describe('cachedJwks in real workerd (Miniflare)', () => {
     if (!output)
       throw new Error('esbuild produced no output for workerd jwks test')
 
+    const callerModule = `
+      export default {
+        async fetch(request, env) {
+          const url = new URL(request.url)
+          const target = url.searchParams.get('target')
+          const abortAfterMs = Number(url.searchParams.get('abortAfterMs') ?? '0')
+          if (!target)
+            return new Response('missing target', { status: 400 })
+          if (abortAfterMs > 0) {
+            const controller = new AbortController()
+            const timer = setTimeout(() => controller.abort(), abortAfterMs)
+            try {
+              return await env.GOTRUE_WORKER.fetch(target, { signal: controller.signal })
+            }
+            catch (err) {
+              return Response.json({ aborted: true, message: String(err) }, { status: 499 })
+            }
+            finally {
+              clearTimeout(timer)
+            }
+          }
+          return env.GOTRUE_WORKER.fetch(target)
+        },
+      }
+    `
+
     mf = new Miniflare({
-      workers: [{
-        config: {
-          name: 'gotrue-jwks-test',
-          compatibilityDate: COMPATIBILITY_DATE,
-          compatibilityFlags: ['nodejs_compat'],
-          manifest: {
-            mainModule: 'worker.mjs',
-            modules: { 'worker.mjs': { type: 'esm', contents: output.text } },
+      workers: [
+        {
+          config: {
+            name: 'gotrue-jwks-test',
+            compatibilityDate: COMPATIBILITY_DATE,
+            compatibilityFlags: ['nodejs_compat'],
+            manifest: {
+              mainModule: 'worker.mjs',
+              modules: { 'worker.mjs': { type: 'esm', contents: output.text } },
+            },
+            exports: {
+              FakeGoTrue: { type: 'durable-object', storage: 'sqlite' },
+            },
+            env: {
+              GOTRUE: { type: 'durable-object', worker: 'gotrue-jwks-test', exportName: 'FakeGoTrue' },
+            },
           },
-          exports: {
-            FakeGoTrue: { type: 'durable-object', storage: 'sqlite' },
-          },
-          env: {
-            GOTRUE: { type: 'durable-object', worker: 'gotrue-jwks-test', exportName: 'FakeGoTrue' },
+          // Match zoneless production where caches.default no-ops.
+          dev: { cacheAPI: false },
+        },
+        {
+          config: {
+            name: 'gotrue-jwks-caller',
+            compatibilityDate: COMPATIBILITY_DATE,
+            compatibilityFlags: ['nodejs_compat'],
+            manifest: {
+              mainModule: 'caller.mjs',
+              modules: { 'caller.mjs': { type: 'esm', contents: callerModule } },
+            },
+            env: {
+              GOTRUE_WORKER: { type: 'worker', worker: 'gotrue-jwks-test' },
+            },
           },
         },
-        // Match zoneless production where caches.default no-ops.
-        dev: { cacheAPI: false },
-      }],
+      ],
     })
     await mf.ready
   })
@@ -448,7 +560,7 @@ describe('cachedJwks in real workerd (Miniflare)', () => {
     expect(await doCallCount()).toBe(2)
   })
 
-  it('never caches 503 or invalid JSON in workerd and recovers cleanly', async () => {
+  it('never caches 503, invalid JSON, or empty keys in workerd and recovers cleanly', async () => {
     await mf.dispatchFetch('http://gotrue.test/__reset')
 
     const errResponses = await Promise.all(
@@ -465,15 +577,72 @@ describe('cachedJwks in real workerd (Miniflare)', () => {
     expect(await badJson.text()).toBe('<html>bad gateway</html>')
     expect(await doCallCount()).toBe(2)
 
+    const emptyKeys = await mf.dispatchFetch('http://gotrue.test/.well-known/jwks.json?version=w-err&mode=emptyKeys&delay=5')
+    expect(emptyKeys.status).toBe(200)
+    expect(await emptyKeys.json()).toEqual({ keys: [] })
+    expect(await doCallCount()).toBe(3)
+
     const recovered = await mf.dispatchFetch('http://gotrue.test/.well-known/jwks.json?version=w-err&mode=ok&delay=5')
     expect(recovered.status).toBe(200)
     expect(await recovered.json()).toEqual({ keys: [{ kid: 'kid-w-err', kty: 'EC' }] })
-    expect(await doCallCount()).toBe(3)
+    expect(await doCallCount()).toBe(4)
 
     // Now cached in isolate memory.
     const cachedHit = await mf.dispatchFetch('http://gotrue.test/.well-known/jwks.json?version=w-err&mode=error503&delay=5')
     expect(cachedHit.status).toBe(200)
     expect(await cachedHit.json()).toEqual({ keys: [{ kid: 'kid-w-err', kty: 'EC' }] })
-    expect(await doCallCount()).toBe(3)
+    expect(await doCallCount()).toBe(4)
+  })
+
+  it('recovers concurrent followers and subsequent requests when a leader request context ends in workerd', async () => {
+    const caller = await mf.getWorker('gotrue-jwks-caller')
+
+    // 1. Concurrent followers waiting on a leader whose request context is destroyed mid-flight.
+    await mf.dispatchFetch('http://gotrue.test/__reset')
+    const leaderTarget = encodeURIComponent('http://gotrue.test/.well-known/jwks.json?version=w-cancel-concurrent&delay=300&dropWaitUntil=1')
+    const abortedLeader = caller.fetch(`http://caller.test/?target=${leaderTarget}&abortAfterMs=40`)
+
+    // Wait briefly so the leader has entered inFlight and reached the DO.
+    await new Promise(resolveFn => setTimeout(resolveFn, 15))
+    expect(await doCallCount()).toBe(1)
+
+    const followerTarget = encodeURIComponent('http://gotrue.test/.well-known/jwks.json?version=w-cancel-concurrent&delay=20')
+    const followers = await Promise.all(
+      Array.from({ length: 4 }, (_, i) => caller.fetch(`http://caller.test/?target=${followerTarget}&i=${i}`)),
+    )
+    const leaderRes = await abortedLeader
+    expect(leaderRes.status).toBe(499)
+
+    for (const res of followers) {
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ keys: [{ kid: 'kid-w-cancel-concurrent', kty: 'EC' }] })
+    }
+    // 1 aborted leader + 1 deduplicated retry shared by all 4 followers.
+    expect(await doCallCount()).toBe(2)
+
+    // Subsequent hit is served from L1 isolate cache.
+    const warmHit = await mf.dispatchFetch('http://gotrue.test/.well-known/jwks.json?version=w-cancel-concurrent&delay=20')
+    expect(warmHit.status).toBe(200)
+    expect(await warmHit.json()).toEqual({ keys: [{ kid: 'kid-w-cancel-concurrent', kty: 'EC' }] })
+    expect(await doCallCount()).toBe(2)
+
+    // 2. Subsequent request arriving AFTER a leader's context already ended (no concurrent followers).
+    await mf.dispatchFetch('http://gotrue.test/__reset')
+    const seqLeaderTarget = encodeURIComponent('http://gotrue.test/.well-known/jwks.json?version=w-cancel-seq&delay=300&dropWaitUntil=1')
+    const seqLeaderRes = await caller.fetch(`http://caller.test/?target=${seqLeaderTarget}&abortAfterMs=30`)
+    expect(seqLeaderRes.status).toBe(499)
+    expect(await doCallCount()).toBe(1)
+
+    await new Promise(resolveFn => setTimeout(resolveFn, 40))
+
+    const recovered = await mf.dispatchFetch('http://gotrue.test/.well-known/jwks.json?version=w-cancel-seq&delay=10')
+    expect(recovered.status).toBe(200)
+    expect(await recovered.json()).toEqual({ keys: [{ kid: 'kid-w-cancel-seq', kty: 'EC' }] })
+    expect(await doCallCount()).toBe(2)
+
+    const seqWarmHit = await mf.dispatchFetch('http://gotrue.test/.well-known/jwks.json?version=w-cancel-seq&delay=10')
+    expect(seqWarmHit.status).toBe(200)
+    expect(await seqWarmHit.json()).toEqual({ keys: [{ kid: 'kid-w-cancel-seq', kty: 'EC' }] })
+    expect(await doCallCount()).toBe(2)
   })
 })
