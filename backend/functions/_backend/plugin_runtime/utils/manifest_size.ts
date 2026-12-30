@@ -148,13 +148,20 @@ export function buildManifestDownloadSizeResult(
     sizesByHash.set(row.file_hash, Math.max(sizesByHash.get(row.file_hash) ?? 0, size))
   }
 
+  return assembleManifestDownloadSize(files, file => file.version_id
+    ? sizesByVersionAndHash.get(`${file.version_id}:${file.file_hash}`) ?? sizesByHash.get(file.file_hash)
+    : sizesByHash.get(file.file_hash))
+}
+
+function assembleManifestDownloadSize(
+  files: NormalizedManifestSizeFile[],
+  getSize: (file: NormalizedManifestSizeFile) => number | undefined,
+): ManifestDownloadSizeResult {
   let totalSize = 0
   let knownFiles = 0
   let unknownFiles = 0
   const resultFiles = files.map((file): ManifestSizeResultFile => {
-    const size = file.version_id
-      ? sizesByVersionAndHash.get(`${file.version_id}:${file.file_hash}`) ?? sizesByHash.get(file.file_hash)
-      : sizesByHash.get(file.file_hash)
+    const size = getSize(file)
 
     if (typeof size === 'number' && size > 0) {
       totalSize += size
@@ -527,15 +534,21 @@ async function computeManifestDownloadSize(
 
   const rows: ManifestSizeRow[] = []
   const missingVersionIds: number[] = []
-  scopedVersionIds.forEach((id, index) => {
+  for (const [index, id] of scopedVersionIds.entries()) {
     const sizes = cachedSizes[index]
     if (!isCompleteCachedSizeMap(sizes)) {
       missingVersionIds.push(id)
-      return
+      continue
+    }
+    // A single scoped hit already has the index we need. Mixed requests
+    // still merge rows so unscoped files retain their cross-version fallback.
+    if (files.every(file => file.version_id === id)) {
+      return assembleManifestDownloadSize(files, file =>
+        Object.hasOwn(sizes, file.file_hash) ? sizes[file.file_hash] : undefined)
     }
     for (const [fileHash, fileSize] of Object.entries(sizes))
       rows.push({ file_hash: fileHash, version_id: id, file_size: fileSize })
-  })
+  }
 
   const queries: ManifestSizeQuery[] = []
   if (missingVersionIds.length > 0)
