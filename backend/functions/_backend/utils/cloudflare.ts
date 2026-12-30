@@ -725,6 +725,23 @@ async function throwCfaHttpError(response: Response, requestId: string | undefin
   throw new CloudflareAnalyticsHttpError(response.status, errorPreview, retryAfterSeconds)
 }
 
+// Only the delivery pool opts in. A concurrent network failure still needs
+// logging, even if another day has already aborted the shared signal.
+export class DeliverySiblingCancelled extends DOMException {
+  constructor() {
+    super('Another update delivery day failed', 'AbortError')
+  }
+}
+
+function isDeliverySiblingCancellation(error: unknown, signal?: AbortSignal) {
+  // workerd fetch reconstructs the DOMException, while retry waits reject
+  // with the original signal reason.
+  return signal?.reason instanceof DeliverySiblingCancelled
+    && error instanceof DOMException
+    && error.name === signal.reason.name
+    && error.message === signal.reason.message
+}
+
 function throwCfaQueryError(e: unknown, requestId: string | undefined): never {
   cloudlogErr({ requestId, message: 'runQueryToCFA error', error: serializeError(e) })
   if (e instanceof CloudflareAnalyticsHttpError || (e instanceof Error && e.message.startsWith('runQueryToCFA HTTP ')))
@@ -798,6 +815,8 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
     throw new Error('runQueryToCFA exhausted retry loop unexpectedly')
   }
   catch (e) {
+    if (isDeliverySiblingCancellation(e, signal))
+      throw e
     throwCfaQueryError(e, requestId)
   }
 }
@@ -2308,7 +2327,8 @@ export async function readUpdateDeliveryTimingEventsCF(
     })
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading update delivery timing events', error: serializeError(e), query })
+    if (!isDeliverySiblingCancellation(e, signal))
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading update delivery timing events', error: serializeError(e), query })
     throw e
   }
 }

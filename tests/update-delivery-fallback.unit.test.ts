@@ -52,7 +52,7 @@ describe('update delivery fallback', () => {
         case 2: return slow.promise // Simulate a fetch that takes time to settle on abort.
         case 3: return failure.promise
         default: return new Promise<Response>((_, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
         })
       }
     })
@@ -67,7 +67,11 @@ describe('update delivery fallback', () => {
     expect(signals.every(signal => signal.aborted)).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
     expect(pg.getPgClient).not.toHaveBeenCalled()
-    slow.reject(new Error('delayed cancellation'))
+    // workerd reconstructs the abort reason as a plain DOMException.
+    const reason = signals[1]!.reason
+    expect(reason).toBeInstanceOf(DOMException)
+    expect(reason.name).toBe('AbortError')
+    slow.reject(new DOMException(reason.message, reason.name))
 
     const response = await result
     expect(fetch).toHaveBeenCalledTimes(4)
@@ -80,10 +84,57 @@ describe('update delivery fallback', () => {
     expect(CacheHelper.prototype.putJson).toHaveBeenCalledExactlyOnceWith(expect.anything(), response, 300)
     const errors = vi.mocked(logging.cloudlogErr).mock.calls.map(([entry]) => entry)
     const root = expect.objectContaining({ message: 'runQueryToCFA HTTP 503: unavailable' })
+    for (const message of ['runQueryToCFA error', 'Error reading update delivery timing events']) {
+      expect(errors.filter(e => e.message === message)).toEqual([
+        expect.objectContaining({ error: root }),
+      ])
+    }
     expect(errors.filter(e => e.message === 'update_delivery_stats CF chunk failed')).toEqual([
       expect.objectContaining({ chunk_start: '2026-07-03T00:00:00.000Z', error: root }),
     ])
     expect(errors).toContainEqual(expect.objectContaining({ message: 'CF update delivery stats failed, falling back to Postgres', error: root }))
+  })
+
+  it.each([new TypeError('connection reset'), new DOMException('independent abort', 'AbortError')])('keeps logging a concurrent %s', async (failure) => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+      .mockImplementationOnce((_url: string, init: RequestInit) => new Promise((_, reject) => {
+        init.signal!.addEventListener('abort', () => reject(failure), { once: true })
+      }))
+    vi.stubGlobal('fetch', fetch)
+
+    await read(2)
+    const errors = vi.mocked(logging.cloudlogErr).mock.calls.map(([entry]) => entry)
+    expect(errors).toContainEqual(expect.objectContaining({
+      message: 'runQueryToCFA error',
+      error: expect.objectContaining({ message: failure.message }),
+    }))
+    expect(errors).toContainEqual(expect.objectContaining({
+      message: 'Error reading update delivery timing events',
+      error: expect.objectContaining({ message: expect.stringContaining(failure.message) }),
+    }))
+    expect(errors).toContainEqual(expect.objectContaining({
+      message: 'CF update delivery stats failed, falling back to Postgres',
+      error: expect.objectContaining({ message: 'runQueryToCFA HTTP 503: unavailable' }),
+    }))
+  })
+
+  it('keeps both error logs for other callers cancelling their own analytics reads', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(controller.signal.reason))
+    await expect(cloudflare.readUpdateDeliveryTimingEventsCF({
+      env: { APP_LOG: {} },
+      get: () => undefined,
+    } as any, {
+      actions: ['download_complete'],
+      start_date: '2026-07-29T00:00:00Z',
+      end_date: '2026-07-30T00:00:00Z',
+    }, controller.signal)).rejects.toMatchObject({ cause: controller.signal.reason })
+    expect(vi.mocked(logging.cloudlogErr).mock.calls.map(([entry]) => entry.message)).toEqual([
+      'runQueryToCFA error',
+      'Error reading update delivery timing events',
+    ])
   })
 
   it('discards partial samples when a full page ends on an ambiguous cursor', async () => {

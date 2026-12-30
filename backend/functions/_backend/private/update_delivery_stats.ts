@@ -6,7 +6,7 @@ import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
 import { Hono } from 'hono/tiny'
 import { CacheHelper } from '../utils/cache.ts'
-import { MAX_ANALYTICS_QUERY_LIMIT, parseStatsDurationMs, readUpdateDeliveryTimingEventsCF, resolveUpdateDeliveryTimingDurationMs } from '../utils/cloudflare.ts'
+import { DeliverySiblingCancelled, MAX_ANALYTICS_QUERY_LIMIT, parseStatsDurationMs, readUpdateDeliveryTimingEventsCF, resolveUpdateDeliveryTimingDurationMs } from '../utils/cloudflare.ts'
 import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
@@ -563,7 +563,7 @@ async function readUpdateDeliverySamplesCF(
     }
     catch (error) {
       if (!failed.signal.aborted) {
-        failed.abort(error)
+        failed.abort(new DeliverySiblingCancelled())
         cloudlogErr({
           requestId: c.get('requestId'),
           message: 'update_delivery_stats CF chunk failed',
