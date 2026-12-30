@@ -45,9 +45,10 @@ vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) =
   return {
     ...actual,
     getEnv: (c: { env?: Record<string, unknown> } | undefined, key: string) => {
-      const fromCtx = c?.env?.[key]
-      if (typeof fromCtx === 'string')
-        return fromCtx
+      if (c?.env && Object.hasOwn(c.env, key)) {
+        const fromCtx = c.env[key]
+        return typeof fromCtx === 'string' ? fromCtx : ''
+      }
       return TEST_ENV[key] ?? ''
     },
   }
@@ -377,6 +378,87 @@ describe('deleteObjectsWithPrefixFast', () => {
     }))
   })
 
+  it('continues deleting subsequent pages after a failed batch delete and returns done: false', async () => {
+    const r2 = createFakeR2Bucket(
+      Array.from({ length: 2_500 }, (_, i) => `${APP_PREFIX}page-${String(i).padStart(5, '0')}.zip`),
+    )
+    let deleteAttempt = 0
+    r2.delete.mockImplementation(async (keys: string | string[]) => {
+      deleteAttempt++
+      if (deleteAttempt === 1)
+        throw new Error('persistent page 1 error')
+      for (const key of Array.isArray(keys) ? keys : [keys])
+        r2.stored.delete(key)
+    })
+
+    const result = await deleteObjectsWithPrefixFast(
+      makeContext({ ATTACHMENT_BUCKET: r2.bucket }),
+      APP_PREFIX,
+    )
+
+    expect(result).toEqual({ deleted: 1_500, failed: 1_000, done: false })
+    expect(r2.list).toHaveBeenCalledTimes(3)
+    expect(r2.delete).toHaveBeenCalledTimes(3)
+    expect(r2.stored.size).toBe(1_000)
+    expect([...r2.stored][0]).toBe(`${APP_PREFIX}page-00000.zip`)
+    expect([...r2.stored].at(-1)).toBe(`${APP_PREFIX}page-00999.zip`)
+    expect(mocks.cloudlog).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'deleteObjectsWithPrefixFast R2 delete failed',
+      prefix: APP_PREFIX,
+      deleted: 0,
+      failed: 1_000,
+    }))
+  })
+
+  it('respects deadline after a failed batch delete instead of starting subsequent pages', async () => {
+    const r2 = createFakeR2Bucket(
+      Array.from({ length: 2_500 }, (_, i) => `${APP_PREFIX}${String(i).padStart(5, '0')}`),
+    )
+    let now = 1_000
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    r2.delete.mockImplementation(async () => {
+      now = 10_000
+      throw new Error('r2 delete 503')
+    })
+
+    try {
+      const result = await deleteObjectsWithPrefixFast(
+        makeContext({ ATTACHMENT_BUCKET: r2.bucket }),
+        APP_PREFIX,
+        { deadline: 5_000 },
+      )
+      expect(result).toEqual({ deleted: 0, failed: 1_000, done: false })
+      expect(r2.delete).toHaveBeenCalledTimes(1)
+      expect(r2.stored.size).toBe(2_500)
+    }
+    finally {
+      dateNow.mockRestore()
+    }
+  })
+
+  it('continues remaining chunks within an oversized page when an earlier chunk fails', async () => {
+    const allKeys = Array.from({ length: 1_500 }, (_, i) => `${APP_PREFIX}chunk-${String(i).padStart(4, '0')}`)
+    let calls = 0
+    const del = vi.fn(async () => {
+      calls++
+      if (calls === 1)
+        throw new Error('chunk 1 failed')
+    })
+    const list = vi.fn(async () => ({
+      objects: allKeys.map(key => ({ key })),
+      delimitedPrefixes: [],
+      truncated: false as const,
+    }))
+
+    const result = await deleteObjectsWithPrefixFast(
+      makeContext({ ATTACHMENT_BUCKET: { list, delete: del } }),
+      APP_PREFIX,
+    )
+
+    expect(result).toEqual({ deleted: 500, failed: 1_000, done: false })
+    expect(del).toHaveBeenCalledTimes(2)
+  })
+
   it('preserves deleted count and returns done: false when a pipelined list rejects', async () => {
     let listCalls = 0
     const bucket = {
@@ -445,7 +527,16 @@ describe('deleteObjectsWithPrefixFast', () => {
     ['capgo_api-prod', 'custom-bucket'],
     ['capgo_api-local', 'capgo'],
     ['capgo_api-selfhost', 'capgo'],
-  ])('falls back to s3.deleteObjectsWithPrefix when ENV_NAME=%s disagrees with S3_BUCKET=%s', async (envName, bucketName) => {
+    ['', 'capgo'],
+    ['   ', 'capgo'],
+    [undefined, 'custom-bucket'],
+    ['capgo_api-prod', ''],
+    ['capgo_api-prod', '   '],
+    ['capgo_api-prod', undefined],
+    ['capgo_api-selfhost', ''],
+    ['', ''],
+    [undefined, undefined],
+  ])('falls back to s3.deleteObjectsWithPrefix when ENV_NAME=%j and S3_BUCKET=%j are missing or disagree', async (envName, bucketName) => {
     const r2 = createFakeR2Bucket([`${APP_PREFIX}wrong-bucket.zip`])
     mocks.deleteObjectsWithPrefix.mockResolvedValue({ deleted: 7, failed: 0, done: true })
     const ctx = makeContext({ ATTACHMENT_BUCKET: r2.bucket, ENV_NAME: envName, S3_BUCKET: bucketName })

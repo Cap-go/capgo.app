@@ -28,11 +28,11 @@ function resolveDirectR2Bucket(c: Context): R2PrefixDeleteBucket | undefined {
     return undefined
   const envName = getEnv(c, 'ENV_NAME').trim()
   const configuredBucket = getEnv(c, 'S3_BUCKET').trim()
-  if (envName && configuredBucket) {
-    const matched = ENV_SUFFIX_TO_ATTACHMENT_BUCKET.find(([suffix]) => envName.endsWith(suffix))
-    if (!matched || matched[1] !== configuredBucket)
-      return undefined
-  }
+  if (!envName || !configuredBucket)
+    return undefined
+  const matched = ENV_SUFFIX_TO_ATTACHMENT_BUCKET.find(([suffix]) => envName.endsWith(suffix))
+  if (!matched || matched[1] !== configuredBucket)
+    return undefined
   return candidate as R2PrefixDeleteBucket
 }
 
@@ -58,9 +58,10 @@ async function deleteKeyChunks(
 ): Promise<DeleteChunksOutcome> {
   let deleted = 0
   let failed = 0
+  let lastError: unknown
   for (let i = 0; i < keys.length; i += R2_PREFIX_DELETE_BATCH_SIZE) {
     if (deadline !== undefined && Date.now() >= deadline)
-      return { deleted, failed, stoppedByDeadline: true, lastError: undefined }
+      return { deleted, failed, stoppedByDeadline: true, lastError }
     const batch = keys.slice(i, i + R2_PREFIX_DELETE_BATCH_SIZE)
     try {
       await bucket.delete(batch)
@@ -68,10 +69,10 @@ async function deleteKeyChunks(
     }
     catch (error) {
       failed += batch.length
-      return { deleted, failed, stoppedByDeadline: false, lastError: error }
+      lastError = error
     }
   }
-  return { deleted, failed, stoppedByDeadline: false, lastError: undefined }
+  return { deleted, failed, stoppedByDeadline: false, lastError }
 }
 
 type PipelinedListOutcome =
@@ -84,7 +85,7 @@ type PipelinedListOutcome =
  * while awaiting the current `bucket.delete()` batch (bounded to 2 concurrent
  * ops, zero timers, and every in-flight promise settled before returning).
  * Falls back to `s3.deleteObjectsWithPrefix()` when `ATTACHMENT_BUCKET` is
- * unavailable or disagrees with `S3_BUCKET` for `ENV_NAME`.
+ * unavailable, `ENV_NAME`/`S3_BUCKET` is missing, or they disagree.
  */
 export async function deleteObjectsWithPrefixFast(
   c: Context,
@@ -167,7 +168,6 @@ export async function deleteObjectsWithPrefixFast(
         failed,
         error: deleteOutcome.lastError,
       })
-      return { deleted, failed, done: false }
     }
 
     if (deleteOutcome.stoppedByDeadline)
