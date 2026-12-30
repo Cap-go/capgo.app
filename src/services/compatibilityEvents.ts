@@ -1,9 +1,10 @@
-// Read-only frontend helpers for the `compatibility_events` history surface.
+// Frontend helpers for the `compatibility_events` history surface.
 //
 // The backend (`on_channel_update`) is the single site that computes and writes
 // these rows.
-// The frontend never computes a compatibility verdict and never writes here — it
-// only renders the snapshotted rows and offers the manual-accept RPC elsewhere.
+// The frontend never computes a compatibility verdict — it renders the
+// snapshotted rows and invokes the manual-accept RPC (clearing cached org-wide
+// counts when it does).
 // It does decide, from each channel's current update strategy, whether an open
 // event is expected (the strategy keeps the bundle off the older store builds)
 // rather than a problem: that answer follows the live channel settings.
@@ -374,7 +375,7 @@ export interface LoadOrgProblemOccurrencesOptions {
   authGeneration?: number
 }
 
-const orgOccurrencesCache = new WeakMap<ReturnType<typeof useConsole>, Map<string, OrgOccurrencesCacheEntry>>()
+let orgOccurrencesCache = new WeakMap<ReturnType<typeof useConsole>, Map<string, OrgOccurrencesCacheEntry>>()
 
 /**
  * Drop all cached and in-flight org compatibility alert lookups for `client`.
@@ -383,6 +384,37 @@ const orgOccurrencesCache = new WeakMap<ReturnType<typeof useConsole>, Map<strin
  */
 export function invalidateOrgProblemOccurrences(client: ReturnType<typeof useConsole>) {
   orgOccurrencesCache.delete(client)
+}
+
+/**
+ * Drop all cached and in-flight org compatibility alert lookups across all
+ * clients (for example on logout or account switch). Any already-running
+ * request will not repopulate the cache when it resolves.
+ */
+export function clearOrgProblemOccurrencesCache() {
+  orgOccurrencesCache = new WeakMap()
+}
+
+/**
+ * Acknowledge one or more compatibility events and clear cached org-wide
+ * compatibility alert counts for `client` so subsequent views reflect the
+ * resolution immediately (including partial multi-event completions).
+ */
+export async function acknowledgeCompatibilityEvents(
+  client: ReturnType<typeof useConsole>,
+  eventIds: readonly number[],
+  note: string,
+) {
+  if (eventIds.length === 0)
+    return { data: null, error: null }
+  try {
+    return eventIds.length === 1
+      ? await client.rpc('acknowledge_compatibility_event', { event_id: eventIds[0]!, note })
+      : await client.rpc('acknowledge_compatibility_events', { event_ids: [...eventIds], note })
+  }
+  finally {
+    invalidateOrgProblemOccurrences(client)
+  }
 }
 
 /**

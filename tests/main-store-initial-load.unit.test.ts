@@ -144,4 +144,44 @@ describe('main store initial load lifecycle', () => {
     await expect(earlyWait).resolves.toBe(true)
     await expect(store.awaitInitialLoad()).resolves.toBe(true)
   })
+
+  it('clears cached org problem occurrences on auth switch and logout', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const { loadOrgProblemOccurrences } = await import('../src/services/compatibilityEvents.ts')
+    const store = useMainStore()
+
+    let queries = 0
+    const client = {
+      from(table: string) {
+        const query: any = {
+          select: () => query,
+          in: () => query,
+          is: () => query,
+          order: () => query,
+          lt: () => query,
+          limit: () => query,
+          then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
+            if (table === 'compatibility_events')
+              queries += 1
+            return Promise.resolve({ data: [], error: null }).then(resolve, reject)
+          },
+        }
+        return query
+      },
+    } as any
+
+    store.auth = { id: 'user-1' } as any
+    await loadOrgProblemOccurrences(client, ['com.example.app'], { authGeneration: 0 })
+    expect(queries).toBe(1)
+
+    // Account switch clears cache even if a caller uses the same generation.
+    store.auth = { id: 'user-2' } as any
+    await loadOrgProblemOccurrences(client, ['com.example.app'], { authGeneration: 0 })
+    expect(queries).toBe(2)
+
+    // Logout clears cache as well.
+    await store.logout()
+    await loadOrgProblemOccurrences(client, ['com.example.app'], { authGeneration: 0 })
+    expect(queries).toBe(3)
+  })
 })
