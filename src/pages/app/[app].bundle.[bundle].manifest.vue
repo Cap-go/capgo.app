@@ -297,7 +297,7 @@ const totalBundleSizeLabel = computed(() => formatSizeLabel(manifestEntries.valu
 const compareStatusMessage = computed(() => {
   if (!manifestEntries.value.length || compareLoadError.value)
     return ''
-  if (compareVersionId.value && tableLoading.value)
+  if (tableLoading.value)
     return t('loading')
   if (!compareVersionId.value)
     return t('manifest-status-full')
@@ -394,34 +394,20 @@ async function fetchManifestDownloadSize(entries: ManifestEntry[]): Promise<Mani
   return isManifestDownloadSizeResult(result) ? result : null
 }
 
-async function getVersion(requestId: number) {
+async function getVersion() {
   if (!id.value)
-    return
+    return null
 
-  try {
-    const { data, error } = await capgo
-      .from('app_versions')
-      .select(BUNDLE_SUMMARY_COLUMNS)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
-      .single()
+  const { data, error } = await capgo
+    .from('app_versions')
+    .select(BUNDLE_SUMMARY_COLUMNS)
+    .eq('app_id', packageId.value)
+    .eq('id', id.value)
+    .maybeSingle()
 
-    if (error) {
-      console.error('no version', error)
-      return
-    }
-
-    if (requestId !== pageLoadRequestId.value)
-      return
-    version.value = data as BundleSummaryRow
-
-    if (version.value.name)
-      displayStore.setBundleName(String(version.value.id), version.value.name)
-    displayStore.NavTitle = version.value.name ?? t('bundle')
-  }
-  catch (error) {
-    console.error(error)
-  }
+  if (error)
+    throw error
+  return data as BundleSummaryRow | null
 }
 
 const isLoadingManifest = ref(false)
@@ -525,7 +511,7 @@ async function reloadManifest() {
     await loadManifest(pageReqId)
     if (reloadToken !== compareRequestId.value || pageReqId !== pageLoadRequestId.value || id.value !== targetVersionId)
       return
-    if (compareVersionId.value) {
+    if (!manifestLoadError.value && compareVersionId.value) {
       await loadCompareManifest(compareVersionId.value, { bypassCache: true })
     }
   }
@@ -595,31 +581,53 @@ watch([diffEntries, compareVersionId, tableLoading, compareLoadError], async ([e
   }
 })
 
-watch(
-  () => [route.params.app, route.params.bundle] as const,
-  async ([appParam, bundleParam]) => {
-    const requestId = ++pageLoadRequestId.value
-    loading.value = true
-    isTableHydrating = true
-    packageId.value = getRouteParam(appParam)
-    id.value = Number(getRouteParam(bundleParam))
-    version.value = undefined
-    previewRows.value = []
-    manifestEntries.value = []
-    manifestLoadError.value = null
-    isLoadingManifest.value = false
-    currentPage.value = 1
-    pendingComparePageReset = false
-    compareManifestCache.clear()
-    resetCompareSelection()
-    await Promise.all([getVersion(requestId), loadManifest(requestId)])
+async function loadPage() {
+  const requestId = ++pageLoadRequestId.value
+  loading.value = true
+  isTableHydrating = true
+  packageId.value = getRouteParam(route.params.app)
+  id.value = Number(getRouteParam(route.params.bundle))
+  version.value = undefined
+  previewRows.value = []
+  manifestEntries.value = []
+  manifestLoadError.value = null
+  isLoadingManifest.value = false
+  currentPage.value = 1
+  pendingComparePageReset = false
+  compareManifestCache.clear()
+  resetCompareSelection()
+
+  displayStore.NavTitle = t('bundle')
+  const manifest = loadManifest(requestId)
+  const summary = await getVersion().catch(() => undefined)
+  if (requestId !== pageLoadRequestId.value)
+    return
+  if (summary) {
+    version.value = summary
+    if (summary.name) {
+      displayStore.setBundleName(String(summary.id), summary.name)
+      displayStore.NavTitle = summary.name
+    }
+    await manifest
     if (requestId !== pageLoadRequestId.value)
       return
-    loading.value = false
-    previewRows.value = []
-    // getVersion already sets NavTitle from the summary row (or 'bundle' on miss).
-    displayStore.defaultBack = `/app/${packageId.value}/bundles`
-  },
+  }
+  else {
+    // Stop paging when the summary is unavailable. A missing row is a
+    // successful null result, whereas a failed request can be retried.
+    manifestRequestId.value += 1
+    manifestEntries.value = []
+    isLoadingManifest.value = false
+    manifestLoadError.value = summary === null ? null : t('error-loading-data')
+  }
+  loading.value = false
+  previewRows.value = []
+  displayStore.defaultBack = `/app/${packageId.value}/bundles`
+}
+
+watch(
+  () => [route.params.app, route.params.bundle] as const,
+  loadPage,
   { immediate: true },
 )
 
@@ -632,7 +640,7 @@ onBeforeUnmount(() => {
 <template>
   <div>
     <PageLoader v-if="loading && !isPreview" />
-    <div v-else-if="version">
+    <div v-else-if="version || manifestLoadError">
       <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <PageHeader
           :title="t('manifest')"
@@ -651,8 +659,8 @@ onBeforeUnmount(() => {
               :results-label="t('manifest-compare-results')"
               :search-placeholder="t('search-by-name-or-bundle-id')"
               :no-results-label="t('no-versions-found')"
-              :disabled="loading"
-              :inert="isPreview"
+              :disabled="loading || isLoadingManifest"
+              :inert="isPreview || isLoadingManifest"
               :show-spinner="tableLoading"
             />
           </template>
@@ -669,7 +677,7 @@ onBeforeUnmount(() => {
             type="button"
             class="d-btn d-btn-sm d-btn-outline"
             data-test="manifest-load-retry"
-            @click="reloadManifest"
+            @click="version ? reloadManifest() : loadPage()"
           >
             {{ t('retry') }}
           </button>
@@ -712,7 +720,7 @@ onBeforeUnmount(() => {
         <template v-else>
           <div class="space-y-4">
             <!-- Summary cards: show different layout when comparing vs not -->
-            <div v-if="!compareVersionId" class="grid grid-cols-2 gap-4">
+            <div v-if="!compareVersionId || tableLoading" class="grid grid-cols-2 gap-4">
               <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
                 <div class="text-sm text-slate-600 dark:text-slate-400">
                   {{ t('manifest-summary-files') }}
@@ -786,13 +794,14 @@ onBeforeUnmount(() => {
             <output v-if="isPreview || compareStatusMessage" class="block text-xs text-slate-500 dark:text-slate-400">
               {{ isPreview ? t('loading') : compareStatusMessage }}
             </output>
-            <p v-if="selectedCompareVersion && !compareLoadError" class="text-xs text-slate-500 dark:text-slate-400">
+            <p v-if="selectedCompareVersion && !compareLoadError && !tableLoading" class="text-xs text-slate-500 dark:text-slate-400">
               {{ t('manifest-download-estimate-note') }}
             </p>
           </div>
 
           <div v-if="!compareLoadError" class="relative overflow-hidden bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <DataTable
+              v-show="!tableLoading"
               v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
               :total="total" :offset="MANIFEST_TABLE_PAGE_SIZE" :element-list="isPreview ? previewRows : paginatedEntries"
               :preview="isPreview"
@@ -804,7 +813,7 @@ onBeforeUnmount(() => {
             />
             <div
               v-if="tableLoading"
-              class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70"
+              class="flex items-center justify-center py-12"
             >
               <Spinner size="w-10 h-10" />
             </div>

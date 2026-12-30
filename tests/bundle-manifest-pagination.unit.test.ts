@@ -280,6 +280,87 @@ describe('bundle manifest viewer client-side pagination', () => {
     expect(getRowFileNames()[0]).toBe(`assets/file-${first}.js`)
   })
 
+  it('retries a failed summary from scratch and ignores the earlier manifest response', async () => {
+    const stale = Promise.withResolvers<void>()
+    let summaries = 0
+    const offsets: number[] = []
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (_, range) => {
+      if (table === 'app_versions') {
+        if (++summaries === 1)
+          return { data: null, error: new Error('dropped connection') }
+        return { data: { id: 10, name: '2.4.0' }, error: null }
+      }
+      offsets.push(range![0])
+      if (offsets.length === 1) {
+        await stale.promise
+        return { data: makeManifest(1000, 10), error: null }
+      }
+      return { data: makeManifest(1, 10, { prefix: 'fresh' }), error: null }
+    }))
+    mountManifestPage()
+    await settle()
+    expect(getRowFileNames()).toEqual([])
+    expect(document.querySelector('[data-test="manifest-load-error"]')).not.toBeNull()
+    document.querySelector<HTMLButtonElement>('[data-test="manifest-load-retry"]')!.click()
+    await settle()
+    expect(getRowFileNames()).toEqual(['fresh-0001.js'])
+    stale.resolve()
+    await settle()
+    expect(offsets).toEqual([0, 0])
+    expect(summaries).toBe(2)
+    expect(getRowFileNames()).toEqual(['fresh-0001.js'])
+  })
+
+  it('keeps the not-found view when the summary query succeeds without a matching bundle', async () => {
+    mocks.from.mockImplementation((table: string) => createQueryChain(async () => ({
+      data: table === 'app_versions' ? null : [],
+      error: null,
+    })))
+    mountManifestPage()
+    await settle()
+    expect(document.body.textContent).toContain(messages['bundle-not-found'])
+    expect(document.querySelector('[data-test="manifest-load-retry"]')).toBeNull()
+  })
+
+  it('withholds comparison counts and pagination while loading, on failure and during retry', async () => {
+    const pending = Promise.withResolvers<void>()
+    const retry = Promise.withResolvers<void>()
+    let attempts = 0
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
+      if (table === 'app_versions')
+        return { data: { id: 10, name: '2.4.0' }, error: null }
+      const [from, to] = range!
+      if (filters.app_version_id === 20 && from) {
+        if (++attempts === 1) {
+          await pending.promise
+          return { data: null, error: new Error('comparison interrupted') }
+        }
+        await retry.promise
+      }
+      return { data: makeManifest(1500, Number(filters.app_version_id)).slice(from, to + 1), error: null }
+    }))
+    mountManifestPage()
+    await settle()
+    document.querySelector<HTMLButtonElement>('[data-test="pick-compare-20"]')!.click()
+    await settle()
+    function expectNoComparison() {
+      expect(document.body.textContent).not.toContain('1500 files')
+      expect(document.body.textContent).not.toContain('0 files')
+      expect(document.querySelector('nav')?.checkVisibility() ?? false).toBe(false)
+    }
+    expectNoComparison()
+    pending.resolve()
+    await settle()
+    expectNoComparison()
+    document.querySelector<HTMLButtonElement>('[data-test="manifest-compare-retry"]')!.click()
+    await settle()
+    expectNoComparison()
+    retry.resolve()
+    await settle()
+    expect(document.body.textContent).toContain('All 1500 files are identical')
+    expect(document.querySelector('nav')).not.toBeNull()
+  })
+
   it('discards a preview on a failed later batch and retries from the beginning', async () => {
     const rows = makeManifest(1001, 10)
     const tail = Promise.withResolvers<void>()
