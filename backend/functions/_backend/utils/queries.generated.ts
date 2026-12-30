@@ -105,7 +105,6 @@ export const checkApikeyHasOrgRead = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.rbac_has_permission(\n  public.rbac_principal_apikey(),\n  :apikeyRbacId::uuid,\n  public.rbac_perm_org_read(),\n  :orgId::uuid,\n  NULL::varchar,\n  NULL::bigint\n) AS allowed\n",
   params: ["apikeyRbacId","orgId"],
   cardinality: "one",
-  readOnly: true,
   text: "SELECT public.rbac_has_permission(\n  public.rbac_principal_apikey(),\n  $1::uuid,\n  public.rbac_perm_org_read(),\n  $2::uuid,\n  NULL::varchar,\n  NULL::bigint\n) AS allowed",
   order: ["apikeyRbacId","orgId"],
   marks: [[71,73],[114,116]],

@@ -6,13 +6,19 @@
 -- 1. Mark strictly read-only RBAC/auth helpers STABLE
 -- =============================================================================
 -- Every function below was audited against pg_proc on a freshly migrated DB
--- and performs zero writes, zero pg_log calls, zero advisory locks, and zero
--- session-variable mutations.
+-- and performs zero writes, zero pg_log calls, zero advisory locks, zero
+-- session-variable mutations, and is never relied upon for same-statement DML
+-- CTE snapshot visibility.
 -- Intentionally kept VOLATILE:
 --   - public.reject_access_due_to_2fa(uuid, uuid)              (calls pg_log)
 --   - public.reject_access_due_to_password_policy(uuid, uuid)  (calls pg_log)
 --   - public.groups_is_insert_returning_row(uuid, uuid)       (trigger GUC)
 --   - rbac_internal.*write/delete/principal_allowed*          (lock_rbac_orgs)
+--   - public.rbac_resolve_permission_scope                    (DML CTE vis)
+--   - public.rbac_has_permission                              (DML CTE vis)
+--   - public.rbac_caller_can_check_user_permission            (direct helper)
+--   - public.rbac_check_permission_direct_no_password_policy  (DML CTE safety)
+--   - public.rbac_check_permission_no_password_policy         (delegates above)
 
 ALTER FUNCTION public.get_apikey_header() STABLE;
 ALTER FUNCTION public.has_2fa_enabled() STABLE;
@@ -20,22 +26,7 @@ ALTER FUNCTION public.has_2fa_enabled(uuid) STABLE;
 ALTER FUNCTION public.is_apikey_expired(timestamp with time zone) STABLE;
 ALTER FUNCTION public.user_meets_password_policy(uuid, uuid) STABLE;
 
-ALTER FUNCTION public.rbac_has_permission(
-    text, uuid, text, uuid, character varying, bigint
-) STABLE;
-ALTER FUNCTION public.rbac_resolve_permission_scope(
-    uuid, character varying, bigint
-) STABLE;
 ALTER FUNCTION public.rbac_should_use_apikey_principal(uuid, text) STABLE;
-ALTER FUNCTION public.rbac_caller_can_check_user_permission(
-    uuid, uuid, boolean
-) STABLE;
-ALTER FUNCTION public.rbac_check_permission_direct_no_password_policy(
-    text, uuid, uuid, character varying, bigint, text
-) STABLE;
-ALTER FUNCTION public.rbac_check_permission_no_password_policy(
-    text, uuid, character varying, bigint
-) STABLE;
 ALTER FUNCTION public.rbac_check_permissions(jsonb) STABLE;
 
 ALTER FUNCTION public.readable_group_ids() STABLE;

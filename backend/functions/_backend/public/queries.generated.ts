@@ -203,7 +203,6 @@ export const checkBuildCredentialsUploadTokenAuth = /*#__PURE__*/ reylo.definePo
   sql: "SELECT\n  k.user_id::text AS user_id,\n  k.name AS name,\n  public.is_apikey_expired(k.expires_at) AS expired,\n  public.rbac_has_permission(\n    public.rbac_principal_apikey(),\n    k.rbac_id,\n    :permission,\n    a.owner_org,\n    a.app_id,\n    NULL::bigint\n  ) AS allowed\nFROM public.apikeys AS k\nJOIN public.apps AS a ON a.app_id = :appId\nWHERE k.id = :apikeyId\nLIMIT 1\n",
   params: ["permission","appId","apikeyId"],
   cardinality: "maybeOne",
-  readOnly: true,
   text: "SELECT\n  k.user_id::text AS user_id,\n  k.name AS name,\n  public.is_apikey_expired(k.expires_at) AS expired,\n  public.rbac_has_permission(\n    public.rbac_principal_apikey(),\n    k.rbac_id,\n    $1,\n    a.owner_org,\n    a.app_id,\n    NULL::bigint\n  ) AS allowed\nFROM public.apikeys AS k\nJOIN public.apps AS a ON a.app_id = $2\nWHERE k.id = $3\nLIMIT 1",
   order: ["permission","appId","apikeyId"],
   marks: [[193,195],[321,323],[337,339]],

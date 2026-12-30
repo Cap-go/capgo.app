@@ -2,7 +2,7 @@
 -- set-based RBAC RLS helpers and STABLE volatility on strictly read-only helpers.
 BEGIN;
 
-SELECT plan(42);
+SELECT plan(44);
 
 SET LOCAL session_replication_role = replica;
 
@@ -29,7 +29,8 @@ FROM unnest(ARRAY[
     'user_app_reader',
     'user_custom_hier',
     'user_stale_override',
-    'user_expired'
+    'user_expired',
+    'user_super_admin'
 ]) AS u;
 
 INSERT INTO auth_cf.mfa_factors (id, user_id, factor_type, status, created_at, updated_at)
@@ -76,7 +77,8 @@ FROM (VALUES
     ('user_app_mgr', 'org_a'),
     ('user_app_reader', 'org_a'),
     ('user_custom_hier', 'org_a'),
-    ('user_expired', 'org_a')
+    ('user_expired', 'org_a'),
+    ('user_super_admin', 'org_a')
 ) AS m (u, o);
 
 -- Apps: app_a1, app_a2 in org_a; app_2fa in org_2fa; app_pw in org_pw; app_moved now in org_b
@@ -156,6 +158,7 @@ INSERT INTO public.role_bindings (id, principal_type, principal_id, role_id, sco
 VALUES
 -- user_main: org_admin in org_a, org_2fa, org_pw (no 2FA, no pw compliance -> only org_a should pass!)
 (pg_temp.tid('b_main_org_a'), 'user', pg_temp.tid('user_main'), (SELECT id FROM public.roles WHERE name = 'org_admin' AND scope_type = 'org'), 'org', pg_temp.tid('org_a'), NULL, NULL, pg_temp.tid('user_main'), NULL, true, NULL),
+(pg_temp.tid('b_super_org_a'), 'user', pg_temp.tid('user_super_admin'), (SELECT id FROM public.roles WHERE name = 'org_super_admin' AND scope_type = 'org'), 'org', pg_temp.tid('org_a'), NULL, NULL, pg_temp.tid('user_main'), NULL, true, NULL),
 (pg_temp.tid('b_main_org_2fa'), 'user', pg_temp.tid('user_main'), (SELECT id FROM public.roles WHERE name = 'org_admin' AND scope_type = 'org'), 'org', pg_temp.tid('org_2fa'), NULL, NULL, pg_temp.tid('user_main'), NULL, true, NULL),
 (pg_temp.tid('b_main_org_pw'), 'user', pg_temp.tid('user_main'), (SELECT id FROM public.roles WHERE name = 'org_admin' AND scope_type = 'org'), 'org', pg_temp.tid('org_pw'), NULL, NULL, pg_temp.tid('user_main'), NULL, true, NULL),
 -- user_main also has channel-scoped bindings on ch_a1_1, ch_a1_2, ch_2fa_1, ch_pw_1, ch_mismatch
@@ -267,12 +270,7 @@ SELECT is_empty(
       'public.has_2fa_enabled(uuid)'::regprocedure,
       'public.is_apikey_expired(timestamp with time zone)'::regprocedure,
       'public.user_meets_password_policy(uuid,uuid)'::regprocedure,
-      'public.rbac_has_permission(text,uuid,text,uuid,character varying,bigint)'::regprocedure,
-      'public.rbac_resolve_permission_scope(uuid,character varying,bigint)'::regprocedure,
       'public.rbac_should_use_apikey_principal(uuid,text)'::regprocedure,
-      'public.rbac_caller_can_check_user_permission(uuid,uuid,boolean)'::regprocedure,
-      'public.rbac_check_permission_direct_no_password_policy(text,uuid,uuid,character varying,bigint,text)'::regprocedure,
-      'public.rbac_check_permission_no_password_policy(text,uuid,character varying,bigint)'::regprocedure,
       'public.rbac_check_permissions(jsonb)'::regprocedure,
       'public.readable_group_ids()'::regprocedure,
       'public.request_actor_user_id()'::regprocedure,
@@ -300,7 +298,7 @@ SELECT is_empty(
       'public.reject_access_due_to_2fa_for_org(uuid)'::regprocedure
     ])
     AND p.provolatile <> 's'$$,
-  'all 36 strictly read-only RBAC/auth helpers are STABLE'
+  'all 31 strictly read-only RBAC/auth helpers are STABLE'
 );
 
 SELECT is_empty(
@@ -310,6 +308,11 @@ SELECT is_empty(
       'public.reject_access_due_to_2fa(uuid,uuid)'::regprocedure,
       'public.reject_access_due_to_password_policy(uuid,uuid)'::regprocedure,
       'public.groups_is_insert_returning_row(uuid,uuid)'::regprocedure,
+      'public.rbac_has_permission(text,uuid,text,uuid,character varying,bigint)'::regprocedure,
+      'public.rbac_resolve_permission_scope(uuid,character varying,bigint)'::regprocedure,
+      'public.rbac_caller_can_check_user_permission(uuid,uuid,boolean)'::regprocedure,
+      'public.rbac_check_permission_direct_no_password_policy(text,uuid,uuid,character varying,bigint,text)'::regprocedure,
+      'public.rbac_check_permission_no_password_policy(text,uuid,character varying,bigint)'::regprocedure,
       'rbac_internal.channel_override_delete_allowed(bigint)'::regprocedure,
       'rbac_internal.channel_override_principal_allowed_for_org(text,uuid,bigint,uuid)'::regprocedure,
       'rbac_internal.channel_override_write_allowed(text,uuid,bigint)'::regprocedure,
@@ -318,7 +321,7 @@ SELECT is_empty(
       'rbac_internal.role_binding_write_principal_allowed(text,uuid,uuid,text,uuid,uuid,bigint)'::regprocedure
     ])
     AND p.provolatile <> 'v'$$,
-  'side-effecting / lock / trigger-GUC helpers remain VOLATILE'
+  'side-effecting / lock / trigger-GUC / DML-CTE permission helpers remain VOLATILE'
 );
 
 SELECT is_empty(
@@ -693,6 +696,94 @@ $$;
 SELECT ok(
   pg_temp.verify_org_parity(),
   'rbac_org_ids_for_permission matches rbac_check_permission_direct across all 11 fixture users x 4 orgs'
+);
+
+-- =============================================================================
+-- 6. Same-statement DML CTE visibility regression (create_app_with_creator_binding)
+-- =============================================================================
+-- Mirrors backend/functions/_backend/public/app_queries/app/create_app_with_creator_binding.sql:
+-- rbac_check_permission_direct must see the newly inserted public.apps row from
+-- the preceding new_app CTE (requires rbac_resolve_permission_scope &
+-- rbac_has_permission to remain VOLATILE so SPI takes a fresh snapshot).
+
+CREATE FUNCTION pg_temp.create_app_with_creator_binding_count(
+  p_creator_key text,
+  p_app_id character varying
+) RETURNS bigint
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_creator_id uuid := pg_temp.tid(p_creator_key);
+  v_org_id uuid := pg_temp.tid('org_a');
+  v_app_uuid uuid;
+  v_binding_count bigint;
+BEGIN
+  WITH params AS (
+    SELECT v_creator_id AS user_id
+  ),
+  new_app AS (
+    INSERT INTO public.apps (owner_org, app_id, icon_url, name)
+    VALUES (v_org_id, p_app_id, '', 'CTE App ' || p_creator_key)
+    RETURNING *
+  ),
+  creator_binding AS (
+    INSERT INTO public.role_bindings (
+      principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct
+    )
+    SELECT
+      public.rbac_principal_user(),
+      params.user_id,
+      r.id,
+      public.rbac_scope_app(),
+      new_app.owner_org,
+      new_app.id,
+      params.user_id,
+      'App creator',
+      true
+    FROM new_app
+    CROSS JOIN params
+    INNER JOIN public.roles AS r
+      ON r.name = public.rbac_role_app_admin()
+      AND r.scope_type = public.rbac_scope_app()
+    WHERE NOT public.rbac_check_permission_direct(
+      public.rbac_perm_app_update_settings(),
+      params.user_id,
+      new_app.owner_org,
+      new_app.app_id,
+      NULL::bigint,
+      NULL::text
+    )
+    ON CONFLICT DO NOTHING
+  )
+  SELECT new_app.id INTO v_app_uuid FROM new_app;
+
+  SELECT pg_catalog.count(*)
+  INTO v_binding_count
+  FROM public.role_bindings AS rb
+  INNER JOIN public.roles AS r ON r.id = rb.role_id
+  WHERE rb.principal_type = public.rbac_principal_user()
+    AND rb.principal_id = v_creator_id
+    AND rb.scope_type = public.rbac_scope_app()
+    AND rb.app_id = v_app_uuid
+    AND r.name = public.rbac_role_app_admin();
+
+  RETURN v_binding_count;
+END;
+$$;
+
+SELECT pg_temp.set_ctx(NULL, NULL);
+
+SELECT is(
+  pg_temp.create_app_with_creator_binding_count('user_super_admin', 'com.r49.cte.superadmin'),
+  0::bigint,
+  'create_app_with_creator_binding CTE: org_super_admin gets 0 redundant app_admin bindings'
+);
+
+SELECT is(
+  pg_temp.create_app_with_creator_binding_count('user_app_reader', 'com.r49.cte.member'),
+  1::bigint,
+  'create_app_with_creator_binding CTE: org_member gets 1 app_admin creator binding'
 );
 
 SELECT * FROM finish();

@@ -239,7 +239,6 @@ export const checkRbacPermissionNoPasswordPolicy = /*#__PURE__*/ reylo.definePos
   sql: "SELECT public.rbac_check_permission_no_password_policy(\n  p_permission_key => :permissionKey,\n  p_org_id => :orgId\n) AS allowed\n",
   params: ["permissionKey","orgId"],
   cardinality: "one",
-  readOnly: true,
   text: "SELECT public.rbac_check_permission_no_password_policy(\n  p_permission_key => $1,\n  p_org_id => $2\n) AS allowed",
   order: ["permissionKey","orgId"],
   marks: [[78,80],[96,98]],
