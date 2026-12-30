@@ -23,6 +23,22 @@ export const DEFAULT_PACK_FLUSH_THRESHOLD_BYTES = 4 * 1024 * 1024
 
 const MAX_PACK_CREATE_ATTEMPTS = 5
 
+/**
+ * Detaches views backed by an oversized ArrayBuffer (such as Node's zlib/Brotli
+ * output slices or shared Buffer pool slabs) into an unpooled exact-sized Buffer
+ * so `pendingChunks` never retains hundreds of MB while buffered below the flush
+ * threshold. Uses `Buffer.allocUnsafeSlow` rather than `Buffer.from`, which still
+ * allocates from the shared Buffer pool.
+ */
+function detachOversizedBackingBuffer(bytes: Buffer): Buffer {
+  const length = bytes.byteLength
+  if (bytes.buffer.byteLength <= length * 2)
+    return bytes
+  const owned = Buffer.allocUnsafeSlow(length)
+  bytes.copy(owned)
+  return owned
+}
+
 type CachedEntryLocation
   = | { kind: 'empty' }
     | { kind: 'source', sourcePath: string }
@@ -194,7 +210,7 @@ export class ManifestPayloadCache {
     const offset = this.logicalOffset
     const length = bytes.byteLength
     this.logicalOffset += length
-    this.pendingChunks.push(bytes)
+    this.pendingChunks.push(detachOversizedBackingBuffer(bytes))
     this.pendingBytes += length
     this.entries.set(id, {
       payload,

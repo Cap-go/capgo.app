@@ -98,6 +98,64 @@ describe('ManifestPayloadCache', () => {
     }
   })
 
+  it('does not retain oversized backing ArrayBuffers for buffered small slices', async () => {
+    const cache = await ManifestPayloadCache.create({ flushThresholdBytes: DEFAULT_PACK_FLUSH_THRESHOLD_BYTES })
+    try {
+      const entryCount = 128
+      const sliceOffset = 32
+      const sliceLength = 128
+      const backingSize = 1024 * 1024 // 1 MB per slice (128 MB total if retained)
+      const backingRefs: Array<WeakRef<ArrayBufferLike>> = []
+
+      const makeExpectedBytes = (index: number): Buffer => {
+        const expected = Buffer.alloc(sliceLength, (index * 17 + 3) & 0xff)
+        expected.writeUInt32BE(index, 0)
+        return expected
+      }
+
+      const storeOversizedSlice = async (index: number): Promise<void> => {
+        const backing = Buffer.alloc(backingSize)
+        const expected = makeExpectedBytes(index)
+        expected.copy(backing, sliceOffset)
+        backingRefs.push(new WeakRef(backing.buffer))
+        const slice = backing.subarray(sliceOffset, sliceOffset + sliceLength)
+        await cache.set(index, makePayload(`slice-${index}.js.br`, slice, 'brotli'), slice)
+      }
+
+      for (let i = 0; i < entryCount; i++)
+        await storeOversizedSlice(i)
+
+      // Total payload is 16 KB (< 4 MB threshold), so entries remain buffered in memory.
+      expect(cache.size).toBe(entryCount)
+      expect(cache.packFilePath).toBeUndefined()
+
+      // Force garbage collection and verify the 1 MB backing ArrayBuffers were not pinned.
+      if (typeof Bun !== 'undefined' && typeof Bun.gc === 'function') {
+        Bun.gc(true)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        Bun.gc(true)
+      }
+      else if (typeof (globalThis as { gc?: () => void }).gc === 'function') {
+        ;(globalThis as { gc: () => void }).gc()
+        await new Promise(resolve => setTimeout(resolve, 10))
+        ;(globalThis as { gc: () => void }).gc()
+      }
+
+      const retainedCount = backingRefs.filter(ref => ref.deref() !== undefined).length
+      expect(retainedCount).toBeLessThan(entryCount / 4)
+
+      // Verify all buffered slices still flush and read back byte-for-byte intact.
+      for (let i = 0; i < entryCount; i++) {
+        const got = await cache.read(i)
+        expect(got).toBeDefined()
+        expect(got!.equals(makeExpectedBytes(i))).toBe(true)
+      }
+    }
+    finally {
+      await cache.dispose()
+    }
+  })
+
   it('flushes buffered writes automatically before any read', async () => {
     const cache = await ManifestPayloadCache.create({ flushThresholdBytes: DEFAULT_PACK_FLUSH_THRESHOLD_BYTES })
     try {
