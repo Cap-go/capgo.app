@@ -17,7 +17,7 @@ const {
   logPgErrorMock,
   sendNotifOrgMock,
   sendNotifOrgOnceMock,
-  trackBentoEventMock,
+  trackBentoEventBatchMock,
 } = vi.hoisted(() => ({
   closeClientMock: vi.fn(),
   claimNotifOrgOnceMock: vi.fn(),
@@ -29,12 +29,12 @@ const {
   logPgErrorMock: vi.fn(),
   sendNotifOrgMock: vi.fn(),
   sendNotifOrgOnceMock: vi.fn(),
-  trackBentoEventMock: vi.fn(),
+  trackBentoEventBatchMock: vi.fn(),
 }))
 
 vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: isBentoConfiguredMock,
-  trackBentoEvent: trackBentoEventMock,
+  trackBentoEventBatch: trackBentoEventBatchMock,
 }))
 
 vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
@@ -67,7 +67,9 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
 const {
   orgEmailNotificationTestUtils,
   prepareEmailToOrgMembers,
+  sendEmailBatchToOrgMembers,
   sendEmailToOrgMembers,
+  sendNotifToOrgMembers,
   sendNotifToOrgMembersOnce,
   sendNotifToOrgMembersOnceWithResult,
 } = await import('../backend/functions/_backend/utils/org_email_notifications.ts')
@@ -238,14 +240,14 @@ describe('sendNotifToOrgMembersOnce', () => {
       failTables: [table],
     }))
     await expect(prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', TEST_ORG_ID, undefined, { requireCompleteRecipients: true })).rejects.toThrow('Email recipient resolution failed')
-    expect(trackBentoEventMock).not.toHaveBeenCalled()
+    expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledOnce()
   })
 
   it('propagates a connection failure before preparing a delivery', async () => {
     getPgClientMock.mockRejectedValueOnce(new Error('connection unavailable'))
     await expect(prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', TEST_ORG_ID, undefined, { requireCompleteRecipients: true })).rejects.toThrow('connection unavailable')
-    expect(trackBentoEventMock).not.toHaveBeenCalled()
+    expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
   })
 
   it('prepares 24h report recipients without sending and respects their preferences', async () => {
@@ -257,10 +259,161 @@ describe('sendNotifToOrgMembersOnce', () => {
       ],
     }))
     const delivery = await prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', TEST_ORG_ID, undefined, { requireCompleteRecipients: true })
-    expect(trackBentoEventMock).not.toHaveBeenCalled()
+    expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledOnce()
     expect(delivery?.send({ install_count_24h: '10' })).toBe(1)
-    expect(trackBentoEventMock).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'enabled@example.com', { install_count_24h: '10' }, 'bundle:install_stats_24h')
+    expect(trackBentoEventBatchMock).toHaveBeenCalledExactlyOnceWith(expect.anything(), [
+      { email: 'enabled@example.com', event: 'bundle:install_stats_24h', data: { install_count_24h: '10' } },
+    ])
+  })
+
+  it('batches all eligible recipients of prepareEmailToOrgMembers.send into one Bento batch call', async () => {
+    getPgExecutorMock.mockReturnValue(createPgStub({
+      managementEmail: 'billing@example.com',
+      adminUsers: [
+        { id: ADMIN_1_ID, email: 'admin1@example.com', email_preferences: { weekly_stats: true } },
+        { id: ADMIN_2_ID, email: 'admin2@example.com', email_preferences: { weekly_stats: true } },
+      ],
+    }))
+    const delivery = await prepareEmailToOrgMembers(createContext(), 'user:weekly_stats', 'weekly_stats', TEST_ORG_ID)
+    expect(delivery?.send({ app_id: 'com.example.app' })).toBe(3)
+    expect(trackBentoEventBatchMock).toHaveBeenCalledExactlyOnceWith(expect.anything(), [
+      { email: 'admin1@example.com', event: 'user:weekly_stats', data: { app_id: 'com.example.app' } },
+      { email: 'admin2@example.com', event: 'user:weekly_stats', data: { app_id: 'com.example.app' } },
+      { email: 'billing@example.com', event: 'user:weekly_stats', data: { app_id: 'com.example.app' } },
+    ])
+  })
+
+  it('batches additional recipients in sendNotifToOrgMembers into one Bento batch call', async () => {
+    sendNotifOrgMock.mockResolvedValueOnce(true)
+    const pgDb = createPgStub({
+      managementEmail: 'billing@example.com',
+      adminUsers: [
+        { id: ADMIN_1_ID, email: 'admin1@example.com', email_preferences: { usage_limit: true } },
+        { id: ADMIN_2_ID, email: 'admin2@example.com', email_preferences: { usage_limit: true } },
+      ],
+    })
+    await expect(sendNotifToOrgMembers(
+      createContext(),
+      'org:usage_limit',
+      'usage_limit',
+      { org_id: ORG_ID },
+      ORG_ID,
+      'uniq-1',
+      '0 0 * * 1',
+      pgDb,
+    )).resolves.toBe(true)
+
+    expect(sendNotifOrgMock).toHaveBeenCalledOnce()
+    expect(trackBentoEventBatchMock).toHaveBeenCalledExactlyOnceWith(expect.anything(), [
+      { email: 'admin1@example.com', event: 'org:usage_limit', data: { org_id: ORG_ID } },
+      { email: 'admin2@example.com', event: 'org:usage_limit', data: { org_id: ORG_ID } },
+    ])
+  })
+
+  it('skips trackBentoEventBatch in sendNotifToOrgMembers when only primaryEmail is eligible', async () => {
+    sendNotifOrgMock.mockResolvedValueOnce(true)
+    const pgDb = createPgStub({
+      managementEmail: 'billing@example.com',
+      adminUsers: [],
+    })
+    await expect(sendNotifToOrgMembers(
+      createContext(),
+      'org:usage_limit',
+      'usage_limit',
+      { org_id: ORG_ID },
+      ORG_ID,
+      'uniq-2',
+      '0 0 * * 1',
+      pgDb,
+    )).resolves.toBe(true)
+
+    expect(sendNotifOrgMock).toHaveBeenCalledOnce()
+    expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
+  })
+
+  it('resolves multi-org reports with one shared PG client and sends one combined Bento batch', async () => {
+    const orgA = ORG_ID
+    const orgB = TEST_ORG_ID
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql: string, params?: readonly unknown[]) => {
+      const table = /FROM public\.(\w+)/i.exec(sql)?.[1]
+      if (table === 'orgs') {
+        const id = String(params?.[0])
+        return { rows: [{ management_email: id === orgA ? 'billing-a@example.com' : '', email_preferences: { weekly_stats: true } }] }
+      }
+      if (table === 'role_bindings') {
+        const id = String(params?.[0])
+        const principalType = String(params?.[1])
+        if (principalType === 'group')
+          return { rows: [] }
+        return { rows: [{ principal_id: id === orgA ? ADMIN_1_ID : ADMIN_2_ID, expires_at: null }] }
+      }
+      if (table === 'users') {
+        const raw = String(params?.[0] ?? '')
+        const rows = []
+        if (raw.includes(ADMIN_1_ID))
+          rows.push({ id: ADMIN_1_ID, email: 'admin-a@example.com', email_preferences: { weekly_stats: true } })
+        if (raw.includes(ADMIN_2_ID))
+          rows.push({ id: ADMIN_2_ID, email: 'admin-b@example.com', email_preferences: { weekly_stats: true } })
+        return { rows }
+      }
+      return { rows: [] }
+    }))
+
+    const total = await sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [
+        { orgId: orgA, eventData: { app_id: 'app.a1' } },
+        { orgId: orgA, eventData: { app_id: 'app.a2' } },
+        { orgId: orgB, eventData: { app_id: 'app.b1' } },
+      ],
+      undefined,
+      { requireCompleteRecipients: true },
+    )
+
+    expect(total).toBe(5)
+    expect(getPgClientMock).toHaveBeenCalledOnce()
+    expect(closeClientMock).toHaveBeenCalledOnce()
+    expect(trackBentoEventBatchMock).toHaveBeenCalledExactlyOnceWith(expect.anything(), [
+      { email: 'admin-a@example.com', event: 'user:weekly_stats', data: { app_id: 'app.a1' } },
+      { email: 'billing-a@example.com', event: 'user:weekly_stats', data: { app_id: 'app.a1' } },
+      { email: 'admin-a@example.com', event: 'user:weekly_stats', data: { app_id: 'app.a2' } },
+      { email: 'billing-a@example.com', event: 'user:weekly_stats', data: { app_id: 'app.a2' } },
+      { email: 'admin-b@example.com', event: 'user:weekly_stats', data: { app_id: 'app.b1' } },
+    ])
+  })
+
+  it('fails closed in sendEmailBatchToOrgMembers without sending when any org lookup fails', async () => {
+    getPgExecutorMock.mockReturnValue(createPgStub({ failTables: ['role_bindings'] }))
+
+    await expect(sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
+      undefined,
+      { requireCompleteRecipients: true },
+    )).rejects.toThrow('Email recipient resolution failed')
+
+    expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
+    expect(closeClientMock).toHaveBeenCalledOnce()
+  })
+
+  it('skips DB and Bento work in sendEmailBatchToOrgMembers when reports or recipients are empty', async () => {
+    await expect(sendEmailBatchToOrgMembers(createContext(), 'user:weekly_stats', 'weekly_stats', [])).resolves.toBe(0)
+    expect(getPgClientMock).not.toHaveBeenCalled()
+    expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
+
+    getPgExecutorMock.mockReturnValue(createPgStub({ managementEmail: '', adminUsers: [] }))
+    await expect(sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
+    )).resolves.toBe(0)
+    expect(trackBentoEventBatchMock).not.toHaveBeenCalled()
   })
 
   it('treats an existing org-level claim as already delivered without sending recipients again', async () => {

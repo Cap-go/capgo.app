@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../backend/functions/_backend/utils/bento.ts'
+import { BENTO_BATCH_EVENTS_MAX_SIZE, getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent, trackBentoEventBatch, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../backend/functions/_backend/utils/bento.ts'
 
 const { cloudlogErrMock, getEnvMock } = vi.hoisted(() => ({
   cloudlogErrMock: vi.fn(),
@@ -369,6 +369,171 @@ describe('bento response acceptance and configuration', () => {
         'event.user@example.com',
         events,
       )).resolves.toBe(false)
+    })
+  })
+
+  describe('trackBentoEventBatch', () => {
+    const multiEmailEvents = [
+      { email: 'admin1@example.com', event: 'user:weekly_stats', data: { app_id: 'com.example.one' } },
+      { email: 'admin2@example.com', event: 'user:weekly_stats', data: { app_id: 'com.example.one' } },
+      { email: 'admin1@example.com', event: 'user:weekly_stats', data: { app_id: 'com.example.two' } },
+    ]
+
+    it('accepts an empty configured batch without a request', async () => {
+      await expect(trackBentoEventBatch(createContext(), [])).resolves.toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('skips an unconfigured batch without a request', async () => {
+      getEnvMock.mockReturnValue('')
+
+      await expect(trackBentoEventBatch(createContext(), multiEmailEvents)).resolves.toBeUndefined()
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('sends multi-email events in a single /api/v1/batch/events request', async () => {
+      queueAcknowledgement({ failed: 0, results: 3 })
+
+      await expect(trackBentoEventBatch(createContext(), multiEmailEvents)).resolves.toBe(true)
+
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const [url, init] = fetchMock.mock.calls[0]!
+      expect(String(url)).toBe('https://app.bentonow.com/api/v1/batch/events?site_uuid=site-uuid-value')
+      expect(init?.method).toBe('POST')
+      expect(JSON.parse(String(init?.body))).toEqual({
+        events: [
+          { type: 'user:weekly_stats', email: 'admin1@example.com', details: { app_id: 'com.example.one' } },
+          { type: 'user:weekly_stats', email: 'admin2@example.com', details: { app_id: 'com.example.one' } },
+          { type: 'user:weekly_stats', email: 'admin1@example.com', details: { app_id: 'com.example.two' } },
+        ],
+      })
+    })
+
+    it('chunks batches larger than 1,000 events into <=1,000-event requests', async () => {
+      const total = BENTO_BATCH_EVENTS_MAX_SIZE * 2 + 350
+      const largeBatch = Array.from({ length: total }, (_, index) => ({
+        email: `admin${(index % 10) + 1}@example.com`,
+        event: 'user:weekly_stats',
+        data: { index },
+      }))
+      queueAcknowledgement({ failed: 0, results: 1000 })
+      queueAcknowledgement({ failed: 0, results: 1000 })
+      queueAcknowledgement({ failed: 0, results: 350 })
+
+      await expect(trackBentoEventBatch(createContext(), largeBatch)).resolves.toBe(true)
+
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      const chunkLengths = fetchMock.mock.calls.map(call =>
+        (JSON.parse(String(call[1]?.body)) as { events: unknown[] }).events.length,
+      )
+      expect(chunkLengths).toEqual([1000, 1000, 350])
+    })
+
+    it('rewrites blank and whitespace-only field values to none for every event', async () => {
+      queueAcknowledgement({ failed: 0, results: 2 })
+
+      await expect(trackBentoEventBatch(createContext(), [
+        {
+          email: 'admin1@example.com',
+          event: '$update_fields',
+          fields: { capgo_open_invites: '', preorg_app_name: '   ', preorg_intent: 'builder', opt_in: false },
+        },
+        {
+          email: 'admin2@example.com',
+          event: '$update_fields',
+          fields: { capgo_open_invites: '\t\n', count: 0 },
+        },
+      ])).resolves.toBe(true)
+
+      const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
+        events: Array<{ email: string, fields: Record<string, unknown> }>
+      }
+      expect(body.events[0]!.fields).toEqual({
+        capgo_open_invites: 'none',
+        preorg_app_name: 'none',
+        preorg_intent: 'builder',
+        opt_in: false,
+      })
+      expect(body.events[1]!.fields).toEqual({
+        capgo_open_invites: 'none',
+        count: 0,
+      })
+    })
+
+    it('logs and returns false when one chunk gets HTTP 500 while still delivering remaining chunks', async () => {
+      const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE + 50 }, (_, index) => ({
+        email: `admin${index % 5}@example.com`,
+        event: 'user:weekly_stats',
+        data: { index },
+      }))
+      fetchMock.mockResolvedValueOnce(new Response('server error', { status: 500 }))
+      queueAcknowledgement({ failed: 0, results: 50 })
+
+      await expect(trackBentoEventBatch(createContext(), batch)).resolves.toBe(false)
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(cloudlogErrMock).toHaveBeenCalledOnce()
+      const logged = cloudlogErrMock.mock.calls[0]?.[0] as { message?: string, error?: unknown } | undefined
+      expect(logged?.message).toBe('trackBentoEventBatch error')
+      expect((logged?.error as Error | undefined)?.message).toBe('Bento API error: 500')
+    })
+
+    it('logs and returns false when one chunk drops connection while still delivering remaining chunks', async () => {
+      const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE + 25 }, (_, index) => ({
+        email: `admin${index % 5}@example.com`,
+        event: 'user:weekly_stats',
+        data: { index },
+      }))
+      const networkErr = new Error('socket hang up')
+      fetchMock.mockRejectedValueOnce(networkErr)
+      queueAcknowledgement({ failed: 0, results: 25 })
+
+      await expect(trackBentoEventBatch(createContext(), batch)).resolves.toBe(false)
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(cloudlogErrMock).toHaveBeenCalledWith({
+        requestId: 'request-id',
+        message: 'trackBentoEventBatch error',
+        error: networkErr,
+      })
+    })
+
+    it('stops immediately on HTTP 401/403 without sending remaining chunks', async () => {
+      const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE + 10 }, (_, index) => ({
+        email: `admin${index % 5}@example.com`,
+        event: 'user:weekly_stats',
+      }))
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+
+      await expect(trackBentoEventBatch(createContext(), batch)).resolves.toBe(false)
+
+      expect(fetchMock).toHaveBeenCalledOnce()
+    })
+
+    it('skips all requests when signal is already aborted', async () => {
+      const controller = new AbortController()
+      controller.abort()
+
+      await expect(trackBentoEventBatch(createContext(), multiEmailEvents, controller.signal)).resolves.toBe(false)
+
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('stops remaining chunks when signal aborts during an in-flight chunk', async () => {
+      const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE + 10 }, (_, index) => ({
+        email: `admin${index % 5}@example.com`,
+        event: 'user:weekly_stats',
+      }))
+      const controller = new AbortController()
+      fetchMock.mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+      }))
+
+      const promise = trackBentoEventBatch(createContext(), batch, controller.signal)
+      expect(fetchMock).toHaveBeenCalledOnce()
+      controller.abort()
+      await expect(promise).resolves.toBe(false)
+      expect(fetchMock).toHaveBeenCalledOnce()
     })
   })
 

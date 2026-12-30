@@ -221,10 +221,16 @@ function bentoFields(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, bentoFieldValue(value)]))
 }
 
+export const BENTO_BATCH_EVENTS_MAX_SIZE = 1000
+
 export interface BentoBatchEvent {
   data?: Record<string, unknown>
   event: string
   fields?: Record<string, unknown>
+}
+
+export interface BentoMultiEmailBatchEvent extends BentoBatchEvent {
+  email: string
 }
 
 // A caller holding a durable claim can retry an explicit rejection. A lost
@@ -248,10 +254,10 @@ export async function sendClaimedBentoEvent(c: Context, email: string, data: Rec
   }
 }
 
-export async function trackBentoEvents(
+async function sendBentoEventChunks(
   c: Context,
-  email: string,
-  events: readonly BentoBatchEvent[],
+  events: readonly BentoMultiEmailBatchEvent[],
+  logLabel: 'trackBentoEvents' | 'trackBentoEventBatch',
   signal?: AbortSignal,
 ) {
   if (!isBentoConfigured(c))
@@ -259,27 +265,63 @@ export async function trackBentoEvents(
   if (events.length === 0)
     return true
 
-  try {
-    const siteUuid = getEnv(c, 'BENTO_SITE_UUID')
+  const siteUuid = getEnv(c, 'BENTO_SITE_UUID')
+  let allAccepted = true
+
+  for (let i = 0; i < events.length; i += BENTO_BATCH_EVENTS_MAX_SIZE) {
+    if (signal?.aborted) {
+      allAccepted = false
+      break
+    }
+
+    const chunk = events.slice(i, i + BENTO_BATCH_EVENTS_MAX_SIZE)
     const payload = {
-      events: events.map(item => ({
+      events: chunk.map(item => ({
         type: item.event,
-        email,
+        email: item.email,
         ...(item.data ? { details: item.data } : {}),
         ...(item.fields ? { fields: bentoFields(item.fields) } : {}),
       })),
     }
-    const res = await bentoFetch(c, 'batch/events', siteUuid, payload, signal)
-    if (!acceptedBentoBatchResult(res, payload.events.length)) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'trackBentoEvents', error: bentoBatchResultSummary(res) })
-      return false
+
+    try {
+      const res = await bentoFetch(c, 'batch/events', siteUuid, payload, signal)
+      if (!acceptedBentoBatchResult(res, payload.events.length)) {
+        cloudlogErr({ requestId: c.get('requestId'), message: logLabel, error: bentoBatchResultSummary(res) })
+        allAccepted = false
+      }
     }
-    return true
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: `${logLabel} error`, error: serializeError(error) })
+      allAccepted = false
+      if (signal?.aborted || (error instanceof BentoApiError && (error.status === 401 || error.status === 403)))
+        break
+    }
   }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'trackBentoEvents error', error: serializeError(error) })
-    return false
-  }
+
+  return allAccepted
+}
+
+export async function trackBentoEventBatch(
+  c: Context,
+  events: readonly BentoMultiEmailBatchEvent[],
+  signal?: AbortSignal,
+) {
+  return sendBentoEventChunks(c, events, 'trackBentoEventBatch', signal)
+}
+
+export async function trackBentoEvents(
+  c: Context,
+  email: string,
+  events: readonly BentoBatchEvent[],
+  signal?: AbortSignal,
+) {
+  return sendBentoEventChunks(
+    c,
+    events.map(item => ({ ...item, email })),
+    'trackBentoEvents',
+    signal,
+  )
 }
 
 export function updateBentoFields(
