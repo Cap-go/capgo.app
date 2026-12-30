@@ -45,11 +45,14 @@ import {
   TUS_EXTENSIONS,
   TUS_VERSION,
   UPLOAD_EXPIRATION_MS,
+  UPLOAD_HANDLER_RESET_REASON,
+  UPLOAD_HANDLER_RESET_URL,
   UPLOAD_INFO_KEY,
   UPLOAD_OFFSET_KEY,
   TusClientDisconnectedError,
   WritableStreamBuffer,
   X_CHECKSUM_SHA256,
+  X_UPLOAD_HANDLER_RESET,
   X_UPLOAD_HANDLER_RETRYABLE,
 } from './util.ts'
 
@@ -83,14 +86,19 @@ const MAX_PARTS_ON_THEIR_WAY = 3
 // Upload objects share a 128 MB isolate. Above this many parts on their way in the isolate, an upload
 // waits for its part before it reads on, which is one part at a time.
 const MAX_ISOLATE_PARTS_TO_READ_AHEAD = 4
-// An object that is reset never sees its parts settle, so its entries are dropped after this time.
+// An object that the runtime resets (deploy, crash) never sees its parts settle, so its entries are
+// dropped after this time.
 const ISOLATE_PART_EXPIRY_MS = 60_000
 // R2 calls have no timeout and cannot be cancelled. Give up on a part after this time, so a stuck call
 // does not keep the lock: the client gets a retryable 503 and resumes from the recorded parts.
 const PART_TIMEOUT_MS = 60_000
-// Once the client is gone, its resume waits for the lock, so wait less for the parts on their way.
-const DISCONNECTED_TIMEOUT_MS = 10_000
-const isolateParts = new Set<{ sentAt: number }>()
+// A request that ends early (client gone, error) waits this long in total for the parts on their way.
+// Anything still pending keeps the object billed, so then the object is reset (docs/durable-objects.md).
+const LEAVE_TIMEOUT_MS = 10_000
+// The caller resets the object as soon as it has read the answer. This is for a caller that is gone.
+const RESET_FALLBACK_MS = 2_000
+interface IsolatePart { sentAt: number }
+const isolateParts = new Set<IsolatePart>()
 
 export function countIsolateParts(): number {
   for (const part of isolateParts) {
@@ -114,6 +122,8 @@ interface PartRun {
   // oldest first
   sent: SentPart[]
   spareBuffers: ArrayBuffer[]
+  // set once the request is ending early
+  leaveBy?: number
   stored: number
   r2Ms: number
   waitMs: number
@@ -162,8 +172,9 @@ export class UploadHandler extends DurableObject {
   private cachedAlarmMs: number | null | undefined = undefined
   private hasTempObjectInMemory = false
   private persistedToStorage = false
-  // Includes parts of an earlier request whose client left before R2 answered.
-  private partsOnTheirWay = 0
+  // Uploads of the running request that R2 has not answered. A request never leaves one behind: see leave().
+  private partsOnTheirWay = new Map<IsolatePart, Promise<unknown>>()
+  private resetting = false
 
   // only allow a single request to operate at a time
   requestGate: AsyncLock
@@ -209,12 +220,7 @@ export class UploadHandler extends DurableObject {
           fileId: this.safeRequestFileId(c),
         })
 
-        const response = c.json({
-          error: 'durable_object_temporarily_unavailable',
-          message: 'Upload handler temporarily unavailable',
-        }, 503)
-        response.headers.set(X_UPLOAD_HANDLER_RETRYABLE, '1')
-        return response
+        return this.retryableResponse(c)
       }
 
       if (isR2TransientError(error)) {
@@ -223,6 +229,15 @@ export class UploadHandler extends DurableObject {
 
       return await defaultOnError(error, c)
     })
+  }
+
+  private retryableResponse(c: Context): Response {
+    const response = c.json({
+      error: 'durable_object_temporarily_unavailable',
+      message: 'Upload handler temporarily unavailable',
+    }, 503)
+    response.headers.set(X_UPLOAD_HANDLER_RETRYABLE, '1')
+    return response
   }
 
   private transientR2UnavailableResponse(c: Context, error: unknown): Response {
@@ -259,6 +274,10 @@ export class UploadHandler extends DurableObject {
   exclusive(clsMethod: (c: Context) => Promise<Response>): (c: Context) => Promise<Response> {
     return async (c) => {
       const release = await this.requestGate.lock()
+      if (this.resetting) {
+        release()
+        return this.retryableResponse(c)
+      }
       try {
         return await clsMethod.bind(this)(c)
       }
@@ -278,15 +297,50 @@ export class UploadHandler extends DurableObject {
         throw e
       }
       finally {
+        if (this.partsOnTheirWay.size > 0)
+          await this.prepareReset(c)
         release()
       }
     }
   }
 
-  override fetch(request: Request): Response | Promise<Response> {
+  // R2 did not answer in time: only a reset ends the calls and retry timers that are left. The upload
+  // state goes to disk first. The caller (files.ts) resets the object once it has read the answer, and
+  // requests that waited for the lock get a retryable answer.
+  private async prepareReset(c: Context): Promise<void> {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'TUS handler resets, R2 did not answer', parts: this.partsOnTheirWay.size, fileId: this.safeRequestFileId(c) })
+    this.resetting = true
+    try {
+      await this.ctx.storage.sync()
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'TUS handler could not sync before its reset', error })
+    }
+    // Do not remove: it ends with the object.
+    setTimeout(() => this.reset(), RESET_FALLBACK_MS)
+  }
+
+  private reset(): void {
+    for (const part of this.partsOnTheirWay.keys())
+      isolateParts.delete(part)
+    this.ctx.abort(UPLOAD_HANDLER_RESET_REASON)
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    if (request.url === UPLOAD_HANDLER_RESET_URL) {
+      // Throws in the caller with UPLOAD_HANDLER_RESET_REASON.
+      if (this.resetting)
+        this.reset()
+      return new Response(null, { status: 204 })
+    }
     // Pass env + DO state so shared middleware (onError alerts, backgroundTask)
     // gets bindings and a waitUntil-capable context instead of throwing.
-    return this.router.fetch(request, this.env, this.ctx as unknown as Parameters<typeof this.router.fetch>[2])
+    const response = await this.router.fetch(request, this.env, this.ctx as unknown as Parameters<typeof this.router.fetch>[2])
+    if (!this.resetting)
+      return response
+    const lastResponse = new Response(response.body, response)
+    lastResponse.headers.set(X_UPLOAD_HANDLER_RESET, '1')
+    return lastResponse
   }
 
   override async alarm() {
@@ -758,12 +812,11 @@ export class UploadHandler extends DurableObject {
     if (this.multipart == null) {
       throw new UnrecoverableError('cannot upload a part with no multipart upload', r2Key)
     }
-    const isolatePart = { sentAt: Date.now() }
+    const isolatePart: IsolatePart = { sentAt: Date.now() }
     isolateParts.add(isolatePart)
-    this.partsOnTheirWay++
     const settle = (state: 'stored' | 'failed') => {
       isolateParts.delete(isolatePart)
-      this.partsOnTheirWay--
+      this.partsOnTheirWay.delete(isolatePart)
       part.state = state
     }
     const part: SentPart = {
@@ -780,42 +833,56 @@ export class UploadHandler extends DurableObject {
         throw error
       }),
     }
-    // Whoever waits for the part sees the error. Nobody does when the request ended before it.
-    part.upload.catch(() => {})
+    // Whoever waits for the part sees the error. Nobody does when an earlier part failed.
+    this.partsOnTheirWay.set(isolatePart, part.upload.catch(() => {}))
     return part
   }
 
   // Wait for the oldest part and store it with the new offset. Only the request that holds the lock
   // records parts, one by one and in order, so the offset never covers a part R2 has not confirmed.
-  private async recordOldestPart(c: Context, r2Key: string, uploadInfo: StoredUploadInfo, run: PartRun, disconnectedTimeoutMs?: number): Promise<void> {
+  private async recordOldestPart(c: Context, r2Key: string, uploadInfo: StoredUploadInfo, run: PartRun): Promise<void> {
     const { bytes, offsetAfter } = run.sent[0]
-    const part = await this.waitForPart(c, r2Key, run, run.sent[0], disconnectedTimeoutMs)
-    run.sent.shift()
-    this.parts.push({ part, length: bytes.byteLength })
-    const writePart = this.ctx.storage.put(this.parts.length.toString(), this.parts.at(-1))
+    const storedPart: StoredR2Part = { part: await this.waitForPart(c, r2Key, run, run.sent[0]), length: bytes.byteLength }
+    const writePart = this.ctx.storage.put((this.parts.length + 1).toString(), storedPart)
     const writeState = this.persistUploadState(uploadInfo, offsetAfter)
     await Promise.all([writePart, writeState])
+    this.parts.push(storedPart)
+    run.sent.shift()
     run.spareBuffers.push(bytes.buffer as ArrayBuffer)
   }
 
-  // The client is gone: keep the parts it already sent, so its resume starts after them. Returns false
-  // if R2 did not confirm them all in time.
-  private async recordPartsAfterDisconnect(c: Context, r2Key: string, uploadInfo: StoredUploadInfo, run: PartRun): Promise<boolean> {
-    const deadline = Date.now() + DISCONNECTED_TIMEOUT_MS
+  // The request ends early: keep the parts the client already sent, so its resume starts after them.
+  // Returns false if R2 did not confirm them all in time.
+  private async recordPartsBeforeLeaving(c: Context, r2Key: string, uploadInfo: StoredUploadInfo, run: PartRun): Promise<boolean> {
+    run.leaveBy ??= Date.now() + LEAVE_TIMEOUT_MS
     try {
-      while (run.sent.length > 0)
-        await this.recordOldestPart(c, r2Key, uploadInfo, run, Math.max(0, deadline - Date.now()))
-      return true
+      // cleanup() drops the multipart upload: then there is nothing to resume.
+      while (run.sent.length > 0 && this.multipart != null)
+        await this.recordOldestPart(c, r2Key, uploadInfo, run)
+      return run.sent.length === 0
     }
     catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'TUS parts not recorded after client disconnect', error, r2Key })
+      cloudlogErr({ requestId: c.get('requestId'), message: 'TUS parts not recorded before the request ended', error, r2Key })
       return false
     }
   }
 
+  // Every way out of appendBody ends here. Wait for the parts on their way, for a limited time.
+  // exclusive() resets the object if one is still pending after that.
+  private async leave(run: PartRun): Promise<void> {
+    if (this.partsOnTheirWay.size === 0)
+      return
+    run.leaveBy ??= Date.now() + LEAVE_TIMEOUT_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, run.leaveBy! - Date.now()))
+    })
+    await Promise.race([Promise.all(this.partsOnTheirWay.values()), timeout])
+    clearTimeout(timer)
+  }
+
   private mayReadAhead(run: PartRun): boolean {
     return run.sent.length < MAX_PARTS_ON_THEIR_WAY
-      && this.partsOnTheirWay < MAX_PARTS_ON_THEIR_WAY
       && countIsolateParts() <= MAX_ISOLATE_PARTS_TO_READ_AHEAD
   }
 
@@ -917,7 +984,7 @@ export class UploadHandler extends DurableObject {
           throw new HTTPException(413, { message: 'body exceeds maximum upload size' })
         }
 
-        if (part.kind === 'error' && !await this.recordPartsAfterDisconnect(c, r2Key, uploadInfo, run)) {
+        if (part.kind === 'error' && !await this.recordPartsBeforeLeaving(c, r2Key, uploadInfo, run)) {
           // R2 is stuck. The client resumes from the recorded parts.
           return { uploadOffset: uploadInfo.uploadOffset ?? requestedOffset, object }
         }
@@ -940,11 +1007,11 @@ export class UploadHandler extends DurableObject {
       }
     }
     catch (error) {
-      if (error instanceof TusClientDisconnectedError)
-        await this.recordPartsAfterDisconnect(c, r2Key, uploadInfo, run)
+      await this.recordPartsBeforeLeaving(c, r2Key, uploadInfo, run)
       throw error
     }
     finally {
+      await this.leave(run)
       if (run.stored > 0)
         cloudlog({ requestId: c.get('requestId'), message: 'TUS part timing', parts: run.stored, r2Ms: run.r2Ms, waitMs: run.waitMs, totalMs: Date.now() - startedAt })
     }
@@ -1083,15 +1150,15 @@ export class UploadHandler extends DurableObject {
     }
   }
 
-  private async waitForPart(c: Context, r2Key: string, run: PartRun, part: SentPart, disconnectedTimeoutMs?: number): Promise<R2UploadedPart> {
-    const signal = disconnectedTimeoutMs == null ? c.req.raw.signal : null
+  private async waitForPart(c: Context, r2Key: string, run: PartRun, part: SentPart): Promise<R2UploadedPart> {
+    const signal = run.leaveBy == null ? c.req.raw.signal : null
     const waitStartedAt = Date.now()
     let stopWaiting = (_error: Error) => {}
     const stopped = new Promise<never>((_, reject) => {
       stopWaiting = reject
     })
     const onAbort = () => stopWaiting(new TusClientDisconnectedError())
-    const timer = setTimeout(() => stopWaiting(new Error('uploadPart: R2 did not answer in time, storage is temporarily unavailable')), disconnectedTimeoutMs ?? PART_TIMEOUT_MS)
+    const timer = setTimeout(() => stopWaiting(new Error('uploadPart: R2 did not answer in time, storage is temporarily unavailable')), run.leaveBy == null ? PART_TIMEOUT_MS : Math.max(0, run.leaveBy - Date.now()))
     signal?.addEventListener('abort', onAbort, { once: true })
     if (signal?.aborted)
       onAbort()

@@ -31,7 +31,7 @@ import { findReadyBundleByPath, listBundleVersionsByUploadPath } from './queries
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
 import { buildDoPromotionCreateRequest, buildStatelessTusHeadFallbackResponse, resolveStatelessTusSession, STATELESS_TUS_SESSION_HEADER, stripStatelessTusTokenFromUrl, tryStatelessTusCompletedHead, tryStatelessTusCreate, tryStatelessTusPatch } from './statelessTusUpload.ts'
 import type { StatelessPromoteToDo } from './statelessTusUpload.ts'
-import { ALLOWED_HEADERS, ALLOWED_METHODS, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
+import { ALLOWED_HEADERS, ALLOWED_METHODS, buildFileHttpMetadata, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, UPLOAD_HANDLER_RESET_REASON, UPLOAD_HANDLER_RESET_URL, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RESET, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
 
 const DO_CALL_TIMEOUT = 1000 * 60 * 30 // 30 minutes
 const DO_FETCH_RETRY_ATTEMPTS = 3
@@ -54,6 +54,13 @@ const FILE_READ_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 const legacyAttachmentUploadAuthentication = middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope: 'upload' })
+
+type UploadHandlerStub = Pick<DurableObjectStub, 'fetch'>
+
+/** Takes a new stub for each call: one whose object was reset cannot be used again. */
+function getUploadHandler(ns: DurableObjectNamespace, r2Key: string): UploadHandlerStub {
+  return { fetch: (...args: Parameters<DurableObjectStub['fetch']>) => getAttachmentUploadDurableObjectStub(ns, ns.idFromName(r2Key)).fetch(...args) }
+}
 
 function isRetryableDurableObjectFetchError(error: unknown): boolean {
   return isRetryableDurableObjectResetError(error)
@@ -135,9 +142,29 @@ function isRetryableDurableObjectResponse(response: Response): boolean {
   return response.headers.get(X_UPLOAD_HANDLER_RETRYABLE) === '1'
 }
 
+// An upload object that still waits for R2 when its request ends must be reset, or it stays billed
+// (docs/durable-objects.md). Do it after its answer is read and before the client can resume.
+async function resetUploadHandlerIfAsked(c: Context, handler: UploadHandlerStub, response: Response): Promise<Response> {
+  if (response.headers.get(X_UPLOAD_HANDLER_RESET) !== '1')
+    return response
+
+  const body = response.body == null ? null : await response.arrayBuffer()
+  const headers = new Headers(response.headers)
+  headers.delete(X_UPLOAD_HANDLER_RESET)
+  try {
+    await handler.fetch(new Request(UPLOAD_HANDLER_RESET_URL, { method: 'POST' }))
+  }
+  catch (error) {
+    // The expected result of the reset. After any other error the object still resets itself.
+    if (!(error instanceof Error && error.message.includes(UPLOAD_HANDLER_RESET_REASON)))
+      cloudlogErr({ requestId: c.get('requestId'), message: 'upload handler - reset failed', error, fileId: c.get('fileId') })
+  }
+  return new Response(body, { status: response.status, headers })
+}
+
 async function recoverUploadOffsetFromDurableObject(
   c: Context,
-  handler: DurableObjectStub,
+  handler: UploadHandlerStub,
   request: Request,
   fallbackResponse: Response,
 ): Promise<Response> {
@@ -199,7 +226,7 @@ function retryableUploadUnavailableResponse(): Response {
 
 async function fetchUploadHandlerWithRetry(
   c: Context,
-  handler: DurableObjectStub,
+  handler: UploadHandlerStub,
   request: Request,
 ): Promise<Response> {
   const canRetryRequest = canReplayUploadRequest(request)
@@ -208,7 +235,7 @@ async function fetchUploadHandlerWithRetry(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await handler.fetch(buildDurableObjectRequest(request))
+      const response = await resetUploadHandlerIfAsked(c, handler, await handler.fetch(buildDurableObjectRequest(request)))
 
       const shouldRetryResponse = canRetryRequest
         && attempt < maxAttempts
@@ -893,7 +920,7 @@ async function uploadHandler(c: Context) {
       cloudlog({ requestId: c.get('requestId'), message: 'files durableObjNs is null' })
       throw simpleError('invalid_bucket_configuration', 'Invalid bucket configuration')
     }
-    const handler = getAttachmentUploadDurableObjectStub(durableObjNs, durableObjNs.idFromName(r2Key))
+    const handler = getUploadHandler(durableObjNs, r2Key)
     const promotionRequest = buildDoPromotionCreateRequest(
       c.req.url,
       r2Key,
@@ -929,7 +956,7 @@ async function uploadHandler(c: Context) {
     throw simpleError('invalid_bucket_configuration', 'Invalid bucket configuration')
   }
 
-  const handler = getAttachmentUploadDurableObjectStub(durableObjNs, durableObjNs.idFromName(normalizedRequestId))
+  const handler = getUploadHandler(durableObjNs, normalizedRequestId)
   cloudlog({ requestId: c.get('requestId'), message: 'upload handler - forwarding to DO', method, url: c.req.url })
 
   // Pass requestId to DO via header so it can use it in logs. For create requests,
