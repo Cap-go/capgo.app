@@ -48,6 +48,8 @@ const BUILDER_FETCH_CONCURRENCY = 5
 const BUILDER_FETCH_TIMEOUT_MS = 4_000
 const RECONCILE_DEADLINE_MS = 10_000
 const RECONCILE_ROTATION_INTERVAL_MS = 15 * 60_000
+// The `finished_only` tick (every 2 minutes) only records builds the builder reports as finished.
+const FINISHED_ONLY_STALE_MS = 45 * 1000
 
 const ORPHAN_BUILD_ERROR = 'Build request was never submitted to builder'
 const MISSING_BUILDER_JOB_ERROR = 'Build job no longer exists in builder'
@@ -161,16 +163,19 @@ app.post('/', middlewareAPISecret, async (c) => {
     return c.json(BRES)
   }
 
+  const body = await c.req.json<{ finished_only?: unknown } | null>().catch(() => null)
+  const finishedOnly = body?.finished_only === true
+
   const pg = await getPgClient(c)
   try {
-    return await reconcileBuilds(c, pg, builderUrl, builderApiKey)
+    return await reconcileBuilds(c, pg, builderUrl, builderApiKey, finishedOnly)
   }
   finally {
     closeClient(c, pg)
   }
 })
 
-async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<ReturnType<typeof getPgClient>>, builderUrl: string, builderApiKey: string) {
+async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<ReturnType<typeof getPgClient>>, builderUrl: string, builderApiKey: string, finishedOnly = false) {
   const startTime = Date.now()
   const deadlineAt = startTime + RECONCILE_DEADLINE_MS
   let reconciled = 0
@@ -179,12 +184,22 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
   let orphaned = 0
   let missing = 0
   let errors = 0
+  const orphanCutoff = startTime - ORPHAN_THRESHOLD_HOURS * 60 * 60 * 1000
+  const staleMs = finishedOnly ? FINISHED_ONLY_STALE_MS : STALE_THRESHOLD_MINUTES * 60 * 1000
 
   let staleBuilds: StaleBuild[]
   try {
     staleBuilds = await buildRequestsRef.extend(
       where`${buildRequestsRef.$status} <> ALL(${[...TERMINAL_BUILD_STATUSES]})`,
-      where`${buildRequestsRef.$updated_at} < ${new Date(Date.now() - STALE_THRESHOLD_MINUTES * 60 * 1000).toISOString()}`,
+      where`${buildRequestsRef.$updated_at} < ${new Date(startTime - staleMs).toISOString()}`,
+      // Started builds only, for their first hour: `pending` holds no concurrency slot, and the
+      // full tick keeps asking about older ones, so no build is asked about every 2 minutes forever.
+      ...(finishedOnly
+        ? [
+            where`${buildRequestsRef.$status} <> ${'pending'}`,
+            where`${buildRequestsRef.$created_at} > ${new Date(orphanCutoff).toISOString()}`,
+          ]
+        : []),
       orderBy`${buildRequestsRef.$updated_at} ASC`,
       limit(BATCH_LIMIT),
     ).run(pg)
@@ -201,7 +216,6 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
 
   cloudlog({ requestId: c.get('requestId'), message: `Found ${staleBuilds.length} stale builds to reconcile` })
 
-  const orphanCutoff = Date.now() - ORPHAN_THRESHOLD_HOURS * 60 * 60 * 1000
   const orphanBuilds = staleBuilds.filter(b => !b.builder_job_id && new Date(b.created_at).getTime() < orphanCutoff)
   const builderBuilds = staleBuilds.filter(b => !!b.builder_job_id)
 
@@ -341,6 +355,10 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
 
     const builderJob = fetchResult.data
     const jobStatus = builderJob.job.status
+    // Not finished: leave the row alone, so the full tick still sees it and applies the
+    // build timeout exactly as if this tick did not exist.
+    if (finishedOnly && !isTerminalBuildStatus(jobStatus))
+      return
     const appTimeout = appTimeouts.get(build.app_id)
     const timeoutSeconds = normalizeBuildTimeoutSeconds(appTimeout?.timeoutSeconds)
     const runtimeSeconds = calculateBuildRuntimeSeconds(builderJob.job.started_at, builderJob.job.completed_at)
@@ -514,6 +532,7 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Build status reconciliation completed',
+    finished_only: finishedOnly,
     duration_ms: Date.now() - startTime,
     total: staleBuilds.length,
     reconciled,
