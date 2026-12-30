@@ -9,10 +9,13 @@ import { formatCapgoCliInvokeError, formatError, getCapgoCliHttpStatus, getHuman
 import { checkVersionNotUsedInChannel } from './channels'
 import { setBundlesDeleted } from './cli-data'
 
+type BundleFields = 'summary' | 'full'
+
 interface VersionOptions {
   silent?: boolean
   apikey?: string
   apiHost?: string
+  fields?: BundleFields
   /** Injectable for unit tests; defaults to invokeCapgoCliApi. */
   invoke?: typeof invokeCapgoCliApi
 }
@@ -303,7 +306,7 @@ export async function deleteSpecificVersion(
   let bundleId = payload?.error === 'bundle_linked' ? payload.moreInfo?.bundle_id : undefined
   // Backends before the 2026-10-22 contract refuse a linked bundle without its id.
   if (payload?.error === 'cannot_delete_linked_version') {
-    const row = await fetchSingleBundle(appid, { version: bundle }, http)
+    const row = await fetchSingleBundle(appid, { version: bundle }, { ...http, fields: 'summary' })
     if (!row)
       throwMissingVersion(appid, bundle, silent)
     bundleId = row.id
@@ -421,7 +424,7 @@ export async function getActiveAppVersions(
 async function fetchSingleBundle(
   appid: string,
   filter: { version: string } | { id: number },
-  options: CapgoHttpOptions & Pick<VersionOptions, 'invoke'>,
+  options: CapgoHttpOptions & Pick<VersionOptions, 'fields' | 'invoke'>,
 ) {
   const invoke = options.invoke ?? invokeCapgoCliApi
   const params = new URLSearchParams({ app_id: appid })
@@ -429,6 +432,8 @@ async function fetchSingleBundle(
     params.set('version', filter.version)
   else
     params.set('id', String(filter.id))
+  if (options.fields)
+    params.set('fields', options.fields)
   const { data, error } = await invoke<AppVersionRow[]>(`bundle?${params.toString()}`, {
     apikey: options.apikey,
     method: 'GET',
@@ -459,7 +464,13 @@ export async function getVersionData(
   if (!apikey)
     throw new Error('Missing API key for bundle lookup')
 
-  const versionData = await fetchSingleBundle(appid, { version: bundle }, { apikey, silent, apiHost: options.apiHost, invoke: options.invoke })
+  const versionData = await fetchSingleBundle(appid, { version: bundle }, {
+    apikey,
+    silent,
+    apiHost: options.apiHost,
+    fields: options.fields,
+    invoke: options.invoke,
+  })
   if (!versionData)
     throwMissingVersion(appid, bundle, silent)
   return versionData
@@ -472,7 +483,13 @@ export async function getVersionDataById(
   id: number,
   options: VersionOptions = {},
 ) {
-  return fetchSingleBundle(appid, { id }, { apikey, silent: options.silent, apiHost: options.apiHost, invoke: options.invoke })
+  return fetchSingleBundle(appid, { id }, {
+    apikey,
+    silent: options.silent,
+    apiHost: options.apiHost,
+    fields: options.fields,
+    invoke: options.invoke,
+  })
 }
 
 /** Newest active bundle: a one-row list page. */
@@ -483,6 +500,8 @@ export async function getLatestAppVersion(
 ) {
   const invoke = options.invoke ?? invokeCapgoCliApi
   const params = new URLSearchParams({ app_id: appid, page: '0', limit: '1' })
+  if (options.fields)
+    params.set('fields', options.fields)
   const { data, error } = await invoke<AppVersionRow[]>(`bundle?${params.toString()}`, {
     apikey,
     method: 'GET',

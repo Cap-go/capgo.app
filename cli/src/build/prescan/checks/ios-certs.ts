@@ -1,6 +1,7 @@
 // src/build/prescan/checks/ios-certs.ts
 import type { Finding, PrescanCheck, ScanContext } from '../types'
 import forge from 'node-forge'
+import { withNativeForgePbkdf2 } from '../../forge-pbkdf2'
 import { assertCredentialBlobSize } from './blob-limit'
 
 export interface OpenedP12 {
@@ -217,7 +218,7 @@ function openP12Uncached(base64: string, password: string): OpenedP12 {
   assertCredentialBlobSize(base64, 'certificate')
   const der = forge.util.decode64(base64)
   const asn1 = forge.asn1.fromDer(der)
-  const p12 = forge.pkcs12.pkcs12FromAsn1(asn1, password)
+  const p12 = withNativeForgePbkdf2(() => forge.pkcs12.pkcs12FromAsn1(asn1, password))
   const bags = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []
   const cert = pickLeafCert(p12, bags)
   if (!cert)
