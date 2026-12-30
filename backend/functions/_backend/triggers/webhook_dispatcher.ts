@@ -1,19 +1,17 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { AuditLogData } from '../utils/webhook.ts'
+import type { AuditLogData, FailedWebhookDeliveryTarget, WebhookDeliveryTarget } from '../utils/webhook.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { dispatchMcpEventsFromAudit } from '../utils/mcp_events.ts'
 import {
-  buildWebhookDeliveryPayload,
   buildWebhookPayload,
-  createDeliveryRecord,
+  createAndQueueWebhookDeliveries,
+  createFailedWebhookDeliveries,
   findWebhooksForEvent,
   getWebhookPublicUrlValidationError,
   normalizeWebhookDeliveryVersion,
-  queueWebhookDelivery,
-  updateDeliveryResult,
 } from '../utils/webhook.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -81,77 +79,92 @@ app.post('/', middlewareAPISecret, async (c) => {
     const payload = buildWebhookPayload(auditLogData)
     const eventType = `${auditLogData.table_name}.${auditLogData.operation}`
 
-    // Process each webhook
-    await backgroundTask(c, Promise.all(webhooks.map(async (webhook) => {
-      try {
-        const deliveryVersion = normalizeWebhookDeliveryVersion(webhook.delivery_version)
-        const deliveryPayload = buildWebhookDeliveryPayload(payload, deliveryVersion)
+    // Validate webhook URLs (deduplicating DoH lookups by hostname within this single dispatch),
+    // then batch-insert & queue valid deliveries and batch-record invalid/blocked ones.
+    await backgroundTask(c, (async () => {
+      const hostValidationCache = new Map<string, Promise<string | null>>()
+      const validTargets: WebhookDeliveryTarget[] = []
+      const failedTargets: FailedWebhookDeliveryTarget[] = []
+      const webhookNameById = new Map<string, string>()
 
-        // Create a delivery record
-        const delivery = await createDeliveryRecord(
-          c,
-          webhook.id,
-          webhook.org_id,
-          auditLogData.audit_log_id,
-          eventType,
-          payload,
-          deliveryVersion,
-        )
-
-        if (!delivery) {
+      const validationResults = await Promise.all(webhooks.map(async (webhook) => {
+        try {
+          const deliveryVersion = normalizeWebhookDeliveryVersion(webhook.delivery_version)
+          const urlError = await getWebhookPublicUrlValidationError(c, webhook.url, hostValidationCache)
+          return { webhook, deliveryVersion, urlError, errored: false as const }
+        }
+        catch (error) {
           cloudlogErr({
             requestId: c.get('requestId'),
-            message: 'Failed to create delivery record',
+            message: 'Error processing webhook',
             webhookId: webhook.id,
+            error: serializeError(error),
           })
-          return
+          return { webhook, deliveryVersion: normalizeWebhookDeliveryVersion(webhook.delivery_version), urlError: null, errored: true as const }
         }
+      }))
 
-        const urlError = await getWebhookPublicUrlValidationError(c, webhook.url)
-        if (urlError) {
-          await updateDeliveryResult(
-            c,
-            delivery.id,
-            false,
-            null,
-            `Error: ${urlError}`,
-            0,
-          )
+      for (const result of validationResults) {
+        if (result.errored)
+          continue
+
+        if (result.urlError) {
+          failedTargets.push({
+            webhookId: result.webhook.id,
+            orgId: result.webhook.org_id,
+            deliveryVersion: result.deliveryVersion,
+            responseBody: `Error: ${result.urlError}`,
+          })
           cloudlogErr({
             requestId: c.get('requestId'),
             message: 'Webhook URL failed validation',
-            webhookId: webhook.id,
-            error: urlError,
+            webhookId: result.webhook.id,
+            error: result.urlError,
           })
-          return
+          continue
         }
 
-        // Queue the delivery for processing
-        await queueWebhookDelivery(
-          c,
-          delivery.id,
-          webhook.id,
-          webhook.url,
-          deliveryPayload,
-        )
+        webhookNameById.set(result.webhook.id, result.webhook.name)
+        validTargets.push({
+          webhookId: result.webhook.id,
+          orgId: result.webhook.org_id,
+          url: result.webhook.url,
+          deliveryVersion: result.deliveryVersion,
+        })
+      }
 
+      const [queued] = await Promise.all([
+        validTargets.length > 0
+          ? createAndQueueWebhookDeliveries(
+              c,
+              validTargets,
+              eventType,
+              payload,
+              'legacy',
+              auditLogData.audit_log_id,
+            )
+          : Promise.resolve([]),
+        failedTargets.length > 0
+          ? createFailedWebhookDeliveries(
+              c,
+              failedTargets,
+              eventType,
+              payload,
+              auditLogData.audit_log_id,
+            )
+          : Promise.resolve([]),
+      ])
+
+      for (const delivery of queued) {
         cloudlog({
           requestId: c.get('requestId'),
           message: 'Queued webhook delivery',
           deliveryId: delivery.id,
-          webhookId: webhook.id,
-          webhookName: webhook.name,
+          webhookId: delivery.webhook_id,
+          webhookName: webhookNameById.get(delivery.webhook_id),
         })
       }
-      catch (error) {
-        cloudlogErr({
-          requestId: c.get('requestId'),
-          message: 'Error processing webhook',
-          webhookId: webhook.id,
-          error: serializeError(error),
-        })
-      }
-    })))
+    })())
 
     return c.json(BRES)
   }
