@@ -1,5 +1,6 @@
 UPDATE public.webhook_deliveries
-SET status = 'failed', completed_at = now(), next_retry_at = NULL
+SET status = 'failed', completed_at = now(), next_retry_at = NULL,
+    duration_ms = NULL, response_status = NULL, response_body = NULL, response_headers = NULL
 WHERE id = :deliveryId
   AND webhook_id = :webhookId
   AND status = 'pending'

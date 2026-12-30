@@ -108,6 +108,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       const isClaimableStatus = status === 'pending' || (
         allowLegacyFailedRetry
         && status === 'failed'
+        && row?.duration_ms != null
         && state.currentAttemptCount > 0
         && eventType !== 'test.ping'
         && responseStatus !== 410
@@ -137,7 +138,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     if (row?.status !== 'pending' || row.completed_at !== null || state.currentAttemptCount !== values?.[2]
       || Date.parse(String(row.next_retry_at)) > Date.now())
       return Promise.resolve({ rows: [] })
-    state.deliveryRow = { ...row, status: 'failed', completed_at: new Date().toISOString(), next_retry_at: null }
+    state.deliveryRow = { ...row, status: 'failed', completed_at: new Date().toISOString(), next_retry_at: null, duration_ms: null, response_status: null, response_body: null }
     return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount }] })
   }
   if (text.includes('WITH reconciled AS') && text.includes('retry_scheduled')) {
@@ -1285,6 +1286,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.currentAttemptCount = 1
     state.deliveryRow = defaultContextRow({
       status,
+      duration_ms: 45,
       attempt_count: 1,
       max_attempts: 5,
       completed_at: new Date(Date.now() - 5_000).toISOString(),
@@ -1550,7 +1552,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     const fetchMock = stubOutboundFetch(200, 'ok')
     state.enforceStatefulAttemptClaim = true
     state.currentAttemptCount = prior
-    state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: prior, next_retry_at: null })
+    state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: prior, next_retry_at: null, duration_ms: prior ? 83 : null })
     state.failFinalizeError = new Error('postgres write error')
     const response = await postDelivery({}, {
       'x-capgo-queue-name': 'webhook_delivery',
@@ -1577,6 +1579,10 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect((await expire()).status).toBe(200)
     expect(state.deliveryRow.status).toBe('failed')
     await expire()
+    // A delayed untagged duplicate must not look like a legacy retry.
+    expect((await postDelivery()).status).toBe(200)
+    expect(state.deliveryRow.status).toBe('failed')
+    expect(state.deliveryRow.duration_ms).toBeNull()
     expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
     expect(state.mockSendNotifOrg.mock.calls[0]?.[2]).toMatchObject({
       attempts: prior + 1,
@@ -1676,6 +1682,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.currentAttemptCount = 1
     state.deliveryRow = defaultContextRow({
       status: 'failed',
+      duration_ms: 0,
       attempt_count: 1,
       max_attempts: 5,
       response_status: 500,
@@ -1700,27 +1707,27 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
       {
         name: '410 Gone',
         attemptCount: 1,
-        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, response_status: 410, webhook_enabled: true }),
+        row: defaultContextRow({ status: 'failed', duration_ms: 20, attempt_count: 1, max_attempts: 5, response_status: 410, webhook_enabled: true }),
       },
       {
         name: 'disabled webhook',
         attemptCount: 1,
-        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, response_status: 500, webhook_enabled: false }),
+        row: defaultContextRow({ status: 'failed', duration_ms: 20, attempt_count: 1, max_attempts: 5, response_status: 500, webhook_enabled: false }),
       },
       {
         name: 'dispatcher URL validation failure (attempt_count = 0)',
         attemptCount: 0,
-        row: defaultContextRow({ status: 'failed', attempt_count: 0, max_attempts: 5, response_status: null, webhook_enabled: true }),
+        row: defaultContextRow({ status: 'failed', duration_ms: 20, attempt_count: 0, max_attempts: 5, response_status: null, webhook_enabled: true }),
       },
       {
         name: 'test.ping failure',
         attemptCount: 1,
-        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, event_type: 'test.ping', response_status: 500, webhook_enabled: true }),
+        row: defaultContextRow({ status: 'failed', duration_ms: 20, attempt_count: 1, max_attempts: 5, event_type: 'test.ping', response_status: 500, webhook_enabled: true }),
       },
       {
         name: 'tagged new-worker retry message',
         attemptCount: 1,
-        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, response_status: 500, webhook_enabled: true }),
+        row: defaultContextRow({ status: 'failed', duration_ms: 20, attempt_count: 1, max_attempts: 5, response_status: 500, webhook_enabled: true }),
         msg: { for_attempt: 2 },
       },
     ]

@@ -10,6 +10,7 @@ WITH claimed AS (
       OR (
         :allowLegacyFailedRetry::boolean
         AND status = 'failed'
+        AND duration_ms IS NOT NULL
         AND attempt_count > 0
         AND event_type <> 'test.ping'
         AND response_status IS DISTINCT FROM 410
@@ -30,6 +31,7 @@ WITH claimed AS (
   WHERE id = :deliveryId
     AND :allowLegacyFailedRetry::boolean
     AND status = 'failed'
+    AND duration_ms IS NOT NULL
     AND next_retry_at > now()
     AND attempt_count > 0
     AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)

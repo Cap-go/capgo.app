@@ -683,6 +683,8 @@ export async function prepareWebhookDeliveryAttempt(
     finalRead?: Pick<WebhookDeliveryPayload, 'event' | 'event_id'>
   },
 ): Promise<PreparedWebhookDeliveryAttempt> {
+  // Legacy result writes always recorded a duration (including zero). Expiry
+  // clears it so an untagged duplicate cannot reopen an interrupted delivery.
   const allowLegacyFailedRetry = options?.allowLegacyFailedRetry === true
   return withDirectEndedAdminPg(c, async (pg) => {
     const row = await getWebhookDeliveryContext.run(pg, { deliveryId, webhookId })
