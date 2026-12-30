@@ -144,10 +144,7 @@ export async function openBuildCredentials(input: {
   if (!aesKey)
     throw new Error('build credentials sealed with an unknown key version')
 
-  const parts = input.ciphertext.split(':')
-  if (parts.length !== 3)
-    throw new Error('invalid build credentials envelope')
-  const [version, ivValue, cipherValue] = parts
+  const [version, ivValue, cipherValue] = input.ciphertext.split(':')
   if (version !== ENVELOPE_VERSION || !ivValue || !cipherValue)
     throw new Error('invalid build credentials envelope')
   const iv = fromBase64Url(ivValue)
@@ -211,6 +208,8 @@ export interface BuildCredentialsUploadClaims {
 const TOKEN_DOMAIN = 'capgo-build-credentials-upload:v1'
 
 function getUploadHmacKey(secret: string): Buffer {
+  if (!secret)
+    throw new DOMException('Zero-length key is not supported', 'DataError')
   return getOrSetBoundedCache(uploadHmacKeyCache, secret, KEY_CACHE_MAX, () => Buffer.from(secret, 'utf8'))
 }
 

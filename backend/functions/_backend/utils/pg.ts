@@ -102,27 +102,6 @@ interface HyperdriveLease { client: Client, key: string, request: object, revoke
 const idleHyperdriveClients = new WeakMap<object, Map<string, Client[]>>()
 const hyperdriveLeases = new WeakMap<object, HyperdriveLease>()
 const brokenHyperdriveClients = new WeakSet<Client>()
-const endedHyperdriveClients = new WeakSet<Client>()
-
-function removeIdleHyperdriveClient(request: object, key: string, client: Client): void {
-  const byKey = idleHyperdriveClients.get(request)
-  const idle = byKey?.get(key)
-  if (!idle?.length)
-    return
-  const next = idle.filter(entry => entry !== client)
-  if (next.length > 0)
-    byKey!.set(key, next)
-  else
-    byKey!.delete(key)
-}
-
-async function endHyperdriveClientOnce(client: Client): Promise<void> {
-  if (endedHyperdriveClients.has(client))
-    return
-  endedHyperdriveClients.add(client)
-  brokenHyperdriveClients.add(client)
-  await client.end()
-}
 
 function isReusableHyperdriveClient(client: Client): boolean {
   const status = (client as Client & { getTransactionStatus?: () => string | null }).getTransactionStatus?.()
@@ -625,7 +604,7 @@ export async function getPgClient(c: Context, access: boolean | 'eu-replica' = f
       })
       // Inside a Durable Object no request end closes the socket, so the DO's
       // scope ends the Client after its background work. No-op in a normal request.
-      getDoRequestScope(c)?.onEnd(() => endHyperdriveClientOnce(client))
+      getDoRequestScope(c)?.onEnd(() => client.end())
       client.on('error', (err: Error) => {
         brokenHyperdriveClients.add(client)
         cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
@@ -702,11 +681,7 @@ export function transactionBeginSql(accessMode: 'read only' | 'read write', appe
   return `${statement}; ${appendSql}`
 }
 
-export async function withPgTransaction<T>(
-  pgPool: PgClient,
-  run: (client: PgQueryClient) => Promise<T>,
-  options?: { appendSql?: string, onRollback?: () => void },
-): Promise<T> {
+export async function withPgTransaction<T>(pgPool: PgClient, run: (client: PgQueryClient) => Promise<T>, options?: { appendSql?: string }): Promise<T> {
   const client = await checkoutPgClient(pgPool)
   let releaseError: Error | boolean | undefined
   try {
@@ -724,14 +699,9 @@ export async function withPgTransaction<T>(
     catch (error) {
       if (isBrokenPgConnectionError(error))
         releaseError = error instanceof Error ? error : true
-      try {
-        await client.query('ROLLBACK')
-        if (!releaseError)
-          options?.onRollback?.()
-      }
-      catch (rollbackError) {
+      await client.query('ROLLBACK').catch((rollbackError) => {
         releaseError ??= rollbackError instanceof Error ? rollbackError : true
-      }
+      })
       throw error
     }
   }
@@ -780,56 +750,6 @@ export function closeClient(c: Context, db: PgClient) {
       error: serializePostgresError(error),
     })
   }))
-}
-
-async function runClientEnd(c: Context, close: () => Promise<void> | void): Promise<void> {
-  try {
-    await close()
-  }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'PG client end failed',
-      error: serializePostgresError(error),
-    })
-  }
-}
-
-/**
- * Close a DB client immediately and await socket teardown before long non-DB
- * I/O (such as outbound webhook HTTP fetches inside a Durable Object).
- *
- * Inside a `DoRequestScope` on Hyperdrive, this revokes the lease, removes the
- * client from the request's idle pool, and awaits `client.end()` once so
- * `scope.settle()` does not double-end it. Outside a `DoRequestScope` on
- * Hyperdrive (normal Worker requests), Cloudflare owns edge teardown so this
- * releases the lease without calling `.end()`.
- */
-export async function closeClientNow(c: Context, db: PgClient): Promise<void> {
-  if (skipEndClients.has(db)) {
-    if (!getDoRequestScope(c)) {
-      releaseHyperdriveLease(db)
-      return
-    }
-    const lease = hyperdriveLeases.get(db)
-    if (lease) {
-      lease.revoked = true
-      removeIdleHyperdriveClient(lease.request, lease.key, lease.client)
-      await runClientEnd(c, () => endHyperdriveClientOnce(lease.client))
-      if (lease.detached) {
-        const detachedPromise = lease.detached
-        await runClientEnd(c, async () => endHyperdriveClientOnce(await detachedPromise))
-      }
-      return
-    }
-    await runClientEnd(c, () => endHyperdriveClientOnce(db as Client))
-    return
-  }
-
-  if (releaseSharedPool(db))
-    return
-
-  await runClientEnd(c, () => Promise.resolve(db.end()))
 }
 
 export function requestInfosChannelDevicePostgres(

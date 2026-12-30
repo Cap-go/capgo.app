@@ -22,7 +22,7 @@ function createContext() {
   } as any
 }
 
-async function deliver(id: string, url = 'https://example.com/webhook', version: 'standard' | 'legacy' = 'standard', leaseDeadline?: string) {
+async function deliver(id: string, url = 'https://example.com/webhook', version: 'standard' | 'legacy' = 'standard') {
   const { deliverWebhook } = await import('../backend/functions/_backend/utils/webhook.ts')
   const payload = {
     type: 'app_versions.INSERT',
@@ -41,7 +41,7 @@ async function deliver(id: string, url = 'https://example.com/webhook', version:
   }
   // Omitting the delivery version exercises the legacy default.
   return version === 'standard'
-    ? deliverWebhook(createContext(), `delivery-${id}`, url, payload, 'secret', 'standard', { leaseDeadline })
+    ? deliverWebhook(createContext(), `delivery-${id}`, url, payload, 'secret', 'standard')
     : deliverWebhook(createContext(), `delivery-${id}`, url, payload, 'secret')
 }
 
@@ -58,14 +58,6 @@ afterEach(() => {
 })
 
 describe('webhook delivery redirect handling', () => {
-  it('skips dispatch if a supplied lease deadline is invalid', async () => {
-    const fetchMock = vi.fn().mockImplementation(async () => new Response('ok', { status: 200 }))
-    vi.stubGlobal('fetch', fetchMock)
-    const result = await deliver('invalid-lease', 'https://example.com/webhook', 'standard', 'invalid')
-    expect(result).toMatchObject({ success: false, leaseSkipped: true })
-    expect(fetchMock.mock.calls.filter(([url]) => url === 'https://example.com/webhook')).toHaveLength(0)
-  })
-
   it('sends webhook requests with manual redirect handling', async () => {
     const fetchMock = vi.fn().mockImplementation(async () => new Response('ok', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)

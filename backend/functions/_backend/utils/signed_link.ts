@@ -19,6 +19,8 @@ const HMAC_KEY_CACHE_MAX = 16
 const hmacKeyCache = new Map<string, Buffer>()
 
 function hmacKey(secret: string): Buffer {
+  if (!secret)
+    throw new DOMException('Zero-length key is not supported', 'DataError')
   return getOrSetBoundedCache(hmacKeyCache, secret, HMAC_KEY_CACHE_MAX, () => Buffer.from(secret, 'utf8'))
 }
 

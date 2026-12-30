@@ -682,30 +682,6 @@ export declare namespace disableWebhook {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
-export const expireWebhookDeliveryClaim = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.webhook_deliveries\nSET status = 'failed', completed_at = now(), next_retry_at = NULL,\n    duration_ms = NULL, response_status = NULL, response_body = NULL, response_headers = NULL\nWHERE id = :deliveryId\n  AND webhook_id = :webhookId\n  AND status = 'pending'\n  AND attempt_count = :attemptCount\n  AND completed_at IS NULL\n  AND next_retry_at = :leaseDeadline::text::timestamptz\n  AND next_retry_at <= now()\n  -- Read five is dispatched. Exclude only the source that already\n  -- claimed this lease, not a sibling waiting to run its final handler.\n  AND NOT EXISTS (\n    SELECT 1 FROM pgmq.q_webhook_delivery AS retry\n    WHERE retry.message #>> '{payload,delivery_id}' = webhook_deliveries.id::text\n      AND retry.message #>> '{payload,webhook_id}' = webhook_deliveries.webhook_id::text\n      AND retry.message ->> 'function_name' = 'webhook_delivery'\n      AND retry.message #>> '{payload,url}' IS NOT NULL\n      AND (retry.read_ct < 5\n           OR (retry.read_ct = 5 AND (\n             retry.headers ->> 'webhook_claim_attempt' IS DISTINCT FROM webhook_deliveries.attempt_count::text\n             OR retry.headers ->> 'webhook_claim_deadline' IS DISTINCT FROM webhook_deliveries.next_retry_at::text\n           )))\n      AND webhook_deliveries.attempt_count < LEAST(COALESCE(NULLIF(webhook_deliveries.max_attempts, 0), 5), 5)\n      AND CASE\n        WHEN retry.message #>> '{payload,for_attempt}' IS NULL THEN true\n        WHEN pg_catalog.pg_input_is_valid(retry.message #>> '{payload,for_attempt}', 'integer') THEN\n          (retry.message #>> '{payload,for_attempt}')::integer <= webhook_deliveries.attempt_count + 1\n        ELSE false\n      END\n  )\nRETURNING attempt_count\n",
-  params: ["deliveryId","webhookId","attemptCount","leaseDeadline"],
-  cardinality: "maybeOne",
-  text: "UPDATE public.webhook_deliveries\nSET status = 'failed', completed_at = now(), next_retry_at = NULL,\n    duration_ms = NULL, response_status = NULL, response_body = NULL, response_headers = NULL\nWHERE id = $1\n  AND webhook_id = $2\n  AND status = 'pending'\n  AND attempt_count = $3\n  AND completed_at IS NULL\n  AND next_retry_at = $4::text::timestamptz\n  AND next_retry_at <= now()\n  -- Read five is dispatched. Exclude only the source that already\n  -- claimed this lease, not a sibling waiting to run its final handler.\n  AND NOT EXISTS (\n    SELECT 1 FROM pgmq.q_webhook_delivery AS retry\n    WHERE retry.message #>> '{payload,delivery_id}' = webhook_deliveries.id::text\n      AND retry.message #>> '{payload,webhook_id}' = webhook_deliveries.webhook_id::text\n      AND retry.message ->> 'function_name' = 'webhook_delivery'\n      AND retry.message #>> '{payload,url}' IS NOT NULL\n      AND (retry.read_ct < 5\n           OR (retry.read_ct = 5 AND (\n             retry.headers ->> 'webhook_claim_attempt' IS DISTINCT FROM webhook_deliveries.attempt_count::text\n             OR retry.headers ->> 'webhook_claim_deadline' IS DISTINCT FROM webhook_deliveries.next_retry_at::text\n           )))\n      AND webhook_deliveries.attempt_count < LEAST(COALESCE(NULLIF(webhook_deliveries.max_attempts, 0), 5), 5)\n      AND CASE\n        WHEN retry.message #>> '{payload,for_attempt}' IS NULL THEN true\n        WHEN pg_catalog.pg_input_is_valid(retry.message #>> '{payload,for_attempt}', 'integer') THEN\n          (retry.message #>> '{payload,for_attempt}')::integer <= webhook_deliveries.attempt_count + 1\n        ELSE false\n      END\n  )\nRETURNING attempt_count",
-  order: ["deliveryId","webhookId","attemptCount","leaseDeadline"],
-  marks: [[205,207],[227,229],[277,279],[329,331]],
-  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"webhookId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"leaseDeadline":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["attempt_count","int"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "attempt_count": v[0] }),
-  source: "backend/functions/_backend/utils/queries/webhook/expire_webhook_delivery_claim.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<expireWebhookDeliveryClaim.Params, expireWebhookDeliveryClaim.Row, "maybeOne", "postgres", expireWebhookDeliveryClaim.QueryError> & QueryColumns<expireWebhookDeliveryClaim.Row> & {
-  readonly source: string;
-  readonly "~standard": expireWebhookDeliveryClaim.StandardQuery;
-};
-export declare namespace expireWebhookDeliveryClaim {
-  type Params = { deliveryId: string; webhookId: string; attemptCount: number; leaseDeadline: string };
-  type Row = { attempt_count: number };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "attempt_count"; decode(value: string): number }] } }
-}
-
 export const finalizeDeletedVersionManifest = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH prev AS (\n  SELECT av.id, av.app_id, av.manifest_count,\n    (av.manifest IS NOT NULL AND EXISTS (SELECT 1 FROM public.version_files AS vf WHERE vf.app_version_id = av.id)) AS clear_json\n  FROM public.app_versions AS av WHERE av.id = :versionId\n), upd AS (\n  UPDATE public.app_versions AS av\n  SET manifest_count = 0, manifest = CASE WHEN prev.clear_json THEN NULL ELSE av.manifest END\n  FROM prev WHERE av.id = prev.id AND (prev.manifest_count > 0 OR prev.clear_json)\n  RETURNING prev.app_id, prev.manifest_count AS prev_count\n)\nUPDATE public.apps AS a\nSET manifest_bundle_count = GREATEST(a.manifest_bundle_count - 1, 0), updated_at = now()\nFROM upd WHERE a.app_id = upd.app_id AND upd.prev_count > 0\n",
   params: ["versionId"],
@@ -726,32 +702,6 @@ export declare namespace finalizeDeletedVersionManifest {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
-}
-
-export const finalizeWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH updated AS (\n  UPDATE public.webhook_deliveries\n  SET status = :status,\n      response_status = :responseStatus::nullable(int4),\n      response_body = :responseBody::nullable(text),\n      completed_at = :completedAt::timestamptz,\n      duration_ms = :durationMs,\n      next_retry_at = CASE\n        WHEN :retryDelaySeconds::nullable(int4) IS NULL THEN NULL\n        ELSE now() + make_interval(secs => :retryDelaySeconds::nullable(int4))\n      END\n  WHERE id = :deliveryId\n    AND status = 'pending'\n    AND attempt_count = :attemptCount\n    AND completed_at IS NULL\n    AND next_retry_at = :leaseDeadline::text::timestamptz\n  RETURNING id, next_retry_at\n)\nSELECT\n  COALESCE(EXISTS(SELECT 1 FROM updated), false) AS applied,\n  COALESCE(\n    NOT EXISTS(SELECT 1 FROM updated)\n      AND d.status = :status\n      AND d.attempt_count = :attemptCount\n      AND d.completed_at = :completedAt::timestamptz,\n    false\n  ) AS already_committed,\n  CASE\n    WHEN EXISTS(SELECT 1 FROM updated) THEN (SELECT u.next_retry_at FROM updated AS u LIMIT 1)\n    ELSE d.next_retry_at\n  END AS next_retry_at\nFROM public.webhook_deliveries AS d\nWHERE d.id = :deliveryId\nLIMIT 1\n",
-  params: ["status","responseStatus","responseBody","completedAt","durationMs","retryDelaySeconds","deliveryId","attemptCount","leaseDeadline"],
-  cardinality: "maybeOne",
-  text: "WITH updated AS (\n  UPDATE public.webhook_deliveries\n  SET status = $1,\n      response_status = $2::int4,\n      response_body = $3::text,\n      completed_at = $4::timestamptz,\n      duration_ms = $5,\n      next_retry_at = CASE\n        WHEN $6::int4 IS NULL THEN NULL\n        ELSE now() + make_interval(secs => $6::int4)\n      END\n  WHERE id = $7\n    AND status = 'pending'\n    AND attempt_count = $8\n    AND completed_at IS NULL\n    AND next_retry_at = $9::text::timestamptz\n  RETURNING id, next_retry_at\n)\nSELECT\n  COALESCE(EXISTS(SELECT 1 FROM updated), false) AS applied,\n  COALESCE(\n    NOT EXISTS(SELECT 1 FROM updated)\n      AND d.status = $1\n      AND d.attempt_count = $8\n      AND d.completed_at = $4::timestamptz,\n    false\n  ) AS already_committed,\n  CASE\n    WHEN EXISTS(SELECT 1 FROM updated) THEN (SELECT u.next_retry_at FROM updated AS u LIMIT 1)\n    ELSE d.next_retry_at\n  END AS next_retry_at\nFROM public.webhook_deliveries AS d\nWHERE d.id = $7\nLIMIT 1",
-  order: ["status","responseStatus","responseBody","completedAt","durationMs","retryDelaySeconds","deliveryId","attemptCount","leaseDeadline"],
-  marks: [[68,70],[96,98],[128,130],[159,161],[196,198],[240,242],[310,312],[343,345],[397,399],[453,455],[646,648],[677,679],[707,709],[959,961]],
-  inputs: {"status":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"responseStatus":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"responseBody":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"completedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"durationMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"retryDelaySeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"leaseDeadline":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["applied","bool"],["already_committed","bool"],["next_retry_at","timestamptz"]],
-  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "applied": v[0], "already_committed": v[1], "next_retry_at": v[2] }),
-  valueChecks: { time: reylo.timeCheck },
-  outer: {"limit":true,"writes":true},
-  source: "backend/functions/_backend/utils/queries/webhook/finalize_webhook_delivery.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<finalizeWebhookDelivery.Params, finalizeWebhookDelivery.Row, "maybeOne", "postgres", finalizeWebhookDelivery.QueryError> & QueryColumns<finalizeWebhookDelivery.Row> & {
-  readonly source: string;
-  readonly "~standard": finalizeWebhookDelivery.StandardQuery;
-};
-export declare namespace finalizeWebhookDelivery {
-  type Params = { status: string; responseStatus?: number | null; responseBody?: string | null; completedAt: string; durationMs?: number | null; retryDelaySeconds?: number | null; deliveryId: string; attemptCount: number; leaseDeadline: string };
-  type Row = { applied: boolean; already_committed: boolean; next_retry_at: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "applied"; decode(value: string): boolean }, { readonly name: "already_committed"; decode(value: string): boolean }, { readonly name: "next_retry_at"; decode(value: string): string }] } }
 }
 
 export const findActiveApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1438,6 +1388,32 @@ export declare namespace getUserIdFromApikey {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "get_user_id"; decode(value: string): string }] } }
 }
 
+export const getWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT attempt_count\nFROM public.webhook_deliveries\nWHERE id = :deliveryId\nLIMIT 1\n",
+  params: ["deliveryId"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT attempt_count\nFROM public.webhook_deliveries\nWHERE id = $1\nLIMIT 1",
+  order: ["deliveryId"],
+  marks: [[63,65]],
+  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["attempt_count","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "attempt_count": v[0] }),
+  outer: {"limit":true},
+  source: "backend/functions/_backend/utils/queries/webhook/get_webhook_delivery_attempt_count.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getWebhookDeliveryAttemptCount.Params, getWebhookDeliveryAttemptCount.Row, "maybeOne", "postgres", getWebhookDeliveryAttemptCount.QueryError> & QueryColumns<getWebhookDeliveryAttemptCount.Row> & {
+  readonly source: string;
+  readonly "~standard": getWebhookDeliveryAttemptCount.StandardQuery;
+};
+export declare namespace getWebhookDeliveryAttemptCount {
+  type Params = { deliveryId: string };
+  type Row = { attempt_count: number };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "attempt_count"; decode(value: string): number }] } }
+}
+
 export const getWebhookDeliveryById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.webhook_deliveries\nWHERE id = :deliveryId\n",
   params: ["deliveryId"],
@@ -1481,48 +1457,6 @@ export declare namespace getWebhookDeliveryById {
   };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "audit_log_id"; decode(value: string): bigint }, { readonly name: "event_type"; decode(value: string): string }, { readonly name: "status"; decode(value: string): string }, { readonly name: "request_payload"; decode(value: string): Json }, { readonly name: "response_status"; decode(value: string): number }, { readonly name: "response_body"; decode(value: string): string }, { readonly name: "response_headers"; decode(value: string): Json }, { readonly name: "attempt_count"; decode(value: string): number }, { readonly name: "max_attempts"; decode(value: string): number }, { readonly name: "next_retry_at"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "completed_at"; decode(value: string): string }, { readonly name: "duration_ms"; decode(value: string): number }, { readonly name: "delivery_version"; decode(value: string): string }] } }
-}
-
-export const getWebhookDeliveryContext = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  d.status,\n  d.attempt_count,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = :webhookId\nWHERE d.id = :deliveryId\nLIMIT 1\n",
-  params: ["webhookId","deliveryId"],
-  cardinality: "maybeOne",
-  text: "SELECT\n  d.status,\n  d.attempt_count,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = $1\nWHERE d.id = $2\nLIMIT 1",
-  order: ["webhookId","deliveryId"],
-  marks: [[496,498],[512,514]],
-  inputs: {"webhookId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["status","text"],["attempt_count","int"],["max_attempts","int"],["delivery_delivery_version","text"],["webhook_id","text"],["webhook_org_id","text"],["webhook_name","text"],["webhook_url","text"],["webhook_secret","text"],["webhook_delivery_version","text"],["webhook_source","text"],["org_management_email","text"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "status": v[0], "attempt_count": v[1], "max_attempts": v[2], "delivery_delivery_version": v[3], "webhook_id": v[4], "webhook_org_id": v[5], "webhook_name": v[6], "webhook_url": v[7], "webhook_secret": v[8], "webhook_delivery_version": v[9], "webhook_source": v[10], "org_management_email": v[11] }),
-  outer: {"limit":true},
-  source: "backend/functions/_backend/utils/queries/webhook/get_webhook_delivery_context.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getWebhookDeliveryContext.Params, getWebhookDeliveryContext.Row, "maybeOne", "postgres", getWebhookDeliveryContext.QueryError> & QueryColumns<getWebhookDeliveryContext.Row> & {
-  readonly source: string;
-  readonly "~standard": getWebhookDeliveryContext.StandardQuery;
-};
-export declare namespace getWebhookDeliveryContext {
-  type Params = { webhookId: string; deliveryId: string };
-  type Row = {
-    status: string;
-    attempt_count: number;
-    max_attempts: number;
-    /** Delivery format version used for this webhook attempt. */
-    delivery_delivery_version: string;
-    webhook_id: string | null;
-    webhook_org_id: string | null;
-    webhook_name: string | null;
-    webhook_url: string | null;
-    /** Standard Webhooks HMAC-SHA256 secret in whsec_ base64 format. */
-    webhook_secret: string | null;
-    /** Webhook delivery format version. legacy preserves existing Capgo payloads; standard uses Standard Webhooks payload and headers. */
-    webhook_delivery_version: string | null;
-    /** console = dashboard webhooks; mcp = MCP Events subscriptions. */
-    webhook_source: "console" | "mcp" | null;
-    org_management_email: string | null;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): string }, { readonly name: "attempt_count"; decode(value: string): number }, { readonly name: "max_attempts"; decode(value: string): number }, { readonly name: "delivery_delivery_version"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }, { readonly name: "webhook_org_id"; decode(value: string): string }, { readonly name: "webhook_name"; decode(value: string): string }, { readonly name: "webhook_url"; decode(value: string): string }, { readonly name: "webhook_secret"; decode(value: string): string }, { readonly name: "webhook_delivery_version"; decode(value: string): string }, { readonly name: "webhook_source"; decode(value: string): "console" | "mcp" }, { readonly name: "org_management_email"; decode(value: string): string }] } }
 }
 
 export const getWebhookWithOrgEmail = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1645,31 +1579,6 @@ export declare namespace incrementAppManifestBundleCount {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
-}
-
-export const incrementWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH claimed AS (\n  UPDATE public.webhook_deliveries\n  SET attempt_count = attempt_count + 1,\n      status = 'pending',\n      completed_at = NULL,\n      response_status = NULL,\n      response_body = NULL,\n      response_headers = NULL,\n      duration_ms = NULL,\n      next_retry_at = clock_timestamp() + make_interval(secs => :claimLeaseSeconds::integer)\n  WHERE id = :deliveryId\n    AND (\n      status = 'pending'\n      OR (\n        :allowLegacyFailedRetry::boolean\n        AND status = 'failed'\n        AND duration_ms IS NOT NULL\n        AND attempt_count > 0\n        AND event_type <> 'test.ping'\n        AND response_status IS DISTINCT FROM 410\n        AND EXISTS (\n          SELECT 1\n          FROM public.webhooks AS w\n          WHERE w.id = public.webhook_deliveries.webhook_id\n            AND w.enabled = true\n        )\n      )\n    )\n    AND attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n    AND (\n      :forAttempt::nullable(int4) IS NULL\n      OR :forAttempt::nullable(int4) = attempt_count + 1\n      OR (completed_at IS NULL AND attempt_count > 0 AND :forAttempt::nullable(int4) <= attempt_count)\n    )\n    -- UPDATE can evaluate its target list before waiting on a row lock.\n    -- Lock the source and delivery before starting the outbound lease.\n    AND id = (\n      SELECT d.id FROM public.webhook_deliveries AS d\n      WHERE d.id = :deliveryId\n        AND (:messageId::nullable(text) IS NULL OR EXISTS (\n          SELECT 1 FROM pgmq.q_webhook_delivery AS source\n          WHERE source.msg_id = :messageId::nullable(text)::bigint\n          FOR UPDATE\n        ))\n      FOR UPDATE OF d\n    )\n  RETURNING attempt_count, next_retry_at::text AS lease_deadline\n), owner AS (\n  -- A later read of this message can exhaust its queue budget while the\n  -- holder is still working. A different message must not expire this lease.\n  UPDATE pgmq.q_webhook_delivery AS q\n  SET headers = COALESCE(q.headers, '{}'::jsonb) || jsonb_build_object(\n    'webhook_claim_deadline', claimed.lease_deadline,\n    'webhook_claim_attempt', claimed.attempt_count\n  )\n  FROM claimed\n  WHERE q.msg_id = :messageId::nullable(text)::bigint\n), restored AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'pending', completed_at = COALESCE(completed_at, now())\n  WHERE id = :deliveryId\n    AND :allowLegacyFailedRetry::boolean\n    AND status = 'failed'\n    AND duration_ms IS NOT NULL\n    AND next_retry_at > now()\n    AND attempt_count > 0\n    AND attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)\n    AND event_type <> 'test.ping'\n    AND response_status IS DISTINCT FROM 410\n    AND EXISTS (\n      SELECT 1 FROM public.webhooks AS w\n      WHERE w.id = public.webhook_deliveries.webhook_id AND w.enabled\n    )\n)\nSELECT attempt_count, lease_deadline FROM claimed LIMIT 1\n",
-  params: ["claimLeaseSeconds","deliveryId","allowLegacyFailedRetry","forAttempt","messageId"],
-  cardinality: "maybeOne",
-  text: "WITH claimed AS (\n  UPDATE public.webhook_deliveries\n  SET attempt_count = attempt_count + 1,\n      status = 'pending',\n      completed_at = NULL,\n      response_status = NULL,\n      response_body = NULL,\n      response_headers = NULL,\n      duration_ms = NULL,\n      next_retry_at = clock_timestamp() + make_interval(secs => $1::integer)\n  WHERE id = $2\n    AND (\n      status = 'pending'\n      OR (\n        $3::boolean\n        AND status = 'failed'\n        AND duration_ms IS NOT NULL\n        AND attempt_count > 0\n        AND event_type <> 'test.ping'\n        AND response_status IS DISTINCT FROM 410\n        AND EXISTS (\n          SELECT 1\n          FROM public.webhooks AS w\n          WHERE w.id = public.webhook_deliveries.webhook_id\n            AND w.enabled = true\n        )\n      )\n    )\n    AND attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n    AND (\n      $4::int4 IS NULL\n      OR $4::int4 = attempt_count + 1\n      OR (completed_at IS NULL AND attempt_count > 0 AND $4::int4 <= attempt_count)\n    )\n    -- UPDATE can evaluate its target list before waiting on a row lock.\n    -- Lock the source and delivery before starting the outbound lease.\n    AND id = (\n      SELECT d.id FROM public.webhook_deliveries AS d\n      WHERE d.id = $2\n        AND ($5::text IS NULL OR EXISTS (\n          SELECT 1 FROM pgmq.q_webhook_delivery AS source\n          WHERE source.msg_id = $5::text::bigint\n          FOR UPDATE\n        ))\n      FOR UPDATE OF d\n    )\n  RETURNING attempt_count, next_retry_at::text AS lease_deadline\n), owner AS (\n  -- A later read of this message can exhaust its queue budget while the\n  -- holder is still working. A different message must not expire this lease.\n  UPDATE pgmq.q_webhook_delivery AS q\n  SET headers = COALESCE(q.headers, '{}'::jsonb) || jsonb_build_object(\n    'webhook_claim_deadline', claimed.lease_deadline,\n    'webhook_claim_attempt', claimed.attempt_count\n  )\n  FROM claimed\n  WHERE q.msg_id = $5::text::bigint\n), restored AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'pending', completed_at = COALESCE(completed_at, now())\n  WHERE id = $2\n    AND $3::boolean\n    AND status = 'failed'\n    AND duration_ms IS NOT NULL\n    AND next_retry_at > now()\n    AND attempt_count > 0\n    AND attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)\n    AND event_type <> 'test.ping'\n    AND response_status IS DISTINCT FROM 410\n    AND EXISTS (\n      SELECT 1 FROM public.webhooks AS w\n      WHERE w.id = public.webhook_deliveries.webhook_id AND w.enabled\n    )\n)\nSELECT attempt_count, lease_deadline FROM claimed LIMIT 1",
-  order: ["claimLeaseSeconds","deliveryId","allowLegacyFailedRetry","forAttempt","messageId"],
-  marks: [[326,328],[352,354],[409,411],[942,944],[968,970],[1054,1056],[1320,1322],[1336,1338],[1455,1457],[2015,2017],[2168,2170],[2179,2181]],
-  inputs: {"claimLeaseSeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"allowLegacyFailedRetry":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"forAttempt":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"messageId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
-  columns: [["attempt_count","int"],["lease_deadline","text"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "attempt_count": v[0], "lease_deadline": v[1] }),
-  outer: {"limit":true,"lock":true,"writes":true},
-  source: "backend/functions/_backend/utils/queries/webhook/increment_webhook_delivery_attempt_count.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<incrementWebhookDeliveryAttemptCount.Params, incrementWebhookDeliveryAttemptCount.Row, "maybeOne", "postgres", incrementWebhookDeliveryAttemptCount.QueryError> & QueryColumns<incrementWebhookDeliveryAttemptCount.Row> & {
-  readonly source: string;
-  readonly "~standard": incrementWebhookDeliveryAttemptCount.StandardQuery;
-};
-export declare namespace incrementWebhookDeliveryAttemptCount {
-  type Params = { claimLeaseSeconds: number; deliveryId: string; allowLegacyFailedRetry: boolean; forAttempt?: number | null; messageId?: string | null };
-  type Row = { attempt_count: number; lease_deadline: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "attempt_count"; decode(value: string): number }, { readonly name: "lease_deadline"; decode(value: string): string }] } }
 }
 
 export const insertBandwidthUsage = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2903,32 +2812,6 @@ export declare namespace queueWebhookDeliveryWithDelay {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "msg_id"; decode(value: string): bigint }] } }
 }
 
-export const queueWebhookExpiry = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT pgmq.send(:queueName::text, :message::jsonb, '{\"webhook_expiry\":true}'::jsonb, :delaySeconds::integer) AS msg_id\nLIMIT 1\n",
-  params: ["queueName","message","delaySeconds"],
-  cardinality: "maybeOne",
-  text: "SELECT pgmq.send($1::text, $2::jsonb, '{\"webhook_expiry\":true}'::jsonb, $3::integer) AS msg_id\nLIMIT 1",
-  order: ["queueName","message","delaySeconds"],
-  marks: [[17,19],[27,29],[72,74]],
-  inputs: {"queueName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"message":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"delaySeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
-  columns: [["msg_id","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "msg_id": v[0] }),
-  jsonWriter: reylo.jsonWriter,
-  outer: {"limit":true},
-  source: "backend/functions/_backend/utils/queries/webhook/queue_webhook_expiry.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<queueWebhookExpiry.Params, queueWebhookExpiry.Row, "maybeOne", "postgres", queueWebhookExpiry.QueryError> & QueryColumns<queueWebhookExpiry.Row> & {
-  readonly source: string;
-  readonly "~standard": queueWebhookExpiry.StandardQuery;
-};
-export declare namespace queueWebhookExpiry {
-  type Params = { queueName: string; message: JsonInput; delaySeconds: number };
-  type Row = { msg_id: bigint | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "msg_id"; decode(value: string): bigint }] } }
-}
-
 export const raiseDailyBandwidth = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "INSERT INTO public.daily_bandwidth (\"app_id\", \"date\", \"bandwidth\")\nSELECT r.\"app_id\", r.\"date\", r.\"bandwidth\"\nFROM pg_catalog.jsonb_to_recordset(:rows::jsonb) AS r(\"app_id\" varchar, \"date\" date, \"bandwidth\" bigint)\nON CONFLICT (\"app_id\", \"date\") DO UPDATE SET \"bandwidth\" = GREATEST(public.daily_bandwidth.\"bandwidth\", EXCLUDED.\"bandwidth\")\n",
   params: ["rows"],
@@ -3290,31 +3173,6 @@ export declare namespace reconcileAndUpsertChannelDevice {
   type Row = { has_legacy_conflict: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_legacy_conflict"; decode(value: string): boolean }] } }
-}
-
-export const reconcileStrandedWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      -- Older claims may retain the prior response. Preserve only a completed result.\n      response_status = CASE WHEN completed_at IS NOT NULL THEN response_status END,\n      response_body = CASE WHEN completed_at IS NOT NULL THEN response_body END,\n      response_headers = CASE WHEN completed_at IS NOT NULL THEN response_headers END,\n      duration_ms = CASE WHEN completed_at IS NOT NULL THEN duration_ms END,\n      completed_at = COALESCE(completed_at, now()),\n      next_retry_at = NULL\n  WHERE id = :deliveryId\n    AND status = 'pending'\n    AND attempt_count >= :effectiveMaxAttempts\n    AND (completed_at IS NOT NULL OR next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.attempt_count < :effectiveMaxAttempts\n      AND (d.next_retry_at IS NULL OR d.next_retry_at <= now())\n      AND (\n        :forAttempt::nullable(int4) IS NULL\n        OR :forAttempt::nullable(int4) = d.attempt_count + 1\n        OR (d.completed_at IS NULL AND d.attempt_count > 0 AND :forAttempt::nullable(int4) <= d.attempt_count)\n      ),\n    false\n  ) AS is_claimable_now,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS in_flight,\n  COALESCE(\n    d.status = 'pending'\n      AND d.attempt_count < :effectiveMaxAttempts\n      AND d.completed_at IS NOT NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS retry_scheduled,\n  d.attempt_count,\n  d.next_retry_at::text AS lease_deadline,\n  CASE\n    WHEN d.next_retry_at IS NOT NULL AND d.next_retry_at > now()\n      THEN LEAST(\n        (:maxRetryDelaySeconds::integer)::numeric,\n        GREATEST(1::numeric, CEIL(EXTRACT(EPOCH FROM (d.next_retry_at - now()))))\n      )::integer\n    ELSE NULL\n  END AS retry_delay_seconds,\n  EXISTS (\n    SELECT 1 FROM pgmq.q_webhook_delivery AS q\n    WHERE q.msg_id = :messageId::nullable(text)::bigint\n      AND q.headers ->> 'webhook_claim_deadline' = d.next_retry_at::text\n      AND q.headers ->> 'webhook_claim_attempt' = d.attempt_count::text\n  ) AS owns_claim\nFROM public.webhook_deliveries AS d\nWHERE d.id = :deliveryId\nLIMIT 1\n",
-  params: ["deliveryId","effectiveMaxAttempts","forAttempt","maxRetryDelaySeconds","messageId"],
-  cardinality: "maybeOne",
-  text: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      -- Older claims may retain the prior response. Preserve only a completed result.\n      response_status = CASE WHEN completed_at IS NOT NULL THEN response_status END,\n      response_body = CASE WHEN completed_at IS NOT NULL THEN response_body END,\n      response_headers = CASE WHEN completed_at IS NOT NULL THEN response_headers END,\n      duration_ms = CASE WHEN completed_at IS NOT NULL THEN duration_ms END,\n      completed_at = COALESCE(completed_at, now()),\n      next_retry_at = NULL\n  WHERE id = $1\n    AND status = 'pending'\n    AND attempt_count >= $2\n    AND (completed_at IS NOT NULL OR next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.attempt_count < $2\n      AND (d.next_retry_at IS NULL OR d.next_retry_at <= now())\n      AND (\n        $3::int4 IS NULL\n        OR $3::int4 = d.attempt_count + 1\n        OR (d.completed_at IS NULL AND d.attempt_count > 0 AND $3::int4 <= d.attempt_count)\n      ),\n    false\n  ) AS is_claimable_now,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS in_flight,\n  COALESCE(\n    d.status = 'pending'\n      AND d.attempt_count < $2\n      AND d.completed_at IS NOT NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS retry_scheduled,\n  d.attempt_count,\n  d.next_retry_at::text AS lease_deadline,\n  CASE\n    WHEN d.next_retry_at IS NOT NULL AND d.next_retry_at > now()\n      THEN LEAST(\n        ($4::integer)::numeric,\n        GREATEST(1::numeric, CEIL(EXTRACT(EPOCH FROM (d.next_retry_at - now()))))\n      )::integer\n    ELSE NULL\n  END AS retry_delay_seconds,\n  EXISTS (\n    SELECT 1 FROM pgmq.q_webhook_delivery AS q\n    WHERE q.msg_id = $5::text::bigint\n      AND q.headers ->> 'webhook_claim_deadline' = d.next_retry_at::text\n      AND q.headers ->> 'webhook_claim_attempt' = d.attempt_count::text\n  ) AS owns_claim\nFROM public.webhook_deliveries AS d\nWHERE d.id = $1\nLIMIT 1",
-  order: ["deliveryId","effectiveMaxAttempts","forAttempt","maxRetryDelaySeconds","messageId"],
-  marks: [[590,592],[645,647],[873,875],[960,962],[988,990],[1082,1084],[1391,1393],[1699,1701],[1944,1946],[2173,2175]],
-  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"effectiveMaxAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"forAttempt":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"maxRetryDelaySeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"messageId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
-  columns: [["reconciled","bool"],["is_claimable_now","bool"],["in_flight","bool"],["retry_scheduled","bool"],["attempt_count","int"],["lease_deadline","text"],["retry_delay_seconds","int"],["owns_claim","bool"]],
-  readers: { bool: reylo.readBool, int: reylo.readNumber },
-  row: (v) => ({ "reconciled": v[0], "is_claimable_now": v[1], "in_flight": v[2], "retry_scheduled": v[3], "attempt_count": v[4], "lease_deadline": v[5], "retry_delay_seconds": v[6], "owns_claim": v[7] }),
-  outer: {"limit":true,"writes":true},
-  source: "backend/functions/_backend/utils/queries/webhook/reconcile_stranded_webhook_delivery.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<reconcileStrandedWebhookDelivery.Params, reconcileStrandedWebhookDelivery.Row, "maybeOne", "postgres", reconcileStrandedWebhookDelivery.QueryError> & QueryColumns<reconcileStrandedWebhookDelivery.Row> & {
-  readonly source: string;
-  readonly "~standard": reconcileStrandedWebhookDelivery.StandardQuery;
-};
-export declare namespace reconcileStrandedWebhookDelivery {
-  type Params = { deliveryId: string; effectiveMaxAttempts: number; forAttempt?: number | null; maxRetryDelaySeconds: number; messageId?: string | null };
-  type Row = { reconciled: boolean; is_claimable_now: boolean; in_flight: boolean; retry_scheduled: boolean; attempt_count: number; lease_deadline: string | null; retry_delay_seconds: number | null; owns_claim: boolean };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "reconciled"; decode(value: string): boolean }, { readonly name: "is_claimable_now"; decode(value: string): boolean }, { readonly name: "in_flight"; decode(value: string): boolean }, { readonly name: "retry_scheduled"; decode(value: string): boolean }, { readonly name: "attempt_count"; decode(value: string): number }, { readonly name: "lease_deadline"; decode(value: string): string }, { readonly name: "retry_delay_seconds"; decode(value: string): number }, { readonly name: "owns_claim"; decode(value: string): boolean }] } }
 }
 
 export const recordAppCicdDeploy = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3703,6 +3561,28 @@ export declare namespace updateMcpWebhookVerification {
   type Row = { id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
+export const updateWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.webhook_deliveries\nSET attempt_count = :attemptCount\nWHERE id = :deliveryId\n",
+  params: ["attemptCount","deliveryId"],
+  cardinality: "none",
+  text: "UPDATE public.webhook_deliveries\nSET attempt_count = $1\nWHERE id = $2",
+  order: ["attemptCount","deliveryId"],
+  marks: [[53,55],[67,69]],
+  inputs: {"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/utils/queries/webhook/update_webhook_delivery_attempt_count.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateWebhookDeliveryAttemptCount.Params, updateWebhookDeliveryAttemptCount.Row, "none", "postgres", updateWebhookDeliveryAttemptCount.QueryError> & QueryColumns<updateWebhookDeliveryAttemptCount.Row> & {
+  readonly source: string;
+  readonly "~standard": updateWebhookDeliveryAttemptCount.StandardQuery;
+};
+export declare namespace updateWebhookDeliveryAttemptCount {
+  type Params = { attemptCount: number; deliveryId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
 export const updateWebhookDeliveryResult = /*#__PURE__*/ reylo.definePostgresQuery({

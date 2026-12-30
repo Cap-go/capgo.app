@@ -371,40 +371,5 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
       for (const client of instances)
         expect(client.end).not.toHaveBeenCalled()
     })
-
-    it('closeClientNow ends a DO Hyperdrive Client immediately, drops it from idle reuse, and avoids double-end at settle', async () => {
-      const instances = useEndableHyperdriveClients()
-      const { DoRequestScope } = await import('../backend/functions/_backend/utils/do_request_scope.ts')
-      const { getPgClient, closeClient, closeClientNow } = await import('../backend/functions/_backend/utils/pg.ts')
-      const scope = new DoRequestScope()
-      const c = { ...createContext(), executionCtx: scope }
-
-      const first = await getPgClient(c, true)
-      await closeClientNow(c, first)
-      expect(instances).toHaveLength(1)
-      expect(instances[0].end).toHaveBeenCalledTimes(1)
-
-      // Ended client must not be reused from the idle list.
-      const second = await getPgClient(c, true)
-      expect(instances).toHaveLength(2)
-      expect(instances[1].end).not.toHaveBeenCalled()
-      closeClient(c, second)
-
-      await scope.settle()
-      expect(instances[0].end).toHaveBeenCalledTimes(1)
-      expect(instances[1].end).toHaveBeenCalledTimes(1)
-    })
-
-    it('closeClientNow does not end Hyperdrive Clients in a normal Worker request', async () => {
-      const instances = useEndableHyperdriveClients()
-      const { getPgClient, closeClientNow } = await import('../backend/functions/_backend/utils/pg.ts')
-      const workerCtx = { waitUntil: vi.fn(), passThroughOnException: vi.fn(), props: {} }
-      const c = { ...createContext(), executionCtx: workerCtx }
-
-      const first = await getPgClient(c, true)
-      await closeClientNow(c, first)
-      expect(instances).toHaveLength(1)
-      expect(instances[0].end).not.toHaveBeenCalled()
-    })
   })
 })

@@ -251,11 +251,12 @@ function imageTokenKey(c: Context): Buffer | null {
 }
 
 function fromBase64Url(value: string): Buffer | null {
-  if (!/^[A-Za-z0-9_-]*={0,2}$/.test(value))
+  try {
+    return Buffer.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), 'latin1')
+  }
+  catch {
     return null
-  if (value.length % 4 === 1 || (value.includes('=') && value.length % 4 !== 0))
-    return null
-  return Buffer.from(value, 'base64url')
+  }
 }
 
 /**

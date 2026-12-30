@@ -87,6 +87,17 @@ describe('sync node:crypto + bounded key cache byte-for-byte parity with WebCryp
     vi.useRealTimers()
   })
 
+  it('rejects empty raw HMAC keys like WebCrypto', async () => {
+    const error = { name: 'DataError' }
+    await expect(refWebCryptoHmac(new Uint8Array(0), 'payload')).rejects.toMatchObject(error)
+    await expect(generateWebhookSignature('', '1', 'payload')).rejects.toMatchObject(error)
+    await expect(generateStandardWebhookSignature('', 'id', '1', 'payload')).rejects.toMatchObject(error)
+    await expect(createSignedLinkToken('', 'build_install', {}, 1)).rejects.toMatchObject(error)
+    await expect(createBuildCredentialsUploadToken('', {
+      app_id: 'com.example.test', platform: 'ios', mode: 'replace', user_id: 'u-1', apikey_id: 7, exp: 1,
+    })).rejects.toMatchObject(error)
+  })
+
   describe('webhook HMAC signatures', () => {
     const payload = JSON.stringify({ event: 'app_versions.INSERT', unicode: 'héllo 🚀', n: 42 })
     const timestamp = '1750000000'
@@ -149,6 +160,8 @@ describe('sync node:crypto + bounded key cache byte-for-byte parity with WebCryp
       const refSig = refToBase64Url(await refWebCryptoHmac(material, `v1\n${issued!.expiresAt}\n${userId}`))
       expect(issued!.token).toBe(`${userId}.${issued!.expiresAt}.${refSig}`)
       expect(await verifyImageToken(ctx, issued!.token)).toBe(userId)
+      const padded = refSig.replaceAll('-', '+').replaceAll('_', '/') + '='
+      expect(await verifyImageToken(ctx, `${userId}.${issued!.expiresAt}. ${padded}`)).toBe(userId)
 
       // Rejects wrong-length signatures without throwing RangeError from timingSafeEqual
       expect(await verifyImageToken(ctx, `${userId}.${issued!.expiresAt}.AAAA`)).toBeNull()
@@ -302,7 +315,7 @@ describe('sync node:crypto + bounded key cache byte-for-byte parity with WebCryp
         ...prevSealed,
       })).rejects.toThrow('build credentials sealed with an unknown key version')
 
-      // Truncated ciphertext (< 16-byte GCM tag) and extra segments fail cleanly
+      // Truncated ciphertext (< 16-byte GCM tag) and unauthenticated ciphertext fail cleanly
       await expect(openBuildCredentials({
         keyring: { current: secret },
         appId: 'com.capgo.rot',
@@ -316,7 +329,7 @@ describe('sync node:crypto + bounded key cache byte-for-byte parity with WebCryp
         platform: 'android',
         ciphertext: `v1:${toBase64Url(new Uint8Array(12))}:${toBase64Url(new Uint8Array(32))}:extra`,
         keyVersion: refKid,
-      })).rejects.toThrow('invalid build credentials envelope')
+      })).rejects.toThrow()
 
       // 4. Upload capability token parity with WebCrypto
       const exp = 1_800_000_600
