@@ -23,6 +23,7 @@ import { buildAnalyticsEngineAppIdLookup, restoreAnalyticsEngineAppId, toAnalyti
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import {
+  APP_LOG_DEVICE_WEIGHT_SQL,
   APP_LOG_EVENT_COUNT_SQL,
   buildStatsInsightsCFQueries,
   isAppLogDownloadStartAction,
@@ -2309,6 +2310,73 @@ export async function readUpdateDeliveryTimingEventsCF(
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading update delivery timing events', error: serializeError(e), query })
+    throw e
+  }
+}
+
+export interface NativeObserveIssueSummaryCF {
+  issue_count: number
+  affected_devices: number
+  total_devices: number
+  /** Analytics Engine returned a sample of the rows (`_sample_interval` above 1). */
+  sampled: boolean
+}
+
+/**
+ * Issue totals for one app as a single row, instead of every raw event.
+ * Weights are those of the raw-event fold in native_observe_stats.ts: an event
+ * counts for the rate stored in double2, a device for its smallest rate, and
+ * `_sample_interval` is not applied, only reported.
+ */
+export function buildNativeObserveIssueSummaryCFQuery(params: {
+  app_id: string
+  start_date: string
+  end_date: string
+  actions: readonly string[]
+  issue_actions: readonly string[]
+}): string {
+  const list = (actions: readonly string[]) => actions.map(action => `'${escapeSqlString(action)}'`).join(', ')
+  const weight = 'if(double2 > 1, double2, 1.0)'
+  const isIssue = `blob2 IN (${list(params.issue_actions)})`
+  // min() needs a value for the other rows: any number above every sample rate.
+  return `SELECT
+  sum(device_weight) AS total_devices,
+  sum(device_issues) AS issue_count,
+  sum(if(device_issues > 0, issue_weight, 0.0)) AS affected_devices,
+  max(device_sample_interval) AS sample_interval
+FROM (
+  SELECT
+    blob1 AS device_id,
+    ${APP_LOG_DEVICE_WEIGHT_SQL} AS device_weight,
+    sum(if(${isIssue}, ${weight}, 0.0)) AS device_issues,
+    min(if(${isIssue}, ${weight}, 1000000.0)) AS issue_weight,
+    max(_sample_interval) AS device_sample_interval
+  FROM app_log
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'
+    AND timestamp >= toDateTime('${formatDateCF(params.start_date)}')
+    AND timestamp < toDateTime('${formatDateCF(params.end_date)}')
+    AND blob2 IN (${list(params.actions)})
+  GROUP BY device_id
+)`
+}
+
+export async function readNativeObserveIssueSummaryCF(
+  c: Context,
+  params: Parameters<typeof buildNativeObserveIssueSummaryCFQuery>[0],
+): Promise<NativeObserveIssueSummaryCF> {
+  const query = buildNativeObserveIssueSummaryCFQuery(params)
+  cloudlog({ requestId: c.get('requestId'), message: 'readNativeObserveIssueSummaryCF query', query })
+  try {
+    const [row] = await runQueryToCFA<Record<string, number | string | null>>(c, query)
+    return {
+      issue_count: Number(row?.issue_count) || 0,
+      affected_devices: Number(row?.affected_devices) || 0,
+      total_devices: Number(row?.total_devices) || 0,
+      sampled: Number(row?.sample_interval) > 1,
+    }
+  }
+  catch (e) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading native observe issue summary', error: serializeError(e), query })
     throw e
   }
 }
