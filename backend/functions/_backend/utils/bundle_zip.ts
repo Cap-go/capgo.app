@@ -331,20 +331,33 @@ export function inflateEntry(entry: ZipEntry, compressed: Uint8Array, maxBytes =
   }
   // `inflateRawSync` requires `maxOutputLength >= 1` in Node, Bun, and workerd;
   // for a declared 0-byte entry, cap at 1 byte and reject any non-empty output below.
+  // Use `info: true` so trailing bytes after the end of the DEFLATE stream are
+  // rejected rather than silently ignored.
   const maxOutputLength = Math.max(1, entry.uncompressedSize)
   let inflated: Buffer
+  let bytesWritten: number | undefined
   try {
-    inflated = inflateRawSync(compressed, { maxOutputLength })
+    const result = inflateRawSync(compressed, { maxOutputLength, info: true })
+    inflated = result.buffer
+    bytesWritten = result.engine?.bytesWritten
   }
   catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'ERR_BUFFER_TOO_LARGE')
       throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} inflates past its declared size`)
     throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} cannot be decompressed`)
   }
+  if (bytesWritten !== undefined && bytesWritten !== compressed.byteLength)
+    throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} cannot be decompressed`)
   if (inflated.byteLength > entry.uncompressedSize)
     throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} inflates past its declared size`)
   if (inflated.byteLength !== entry.uncompressedSize)
     throw new BundleZipError('invalid_zip', `ZIP entry ${entry.name} has an invalid size`)
+  // Avoid retaining oversized Node/Deno zlib chunk buffers when returning small entries.
+  if (inflated.byteLength > 0 && inflated.buffer.byteLength > inflated.byteLength * 2) {
+    const compact = new Uint8Array(inflated.byteLength)
+    compact.set(inflated)
+    return compact
+  }
   return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength)
 }
 

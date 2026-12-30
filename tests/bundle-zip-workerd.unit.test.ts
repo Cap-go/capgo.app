@@ -130,6 +130,14 @@ describe('bundle_zip and inspectBundle in real workerd (Miniflare)', () => {
               sampleComp,
             ))
 
+            const trailingBytes = new Uint8Array(sampleComp.byteLength + 3)
+            trailingBytes.set(sampleComp, 0)
+            trailingBytes.set([0xFF, 0xFF, 0xFF], sampleComp.byteLength)
+            const trailingJunk = catchZip(() => inflateEntry(
+              { name: 'trailing.js', method: 8, flags: 0, crc32: 0, compressedSize: trailingBytes.byteLength, uncompressedSize: sample.byteLength, localHeaderOffset: 0, isDirectory: false },
+              trailingBytes,
+            ))
+
             const outer = new Uint8Array(sampleComp.byteLength + 16).fill(0xEE)
             outer.set(sampleComp, 5)
             const subarrayOut = inflateEntry(
@@ -144,6 +152,7 @@ describe('bundle_zip and inspectBundle in real workerd (Miniflare)', () => {
               truncated,
               corrupted,
               sizeMismatch,
+              trailingJunk,
               subarrayOk: sha256Hex(subarrayOut) === sha256Hex(sample),
             })
           }
@@ -265,6 +274,8 @@ describe('bundle_zip and inspectBundle in real workerd (Miniflare)', () => {
     expect(data.corrupted.message).toContain('cannot be decompressed')
     expect(data.sizeMismatch).toMatchObject({ threw: true, isBundleZipError: true, code: 'invalid_zip' })
     expect(data.sizeMismatch.message).toContain('has an invalid size')
+    expect(data.trailingJunk).toMatchObject({ threw: true, isBundleZipError: true, code: 'invalid_zip' })
+    expect(data.trailingJunk.message).toContain('cannot be decompressed')
     expect(data.subarrayOk).toBe(true)
   })
 
