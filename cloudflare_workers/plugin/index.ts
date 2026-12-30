@@ -249,7 +249,8 @@ app.post(SNIPPET_EDGE_STATS_CONSUME_PATH, async (c) => {
     try {
       records = await unpackSnippetEdgeChunk(rawBytes)
     }
-    catch {
+    catch (error) {
+      cloudlogErr({ requestId: id, functionName, message: 'Invalid gzipped snippet edge stats chunk', error })
       throw quickError(400, SNIPPET_EDGE_INVALID_GZIP_CHUNK_ERROR, 'Invalid gzipped snippet edge stats chunk')
     }
     // A throw answers 5xx, so the relaying queue handler retries the message.
