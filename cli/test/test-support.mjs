@@ -2,10 +2,11 @@
 // contact flow and the pre-AI upload gate. internal-log runs first so its
 // null-before-start contract sees fresh module state.
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync, inflateRawSync } from 'node:zlib'
 import { renderBundleWithinGzCap, renderOnboardingSupportBundle, writeSupportBundleFiles } from '../src/onboarding-support.ts'
 import { contactSupport, resetSupportUploadCacheForTests } from '../src/support/contact-support.ts'
 import { buildHelpMenuOptions } from '../src/support/help-menu.ts'
@@ -425,6 +426,190 @@ t('renderBundleWithinGzCap keeps large-raw but under-cap bundle intact without o
   assert.ok(!/omitted to fit/.test(rendered), 'no omission marker when bundle fits under cap')
   assert.ok(rendered.includes('repetitive log line number 0 '))
   assert.ok(rendered.includes('repetitive log line number 2499 '))
+})
+
+// Parse RFC 1952 gzip members sequentially to verify a buffer contains exactly
+// one standard gzip member (Cloudflare Workers' DecompressionStream('gzip') on
+// the builder support-log upload endpoint rejects multi-member gzip with 415).
+function countGzipMembers(buf) {
+  let offset = 0
+  let members = 0
+  while (offset < buf.length) {
+    assert.ok(
+      offset + 10 <= buf.length && buf[offset] === 0x1f && buf[offset + 1] === 0x8b && buf[offset + 2] === 0x08,
+      `invalid gzip member header at offset ${offset}`,
+    )
+    const flg = buf[offset + 3]
+    let pos = offset + 10
+    if (flg & 0x04) {
+      const xlen = buf.readUInt16LE(pos)
+      pos += 2 + xlen
+    }
+    if (flg & 0x08) {
+      while (buf[pos] !== 0)
+        pos += 1
+      pos += 1
+    }
+    if (flg & 0x10) {
+      while (buf[pos] !== 0)
+        pos += 1
+      pos += 1
+    }
+    if (flg & 0x02)
+      pos += 2
+    const inflated = inflateRawSync(buf.subarray(pos), { info: true })
+    assert.equal(typeof inflated.engine?.bytesWritten, 'number', 'zlib engine.bytesWritten must be available')
+    offset = pos + inflated.engine.bytesWritten + 8 // 4-byte CRC32 + 4-byte ISIZE
+    assert.ok(offset <= buf.length, `truncated gzip trailer at offset ${offset}`)
+    members += 1
+  }
+  return members
+}
+
+async function gunzipWithDecompressionStream(buf) {
+  const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))
+  return await new Response(stream).text()
+}
+
+await ta('renderBundleWithinGzCap always emits a single RFC 1952 gzip member decodable by DecompressionStream', async () => {
+  // Sanity-check our member counter distinguishes multi-member concatenated gzip.
+  assert.equal(countGzipMembers(Buffer.concat([gzipSync('part1'), gzipSync('part2')])), 2)
+
+  // 1) Large (> 10 MB raw, under 10 MB gz) bundle — previously multi-member & rejected with 415.
+  const largeUnderCapLines = Array.from({ length: 120_000 }, (_, i) => `compile step ${i} ${'a'.repeat(100)}`)
+  const largeUnderCap = renderBundleWithinGzCap({
+    kind: 'build-request',
+    appId: 'com.example.app',
+    error: 'xcodebuild failed',
+    sections: [
+      { title: 'Build output (full)', lines: largeUnderCapLines },
+      { title: 'AI analysis', lines: ['Check signing certificate.'] },
+    ],
+    logs: ['recent log line'],
+  })
+  assert.equal(countGzipMembers(largeUnderCap.gz), 1, 'large under-cap bundle must be a single gzip member')
+  assert.equal(await gunzipWithDecompressionStream(largeUnderCap.gz), largeUnderCap.rendered)
+  assert.equal(gunzipSync(largeUnderCap.gz).toString('utf8'), largeUnderCap.rendered)
+
+  // 2) Over-cap trimmed bundle (large > 600 KB raw so it also exercises tail-over-cap fast skip).
+  let x = 314159265
+  const rand = () => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+    return x.toString(36).padStart(7, '0')
+  }
+  const largeOverCapLines = Array.from({ length: 8000 }, (_, i) => `step ${i} "${rand()}" ${rand()} ${rand()} ${rand()} ${rand()} ${rand()} ${rand()}`)
+  largeOverCapLines.push('FATAL: single-member tail error')
+  const overCap = renderBundleWithinGzCap({
+    kind: 'build-request',
+    appId: 'com.example.app',
+    error: 'boom',
+    sections: [{ title: 'Build output (full)', lines: largeOverCapLines }],
+    logs: ['recent log line'],
+  }, 16_000)
+  assert.ok(overCap.gz.length <= 16_000, `gz ${overCap.gz.length} must fit cap`)
+  assert.equal(countGzipMembers(overCap.gz), 1, 'over-cap trimmed bundle must be a single gzip member')
+  assert.equal(await gunzipWithDecompressionStream(overCap.gz), overCap.rendered)
+  assert.equal(gunzipSync(overCap.gz).toString('utf8'), overCap.rendered)
+  assert.ok(overCap.rendered.includes('FATAL: single-member tail error'))
+})
+
+t('renderBundleWithinGzCap redacts cross-line secrets and cross-section PEM blocks identically to whole-text redactSecrets', () => {
+  let x = 271828182
+  const rand = () => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+    return x.toString(36).padStart(7, '0')
+  }
+  // Over-cap build log placing every multi-line secret pattern inside the kept tail
+  // plus a PEM block starting at the end of Build output and closing in Internal log.
+  const buildLines = Array.from({ length: 2200 }, (_, i) => `prefix_${i}_${rand()}_${rand()}_${rand()}_${rand()}`)
+  buildLines.push(
+    'password:',
+    'NEXT_LINE_PASSWORD_SECRET_999',
+    'Authorization: Bearer',
+    'NEXT_LINE_BEARER_TOKEN_888',
+    '"client_secret":',
+    '"NEXT_LINE_CLIENT_SECRET_777"',
+    '"p8": "MULTILINE_P8_PART1_666',
+    'MULTILINE_P8_PART2_666"',
+    '-----BEGIN PRIVATE KEY-----',
+    'CROSS_SECTION_PEM_BODY_IN_BUILD_OUTPUT',
+  )
+  const input = {
+    kind: 'build-request',
+    appId: 'com.example.app',
+    error: 'boom',
+    sections: [
+      { title: 'Build output (full)', lines: buildLines },
+      { title: 'Internal log', lines: ['CROSS_SECTION_PEM_BODY_IN_INTERNAL_LOG', '-----END PRIVATE KEY-----', 'internal tail intact'] },
+    ],
+  }
+  const cap = 16_000
+  const { rendered, gz } = renderBundleWithinGzCap(input, cap)
+  assert.ok(gz.length <= cap, `gz ${gz.length} must fit cap ${cap}`)
+  assert.equal(countGzipMembers(gz), 1)
+  assert.equal(gunzipSync(gz).toString('utf8'), rendered)
+
+  assert.ok(!rendered.includes('NEXT_LINE_PASSWORD_SECRET_999'), 'cross-line password must be redacted')
+  assert.ok(!rendered.includes('NEXT_LINE_BEARER_TOKEN_888'), 'cross-line bearer token must be redacted')
+  assert.ok(!rendered.includes('NEXT_LINE_CLIENT_SECRET_777'), 'cross-line JSON client_secret must be redacted')
+  assert.ok(!rendered.includes('MULTILINE_P8_PART1_666'), 'multi-line quoted p8 part 1 must be redacted')
+  assert.ok(!rendered.includes('MULTILINE_P8_PART2_666'), 'multi-line quoted p8 part 2 must be redacted')
+  assert.ok(!rendered.includes('CROSS_SECTION_PEM_BODY_IN_BUILD_OUTPUT'), 'cross-section PEM body in Build output must be redacted')
+  assert.ok(!rendered.includes('CROSS_SECTION_PEM_BODY_IN_INTERNAL_LOG'), 'cross-section PEM body in Internal log must be redacted')
+  assert.ok(rendered.includes('internal tail intact'), 'text after cross-section PEM end preserved')
+
+  const markerMatch = rendered.match(/\[\.\.\. (\d+) earlier lines omitted to fit the \d+ MB support upload limit \.\.\.\]/)
+  assert.ok(markerMatch, 'expected omitted marker')
+  const removed = Number(markerMatch[1])
+  assert.ok(removed < 2200, `expected kept tail to include cross-line secrets, got removed=${removed}`)
+  const expectedKeptInput = {
+    ...input,
+    sections: [
+      { title: 'Build output (full)', lines: [markerMatch[0], ...buildLines.slice(removed)] },
+      input.sections[1],
+    ],
+  }
+  assert.equal(
+    normalizeGeneratedLine(rendered),
+    normalizeGeneratedLine(redactSecrets(renderOnboardingSupportBundle(expectedKeptInput))),
+    'redacted output must match whole-text redactSecrets byte-for-byte',
+  )
+})
+
+t('renderBundleWithinGzCap does not falsely trim when a large PEM block collapses under cap after redaction', () => {
+  let x = 112233445
+  const rand = () => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+    return x.toString(36).padStart(7, '0')
+  }
+  // > 600 KB raw high-entropy payload wrapped in a PEM block: raw gz is ~300 KB
+  // (> cap), but after redactSecrets() the entire PEM collapses to 22 bytes so
+  // the full bundle fits under cap WITHOUT trimming any lines.
+  const buildLines = [
+    'first line kept intact',
+    '-----BEGIN PRIVATE KEY-----',
+    ...Array.from({ length: 8000 }, (_, i) => `${i}_${rand()}_${rand()}_${rand()}_${rand()}_${rand()}_${rand()}_${rand()}_${rand()}`),
+    '-----END PRIVATE KEY-----',
+    'last line kept intact',
+  ]
+  const input = {
+    kind: 'build-request',
+    appId: 'com.example.app',
+    error: 'boom',
+    sections: [{ title: 'Build output (full)', lines: buildLines }],
+  }
+  const cap = 20_000
+  const { rendered, gz } = renderBundleWithinGzCap(input, cap)
+  assert.ok(gz.length <= cap)
+  assert.equal(countGzipMembers(gz), 1)
+  assert.ok(!/omitted to fit/.test(rendered), 'must not trim when redacted bundle already fits under cap')
+  assert.ok(rendered.includes('first line kept intact'))
+  assert.ok(rendered.includes('last line kept intact'))
+  assert.ok(rendered.includes('[REDACTED PRIVATE KEY]'))
+  assert.equal(
+    normalizeGeneratedLine(rendered),
+    normalizeGeneratedLine(redactSecrets(renderOnboardingSupportBundle(input))),
+  )
 })
 
 // ── contact ──
