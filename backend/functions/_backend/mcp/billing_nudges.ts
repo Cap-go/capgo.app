@@ -365,11 +365,11 @@ async function lookupBillingNotice(
     const summaryByOrgId = new Map<string, listOnboardingBillingSummaries.Row>()
     for (const summary of summaries) {
       if (summary.stripe_info)
-        summaryByOrgId.set(summary.org_id, summary)
+        summaryByOrgId.set(summary.org_id.toLowerCase(), summary)
     }
     const found: Array<{ orgId: string, data: listOnboardingBillingSummaries.Row }> = []
     for (const orgId of allowedOrgIds) {
-      const data = summaryByOrgId.get(orgId)
+      const data = summaryByOrgId.get(orgId.toLowerCase())
       if (data?.stripe_info)
         found.push({ orgId, data })
     }

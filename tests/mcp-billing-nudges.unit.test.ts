@@ -1003,4 +1003,40 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
     expect(lines[0]).toContain(`oid=${ORG_A}`)
     expect(lines[1]).toContain(`oid=${ORG_C}`)
   })
+
+  it('matches billing summaries case-insensitively when callers pass uppercase org UUIDs', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_synthetic')
+    const upperOrgId = 'ABCDEF12-3456-4789-ABCD-EF0123456789'
+    const lowerOrgId = upperOrgId.toLowerCase()
+    const hono = new Context(new Request('https://example.com/mcp'))
+    hono.set('auth', { userId: '00000000-0000-4000-8000-000000000099', authType: 'apikey', apikey: { key: 'synthetic-key' }, jwt: null } as any)
+    vi.spyOn(pgRls, 'authPrincipal').mockReturnValue({ kind: 'apikey', apikey: 'synthetic-key' })
+    vi.spyOn(pgRls, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run({} as any, {} as any))
+    vi.spyOn(rbac, 'checkPermissionsBatch').mockResolvedValue([true])
+    vi.spyOn(privateQueries.listOnboardingBillingSummaries, 'run').mockResolvedValue([
+      {
+        org_id: lowerOrgId,
+        created_at: '2026-12-12T12:00:00.000Z',
+        has_usage_credits: false,
+        created_by: '00000000-0000-4000-8000-000000000091',
+        stripe_info: {
+          provisioned_at: '2026-12-12T12:00:00.000Z',
+          status: 'created',
+          trial_at: '2099-01-01T00:00:00.000Z',
+          paid_at: null,
+          canceled_at: null,
+          subscription_id: null,
+        },
+      },
+    ])
+    vi.spyOn(directOffer, 'resolveCardTrialEligibility').mockResolvedValue(false)
+
+    const result: McpToolResult = {
+      content: [{ type: 'text', text: JSON.stringify({ status: 'ok' }) }],
+      structuredContent: { data: { org_id: upperOrgId } },
+    }
+    const updated = await withBillingNudge(result, 'capgo_get_organization', { orgId: upperOrgId }, baseContext({ hono }))
+    expect(updated.content).toHaveLength(2)
+    expect((updated.content[1] as { text: string }).text).toContain(`oid=${upperOrgId}`)
+  })
 })
