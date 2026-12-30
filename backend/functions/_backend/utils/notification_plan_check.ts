@@ -13,10 +13,11 @@ export const PLAN_RECHECK_EVENTS: ReadonlySet<string> = new Set(['org:missing_pa
  * org has paid in the meantime, so delivery re-reads the plan from Postgres.
  *
  * Pass a primary (write) client: a replica or cache can lag the payment, which is
- * the stale read this recheck exists to avoid. Returns true only when the app's
- * org currently has a valid plan under the strictest check (both usage flags
- * clear). Any lookup problem returns false so the notice keeps its previous
- * behavior and is still delivered.
+ * the stale read this recheck exists to avoid. Runs inside an explicit read-only
+ * transaction so Hyperdrive never serves the recheck from its read query cache.
+ * Returns true only when the app's org currently has a valid plan under the
+ * strictest check (both usage flags clear). Any lookup problem returns false so
+ * the notice keeps its previous behavior and is still delivered.
  */
 export async function isOrgPlanStillValid(
   c: Context,
@@ -25,7 +26,10 @@ export async function isOrgPlanStillValid(
   appId: string,
 ): Promise<boolean> {
   try {
-    const app = await getAppByIdWithPlan.run(pgDb, { todayDate: utcTodayDateString(), checkMau: true, checkStorage: true, appId })
+    const app = await pgDb.transaction(
+      tx => getAppByIdWithPlan.run(tx, { todayDate: utcTodayDateString(), checkMau: true, checkStorage: true, appId }),
+      { accessMode: 'read only' },
+    )
     // The app may have moved to another org since the notice was queued: that org's plan says nothing here.
     return app?.owner_org === orgId && app.plan_valid === true
   }

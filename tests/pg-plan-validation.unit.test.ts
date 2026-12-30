@@ -18,6 +18,7 @@ import {
   buildPlanValidationExpression,
   getAppOwnerPostgres as getApiAppOwnerPostgres,
   getAppVersionsByAppIdPg as getApiAppVersionsByAppIdPg,
+  getPgExecutor,
 } from '../backend/functions/_backend/utils/pg.ts'
 import { getAppPlanStatePg } from '../backend/functions/_backend/utils/pg_files.ts'
 import { getAppOwner as getApiAppOwner } from '../backend/functions/_backend/utils/queries.generated.ts'
@@ -187,13 +188,24 @@ describe('plan validation SQL', () => {
     )
     expect(apiVersions).toEqual([{ id: 7, owner_org: 'org-1', name: '1.2.3', plan_valid: false }])
 
+    const notifStatements: string[] = []
+    const notifExecutor = getPgExecutor(mockPgClient(async (text, values) => {
+      notifStatements.push(text)
+      if (/^(?:BEGIN\b|COMMIT\b|ROLLBACK\b)/i.test(text.trimStart()))
+        return { rows: [] }
+      calls.push({ label: 'notif:getAppByIdWithPlan', text, values })
+      return { rows: [{ owner_org: 'org-1', plan_valid: true }] }
+    }) as any, { logger: false })
+
     const notifValid = await isOrgPlanStillValid(
       fakeContext,
-      makeExecutor('notif:getAppByIdWithPlan', [{ owner_org: 'org-1', plan_valid: true }]),
+      notifExecutor,
       'org-1',
       'com.demo.app',
     )
     expect(notifValid).toBe(true)
+    expect(notifStatements[0]).toMatch(/^BEGIN READ ONLY\b/)
+    expect(notifStatements.at(-1)).toBe('COMMIT')
 
     const filesClient = makeExecutor('files:getAppByIdWithPlan', [{ owner_org: 'org-1', plan_valid: true }])
     const filesPlan = await getAppPlanStatePg(fakeContext, 'com.demo.app', filesClient, ['mau'])
