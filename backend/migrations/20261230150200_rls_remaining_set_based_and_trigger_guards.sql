@@ -1,6 +1,6 @@
 -- Replace per-org/per-app RBAC permission loops in the remaining RLS helpers
 -- with single set-based recursive role_hierarchy + role_permissions CTEs, and
--- split hot row triggers so unchanged UPDATEs skip trigger execution entirely.
+-- split hot row triggers so unchanged updates skip trigger execution entirely.
 
 -- =============================================================================
 -- 1. public.role_bindings_readable_ids() — set-based RBAC evaluation
@@ -761,7 +761,7 @@ COMMENT ON FUNCTION public.channel_forced_devices_manageable_scopes() IS
 
 -- =============================================================================
 -- 3. Split force_valid_owner_org_* and aggregate_build_log_to_daily_trigger
---    so unchanged UPDATEs never invoke the trigger functions.
+--    so unchanged updates never invoke the trigger functions.
 -- =============================================================================
 
 DO $$
