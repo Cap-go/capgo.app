@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import { bentoVisitorIdLookupCandidates } from './bento_visitor_id.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { getEnv } from './utils.ts'
 
@@ -120,7 +121,7 @@ export async function bentoGet(c: Context, path: string, siteUuid: string, query
     signal,
   })
 
-  if (response.status === 404) {
+  if (response.status === 404 || response.status === 204) {
     try {
       await response.body?.cancel()
     }
@@ -165,12 +166,21 @@ export async function getBentoSubscriberEmailByUuid(
   if (!isBentoConfigured(c))
     return undefined
 
+  const candidates = bentoVisitorIdLookupCandidates(uuid)
+  if (candidates.length === 0)
+    return null
+
   try {
     const siteUuid = getEnv(c, 'BENTO_SITE_UUID')
-    const result = await bentoGet(c, 'fetch/subscribers', siteUuid, { uuid }, signal)
-    if (result == null)
-      return null
-    return parseBentoSubscriberEmail(result)
+    for (const candidate of candidates) {
+      const result = await bentoGet(c, 'fetch/subscribers', siteUuid, { uuid: candidate }, signal)
+      if (result == null)
+        continue
+      const email = parseBentoSubscriberEmail(result)
+      if (email)
+        return email
+    }
+    return null
   }
   catch (error) {
     cloudlogErr({

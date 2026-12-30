@@ -847,4 +847,48 @@ describe('product rules round 8 frontend regressions', () => {
       }),
     }))
   })
+
+  it('email-preferences resolves Bento broadcast link with dashed uuid in email and bento_uuid params and saves', async () => {
+    mocks.captchaKey = ''
+    const visitorUuid = '11111111-1111-4111-8111-111111111111'
+    routeState.query = {
+      email: visitorUuid,
+      utm_source: 'bento',
+      utm_medium: 'email',
+      utm_campaign: 'broadcast',
+      bento_uuid: visitorUuid,
+    }
+    mocks.invokeCapgoApi
+      .mockResolvedValueOnce({ data: { status: 'ok', email: 'user@example.com' }, error: null })
+      .mockResolvedValueOnce({ data: { status: 'ok' }, error: null })
+
+    const { container } = mountWithPlugins(EmailPreferencesPage)
+    await flushUi()
+
+    expect(mocks.invokeCapgoApi).toHaveBeenNthCalledWith(
+      1,
+      `private/email_preferences?uuid=${encodeURIComponent(visitorUuid)}`,
+      { allowAnonymous: true, method: 'GET' },
+    )
+
+    const emailInput = container.querySelector('#email-preferences-email') as HTMLInputElement
+    expect(emailInput.value).toBe('user@example.com')
+
+    const form = container.querySelector('form') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushUi()
+
+    expect(mocks.invokeCapgoApi).toHaveBeenNthCalledWith(
+      2,
+      'private/email_preferences',
+      expect.objectContaining({
+        allowAnonymous: true,
+        body: expect.objectContaining({
+          email: 'user@example.com',
+          uuid: visitorUuid,
+        }),
+      }),
+    )
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(messages['email-preferences-saved'])
+  })
 })

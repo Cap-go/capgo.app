@@ -2,7 +2,7 @@ import type { EmailPreferenceKey, EmailPreferences } from '../utils/org_email_no
 import type { Json } from '../utils/supabase.types.ts'
 import { z } from 'zod'
 import { getBentoSubscriberEmailByUuid, isBentoConfigured, unsubscribeBento } from '../utils/bento.ts'
-import { isBentoVisitorId, normalizeBentoVisitorId } from '../utils/bento_visitor_id.ts'
+import { bentoVisitorIdRateLimitKey, isBentoVisitorId, normalizeBentoVisitorId } from '../utils/bento_visitor_id.ts'
 import { CacheHelper } from '../utils/cache.ts'
 import { verifyCaptchaToken } from '../utils/captcha.ts'
 import { BRES, createHono, parseBody, simpleErrorWithStatus, simpleRateLimit, useCors } from '../utils/hono.ts'
@@ -85,9 +85,9 @@ export function escapeIlikeExact(value: string) {
   return value.replace(/\\/g, String.raw`\\`).replace(/%/g, String.raw`\%`).replace(/_/g, String.raw`\_`)
 }
 
-/** Accept `uuid`, or a visitor id mistakenly sent as legacy `email` / `id` query params. */
+/** Accept `uuid`, `bento_uuid`, or a visitor id mistakenly sent as legacy `email` / `id` query params. */
 export function resolveVisitorUuidFromRequestQuery(getQuery: (key: string) => string | undefined): string | null {
-  for (const key of ['uuid', 'email', 'id'] as const) {
+  for (const key of ['uuid', 'bento_uuid', 'email', 'id'] as const) {
     const value = getQuery(key)?.trim() ?? ''
     const normalized = normalizeBentoVisitorId(value)
     if (normalized)
@@ -96,14 +96,20 @@ export function resolveVisitorUuidFromRequestQuery(getQuery: (key: string) => st
   return null
 }
 
-/** Bento footers sometimes still use `email={{ visitor.uuid }}`; treat that as uuid, not an address. */
+/** Bento footers sometimes still use `email={{ visitor.uuid }}` or append `bento_uuid`; treat those as uuid, not an address. */
 export function normalizeEmailPreferencesBody(raw: Record<string, unknown>): Record<string, unknown> {
   const out = { ...raw }
   const email = typeof out.email === 'string' ? out.email.trim() : ''
   const uuid = typeof out.uuid === 'string' ? out.uuid.trim() : ''
+  const bentoUuid = typeof out.bento_uuid === 'string' ? out.bento_uuid.trim() : ''
+  const normalizedBentoUuid = bentoUuid ? normalizeBentoVisitorId(bentoUuid) : null
   const normalizedEmailAsUuid = email ? normalizeBentoVisitorId(email) : null
-  if (!uuid && normalizedEmailAsUuid) {
-    out.uuid = normalizedEmailAsUuid
+  if (!uuid && normalizedBentoUuid)
+    out.uuid = normalizedBentoUuid
+  if (normalizedEmailAsUuid) {
+    const currentUuid = typeof out.uuid === 'string' ? out.uuid.trim() : ''
+    if (!currentUuid)
+      out.uuid = normalizedEmailAsUuid
     delete out.email
   }
   return out
@@ -187,7 +193,7 @@ async function resolvePreferenceEmail(
 /**
  * Resolve a Bento visitor UUID to an email so the public form can prefill
  * without putting the address in the page URL.
- * Always returns the same JSON shape; `email` is null when lookup misses.
+ * Returns `{ status: 'ok', email }` on hit, `404` when lookup misses, or `503` when Bento lookup fails.
  */
 app.get('/', async (c) => {
   if (c.req.raw.method === 'HEAD')
@@ -199,7 +205,7 @@ app.get('/', async (c) => {
     return simpleErrorWithStatus(c, 400, 'invalid_payload', 'Invalid email preferences payload')
   }
 
-  if (await isEmailPreferencesRateLimited(c, parsed.data.uuid))
+  if (await isEmailPreferencesRateLimited(c, bentoVisitorIdRateLimitKey(parsed.data.uuid)))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const email = await getBentoSubscriberEmailByUuid(c, parsed.data.uuid)
@@ -226,7 +232,7 @@ app.post('/', async (c) => {
     return c.json({ error: 'invalid_payload', status: 'Error', message: 'Invalid email preferences payload' }, 400)
   }
 
-  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : parsed.data.uuid!
+  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : bentoVisitorIdRateLimitKey(parsed.data.uuid!)
   if (await isEmailPreferencesRateLimited(c, rateLimitKey))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 

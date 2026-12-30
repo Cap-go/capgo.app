@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
+  buildRequestMock,
   getEnvMock,
   matchJsonMock,
   putJsonMock,
@@ -26,6 +27,7 @@ const {
   }
 
   return {
+    buildRequestMock: vi.fn((_path: string, _keyParams: Record<string, string>) => new Request('https://cache.local/email-preferences')),
     getEnvMock: vi.fn((_c: unknown, key: string) => {
       if (key === 'CAPTCHA_SECRET_KEY')
         return ''
@@ -50,10 +52,7 @@ vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
 
 vi.mock('../backend/functions/_backend/utils/cache.ts', () => ({
   CacheHelper: class {
-    buildRequest() {
-      return new Request('https://cache.local/email-preferences')
-    }
-
+    buildRequest = buildRequestMock
     matchJson = matchJsonMock
     putJson = putJsonMock
   },
@@ -390,11 +389,12 @@ describe('public email preferences endpoint', () => {
     expect(verifyCaptchaTokenMock).toHaveBeenCalledWith(expect.anything(), 'turnstile-token', 'test-secret')
   })
 
-  it('accepts dashed and 32-hex Bento visitor ids', () => {
+  it('accepts dashed and 32-hex Bento visitor ids while preserving format', () => {
     expect(visitorUuidSchema.safeParse(VISITOR_UUID).success).toBe(true)
     expect(visitorUuidSchema.safeParse(VISITOR_UUID_BENTO).success).toBe(true)
     expect(visitorUuidSchema.safeParse('not-a-uuid').success).toBe(false)
-    expect(visitorUuidSchema.parse(VISITOR_UUID)).toBe(VISITOR_UUID_BENTO)
+    expect(visitorUuidSchema.parse(VISITOR_UUID.toUpperCase())).toBe(VISITOR_UUID)
+    expect(visitorUuidSchema.parse(VISITOR_UUID_BENTO.toUpperCase())).toBe(VISITOR_UUID_BENTO)
   })
 
   it('rejects posts that include neither email nor uuid', async () => {
@@ -433,7 +433,7 @@ describe('public email preferences endpoint', () => {
 
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({ status: 'ok' })
-    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), VISITOR_UUID_BENTO)
+    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), uuid)
     expect(usersUpdateEqMock).toHaveBeenCalledWith(expect.objectContaining({
       email_preferences: { onboarding: false },
     }))
@@ -459,7 +459,7 @@ describe('public email preferences endpoint', () => {
 
     expect(response.status).toBe(404)
     await expect(response.json()).resolves.toMatchObject({ error: 'email_preferences_not_found' })
-    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), VISITOR_UUID_BENTO)
+    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), VISITOR_UUID)
     expect(usersUpdateEqMock).not.toHaveBeenCalled()
     expect(unsubscribeBentoMock).not.toHaveBeenCalled()
   })
@@ -477,18 +477,34 @@ describe('public email preferences endpoint', () => {
   })
 
   it.each([
-    `?uuid=${VISITOR_UUID}`,
-    `?email=${VISITOR_UUID}`,
-    `?uuid=${VISITOR_UUID_BENTO}`,
-    `?email=${VISITOR_UUID_BENTO}`,
-  ])('resolves GET %s so the public page can prefill without email in the URL', async (query) => {
+    [`?uuid=${VISITOR_UUID}`, VISITOR_UUID],
+    [`?bento_uuid=${VISITOR_UUID}`, VISITOR_UUID],
+    [`?email=${VISITOR_UUID}`, VISITOR_UUID],
+    [`?email=${VISITOR_UUID}&bento_uuid=${VISITOR_UUID}`, VISITOR_UUID],
+    [`?uuid=${VISITOR_UUID_BENTO}`, VISITOR_UUID_BENTO],
+    [`?email=${VISITOR_UUID_BENTO}`, VISITOR_UUID_BENTO],
+  ])('resolves GET %s so the public page can prefill without email in the URL', async (query, expectedUuid) => {
     getBentoSubscriberEmailByUuidMock.mockResolvedValue('user@example.com')
 
     const response = await getPreferences(query)
 
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({ status: 'ok', email: 'user@example.com' })
-    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), VISITOR_UUID_BENTO)
+    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), expectedUuid)
+  })
+
+  it('shares the same rate-limit key for dashed and 32-hex forms of the same visitor id', async () => {
+    getBentoSubscriberEmailByUuidMock.mockResolvedValue('user@example.com')
+
+    await getPreferences(`?uuid=${VISITOR_UUID}`)
+    const dashedKey = buildRequestMock.mock.calls.find(([path]) => path === '/rate-limit/email-preferences-email')?.[1]?.email
+
+    buildRequestMock.mockClear()
+    await getPreferences(`?uuid=${VISITOR_UUID_BENTO}`)
+    const hexKey = buildRequestMock.mock.calls.find(([path]) => path === '/rate-limit/email-preferences-email')?.[1]?.email
+
+    expect(dashedKey).toBeTruthy()
+    expect(dashedKey).toBe(hexKey)
   })
 
   it('returns not found on GET when the uuid is unknown', async () => {
@@ -506,16 +522,17 @@ describe('public email preferences endpoint', () => {
     expect(getBentoSubscriberEmailByUuidMock).not.toHaveBeenCalled()
   })
 
-  it('accepts POST when uuid was sent in the email field by mistake', async () => {
+  it.each([
+    { email: VISITOR_UUID, unsubscribe_all: true },
+    { bento_uuid: VISITOR_UUID, unsubscribe_all: true },
+    { email: VISITOR_UUID, bento_uuid: VISITOR_UUID, unsubscribe_all: true },
+  ])('accepts POST %o when visitor uuid is sent in email or bento_uuid fields', async (payload) => {
     getBentoSubscriberEmailByUuidMock.mockResolvedValue('user@example.com')
 
-    const response = await postPreferences({
-      email: VISITOR_UUID,
-      unsubscribe_all: true,
-    })
+    const response = await postPreferences(payload)
 
     expect(response.status).toBe(200)
-    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), VISITOR_UUID_BENTO)
+    expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), VISITOR_UUID)
     expect(unsubscribeBentoMock).toHaveBeenCalledWith(expect.anything(), 'user@example.com')
   })
 

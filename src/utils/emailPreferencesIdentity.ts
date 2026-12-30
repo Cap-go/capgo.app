@@ -30,11 +30,14 @@ export function parseEmailPreferencesQuery(query: Record<string, unknown>): {
 } {
   const rawEmail = readQueryParam(query.email)
   const rawUuid = readQueryParam(query.uuid)
+  const rawBentoUuid = readQueryParam(query.bento_uuid)
   const rawId = readQueryParam(query.id)
 
   let visitorUuid = ''
   if (isVisitorUuid(rawUuid))
     visitorUuid = rawUuid.trim()
+  else if (isVisitorUuid(rawBentoUuid))
+    visitorUuid = rawBentoUuid.trim()
   else if (isVisitorUuid(rawId))
     visitorUuid = rawId.trim()
   else if (isVisitorUuid(rawEmail))

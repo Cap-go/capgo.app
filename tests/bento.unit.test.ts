@@ -393,8 +393,9 @@ describe('bento response acceptance and configuration', () => {
 
   describe('getBentoSubscriberEmailByUuid', () => {
     const visitorUuid = '11111111-1111-4111-8111-111111111111'
+    const visitorUuidHex = '11111111111141118111111111111111'
 
-    it('returns the subscriber email from a GET lookup', async () => {
+    it('returns the subscriber email from a single GET lookup for a dashed uuid hit', async () => {
       queueAcknowledgement({
         data: {
           attributes: { email: 'User@Example.com', uuid: visitorUuid },
@@ -405,6 +406,7 @@ describe('bento response acceptance and configuration', () => {
 
       await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBe('user@example.com')
 
+      expect(fetchMock).toHaveBeenCalledOnce()
       const [url, init] = fetchMock.mock.calls[0]!
       expect(String(url)).toContain('/api/v1/fetch/subscribers')
       expect(String(url)).toContain(`uuid=${visitorUuid}`)
@@ -412,10 +414,89 @@ describe('bento response acceptance and configuration', () => {
       expect(init?.body).toBeUndefined()
     })
 
-    it('returns null when Bento has no subscriber for the uuid', async () => {
+    it('returns the subscriber email from a single GET lookup for a 32-hex uuid hit', async () => {
+      queueAcknowledgement({
+        data: {
+          attributes: { email: 'User@Example.com', uuid: visitorUuidHex },
+          id: '1',
+          type: 'visitors',
+        },
+      })
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuidHex)).resolves.toBe('user@example.com')
+
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(String(fetchMock.mock.calls[0]![0])).toContain(`uuid=${visitorUuidHex}`)
+    })
+
+    it('falls back from dashed uuid to 32-hex when the first lookup misses with 404', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      queueAcknowledgement({
+        data: {
+          attributes: { email: 'User@Example.com', uuid: visitorUuidHex },
+          id: '1',
+          type: 'visitors',
+        },
+      })
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBe('user@example.com')
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(String(fetchMock.mock.calls[0]![0])).toContain(`uuid=${visitorUuid}`)
+      expect(String(fetchMock.mock.calls[1]![0])).toContain(`uuid=${visitorUuidHex}`)
+    })
+
+    it('falls back from 32-hex uuid to dashed when the first lookup misses with 404', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      queueAcknowledgement({
+        data: {
+          attributes: { email: 'User@Example.com', uuid: visitorUuid },
+          id: '1',
+          type: 'visitors',
+        },
+      })
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuidHex)).resolves.toBe('user@example.com')
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(String(fetchMock.mock.calls[0]![0])).toContain(`uuid=${visitorUuidHex}`)
+      expect(String(fetchMock.mock.calls[1]![0])).toContain(`uuid=${visitorUuid}`)
+    })
+
+    it('treats 204 as a miss and falls back to the alternate format', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+      queueAcknowledgement({
+        data: {
+          attributes: { email: 'User@Example.com', uuid: visitorUuidHex },
+          id: '1',
+          type: 'visitors',
+        },
+      })
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBe('user@example.com')
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('returns null when Bento has no subscriber for either uuid format', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
       fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
 
       await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBeNull()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(String(fetchMock.mock.calls[0]![0])).toContain(`uuid=${visitorUuid}`)
+      expect(String(fetchMock.mock.calls[1]![0])).toContain(`uuid=${visitorUuidHex}`)
+    })
+
+    it('stops immediately and returns undefined on a 500 error without trying the fallback', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }))
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledOnce()
+    })
+
+    it('returns null without fetching for an invalid uuid', async () => {
+      await expect(getBentoSubscriberEmailByUuid(createContext(), 'not-a-uuid')).resolves.toBeNull()
+      expect(fetchMock).not.toHaveBeenCalled()
     })
 
     it('returns undefined when Bento is not configured', async () => {
