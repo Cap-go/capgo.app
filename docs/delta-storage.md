@@ -187,6 +187,16 @@ an unrelated org query completed in 7.5 ms, including driver scheduling.
   through the same copy, lock and lease (`delta_gc_begin_orphan_delete`), and
   drops a prefix whose app id exists again in that organization.
   `on_app_delete` already removes the current owner's prefix.
+- A page is looked up in parts of 100, 200, 400... keys, each one only when the
+  run gets to it, because a run is often cut short after a few copies.
+  `delta_gc_state.list_cursor` is the R2 continuation token of the page; a page
+  cut short stores `{"from": <first unfinished key>, "token": <that token>}`, so
+  the next run continues there. A cursor R2 or the worker cannot read fails the
+  page, which restarts the app's listing an hour later.
+- An object that cannot be copied is tried again by the next run. If the run that
+  resumes at it cannot copy any object of that batch, the ones it tried (one when
+  more than 6 failed: storage itself may be failing) are left in place until the
+  next pass, so they never hold back the app.
 - GC postpones an app while a version that keeps its files (live or deleted
   less than 7 days ago) still has an inline `app_versions.manifest` without a
   `version_files` row: GC cannot look those paths up.
@@ -340,4 +350,6 @@ demo entries (`demo/` paths) to the new tables; `reset_onboarding_demo_app_data`
 removes them with the demo versions.
 
 Monitoring: `SELECT app_id, last_run_at, last_error FROM public.delta_gc_state WHERE last_error IS NOT NULL`
-lists failing GC passes; worker logs carry `delta gc page done` per app.
+lists failing GC passes; worker logs carry `delta gc page done` per app, and `delta gc run done` with the
+number of copies that worked, failed and timed out (`stalled`: a storage call
+timed out and cut the run short).
