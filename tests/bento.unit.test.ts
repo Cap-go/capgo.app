@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { BENTO_BATCH_CHUNK_TIMEOUT_MS, BENTO_BATCH_EVENTS_MAX_SIZE, type BentoBatchOutcome, getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent, trackBentoEventBatch, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../backend/functions/_backend/utils/bento.ts'
+import { BENTO_BATCH_CHUNK_TIMEOUT_MS, BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS, BENTO_BATCH_EVENTS_MAX_SIZE, type BentoBatchOutcome, getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent, trackBentoEventBatch, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../backend/functions/_backend/utils/bento.ts'
 
 const { cloudlogErrMock, getEnvMock } = vi.hoisted(() => ({
   cloudlogErrMock: vi.fn(),
@@ -735,6 +735,186 @@ describe('bento response acceptance and configuration', () => {
         failedEvents: 5,
         retryable: false,
       })
+    })
+
+    it('stops a stalling multi-chunk batch at totalTimeoutMs after partial acceptance with zero leaked timers', async () => {
+      vi.useFakeTimers()
+      try {
+        const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE * 6 }, (_, index) => ({
+          email: `admin${index % 5}@example.com`,
+          event: 'user:weekly_stats',
+        }))
+        // Chunk 1 succeeds immediately; chunks 2..N stall indefinitely.
+        queueAcknowledgement({ failed: 0, results: BENTO_BATCH_EVENTS_MAX_SIZE })
+        fetchMock.mockImplementation((_input, init) => new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')), { once: true })
+        }))
+
+        let outcome: BentoBatchOutcome | undefined
+        const promise = trackBentoEventBatch(createContext(), batch, undefined, {
+          chunkTimeoutMs: BENTO_BATCH_CHUNK_TIMEOUT_MS,
+          totalTimeoutMs: BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS,
+          onOutcome: (result) => {
+            outcome = result
+          },
+        })
+
+        // Advance to totalTimeoutMs (25s): chunk 1 accepted (0s), chunk 2 times out (10s),
+        // chunk 3 times out (20s), chunk 4 aborts at the 25s overall deadline; chunks 5 & 6 never run.
+        await vi.advanceTimersByTimeAsync(BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS)
+
+        await expect(promise).resolves.toBe(false)
+        expect(fetchMock).toHaveBeenCalledTimes(4)
+        expect(vi.getTimerCount()).toBe(0)
+        expect(outcome).toEqual({
+          acceptedChunks: 1,
+          acceptedEvents: BENTO_BATCH_EVENTS_MAX_SIZE,
+          failedChunks: 5,
+          failedEvents: BENTO_BATCH_EVENTS_MAX_SIZE * 5,
+          retryable: false,
+        })
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('bounds slow 429 retry + chunk 2 stall to totalTimeoutMs without leaking timers', async () => {
+      vi.useFakeTimers()
+      try {
+        const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE + 1 }, (_, index) => ({
+          email: `admin${index % 5}@example.com`,
+          event: 'user:weekly_stats',
+        }))
+        let attempt = 0
+        fetchMock.mockImplementation((_input, init) => new Promise<Response>((resolve, reject) => {
+          attempt++
+          const onAbort = () => {
+            clearTimeout(responseTimer)
+            reject(init?.signal?.reason ?? new DOMException('Timed out', 'TimeoutError'))
+          }
+          init?.signal?.addEventListener('abort', onAbort, { once: true })
+          const responseTimer = setTimeout(() => {
+            init?.signal?.removeEventListener('abort', onAbort)
+            if (attempt === 1) {
+              // Chunk 1 attempt 1 takes 9s then returns HTTP 429 with 5s Retry-After.
+              resolve(new Response(null, { status: 429, headers: { 'Retry-After': '5' } }))
+            }
+            else if (attempt === 2) {
+              // Chunk 1 retry takes 9s then succeeds at t=23s (9 + 5 + 9).
+              resolve(jsonResponse({ failed: 0, results: BENTO_BATCH_EVENTS_MAX_SIZE }))
+            }
+            else {
+              // Chunk 2 takes 9s (would exceed 25s overall deadline if not capped to 2s remaining).
+              resolve(jsonResponse({ failed: 0, results: 1 }))
+            }
+          }, 9_000)
+        }))
+
+        let outcome: BentoBatchOutcome | undefined
+        const promise = trackBentoEventBatch(createContext(), batch, undefined, {
+          chunkTimeoutMs: BENTO_BATCH_CHUNK_TIMEOUT_MS,
+          totalTimeoutMs: BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS,
+          onOutcome: (result) => {
+            outcome = result
+          },
+        })
+
+        // Advance to exactly 25s: chunk 1 accepted at 23s, chunk 2 capped to 2s remaining and aborted at 25s.
+        await vi.advanceTimersByTimeAsync(BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS)
+
+        await expect(promise).resolves.toBe(false)
+        expect(fetchMock).toHaveBeenCalledTimes(3)
+        expect(vi.getTimerCount()).toBe(0)
+        expect(outcome).toEqual({
+          acceptedChunks: 1,
+          acceptedEvents: BENTO_BATCH_EVENTS_MAX_SIZE,
+          failedChunks: 1,
+          failedEvents: 1,
+          retryable: false,
+        })
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('skips 429 retry wait when Retry-After would exceed remaining totalTimeoutMs budget', async () => {
+      vi.useFakeTimers()
+      try {
+        const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE + 1 }, (_, index) => ({
+          email: `admin${index % 5}@example.com`,
+          event: 'user:weekly_stats',
+        }))
+        // Chunk 1 takes 23s and succeeds; chunk 2 returns 429 Retry-After: 5 with only 2s left.
+        fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+          setTimeout(() => resolve(jsonResponse({ failed: 0, results: BENTO_BATCH_EVENTS_MAX_SIZE })), 23_000)
+        }))
+        fetchMock.mockResolvedValueOnce(new Response(null, {
+          status: 429,
+          headers: { 'Retry-After': '5' },
+        }))
+
+        let outcome: BentoBatchOutcome | undefined
+        const promise = trackBentoEventBatch(createContext(), batch, undefined, {
+          chunkTimeoutMs: 30_000,
+          totalTimeoutMs: BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS,
+          onOutcome: (result) => {
+            outcome = result
+          },
+        })
+
+        await vi.advanceTimersByTimeAsync(23_000)
+
+        await expect(promise).resolves.toBe(false)
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+        expect(vi.getTimerCount()).toBe(0)
+        expect(outcome).toEqual({
+          acceptedChunks: 1,
+          acceptedEvents: BENTO_BATCH_EVENTS_MAX_SIZE,
+          failedChunks: 1,
+          failedEvents: 1,
+          retryable: false,
+        })
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('clears the batch deadline timer immediately when a batch succeeds within totalTimeoutMs', async () => {
+      vi.useFakeTimers()
+      try {
+        queueAcknowledgement({ failed: 0, results: 3 })
+
+        await expect(trackBentoEventBatch(createContext(), multiEmailEvents, undefined, {
+          totalTimeoutMs: BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS,
+        })).resolves.toBe(true)
+
+        expect(fetchMock).toHaveBeenCalledOnce()
+        expect(vi.getTimerCount()).toBe(0)
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('does not create timers when caller signal is already aborted with totalTimeoutMs set', async () => {
+      vi.useFakeTimers()
+      try {
+        const controller = new AbortController()
+        controller.abort()
+
+        await expect(trackBentoEventBatch(createContext(), multiEmailEvents, controller.signal, {
+          totalTimeoutMs: BENTO_BATCH_DEFAULT_TOTAL_TIMEOUT_MS,
+        })).resolves.toBe(false)
+
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(vi.getTimerCount()).toBe(0)
+      }
+      finally {
+        vi.useRealTimers()
+      }
     })
   })
 

@@ -6,7 +6,7 @@ import {
   listUserEmailsByIds,
   listUsersEmailAndPreferences,
 } from '../plugin_runtime/notification_queries.generated.ts'
-import type { BentoBatchOutcome, BentoMultiEmailBatchEvent } from './bento.ts'
+import type { BentoBatchOutcome, BentoMultiEmailBatchEvent, TrackBentoEventBatchOptions } from './bento.ts'
 import { isBentoConfigured, trackBentoEventBatch } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { mapWithConcurrency } from './concurrency.ts'
@@ -600,7 +600,11 @@ export async function sendEmailBatchToOrgMembers(
   preferenceKey: EmailPreferenceKey,
   reports: readonly OrgEmailReport[],
   pgDb?: ReturnType<typeof getPgExecutor>,
-  options: { requireCompleteRecipients?: boolean, retryOnExplicitRejection?: boolean } = {},
+  options: {
+    requireCompleteRecipients?: boolean
+    retryOnExplicitRejection?: boolean
+    totalTimeoutMs?: number
+  } = {},
 ): Promise<number> {
   if (reports.length === 0 || !isBentoConfigured(c))
     return 0
@@ -654,12 +658,16 @@ export async function sendEmailBatchToOrgMembers(
     return 0
 
   let outcome: BentoBatchOutcome | undefined
-  const accepted = options.retryOnExplicitRejection
-    ? await trackBentoEventBatch(c, events, undefined, {
+  const batchOptions: TrackBentoEventBatchOptions | undefined = (options.retryOnExplicitRejection || options.totalTimeoutMs !== undefined)
+    ? {
+        ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
         onOutcome: (result) => {
           outcome = result
         },
-      })
+      }
+    : undefined
+  const accepted = batchOptions
+    ? await trackBentoEventBatch(c, events, undefined, batchOptions)
     : await trackBentoEventBatch(c, events)
 
   if (accepted === false) {

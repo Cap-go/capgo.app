@@ -281,6 +281,11 @@ interface OrgReport {
   metadata: Record<string, unknown>
 }
 
+// Bound total Bento batch delivery well below the 45s QueueMessage DO limit
+// (15s queue timeout + 30s settle cap) so slow multi-chunk batches settle cleanly
+// instead of triggering a queue timeout that would replay accepted chunks.
+export const CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS = 25_000
+
 // Resolve every org's recipients before the first send, so a lookup failure
 // retries the message without having emailed part of its apps.
 async function sendOrgReports(c: Context, eventName: string, preferenceKey: 'weekly_stats' | 'monthly_stats', reports: OrgReport[]) {
@@ -292,7 +297,11 @@ async function sendOrgReports(c: Context, eventName: string, preferenceKey: 'wee
     preferenceKey,
     reports.map(({ orgId, metadata }) => ({ orgId, eventData: metadata })),
     undefined,
-    { requireCompleteRecipients: true, retryOnExplicitRejection: true },
+    {
+      requireCompleteRecipients: true,
+      retryOnExplicitRejection: true,
+      totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+    },
   )
 }
 

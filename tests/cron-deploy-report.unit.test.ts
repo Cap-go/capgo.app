@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../backend/functions/_backend/triggers/cron_email.ts'
+import { app, CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS } from '../backend/functions/_backend/triggers/cron_email.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -274,7 +274,11 @@ describe('org-batched weekly/monthly reports', () => {
           { orgId: orgB, eventData: expect.objectContaining({ app_id: 'app.b1' }) },
         ],
         undefined,
-        { requireCompleteRecipients: true, retryOnExplicitRejection: true },
+        {
+          requireCompleteRecipients: true,
+          retryOnExplicitRejection: true,
+          totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+        },
       )
       expect(mocks.sendWeekly).not.toHaveBeenCalled()
       expect(mocks.close).toHaveBeenCalledOnce()
@@ -312,6 +316,26 @@ describe('org-batched weekly/monthly reports', () => {
     expect((await batch('weekly_install_stats', ['app.a1'])).status).toBe(500)
   })
 
+  it('returns 200 when bounded batch delivery stops after partial acceptance so the queue does not replay duplicates', async () => {
+    mocks.queryJson.mockResolvedValue([
+      { app_id: 'app.a1', owner_org: orgA, all_updates: '20', failed_updates: '0', update_checks: '5' },
+    ])
+    mocks.sendBatch.mockResolvedValueOnce(1000)
+    expect((await batch('weekly_install_stats', ['app.a1'])).status).toBe(200)
+    expect(mocks.sendBatch).toHaveBeenCalledWith(
+      expect.anything(),
+      'user:weekly_stats',
+      'weekly_stats',
+      expect.any(Array),
+      undefined,
+      {
+        requireCompleteRecipients: true,
+        retryOnExplicitRejection: true,
+        totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+      },
+    )
+  })
+
   it('emails monthly stats for apps with bundles or publishes in one org batch', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-03-01T12:00:00Z'))
@@ -333,7 +357,11 @@ describe('org-batched weekly/monthly reports', () => {
           { orgId: orgA, eventData: { app_id: 'app.a2', month_name: 'February', monthly_bundles_created: '0', monthly_publishes: '4' } },
         ],
         undefined,
-        { requireCompleteRecipients: true, retryOnExplicitRejection: true },
+        {
+          requireCompleteRecipients: true,
+          retryOnExplicitRejection: true,
+          totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+        },
       )
     }
     finally {

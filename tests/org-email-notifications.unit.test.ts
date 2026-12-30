@@ -527,6 +527,50 @@ describe('sendNotifToOrgMembersOnce', () => {
     )).resolves.toBe(1)
   })
 
+  it('forwards totalTimeoutMs and returns accepted count without throwing when a batch stops mid-way at the deadline', async () => {
+    trackBentoEventBatchMock.mockImplementationOnce(async (_c, _events, _signal, options) => {
+      options?.onOutcome?.({
+        acceptedChunks: 1,
+        acceptedEvents: 1000,
+        failedChunks: 2,
+        failedEvents: 1500,
+        retryable: false,
+      })
+      return false
+    })
+
+    const sent = await sendEmailBatchToOrgMembers(
+      createContext(),
+      'user:weekly_stats',
+      'weekly_stats',
+      [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
+      undefined,
+      {
+        requireCompleteRecipients: true,
+        retryOnExplicitRejection: true,
+        totalTimeoutMs: 25_000,
+      },
+    )
+
+    expect(sent).toBe(1000)
+    expect(trackBentoEventBatchMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      undefined,
+      expect.objectContaining({
+        totalTimeoutMs: 25_000,
+        onOutcome: expect.any(Function),
+      }),
+    )
+    expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'sendEmailBatchToOrgMembers: delivery failed',
+      eventName: 'user:weekly_stats',
+      acceptedEvents: 1000,
+      failedEvents: 1500,
+      retryable: false,
+    }))
+  })
+
   it('logs background Bento batch failure from prepareEmailToOrgMembers.send', async () => {
     trackBentoEventBatchMock.mockResolvedValueOnce(false)
     const delivery = await prepareEmailToOrgMembers(createContext(), 'user:weekly_stats', 'weekly_stats', TEST_ORG_ID)
