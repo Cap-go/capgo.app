@@ -194,15 +194,36 @@ async function getCustomerAutoTopUpPayment(
   stripe: Stripe,
   customerId: string,
   includeTax: boolean,
+  onTaxLookupError?: (error: unknown) => void,
 ): Promise<{ paymentMethodId: string | null, automaticTax: boolean }> {
-  const expand = includeTax
-    ? ['invoice_settings.default_payment_method', 'tax']
-    : ['invoice_settings.default_payment_method']
-  const customer = await stripe.customers.retrieve(customerId, { expand })
+  let customer: Stripe.Response<Stripe.Customer | Stripe.DeletedCustomer>
+  let taxExpanded = includeTax
+  if (includeTax) {
+    try {
+      customer = await stripe.customers.retrieve(customerId, {
+        expand: ['invoice_settings.default_payment_method', 'tax'],
+      })
+    }
+    catch (taxError) {
+      // Retry without `tax` expansion: if this succeeds, only tax lookup failed and
+      // invoicing can continue with automatic tax disabled; if it fails too, propagate
+      // the genuine customer/payment-method lookup error.
+      customer = await stripe.customers.retrieve(customerId, {
+        expand: ['invoice_settings.default_payment_method'],
+      })
+      taxExpanded = false
+      onTaxLookupError?.(taxError)
+    }
+  }
+  else {
+    customer = await stripe.customers.retrieve(customerId, {
+      expand: ['invoice_settings.default_payment_method'],
+    })
+  }
   if (customer.deleted)
     return { paymentMethodId: null, automaticTax: false }
   const paymentMethodId = await resolveDefaultCardPaymentMethod(stripe, customer, customerId)
-  const automaticTax = includeTax
+  const automaticTax = taxExpanded
     && AUTO_TAX_READY_STATUSES.has(customer.tax?.automatic_tax ?? 'unrecognized_location')
   return { paymentMethodId, automaticTax }
 }
@@ -218,6 +239,17 @@ async function getDefaultPaymentMethodId(
   return paymentMethodId
 }
 
+class PlanLookupFallbackError extends Error {
+  constructor(readonly billingAccount: BillingAccount, cause: unknown) {
+    super('plan_lookup_failed', { cause })
+  }
+}
+
+async function loadSoloCreditPlanOnClient(client: PgQueryClient, billingAccount: BillingAccount) {
+  const data = singleRowOrNull(await plansNamed('Solo').run(client))
+  return data ? { credit_id: resolvePlanCreditProductId(data, billingAccount) } : null
+}
+
 async function resolveCreditProductIdOnClient(
   c: Context,
   client: PgQueryClient,
@@ -225,10 +257,7 @@ async function resolveCreditProductIdOnClient(
   billingAccount: BillingAccount,
   stripeInfo: stripeInfoRef.Row | null,
 ): Promise<string> {
-  const loadSoloPlan = async () => {
-    const data = singleRowOrNull(await plansNamed('Solo').run(client))
-    return data ? { credit_id: resolvePlanCreditProductId(data, billingAccount) } : null
-  }
+  const loadSoloPlan = () => loadSoloCreditPlanOnClient(client, billingAccount)
 
   if (!stripeInfo?.product_id)
     return await getFallbackCreditProductId(c, customerId, loadSoloPlan)
@@ -236,7 +265,15 @@ async function resolveCreditProductIdOnClient(
   const productId = stripeInfo.product_id
   // An invalid product id still throws, as the PostgREST filter builder did; lookup errors fall back.
   planProductIdOrFilter(productId)
-  const plan = await queryPlanByProductId(client, productId).catch(() => null)
+  let plan: Awaited<ReturnType<typeof queryPlanByProductId>>
+  try {
+    plan = await queryPlanByProductId(client, productId)
+  }
+  catch (error) {
+    // A failed SQL statement aborts the open PostgreSQL transaction (25P02), so let
+    // withRlsContext roll it back and run the Solo fallback in a fresh transaction.
+    throw new PlanLookupFallbackError(billingAccount, error)
+  }
 
   if (!plan)
     return await getFallbackCreditProductId(c, customerId, loadSoloPlan)
@@ -246,6 +283,30 @@ async function resolveCreditProductIdOnClient(
     return await getFallbackCreditProductId(c, customerId, loadSoloPlan)
 
   return creditProductId
+}
+
+async function resolveCustomerCreditBilling(
+  c: Context,
+  customerId: string,
+): Promise<{ billingAccount: BillingAccount, productId: string } | null> {
+  try {
+    return await adminQuery(c, async (client) => {
+      const stripeInfo = await findStripeInfoRow(client, customerId)
+      const billingAccount = normalizeBillingAccount(stripeInfo?.billing_account)
+      if (!isStripeConfiguredForAccount(c, billingAccount))
+        return null
+      const productId = await resolveCreditProductIdOnClient(c, client, customerId, billingAccount, stripeInfo)
+      return { billingAccount, productId }
+    })
+  }
+  catch (error) {
+    if (error instanceof PlanLookupFallbackError) {
+      const productId = await adminQuery(c, client =>
+        getFallbackCreditProductId(c, customerId, () => loadSoloCreditPlanOnClient(client, error.billingAccount)))
+      return { billingAccount: error.billingAccount, productId }
+    }
+    throw error
+  }
 }
 
 export async function grantCreditsFromAutoTopUpPayment(
@@ -413,6 +474,9 @@ async function chargeOffSessionCredits(
     stripe,
     customerId,
     isAutomaticTaxEnabled(billingAccount),
+    (error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_tax_lookup_failed', orgId, customerId, error })
+    },
   )
   if (!paymentMethodId) {
     cloudlog({ requestId: c.get('requestId'), message: 'credit_auto_top_up_skipped_no_payment_method', orgId, customerId })
@@ -510,6 +574,7 @@ export async function saveAutoTopUpSettings(
 /** Returns true when credits were granted, so the caller can re-apply them to the overage. */
 export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<boolean> {
   // Cacheable pre-check outside any write transaction; try_claim_credit_auto_top_up remains the atomic authority.
+  // A cached disabled row right after enablement is re-evaluated on the next cron tick once Hyperdrive's 60s cache expires.
   const org = await withAdminPg(c, pg => findOrgBillingRow(pg, orgId))
     .catch(() => null)
 
@@ -532,18 +597,37 @@ export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<
   }
   let prepared: { billingAccount: BillingAccount, productId: string, claim: tryClaimCreditAutoTopUp.Row } | null
   try {
-    prepared = await adminQuery(c, async (client) => {
-      const stripeInfo = await findStripeInfoRow(client, customerId)
-      const billingAccount = normalizeBillingAccount(stripeInfo?.billing_account)
-      if (!isStripeConfiguredForAccount(c, billingAccount))
-        return null
-      const productId = await resolveCreditProductIdOnClient(c, client, customerId, billingAccount, stripeInfo)
-      phase.message = 'credit_auto_top_up_claim_failed'
-      const claim = singleRowOrNull(await tryClaimCreditAutoTopUp.run(client, { orgId }))
-      if (!claim?.claimed)
-        return null
-      return { billingAccount, productId, claim }
-    })
+    try {
+      prepared = await adminQuery(c, async (client) => {
+        const stripeInfo = await findStripeInfoRow(client, customerId)
+        const billingAccount = normalizeBillingAccount(stripeInfo?.billing_account)
+        if (!isStripeConfiguredForAccount(c, billingAccount))
+          return null
+        const productId = await resolveCreditProductIdOnClient(c, client, customerId, billingAccount, stripeInfo)
+        phase.message = 'credit_auto_top_up_claim_failed'
+        const claim = singleRowOrNull(await tryClaimCreditAutoTopUp.run(client, { orgId }))
+        if (!claim?.claimed)
+          return null
+        return { billingAccount, productId, claim }
+      })
+    }
+    catch (error) {
+      if (!(error instanceof PlanLookupFallbackError))
+        throw error
+      const fallbackAccount = error.billingAccount
+      prepared = await adminQuery(c, async (client) => {
+        const productId = await getFallbackCreditProductId(
+          c,
+          customerId,
+          () => loadSoloCreditPlanOnClient(client, fallbackAccount),
+        )
+        phase.message = 'credit_auto_top_up_claim_failed'
+        const claim = singleRowOrNull(await tryClaimCreditAutoTopUp.run(client, { orgId }))
+        if (!claim?.claimed)
+          return null
+        return { billingAccount: fallbackAccount, productId, claim }
+      })
+    }
   }
   catch (error) {
     cloudlogErr({
@@ -558,12 +642,32 @@ export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<
   if (!prepared)
     return false
 
-  const { billingAccount, productId, claim } = prepared
+  let { billingAccount, productId } = prepared
+  const { claim } = prepared
   const claimId = claim.claim_id
 
   // payAutoTopUpInvoice never throws, so an error before it returns means nothing was charged.
   let charge: AutoTopUpCharge = { paymentId: null, notCharged: true }
   try {
+    if (claim.customer_id && claim.customer_id !== customerId) {
+      let resolved: { billingAccount: BillingAccount, productId: string } | null
+      try {
+        resolved = await resolveCustomerCreditBilling(c, claim.customer_id)
+      }
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'credit_auto_top_up_product_lookup_failed',
+          orgId,
+          error,
+        })
+        return false
+      }
+      if (!resolved)
+        return false
+      billingAccount = resolved.billingAccount
+      productId = resolved.productId
+    }
     charge = await chargeClaimedTopUp(c, orgId, claim, billingAccount, productId, claimId)
   }
   finally {

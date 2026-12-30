@@ -21,6 +21,7 @@ const {
   closeClientMock,
   releasePgClientMock,
   withRlsContextMock,
+  withRlsContextExitMock,
   getStripeMock,
   getOneTimePriceIdMock,
   getBillingAccountForCustomerSpy,
@@ -31,6 +32,7 @@ const {
   closeClientMock: vi.fn(),
   releasePgClientMock: vi.fn(),
   withRlsContextMock: vi.fn(),
+  withRlsContextExitMock: vi.fn(),
   getStripeMock: vi.fn(),
   getOneTimePriceIdMock: vi.fn(),
   getBillingAccountForCustomerSpy: vi.fn(),
@@ -51,7 +53,12 @@ vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal =>
   withRlsContext: async (c: unknown, principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     expect(principal).toEqual({ kind: 'service' })
     withRlsContextMock(c, principal)
-    return run(mockPgClient(queryMock))
+    try {
+      return await run(mockPgClient(queryMock))
+    }
+    finally {
+      withRlsContextExitMock(c, principal)
+    }
   },
 }))
 
@@ -536,6 +543,9 @@ describe('maybeAutoTopUpCredits fast-skip and coalescing', () => {
 
   it('deduplicates stripe_info, closes DB before Stripe HTTP, and expands payment method + tax in 1 customer retrieve', async () => {
     const timeline: string[] = []
+    withRlsContextExitMock.mockImplementation(() => {
+      timeline.push('rls:exit')
+    })
     plainQueryMock.mockImplementationOnce(async () => {
       timeline.push('plain_org_read')
       return { rowCount: 1, rows: [makeOrgBillingRow({ auto_top_up_enabled: true, auto_top_up_threshold: '25' })] }
@@ -583,8 +593,9 @@ describe('maybeAutoTopUpCredits fast-skip and coalescing', () => {
     expect(getBillingAccountForCustomerSpy).not.toHaveBeenCalled()
     expect(getOneTimePriceIdMock).toHaveBeenCalledWith(expect.anything(), 'prod_credits_ee', 'ee')
 
-    // All claim-phase DB reads finish before any Stripe HTTP call begins.
-    expect(timeline.indexOf('tx_claim')).toBeLessThan(timeline.indexOf('stripe_price_lookup'))
+    // The claim-phase withRlsContext callback exits strictly before any Stripe HTTP call begins.
+    expect(timeline.indexOf('tx_claim')).toBeLessThan(timeline.indexOf('rls:exit'))
+    expect(timeline.indexOf('rls:exit')).toBeLessThan(timeline.indexOf('stripe_price_lookup'))
     expect(timeline.indexOf('stripe_price_lookup')).toBeLessThan(timeline.indexOf('stripe_customer_expanded'))
     expect(timeline.indexOf('stripe_customer_expanded')).toBeLessThan(timeline.indexOf('tx_grant'))
 
@@ -674,6 +685,238 @@ describe('maybeAutoTopUpCredits fast-skip and coalescing', () => {
 
     expect(withRlsContextMock).toHaveBeenCalledTimes(1)
     expect(getStripeMock).not.toHaveBeenCalled()
+  })
+
+  it('retries customer retrieve without tax expansion when tax expansion fails and still charges with automatic tax disabled', async () => {
+    plainQueryMock.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [makeOrgBillingRow({ auto_top_up_enabled: true, auto_top_up_threshold: '25' })],
+    })
+    queryMock
+      .mockResolvedValueOnce({ rowCount: 1, rows: [makeStripeInfoRow({ billing_account: 'ee', product_id: 'prod_plan_1' })] })
+      .mockResolvedValueOnce({ rowCount: 1, rows: [makePlanRow({ credit_id: 'prod_credits_ee' })] })
+      .mockResolvedValueOnce({
+        rowCount: 1,
+        rows: [{ claimed: true, auto_top_up_enabled: true, auto_top_up_threshold: '25', customer_id: 'cus_test_1', available_credits: '0', claim_id: TEST_CLAIM_ID }],
+      })
+      .mockResolvedValueOnce({
+        rowCount: 1,
+        rows: [{ grant_id: '00000000-0000-4000-8000-000000000002', transaction_id: 1n, available_credits: '25', total_credits: '25', next_expiration: null }],
+      })
+
+    getOneTimePriceIdMock.mockResolvedValueOnce('price_credits_ee')
+    const stripe = makeStripeClientForAutoTopUp()
+    ;(stripe.customers.retrieve as ReturnType<typeof vi.fn>).mockImplementation(async (_id: string, params?: { expand?: string[] }) => {
+      if (params?.expand?.includes('tax'))
+        throw new Error('tax_lookup_unavailable')
+      return {
+        id: 'cus_test_1',
+        currency: 'usd',
+        invoice_settings: { default_payment_method: { id: 'pm_card_1', type: 'card' } },
+      }
+    })
+    getStripeMock.mockReturnValue(stripe)
+
+    await expect(maybeAutoTopUpCredits(makeContext(), TEST_ORG_ID)).resolves.toBe(true)
+
+    expect((stripe.customers.retrieve as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
+      'cus_test_1',
+      { expand: ['invoice_settings.default_payment_method', 'tax'] },
+    ])
+    expect((stripe.customers.retrieve as ReturnType<typeof vi.fn>).mock.calls[1]).toEqual([
+      'cus_test_1',
+      { expand: ['invoice_settings.default_payment_method'] },
+    ])
+    expect(stripe.invoices.create).toHaveBeenCalledWith(expect.objectContaining({
+      default_payment_method: 'pm_card_1',
+      automatic_tax: { enabled: false },
+    }), expect.anything())
+    expect(queryMock.mock.calls.some(([sql]) => String(sql).includes('UPDATE public.credit_auto_top_up_claims'))).toBe(false)
+  })
+
+  it('propagates payment-method customer lookup errors and releases the claim when retry without tax also fails', async () => {
+    plainQueryMock.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [makeOrgBillingRow({ auto_top_up_enabled: true, auto_top_up_threshold: '25' })],
+    })
+    queryMock
+      .mockResolvedValueOnce({ rowCount: 1, rows: [makeStripeInfoRow({ billing_account: 'ee', product_id: 'prod_plan_1' })] })
+      .mockResolvedValueOnce({ rowCount: 1, rows: [makePlanRow({ credit_id: 'prod_credits_ee' })] })
+      .mockResolvedValueOnce({
+        rowCount: 1,
+        rows: [{ claimed: true, auto_top_up_enabled: true, auto_top_up_threshold: '25', customer_id: 'cus_test_1', available_credits: '0', claim_id: TEST_CLAIM_ID }],
+      })
+      .mockResolvedValueOnce({ rowCount: 1, rows: [] }) // releaseCreditAutoTopUpClaim
+
+    getOneTimePriceIdMock.mockResolvedValueOnce('price_credits_ee')
+    const stripe = makeStripeClientForAutoTopUp()
+    ;(stripe.customers.retrieve as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('stripe_down'))
+    getStripeMock.mockReturnValue(stripe)
+
+    await expect(maybeAutoTopUpCredits(makeContext(), TEST_ORG_ID)).rejects.toThrow('stripe_down')
+
+    expect(stripe.invoices.create).not.toHaveBeenCalled()
+    expect(String(queryMock.mock.calls.at(-1)?.[0])).toContain('UPDATE public.credit_auto_top_up_claims')
+  })
+
+  it('recovers from a failed plan SQL statement in a fresh transaction without 25P02 and still reaches the claim', async () => {
+    // Model PostgreSQL transaction abort state: a failed SQL statement poisons the current
+    // transaction with 25P02 until withRlsContext exits and a new transaction starts.
+    let currentTxAborted = false
+    withRlsContextMock.mockImplementation(() => {
+      currentTxAborted = false
+    })
+
+    plainQueryMock.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [makeOrgBillingRow({ auto_top_up_enabled: true, auto_top_up_threshold: '25' })],
+    })
+
+    queryMock.mockImplementation(async (sql: string) => {
+      if (currentTxAborted)
+        throw Object.assign(new Error('current transaction is aborted, commands ignored until end of transaction block'), { code: '25P02' })
+      if (sql.includes('FROM public.stripe_info'))
+        return { rowCount: 1, rows: [makeStripeInfoRow({ billing_account: 'ee', product_id: 'prod_plan_1' })] }
+      if (sql.includes('FROM public.plans') && sql.includes('stripe_id =')) {
+        currentTxAborted = true
+        throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+      }
+      if (sql.includes('FROM public.plans'))
+        return { rowCount: 1, rows: [makePlanRow({ name: 'Solo', credit_id: 'prod_solo_fallback_ee' })] }
+      if (sql.includes('try_claim_credit_auto_top_up')) {
+        return {
+          rowCount: 1,
+          rows: [{ claimed: true, auto_top_up_enabled: true, auto_top_up_threshold: '25', customer_id: 'cus_test_1', available_credits: '0', claim_id: TEST_CLAIM_ID }],
+        }
+      }
+      if (sql.includes('top_up_usage_credits')) {
+        return {
+          rowCount: 1,
+          rows: [{ grant_id: '00000000-0000-4000-8000-000000000002', transaction_id: 1n, available_credits: '25', total_credits: '25', next_expiration: null }],
+        }
+      }
+      throw new Error(`Unexpected SQL: ${sql}`)
+    })
+
+    getOneTimePriceIdMock.mockResolvedValueOnce('price_solo_fallback_ee')
+    const stripe = makeStripeClientForAutoTopUp()
+    getStripeMock.mockReturnValue(stripe)
+
+    await expect(maybeAutoTopUpCredits(makeContext(), TEST_ORG_ID)).resolves.toBe(true)
+
+    // Tx 1 aborted on plan lookup -> Tx 2 ran Solo fallback + claim -> Tx 3 granted credits.
+    expect(withRlsContextMock).toHaveBeenCalledTimes(3)
+    expect(getOneTimePriceIdMock).toHaveBeenCalledWith(expect.anything(), 'prod_solo_fallback_ee', 'ee')
+    expect(stripe.invoices.create).toHaveBeenCalledWith(expect.objectContaining({
+      customer: 'cus_test_1',
+      metadata: expect.objectContaining({ productId: 'prod_solo_fallback_ee' }),
+    }), expect.anything())
+  })
+
+  it('re-resolves billing account and credit product when claim.customer_id differs from the cached org.customer_id', async () => {
+    const timeline: string[] = []
+    withRlsContextExitMock.mockImplementation(() => {
+      timeline.push('rls:exit')
+    })
+
+    plainQueryMock.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [makeOrgBillingRow({ customer_id: 'cus_old_ee', auto_top_up_enabled: true, auto_top_up_threshold: '25' })],
+    })
+
+    queryMock.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM public.stripe_info')) {
+        const requestedCustomerId = values?.[0]
+        if (requestedCustomerId === 'cus_old_ee')
+          return { rowCount: 1, rows: [makeStripeInfoRow({ customer_id: 'cus_old_ee', billing_account: 'ee', product_id: 'prod_plan_old' })] }
+        if (requestedCustomerId === 'cus_new_us') {
+          timeline.push('tx_re_resolve_stripe_info')
+          return { rowCount: 1, rows: [makeStripeInfoRow({ customer_id: 'cus_new_us', billing_account: 'us', product_id: 'prod_plan_new' })] }
+        }
+      }
+      if (sql.includes('FROM public.plans') && values?.[0] === 'prod_plan_old')
+        return { rowCount: 1, rows: [makePlanRow({ stripe_id: 'prod_plan_old', credit_id: 'prod_credits_old_ee' })] }
+      if (sql.includes('FROM public.plans') && values?.[0] === 'prod_plan_new')
+        return { rowCount: 1, rows: [makePlanRow({ stripe_id_us: 'prod_plan_new', credit_id_us: 'prod_credits_new_us' })] }
+      if (sql.includes('try_claim_credit_auto_top_up')) {
+        return {
+          rowCount: 1,
+          rows: [{ claimed: true, auto_top_up_enabled: true, auto_top_up_threshold: '25', customer_id: 'cus_new_us', available_credits: '0', claim_id: TEST_CLAIM_ID }],
+        }
+      }
+      if (sql.includes('top_up_usage_credits')) {
+        return {
+          rowCount: 1,
+          rows: [{ grant_id: '00000000-0000-4000-8000-000000000002', transaction_id: 1n, available_credits: '25', total_credits: '25', next_expiration: null }],
+        }
+      }
+      throw new Error(`Unexpected SQL: ${sql} values=${JSON.stringify(values)}`)
+    })
+
+    getOneTimePriceIdMock.mockImplementationOnce(async () => {
+      timeline.push('stripe_price_lookup')
+      return 'price_credits_new_us'
+    })
+    const stripeUs = makeStripeClientForAutoTopUp({
+      customer: {
+        id: 'cus_new_us',
+        currency: 'usd',
+        invoice_settings: { default_payment_method: { id: 'pm_card_us', type: 'card' } },
+      },
+    })
+    getStripeMock.mockReturnValue(stripeUs)
+
+    await expect(maybeAutoTopUpCredits(makeContext(), TEST_ORG_ID)).resolves.toBe(true)
+
+    // Tx 1: cached customer + claim -> Tx 2: re-resolve claim.customer_id -> Tx 3: grant.
+    expect(withRlsContextMock).toHaveBeenCalledTimes(3)
+    expect(timeline.indexOf('tx_re_resolve_stripe_info')).toBeLessThan(timeline.lastIndexOf('rls:exit'))
+    expect(timeline.indexOf('rls:exit', timeline.indexOf('tx_re_resolve_stripe_info'))).toBeLessThan(timeline.indexOf('stripe_price_lookup'))
+    expect(getOneTimePriceIdMock).toHaveBeenCalledWith(expect.anything(), 'prod_credits_new_us', 'us')
+    expect(getStripeMock).toHaveBeenCalledWith(expect.anything(), 'us')
+    expect((stripeUs.customers.retrieve as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
+      'cus_new_us',
+      { expand: ['invoice_settings.default_payment_method'] },
+    ])
+    expect(stripeUs.invoices.create).toHaveBeenCalledWith(expect.objectContaining({
+      customer: 'cus_new_us',
+      default_payment_method: 'pm_card_us',
+      automatic_tax: { enabled: false },
+      metadata: expect.objectContaining({ productId: 'prod_credits_new_us' }),
+    }), expect.anything())
+  })
+
+  it('releases the claim with 0 Stripe calls if re-resolving a mismatched claim.customer_id fails', async () => {
+    plainQueryMock.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [makeOrgBillingRow({ customer_id: 'cus_old_ee', auto_top_up_enabled: true, auto_top_up_threshold: '25' })],
+    })
+
+    queryMock.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM public.stripe_info')) {
+        if (values?.[0] === 'cus_old_ee')
+          return { rowCount: 1, rows: [makeStripeInfoRow({ customer_id: 'cus_old_ee', billing_account: 'ee', product_id: 'prod_plan_old' })] }
+        if (values?.[0] === 'cus_new_us')
+          return { rowCount: 1, rows: [makeStripeInfoRow({ customer_id: 'cus_new_us', billing_account: 'us', product_id: 'invalid_product' })] }
+      }
+      if (sql.includes('FROM public.plans'))
+        return { rowCount: 1, rows: [makePlanRow({ stripe_id: 'prod_plan_old', credit_id: 'prod_credits_old_ee' })] }
+      if (sql.includes('try_claim_credit_auto_top_up')) {
+        return {
+          rowCount: 1,
+          rows: [{ claimed: true, auto_top_up_enabled: true, auto_top_up_threshold: '25', customer_id: 'cus_new_us', available_credits: '0', claim_id: TEST_CLAIM_ID }],
+        }
+      }
+      if (sql.includes('UPDATE public.credit_auto_top_up_claims'))
+        return { rowCount: 1, rows: [] }
+      throw new Error(`Unexpected SQL: ${sql}`)
+    })
+
+    await expect(maybeAutoTopUpCredits(makeContext(), TEST_ORG_ID)).resolves.toBe(false)
+
+    expect(getStripeMock).not.toHaveBeenCalled()
+    expect(getOneTimePriceIdMock).not.toHaveBeenCalled()
+    expect(String(queryMock.mock.calls.at(-1)?.[0])).toContain('UPDATE public.credit_auto_top_up_claims')
   })
 })
 
