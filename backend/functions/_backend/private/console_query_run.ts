@@ -11,7 +11,7 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { readPgErrorField } from '../utils/pg_errors.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { compileConsoleQuery, ConsoleQueryError, consoleQueryFailure, functionFromCatalogRow, shapeConsoleQueryResult } from './console_query_sql.ts'
-import { readConsoleQueryCatalog as readConsoleQueryCatalogQuery } from './queries.generated.ts'
+import { lockUserApikeyPrincipals, readConsoleQueryCatalog as readConsoleQueryCatalogQuery } from './queries.generated.ts'
 
 // Console reads and writes stay on the primary. RLS calls auth.uid() and other
 // functions that logical replicas do not have.
@@ -251,6 +251,22 @@ SET LOCAL ROLE ${role};
 SET LOCAL row_security = on`
 }
 
+/** The user whose API keys this request deletes, or null for every other request. */
+function apikeyDeleteUserId(request: ConsoleQueryRequest, session: ConsoleQuerySession): string | null {
+  const deletesApikeys = request.kind === 'table' && request.name === 'apikeys' && request.operations.some(operation => operation.method === 'delete')
+  return deletesApikeys && session.role === 'authenticated' ? session.claims.sub : null
+}
+
+/**
+ * Deleting a key row deletes its bindings, which takes the API-key principal lock. PUT /apikey
+ * takes the principal before the key row, so take it first here too. RLS limits the delete to
+ * the user's own keys. Client roles cannot take the lock: call this before the role setup.
+ */
+async function lockDeletedApikeyPrincipals(client: PgQueryClient, userId: string | null): Promise<void> {
+  if (userId)
+    await lockUserApikeyPrincipals.run(client, { userId })
+}
+
 async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeof compileConsoleQuery>): Promise<ConsoleQueryResult> {
   // Filters carry emails and search text. Keep them out of the query log.
   const result = await client.query(compiled.text, compiled.values)
@@ -290,6 +306,7 @@ async function executeWithFreshCatalog(
   pool: Awaited<ReturnType<typeof getPgClient>>,
   request: ConsoleQueryRequest,
   setupSql: string,
+  deleteUserId: string | null,
   cacheTarget: ReturnType<typeof catalogCacheHelper>,
   forceRefresh: boolean,
 ): Promise<ConsoleQueryResult> {
@@ -299,6 +316,7 @@ async function executeWithFreshCatalog(
       const existingCatalog = activeCachedCatalog()
       if (existingCatalog && !forceRefresh) {
         const compiled = compileConsoleQuery(existingCatalog, request)
+        await lockDeletedApikeyPrincipals(client, deleteUserId)
         await client.query(setupSql)
         return executeCompiled(client, compiled)
       }
@@ -307,6 +325,7 @@ async function executeWithFreshCatalog(
       const catalog = catalogFromPayload(loadedRow)
       setCachedCatalog(catalog)
       const compiled = compileConsoleQuery(catalog, request)
+      await lockDeletedApikeyPrincipals(client, deleteUserId)
       await client.query(setupSql)
       return executeCompiled(client, compiled)
     })
@@ -330,6 +349,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
   // session_user stays the login role. The request role GUC above is what
   // user-facing checks must read. Fail closed if the role cannot be assumed.
   const setupSql = consoleRoleSetupSql(session)
+  const deleteUserId = apikeyDeleteUserId(request, session)
   try {
     // Warm isolate cache first; on cold isolate try cross-isolate Cache API
     // before falling back to the database-side 10s bounded catalog transaction.
@@ -341,6 +361,13 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
     if (activeCatalog) {
       try {
         const compiled = compileConsoleQuery(activeCatalog, request)
+        if (deleteUserId) {
+          return await withPgTransaction(pool, async (client) => {
+            await lockDeletedApikeyPrincipals(client, deleteUserId)
+            await client.query(setupSql)
+            return executeCompiled(client, compiled)
+          })
+        }
         return await withPgTransaction(pool, client => executeCompiled(client, compiled), { appendSql: setupSql })
       }
       catch (compileError) {
@@ -352,7 +379,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
         forceRefreshCatalog = true
       }
     }
-    return await executeWithFreshCatalog(c, pool, request, setupSql, cacheTarget, forceRefreshCatalog)
+    return await executeWithFreshCatalog(c, pool, request, setupSql, deleteUserId, cacheTarget, forceRefreshCatalog)
   }
   catch (error) {
     if (error instanceof ConsoleQueryRollback)

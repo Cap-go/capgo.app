@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { app as agentIdentityApp, AGENT_IDENTITY_PATH } from '../backend/functions/_backend/mcp/agent_identity.ts'
 import { app as mcpOauthApp, MCP_OAUTH_PATH } from '../backend/functions/_backend/mcp/oauth.ts'
 import { lockRbacBindingTarget } from '../backend/functions/_backend/private/role_bindings.ts'
+import { clearConsoleQueryCatalogCache, runConsoleQuery } from '../backend/functions/_backend/private/console_query_run.ts'
 import { deleteOwnedApiKeyByIdentifier } from '../backend/functions/_backend/public/apikey/scope.ts'
 import { deleteMember } from '../backend/functions/_backend/public/organization/members/delete.ts'
 import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
@@ -222,6 +223,25 @@ describe('api key paths lock the principal before the key row and the org', () =
     expect(result).toEqual({ deleted: true, error: null })
     expect(await keyExists(f)).toBe(false)
     expect(await bindingCount(f)).toBe(0)
+  })
+
+  it.each(['cold', 'warm'] as const)('deletes a key from the console with a %s query catalog', async (catalog) => {
+    const f = await createFixture()
+    const session = { role: 'authenticated' as const, claims: { sub: f.memberId } }
+    clearConsoleQueryCatalogCache()
+    if (catalog === 'warm')
+      await asUser(f.memberId, c => runConsoleQuery(c, { kind: 'table', name: 'apikeys', args: [], operations: [{ method: 'select', args: ['id'] }] }, session))
+
+    const result = await expectPrincipalFirst(f, lockRow(f), () => asUser(f.memberId, c => runConsoleQuery(c, {
+      kind: 'table',
+      name: 'apikeys',
+      args: [],
+      operations: [{ method: 'delete', args: [] }, { method: 'eq', args: ['id', f.apikeyId] }, { method: 'select', args: ['id'] }],
+    }, session)))
+
+    expect(result.error).toBeNull()
+    expect(result.data).toEqual([{ id: f.apikeyId }])
+    expect(await keyExists(f)).toBe(false)
   })
 
   it('rotates a key through regenerate_hashed_apikey', async () => {
