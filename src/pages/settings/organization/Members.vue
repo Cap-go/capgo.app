@@ -277,15 +277,17 @@ const filteredAppAccessApps = computed(() => {
   })
 })
 
-const appAccessBindingByAppId = computed(() => {
+function mapBindingsByAppId(bindings: RoleBinding[]) {
   const map = new Map<string, RoleBinding>()
-  for (const binding of appAccessBindings.value) {
+  for (const binding of bindings) {
     if (binding.scope_type === 'app' && binding.app_id) {
       map.set(binding.app_id, binding)
     }
   }
   return map
-})
+}
+
+const appAccessBindingByAppId = computed(() => mapBindingsByAppId(appAccessBindings.value))
 
 function getInheritedAppAccessLabel(roleName?: string): string | null {
   if (!roleName)
@@ -1330,33 +1332,36 @@ async function fetchAvailableAppRoles() {
   }
 }
 
-async function fetchMemberAppBindings(member: OrganizationMemberRow) {
-  if (!currentOrganization.value)
+/** Returns this member's saved access, or undefined when it could not be read. */
+async function fetchMemberAppBindings(member: OrganizationMemberRow, orgId = currentOrganization.value?.gid): Promise<RoleBinding[] | undefined> {
+  if (!orgId)
     return
   appAccessBindingsLoaded = false
   try {
-    const { data, error } = await invokeCapgoApi(`private/role_bindings/${currentOrganization.value.gid}`, {
+    const { data, error } = await invokeCapgoApi(`private/role_bindings/${orgId}`, {
       method: 'GET',
     })
 
     if (error)
       throw error
-    // The dialog was closed, or it now shows another member.
-    if (appAccessMember.value?.uid !== member.uid)
-      return
-
-    appAccessBindingsLoaded = true
-    appAccessBindings.value = (data || []).filter((binding: RoleBinding) => {
+    const bindings: RoleBinding[] = (data || []).filter((binding: RoleBinding) => {
       return binding.scope_type === 'app'
         && binding.principal_type === 'user'
         && binding.principal_id === member.uid
     })
+    // The dialog was closed, or it now shows another member: leave the screen alone.
+    if (appAccessMember.value?.uid !== member.uid)
+      return bindings
+
+    appAccessBindingsLoaded = true
+    appAccessBindings.value = bindings
 
     if (appAccessSelectedAppIds.value.length === 1 && !appAccessSelectedRole.value && !appAccessRoleTouched.value) {
       const binding = appAccessBindings.value.find(b => b.app_id === appAccessSelectedAppIds.value[0])
       if (binding)
         appAccessSelectedRole.value = binding.role_name
     }
+    return bindings
   }
   catch (error) {
     // Keep the last known access on screen.
@@ -1514,10 +1519,12 @@ async function handleAppAccessAssign() {
   isAppAccessSubmitting.value = true
   updateAppAccessSaveButton()
   try {
+    // Read before any wait: the dialog can be closed and show another member meanwhile.
+    let bindings = appAccessBindings.value
     // Without the saved access, an app that is already saved would be sent again and refused.
     if (!appAccessBindingsLoaded)
-      await fetchMemberAppBindings(input.member)
-    const bindingMap = appAccessBindingByAppId.value
+      bindings = await fetchMemberAppBindings(input.member, input.orgId) ?? bindings
+    const bindingMap = mapBindingsByAppId(bindings)
     let createdCount = 0
     let updatedCount = 0
 
@@ -1534,14 +1541,14 @@ async function handleAppAccessAssign() {
     }
 
     showAppAccessAssignResult(createdCount, updatedCount)
-    await fetchMemberAppBindings(input.member)
+    await fetchMemberAppBindings(input.member, input.orgId)
     return true
   }
   catch (error: unknown) {
     console.error('Error assigning app role:', error)
     toast.error(t('error-assigning-role'))
     // Some apps may be saved: show them, and let a retry send only the others.
-    await fetchMemberAppBindings(input.member)
+    await fetchMemberAppBindings(input.member, input.orgId)
     return false
   }
   finally {

@@ -57,6 +57,8 @@ async function mountPage(appCount: number, seed: Record<string, string>) {
     bindings: Object.entries(seed).map(([app, role]) => toBinding('first', app, role)),
     outcome: (_app: string): Outcome => 'ok',
     readsFail: false,
+    /** Delays of the next reads, in order; 10 ms once used up. */
+    readDelays: [] as number[],
     writes: [] as string[],
     active: 0,
     maxActive: 0,
@@ -71,7 +73,7 @@ async function mountPage(appCount: number, seed: Record<string, string>) {
     if (!path.startsWith('private/role_bindings'))
       return { data: { users: {} } }
     if (options.method === 'GET') {
-      await new Promise(resolve => setTimeout(resolve, 10))
+      await new Promise(resolve => setTimeout(resolve, server.readDelays.shift() ?? 10))
       return server.readsFail ? { error: new Error('offline') } : { data: server.bindings }
     }
     const [user, app] = options.method === 'PATCH' ? path.split('/').slice(-2) : [options.body.principal_id, options.body.app_id]
@@ -270,5 +272,30 @@ it.each(['ok', 'refused'] as const)('never shows the access of a member whose di
     await settle()
     expect(saved('second')).toEqual(every(10, 'app_admin'))
     expect(Object.values(saved())).not.toContain('app_admin')
+  })
+})
+
+it('never uses the access of another member opened while a retry reads the saved access', async () => {
+  await withAccessDialog(3, {}, async ({ server, saved, open, close, select, click }) => {
+    server.bindings = ['app-0', 'app-1'].map((app, i) => ({ id: `second/${app}`, principal_type: 'user', principal_id: 'second', scope_type: 'app', app_id: app, role_name: ['app_admin', 'app_reader'][i]! }))
+    await open()
+    await select('app_reader')
+    server.outcome = () => 'refused'
+    server.readsFail = true
+    click()
+    await settle()
+
+    server.outcome = () => 'ok'
+    server.readsFail = false
+    server.readDelays = [500]
+    server.writes.length = 0
+    click()
+    await vi.advanceTimersByTimeAsync(20)
+    await close()
+    await open(2)
+    await settle()
+    expect(server.writes).toEqual(['POST app-0', 'POST app-1', 'POST app-2'])
+    expect(saved()).toEqual(every(3, 'app_reader'))
+    expect(saved('second')).toEqual({ 'app-0': 'app_admin', 'app-1': 'app_reader' })
   })
 })
