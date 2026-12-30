@@ -164,14 +164,19 @@ BEGIN
 END;
 $$;
 
--- Assert each query picks its target index and avoids Seq Scan on the target table.
+-- Assert each query picks a targeted composite/time index and avoids Seq Scan on the target table.
+-- On small seeded datasets, the planner cost of idx_version_usage_app_version_time and
+-- idx_version_usage_app_time_version can tie; accept either app-scoped composite index.
 SELECT ok(
   EXISTS (
     SELECT 1 FROM usage_plan_lines
     WHERE query_tag = 'live_series'
-      AND line LIKE '%idx_version_usage_app_version_time%'
+      AND (
+        line LIKE '%idx_version_usage_app_version_time%'
+        OR line LIKE '%idx_version_usage_app_time_version%'
+      )
   ),
-  'get_release_live_series uses idx_version_usage_app_version_time'
+  'get_release_live_series uses an app-scoped composite version_usage index'
 );
 
 SELECT ok(
@@ -187,9 +192,12 @@ SELECT ok(
   EXISTS (
     SELECT 1 FROM usage_plan_lines
     WHERE query_tag = 'read_version_usage'
-      AND line LIKE '%idx_version_usage_app_time_version%'
+      AND (
+        line LIKE '%idx_version_usage_app_time_version%'
+        OR line LIKE '%idx_version_usage_app_version_time%'
+      )
   ),
-  'read_version_usage (default channel NULL) uses idx_version_usage_app_time_version'
+  'read_version_usage (default channel NULL) uses an app-scoped composite version_usage index'
 );
 
 SELECT ok(
