@@ -3,6 +3,13 @@ import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const migration = new URL('../backend/migrations/20261230201500_webhook_expiry_ack.sql', import.meta.url)
+// Bind the production claim SQL directly in PGlite without the pg driver.
+const claimSql = readFileSync(new URL('../backend/functions/_backend/utils/queries/webhook/increment_webhook_delivery_attempt_count.sql', import.meta.url), 'utf8')
+  .replaceAll(':claimLeaseSeconds', '30')
+  .replaceAll(':deliveryId', '$1')
+  .replaceAll(':allowLegacyFailedRetry', 'false')
+  .replaceAll(':forAttempt::nullable(int4)', '$2::int4')
+  .replaceAll(':messageId::nullable(text)', '$3::text')
 const deliveryId = '00000000-0000-4000-8000-000000000001'
 const webhookId = '00000000-0000-4000-8000-000000000002'
 const deadline = '2020-01-01 00:00:00.123456+00'
@@ -16,7 +23,9 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
       CREATE SCHEMA private;
       CREATE SCHEMA pgmq;
       CREATE TABLE pgmq.q_webhook_delivery (msg_id bigint GENERATED ALWAYS AS IDENTITY, message jsonb, headers jsonb, read_ct integer DEFAULT 1, enqueued_at timestamptz DEFAULT now());
+      CREATE TABLE public.webhooks (id uuid PRIMARY KEY, enabled boolean);
       CREATE TABLE public.webhook_deliveries (
+        max_attempts integer DEFAULT 5, event_type text,
         id uuid PRIMARY KEY, webhook_id uuid, status text, attempt_count integer,
         completed_at timestamptz, next_retry_at timestamptz, duration_ms integer,
         response_status integer, response_body text, response_headers jsonb
@@ -55,21 +64,40 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     expect(await acknowledge(expiry)).toEqual({ status: 'failed', duration_ms: null })
   })
 
-  it.each([0, 5])('preserves a due retry while another source has read count %i', async (reads) => {
+  it.each([
+    { reads: 0, prior: 1, tag: 2, completed: true },
+    { reads: 5, prior: 1, tag: 2, completed: true },
+    { reads: 0, prior: 2, tag: 2, completed: false },
+    { reads: 1, prior: 2, tag: 1, completed: false },
+  ])('preserves a recoverable source with tag $tag after $prior attempts (read count $reads)', async ({ reads, prior, tag, completed }) => {
+    await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
+    await db.query(`INSERT INTO public.webhook_deliveries
+      (id, webhook_id, status, attempt_count, completed_at, next_retry_at)
+      VALUES ($1, $2, 'pending', $3, CASE WHEN $4 THEN now() - interval '1 minute' END, $5)`, [deliveryId, webhookId, prior, completed, deadline])
+    const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com', for_attempt: tag }
+    const message = JSON.stringify({ function_name: 'webhook_delivery', payload })
+    const { rows } = await db.query<{ msg_id: bigint }>(`INSERT INTO pgmq.q_webhook_delivery (message, read_ct, headers)
+      SELECT $1::jsonb, 6, jsonb_build_object('webhook_claim_attempt', attempt_count, 'webhook_claim_deadline', next_retry_at::text)
+      FROM public.webhook_deliveries RETURNING msg_id`, [message])
+    const sibling = await db.query<{ msg_id: bigint }>('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, $2) RETURNING msg_id', [message, reads])
+    await db.query('DELETE FROM pgmq.q_webhook_delivery WHERE msg_id = $1', [rows[0].msg_id])
+    const claimed = await db.query(claimSql, [deliveryId, tag, String(sibling.rows[0].msg_id)])
+    expect(claimed.rows).toMatchObject([{ attempt_count: prior + 1 }])
+    await db.exec('DELETE FROM pgmq.q_webhook_delivery')
+  })
+
+  it.each([1, 3, 'invalid'])('ignores an ineligible sibling tag %s for a completed attempt', async (tag) => {
     await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
     await db.query(`INSERT INTO public.webhook_deliveries
       (id, webhook_id, status, attempt_count, completed_at, next_retry_at)
       VALUES ($1, $2, 'pending', 1, now() - interval '1 minute', now() - interval '1 second')`, [deliveryId, webhookId])
-    const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com', for_attempt: 2 }
-    const message = JSON.stringify({ function_name: 'webhook_delivery', payload })
-    const { rows } = await db.query<{ msg_id: bigint }>(`INSERT INTO pgmq.q_webhook_delivery (message, read_ct)
-      VALUES ($1, 6), ($1, $2) RETURNING msg_id`, [message, reads])
-    await db.query('DELETE FROM pgmq.q_webhook_delivery WHERE msg_id = $1', [rows[0].msg_id])
-    const claimed = await db.query(`UPDATE public.webhook_deliveries SET attempt_count = attempt_count + 1
-      WHERE status = 'pending' AND next_retry_at <= now() AND EXISTS (
-        SELECT 1 FROM pgmq.q_webhook_delivery WHERE msg_id = $1
-      ) RETURNING attempt_count`, [rows[1].msg_id])
-    expect(claimed.rows).toEqual([{ attempt_count: 2 }])
+    const message = (attempt: string | number) => JSON.stringify({
+      function_name: 'webhook_delivery',
+      payload: { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com', for_attempt: attempt },
+    })
+    await db.query('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, 6), ($2, 0)', [message(2), message(tag)])
+    await db.exec('DELETE FROM pgmq.q_webhook_delivery WHERE read_ct = 6')
+    expect((await db.query('SELECT status FROM public.webhook_deliveries')).rows).toEqual([{ status: 'failed' }])
     await db.exec('DELETE FROM pgmq.q_webhook_delivery')
   })
 

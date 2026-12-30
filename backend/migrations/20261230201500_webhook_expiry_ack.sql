@@ -48,11 +48,18 @@ BEGIN
               AND sibling.message ->> 'function_name' = 'webhook_delivery'
               AND sibling.message #>> '{payload,url}' IS NOT NULL
               AND sibling.read_ct <= 5
-              AND (
-                sibling.message #>> '{payload,for_attempt}' = (delivery.attempt_count + 1)::text
-                OR (sibling.message #>> '{payload,for_attempt}' IS NULL
-                    AND (delivery.completed_at IS NULL OR sibling.enqueued_at >= delivery.completed_at))
-              )
+              -- Match increment_webhook_delivery_attempt_count.sql. An unfinished
+              -- lease can be recovered by redelivery of an earlier attempt.
+              AND delivery.attempt_count < LEAST(COALESCE(NULLIF(delivery.max_attempts, 0), 5), 5)
+              AND CASE
+                WHEN sibling.message #>> '{payload,for_attempt}' IS NULL THEN
+                  delivery.completed_at IS NULL OR sibling.enqueued_at >= delivery.completed_at
+                WHEN pg_catalog.pg_input_is_valid(sibling.message #>> '{payload,for_attempt}', 'integer') THEN
+                  (sibling.message #>> '{payload,for_attempt}')::integer = delivery.attempt_count + 1
+                  OR (delivery.completed_at IS NULL AND delivery.attempt_count > 0
+                      AND (sibling.message #>> '{payload,for_attempt}')::integer <= delivery.attempt_count)
+                ELSE false
+              END
           )
           AND (
             (attempt_count = 0 AND COALESCE(payload ->> 'for_attempt', '1') = '1')
