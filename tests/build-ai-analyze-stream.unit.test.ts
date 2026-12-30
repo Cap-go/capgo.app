@@ -213,6 +213,22 @@ describe('aiAnalyzeStreamBuild', () => {
     expect(updateCalls).toEqual([{ ai_analyzed: true }])
   })
 
+  it.each([
+    ['event: done\r\ndata: {"durationMs":5}\r\n\r\n', 'success'],
+    ['event: error\r\ndata: {"code":"ai_error"}\r\n\r\n', 'mid_stream_error'],
+    ['unframed response', 'success'],
+    ['event: error\ndata: {}\n', 'success'],
+  ])('forwards split bytes verbatim at builder EOF and classifies %j', async (body, expected) => {
+    const { updateCalls } = mockDb()
+    vi.mocked(fetch).mockResolvedValue(new Response(sseBody([...body])))
+    const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
+    expect(await readAll(res)).toBe(body)
+    await Promise.all(waitUntilPromises)
+    expect(vi.mocked(fetch).mock.calls[0][1]!.signal!.aborted).toBe(false)
+    expect(resultEvents()).toEqual([expected])
+    expect(updateCalls).toEqual([{ ai_analyzed: true }])
+  })
+
   it.each(['done', 'error'])('handles the real CLI cancelling after a split %s frame before builder EOF', async (event) => {
     const { updateCalls } = mockDb()
     const cancel = vi.fn()
@@ -337,12 +353,12 @@ describe('aiAnalyzeStreamBuild', () => {
     expect(updateCalls).toEqual([{ ai_analyzed: true }])
   })
 
-  it('converts a mid-stream upstream failure into an in-band error event, no refund', async () => {
+  it.each(['event: chunk\ndata: {"text":"par"}\n\n', 'event: done\ndata: {}\n\n'])('keeps a real upstream failure after %j as an in-band error, no refund', async (frame) => {
     const { updateCalls } = mockDb()
     const encoder = new TextEncoder()
     const failing = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(encoder.encode('event: chunk\ndata: {"text":"par"}\n\n'))
+        controller.enqueue(encoder.encode(frame))
       },
       // error() in start() would reset the queue and discard the chunk (WHATWG
       // streams spec) — erroring on the next pull delivers chunk-then-failure.
@@ -353,11 +369,10 @@ describe('aiAnalyzeStreamBuild', () => {
     ;(globalThis.fetch as any).mockResolvedValue(new Response(failing, { status: 200, headers: { 'content-type': 'text/event-stream' } }))
     const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
     const body = await readAll(res)
-    expect(body).toContain('event: chunk\ndata: {"text":"par"}\n\n')
-    expect(body).toContain('event: error\ndata: {"code":"ai_error"}\n\n')
+    expect(body).toBe(`${frame}event: error\ndata: {"code":"ai_error"}\n\n`)
     await Promise.all(waitUntilPromises)
     expect(updateCalls).toEqual([{ ai_analyzed: true }])
-    expect(resultEvents()).toContain('mid_stream_error')
+    expect(resultEvents()).toEqual(['mid_stream_error'])
   })
 
   it('rejects invalid_state without claiming when build is not failed', async () => {

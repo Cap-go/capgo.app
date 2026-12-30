@@ -24,17 +24,20 @@ export const MAX_LOGS_BYTES = 10 * 1024 * 1024
 
 const SSE_HEADERS = { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }
 
-// The CLI cancels immediately after a terminal event, potentially before
-// builder EOF. Use its parser only on disconnect, over the last bytes sent.
-function deliveredDone(tail: Uint8Array): boolean {
-  let done = false
+// The CLI can cancel after a terminal frame or the builder can reach EOF
+// first. Classify both paths with one bounded pass through the CLI parser.
+function deliveredTerminal(tail: Uint8Array, sentBytes: number): 'done' | 'error' | undefined {
+  if (!sentBytes)
+    return undefined
+  let terminal: 'done' | 'error' | undefined
   const feed = createSseParser(({ event }) => {
     if (event === 'done' || event === 'error')
-      done = event === 'done'
+      terminal = event
   })
-  // The tail can start mid-line. Treat that first fragment as an SSE comment.
-  feed(`:${new TextDecoder().decode(tail)}`)
-  return done
+  const text = new TextDecoder().decode(tail.subarray(-sentBytes))
+  // A truncated tail can start mid-line. Ignore that fragment as a comment.
+  feed(sentBytes > tail.length ? `:${text}` : text)
+  return terminal
 }
 
 export async function aiAnalyzeStreamBuild(
@@ -217,8 +220,9 @@ export async function aiAnalyzeStreamBuild(
     const reader = builderResp.body!.getReader()
     let result: 'success' | 'mid_stream_error' = 'success'
     // Builder terminal frames contain only durationMs or a short error code.
-    // Bound memory even on malformed streams and pad shorter tails with LF.
-    const tail = new Uint8Array(512).fill(10)
+    // Keep only the last bytes of successful writes, even on malformed streams.
+    const tail = new Uint8Array(512)
+    let sentBytes = 0
     // A disconnected client rejects writer.closed even while we're waiting
     // for the next builder byte. Normal completion resolves it instead.
     let disconnected = false
@@ -249,6 +253,7 @@ export async function aiAnalyzeStreamBuild(
         const suffix = value.subarray(-tail.length)
         tail.copyWithin(0, suffix.length)
         tail.set(suffix, tail.length - suffix.length)
+        sentBytes += value.length
       }
     }
     catch (err) {
@@ -262,8 +267,8 @@ export async function aiAnalyzeStreamBuild(
     }
     finally {
       clearTimeout(watchdog)
-      // reader.cancel() may resolve a pending read with EOF or reject it.
-      if (disconnected && !deliveredDone(tail))
+      const terminal = deliveredTerminal(tail, sentBytes)
+      if (terminal === 'error' || (disconnected && terminal !== 'done'))
         result = 'mid_stream_error'
       await writer.close().catch(() => {})
       await emitAiAnalysisResult(c, { appId, jobId, result, ownerOrg, userId: apikey.user_id, logsBytes, durationMs: Date.now() - startedAt })
