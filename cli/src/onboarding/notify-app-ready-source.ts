@@ -55,11 +55,13 @@ function vueScripts(content: string): string {
 }
 
 function extractImportSpecifiers(ts: typeof tsTypes, filePath: string, content: string): string[] {
-  if (!IMPORT_PREFILTER.test(content))
-    return []
-  const script = extname(filePath) === '.vue' ? vueScripts(content) : content
-  if (!IMPORT_PREFILTER.test(script))
-    return []
+  const isVue = extname(filePath) === '.vue'
+  const script = isVue ? vueScripts(content) : content
+  if (isVue) {
+    const scriptSearch = script.includes('\\u') || script.includes('\\x') ? decodeJsEscapes(script) : script
+    if (!IMPORT_PREFILTER.test(scriptSearch))
+      return []
+  }
   return ts.preProcessFile(script, true, true).importedFiles
     .map(file => file.fileName)
     .filter(spec => spec && spec !== UPDATER_PACKAGE && !spec.startsWith('node:'))
@@ -323,7 +325,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
         requireShadowCandidates.set(canonical, content)
       }
 
-      if (needsImportFollowing && IMPORT_PREFILTER.test(content)) {
+      if (needsImportFollowing && IMPORT_PREFILTER.test(searchText)) {
         const specs = extractImportSpecifiers(loadTypeScript(), canonical, content)
         if (specs.length > 0)
           importQueue.push({ original: canonical, specs })
@@ -367,6 +369,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
             }
             const { ts, options, cache } = getResolver()
             const resolved = ts.resolveModuleName(name, original, options, ts.sys, cache).resolvedModule?.resolvedFileName
+              ?? (SOURCE_EXTENSION.test(name) ? target : undefined)
             if (resolved && existsSync(resolved))
               addFile(resolved)
             continue

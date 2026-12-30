@@ -891,6 +891,16 @@ test('workspace import scanning ignores comments/strings/Vue markup and supports
     assert.equal(scanNotifyAppReadySource(project), 'found')
   }
 
+  // Follows cross-package relative .vue imports via explicit source-extension fallback.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: '@x/shared', version: '1.0.0' })
+    write(join(root, 'packages/shared/Ready.vue'), `<template><div /></template><script setup lang="ts">${call}</script>`)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'src/main.ts'), `import Ready from '../../../packages/shared/Ready.vue'\nvoid Ready`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
   // Package self-reference through "exports" without a workspace-root node_modules symlink (pnpm layout).
   {
     const root = fixture()
