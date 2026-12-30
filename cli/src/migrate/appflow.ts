@@ -10,6 +10,7 @@ import { addChannelInternal } from '../channel/add'
 import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import type { MigrateAppflowOptions } from '../schemas/migrate'
 import { parseSchema } from '../schemas/schema_validation'
+import { runWorkerPool } from '../shared/worker-pool'
 import { findSavedKey, findSavedKeySilent, formatError, getExplicitCapgoApiHostOverride, getRemoteConfig, isCapgoCloudApiHost, resolveLocalApiHostFromValues } from '../utils'
 import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
 import { parseAppflowExport } from './export-parser'
@@ -30,6 +31,7 @@ export interface MigrateAppflowDeps {
 
 const DEFAULT_REMOTE_CONFIG_TIMEOUT_MS = 10_000
 const DEFAULT_LIST_CHANNELS_TIMEOUT_MS = 15_000
+const APPFLOW_CHANNEL_CONCURRENCY = 10
 
 const ALLOWED_REPORT_CORDOVA_VARIABLES = new Set([
   'APP_ID',
@@ -366,42 +368,46 @@ export async function runMigrateAppflow(
             }
           }
           else {
-            for (const channel of plan.channels) {
-              if (existingChannelNames.has(channel)) {
-                channelResults.push({
-                  channel,
-                  status: 'exists',
-                  reason: 'already exists in Capgo (preserved existing configuration)',
-                })
-                continue
-              }
-              try {
-                const created = await createChannelFn(channel, plan.capgoAppId, {
-                  apikey,
-                  apiHost: resolvedApiHost,
-                  default: channel === plan.defaultChannel,
-                  createOnly: true,
-                }, true)
-                existingChannelNames.add(channel)
-                if (created && typeof created === 'object' && 'outcome' in created && created.outcome === 'exists') {
-                  channelResults.push({
+            const capgoAppId = plan.capgoAppId
+            const existingNames = existingChannelNames
+            const outcomes = await runWorkerPool<ChannelCreationOutcome>(
+              plan.channels.length,
+              APPFLOW_CHANNEL_CONCURRENCY,
+              async (index) => {
+                const channel = plan.channels[index]
+                if (existingNames.has(channel)) {
+                  return {
                     channel,
                     status: 'exists',
                     reason: 'already exists in Capgo (preserved existing configuration)',
-                  })
+                  }
                 }
-                else {
-                  channelResults.push({ channel, status: 'created' })
+                try {
+                  const created = await createChannelFn(channel, capgoAppId, {
+                    apikey,
+                    apiHost: resolvedApiHost,
+                    default: channel === plan.defaultChannel,
+                    createOnly: true,
+                  }, true)
+                  if (created && typeof created === 'object' && 'outcome' in created && created.outcome === 'exists') {
+                    return {
+                      channel,
+                      status: 'exists',
+                      reason: 'already exists in Capgo (preserved existing configuration)',
+                    }
+                  }
+                  return { channel, status: 'created' }
                 }
-              }
-              catch (error) {
-                channelResults.push({
-                  channel,
-                  status: 'failed',
-                  reason: formatError(error),
-                })
-              }
-            }
+                catch (error) {
+                  return {
+                    channel,
+                    status: 'failed',
+                    reason: formatError(error),
+                  }
+                }
+              },
+            )
+            channelResults.push(...outcomes)
           }
         }
       }

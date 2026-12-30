@@ -3030,8 +3030,10 @@ export async function checkCompatibilityCloud(
   httpOptions: CliHttpOptions = {},
   /** Native packages of the channel bundle when the caller already loaded them. */
   remoteNativePackages?: NativePackage[],
+  /** Local dependencies when the caller already resolved and memoized them. */
+  preloadedLocalDependencies?: Awaited<ReturnType<typeof getLocalDependencies>>,
 ) {
-  const dependenciesObject = await getLocalDependencies(packageJsonPath, nodeModules)
+  const dependenciesObject = preloadedLocalDependencies ?? await getLocalDependencies(packageJsonPath, nodeModules)
   const mappedRemoteNativePackages = remoteNativePackages
     ? convertNativePackages(remoteNativePackages)
     : await getRemoteDependencies(apikey, appId, channel, httpOptions)
