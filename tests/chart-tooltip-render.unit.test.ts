@@ -117,6 +117,7 @@ it('renders repeated chart updates using the applied theme without subscribing t
 
     const tooltips = parent.querySelectorAll<HTMLElement>('.chartjs-tooltip')
     expect(tooltips).toHaveLength(1)
+    expect(tooltips[0]?.style.width).toBe('max-content')
     expect(tooltips[0]?.textContent).toContain('42 - Devices')
     expect(tooltips[0]?.style.color).toBe('white')
     document.documentElement.classList.remove('dark')

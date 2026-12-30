@@ -522,6 +522,7 @@ function getOrCreateTooltipState(chart: Chart, canvas: HTMLCanvasElement, isDark
     tooltipEl.style.fontSize = '12px'
     tooltipEl.style.maxHeight = '60vh'
     tooltipEl.style.overflow = 'hidden'
+    tooltipEl.style.width = 'max-content'
     tooltipEl.style.minWidth = '200px'
     tooltipEl.style.maxWidth = '300px'
     canvas.parentNode?.appendChild(tooltipEl)
