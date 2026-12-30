@@ -337,7 +337,10 @@ export function inflateEntry(entry: ZipEntry, compressed: Uint8Array, maxBytes =
   let inflated: Buffer
   let bytesWritten: number | undefined
   try {
-    const result = inflateRawSync(compressed, { maxOutputLength, info: true })
+    const result = inflateRawSync(compressed, { maxOutputLength, info: true }) as unknown as {
+      buffer: Buffer
+      engine?: { bytesWritten?: number }
+    }
     inflated = result.buffer
     bytesWritten = result.engine?.bytesWritten
   }
