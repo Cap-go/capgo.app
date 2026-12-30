@@ -2250,8 +2250,8 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
           return r
         })
 
-        // Simulate a slow mobile upload lasting 4.5 s (well past the 3 s non-manifest timeout).
-        await vi.advanceTimersByTimeAsync(4500)
+        // Simulate a slow mobile upload lasting 16 s (past the 15 s non-manifest timeout).
+        await vi.advanceTimersByTimeAsync(16000)
         expect(aborted).toBe(false)
         expect(capturedSignals).toHaveLength(1)
         expect(capturedSignals[0]?.aborted).toBe(false)
@@ -2290,7 +2290,29 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
         expect(await failRes.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
       }
 
-      // Non-manifest_size routes still enforce the 3 s abort timeout.
+      // Slow cross-continent /updates survives past 3 s / 4.5 s and succeeds.
+      let slowUpdatesAborted = false
+      let resolveSlowUpdates: ((res: Response) => void) | null = null
+      const slowUpdates = vi.fn((input: Request) => new Promise<Response>((resolve, reject) => {
+        input.signal.addEventListener('abort', () => {
+          slowUpdatesAborted = true
+          reject(new DOMException('Aborted', 'AbortError'))
+        }, { once: true })
+        resolveSlowUpdates = resolve
+      }))
+      installFetch(slowUpdates)
+      const slowUpdatesPending = snippet.fetch(buildRequest('/updates', updatesBody()))
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(slowUpdatesAborted).toBe(false)
+      resolveSlowUpdates!(new Response(JSON.stringify(NO_NEW_BODY), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      const slowUpdatesRes = await slowUpdatesPending
+      expect(slowUpdatesAborted).toBe(false)
+      expect(slowUpdatesRes.status).toBe(200)
+
+      // Non-manifest_size routes still enforce the 15 s abort timeout.
       let updatesAborted = false
       const hangingUpdates = vi.fn((input: Request) => new Promise<Response>((_resolve, reject) => {
         input.signal.addEventListener('abort', () => {
@@ -2300,7 +2322,9 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
       }))
       installFetch(hangingUpdates)
       const updatesPending = snippet.fetch(buildRequest('/updates', updatesBody()))
-      await vi.advanceTimersByTimeAsync(3000)
+      await vi.advanceTimersByTimeAsync(14999)
+      expect(updatesAborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
       const updatesRes = await updatesPending
       expect(updatesAborted).toBe(true)
       expect(updatesRes.status).toBe(503)

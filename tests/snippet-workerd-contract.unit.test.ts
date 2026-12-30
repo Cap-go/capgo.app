@@ -320,7 +320,7 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(receivedLength).toBe(payload.length)
   })
 
-  it('does not abort a >3 s streaming /updates/manifest_size upload in workerd while still aborting slow /updates with JSON 503', async () => {
+  it('allows >3 s streaming /updates/manifest_size uploads and slow /updates responses in workerd', async () => {
     upstreamCalls = []
     let receivedManifestBody = ''
     upstreamHandler = async (url, _method, bodyText) => {
@@ -387,10 +387,8 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(await slowManifestRes.json()).toEqual({ totalSize: 271_000, knownFiles: 42, unknownFiles: 0 })
     expect(receivedManifestBody).toBe(manifestPayload)
 
-    expect(slowUpdatesRes.status).toBe(503)
-    expect(slowUpdatesRes.headers.get('Content-Type')).toBe('application/json')
-    expect(slowUpdatesRes.headers.get('Retry-After')).toBe('30')
-    expect(await slowUpdatesRes.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
+    expect(slowUpdatesRes.status).toBe(200)
+    expect(await slowUpdatesRes.json()).toEqual({ message: 'no_new_version_available' })
   })
 })
 

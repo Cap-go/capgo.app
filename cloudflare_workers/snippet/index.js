@@ -19,7 +19,9 @@ import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugi
 // Every fetch and cache call goes through the budget below; optional cache
 // writes and secondary lookups are skipped instead of failing the request.
 const MAX_SUBREQUESTS = 3
-const TIMEOUT_MS = 3000
+// Single EU-placed Worker has no secondary failover target; 3 s aborted slow
+// cross-continent requests (e.g. MY/PH/AR/ID/MX -> EU) into 503s.
+const TIMEOUT_MS = 15000
 
 // Regional serving policy (enforcing builds only, servingRegionRollout.js).
 // No policy request: a worker answer for a restricted app carries its allowed
@@ -1414,7 +1416,7 @@ export default {
     // original routing metadata (including SSL-for-SaaS custom hostnames).
     // On /updates/manifest_size, never buffer or JSON.parse the multi-MB body:
     // ordinary builds stream straight through with the JSON 503 error fallback
-    // (no cloning, Cache API lookups, or 3 s abort timer while uploading), while
+    // (no cloning, Cache API lookups, or 15 s abort timer while uploading), while
     // enforcing builds read at most a 4 KB prefix for serving-region checks only
     // (never learning/writing cache).
     let rawBody = ''
@@ -1530,8 +1532,8 @@ export default {
 
     // All plugin hostnames route to the single EU-placed Worker (capgo_plugin-eu-prod).
     // One pass-through fetch leaves slot #3 guaranteed for IP-limit, policy, or fill writes.
-    // Streaming /updates/manifest_size uploads can take >3 s over mobile networks, so
-    // skip the 3 s abort timer there while keeping the JSON 503 fallback on fetch failure.
+    // Streaming /updates/manifest_size uploads can take >15 s over mobile networks, so
+    // skip the 15 s abort timer there while keeping the JSON 503 fallback on fetch failure.
     budget.used++
     const abortController = isManifestSize ? null : new AbortController()
     const timeoutId = abortController ? setTimeout(() => abortController.abort(), TIMEOUT_MS) : null
