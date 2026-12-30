@@ -318,11 +318,15 @@ async function readPublicLiveUpdateHourlyCF(c: Context, hourlyQuery: string): Pr
   return buildDailyPlatforms(platformHourlyRows)
 }
 
+function hasOutcomeRows(rows: Array<{ successes: number, failures: number }>): boolean {
+  return rows.some(row => (Number(row.successes) || 0) + (Number(row.failures) || 0) > 0)
+}
+
 async function readPublicLiveUpdateDailyCF(
   c: Context,
   queries: PublicLiveUpdateQueries,
   referenceDate: Date,
-): Promise<{ metrics: PublicLiveUpdateDailyMetrics, hasNonEmptyMetrics: boolean }> {
+): Promise<{ metrics: PublicLiveUpdateDailyMetrics, hasCompleteCoreMetrics: boolean }> {
   const [
     outcomeRows,
     rollbackRows,
@@ -396,21 +400,21 @@ async function readPublicLiveUpdateDailyCF(
   const countries = buildBreakdownMetrics(countryShareRows, countryOutcomeRows, countryFailureRows, PUBLIC_TOP_COUNTRIES)
   const updater_versions = buildBreakdownMetrics(versionShareRows, versionOutcomeRows, versionFailureRows, PUBLIC_TOP_VERSIONS)
 
-  const hasNonEmptyMetrics = totalOutcomes > 0
-    || rollbackRollbacks > 0
-    || rollbackOutcomes > 0
-    || zipSuccesses > 0
-    || zipFailures > 0
-    || deltaSuccesses > 0
-    || deltaFailures > 0
-    || failureTotal > 0
-    || platforms.length > 0
-    || countries.length > 0
-    || updater_versions.length > 0
-    || daily_platforms.some(row => row.ios !== null || row.android !== null)
+  // Require every core closed-day query to have valid non-empty data before
+  // caching until UTC midnight; optional/zeroable metrics (failures, package
+  // counts, rollback count) may legitimately be zero on a healthy day.
+  const hasCompleteCoreMetrics = totalOutcomes > 0
+    && (totalSuccesses === 0 || rollbackOutcomes > 0)
+    && platforms.length > 0
+    && countries.length > 0
+    && updater_versions.length > 0
+    && daily_platforms.some(row => row.ios !== null || row.android !== null)
+    && hasOutcomeRows(platformOutcomeRows)
+    && hasOutcomeRows(countryOutcomeRows)
+    && hasOutcomeRows(versionOutcomeRows)
 
   return {
-    hasNonEmptyMetrics,
+    hasCompleteCoreMetrics,
     metrics: {
       success_rate: totalOutcomes ? roundPublicPercent((totalSuccesses / totalOutcomes) * 100) : 0,
       first_try_rate: rateFromParts(totalFirstTries, totalSuccesses),
@@ -451,14 +455,14 @@ export async function getPublicLiveUpdateMetricsCF(c: Context, referenceDate = n
       return mergePublicLiveUpdateMetrics(cachedDaily, hourlyPlatforms, referenceDate)
     }
 
-    const [{ metrics: dailyMetrics, hasNonEmptyMetrics }, hourlyPlatforms] = await Promise.all([
+    const [{ metrics: dailyMetrics, hasCompleteCoreMetrics }, hourlyPlatforms] = await Promise.all([
       readPublicLiveUpdateDailyCF(c, queries, referenceDate),
       readPublicLiveUpdateHourlyCF(c, queries.platformsHourly),
     ])
 
     if (dailyCache) {
-      // Avoid locking an empty or all-zero Analytics Engine response into edge cache until UTC midnight.
-      const ttlSeconds = hasNonEmptyMetrics
+      // Avoid locking an empty, all-zero, or partial Analytics Engine response into edge cache until UTC midnight.
+      const ttlSeconds = hasCompleteCoreMetrics
         ? getPublicLiveUpdateClosedDayTtlSeconds(referenceDate)
         : LIVE_UPDATE_CLOSED_DAY_SETTLE_TTL_SECONDS
       await dailyCache.helper.putJson(

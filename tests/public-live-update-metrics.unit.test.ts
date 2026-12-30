@@ -36,6 +36,7 @@ function createContext() {
 function createAnalyticsFetchMock(options?: {
   hourlyRows?: Array<Record<string, string>>
   failOnQuery?: (query: string) => boolean
+  emptyOnQuery?: (query: string) => boolean
 }) {
   const queries: string[] = []
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -44,6 +45,9 @@ function createAnalyticsFetchMock(options?: {
 
     if (options?.failOnQuery?.(query))
       return new Response('Analytics Engine error', { status: 500 })
+
+    if (options?.emptyOnQuery?.(query))
+      return analyticsResponse([], [])
 
     if (query.includes('SELECT date, sum(succeeded) AS successes') && query.includes('GROUP BY date')) {
       return analyticsResponse(
@@ -544,5 +548,66 @@ describe('public live update metrics', () => {
 
     await getPublicLiveUpdateMetricsCF(createContext(), referenceDate)
     expect(populatedCache.store.get(cacheKey)?.cacheControl).toBe('public, s-maxage=79200')
+  })
+
+  it('uses 300s TTL when any core closed-day query returns empty while others have data, but keeps remaining-day TTL when only optional breakdowns are empty', async () => {
+    vi.stubEnv('CF_ANALYTICS_TOKEN', 'analytics-token')
+    vi.stubEnv('CF_ACCOUNT_ANALYTICS_ID', 'analytics-account')
+
+    const referenceDate = new Date('2026-07-01T02:00:00.000Z')
+    const cacheKey = 'http://localhost/.public-live-update-daily-metrics?v=1&day=2026-07-01'
+
+    // Exact partial-empty repro: only `outcomes` returns empty while the other 13 closed-day queries succeed with data.
+    const outcomesEmptyCache = createMemoryCache()
+    outcomesEmptyCache.stub()
+    const outcomesEmptyRun = createAnalyticsFetchMock({
+      emptyOnQuery: query => query.includes('SELECT date, sum(succeeded) AS successes') && query.includes('GROUP BY date'),
+    })
+    vi.stubGlobal('fetch', outcomesEmptyRun.fetchMock)
+
+    const partialMetrics = await getPublicLiveUpdateMetricsCF(createContext(), referenceDate)
+    expect(partialMetrics.success_rate).toBe(0)
+    expect(partialMetrics.daily).toEqual([])
+    expect(partialMetrics.platforms.length).toBeGreaterThan(0)
+    expect(outcomesEmptyCache.store.get(cacheKey)?.cacheControl).toBe('public, s-maxage=300')
+
+    // Every other core closed-day query returning empty must also fall back to the 300s settling TTL.
+    const otherCoreMatchers: Array<[string, (query: string) => boolean]> = [
+      ['rollback', query => query.includes('has_reset')],
+      ['platformsShare', query => query.includes('FROM device_usage')],
+      ['platformsDaily', query => query.startsWith('SELECT date, platform AS key') && !query.includes(`'%Y-%m-%d %H:00'`)],
+      ['platformsOutcome', query => query.includes('platform AS key') && query.includes('sum(succeeded)') && !query.startsWith('SELECT date, platform AS key')],
+      ['countriesShare', query => query.includes('FROM device_info') && query.includes('blob10')],
+      ['countriesOutcome', query => query.includes('country AS key') && query.includes('sum(succeeded)')],
+      ['versionsShare', query => query.includes('FROM device_info') && query.includes('blob3')],
+      ['versionsOutcome', query => query.includes('plugin_version AS key') && query.includes('sum(succeeded)')],
+    ]
+
+    for (const [label, matcher] of otherCoreMatchers) {
+      const partialCache = createMemoryCache()
+      partialCache.stub()
+      const partialRun = createAnalyticsFetchMock({ emptyOnQuery: matcher })
+      vi.stubGlobal('fetch', partialRun.fetchMock)
+
+      await getPublicLiveUpdateMetricsCF(createContext(), referenceDate)
+      expect(partialCache.store.get(cacheKey)?.cacheControl, `core query "${label}" empty should use 300s TTL`).toBe('public, s-maxage=300')
+    }
+
+    // Optional/zeroable queries (package + failure breakdowns) returning empty on a healthy day still get full-day TTL.
+    const optionalEmptyCache = createMemoryCache()
+    optionalEmptyCache.stub()
+    const optionalEmptyRun = createAnalyticsFetchMock({
+      emptyOnQuery: query =>
+        query.includes('zip_successes')
+        || query.includes('action, count()'),
+    })
+    vi.stubGlobal('fetch', optionalEmptyRun.fetchMock)
+
+    const healthyZeroFailures = await getPublicLiveUpdateMetricsCF(createContext(), referenceDate)
+    expect(healthyZeroFailures.success_rate).toBe(73.3)
+    expect(healthyZeroFailures.failures).toEqual([])
+    expect(healthyZeroFailures.zip_success_rate).toBeNull()
+    expect(healthyZeroFailures.delta_success_rate).toBeNull()
+    expect(optionalEmptyCache.store.get(cacheKey)?.cacheControl).toBe('public, s-maxage=79200')
   })
 })
