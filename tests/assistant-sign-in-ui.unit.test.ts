@@ -43,9 +43,9 @@ vi.mock('@capgo/capacitor-inappbrowser', () => ({
 }))
 vi.mock('~/services/posthog', () => ({ pushEvent: vi.fn() }))
 vi.mock('~/services/console', () => ({ getConsoleApiHost: () => 'https://api.capgo.test', useConsole: () => ({}) }))
-vi.mock('~/stores/main', () => ({ useMainStore: () => ({ user: { id: 'assistant-ui-test-user' } }) }))
+vi.mock('~/stores/main', () => ({ useMainStore: () => main }))
 vi.mock('~/stores/organization', () => ({
-  useOrganizationStore: () => ({ currentOrganization: null, organizations: [], awaitInitialLoad: async () => {} }),
+  useOrganizationStore: () => organization,
 }))
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('~/services/assistant', async (importOriginal) => ({
@@ -67,7 +67,9 @@ vi.mock('~/services/assistantAgent', async (importOriginal) => ({
   runAssistant: mocks.runAssistant,
 }))
 
-const route = reactive({ fullPath: '/dashboard', params: {} })
+const main = reactive({ user: { id: 'assistant-ui-test-user' } })
+const organization = reactive({ organizations: [], awaitInitialLoad: async () => {}, currentOrganization: { gid: 'a', name: 'Demo', logo: '' } })
+const route = reactive({ fullPath: '/dashboard', params: { app: '' } })
 const savedCredentials: ChatGptCredentials = {
   clientId: 'test-client', email: 'assistant-ui@example.com', accessToken: 'test-access-token',
   refreshToken: 'test-refresh-token', expiresAt: Date.now() + 3600_000, scopes: [],
@@ -106,6 +108,10 @@ async function requestSignIn() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  main.user.id = 'assistant-ui-test-user'
+  organization.currentOrganization = { gid: 'a', name: 'Demo', logo: '' }
+  route.fullPath = '/dashboard'
+  route.params.app = ''
   const storage = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -131,21 +137,87 @@ afterEach(() => {
 })
 
 describe('assistant provisional replies', () => {
+  async function submit(text: string) {
+    const input = element<HTMLTextAreaElement>('[data-test="assistant-input"]')
+    input.value = text
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUpdates()
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  }
+
   async function startReply() {
     mocks.loadCredentials.mockReturnValue(savedCredentials)
     mocks.loadKey.mockReturnValue('existing-assistant-key')
     let finish!: (value: unknown) => void
     mocks.runAssistant.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     await mountAssistant()
-    const input = element<HTMLTextAreaElement>('[data-test="assistant-input"]')
-    input.value = 'Hello'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    await flushUpdates()
-    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await submit('Hello')
     await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledOnce())
     const { onPreview, messages } = mocks.runAssistant.mock.calls[0][0]
     return { onPreview, messages, finish }
   }
+
+  it('keeps streaming across a logo refresh, but ignores late updates after leaving an app', async () => {
+    const { onPreview, finish } = await startReply()
+    onPreview('First')
+    await flushUpdates()
+    organization.currentOrganization = { ...organization.currentOrganization, logo: 'signed-logo' }
+    await flushUpdates()
+    expect(element('[data-test="assistant-preview"]').textContent).toBe('First')
+    onPreview('First line')
+    await flushUpdates()
+    expect(element('[data-test="assistant-preview"]').textContent).toBe('First line')
+
+    route.params.app = 'other'
+    route.params.app = ''
+    onPreview('Stale')
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+  })
+
+  it.each([true, false])('keeps the confirmed action and its history across organizations (success: %s)', async (ok) => {
+    const { finish } = await startReply()
+    const confirm = { tool: 'capgo_delete_channel', arguments: { appId: 'com.example.app', channel: 'beta' } }
+    const title = 'Delete channel'
+    finish({ reply: 'Please confirm', cards: [{ type: 'confirm', title, description: 'Delete beta', ...confirm }], actions: [] })
+    await flushUpdates()
+    let complete!: (value: unknown) => void
+    mocks.runAssistant.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    element('[data-test="assistant-confirm-card"] button').click()
+    await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledTimes(2))
+    const turn = mocks.runAssistant.mock.calls[1][0]
+    expect(turn.confirm).toEqual(confirm)
+    expect(turn.context.orgId).toBe('a')
+    turn.onPreview('In progress')
+    await flushUpdates()
+    expect(element('[data-test="assistant-preview"]').textContent).toBe('In progress')
+    organization.currentOrganization = { gid: 'b', name: 'Other', logo: '' }
+    turn.onPreview('Stale')
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+
+    const reply = ok ? 'Deleted beta' : 'Could not delete beta'
+    complete({ reply, cards: [], actions: [{ tool: confirm.tool, title, ok }] })
+    await flushUpdates()
+    expect(element('[data-test="assistant-messages"] span').textContent?.trim()).toBe(title)
+    expect(element('[data-test="assistant-messages"]').textContent).toContain(reply)
+    mocks.runAssistant.mockResolvedValueOnce({ reply: 'Thanks', cards: [], actions: [] })
+    await submit('Next')
+    await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledTimes(3))
+    const next = mocks.runAssistant.mock.calls[2][0]
+    expect(next.context.orgId).toBe('b')
+    expect(next.messages.slice(-2)).toEqual([{ role: 'assistant', content: reply }, { role: 'user', content: 'Next' }])
+    expect(mocks.runAssistant.mock.calls.filter(([options]) => options.confirm)).toHaveLength(1)
+  })
+
+  it('shows a request error after switching organizations', async () => {
+    const { finish } = await startReply()
+    organization.currentOrganization.gid = 'b'
+    finish(Promise.reject(new AssistantUpstreamError('assistant_session_required')))
+    await vi.waitFor(() => expect(element('[data-test="assistant-messages"]').textContent).toContain(en['assistant-session-required']))
+  })
 
   it.each([false, true])('follows growing replies only while at the bottom (return to bottom: %s)', async (resume) => {
     const { onPreview, finish } = await startReply()
@@ -205,7 +277,7 @@ describe('assistant provisional replies', () => {
     expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
   })
 
-  it.each(['complete', 'clear', 'navigate', 'disconnect', 'unmount'])('keeps the preview inert and discards stale updates on %s', async (action) => {
+  it.each(['complete', 'clear', 'navigate', 'disconnect', 'user', 'key', 'unmount'])('keeps the preview inert and discards stale updates on %s', async (action) => {
     const { onPreview, messages, finish } = await startReply()
     const text = '<button>Confirm</button> ![image](/image) [link](/apps)'
     onPreview(text)
@@ -218,6 +290,15 @@ describe('assistant provisional replies', () => {
       element(`button[title="${en['assistant-clear']}"]`).click()
     if (action === 'navigate')
       route.fullPath = '/apps'
+    if (action === 'user')
+      main.user.id = 'other-user'
+    if (action === 'key') {
+      mocks.loadKey.mockReturnValue('replacement-key')
+      element('[data-test="assistant-toggle"]').click()
+      await flushUpdates()
+      element('[data-test="assistant-toggle"]').click()
+      await flushUpdates()
+    }
     if (action === 'disconnect') {
       mocks.loadCredentials.mockReturnValue(null)
       element('[data-test="assistant-chatgpt-disconnect"]').click()
@@ -235,9 +316,13 @@ describe('assistant provisional replies', () => {
     await flushUpdates()
     expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
     expect(document.body.textContent).not.toContain('late update')
-    if (action === 'complete')
+    onPreview('after completion')
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    if (action === 'complete' || action === 'navigate')
       expect(element('[data-test="assistant-markdown"] strong').textContent).toBe('Final')
-    route.fullPath = '/dashboard'
+    else
+      expect(document.body.textContent).not.toContain('Final')
   })
 })
 

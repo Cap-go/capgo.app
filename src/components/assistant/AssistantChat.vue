@@ -112,18 +112,27 @@ const pageContext = computed(() => {
 
 const preview = ref('')
 let turnId = 0
+let previewTurn = 0
 
-function invalidateTurn() {
-  turnId++
+function clearPreview() {
+  previewTurn = 0
   preview.value = ''
 }
 
-watch([userId, () => pageContext.value.orgId, apikey, needsConnect], invalidateTurn, { flush: 'sync' })
-// A page change hides provisional text but leaves the final result of a confirmed action intact.
-watch(pageContext, () => {
-  preview.value = ''
-}, { flush: 'sync' })
+function invalidateTurn() {
+  turnId++
+  clearPreview()
+}
+
+watch([userId, apikey, needsConnect], invalidateTurn, { flush: 'sync' })
+// Navigation retires only the preview. A confirmed action may already have run.
+watch([() => pageContext.value.path, () => pageContext.value.appId, () => pageContext.value.orgId], clearPreview, { flush: 'sync' })
 onUnmounted(invalidateTurn)
+
+function atBottom() {
+  const panel = scroller.value
+  return !panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
+}
 
 async function scrollToBottom(behavior: ScrollBehavior = 'smooth') {
   await nextTick()
@@ -332,13 +341,10 @@ function showTurnError(error: unknown) {
 async function run(confirm?: { tool: string, arguments: Record<string, unknown> }) {
   const id = ++turnId
   const context = pageContext.value
+  previewTurn = id
   let followReply = true
-  function atBottom() {
-    const panel = scroller.value
-    return !panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
-  }
   function onPreview(text: string) {
-    if (id !== turnId || context !== pageContext.value)
+    if (id !== previewTurn)
       return
     // Measure before the bubble grows or disappears. Keep the reader's place if they scrolled up.
     followReply = atBottom()
@@ -374,7 +380,7 @@ async function run(confirm?: { tool: string, arguments: Record<string, unknown> 
   finally {
     if (preview.value)
       followReply = atBottom()
-    preview.value = ''
+    clearPreview()
     loading.value = false
     if (followReply)
       await scrollToBottom()
@@ -442,7 +448,7 @@ watch(open, (value) => {
     return
   reloadLocalState()
   assistantAnalytics.opened(!needsConnect.value)
-  scrollToBottom(loading.value ? 'instant' : 'smooth')
+  void scrollToBottom(loading.value ? 'instant' : 'smooth')
 })
 </script>
 
