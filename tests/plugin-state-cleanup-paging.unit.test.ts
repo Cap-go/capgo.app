@@ -472,4 +472,124 @@ describe('plugin_state_sync fullSync cleanup paging', () => {
     expect(argument(acks[1], 'p_full_done')).toEqual([appId])
     expect(JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, 'v-stale'))!.body).kvKey).toBeNull()
   })
+
+  it.each([
+    { label: '3 deleted apps x 600 keys', appCount: 3, keysPerApp: 600, exists: false, withMetadata: true },
+    { label: '4 deleted apps x 600 keys', appCount: 4, keysPerApp: 600, exists: false, withMetadata: true },
+    { label: '2 deleted apps x 600 legacy keys', appCount: 2, keysPerApp: 600, exists: false, withMetadata: false },
+    { label: '4 existing apps x 600 orphans', appCount: 4, keysPerApp: 600, exists: true, withMetadata: true },
+  ])('completes concurrent multi-app cleanup without shared-budget livelock ($label)', async ({ appCount, keysPerApp, exists, withMetadata }) => {
+    const storage = publicationProviders()
+    const appIds = Array.from({ length: appCount }, (_, index) => `com.example.concurrent-${exists ? 'existing' : 'deleted'}-${withMetadata ? 'meta' : 'legacy'}-${index}`)
+
+    for (const appId of appIds) {
+      for (let i = 0; i < keysPerApp; i++)
+        seedPointer(storage, await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`), { withMetadata })
+    }
+
+    // Inject real async latency on R2 operations so all claimed apps overlap
+    // concurrently against the single shared PROVIDER_OPERATION_BUDGET.
+    const delay = () => new Promise<void>(resolve => setTimeout(resolve, 1))
+    const origGet = storage.pointers.get.getMockImplementation()!
+    const origPut = storage.pointers.put.getMockImplementation()!
+    const origList = storage.pointers.list.getMockImplementation()!
+    storage.pointers.get.mockImplementation(async (...args) => {
+      await delay()
+      return origGet(...args)
+    })
+    storage.pointers.put.mockImplementation(async (...args) => {
+      await delay()
+      return origPut(...args)
+    })
+    storage.pointers.list.mockImplementation(async (...args) => {
+      await delay()
+      return origList(...args)
+    })
+
+    if (exists)
+      provider.owner.mockResolvedValue({ owner_org: fixtureOrg })
+
+    const startCursor = exists ? JSON.stringify({ p: 'clean_versions', cursor: null }) : ''
+    const pendingCursors = new Map<string, string>(appIds.map(appId => [appId, startCursor]))
+    let invocations = 0
+
+    while (pendingCursors.size > 0 && invocations < 10) {
+      invocations++
+      const opsBefore = totalProviderOps(storage)
+      let currentAck: Statement | null = null
+      let claimedOnce = false
+      const claimedBatch = [...pendingCursors.entries()].map(([app_id, ref]) => ({
+        app_id,
+        jobs: [{ kind: 'full' as const, ref }],
+        attempts: 1,
+        required_commit_at: barrier,
+      }))
+
+      provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+        if (statement.sql.includes('claim_serving_policy_sync_source'))
+          return { rows: [] }
+        if (statement.sql.includes('plugin_state_sync_enabled'))
+          return { rows: [{ enabled: true }] }
+        if (statement.sql.includes('claim_plugin_state_sync(')) {
+          if (!claimedOnce) {
+            claimedOnce = true
+            return { rows: [{ result: {
+              status: 'ok',
+              lease_token: `concurrent-lease-${invocations}`,
+              generation: String(invocations + 1),
+              has_more: false,
+              apps: claimedBatch,
+            } }] }
+          }
+          return { rows: [{ result: { status: 'empty' } }] }
+        }
+        if (statement.sql.includes('claim_plugin_state_gc'))
+          return { rows: [{ result: null }] }
+        if (statement.sql.includes('SELECT 1 AS found'))
+          return { rows: exists ? [{ found: 1 }] : [] }
+        if (statement.sql.includes('av.name = ANY'))
+          return { rows: [] }
+        if (statement.sql.includes('FROM public.orgs'))
+          return { rows: [{ customer_id: null, has_credits: true }] }
+        if (statement.sql.includes('FROM public.channel_devices'))
+          return { rows: [] }
+        if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+          currentAck = statement
+          return { rows: [] }
+        }
+        throw new Error(`Unexpected SQL: ${statement.sql}`)
+      })
+
+      const drain = await runDrain(storage)
+      expect(drain).toEqual({ claims: 1, apps: claimedBatch.length, failed: 0 })
+      expect(totalProviderOps(storage) - opsBefore).toBeLessThanOrEqual(800)
+
+      const settledKey = exists ? 'p_full_done' : 'p_removed'
+      const settled = argument(currentAck!, settledKey) as string[]
+      for (const appId of settled)
+        pendingCursors.delete(appId)
+
+      const continuations = JSON.parse(String(argument(currentAck!, 'p_continuations'))) as Record<string, string>
+      for (const [appId, nextCursor] of Object.entries(continuations))
+        pendingCursors.set(appId, nextCursor)
+
+      // Every invocation must make forward progress (never preserve all null cursors).
+      if (invocations === 1) {
+        const stillInitial = [...pendingCursors.values()].filter(cursor => cursor === startCursor || cursor === JSON.stringify({ p: 'clean_versions', cursor: null }))
+        expect(stillInitial.length).toBeLessThan(appCount)
+      }
+    }
+
+    expect(pendingCursors.size).toBe(0)
+    expect(invocations).toBeLessThanOrEqual(5)
+    // Zero wasted tombstone rewrites: exact key tombstones + 1 final app document per app.
+    expect(storage.pointers.put).toHaveBeenCalledTimes(appCount * keysPerApp + appCount)
+    for (const appId of appIds) {
+      for (let i = 0; i < keysPerApp; i++) {
+        const pointer = JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`))!.body)
+        expect(pointer.kvKey).toBeNull()
+      }
+      expect(storage.publishedValue(await pluginStateAppKey(appId))).toMatchObject({ exists })
+    }
+  })
 })

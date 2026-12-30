@@ -97,6 +97,8 @@ const KV_LIST_LIMIT = 1000
 const CLEANUP_DELETE_LIST_LIMIT = 500
 /** After advancing at least one deleted-app cleanup page, yield instead of issuing tiny tail pages. */
 const CLEANUP_MIN_FOLLOWUP_LIST_LIMIT = 16
+/** Minimum fair-share cleanup reservation (1 list + 2 ops/key for CLEANUP_MIN_FOLLOWUP_LIST_LIMIT keys). */
+const CLEANUP_MIN_RESERVATION = 1 + 2 * CLEANUP_MIN_FOLLOWUP_LIST_LIMIT
 const KV_MAX_VALUE_BYTES = 25 * 1024 * 1024
 /** Reserve headroom for rows, JS strings, document arrays, JSON encoding and Worker code. */
 const MANIFEST_MEMORY_LIMIT_BYTES = 4 * 1024 * 1024
@@ -429,10 +431,10 @@ export function createPluginStateSyncStore(namespace: KvStore, pointers: Pointer
     const pointer = await readPointer(key, operationBudget)
     return pointer ? { generation: pointer.value.generation, etag: pointer.etag, digest: pointer.digest } : null
   }
-  async function publish(key: string, value: unknown, deleted: boolean, listed?: PublicationPrecondition) {
+  async function publish(key: string, value: unknown, deleted: boolean, listed?: PublicationPrecondition, operationBudget = budget) {
     if (written.has(key))
       return
-    const publicationBudget = reservedAppBudgets.get(key) ?? budget
+    const publicationBudget = reservedAppBudgets.get(key) ?? operationBudget
     let previous = listed ?? await readPrecondition(key, publicationBudget)
     if (previous && BigInt(previous.generation) >= BigInt(generation)) {
       written.add(key)
@@ -470,10 +472,58 @@ export function createPluginStateSyncStore(namespace: KvStore, pointers: Pointer
     }
     throw new Error('plugin state pointer compare-and-set contention exceeded 5 attempts')
   }
+  async function listPointers(options: { prefix: string, cursor?: string, limit: number }, operationBudget = budget) {
+    reserveProviderOperation(operationBudget)
+    const listed = await pointers.list({ ...options, include: ['customMetadata'] })
+    if (listed.truncated && !listed.cursor)
+      throw new Error('plugin state pointer listing has no continuation cursor')
+    return {
+      keys: listed.objects.map((object): ListedPointer => ({
+        name: object.key,
+        etag: object.etag,
+        generation: isPluginStateGeneration(object.customMetadata?.generation) ? object.customMetadata.generation : undefined,
+        digest: pointerDigest(object.customMetadata?.digest),
+      })),
+      list_complete: !listed.truncated,
+      cursor: listed.cursor ?? '',
+    }
+  }
+  function deleteListedPointer(pointer: ListedPointer, operationBudget = budget) {
+    // Refresh tombstones too: an expired older publisher may still resume.
+    // A matching null digest suppresses purges, not the generation fence.
+    const known = pointer.etag && isPluginStateGeneration(pointer.generation)
+      ? { etag: pointer.etag, generation: pointer.generation, digest: pointer.digest }
+      : undefined
+    return publish(pointer.name, null, true, known, operationBudget)
+  }
   return {
     get remaining() { return budget.remaining },
     get changed() { return changed },
     hasPublished: (key: string) => published.has(key),
+    /** Atomically carve `operations` out of the shared provider budget for a
+     * bounded step (such as one cleanup page). Calls on the returned handle
+     * draw from that reservation instead of competing with concurrent apps;
+     * `release()` refunds any unused slots back to the shared budget. */
+    reserveOperations(operations: number) {
+      if (!Number.isInteger(operations) || operations <= 0 || budget.remaining < operations)
+        return null
+      const reserved: PublicationBudget = { remaining: operations }
+      budget.remaining -= operations
+      let released = false
+      const release = () => {
+        if (released)
+          return
+        released = true
+        budget.remaining += reserved.remaining
+        reserved.remaining = 0
+      }
+      return {
+        get remaining() { return reserved.remaining },
+        list: (options: { prefix: string, cursor?: string, limit: number }) => listPointers(options, reserved),
+        deleteListed: (pointer: ListedPointer) => deleteListedPointer(pointer, reserved),
+        release,
+      }
+    },
     reserveAppPublication(key: string) {
       if (reservedAppBudgets.has(key))
         throw new Error('app publication is already reserved')
@@ -510,31 +560,9 @@ export function createPluginStateSyncStore(namespace: KvStore, pointers: Pointer
         return null
       }
     },
-    async list(options: { prefix: string, cursor?: string, limit: number }) {
-      reserve()
-      const listed = await pointers.list({ ...options, include: ['customMetadata'] })
-      if (listed.truncated && !listed.cursor)
-        throw new Error('plugin state pointer listing has no continuation cursor')
-      return {
-        keys: listed.objects.map((object): ListedPointer => ({
-          name: object.key,
-          etag: object.etag,
-          generation: isPluginStateGeneration(object.customMetadata?.generation) ? object.customMetadata.generation : undefined,
-          digest: pointerDigest(object.customMetadata?.digest),
-        })),
-        list_complete: !listed.truncated,
-        cursor: listed.cursor ?? '',
-      }
-    },
+    list: (options: { prefix: string, cursor?: string, limit: number }) => listPointers(options),
     delete: (key: string) => publish(key, null, true),
-    deleteListed: (pointer: ListedPointer) => {
-      // Refresh tombstones too: an expired older publisher may still resume.
-      // A matching null digest suppresses purges, not the generation fence.
-      const known = pointer.etag && isPluginStateGeneration(pointer.generation)
-        ? { etag: pointer.etag, generation: pointer.generation, digest: pointer.digest }
-        : undefined
-      return publish(pointer.name, null, true, known)
-    },
+    deleteListed: (pointer: ListedPointer) => deleteListedPointer(pointer),
     putJson: (key: string, value: unknown) => publish(key, value, false),
   }
 }
@@ -866,7 +894,7 @@ export function pluginStateCleanupListLimit(exists: boolean, remaining: number):
   return Math.min(CLEANUP_DELETE_LIST_LIMIT, Math.max(0, Math.floor((remaining - 1) / 2)))
 }
 
-async function cleanPrefixPage(options: {
+interface CleanPrefixPageOptions {
   exists: boolean
   phase: 'clean_versions' | 'clean_devices'
   nextPhase: FullSyncCursor
@@ -874,55 +902,123 @@ async function cleanPrefixPage(options: {
   prefix: string
   store: SyncStore
   progressed: boolean
+  pageBudgetLimit: () => number
   readKnown: (refs: string[]) => Promise<Set<string>>
-}): Promise<{ advanced: boolean, nextCursor: FullSyncCursor }> {
-  const { exists, phase, nextPhase, cursor, prefix, store, progressed, readKnown } = options
-  const limit = pluginStateCleanupListLimit(exists, store.remaining)
-  if (limit <= 0 || (!exists && progressed && limit < CLEANUP_MIN_FOLLOWUP_LIST_LIMIT))
+}
+
+async function cleanDeletedPrefixPage(options: CleanPrefixPageOptions): Promise<{ advanced: boolean, nextCursor: FullSyncCursor }> {
+  const { phase, nextPhase, cursor, prefix, store, progressed, pageBudgetLimit } = options
+  const available = Math.min(store.remaining, pageBudgetLimit())
+  const limit = pluginStateCleanupListLimit(false, available)
+  if (limit <= 0 || (progressed && limit < CLEANUP_MIN_FOLLOWUP_LIST_LIMIT))
     return { advanced: false, nextCursor: { p: phase, cursor } }
 
-  const listed = await store.list({ prefix, cursor: cursor ?? undefined, limit })
+  // Atomically reserve worst-case ops (1 list + 2 ops/key for legacy pointers)
+  // before awaiting R2 so concurrent apps cannot exhaust the shared budget mid-page.
+  const reservation = store.reserveOperations(1 + 2 * limit)
+  if (!reservation)
+    return { advanced: false, nextCursor: { p: phase, cursor } }
+  try {
+    const listed = await reservation.list({ prefix, cursor: cursor ?? undefined, limit })
+    const stale = listedReferences(listed.keys, prefix)
+    await runLimited(stale, KV_CONCURRENCY, entry => reservation.deleteListed(entry.pointer))
+    return {
+      advanced: true,
+      nextCursor: listed.list_complete ? nextPhase : { p: phase, cursor: listed.cursor },
+    }
+  }
+  finally {
+    reservation.release()
+  }
+}
+
+async function cleanExistingPrefixPage(options: CleanPrefixPageOptions): Promise<{ advanced: boolean, nextCursor: FullSyncCursor }> {
+  const { phase, nextPhase, cursor, prefix, store, pageBudgetLimit, readKnown } = options
+  const listLimit = pluginStateCleanupListLimit(true, store.remaining)
+  if (listLimit <= 0)
+    return { advanced: false, nextCursor: { p: phase, cursor } }
+  const listReservation = store.reserveOperations(1)
+  if (!listReservation)
+    return { advanced: false, nextCursor: { p: phase, cursor } }
+  let listed: Awaited<ReturnType<SyncStore['list']>>
+  try {
+    listed = await listReservation.list({ prefix, cursor: cursor ?? undefined, limit: listLimit })
+  }
+  finally {
+    listReservation.release()
+  }
+
   const references = listedReferences(listed.keys, prefix)
   const refs = references.map(entry => entry.ref)
-  const kept = exists && refs.length > 0 ? await readKnown(refs) : new Set<string>()
+  const kept = refs.length > 0 ? await readKnown(refs) : new Set<string>()
   const stale = references.filter(entry => !kept.has(entry.ref))
 
-  if (exists && stale.length > 0) {
-    const estimatedOps = stale.reduce((sum, entry) => sum + cleanupDeleteOpCost(entry.pointer), 0)
-    if (estimatedOps > store.remaining) {
-      // A 1,000-key page on an existing app can hold more orphans/tombstones than fit in
-      // PROVIDER_OPERATION_BUDGET. Re-list a budget-bounded prefix from the same cursor so
-      // cleanup advances cleanly instead of hitting KvBudgetExhausted and replaying forever.
-      const staleNames = new Set(stale.map(entry => entry.pointer.name))
-      const deleteBudget = Math.max(0, store.remaining - 1)
-      let prefixCount = 0
-      let opsNeeded = 0
-      for (const key of listed.keys) {
-        const cost = staleNames.has(key.name) ? 2 : 0
-        if (opsNeeded + cost > deleteBudget)
-          break
-        opsNeeded += cost
-        prefixCount++
-      }
-      if (prefixCount === 0)
-        return { advanced: false, nextCursor: { p: phase, cursor } }
-      const bounded = await store.list({ prefix, cursor: cursor ?? undefined, limit: prefixCount })
-      const checkedRefs = new Set(refs)
-      const boundedStale = listedReferences(bounded.keys, prefix)
-        .filter(entry => checkedRefs.has(entry.ref) && !kept.has(entry.ref))
-      await runLimited(boundedStale, KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
-      return {
-        advanced: true,
-        nextCursor: bounded.list_complete ? nextPhase : { p: phase, cursor: bounded.cursor },
-      }
+  if (stale.length === 0) {
+    return {
+      advanced: true,
+      nextCursor: listed.list_complete ? nextPhase : { p: phase, cursor: listed.cursor },
     }
   }
 
-  await runLimited(stale, KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
-  return {
-    advanced: true,
-    nextCursor: listed.list_complete ? nextPhase : { p: phase, cursor: listed.cursor },
+  // Reserve delete capacity synchronously from the shared budget (capped at a fair
+  // share while multiple apps run concurrently) before issuing any tombstone writes.
+  const available = Math.min(store.remaining, pageBudgetLimit())
+  const estimatedOps = stale.reduce((sum, entry) => sum + cleanupDeleteOpCost(entry.pointer), 0)
+  if (estimatedOps <= available) {
+    const deleteReservation = store.reserveOperations(estimatedOps)
+    if (!deleteReservation)
+      return { advanced: false, nextCursor: { p: phase, cursor } }
+    try {
+      await runLimited(stale, KV_CONCURRENCY, entry => deleteReservation.deleteListed(entry.pointer))
+      return {
+        advanced: true,
+        nextCursor: listed.list_complete ? nextPhase : { p: phase, cursor: listed.cursor },
+      }
+    }
+    finally {
+      deleteReservation.release()
+    }
   }
+
+  // A 1,000-key page on an existing app can hold more orphans than fit in this
+  // app's share of PROVIDER_OPERATION_BUDGET. Re-list a budget-bounded prefix
+  // from the same cursor so cleanup advances cleanly instead of hitting
+  // KvBudgetExhausted and replaying forever.
+  const staleCostByName = new Map(stale.map(entry => [entry.pointer.name, cleanupDeleteOpCost(entry.pointer)]))
+  const deleteBudget = Math.max(0, available - 1)
+  let prefixCount = 0
+  let opsNeeded = 0
+  for (const key of listed.keys) {
+    const cost = staleCostByName.get(key.name) ?? 0
+    if (opsNeeded + cost > deleteBudget)
+      break
+    opsNeeded += cost
+    prefixCount++
+  }
+  if (prefixCount === 0)
+    return { advanced: false, nextCursor: { p: phase, cursor } }
+
+  const subpageReservation = store.reserveOperations(1 + opsNeeded)
+  if (!subpageReservation)
+    return { advanced: false, nextCursor: { p: phase, cursor } }
+  try {
+    const bounded = await subpageReservation.list({ prefix, cursor: cursor ?? undefined, limit: prefixCount })
+    const checkedRefs = new Set(refs)
+    const boundedStale = listedReferences(bounded.keys, prefix)
+      .filter(entry => checkedRefs.has(entry.ref) && !kept.has(entry.ref))
+    await runLimited(boundedStale, KV_CONCURRENCY, entry => subpageReservation.deleteListed(entry.pointer))
+    return {
+      advanced: true,
+      nextCursor: bounded.list_complete ? nextPhase : { p: phase, cursor: bounded.cursor },
+    }
+  }
+  finally {
+    subpageReservation.release()
+  }
+}
+
+async function cleanPrefixPage(options: CleanPrefixPageOptions): Promise<{ advanced: boolean, nextCursor: FullSyncCursor }> {
+  return options.exists ? cleanExistingPrefixPage(options) : cleanDeletedPrefixPage(options)
 }
 
 /**
@@ -930,7 +1026,7 @@ async function cleanPrefixPage(options: {
  * keys whose rows are gone, then the served manifests and the app document.
  * A missing app only gets the cleanup and a tombstone.
  */
-async function fullSync(source: SourceReader, store: SyncStore, appId: string, ref: string, deadline: number): Promise<{ done: boolean, removed: boolean, cursor?: string }> {
+async function fullSync(source: SourceReader, store: SyncStore, appId: string, ref: string, deadline: number, cleanupPageBudgetLimit: () => number): Promise<{ done: boolean, removed: boolean, cursor?: string }> {
   const exists = (await source.read(db => checkPluginStateAppExists.run(db, { appId }))) !== null
   let cursor = parseCursor(ref)
   if (!exists && (cursor.p === 'versions' || cursor.p === 'devices'))
@@ -964,6 +1060,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
           prefix,
           store,
           progressed: cleanupProgressed,
+          pageBudgetLimit: cleanupPageBudgetLimit,
           readKnown: async names => new Set((await source.read(db => listPluginStateKnownVersions.run(db, { appId, names }))).map(row => row.name)),
         })
         cursor = step.nextCursor
@@ -982,6 +1079,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
           prefix,
           store,
           progressed: cleanupProgressed,
+          pageBudgetLimit: cleanupPageBudgetLimit,
           readKnown: async deviceIds => new Set((await source.read(db => listPluginStateKnownDevices.run(db, { appId, deviceIds }))).map(row => row.device_id)),
         })
         cursor = step.nextCursor
@@ -1049,7 +1147,7 @@ async function readSyncStatuses(pg: Pg, apps: ClaimedApp[]) {
   )
 }
 
-async function syncFullApp(source: SourceReader, store: SyncStore, item: ClaimedApp, fullJobs: ClaimedApp['jobs'], deadline: number): Promise<AppOutcome> {
+async function syncFullApp(source: SourceReader, store: SyncStore, item: ClaimedApp, fullJobs: ClaimedApp['jobs'], deadline: number, cleanupPageBudgetLimit: () => number): Promise<AppOutcome> {
   const appId = item.app_id
   // A fresh request restarts the full sync; otherwise resume the cursor.
   const ref = fullJobs.length === 0 || fullJobs.some(job => !job.ref) ? '' : fullJobs[0].ref
@@ -1059,7 +1157,7 @@ async function syncFullApp(source: SourceReader, store: SyncStore, item: Claimed
     // History cannot consume the capacity or entire window needed to refresh
     // current settings. The reservation also funds the terminal complete write.
     const headroom = hasCurrentWork ? Math.min(2000, Math.max(0, deadline - Date.now()) / 4) : 0
-    const result = await fullSync(source, store, appId, ref, deadline - headroom)
+    const result = await fullSync(source, store, appId, ref, deadline - headroom, cleanupPageBudgetLimit)
     if (!result.done) {
       await syncAppDuringHistoryScan(source, store, item)
       return { appId, ok: true, continuation: result.cursor, versionsChanged: true }
@@ -1080,7 +1178,7 @@ async function syncAppDuringHistoryScan(source: SourceReader, store: SyncStore, 
   await putJson(store, await pluginStateAppKey(item.app_id), doc)
 }
 
-async function syncApp(source: SourceReader, store: SyncStore, item: ClaimedApp, deadline: number, syncStatus: SyncStatus | null): Promise<AppOutcome> {
+async function syncApp(source: SourceReader, store: SyncStore, item: ClaimedApp, deadline: number, syncStatus: SyncStatus | null, cleanupPageBudgetLimit: () => number): Promise<AppOutcome> {
   const appId = item.app_id
   const completed: CompletedKey[] = []
   try {
@@ -1110,7 +1208,7 @@ async function syncApp(source: SourceReader, store: SyncStore, item: ClaimedApp,
     }
 
     if (needsFull)
-      return await syncFullApp(source, store, item, fullJobs, deadline)
+      return await syncFullApp(source, store, item, fullJobs, deadline, cleanupPageBudgetLimit)
 
     if (wantsApp) {
       const written = await writeAppDoc(source, store, appId)
@@ -1332,14 +1430,27 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       // builders only own EU source handles.
       const syncStatuses = await readSyncStatuses(pg, claimed.apps)
       const appDeadline = Math.min(deadline, Date.now() + APP_BUDGET_MS)
+      const batchBudget = budget.remaining
+      let activeApps = claimed.apps.length
+      const cleanupPageBudgetLimit = () => {
+        const concurrent = Math.min(Math.max(activeApps, 1), APP_CONCURRENCY)
+        if (concurrent <= 1)
+          return budget.remaining
+        return Math.min(budget.remaining, Math.max(CLEANUP_MIN_RESERVATION, Math.floor(batchBudget / concurrent)))
+      }
       const outcomes = await runLimited(claimed.apps, APP_CONCURRENCY, async (item): Promise<AppOutcome> => {
-        const store = createPluginStateSyncStore(namespace, pointers, claimed.generation!, budget)
-        const source = createPluginStateSourceReader(c, deadline, item.required_commit_at, sourceWork)
-        const outcome = await syncApp(source, store, item, appDeadline, syncStatuses.get(item.app_id) ?? null)
-        // A prior attempt may have advanced a pointer without committing its
-        // purge. Explicit reset repairs likewise invalidate conservatively.
-        const retryOrReset = item.attempts > 1 || item.jobs.some(job => job.kind === 'full' && job.ref === '')
-        return { ...outcome, appPublished: store.hasPublished(await pluginStateAppKey(item.app_id)), changed: store.changed || (retryOrReset && !isSourceDeferral(outcome.error)) }
+        try {
+          const store = createPluginStateSyncStore(namespace, pointers, claimed.generation!, budget)
+          const source = createPluginStateSourceReader(c, deadline, item.required_commit_at, sourceWork)
+          const outcome = await syncApp(source, store, item, appDeadline, syncStatuses.get(item.app_id) ?? null, cleanupPageBudgetLimit)
+          // A prior attempt may have advanced a pointer without committing its
+          // purge. Explicit reset repairs likewise invalidate conservatively.
+          const retryOrReset = item.attempts > 1 || item.jobs.some(job => job.kind === 'full' && job.ref === '')
+          return { ...outcome, appPublished: store.hasPublished(await pluginStateAppKey(item.app_id)), changed: store.changed || (retryOrReset && !isSourceDeferral(outcome.error)) }
+        }
+        finally {
+          activeApps--
+        }
       })
       const done = outcomes.filter(outcome => outcome.ok)
       const failed = outcomes.filter(outcome => !outcome.ok && !outcome.deferred)
@@ -1375,7 +1486,8 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       // The isolated scope never invalidates database/control/snippet caches.
       if (options.purgeNow && changedApps.length > 0)
         await purgeUpdatesCacheTags(c, changedApps.flatMap(appId => [pluginStateAppCacheTag(appId), pluginStateSnippetAppCacheTag(appId)]))
-      if ((!claimed.has_more && Object.keys(continuations).length === 0) || deferred.length > 0)
+      const stalledOnBudget = budget.remaining === batchBudget && done.length > 0 && done.every(outcome => outcome.continuation !== undefined)
+      if ((!claimed.has_more && Object.keys(continuations).length === 0) || deferred.length > 0 || stalledOnBudget)
         break
     }
     if (Date.now() < deadline && budget.remaining >= 3)

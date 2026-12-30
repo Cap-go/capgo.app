@@ -304,4 +304,37 @@ describe('plugin state cleanup page sizing', () => {
     expect(pluginStateCleanupListLimit(false, 2)).toBe(0)
     expect(pluginStateCleanupListLimit(false, 0)).toBe(0)
   })
+
+  it.concurrent('atomically reserves operations from the shared budget and refunds unused slots on release', async () => {
+    const provider = publicationProviders()
+    const key = 'ps1:v:com.test.reserved:1.0.0'
+    await createPluginStateSyncStore(provider.namespace, provider.pointers, '1').putJson(key, { id: 1 })
+
+    const budget = { remaining: 10 }
+    const storeA = createPluginStateSyncStore(provider.namespace, provider.pointers, '2', budget)
+    const storeB = createPluginStateSyncStore(provider.namespace, provider.pointers, '2', budget)
+
+    const reservation = storeA.reserveOperations(5)
+    expect(reservation).not.toBeNull()
+    expect(budget.remaining).toBe(5)
+    expect(storeB.reserveOperations(6)).toBeNull()
+
+    // Drain the remaining unreserved shared budget from storeB; storeA's reservation stays isolated.
+    const other = storeB.reserveOperations(5)
+    expect(other).not.toBeNull()
+    expect(budget.remaining).toBe(0)
+
+    const listed = await reservation!.list({ prefix: 'ps1:v:com.test.reserved:', limit: 10 })
+    expect(listed.keys).toHaveLength(1)
+    await reservation!.deleteListed(listed.keys[0])
+    // 1 list + 1 metadata-backed PUT = 2 ops used out of 5 reserved.
+    expect(reservation!.remaining).toBe(3)
+    expect(budget.remaining).toBe(0)
+
+    reservation!.release()
+    reservation!.release() // idempotent
+    expect(budget.remaining).toBe(3)
+    other!.release()
+    expect(budget.remaining).toBe(8)
+  })
 })
