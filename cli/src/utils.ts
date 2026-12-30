@@ -2621,6 +2621,7 @@ function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPl
     relativeDir: string,
     platformBranch: 'ios' | 'android' | undefined,
     inNestedNodeModules: boolean,
+    platformDir?: string,
   ): void => {
     const entries = readdirSync(currentDir, { withFileTypes: true })
     for (const entry of entries) {
@@ -2636,21 +2637,35 @@ function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPl
           continue
       }
 
+      const resolveRootPlatform = (name: string): 'ios' | 'android' | undefined => {
+        if (name === 'ios' || name === 'android')
+          return name
+        const lower = name.toLowerCase()
+        if ((lower === 'ios' || lower === 'android') && existsSync(join(dependencyFolderPath, lower)))
+          return lower
+        return undefined
+      }
+
       if (entry.isDirectory()) {
-        const nextBranch = !relativeDir
-          ? (entry.name === 'ios' ? 'ios' : entry.name === 'android' ? 'android' : undefined)
-          : platformBranch
-        walk(fullPath, relativePath, nextBranch, inNestedNodeModules || entry.name === 'node_modules')
+        const nextBranch = !relativeDir ? resolveRootPlatform(entry.name) : platformBranch
+        const nextPlatformDir = !relativeDir && nextBranch && entry.name !== nextBranch
+          ? join(dependencyFolderPath, nextBranch)
+          : platformDir
+            ? join(platformDir, entry.name)
+            : undefined
+        walk(fullPath, relativePath, nextBranch, inNestedNodeModules || entry.name === 'node_modules', nextPlatformDir)
         continue
       }
 
       // Preserve platform-root symlink traversal for checksums (`readdirSync(join(dep, platform))`
       // follows a symlinked `ios`/`android` root), while keeping the symlink entry in
       // `fingerprintFiles` so `calculateNativeFingerprint` matches standalone behavior.
-      if (!relativeDir && (entry.name === 'ios' || entry.name === 'android') && entry.isSymbolicLink()) {
+      const symlinkPlatform = !relativeDir && entry.isSymbolicLink() ? resolveRootPlatform(entry.name) : undefined
+      if (symlinkPlatform) {
         try {
-          if (statSync(fullPath).isDirectory())
-            collectPlatformChecksumFiles(fullPath, entry.name, entry.name === 'ios' ? iosFiles : androidFiles)
+          const platformRoot = join(dependencyFolderPath, symlinkPlatform)
+          if (statSync(platformRoot).isDirectory())
+            collectPlatformChecksumFiles(platformRoot, symlinkPlatform, symlinkPlatform === 'ios' ? iosFiles : androidFiles)
         }
         catch {
           // Ignore broken or inaccessible platform symlinks
@@ -2663,19 +2678,24 @@ function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPl
       if (isNativeSource && !inNestedNodeModules)
         hasNativeFiles = true
 
+      const platformFilePath = platformDir ? join(platformDir, entry.name) : fullPath
       if (platformBranch === 'ios') {
         if (isNativeSource)
-          iosFiles.push(fullPath)
+          iosFiles.push(platformFilePath)
         // Preserve duplicate inclusion of `ios/Package.swift` (both native source
         // and platform config) for bit-for-bit ios_checksum parity.
-        if (relativePath === 'ios/Package.swift')
-          iosFiles.push(fullPath)
+        if (relativePath === 'ios/Package.swift' || (relativeDir.toLowerCase() === 'ios' && entry.name === 'Package.swift'))
+          iosFiles.push(platformFilePath)
       }
       else if (platformBranch === 'android') {
         if (isNativeSource)
-          androidFiles.push(fullPath)
-        if (relativePath === 'android/build.gradle' || relativePath === 'android/build.gradle.kts')
-          androidFiles.push(fullPath)
+          androidFiles.push(platformFilePath)
+        if (
+          relativePath === 'android/build.gradle'
+          || relativePath === 'android/build.gradle.kts'
+          || (relativeDir.toLowerCase() === 'android' && (entry.name === 'build.gradle' || entry.name === 'build.gradle.kts'))
+        )
+          androidFiles.push(platformFilePath)
       }
 
       if (!NATIVE_FINGERPRINT_WEB_FILE_REGEX.test(relativePath))
@@ -2860,31 +2880,52 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
         declaresNative = hasPluginXml
       }
 
-      // Skip leftover/empty folders (e.g. stale Gradle build output or nested
-      // node_modules left after hoisting) that contain neither a valid
-      // package.json nor plugin.xml so we keep climbing to the hoisted package.
-      if (!parsedPkgJson && !hasPluginXml)
+      // Skip leftover/empty folders or stub package.json files without a version
+      // so we keep climbing to the real hoisted package.
+      const hasValidPackageVersion = Boolean(parsedPkgJson && typeof parsedPkgJson.version === 'string' && parsedPkgJson.version)
+      if (!hasValidPackageVersion && !hasPluginXml)
         continue
 
-      foundDependencyPath = dependencyFolderPath
-      if (parsedPkgJson) {
-        foundPkgJson = parsedPkgJson
-        if (typeof parsedPkgJson.version === 'string' && parsedPkgJson.version)
-          actualVersion = parsedPkgJson.version
+      if (!declaresNative) {
+        foundDependencyPath = dependencyFolderPath
+        if (parsedPkgJson) {
+          foundPkgJson = parsedPkgJson
+          if (hasValidPackageVersion)
+            actualVersion = parsedPkgJson.version as string
+        }
+        break
       }
 
-      if (!declaresNative)
-        break
-
+      let candidateWalk: NativePluginWalkResult
       try {
-        walkResult = inspectNativePluginDirectory(dependencyFolderPath, hasPluginXml)
-        hasNativeFiles = walkResult.hasNativeFiles
+        candidateWalk = inspectNativePluginDirectory(dependencyFolderPath, hasPluginXml)
       }
       catch (error) {
         log.error(`Error reading node_modules files for ${key} package in ${modulePath}`)
         log.error(formatError(error))
         throw error instanceof Error ? error : new Error(`Error reading node_modules files for ${key}`)
       }
+
+      // If this folder declares a native plugin but has no native files (damaged/partial
+      // install), remember it as a fallback and keep climbing in case a complete hoisted
+      // copy exists in a parent node_modules.
+      if (!candidateWalk.hasNativeFiles) {
+        if (!foundDependencyPath) {
+          foundDependencyPath = dependencyFolderPath
+          foundPkgJson = parsedPkgJson
+          walkResult = candidateWalk
+          if (hasValidPackageVersion && parsedPkgJson)
+            actualVersion = parsedPkgJson.version as string
+        }
+        continue
+      }
+
+      foundDependencyPath = dependencyFolderPath
+      foundPkgJson = parsedPkgJson
+      walkResult = candidateWalk
+      hasNativeFiles = true
+      if (hasValidPackageVersion && parsedPkgJson)
+        actualVersion = parsedPkgJson.version as string
 
       break
     }
