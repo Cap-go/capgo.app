@@ -177,12 +177,18 @@ describe('servingGrant isolate caching and step quantization', () => {
   it('returns null without crypto work when signing key is missing or shorter than 32 chars', async () => {
     const policy: ServingPolicy = { regions: ['EU'], mode: 'block' }
     const now = Date.UTC(2026, 10, 28, 16, 0, 0)
-
-    expect(await issueServingGrant(ctxWithSecret(undefined), 'com.example.nokey', policy, now)).toBeNull()
-    expect(await issueServingGrant(ctxWithSecret('short-key-only-31-characters-12'), 'com.example.nokey', policy, now)).toBeNull()
-    expect(await verifyServingGrant(ctxWithSecret(undefined), 'com.example.nokey', '513.9999999999.aaaaaaaaaaaaaaaaaaaaaa', now)).toBeNull()
-    expect(await verifyServingGrant(ctxWithSecret('short-key-only-31-characters-12'), 'com.example.nokey', '513.9999999999.aaaaaaaaaaaaaaaaaaaaaa', now)).toBeNull()
-    expect(cryptoCounters.createHmacCalls).toBe(0)
+    const validGrant = await referenceWebCryptoGrant('valid-32-char-secret-0123456789ab', 'com.example.nokey', policy, now)
+    vi.stubEnv('SERVING_REGION_SIGNING_KEY', undefined)
+    try {
+      expect(await issueServingGrant(ctxWithSecret(undefined), 'com.example.nokey', policy, now)).toBeNull()
+      expect(await issueServingGrant(ctxWithSecret('short-key-only-31-characters-12'), 'com.example.nokey', policy, now)).toBeNull()
+      expect(await verifyServingGrant(ctxWithSecret(undefined), 'com.example.nokey', validGrant, now)).toBeNull()
+      expect(await verifyServingGrant(ctxWithSecret('short-key-only-31-characters-12'), 'com.example.nokey', validGrant, now)).toBeNull()
+      expect(cryptoCounters.createHmacCalls).toBe(0)
+    }
+    finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
 
