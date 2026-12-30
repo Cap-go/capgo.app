@@ -1,5 +1,5 @@
 import { _Object, CopyObjectCommand, DeleteObjectCommand, ListObjectsV2Command, ListObjectsV2CommandOutput, S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
-import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'fs'
+import fs, { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, truncateSync, writeFileSync, writeSync } from 'fs'
 import { StringDecoder } from 'string_decoder'
 import { S3Client as S3ClientLite } from '@bradenmacdonald/s3-lite-client'
 import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
@@ -436,7 +436,7 @@ async function object_size(objectPath: string) {
     }
 }
 
-function writeFileAtomicSync(targetPath: string, content: string) {
+function writeFileAtomicSync(targetPath: string, content: string | Uint8Array) {
     const tmpPath = `${targetPath}.tmp`
     writeFileSync(tmpPath, content)
     renameSync(tmpPath, targetPath)
@@ -520,7 +520,7 @@ export function assembleJsonArrayFromNdjson(ndjsonPath: string, outputPath: stri
         closeSync(inFd)
         closeSync(outFd)
         if (!succeeded && existsSync(tmpOutputPath)) {
-            unlinkSync(tmpOutputPath)
+            fs.unlinkSync(tmpOutputPath)
         }
     }
 
@@ -548,6 +548,12 @@ export async function fetchObjectsInventory(
         continuationToken = checkpoint.continuationToken || null
 
         if (typeof checkpoint.ndjsonBytes === 'number') {
+            if (!Number.isInteger(checkpoint.ndjsonBytes) || checkpoint.ndjsonBytes < 0) {
+                throw new Error(`Invalid checkpoint ndjsonBytes: ${String(checkpoint.ndjsonBytes)}`)
+            }
+            if (typeof checkpoint.objectCount !== 'number' || !Number.isInteger(checkpoint.objectCount) || checkpoint.objectCount < 0) {
+                throw new Error(`Invalid checkpoint objectCount: ${String(checkpoint.objectCount)}`)
+            }
             if (!existsSync(ndjsonFile)) {
                 throw new Error(`Checkpoint references missing inventory temp file: ${ndjsonFile}`)
             }
@@ -562,16 +568,60 @@ export async function fetchObjectsInventory(
             objectCount = checkpoint.objectCount
             ndjsonBytes = checkpoint.ndjsonBytes
             console.log(`📋 Resuming with ${objectCount} committed objects (${ndjsonBytes} bytes)`)
-        } else if (existsSync(outputFile)) {
-            // Migrate legacy JSON checkpoint state into streaming NDJSON temp file
-            const existingObjects = JSON.parse(readFileSync(outputFile, 'utf-8')) as _Object[]
-            const migratedBuffer = serializeObjectsNdjson(existingObjects)
-            writeFileSync(ndjsonFile, migratedBuffer)
-            objectCount = existingObjects.length
-            ndjsonBytes = migratedBuffer.byteLength
-            console.log(`📋 Migrated ${objectCount} existing objects from legacy checkpoint`)
+        } else if (checkpoint.ndjsonBytes !== undefined) {
+            throw new Error(`Invalid checkpoint ndjsonBytes: ${String(checkpoint.ndjsonBytes)}`)
         } else {
-            writeFileSync(ndjsonFile, '')
+            // Migrate legacy JSON checkpoint state into streaming NDJSON temp file
+            if (typeof checkpoint.objectCount !== 'number' || !Number.isInteger(checkpoint.objectCount) || checkpoint.objectCount < 0) {
+                throw new Error(`Invalid legacy checkpoint objectCount: ${String(checkpoint.objectCount)}`)
+            }
+
+            if (checkpoint.objectCount > 0) {
+                if (!existsSync(outputFile)) {
+                    throw new Error(`Legacy checkpoint expects ${checkpoint.objectCount} objects, but output file is missing: ${outputFile}`)
+                }
+
+                let parsedOutput: unknown
+                try {
+                    parsedOutput = JSON.parse(readFileSync(outputFile, 'utf-8'))
+                } catch (err) {
+                    const message = err instanceof Error ? err.message : String(err)
+                    throw new Error(`Legacy checkpoint output file is not valid JSON (${outputFile}): ${message}`)
+                }
+
+                if (!Array.isArray(parsedOutput)) {
+                    throw new Error(`Legacy checkpoint output file does not contain a JSON array: ${outputFile}`)
+                }
+
+                if (parsedOutput.length < checkpoint.objectCount) {
+                    throw new Error(`Legacy checkpoint expects ${checkpoint.objectCount} objects, but output file only contains ${parsedOutput.length}: ${outputFile}`)
+                }
+
+                const committedObjects = (parsedOutput as _Object[]).slice(0, checkpoint.objectCount)
+                const migratedBuffer = serializeObjectsNdjson(committedObjects)
+                writeFileAtomicSync(ndjsonFile, migratedBuffer)
+                objectCount = committedObjects.length
+                ndjsonBytes = migratedBuffer.byteLength
+
+                if (parsedOutput.length > checkpoint.objectCount) {
+                    console.log(`✂️  Truncated ${parsedOutput.length - checkpoint.objectCount} uncommitted legacy objects beyond checkpoint count ${checkpoint.objectCount}`)
+                }
+                console.log(`📋 Migrated ${objectCount} committed objects from legacy checkpoint`)
+            } else {
+                writeFileAtomicSync(ndjsonFile, '')
+                objectCount = 0
+                ndjsonBytes = 0
+                console.log('📋 Migrated empty legacy checkpoint (0 objects)')
+            }
+
+            // Atomically persist converted checkpoint before fetching the next R2 page
+            const migratedCheckpoint: Checkpoint = {
+                continuationToken,
+                objectCount,
+                ndjsonBytes,
+                lastUpdate: new Date().toISOString(),
+            }
+            writeFileAtomicSync(checkpointFile, JSON.stringify(migratedCheckpoint, null, 2))
         }
     } else {
         // Fresh run: discard any stale temp inventory from an earlier aborted start
@@ -635,13 +685,13 @@ export async function fetchObjectsInventory(
 
     assembleJsonArrayFromNdjson(ndjsonFile, outputFile)
 
-    if (existsSync(ndjsonFile)) {
-        unlinkSync(ndjsonFile)
+    if (existsSync(checkpointFile)) {
+        fs.unlinkSync(checkpointFile)
+        console.log('✅ Completed! Checkpoint file removed.')
     }
 
-    if (existsSync(checkpointFile)) {
-        unlinkSync(checkpointFile)
-        console.log('✅ Completed! Checkpoint file removed.')
+    if (existsSync(ndjsonFile)) {
+        fs.unlinkSync(ndjsonFile)
     }
 
     return {

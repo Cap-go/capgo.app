@@ -513,4 +513,141 @@ describe('release scope matching', () => {
       rmSync(cwd, { recursive: true, force: true })
     }
   })
+
+  it.concurrent('trims indented subjects and bodies before classification while keeping filename tokens untouched', () => {
+    const raw = formatBatchedCommits([
+      {
+        sha: 'indented-breaking',
+        subject: '  feat!: indented  ',
+        body: '\n  some details\n  BREAKING CHANGE: removed legacy API  \n',
+        files: ['src/  leading-space.ts', 'src/trailing-space.ts '],
+      },
+      {
+        sha: 'indented-autosync',
+        subject: '   chore(auto-sync): update supabase schema and generated types  ',
+        body: '  \n',
+        files: ['backend/schemas/prod.sql'],
+      },
+    ])
+
+    const parsed = parseBatchedGitLog(raw)
+    expect(parsed).toEqual([
+      {
+        sha: 'indented-breaking',
+        subject: 'feat!: indented',
+        body: 'some details\n  BREAKING CHANGE: removed legacy API',
+        files: ['src/  leading-space.ts', 'src/trailing-space.ts '],
+      },
+      {
+        sha: 'indented-autosync',
+        subject: 'chore(auto-sync): update supabase schema and generated types',
+        body: '',
+        files: ['backend/schemas/prod.sql'],
+      },
+    ])
+
+    const runBreaking = gitStub({
+      [`${GIT_LOG_PREFIX} base..head`]: formatBatchedCommits([
+        { sha: 'head', subject: '  feat!: indented', files: ['src/main.ts'] },
+      ]),
+    })
+    expect(resolveReleaseScope('capgo', 'base', 'head', runBreaking)).toEqual({
+      shouldRelease: true,
+      releaseAs: 'major',
+    })
+
+    const runFeat = gitStub({
+      [`${GIT_LOG_PREFIX} base..head`]: formatBatchedCommits([
+        { sha: 'head', subject: '\t  feat(console): indented feature  ', files: ['src/main.ts'] },
+      ]),
+    })
+    expect(resolveReleaseScope('capgo', 'base', 'head', runFeat)).toEqual({
+      shouldRelease: true,
+      releaseAs: 'minor',
+    })
+
+    const runFix = gitStub({
+      [`${GIT_LOG_PREFIX} base..head`]: formatBatchedCommits([
+        { sha: 'head', subject: '  fix: indented bugfix', files: ['src/main.ts'] },
+      ]),
+    })
+    expect(resolveReleaseScope('capgo', 'base', 'head', runFix)).toEqual({
+      shouldRelease: true,
+      releaseAs: 'patch',
+    })
+
+    const runAutoSync = gitStub({
+      [`${GIT_LOG_PREFIX} base..head`]: formatBatchedCommits([
+        {
+          sha: 'head',
+          subject: '  chore(auto-sync): update supabase schema and generated types',
+          files: ['backend/schemas/prod.sql', 'src/types/database.types.ts'],
+        },
+      ]),
+    })
+    expect(resolveReleaseScope('capgo', 'base', 'head', runAutoSync)).toEqual({
+      shouldRelease: false,
+      releaseAs: 'patch',
+    })
+  })
+
+  it.concurrent('classifies real git commits with indented subjects created with verbatim cleanup', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'release-scope-indented-'))
+    const git = (args: string[]) => execFileSync('git', [
+      '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+      '-c', 'core.quotepath=false', ...args,
+    ], { cwd, encoding: 'utf8' }).trim()
+
+    try {
+      git(['init', '-q', '-b', 'main'])
+      mkdirSync(join(cwd, 'src'), { recursive: true })
+      writeFileSync(join(cwd, 'src/index.ts'), 'export const v = 0\n')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'chore: base'])
+      const baseSha = git(['rev-parse', 'HEAD'])
+
+      // Indented auto-sync commit should be ignored
+      writeFileSync(join(cwd, 'src/index.ts'), 'export const v = 1\n')
+      git(['add', '-A'])
+      git(['commit', '--cleanup=verbatim', '-qm', '  chore(auto-sync): sync types'])
+      const autoSyncSha = git(['rev-parse', 'HEAD'])
+      expect(resolveReleaseScope('capgo', baseSha, autoSyncSha, git)).toEqual({
+        shouldRelease: false,
+        releaseAs: 'patch',
+      })
+
+      // Indented fix -> patch
+      writeFileSync(join(cwd, 'src/index.ts'), 'export const v = 2\n')
+      git(['add', '-A'])
+      git(['commit', '--cleanup=verbatim', '-qm', '  fix: indented fix'])
+      const fixSha = git(['rev-parse', 'HEAD'])
+      expect(resolveReleaseScope('capgo', autoSyncSha, fixSha, git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'patch',
+      })
+
+      // Indented feat -> minor
+      writeFileSync(join(cwd, 'src/index.ts'), 'export const v = 3\n')
+      git(['add', '-A'])
+      git(['commit', '--cleanup=verbatim', '-qm', '  feat: indented feat'])
+      const featSha = git(['rev-parse', 'HEAD'])
+      expect(resolveReleaseScope('capgo', fixSha, featSha, git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'minor',
+      })
+
+      // Indented breaking -> major
+      writeFileSync(join(cwd, 'src/index.ts'), 'export const v = 4\n')
+      git(['add', '-A'])
+      git(['commit', '--cleanup=verbatim', '-qm', '  feat!: indented'])
+      const breakingSha = git(['rev-parse', 'HEAD'])
+      expect(resolveReleaseScope('capgo', featSha, breakingSha, git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'major',
+      })
+    }
+    finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
 })

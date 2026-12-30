@@ -133,9 +133,9 @@ export function parseBatchedGitLog(output: string): CommitLogEntry[] {
       throw new Error(`Unexpected git log token at index ${i}: ${JSON.stringify(tokens[i])}`)
     }
 
-    const sha = tokens[i + 1] ?? ''
-    const subject = tokens[i + 2] ?? ''
-    const body = tokens[i + 3] ?? ''
+    const sha = (tokens[i + 1] ?? '').trim()
+    const subject = (tokens[i + 2] ?? '').trim()
+    const body = (tokens[i + 3] ?? '').trim()
     i += 4
 
     const files: string[] = []
@@ -188,7 +188,8 @@ export function matchesComponent(component: Component, files: string[]): boolean
 }
 
 export function getSeverity(subject: string, body: string): number {
-  const conventionalMatch = subject.match(/^([a-z]+)(\([^)]+\))?(!)?:/)
+  const normalizedSubject = subject.trim()
+  const conventionalMatch = normalizedSubject.match(/^([a-z]+)(\([^)]+\))?(!)?:/)
   const hasBreakingChange = body.includes('BREAKING CHANGE:') || conventionalMatch?.[3] === '!'
 
   if (hasBreakingChange) {
@@ -223,11 +224,12 @@ function resolveCommitEntriesScope(component: Component, commits: CommitLogEntry
       continue
     }
 
-    if (commit.subject.startsWith('chore(auto-sync):'))
+    const subject = commit.subject.trim()
+    if (subject.startsWith('chore(auto-sync):'))
       continue
 
     shouldRelease = true
-    highestSeverity = Math.max(highestSeverity, getSeverity(commit.subject, commit.body))
+    highestSeverity = Math.max(highestSeverity, getSeverity(subject, commit.body))
   }
 
   return {

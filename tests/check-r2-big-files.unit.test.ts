@@ -1,5 +1,5 @@
 import type { _Object, ListObjectsV2Command, ListObjectsV2CommandOutput } from '@aws-sdk/client-s3'
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -262,6 +262,219 @@ describe('check_r2_big_files streaming inventory & CSV helpers', () => {
     const result = await fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile })
     expect(result.objectCount).toBe(2)
     expect(readFileSync(outputFile, 'utf8')).toBe(JSON.stringify([...existing, ...remaining], null, 2))
+    expect(existsSync(checkpointFile)).toBe(false)
+    expect(existsSync(ndjsonFile)).toBe(false)
+  })
+
+  it('truncates extra uncommitted page during legacy checkpoint migration to prevent duplicates', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const dir = makeTempDir()
+    const checkpointFile = join(dir, 'objects_checkpoint.json')
+    const outputFile = join(dir, 'objects.json')
+    const ndjsonFile = join(dir, 'objects.ndjson.tmp')
+
+    const objA: _Object = { Key: 'orgs/legacy/apps/a/A.zip', Size: 100 }
+    const objB: _Object = { Key: 'orgs/legacy/apps/a/B.zip', Size: 200 }
+
+    // Legacy writer saved [A, B] before crashing prior to updating checkpoint from count=1 / token-for-B
+    writeFileSync(outputFile, JSON.stringify([objA, objB], null, 2))
+    writeFileSync(checkpointFile, JSON.stringify({
+      continuationToken: 'tok-B',
+      objectCount: 1,
+      lastUpdate: '2026-01-01T00:00:00.000Z',
+    }, null, 2))
+
+    const s3 = createFakeS3([
+      { token: 'tok-B', contents: [objB] },
+    ])
+
+    const result = await fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile })
+    expect(result.objectCount).toBe(2)
+    expect(JSON.parse(readFileSync(outputFile, 'utf8'))).toEqual([objA, objB])
+    expect(readFileSync(outputFile, 'utf8')).toBe(JSON.stringify([objA, objB], null, 2))
+    expect(existsSync(checkpointFile)).toBe(false)
+    expect(existsSync(ndjsonFile)).toBe(false)
+  })
+
+  it('fails explicitly when legacy checkpoint has objectCount > 0 but output file is missing, invalid, or truncated', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const dir = makeTempDir()
+    const checkpointFile = join(dir, 'objects_checkpoint.json')
+    const outputFile = join(dir, 'objects.json')
+    const ndjsonFile = join(dir, 'objects.ndjson.tmp')
+    const s3 = createFakeS3([
+      { token: 'tok-B', contents: [{ Key: 'orgs/legacy/apps/a/B.zip', Size: 200 }] },
+    ])
+
+    // 1. Missing output file with objectCount = 1 must throw (never silently drop A)
+    writeFileSync(checkpointFile, JSON.stringify({
+      continuationToken: 'tok-B',
+      objectCount: 1,
+      lastUpdate: '2026-01-01T00:00:00.000Z',
+    }, null, 2))
+    await expect(
+      fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile }),
+    ).rejects.toThrow('output file is missing')
+    expect(s3.requestedTokens).toEqual([])
+
+    // 2. Output file with invalid JSON
+    writeFileSync(outputFile, '{not valid json')
+    await expect(
+      fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile }),
+    ).rejects.toThrow('not valid JSON')
+
+    // 3. Output file is not an array
+    writeFileSync(outputFile, JSON.stringify({ not: 'an array' }))
+    await expect(
+      fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile }),
+    ).rejects.toThrow('does not contain a JSON array')
+
+    // 4. Output file has fewer objects than checkpoint.objectCount
+    writeFileSync(outputFile, JSON.stringify([]))
+    await expect(
+      fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile }),
+    ).rejects.toThrow('only contains 0')
+
+    // 5. Invalid legacy checkpoint objectCount (negative or non-integer)
+    writeFileSync(checkpointFile, JSON.stringify({
+      continuationToken: 'tok-B',
+      objectCount: -1,
+      lastUpdate: '2026-01-01T00:00:00.000Z',
+    }, null, 2))
+    await expect(
+      fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile }),
+    ).rejects.toThrow('Invalid legacy checkpoint objectCount')
+    expect(s3.requestedTokens).toEqual([])
+  })
+
+  it('starts cleanly with 0-byte NDJSON for legacy checkpoint with objectCount === 0 and no output file', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const dir = makeTempDir()
+    const checkpointFile = join(dir, 'objects_checkpoint.json')
+    const outputFile = join(dir, 'objects.json')
+    const ndjsonFile = join(dir, 'objects.ndjson.tmp')
+
+    writeFileSync(checkpointFile, JSON.stringify({
+      continuationToken: 'tok-1',
+      objectCount: 0,
+      lastUpdate: '2026-01-01T00:00:00.000Z',
+    }, null, 2))
+
+    const page: _Object[] = [{ Key: 'orgs/empty-start/apps/a/1.zip', Size: 42 }]
+    const s3 = createFakeS3([{ token: 'tok-1', contents: page }])
+
+    const result = await fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile })
+    expect(result.objectCount).toBe(1)
+    expect(readFileSync(outputFile, 'utf8')).toBe(JSON.stringify(page, null, 2))
+    expect(existsSync(checkpointFile)).toBe(false)
+    expect(existsSync(ndjsonFile)).toBe(false)
+  })
+
+  it('atomically persists converted checkpoint before fetching so a crash after migration resumes cleanly', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const dir = makeTempDir()
+    const checkpointFile = join(dir, 'objects_checkpoint.json')
+    const outputFile = join(dir, 'objects.json')
+    const ndjsonFile = join(dir, 'objects.ndjson.tmp')
+
+    const objA: _Object = { Key: 'orgs/legacy/apps/a/A.zip', Size: 100 }
+    const objB: _Object = { Key: 'orgs/legacy/apps/a/B.zip', Size: 200 }
+
+    // Legacy state with uncommitted extra object B in outputFile
+    writeFileSync(outputFile, JSON.stringify([objA, objB], null, 2))
+    writeFileSync(checkpointFile, JSON.stringify({
+      continuationToken: 'tok-B',
+      objectCount: 1,
+      lastUpdate: '2026-01-01T00:00:00.000Z',
+    }, null, 2))
+
+    const s3 = createFakeS3([
+      { token: 'tok-B', contents: [objB], failOnce: true },
+    ])
+
+    // First attempt migrates checkpoint atomically, then fails when fetching page tok-B
+    await expect(
+      fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile }),
+    ).rejects.toThrow('Simulated R2 transient failure')
+
+    const migratedCheckpoint = JSON.parse(readFileSync(checkpointFile, 'utf8')) as Checkpoint
+    expect(migratedCheckpoint.continuationToken).toBe('tok-B')
+    expect(migratedCheckpoint.objectCount).toBe(1)
+    expect(migratedCheckpoint.ndjsonBytes).toBe(Buffer.byteLength(`${JSON.stringify(objA)}\n`, 'utf8'))
+    expect(readFileSync(ndjsonFile, 'utf8')).toBe(`${JSON.stringify(objA)}\n`)
+
+    // Remove the old legacy outputFile to prove the resumed run relies on the converted streaming checkpoint
+    rmSync(outputFile)
+
+    const resumed = await fetchObjectsInventory(s3, { checkpointFile, outputFile, ndjsonFile })
+    expect(resumed.objectCount).toBe(2)
+    expect(s3.requestedTokens).toEqual(['tok-B', 'tok-B'])
+    expect(readFileSync(outputFile, 'utf8')).toBe(JSON.stringify([objA, objB], null, 2))
+    expect(existsSync(checkpointFile)).toBe(false)
+    expect(existsSync(ndjsonFile)).toBe(false)
+  })
+
+  it('removes checkpoint before NDJSON after publishing final JSON and recovers cleanly if interrupted between unlinks', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const dir = makeTempDir()
+    const checkpointFile = join(dir, 'objects_checkpoint.json')
+    const outputFile = join(dir, 'objects.json')
+    const ndjsonFile = join(dir, 'objects.ndjson.tmp')
+
+    const page1: _Object[] = [{ Key: 'orgs/order/apps/a/1.zip', Size: 100 }]
+    const page2: _Object[] = [{ Key: 'orgs/order/apps/a/2.zip', Size: 200 }]
+
+    // Verify unlink ordering: checkpointFile MUST be removed before ndjsonFile
+    const unlinkedPaths: string[] = []
+    const realUnlinkSync = fs.unlinkSync
+    let failOnNdjsonUnlink = true
+    const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((targetPath) => {
+      const pathStr = String(targetPath)
+      unlinkedPaths.push(pathStr)
+      if (failOnNdjsonUnlink && pathStr === ndjsonFile) {
+        failOnNdjsonUnlink = false
+        throw new Error('Simulated crash after checkpoint removal before NDJSON unlink')
+      }
+      return realUnlinkSync(targetPath)
+    })
+
+    const firstS3 = createFakeS3([
+      { token: undefined, contents: page1, nextToken: 'tok-2' },
+      { token: 'tok-2', contents: page2 },
+    ])
+
+    await expect(
+      fetchObjectsInventory(firstS3, { checkpointFile, outputFile, ndjsonFile, batchSize: 1 }),
+    ).rejects.toThrow('Simulated crash after checkpoint removal before NDJSON unlink')
+
+    // Checkpoint was unlinked first, output JSON is already published, NDJSON was left behind
+    expect(unlinkedPaths).toEqual([checkpointFile, ndjsonFile])
+    expect(readFileSync(outputFile, 'utf8')).toBe(JSON.stringify([...page1, ...page2], null, 2))
+    expect(existsSync(checkpointFile)).toBe(false)
+    expect(existsSync(ndjsonFile)).toBe(true)
+
+    // Subsequent fresh run succeeds cleanly despite the leftover NDJSON file
+    unlinkSpy.mockRestore()
+    const secondUnlinked: string[] = []
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((targetPath) => {
+      secondUnlinked.push(String(targetPath))
+      return realUnlinkSync(targetPath)
+    })
+
+    const freshS3 = createFakeS3([
+      { token: undefined, contents: page1, nextToken: 'tok-2' },
+      { token: 'tok-2', contents: page2 },
+    ])
+    const freshResult = await fetchObjectsInventory(freshS3, {
+      checkpointFile,
+      outputFile,
+      ndjsonFile,
+      batchSize: 1,
+    })
+
+    expect(freshResult.objectCount).toBe(2)
+    expect(secondUnlinked).toEqual([checkpointFile, ndjsonFile])
+    expect(readFileSync(outputFile, 'utf8')).toBe(JSON.stringify([...page1, ...page2], null, 2))
     expect(existsSync(checkpointFile)).toBe(false)
     expect(existsSync(ndjsonFile)).toBe(false)
   })
