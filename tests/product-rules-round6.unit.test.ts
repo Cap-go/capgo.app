@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import { createConsoleClient } from '../src/services/consoleClient'
 
 const routeState = reactive({
   name: '/app/[app].builds',
@@ -219,9 +220,9 @@ afterEach(() => {
 describe('product rules round 6 frontend guards', () => {
   it('clears stale app state on [app].builds when switching to a missing app', async () => {
     const firstApp = deferred<{ data: { app_id: string } | null, error: unknown }>()
-    const firstBuilds = deferred<{ count: number | null, error: unknown }>()
+    const firstBuilds = deferred<{ data: { app_id: string }[], error: unknown }>()
     const secondApp = deferred<{ data: { app_id: string } | null, error: unknown }>()
-    const secondBuilds = deferred<{ count: number | null, error: unknown }>()
+    const secondBuilds = deferred<{ data: { app_id: string }[], error: unknown }>()
 
     mocks.from.mockImplementation((table: string) => ({
       select: () => ({
@@ -229,7 +230,7 @@ describe('product rules round 6 frontend guards', () => {
           if (table === 'apps') {
             return { single: () => value === 'com.example.first' ? firstApp.promise : secondApp.promise }
           }
-          return value === 'com.example.first' ? firstBuilds.promise : secondBuilds.promise
+          return { order: () => ({ limit: () => value === 'com.example.first' ? firstBuilds.promise : secondBuilds.promise }) }
         },
       }),
     }))
@@ -240,7 +241,7 @@ describe('product rules round 6 frontend guards', () => {
 
     const { container } = mountComponent(BuildsPage)
     firstApp.resolve({ data: { app_id: 'com.example.first' }, error: null })
-    firstBuilds.resolve({ count: 3, error: null })
+    firstBuilds.resolve({ data: [{ app_id: 'com.example.first' }], error: null })
     await vi.waitFor(() => {
       expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.first')
     })
@@ -250,11 +251,71 @@ describe('product rules round 6 frontend guards', () => {
     routeState.params = { app: 'com.example.missing' }
     await nextTick()
     secondApp.resolve({ data: null, error: { code: 'PGRST116' } })
-    secondBuilds.resolve({ count: 0, error: null })
+    secondBuilds.resolve({ data: [], error: null })
 
     await vi.waitFor(() => {
       expect(container.querySelector('[data-test="app-not-found"]')).not.toBeNull()
     })
+  })
+
+  it('checks one build, ignoring a delayed retry after switching to an empty app', async () => {
+    const delayed = deferred<Response>()
+    const readBuilds = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Network dropped'))
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce(Response.json({ data: [], error: null }))
+      .mockResolvedValueOnce(Response.json({ data: [{ app_id: 'com.example.built' }], error: null }))
+      .mockRejectedValue(new TypeError('Offline'))
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+      const query = JSON.parse(String(init.body))
+      if (query.name === 'apps')
+        return Response.json({ data: { app_id: query.operations[1].args[1] }, error: null })
+      return readBuilds(query)
+    })
+    try {
+      mocks.from.mockImplementation(createConsoleClient({ persistSession: false }).from)
+      routeState.path = '/app/com.example.slow/builds'
+      routeState.params = { app: 'com.example.slow' }
+      const { container } = mountComponent(BuildsPage)
+      await vi.runAllTimersAsync()
+      expect(readBuilds).toHaveBeenCalledTimes(2)
+      for (const [query] of readBuilds.mock.calls) {
+        expect(query).toMatchObject({
+          name: 'build_requests',
+          operations: [
+            { method: 'select', args: ['app_id'] },
+            { method: 'eq', args: ['app_id', 'com.example.slow'] },
+            { method: 'order', args: ['created_at', { ascending: false }] },
+            { method: 'limit', args: [1] },
+          ],
+        })
+      }
+      expect(container.querySelector('[data-test="build-table"]')).toBeNull()
+
+      routeState.path = '/app/com.example.empty/builds'
+      routeState.params = { app: 'com.example.empty' }
+      await vi.runAllTimersAsync()
+      expect(container.querySelector('[data-test="build-table"]')?.getAttribute('data-app')).toBe('com.example.empty')
+      delayed.resolve(Response.json({ data: [{ app_id: 'com.example.slow' }], error: null }))
+      await vi.runAllTimersAsync()
+      expect(container.querySelector('[data-test="build-table"]')?.getAttribute('data-app')).toBe('com.example.empty')
+
+      routeState.path = '/app/com.example.built/builds'
+      routeState.params = { app: 'com.example.built' }
+      await vi.runAllTimersAsync()
+      expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.built')
+
+      routeState.path = '/app/com.example.offline/builds'
+      routeState.params = { app: 'com.example.offline' }
+      await vi.runAllTimersAsync()
+      expect(readBuilds).toHaveBeenCalledTimes(7)
+      expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.offline')
+    }
+    finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('ignores stale out-of-order responses and clears old bundle on [app].bundle.[bundle].preview', async () => {
