@@ -1,10 +1,12 @@
--- Verify composite and partial indexes on public.channel_devices and public.app_versions
--- exist, are valid, and are chosen by the planner without regressing exact-match lookups.
+-- Verify composite and partial indexes on public.channel_devices exist, are valid,
+-- and are chosen by the planner without regressing exact-match lookups, and verify
+-- get_latest_cli_bundle uses existing idx_app_versions_app_deleted_created_at on both
+-- UNION ALL branches without adding a competing index on public.app_versions.
 BEGIN;
 
-SELECT plan(9);
+SELECT plan(13);
 
--- 1. All three indexes exist and are valid on fresh/small databases.
+-- 1. Both channel_devices indexes exist and are valid on fresh/small databases.
 SELECT ok(
   EXISTS (
     SELECT 1
@@ -36,6 +38,18 @@ SELECT ok(
   'idx_channel_devices_self_set_expiry exists, is valid, and indexes (updated_at) WHERE (is_self_set = true)'
 );
 
+-- No competing (app_id, created_at DESC) index on app_versions; existing composite index stays intact.
+SELECT ok(
+  NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = 'idx_app_versions_app_created_at_desc'
+  ),
+  'idx_app_versions_app_created_at_desc is not created on public.app_versions'
+);
+
 SELECT ok(
   EXISTS (
     SELECT 1
@@ -43,12 +57,12 @@ SELECT ok(
     JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
-      AND c.relname = 'idx_app_versions_app_created_at_desc'
+      AND c.relname = 'idx_app_versions_app_deleted_created_at'
       AND i.indrelid = 'public.app_versions'::regclass
       AND i.indisvalid
-      AND pg_catalog.pg_get_indexdef(i.indexrelid) LIKE '%(app_id, created_at DESC)%'
+      AND pg_catalog.pg_get_indexdef(i.indexrelid) LIKE '%(app_id, deleted, created_at DESC)%'
   ),
-  'idx_app_versions_app_created_at_desc exists, is valid, and indexes (app_id, created_at DESC)'
+  'existing idx_app_versions_app_deleted_created_at is valid and indexes (app_id, deleted, created_at DESC)'
 );
 
 -- Keep the EXPLAIN check synced with cleanup_old_channel_devices().
@@ -159,12 +173,51 @@ BEGIN
 
   FOR r IN EXPLAIN
     SELECT id, name, deleted, created_at
-    FROM public.app_versions
-    WHERE app_id = 'com.pgtap.135.app1'
+    FROM (
+      (
+        SELECT id, name, deleted, created_at
+        FROM public.app_versions
+        WHERE app_id = 'com.pgtap.135.app1'
+          AND deleted = false
+        ORDER BY created_at DESC
+        LIMIT 1
+      )
+      UNION ALL
+      (
+        SELECT id, name, deleted, created_at
+        FROM public.app_versions
+        WHERE app_id = 'com.pgtap.135.app1'
+          AND deleted = true
+        ORDER BY created_at DESC
+        LIMIT 1
+      )
+    ) AS latest
     ORDER BY created_at DESC
     LIMIT 1
   LOOP
     INSERT INTO plan_lines VALUES ('latest_cli_bundle', r."QUERY PLAN");
+  END LOOP;
+
+  FOR r IN EXPLAIN
+    SELECT id, name, deleted, created_at
+    FROM public.app_versions
+    WHERE app_id = 'com.pgtap.135.app1'
+      AND deleted = false
+    ORDER BY created_at DESC
+    LIMIT 5
+  LOOP
+    INSERT INTO plan_lines VALUES ('bundle_list_active', r."QUERY PLAN");
+  END LOOP;
+
+  FOR r IN EXPLAIN
+    SELECT id, name, deleted, created_at
+    FROM public.app_versions
+    WHERE app_id = 'com.pgtap.135.app1'
+      AND deleted = true
+    ORDER BY created_at DESC
+    LIMIT 5
+  LOOP
+    INSERT INTO plan_lines VALUES ('bundle_list_deleted', r."QUERY PLAN");
   END LOOP;
 
   FOR r IN EXPLAIN
@@ -205,13 +258,67 @@ SELECT ok(
   'cleanup_old_channel_devices delete uses idx_channel_devices_self_set_expiry'
 );
 
+SELECT is(
+  (
+    SELECT count(*)::int FROM plan_lines
+    WHERE query_key = 'latest_cli_bundle'
+      AND line LIKE '%Index Scan using idx_app_versions_app_deleted_created_at%'
+  ),
+  2,
+  'get_latest_cli_bundle uses Index Scan on idx_app_versions_app_deleted_created_at for both UNION ALL branches'
+);
+
+SELECT is(
+  (
+    SELECT name
+    FROM (
+      (
+        SELECT id, name, deleted, created_at
+        FROM public.app_versions
+        WHERE app_id = 'com.pgtap.135.app1'
+          AND deleted = false
+        ORDER BY created_at DESC
+        LIMIT 1
+      )
+      UNION ALL
+      (
+        SELECT id, name, deleted, created_at
+        FROM public.app_versions
+        WHERE app_id = 'com.pgtap.135.app1'
+          AND deleted = true
+        ORDER BY created_at DESC
+        LIMIT 1
+      )
+    ) AS latest
+    ORDER BY created_at DESC
+    LIMIT 1
+  ),
+  (
+    SELECT name
+    FROM public.app_versions
+    WHERE app_id = 'com.pgtap.135.app1'
+    ORDER BY created_at DESC
+    LIMIT 1
+  ),
+  'get_latest_cli_bundle UNION ALL returns the exact same latest bundle as the unfiltered query'
+);
+
 SELECT ok(
   EXISTS (
     SELECT 1 FROM plan_lines
-    WHERE query_key = 'latest_cli_bundle'
-      AND line LIKE '%Index Scan using idx_app_versions_app_created_at_desc%'
+    WHERE query_key = 'bundle_list_active'
+      AND line LIKE '%Index Scan using idx_app_versions_app_deleted_created_at%'
   ),
-  'get_latest_cli_bundle uses Index Scan on idx_app_versions_app_created_at_desc'
+  'bundle-list active query (deleted = false) uses Index Scan on idx_app_versions_app_deleted_created_at'
+);
+
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM plan_lines
+    WHERE query_key = 'bundle_list_deleted'
+      AND line LIKE '%Index Scan using idx_app_versions_app_deleted_created_at%'
+  ),
+  'bundle-list deleted query (deleted = true) uses Index Scan on idx_app_versions_app_deleted_created_at'
 );
 
 SELECT ok(

@@ -45,8 +45,7 @@ WHERE n.nspname = 'public'
     'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id',
     'idx_channel_devices_app_updated_at_cover',
-    'idx_channel_devices_self_set_expiry',
-    'idx_app_versions_app_created_at_desc'
+    'idx_channel_devices_self_set_expiry'
   )
 ORDER BY c.relname
 \gexec
@@ -81,10 +80,7 @@ FROM (
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_app_updated_at_cover ON public.channel_devices USING btree (app_id, updated_at DESC) INCLUDE (device_id, channel_id);'),
     -- Partial index for cleanup_old_channel_devices() 90-day self-set expiry deletes.
     (7, 'idx_channel_devices_self_set_expiry',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_self_set_expiry ON public.channel_devices USING btree (updated_at) WHERE (is_self_set = true);'),
-    -- Composite index for get_latest_cli_bundle.sql (direct per-app latest bundle seek).
-    (8, 'idx_app_versions_app_created_at_desc',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_app_created_at_desc ON public.app_versions USING btree (app_id, created_at DESC);')
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_self_set_expiry ON public.channel_devices USING btree (updated_at) WHERE (is_self_set = true);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1

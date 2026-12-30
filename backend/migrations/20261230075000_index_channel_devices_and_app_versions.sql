@@ -1,4 +1,4 @@
--- Add composite and partial indexes for public.channel_devices and public.app_versions:
+-- Add composite and partial indexes for public.channel_devices:
 -- 1. idx_channel_devices_app_updated_at_cover:
 --    Covering (app_id, updated_at DESC) INCLUDE (device_id, channel_id) index for
 --    list_channel_device_overrides_for_counts.sql (Index Only Scan without top-N sort).
@@ -9,10 +9,10 @@
 --    NOT NULL, replacing COALESCE(updated_at, created_at) with updated_at preserves exact
 --    semantics while letting PostgreSQL use the real updated_at column histogram instead
 --    of falling back to the 33% default inequality selectivity on a partial expression index.
--- 3. idx_app_versions_app_created_at_desc:
---    Composite (app_id, created_at DESC) index for get_latest_cli_bundle.sql so latest-bundle
---    lookups seek directly instead of scanning idx_app_versions_created_at_app_id backwards
---    across other apps.
+--
+-- Note: get_latest_cli_bundle.sql is optimized via a two-branch UNION ALL query against the
+-- existing idx_app_versions_app_deleted_created_at (app_id, deleted, created_at DESC) index,
+-- avoiding any extra index on public.app_versions that could compete with bundle-list scans.
 --
 -- On large/busy production tables, skip inline locking builds and build concurrently via
 -- scripts/ops/top_queries_concurrent_indexes.sql (automated in apply_concurrent_indexes).
@@ -111,13 +111,6 @@ BEGIN
         250000::bigint,
         33554432::bigint,
         'CREATE INDEX IF NOT EXISTS idx_channel_devices_self_set_expiry ON public.channel_devices USING btree (updated_at) WHERE (is_self_set = true)'
-      ),
-      (
-        'app_versions',
-        'idx_app_versions_app_created_at_desc',
-        100000::bigint,
-        16777216::bigint,
-        'CREATE INDEX IF NOT EXISTS idx_app_versions_app_created_at_desc ON public.app_versions USING btree (app_id, created_at DESC)'
       )
     ) AS t(table_name, index_name, max_inline_rows, max_inline_bytes, create_sql)
   LOOP
