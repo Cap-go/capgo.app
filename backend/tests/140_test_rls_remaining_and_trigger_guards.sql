@@ -1,11 +1,10 @@
 -- Parity, security, and performance tests for set-based
 -- public.role_bindings_readable_ids(),
--- public.channel_forced_devices_manageable_scopes(),
--- guarded force_valid_owner_org_* triggers, and guarded
+-- public.channel_forced_devices_manageable_scopes(), and guarded
 -- aggregate_build_log_to_daily_* triggers.
 BEGIN;
 
-SELECT plan(67);
+SELECT plan(60);
 
 -- =============================================================================
 -- 1. Function metadata, grants, and set-based implementation assertions
@@ -112,28 +111,6 @@ SELECT
                 ::regprocedure
         ),
         'channel_forced_devices_manageable_scopes has no per-app RBAC loops'
-    );
-
-SELECT
-    ok(
-        (
-            SELECT
-                p.prosecdef
-                AND p.proconfig = ARRAY['search_path=""']
-                AND pg_catalog.pg_get_userbyid(p.proowner)::text = 'postgres'
-            FROM pg_catalog.pg_proc AS p
-            WHERE p.oid = 'public.auto_owner_org_by_app_id()'::regprocedure
-        )
-        AND pg_catalog.has_function_privilege(
-            'service_role', 'public.auto_owner_org_by_app_id()', 'EXECUTE'
-        )
-        AND NOT pg_catalog.has_function_privilege(
-            'anon', 'public.auto_owner_org_by_app_id()', 'EXECUTE'
-        )
-        AND NOT pg_catalog.has_function_privilege(
-            'authenticated', 'public.auto_owner_org_by_app_id()', 'EXECUTE'
-        ),
-        'auto_owner_org_by_app_id metadata and grants preserved'
     );
 
 SELECT
@@ -579,6 +556,10 @@ BEGIN
       'app', 'org_other', 'app_m1', NULL, false
     ),
     (
+      'stale_moved_ch_m1a', 'user', 'non_member', 'channel_reader',
+      'channel', 'org_other', 'app_o1', 'ch_m1a', false
+    ),
+    (
       'other_org_m', 'user', 'org_member', 'org_member',
       'org', 'org_other', NULL, NULL, false
     )
@@ -624,9 +605,10 @@ SELECT
             'r6:grp_org_admin', 'r6:hier_app_admin_m2',
             'r6:hier_ch_admin_m2a', 'r6:hier_org_admin', 'r6:key_app_m1',
             'r6:key_ch_m2a', 'r6:key_exp_org', 'r6:key_org_main',
-            'r6:org_admin', 'r6:org_member', 'r6:stale_moved_m1'
+            'r6:org_admin', 'r6:org_member', 'r6:stale_moved_ch_m1a',
+            'r6:stale_moved_m1'
         ],
-        'org_admin reads org_main and stale moved-app bindings'
+        'org_admin reads org_main and stale moved-app/channel bindings'
     );
 
 SELECT
@@ -641,7 +623,8 @@ SELECT
         pg_temp.r6_rb_labels('app_admin'),
         ARRAY[
             'r6:app_admin_m1', 'r6:app_reader_m1', 'r6:ch_admin_m1a',
-            'r6:ch_reader_m1a', 'r6:key_app_m1', 'r6:stale_moved_m1'
+            'r6:ch_reader_m1a', 'r6:key_app_m1', 'r6:stale_moved_ch_m1a',
+            'r6:stale_moved_m1'
         ],
         'app_admin reads app and channel bindings for its app'
     );
@@ -936,231 +919,36 @@ SELECT
         'expired API key gets empty scopes'
     );
 
--- =============================================================================
--- 5. force_valid_owner_org_* trigger split, behavior, transfer_app, & no-op
--- =============================================================================
-
 SELECT
     is(
-        (
-            SELECT count(*)::int
-            FROM pg_catalog.pg_trigger AS t
-            INNER JOIN pg_catalog.pg_class AS c ON t.tgrelid = c.oid
-            INNER JOIN pg_catalog.pg_namespace AS n ON c.relnamespace = n.oid
-            WHERE
-                n.nspname = 'public'
-                AND NOT t.tgisinternal
-                AND c.relname IN (
-                    'app_versions', 'app_versions_meta',
-                    'channel_devices', 'channels'
-                )
-                AND (
-                    (
-                        t.tgname = 'force_valid_owner_org_' || c.relname
-                        AND pg_catalog.pg_get_triggerdef(t.oid)
-                        LIKE '%BEFORE INSERT ON%'
-                    )
-                    OR (
-                        t.tgname
-                        = 'force_valid_owner_org_' || c.relname || '_on_update'
-                        AND pg_catalog.pg_get_triggerdef(t.oid)
-                        LIKE '%BEFORE UPDATE ON%'
-                        AND pg_catalog.pg_get_triggerdef(t.oid)
-                        LIKE '%WHEN (%'
-                    )
-                )
-        ),
-        8,
-        'all four force_valid_owner_org_* triggers are split and guarded'
-    );
-
-DO $$
-BEGIN
-  INSERT INTO public.apps (app_id, owner_org, name, icon_url, user_id)
-  VALUES (
-    'com.r6parity.trg', pg_temp.r6_id('org_main'),
-    'Trg App', '', pg_temp.r6_id('org_admin')
-  );
-
-  INSERT INTO public.channels (
-    name, app_id, owner_org, created_by, public, ios, android, electron
-  ) VALUES (
-    'r6-trg-ch', 'com.r6parity.trg', pg_temp.r6_id('org_other'),
-    pg_temp.r6_id('org_admin'), false, true, true, true
-  );
-
-  INSERT INTO public.app_versions (app_id, owner_org, name, manifest_count)
-  VALUES ('com.r6parity.trg', pg_temp.r6_id('org_other'), '1.0.0', 3);
-
-  INSERT INTO public.app_versions_meta (id, app_id, owner_org, checksum, size)
-  SELECT id, 'com.r6parity.trg', pg_temp.r6_id('org_other'), 'abc123', 123
-  FROM public.app_versions
-  WHERE app_id = 'com.r6parity.trg' AND name = '1.0.0';
-
-  INSERT INTO public.channel_devices (channel_id, app_id, owner_org, device_id)
-  SELECT id, 'com.r6parity.trg', pg_temp.r6_id('org_other'), 'r6-dev-1'
-  FROM public.channels
-  WHERE app_id = 'com.r6parity.trg' AND name = 'r6-trg-ch';
-END;
-$$;
-
-SELECT
-    is(
-        (
-            SELECT owner_org
-            FROM public.channels
-            WHERE app_id = 'com.r6parity.trg' AND name = 'r6-trg-ch'
-        ),
-        pg_temp.r6_id('org_main'),
-        'BEFORE INSERT force_valid_owner_org_channels sets owner_org'
+        pg_temp.r6_cd_channel_names(NULL, '  r6-key-org-admin  '),
+        ARRAY['r6-m1-a', 'r6-m1-b'],
+        'padded org API key trims consistently and applies deny override'
     );
 
 SELECT
     is(
-        (
-            SELECT owner_org
-            FROM public.app_versions
-            WHERE app_id = 'com.r6parity.trg' AND name = '1.0.0'
-        ),
-        pg_temp.r6_id('org_main'),
-        'BEFORE INSERT force_valid_owner_org_app_versions sets owner_org'
+        pg_temp.r6_cd_channel_names(NULL, '  r6-key-app-admin  '),
+        ARRAY['r6-m1-a', 'r6-m1-b', 'r6-m2-a'],
+        'padded app API key trims consistently and applies allow override'
     );
 
 SELECT
     is(
-        (
-            SELECT owner_org
-            FROM public.app_versions_meta
-            WHERE app_id = 'com.r6parity.trg'
-            ORDER BY id
-            LIMIT 1
-        ),
-        pg_temp.r6_id('org_main'),
-        'BEFORE INSERT force_valid_owner_org_app_versions_meta sets owner_org'
+        pg_temp.r6_cd_channel_names(NULL, '  r6-key-ch-admin  '),
+        ARRAY['r6-m2-a'],
+        'whitespace-padded direct channel API key trims consistently'
     );
 
 SELECT
     is(
-        (
-            SELECT owner_org
-            FROM public.channel_devices
-            WHERE app_id = 'com.r6parity.trg' AND device_id = 'r6-dev-1'
-        ),
-        pg_temp.r6_id('org_main'),
-        'BEFORE INSERT force_valid_owner_org_channel_devices sets owner_org'
-    );
-
-SELECT
-    throws_ok(
-        $$UPDATE public.channel_devices
-          SET app_id = 'com.r6parity.m1'
-          WHERE app_id = 'com.r6parity.trg' AND device_id = 'r6-dev-1'$$,
-        'P0001',
-        'changing the app_id is not allowed',
-        'guarded BEFORE UPDATE still rejects app_id change'
-    );
-
-UPDATE public.channel_devices
-SET owner_org = pg_temp.r6_id('org_other')
-WHERE app_id = 'com.r6parity.trg' AND device_id = 'r6-dev-1';
-
-SELECT
-    is(
-        (
-            SELECT owner_org
-            FROM public.channel_devices
-            WHERE app_id = 'com.r6parity.trg' AND device_id = 'r6-dev-1'
-        ),
-        pg_temp.r6_id('org_main'),
-        'guarded BEFORE UPDATE snaps spoofed owner_org back to apps.owner_org'
-    );
-
-SELECT
-    ok(
-        NOT (
-            'force_valid_owner_org_channel_devices_on_update' = any(
-                pg_temp.r6_explain_triggers(
-                    $$UPDATE public.channel_devices
-                      SET updated_at = now() + interval '1 second'
-                      WHERE app_id = 'com.r6parity.trg'
-                        AND device_id = 'r6-dev-1'$$
-                )
-            )
-        ),
-        'unchanged-owner channel_devices UPDATE skips owner_org trigger'
-    );
-
-SELECT
-    ok(
-        NOT (
-            'force_valid_owner_org_app_versions_on_update' = any(
-                pg_temp.r6_explain_triggers(
-                    $$UPDATE public.app_versions
-                      SET manifest_count = 4
-                      WHERE app_id = 'com.r6parity.trg' AND name = '1.0.0'$$
-                )
-            )
-        ),
-        'unchanged-owner app_versions UPDATE skips owner_org trigger'
-    );
-
-DO $$
-BEGIN
-  INSERT INTO public.role_bindings (
-    principal_type, principal_id, role_id, scope_type, org_id, granted_by
-  )
-  SELECT
-    'user', pg_temp.r6_id('org_admin'), r.id, 'org',
-    pg_temp.r6_id('org_other'), pg_temp.r6_id('org_admin')
-  FROM public.roles AS r
-  WHERE r.name = 'org_super_admin';
-
-  PERFORM pg_catalog.set_config('request.headers', '{}', true);
-  PERFORM pg_catalog.set_config(
-    'request.jwt.claims',
-    pg_catalog.json_build_object(
-      'sub', pg_temp.r6_id('org_admin'), 'role', 'authenticated'
-    )::text,
-    true
-  );
-  PERFORM public.transfer_app('com.r6parity.trg', pg_temp.r6_id('org_other'));
-END;
-$$;
-
-SELECT
-    ok(
-        (
-            SELECT owner_org
-            FROM public.apps
-            WHERE app_id = 'com.r6parity.trg'
-        ) = pg_temp.r6_id('org_other')
-        AND (
-            SELECT owner_org
-            FROM public.channels
-            WHERE app_id = 'com.r6parity.trg' AND name = 'r6-trg-ch'
-        ) = pg_temp.r6_id('org_other')
-        AND (
-            SELECT owner_org
-            FROM public.app_versions
-            WHERE app_id = 'com.r6parity.trg' AND name = '1.0.0'
-        ) = pg_temp.r6_id('org_other')
-        AND (
-            SELECT owner_org
-            FROM public.app_versions_meta
-            WHERE app_id = 'com.r6parity.trg'
-            ORDER BY id
-            LIMIT 1
-        ) = pg_temp.r6_id('org_other')
-        AND (
-            SELECT owner_org
-            FROM public.channel_devices
-            WHERE app_id = 'com.r6parity.trg' AND device_id = 'r6-dev-1'
-        ) = pg_temp.r6_id('org_other'),
-        'transfer_app propagates new owner_org to all child tables'
+        pg_temp.r6_cd_channel_names(NULL, '  r6-key-no-bind  '),
+        '{}'::text[],
+        'whitespace-padded no-org-binding API key still rejects allow override'
     );
 
 -- =============================================================================
--- 6. aggregate_build_log_to_daily_trigger split, behavior, & no-op skip
+-- 5. aggregate_build_log_to_daily_trigger split, behavior, & no-op skip
 -- =============================================================================
 
 SELECT
@@ -1198,13 +986,13 @@ INSERT INTO public.build_logs (
     org_id, user_id, build_id, platform, billable_seconds,
     build_time_unit, app_id, created_at
 ) VALUES (
-    pg_temp.r6_id('org_other'),
+    pg_temp.r6_id('org_main'),
     pg_temp.r6_id('org_admin'),
     'r6-build-1',
     'ios',
     120,
     120,
-    'com.r6parity.trg',
+    'com.r6parity.m1',
     '2026-12-29 10:00:00+00'::timestamptz
 );
 
@@ -1213,7 +1001,7 @@ SELECT
         (
             SELECT build_time_unit
             FROM public.daily_build_time
-            WHERE app_id = 'com.r6parity.trg' AND date = '2026-12-29'::date
+            WHERE app_id = 'com.r6parity.m1' AND date = '2026-12-29'::date
         ),
         120::bigint,
         'INSERT on build_logs aggregates into daily_build_time'
@@ -1243,7 +1031,7 @@ SELECT
         (
             SELECT build_time_unit
             FROM public.daily_build_time
-            WHERE app_id = 'com.r6parity.trg' AND date = '2026-12-29'::date
+            WHERE app_id = 'com.r6parity.m1' AND date = '2026-12-29'::date
         ),
         300::bigint,
         'UPDATE changing billable_seconds adjusts daily_build_time'
@@ -1258,12 +1046,12 @@ SELECT
         (
             SELECT build_time_unit
             FROM public.daily_build_time
-            WHERE app_id = 'com.r6parity.trg' AND date = '2026-12-29'::date
+            WHERE app_id = 'com.r6parity.m1' AND date = '2026-12-29'::date
         ) = 0
         AND (
             SELECT build_time_unit
             FROM public.daily_build_time
-            WHERE app_id = 'com.r6parity.trg' AND date = '2026-12-30'::date
+            WHERE app_id = 'com.r6parity.m1' AND date = '2026-12-30'::date
         ) = 300,
         'UPDATE changing created_at UTC date moves daily_build_time bucket'
     );
@@ -1276,7 +1064,7 @@ SELECT
         (
             SELECT build_time_unit
             FROM public.daily_build_time
-            WHERE app_id = 'com.r6parity.trg' AND date = '2026-12-30'::date
+            WHERE app_id = 'com.r6parity.m1' AND date = '2026-12-30'::date
         ),
         0::bigint,
         'DELETE on build_logs subtracts from daily_build_time'

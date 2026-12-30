@@ -1,6 +1,7 @@
 -- Replace per-org/per-app RBAC permission loops in the remaining RLS helpers
 -- with single set-based recursive role_hierarchy + role_permissions CTEs, and
--- split hot row triggers so unchanged updates skip trigger execution entirely.
+-- split aggregate_build_log_to_daily_trigger so unchanged updates skip trigger
+-- execution entirely.
 
 -- =============================================================================
 -- 1. public.role_bindings_readable_ids() — set-based RBAC evaluation
@@ -273,26 +274,34 @@ BEGIN
     WHERE rb.org_id = ANY(v_admin_orgs);
 
     -- Preserve visibility of stale cross-org app/channel bindings left on moved
-    -- apps now owned by admin_manager_orgs without re-scanning in-org rows or
-    -- expanding every channel of the org.
+    -- apps now owned by admin_manager_orgs without re-scanning in-org rows.
+    -- Match stale channel bindings via channels.rbac_id directly (independent
+    -- of rb.app_id) to preserve exact parity with the base manager_channels rule.
     IF pg_catalog.cardinality(v_admin_manager_orgs) > 0 THEN
-      SELECT v_result || COALESCE(pg_catalog.array_agg(rb.id), '{}'::uuid[])
+      SELECT v_result || COALESCE(pg_catalog.array_agg(vb.id), '{}'::uuid[])
       INTO v_result
-      FROM public.apps AS a
-      INNER JOIN public.role_bindings AS rb
-        ON rb.app_id = a.id
-        AND rb.scope_type IN (public.rbac_scope_app(), public.rbac_scope_channel())
-        AND rb.org_id <> ALL(v_admin_orgs)
-      WHERE a.owner_org = ANY(v_admin_manager_orgs)
-        AND (
-          rb.scope_type = public.rbac_scope_app()
-          OR EXISTS (
-            SELECT 1
-            FROM public.channels AS c
-            WHERE c.rbac_id = rb.channel_id
-              AND c.app_id = a.app_id
-          )
-        );
+      FROM (
+        SELECT rb.id
+        FROM public.apps AS a
+        INNER JOIN public.role_bindings AS rb
+          ON rb.scope_type = public.rbac_scope_app()
+          AND rb.app_id = a.id
+          AND rb.org_id <> ALL(v_admin_orgs)
+        WHERE a.owner_org = ANY(v_admin_manager_orgs)
+
+        UNION ALL
+
+        SELECT rb.id
+        FROM public.apps AS a
+        INNER JOIN public.channels AS c
+          ON c.app_id = a.app_id
+          AND c.rbac_id IS NOT NULL
+        INNER JOIN public.role_bindings AS rb
+          ON rb.scope_type = public.rbac_scope_channel()
+          AND rb.channel_id = c.rbac_id
+          AND rb.org_id <> ALL(v_admin_orgs)
+        WHERE a.owner_org = ANY(v_admin_manager_orgs)
+      ) AS vb;
     END IF;
   END IF;
 
@@ -378,6 +387,7 @@ DECLARE
   v_scopes text[] := '{}'::text[];
 BEGIN
   SELECT auth.uid() INTO v_user_id;
+  -- Trim the API key header once across org, app, channel, and override paths.
   v_api_key_text := NULLIF(pg_catalog.btrim(public.get_apikey_header()), '');
 
   IF v_user_id IS NOT NULL THEN
@@ -760,8 +770,8 @@ COMMENT ON FUNCTION public.channel_forced_devices_manageable_scopes() IS
 'Set-based candidate evaluator for channel_devices write RLS.';
 
 -- =============================================================================
--- 3. Split force_valid_owner_org_* and aggregate_build_log_to_daily_trigger
---    so unchanged updates never invoke the trigger functions.
+-- 3. Split aggregate_build_log_to_daily_trigger so non-billable / same-UTC-date
+--    updates never invoke the trigger function.
 -- =============================================================================
 
 DO $$
@@ -769,66 +779,6 @@ DECLARE
   v_prev_lock_timeout text := pg_catalog.current_setting('lock_timeout');
 BEGIN
   SET LOCAL lock_timeout = '5s';
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_app_versions
-    BEFORE INSERT ON public.app_versions
-    FOR EACH ROW
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_app_versions_on_update
-    BEFORE UPDATE ON public.app_versions
-    FOR EACH ROW
-    WHEN (
-      OLD.app_id IS DISTINCT FROM NEW.app_id
-      OR OLD.owner_org IS DISTINCT FROM NEW.owner_org
-      OR NEW.owner_org IS NULL
-    )
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_app_versions_meta
-    BEFORE INSERT ON public.app_versions_meta
-    FOR EACH ROW
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_app_versions_meta_on_update
-    BEFORE UPDATE ON public.app_versions_meta
-    FOR EACH ROW
-    WHEN (
-      OLD.app_id IS DISTINCT FROM NEW.app_id
-      OR OLD.owner_org IS DISTINCT FROM NEW.owner_org
-      OR NEW.owner_org IS NULL
-    )
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_channel_devices
-    BEFORE INSERT ON public.channel_devices
-    FOR EACH ROW
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_channel_devices_on_update
-    BEFORE UPDATE ON public.channel_devices
-    FOR EACH ROW
-    WHEN (
-      OLD.app_id IS DISTINCT FROM NEW.app_id
-      OR OLD.owner_org IS DISTINCT FROM NEW.owner_org
-      OR NEW.owner_org IS NULL
-    )
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_channels
-    BEFORE INSERT ON public.channels
-    FOR EACH ROW
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
-
-  CREATE OR REPLACE TRIGGER force_valid_owner_org_channels_on_update
-    BEFORE UPDATE ON public.channels
-    FOR EACH ROW
-    WHEN (
-      OLD.app_id IS DISTINCT FROM NEW.app_id
-      OR OLD.owner_org IS DISTINCT FROM NEW.owner_org
-      OR NEW.owner_org IS NULL
-    )
-    EXECUTE FUNCTION public.auto_owner_org_by_app_id();
 
   CREATE OR REPLACE TRIGGER aggregate_build_log_to_daily_trigger
     AFTER INSERT OR DELETE ON public.build_logs
