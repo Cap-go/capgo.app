@@ -1,4 +1,4 @@
-import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router'
+import type { NavigationGuardNext, RouteLocation, RouteLocationNormalized } from 'vue-router'
 import type { ConsoleClient, User } from '~/services/consoleClient'
 import type { UserModule } from '~/types'
 import { ADMIN_DASHBOARD_URL } from '~/constants/adminDashboard'
@@ -229,7 +229,7 @@ function getPostRestorePath(to: RouteLocationNormalized) {
 // runs again for the same navigation and must not read the list twice. Only the very next run can
 // use it, for the same navigation and session: anything else reads the list again, so a new
 // organization or invitation still shows at once.
-let emptyOrganizationsRead: { navigation: RouteLocationNormalized, authGeneration: number } | undefined
+let emptyOrganizationsRead: { navigation: RouteLocation, authGeneration: number } | undefined
 
 async function guard(
   next: NavigationGuardNext,
