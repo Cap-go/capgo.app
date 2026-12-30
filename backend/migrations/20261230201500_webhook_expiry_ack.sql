@@ -52,8 +52,9 @@ BEGIN
               -- lease can be recovered by redelivery of an earlier attempt.
               AND delivery.attempt_count < LEAST(COALESCE(NULLIF(delivery.max_attempts, 0), 5), 5)
               AND CASE
-                WHEN sibling.message #>> '{payload,for_attempt}' IS NULL THEN
-                  delivery.completed_at IS NULL OR sibling.enqueued_at >= delivery.completed_at
+                -- A queued untagged source can claim any due attempt, even if
+                -- it is too old to settle that attempt on its own archival.
+                WHEN sibling.message #>> '{payload,for_attempt}' IS NULL THEN true
                 WHEN pg_catalog.pg_input_is_valid(sibling.message #>> '{payload,for_attempt}', 'integer') THEN
                   (sibling.message #>> '{payload,for_attempt}')::integer = delivery.attempt_count + 1
                   OR (delivery.completed_at IS NULL AND delivery.attempt_count > 0

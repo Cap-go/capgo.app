@@ -67,6 +67,7 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
   it.each([
     { reads: 0, prior: 1, tag: 2, completed: true },
     { reads: 5, prior: 1, tag: 2, completed: true },
+    { reads: 1, prior: 1, tag: undefined, completed: true },
     { reads: 0, prior: 2, tag: 2, completed: false },
     { reads: 1, prior: 2, tag: 1, completed: false },
   ])('preserves a recoverable source with tag $tag after $prior attempts (read count $reads)', async ({ reads, prior, tag, completed }) => {
@@ -75,13 +76,14 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
       (id, webhook_id, status, attempt_count, completed_at, next_retry_at)
       VALUES ($1, $2, 'pending', $3, CASE WHEN $4 THEN now() - interval '1 minute' END, $5)`, [deliveryId, webhookId, prior, completed, deadline])
     const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com', for_attempt: tag }
+    const source = JSON.stringify({ function_name: 'webhook_delivery', payload: { ...payload, for_attempt: tag ?? prior + 1 } })
     const message = JSON.stringify({ function_name: 'webhook_delivery', payload })
     const { rows } = await db.query<{ msg_id: bigint }>(`INSERT INTO pgmq.q_webhook_delivery (message, read_ct, headers)
       SELECT $1::jsonb, 6, jsonb_build_object('webhook_claim_attempt', attempt_count, 'webhook_claim_deadline', next_retry_at::text)
-      FROM public.webhook_deliveries RETURNING msg_id`, [message])
-    const sibling = await db.query<{ msg_id: bigint }>('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, $2) RETURNING msg_id', [message, reads])
+      FROM public.webhook_deliveries RETURNING msg_id`, [source])
+    const sibling = await db.query<{ msg_id: bigint }>("INSERT INTO pgmq.q_webhook_delivery (message, read_ct, enqueued_at) VALUES ($1, $2, now() - interval '1 hour') RETURNING msg_id", [message, reads])
     await db.query('DELETE FROM pgmq.q_webhook_delivery WHERE msg_id = $1', [rows[0].msg_id])
-    const claimed = await db.query(claimSql, [deliveryId, tag, String(sibling.rows[0].msg_id)])
+    const claimed = await db.query(claimSql, [deliveryId, tag ?? null, String(sibling.rows[0].msg_id)])
     expect(claimed.rows).toMatchObject([{ attempt_count: prior + 1 }])
     await db.exec('DELETE FROM pgmq.q_webhook_delivery')
   })
