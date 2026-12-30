@@ -517,7 +517,7 @@ function shouldSendAppTooLargeEvent(options: OptionsUpload): boolean {
 
 async function prepareBundleFile(path: string, options: OptionsUpload, apikey: string, orgId: string, appid: string, maxUploadLength: number, alertUploadSize: number, publicKeyFromConfig?: string) {
   // The encryption method is reported on `App Uploaded` instead of its own event.
-  const { zipped, ivSessionKey, sessionKey, checksum, encryptionMethod, finalKeyData, keyId } = await prepareBundleArtifact(path, options, publicKeyFromConfig)
+  const { zipped, ivSessionKey, sessionKey, checksum, encryptionMethod, finalKeyData, keyId } = await prepareBundleArtifact(path, options, publicKeyFromConfig, { maxUploadLength })
   const mbSize = Math.floor((zipped?.byteLength ?? 0) / 1024 / 1024)
   const mbSizeMax = Math.floor(maxUploadLength / 1024 / 1024)
   if (zipped?.byteLength > maxUploadLength) {

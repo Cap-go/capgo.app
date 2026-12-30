@@ -27,7 +27,6 @@ const ZIP64_LOCATOR_SIZE = 20
 
 const ZIP_METHOD_STORED = 0
 const ZIP_METHOD_DEFLATED = 8
-const MIN_VIDEO_PROBE_SIZE = 4 * 1024 * 1024
 const ZIP_FLAG_UTF8 = 0x0800
 const ZIP_VERSION_STORED = 10
 const ZIP_VERSION_DEFLATED = 20
@@ -35,6 +34,11 @@ const ZIP_VERSION_ZIP64 = 45
 
 const UINT16_MAX = 0xFFFF
 const UINT32_MAX = 0xFFFFFFFF
+
+const MIN_VIDEO_PROBE_SIZE = 4 * 1024 * 1024
+// Bound both the amount of video we speculate on per archive and the
+// sampling work per file. Larger bundles keep the original DEFLATE path.
+const MAX_VIDEO_STORE_ARCHIVE_SIZE = 64 * 1024 * 1024
 
 const DEFAULT_MADE_BY = (osPlatform() === 'win32' ? 0x0A00 : 0x0300) | 20
 
@@ -123,6 +127,8 @@ export interface ParallelZipOptions {
   concurrency?: number
   /** Sort entries lexicographically by normalized POSIX name before writing (default: true). */
   sort?: boolean
+  /** Fall back to DEFLATE if storing videos would exceed this ZIP size. */
+  videoStoreLimit?: number
 }
 
 interface PreparedZipEntry {
@@ -153,7 +159,7 @@ function computeExternalAttr(entry: ParallelZipEntryInput, isDirectory: boolean)
 // Only the web folder walker opts in. Native build archives and delta packs
 // keep their existing compression choices, even for the same file names.
 async function shouldStoreVideo(name: string, data: Buffer): Promise<boolean> {
-  if (data.length < MIN_VIDEO_PROBE_SIZE)
+  if (data.length < MIN_VIDEO_PROBE_SIZE || data.length > MAX_VIDEO_STORE_ARCHIVE_SIZE)
     return false
   const isMp4 = /\.mp4$/i.test(name) && data.toString('latin1', 4, 8) === 'ftyp'
   const isWebm = /\.webm$/i.test(name) && data.readUInt32BE(0) === 0x1A45DFA3
@@ -168,14 +174,19 @@ async function shouldStoreVideo(name: string, data: Buffer): Promise<boolean> {
   if (edgeSavings > Math.min(8192, data.length / 1000))
     return false
 
-  // Require no net savings across the interior sample. Spread the probe
-  // across the file so a single high-entropy frame cannot decide the method.
+  // Wide windows catch local repetition. Also sample 256 bytes after every
+  // 32 KiB gap so long runs of padding cannot hide between distant windows.
   const windowSize = 8 * 1024
-  const windowCount = 31
+  const windowCount = 15
   const windows = Array.from({ length: windowCount }, (_, i) => {
     const start = Math.floor((data.length - windowSize) * (i + 1) / (windowCount + 1))
     return data.subarray(start, start + windowSize)
   })
+  const sliceSize = 256
+  const stride = 32 * 1024 + sliceSize
+  for (let start = edgeSize; start < data.length - edgeSize; start += stride)
+    windows.push(data.subarray(start, start + sliceSize))
+
   const sample = Buffer.concat(windows)
   return (await deflateRawAsync(sample)).length >= sample.length
 }
@@ -279,6 +290,13 @@ export async function buildZipBufferParallel(
     }
   })
 
+  const storedVideos = prepared.filter((item, index) =>
+    item.method === ZIP_METHOD_STORED && normalizedInputs[index]!.entry.store === 'probe-video' && item.uncompressedSize > 0)
+  const limit = Math.min(options.videoStoreLimit ?? Infinity, MAX_VIDEO_STORE_ARCHIVE_SIZE)
+  return assembleZip(prepared, storedVideos, limit, concurrency)
+}
+
+async function assembleZip(prepared: PreparedZipEntry[], storedVideos: PreparedZipEntry[], limit: number, concurrency: number): Promise<Buffer> {
   // Pass 1: compute exact offsets and total output size so we allocate once.
   const localOffsets = new Array<number>(prepared.length)
   const localExtraSizes = new Array<number>(prepared.length)
@@ -313,6 +331,18 @@ export async function buildZipBufferParallel(
     + centralDirSize
     + (needsZip64Eocd ? ZIP64_EOCD_SIZE + ZIP64_LOCATOR_SIZE : 0)
     + EOCD_SIZE
+
+  // Use the exact size including paths, directories and ZIP64 headers.
+  // Reuse the bytes already read and recompute offsets once before allocation.
+  if (storedVideos.length && totalSize > limit) {
+    await runWorkerPool(storedVideos.length, concurrency, async (index) => {
+      const item = storedVideos[index]!
+      item.compressedData = await deflateRawAsync(item.compressedData)
+      item.compressedSize = item.compressedData.length
+      item.method = ZIP_METHOD_DEFLATED
+    })
+    return assembleZip(prepared, [], limit, concurrency)
+  }
 
   const out = Buffer.allocUnsafe(totalSize)
   const outView = new DataView(out.buffer, out.byteOffset, out.byteLength)

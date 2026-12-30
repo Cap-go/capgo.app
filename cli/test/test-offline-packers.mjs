@@ -3,7 +3,7 @@
 // They must produce the same artifacts as `bundle upload` / `build request`
 // without an API key and without any network call.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -29,6 +29,8 @@ const { runWithUploadReporter } = await import('../src/bundle/reporter.ts')
 const { zipBuildInternal } = await import('../src/build/zip-command.ts')
 const { zipDirectory } = await import('../src/build/request.ts')
 const { applyCommandAnalyticsOptOut } = await import('../src/analytics/opt-out.ts')
+
+const quiet = { info() {}, warn() {}, error() {}, success() {}, intro() {}, outro() {}, spinner: () => ({ start() {}, message() {}, stop() {}, error() {} }) }
 
 async function t(name, fn) {
   try {
@@ -135,11 +137,38 @@ await t('bundle zip --for-upload matches the bundle upload artifact (v2 encrypti
       assert.equal(decryptChecksumV3(result.checksum, keys.publicKey), await getChecksum(plain, 'sha256'))
 
       // Same helper the online upload calls, same inputs: same algorithm and key id.
-      const quiet = { info() {}, warn() {}, error() {}, success() {}, intro() {}, outro() {}, spinner: () => ({ start() {}, message() {}, stop() {}, error() {} }) }
       const reference = await runWithUploadReporter(quiet, () => prepareBundleArtifact('dist', { apikey: '', key: true }, keys.publicKey))
       assert.equal(reference.checksumAlgorithm, result.checksum_algorithm)
       assert.equal(reference.keyId, result.key_id)
       assert.equal(reference.encryptionMethod, 'v2')
+    })
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await t('a server limit below the padded STORE size restores DEFLATE before signing', async () => {
+  const { root, keys } = makeWebProject({ withKey: true })
+  try {
+    await inDir(root, async () => {
+      const video = randomBytes(4 * 1024 * 1024)
+      video.write('ftypisom', 4)
+      video.fill(0, 32, 3 * 1024)
+      writeFile('dist/intro.mp4', video)
+      const prepare = hooks => runWithUploadReporter(quiet, () => prepareBundleArtifact('dist', { key: true }, keys.publicKey, hooks))
+      const stored = await prepare()
+      const original = decryptSource(stored.zipped, stored.ivSessionKey, keys.publicKey)
+      assert.equal(new AdmZip(original).getEntry('intro.mp4').header.method, 0)
+      const maxUploadLength = stored.zipped.length - 1
+      assert.ok(original.length <= maxUploadLength)
+      const packed = await prepare({ maxUploadLength })
+      assert.ok(packed.zipped.length <= maxUploadLength)
+      const plain = decryptSource(packed.zipped, packed.ivSessionKey, keys.publicKey)
+      assert.equal(decryptChecksumV3(packed.checksum, keys.publicKey), sha256(plain))
+      const entry = new AdmZip(plain).getEntry('intro.mp4')
+      assert.equal(entry.header.method, 8)
+      assert.ok(entry.getData().equals(video))
     })
   }
   finally {

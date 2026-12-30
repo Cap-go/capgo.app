@@ -95,6 +95,8 @@ describe('async parallel zip compression', () => {
         ['padding.webm', Buffer.from(webm).fill(0, webm.length - 6 * 1024)],
         ['light.mp4', lightlyCompressible],
         ['mixed.mp4', Buffer.from(mp4).fill(0, mp4.length / 4, mp4.length / 2)],
+        // Between two of the original 31 probe windows, with random edges.
+        ['gap.mp4', Buffer.from(mp4).fill(0, 2056 * 1024, 2168 * 1024)],
       ])
       for (const [name, data] of files)
         await writeFile(join(root, name), data)
@@ -117,6 +119,27 @@ describe('async parallel zip compression', () => {
     finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('counts ZIP metadata against the video budget and preserves explicit STORE entries', async () => {
+    const data = randomBytes(4 * 1024 * 1024)
+    data.write('ftypisom', 4)
+    data.fill(0, 32, 3 * 1024)
+    const entries = [
+      { name: 'assets/intro.mp4', data, store: 'probe-video' as const },
+      { name: 'files/0', data: Buffer.from('keep stored'), store: true },
+    ]
+    const stored = await buildZipBufferParallel(entries)
+    expect(new AdmZip(stored).getEntry('assets/intro.mp4')!.header.method).toBe(0)
+    const exact = await buildZipBufferParallel(entries, { videoStoreLimit: stored.length })
+    expect(exact.length).toBe(stored.length)
+    const smaller = await buildZipBufferParallel(entries, { videoStoreLimit: stored.length - 1 })
+    expect(smaller.length).toBeLessThan(stored.length)
+    const parsed = new AdmZip(smaller)
+    expect(parsed.getEntry('assets/intro.mp4')!.header.method).toBe(8)
+    expect(parsed.getEntry('assets/intro.mp4')!.getData().equals(data)).toBe(true)
+    expect(parsed.getEntry('files/0')!.header.method).toBe(0)
+    expect(parsed.getEntry('files/0')!.getData().toString()).toBe('keep stored')
   })
 
   it('normalizes Windows separators and supports STORE mode and custom POSIX attributes', async () => {
