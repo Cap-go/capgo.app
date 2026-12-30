@@ -49,6 +49,7 @@ vi.mock('../cli/src/api/app', async importOriginal => ({
 vi.mock('../cli/src/api/update', async importOriginal => ({
   ...await importOriginal<typeof import('../cli/src/api/update')>(),
   checkAlerts: async () => {},
+  startUpdateCheck: () => ({ report: () => {}, stop: () => {} }),
 }))
 
 vi.mock('../cli/src/analytics/track', async importOriginal => ({
