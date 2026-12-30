@@ -843,4 +843,76 @@ describe('plugin_state_sync fullSync cleanup paging', () => {
     expect(storage.pointers.put).toHaveBeenCalledTimes(2001)
     expect(storage.publishedValue(await pluginStateAppKey(appId))).toMatchObject({ exists: false })
   })
+
+  it('skips tiny existing-app cleanup tail pages below CLEANUP_MIN_RESERVATION', async () => {
+    const appId = 'com.example.existing-no-tail-pages'
+    const storage = publicationProviders()
+    for (let i = 0; i < 3000; i++)
+      seedPointer(storage, await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`))
+
+    provider.owner.mockResolvedValue({ owner_org: fixtureOrg })
+    let pendingCursor: string | undefined = JSON.stringify({ p: 'clean_versions', cursor: null })
+    let generation = 1
+    let invocations = 0
+    let knownVersionQueries = 0
+
+    provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+      if (statement.sql.includes('claim_serving_policy_sync_source'))
+        return { rows: [] }
+      if (statement.sql.includes('plugin_state_sync_enabled'))
+        return { rows: [{ enabled: true }] }
+      if (statement.sql.includes('claim_plugin_state_sync(')) {
+        if (pendingCursor === undefined)
+          return { rows: [{ result: { status: 'empty' } }] }
+        const ref = pendingCursor
+        generation++
+        return { rows: [{ result: {
+          status: 'ok',
+          lease_token: `existing-tail-lease-${generation}`,
+          generation: String(generation),
+          has_more: false,
+          apps: [{ app_id: appId, jobs: [{ kind: 'full', ref }], attempts: 1, required_commit_at: barrier }],
+        } }] }
+      }
+      if (statement.sql.includes('claim_plugin_state_gc'))
+        return { rows: [{ result: null }] }
+      if (statement.sql.includes('SELECT 1 AS found'))
+        return { rows: [{ found: 1 }] }
+      if (statement.sql.includes('av.name = ANY')) {
+        knownVersionQueries++
+        return { rows: [] }
+      }
+      if (statement.sql.includes('FROM public.orgs'))
+        return { rows: [{ customer_id: null, has_credits: true }] }
+      if (statement.sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+        const done = argument(statement, 'p_full_done') as string[]
+        if (done.includes(appId)) {
+          pendingCursor = undefined
+        }
+        else {
+          const continuations = JSON.parse(String(argument(statement, 'p_continuations'))) as Record<string, string>
+          pendingCursor = continuations[appId]
+        }
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected SQL: ${statement.sql}`)
+    })
+
+    while (pendingCursor !== undefined && invocations < 10) {
+      invocations++
+      const opsBefore = totalProviderOps(storage)
+      const drain = await runDrain(storage)
+      expect(drain.failed).toBe(0)
+      expect(totalProviderOps(storage) - opsBefore).toBeLessThanOrEqual(800)
+    }
+
+    expect(pendingCursor).toBeUndefined()
+    expect(invocations).toBe(4)
+    // One known-version query per invocation (4 total) instead of issuing a second
+    // 1,000-key list + known-version query on the ~6 ops refunded after each subpage.
+    expect(knownVersionQueries).toBe(4)
+    expect(storage.publishedValue(await pluginStateAppKey(appId))).toMatchObject({ exists: true })
+  })
 })
