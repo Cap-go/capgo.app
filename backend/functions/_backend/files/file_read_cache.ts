@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
+import { canonicalCacheHostname } from '../plugin_runtime/utils/cache.ts'
 import { quickError } from '../plugin_runtime/utils/hono.ts'
 import { requestServingPolicy } from '../plugin_runtime/utils/servingPolicyAdmission.ts'
 import { servingRegionReaderEpoch } from '../plugin_runtime/utils/servingRegionRollout.js'
@@ -13,7 +14,7 @@ export const FILE_READ_TRACKING_QUERY_PARAMS = ['device_id', 'sg'] as const
 export const DELETED_FILE_CACHE_HEADER = 'x-capgo-file-deleted'
 const DELETED_FILE_MARKER_ORIGIN = 'https://capgo-files-cache.internal'
 const FILE_READ_CACHE_NAME = 'capgo-file-read-cache'
-const FILE_READ_CACHE_ORIGINS = ['https://api.capgo.app'] as const
+const FILE_READ_CACHE_ORIGINS = ['https://plugin.eu.capgo.app', 'https://files.capgo.app'] as const
 const FILE_READ_PATH_PREFIXES = [
   '/files/read/attachments/',
   '/private/files/read/attachments/',
@@ -22,11 +23,6 @@ const FILE_READ_PATH_PREFIXES = [
 
 /** Fail-open quickly on database blips; full zip download must not wait on 10s pool connect. */
 const DELETED_LOOKUP_TIMEOUT_MS = 2000
-const DELETED_LOOKUP_STATEMENT_TIMEOUT = `${DELETED_LOOKUP_TIMEOUT_MS}ms`
-// Open the transaction and bound it in one round trip. If the deadline abandons
-// the lookup after BEGIN (the request can end before COMMIT runs), PostgreSQL
-// ends the idle transaction instead of pinning the Hyperdrive origin connection.
-const DELETED_LOOKUP_BEGIN = `BEGIN READ ONLY; SET LOCAL statement_timeout = '${DELETED_LOOKUP_STATEMENT_TIMEOUT}'; SET LOCAL idle_in_transaction_session_timeout = '${DELETED_LOOKUP_STATEMENT_TIMEOUT}'`
 const DELETED_LOOKUP_TIMEOUT_ERROR = 'deleted lookup timeout'
 
 export function isVersionDeleted(row: { deleted?: boolean | null, deleted_at?: string | Date | null } | null | undefined): boolean {
@@ -47,12 +43,16 @@ export function getAttachmentFileIdFromReadPath(pathname: string): string | null
 
 export function buildFileReadCacheRequest(request: Request): Request {
   const cacheUrl = new URL(request.url)
+  cacheUrl.hostname = canonicalCacheHostname(cacheUrl.hostname)
   for (const queryParam of FILE_READ_TRACKING_QUERY_PARAMS) {
     cacheUrl.searchParams.delete(queryParam)
   }
   cacheUrl.searchParams.set('range', request.headers.get('range') || '')
   cacheUrl.searchParams.sort()
-  return new Request(cacheUrl, request)
+  // Cloudflare Cache API only caches GET entries and misses them for HEAD keys;
+  // keying both GET and HEAD on a clean canonical GET request lets HEAD reuse
+  // cached GET entries (files.ts strips and cancels the body for HEAD).
+  return new Request(cacheUrl.toString(), { method: 'GET' })
 }
 
 export function buildDeletedFileMarkerRequest(fileId: string): Request {
@@ -139,18 +139,23 @@ function buildFileReadCacheRequestsForPath(fileId: string, checksum?: string | n
   if (checksum)
     identityParamSets.push({ key: checksum })
 
-  return FILE_READ_CACHE_ORIGINS.flatMap(origin =>
-    FILE_READ_PATH_PREFIXES.flatMap((prefix) => {
-      return identityParamSets.map((identityParams) => {
+  const seen = new Set<string>()
+  const requests: Request[] = []
+  for (const origin of FILE_READ_CACHE_ORIGINS) {
+    for (const prefix of FILE_READ_PATH_PREFIXES) {
+      for (const identityParams of identityParamSets) {
         const url = new URL(`${prefix}${fileId}`, origin)
         for (const [key, value] of Object.entries(identityParams))
           url.searchParams.set(key, value)
-        url.searchParams.set('range', '')
-        url.searchParams.sort()
-        return new Request(url)
-      })
-    }),
-  )
+        const cacheRequest = buildFileReadCacheRequest(new Request(url))
+        if (!seen.has(cacheRequest.url)) {
+          seen.add(cacheRequest.url)
+          requests.push(cacheRequest)
+        }
+      }
+    }
+  }
+  return requests
 }
 
 function buildWorkersFileCacheRequests(fileId: string, checksum?: string | null): Request[] {
@@ -169,8 +174,8 @@ function buildWorkersFileCacheRequests(fileId: string, checksum?: string | null)
 
 // Per-DC cache delete/marker calls are best-effort accelerators. The globally durable
 // deletion gate is isAttachmentVersionDeleted's indexed lookup on app_versions.r2_path
-// (deleted/deleted_at), which the serve path checks before returning cached bytes or
-// restoring to R2 (see files.ts cache-hit guard). Workers CachedFiles also short-circuits on the local deleted marker.
+// (deleted/deleted_at), which the serve path checks before returning cached bytes
+// (see files.ts cache-hit guard). Workers CachedFiles also short-circuits on the local deleted marker.
 // Checksum is required so key=checksum cache variants are purged alongside path-only entries.
 export async function purgeFileReadCache(fileId: string, checksum?: string | null): Promise<void> {
   await markFileDeletedInCache(fileId)
@@ -211,14 +216,6 @@ function closeLatePgClient(c: Context, clientPromise: Promise<Awaited<ReturnType
 /** Deletion evidence comes from a regional replica (enforcing builds with a serving policy). */
 function usesReplicaDeletionEvidence(c: Context) {
   return Boolean(servingRegionReaderEpoch && requestServingPolicy(c))
-}
-
-/**
- * Restoring a cached file to R2 needs deletion evidence that cannot lag a
- * committed deletion. Replica evidence can, so it only gates serving.
- */
-export function deletionEvidenceAllowsRestore(c: Context) {
-  return !usesReplicaDeletionEvidence(c)
 }
 
 async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promise<boolean> {
@@ -267,61 +264,6 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
   }
 }
 
-/**
- * Uncached primary lookup used only before restoring a cached .zip back to R2
- * when the object is missing from R2. Unlike the hot serving check, restore
- * must not rely on Hyperdrive's query cache or fail open, otherwise a recently
- * deleted bundle could be written back to R2.
- */
-export async function isAttachmentVersionDeletedForRestore(c: Context, fileId: string): Promise<boolean> {
-  if (!fileId.endsWith('.zip'))
-    return false
-
-  if (!deletionEvidenceAllowsRestore(c))
-    return true
-
-  if (await hasDeletedFileMarker(fileId))
-    return true
-
-  const deadlineMs = Date.now() + DELETED_LOOKUP_TIMEOUT_MS
-  const clientPromise = getPgClient(c, false)
-  let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
-  try {
-    pgClient = await raceWithDeadline(deadlineMs, clientPromise)
-    const result = await raceWithDeadline(deadlineMs, (async () => {
-      try {
-        // Inside try: if the batch fails after BEGIN ran, the catch still rolls it back.
-        // The explicit transaction bypasses Hyperdrive's query cache so restore never
-        // resurrects a bundle deleted within the cache TTL.
-        await pgClient!.query(DELETED_LOOKUP_BEGIN)
-        const deletedRow = await findDeletedAttachmentVersion.run(pgClient!, { r2Path: fileId })
-        await pgClient!.query('COMMIT')
-        return deletedRow
-      }
-      catch (error) {
-        await pgClient!.query('ROLLBACK').catch(() => {})
-        throw error
-      }
-    })())
-    return result !== null
-  }
-  catch (error) {
-    if (!pgClient)
-      closeLatePgClient(c, clientPromise)
-    cloudlog({
-      requestId: c.get('requestId'),
-      message: 'isAttachmentVersionDeletedForRestore lookup failed, skipping restore',
-      fileId,
-      error: error instanceof Error ? error.message : String(error),
-    })
-    return true
-  }
-  finally {
-    if (pgClient)
-      closeClient(c, pgClient)
-  }
-}
-
 export async function isAttachmentVersionDeleted(c: Context, fileId: string): Promise<boolean> {
   // app_versions.r2_path only tracks bundle zip objects, not arbitrary delta attachment uploads.
   if (!fileId.endsWith('.zip'))
@@ -346,10 +288,10 @@ export async function isAttachmentVersionDeleted(c: Context, fileId: string): Pr
 
 export const fileReadCacheTestUtils = {
   buildFileReadCacheRequest,
+  buildFileReadCacheRequestsForPath,
   buildDeletedFileMarkerRequest,
   buildWorkersFileCacheKey,
   getAttachmentFileIdFromReadPath,
   isVersionDeleted,
   DELETED_LOOKUP_TIMEOUT_MS,
-  DELETED_LOOKUP_BEGIN,
 }

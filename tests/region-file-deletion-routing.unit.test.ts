@@ -121,28 +121,24 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     // A replica behind a committed deletion must not write the object back.
     expect(put).not.toHaveBeenCalled()
   })
-  it('still restores a live cached zip to R2 from the legacy evidence of disabled builds', async () => {
+  it('serves a live cached zip from disabled builds without redundant R2 head or restore writes', async () => {
     fixture.epoch = null
     fixture.deleted = false
     const { env, put } = environment()
     const response = await serve(env)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('cached zip bytes')
-    // Serving uses a standalone cacheable primary SELECT; background restore
-    // confirms deletion state with an uncached primary transaction before put.
+    // Serving uses a single standalone cacheable primary SELECT; no background R2 head/restore.
     expect(fixture.clients.map(client => client.connectionString)).toEqual([
       'postgres://forbidden-primary',
-      'postgres://forbidden-primary',
     ])
+    expect(fixture.queries).toHaveLength(1)
     expect(fixture.queries[0]?.text).toContain('SELECT deleted, deleted_at')
     expect(fixture.queries[0]?.text).not.toMatch(/BEGIN|COMMIT/i)
-    expect(fixture.queries[1]?.text).toMatch(/^BEGIN READ ONLY;/)
-    expect(fixture.queries[2]?.text).toContain('SELECT deleted, deleted_at')
-    expect(fixture.queries[3]?.text).toBe('COMMIT')
-    expect(put).toHaveBeenCalledOnce()
-    expect(put.mock.calls[0]?.[0]).toBe(key)
+    expect(env.ATTACHMENT_BUCKET.head).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
   })
-  it('fails open for serving but skips R2 restore when primary deletion lookup errors on disabled builds', async () => {
+  it('fails open for serving without R2 head or put when primary deletion lookup errors on disabled builds', async () => {
     fixture.epoch = null
     fixture.deleted = false
     fixture.outage = true
@@ -150,6 +146,7 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const response = await serve(env)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('cached zip bytes')
+    expect(env.ATTACHMENT_BUCKET.head).not.toHaveBeenCalled()
     expect(put).not.toHaveBeenCalled()
   })
   it('does not turn a missing EU replica into a permissive deleted-zip result', async () => {
