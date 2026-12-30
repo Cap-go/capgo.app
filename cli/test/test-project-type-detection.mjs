@@ -209,4 +209,62 @@ await test('main file lookup uses the selected package directory', async () => {
   }
 })
 
+await test('findMainFile skips native/build dirs and bounds traversal depth', async () => {
+  const dir = makeProjectDir('find-main-depth-and-excludes')
+  try {
+    // Excluded directories that would otherwise be visited before `src/`
+    for (const excluded of ['android', 'ios', 'build', 'Pods', 'www', 'coverage']) {
+      const excludedDir = join(dir, excluded)
+      mkdirSync(join(excludedDir, 'nested', 'deep'), { recursive: true })
+      writeFileSync(join(excludedDir, 'index.js'), 'export {}\n')
+      writeFileSync(join(excludedDir, 'nested', 'deep', 'main.ts'), 'export {}\n')
+    }
+    // Depth > 2 file inside a non-excluded dir must be ignored
+    mkdirSync(join(dir, 'app', 'nested'), { recursive: true })
+    writeFileSync(join(dir, 'app', 'nested', 'index.tsx'), 'export {}\n')
+
+    // With no depth <= 2 main file outside excluded dirs, returns empty string
+    assert.equal(await findMainFile(true, dir), '')
+
+    // Adding `src/main.ts` (depth 2) is found immediately
+    mkdirSync(join(dir, 'src'), { recursive: true })
+    writeFileSync(join(dir, 'src', 'main.ts'), 'console.log("app")\n')
+    assert.equal(await findMainFile(true, dir), join(dir, 'src', 'main.ts'))
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('findMainFile locates app/index.tsx alongside native directories', async () => {
+  const dir = makeProjectDir('find-main-app-index')
+  try {
+    mkdirSync(join(dir, 'android', 'app', 'build'), { recursive: true })
+    mkdirSync(join(dir, 'ios', 'App', 'Pods'), { recursive: true })
+    mkdirSync(join(dir, 'app'), { recursive: true })
+    writeFileSync(join(dir, 'app', 'index.tsx'), 'export default function App() {}\n')
+
+    assert.equal(await findMainFile(true, dir), join(dir, 'app', 'index.tsx'))
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('findProjectType still traverses deep directories via default getFiles()', async () => {
+  const dir = makeProjectDir('find-project-type-deep')
+  try {
+    const deepDir = join(dir, 'apps', 'nested', 'web')
+    mkdirSync(deepDir, { recursive: true })
+    writeJson(join(deepDir, 'angular.json'), {})
+
+    process.chdir(dir)
+    assert.equal(await findProjectType({ quiet: true }), 'angular-js')
+  }
+  finally {
+    process.chdir(originalCwd)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 process.stdout.write('OK\n')

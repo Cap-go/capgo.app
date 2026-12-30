@@ -9,10 +9,12 @@ import type { CapacitorConfig, ExtConfigPairs } from './config'
 import type { Compatibility, CompatibilityDetails, IncompatibilityReason, NativePackage } from './schemas/common'
 import type { Organization } from './types/api'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir, platform as osPlatform } from 'node:os'
-import path, { dirname, join, relative, resolve, sep } from 'node:path'
-import { cwd, env, stdin, stdout } from 'node:process'
+import path, { dirname, join, relative, resolve } from 'node:path'
+import { cwd, env, stdin, stdout, versions } from 'node:process'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { log as clackLog, confirm as confirmC, isCancel, select, spinner as spinnerC } from '@clack/prompts'
 import { canParse, format, lessThan, parse, parseRange, rangeIntersects } from '@std/semver'
@@ -34,7 +36,12 @@ import { findMonorepoRoot, findNXMonorepoRoot, isMonorepo, isNXMonorepo } from '
 import { getChecksum } from './checksum'
 import { loadConfig, loadConfigForWrite, writeConfig } from './config'
 import { setupDebug, setupError } from './onboarding/setup-diagnostics'
-import { calculateNativeFingerprint, hasSameNativeCode } from './native-fingerprint'
+import {
+  calculateNativeFingerprint,
+  hasSameNativeCode,
+  NATIVE_FINGERPRINT_IGNORED_ROOT_ENTRIES,
+  NATIVE_FINGERPRINT_WEB_FILE_REGEX,
+} from './native-fingerprint'
 import { IOS_SYNC_VALIDATION_FAILED_MESSAGE, isTruthyEnvValue } from './posthog'
 import { getCliLoginCommand } from './runner-command'
 import { nativePackageSchema } from './schemas/common'
@@ -660,6 +667,18 @@ export async function getInstalledVersion(packageName: string, rootDir: string =
   return null
 }
 
+function readPackageJsonVersion(packageJsonPath: string, skipExistsCheck = false): string | undefined {
+  if (!skipExistsCheck && !existsSync(packageJsonPath))
+    return undefined
+  try {
+    const depPkg = JSON.parse(readFileSync(packageJsonPath, 'utf-8'))
+    return depPkg.version || undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
 export async function getAllPackagesDependencies(f: string = findProjectRoot(), file: string | undefined = undefined) {
   return getMatchingPackagesDependencies(f, file, () => true)
 }
@@ -679,50 +698,43 @@ export async function getMatchingPackagesDependencies(f: string, file: string | 
   }
   const dependencies = new Map<string, string>()
 
-  // Import createRequire once for use in version resolution
-  const { createRequire } = await import('node:module')
-
   for (const file of files) {
     const packageJson = readFileSync(file)
     const pkg = JSON.parse(packageJson as any)
-    const packageDir = dirname(file)
+    const packageDir = dirname(resolve(file))
+    // Pre-filter ancestor node_modules directories that actually exist on disk
+    // so each dependency lookup checks them directly without instantiating
+    // createRequire or throwing ERR_PACKAGE_PATH_NOT_EXPORTED on ESM packages.
+    const existingNodeModulesDirs = getHoistedNodeModulesPaths(packageDir).filter(nmDir => existsSync(nmDir))
+    let requireFromBase: ReturnType<typeof createRequire> | undefined
 
     // Helper function to resolve actual installed version from node_modules
+    const lastNodeModulesIndex = existingNodeModulesDirs.length - 1
+    const shouldTryRequireFallback = existingNodeModulesDirs.length === 0 || Boolean(env.NODE_PATH) || 'pnp' in versions
     const resolveInstalledVersion = (depName: string, declaredVersion: string): string => {
-      // Try to find the actual installed version from node_modules
-      try {
-        // Use require.resolve to find the package
-        const requireFromBase = createRequire(join(packageDir, 'package.json'))
-        const resolvedPath = requireFromBase.resolve(`${depName}/package.json`)
-        const depPkg = JSON.parse(readFileSync(resolvedPath, 'utf-8'))
-        if (depPkg.version) {
-          return depPkg.version
-        }
-      }
-      catch {
-        // require.resolve failed, try direct node_modules lookup
+      for (let i = 0; i <= lastNodeModulesIndex; i++) {
+        const version = readPackageJsonVersion(
+          join(existingNodeModulesDirs[i], depName, PACKNAME),
+          i === lastNodeModulesIndex,
+        )
+        if (version)
+          return version
       }
 
-      // Walk up directories looking for node_modules (handles monorepos with hoisting)
-      let currentDir = packageDir
-      const root = path.parse(currentDir).root
-      while (currentDir !== root) {
-        const nodeModulesPath = join(currentDir, 'node_modules', depName, PACKNAME)
-        if (existsSync(nodeModulesPath)) {
-          try {
-            const depPkg = JSON.parse(readFileSync(nodeModulesPath, 'utf-8'))
-            if (depPkg.version) {
-              return depPkg.version
-            }
-          }
-          catch {
-            // Continue walking up
+      // Fallback for non-standard layouts (e.g. Yarn PnP / NODE_PATH) using a
+      // single shared createRequire instance per packageDir.
+      if (shouldTryRequireFallback) {
+        try {
+          requireFromBase ??= createRequire(join(packageDir, PACKNAME))
+          const resolvedPath = requireFromBase.resolve(`${depName}/package.json`)
+          const depPkg = JSON.parse(readFileSync(resolvedPath, 'utf-8'))
+          if (depPkg.version) {
+            return depPkg.version
           }
         }
-        const parentDir = dirname(currentDir)
-        if (parentDir === currentDir)
-          break
-        currentDir = parentDir
+        catch {
+          // require.resolve failed, fall back to declared version
+        }
       }
 
       // Fall back to declared version (stripped of ^ and ~)
@@ -1025,22 +1037,6 @@ function packageDeclaresNativePlugin(packageJson: unknown): boolean {
     return true
 
   return false
-}
-
-function dependencyDeclaresNativePlugin(dependencyFolderPath: string): boolean {
-  if (existsSync(join(dependencyFolderPath, 'plugin.xml')))
-    return true
-
-  const packageJsonPath = join(dependencyFolderPath, PACKNAME)
-  if (!existsSync(packageJsonPath))
-    return false
-
-  try {
-    return packageDeclaresNativePlugin(JSON.parse(readFileSync(packageJsonPath, 'utf-8')))
-  }
-  catch {
-    return false
-  }
 }
 
 interface CapgoConfig {
@@ -1517,17 +1513,32 @@ export function findSavedKey(quiet = false, report: (message: string) => void = 
   return key
 }
 
-async function* getFiles(dir: string): AsyncGenerator<string> {
-  const dirents = await readdirSync(dir, { withFileTypes: true })
+const FIND_MAIN_FILE_EXCLUDED_DIRS = new Set(['ios', 'android', 'build', 'Pods', 'www', 'coverage'])
+
+interface GetFilesOptions {
+  maxDepth?: number
+  excludeDirs?: ReadonlySet<string>
+}
+
+async function* getFiles(dir: string, options?: GetFilesOptions, depth = 0): AsyncGenerator<string> {
+  const dirents = readdirSync(dir, { withFileTypes: true })
+  const maxDepth = options?.maxDepth
+  const excludeDirs = options?.excludeDirs
   for (const dirent of dirents) {
     const res = resolve(dir, dirent.name)
-    if (
-      dirent.isDirectory()
-      && !dirent.name.startsWith('.')
-      && !dirent.name.startsWith('node_modules')
-      && !dirent.name.startsWith('dist')
-    ) {
-      yield* getFiles(res)
+    if (dirent.isDirectory()) {
+      if (
+        !dirent.name.startsWith('.')
+        && !dirent.name.startsWith('node_modules')
+        && !dirent.name.startsWith('dist')
+        && !excludeDirs?.has(dirent.name)
+        && (maxDepth === undefined || depth < maxDepth)
+      ) {
+        yield* getFiles(res, options, depth + 1)
+      }
+      else if (maxDepth === undefined && !excludeDirs?.has(dirent.name)) {
+        yield res
+      }
     }
     else {
       yield res
@@ -1809,11 +1820,11 @@ export async function findBuildCommandForProjectType(projectType: string) {
 export async function findMainFile(silent = false, rootDir: string = cwd()) {
   // eslint-disable-next-line regexp/no-unused-capturing-group
   const mainRegex = /(main|index)\.(ts|tsx|js|jsx)$/
-  // search for main.ts or main.js in local dir and subdirs
+  // search for main.ts or main.js in local dir and immediate subdirs (folders <= 2)
   let mainFile = ''
   const pwd = resolve(rootDir)
   const pwdL = pwd.split('/').length
-  for await (const f of getFiles(pwd)) {
+  for await (const f of getFiles(pwd, { maxDepth: 1, excludeDirs: FIND_MAIN_FILE_EXCLUDED_DIRS })) {
     // find number of folder in path after pwd
     const folders = f.split('/').length - pwdL
     if (folders <= 2 && mainRegex.test(f)) {
@@ -2533,140 +2544,154 @@ export function getNativeProjectResetAdvice(platformRunner: string, nativePlatfo
   }
 }
 
-function readDirRecursively(dir: string): string[] {
-  const entries = readdirSync(dir, { withFileTypes: true })
-  const files = entries.flatMap((entry) => {
-    const fullPath = join(dir, entry.name)
+const NATIVE_PLUGIN_FILE_CACHE_MAX_FILE_BYTES = 256 * 1024
+const NATIVE_PLUGIN_FILE_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024
+
+interface NativePluginWalkResult {
+  hasNativeFiles: boolean
+  hasPluginXml: boolean
+  iosFiles: string[]
+  androidFiles: string[]
+  fingerprintFiles: string[]
+}
+
+function hasNativeSourceInDir(dirPath: string): boolean {
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const fullPath = join(dirPath, entry.name)
     if (entry.isDirectory()) {
-      return readDirRecursively(fullPath)
+      if (hasNativeSourceInDir(fullPath))
+        return true
     }
-    else {
-      // Use relative path to avoid issues with long paths on Windows
-      return fullPath.split(`node_modules${sep}`)[1] || fullPath
+    else if (nativeFileRegex.test(entry.name)) {
+      return true
     }
-  })
-  return files
+  }
+  return false
 }
 
 /**
- * Read directory recursively and return full paths for all files
+ * Walk a native plugin directory once and collect everything needed for:
+ * 1. native source file detection (`hasNativeFiles`)
+ * 2. iOS & Android platform checksums (`iosFiles`, `androidFiles`)
+ * 3. `calculateNativeFingerprint` (`fingerprintFiles`, `hasPluginXml`)
  */
-function readDirRecursivelyFullPaths(dir: string): string[] {
-  if (!existsSync(dir))
-    return []
+function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPluginXml: boolean): NativePluginWalkResult {
+  let hasNativeFiles = false
+  let hasPluginXml = initialHasPluginXml
+  const iosFiles: string[] = []
+  const androidFiles: string[] = []
+  const fingerprintFiles: string[] = []
+  const ignoredRootDirs: string[] = []
 
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true })
-    const files = entries.flatMap((entry) => {
-      const fullPath = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        return readDirRecursivelyFullPaths(fullPath)
-      }
-      else {
-        return fullPath
-      }
-    })
-    return files
-  }
-  catch {
-    return []
-  }
-}
+  const walk = (currentDir: string, relativeDir: string, platformBranch: 'ios' | 'android' | undefined): void => {
+    const entries = readdirSync(currentDir, { withFileTypes: true })
+    for (const entry of entries) {
+      const fullPath = join(currentDir, entry.name)
+      const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
 
-/**
- * Get additional platform-specific files that should be included in checksum.
- * These files contain platform dependency versions and configurations.
- */
-function getPlatformConfigFiles(dependencyFolderPath: string, platform: 'ios' | 'android'): string[] {
-  const files: string[] = []
-
-  if (platform === 'ios') {
-    // Include .podspec files (CocoaPods dependency versions)
-    try {
-      const rootFiles = readdirSync(dependencyFolderPath)
-      for (const file of rootFiles) {
-        if (file.endsWith('.podspec')) {
-          files.push(join(dependencyFolderPath, file))
+      if (!relativeDir) {
+        if (entry.name === 'plugin.xml')
+          hasPluginXml = true
+        if (entry.name.endsWith('.podspec') || entry.name === 'Package.swift')
+          iosFiles.push(fullPath)
+        if (NATIVE_FINGERPRINT_IGNORED_ROOT_ENTRIES.has(entry.name)) {
+          if (entry.isDirectory()) {
+            ignoredRootDirs.push(fullPath)
+          }
+          else if (!hasNativeFiles && nativeFileRegex.test(entry.name)) {
+            hasNativeFiles = true
+          }
+          continue
         }
       }
+
+      if (entry.isDirectory()) {
+        const nextBranch = !relativeDir
+          ? (entry.name === 'ios' ? 'ios' : entry.name === 'android' ? 'android' : undefined)
+          : platformBranch
+        walk(fullPath, relativePath, nextBranch)
+      }
+      else {
+        const isNativeSource = nativeFileRegex.test(entry.name)
+        if (isNativeSource)
+          hasNativeFiles = true
+
+        if (platformBranch === 'ios') {
+          if (isNativeSource)
+            iosFiles.push(fullPath)
+          // Preserve duplicate inclusion of `ios/Package.swift` (both native source
+          // and platform config) for bit-for-bit ios_checksum parity.
+          if (relativePath === 'ios/Package.swift')
+            iosFiles.push(fullPath)
+        }
+        else if (platformBranch === 'android') {
+          if (isNativeSource)
+            androidFiles.push(fullPath)
+          if (relativePath === 'android/build.gradle' || relativePath === 'android/build.gradle.kts')
+            androidFiles.push(fullPath)
+        }
+
+        if (!NATIVE_FINGERPRINT_WEB_FILE_REGEX.test(relativePath))
+          fingerprintFiles.push(relativePath)
+      }
     }
-    catch {
-      // Ignore errors reading directory
+  }
+
+  walk(dependencyFolderPath, '', undefined)
+
+  // Parity with full recursive scan: if no native source was found outside
+  // ignored root dirs (e.g. nested node_modules), scan them until first match.
+  if (!hasNativeFiles && ignoredRootDirs.length > 0) {
+    for (const ignoredDir of ignoredRootDirs) {
+      if (hasNativeSourceInDir(ignoredDir)) {
+        hasNativeFiles = true
+        break
+      }
     }
-
-    // Include Package.swift (SPM dependency versions) - can be at root or in ios folder
-    const packageSwiftRoot = join(dependencyFolderPath, 'Package.swift')
-    const packageSwiftIos = join(dependencyFolderPath, 'ios', 'Package.swift')
-    if (existsSync(packageSwiftRoot))
-      files.push(packageSwiftRoot)
-    if (existsSync(packageSwiftIos))
-      files.push(packageSwiftIos)
-  }
-  else if (platform === 'android') {
-    // Include build.gradle files (Android dependency versions)
-    const androidDir = join(dependencyFolderPath, 'android')
-    const buildGradle = join(androidDir, 'build.gradle')
-    const buildGradleKts = join(androidDir, 'build.gradle.kts')
-
-    if (existsSync(buildGradle))
-      files.push(buildGradle)
-    if (existsSync(buildGradleKts))
-      files.push(buildGradleKts)
   }
 
-  return files
+  return { hasNativeFiles, hasPluginXml, iosFiles, androidFiles, fingerprintFiles }
 }
 
 /**
- * Calculate checksums for iOS and Android native code in a dependency folder.
- * Includes both native source files and platform configuration files
- * (podspec, Package.swift, build.gradle) that define platform dependencies.
+ * Calculate checksum for a platform's collected native + config files and
+ * populate a bounded file buffer cache so `calculateNativeFingerprint` can
+ * reuse the already-read buffers without hitting disk a second time.
  */
-async function calculatePlatformChecksums(dependencyFolderPath: string): Promise<{ ios_checksum?: string, android_checksum?: string }> {
-  const iosDir = join(dependencyFolderPath, 'ios')
-  const androidDir = join(dependencyFolderPath, 'android')
+function calculatePlatformChecksumFromFiles(
+  dependencyFolderPath: string,
+  files: string[],
+  fileCache: Map<string, Buffer>,
+  cacheBudget: { remaining: number },
+): string | undefined {
+  if (files.length === 0)
+    return undefined
 
-  const calculatePlatformChecksum = async (platformDir: string, platform: 'ios' | 'android'): Promise<string | undefined> => {
-    // Get native code files
-    const nativeFiles = existsSync(platformDir)
-      ? readDirRecursivelyFullPaths(platformDir).filter(f => nativeFileRegex.test(f))
-      : []
+  const sortedFiles = [...files].sort((a, b) => a.localeCompare(b))
+  const hash = createHash('sha256')
 
-    // Get platform config files (podspec, Package.swift, build.gradle)
-    const configFiles = getPlatformConfigFiles(dependencyFolderPath, platform)
-
-    // Combine and sort all files for consistent checksumming
-    const allFiles = [...nativeFiles, ...configFiles].sort((a, b) => a.localeCompare(b))
-
-    if (allFiles.length === 0)
-      return undefined
-
-    const { createHash } = await import('node:crypto')
-    const hash = createHash('sha256')
-
-    for (const file of allFiles) {
-      try {
-        // Include relative path in hash to detect file renames/moves
-        const relativePath = relative(dependencyFolderPath, file)
-        hash.update(relativePath)
-        // Include file content
-        const content = readFileSync(file)
-        hash.update(content)
+  for (const file of sortedFiles) {
+    try {
+      // Include relative path in hash to detect file renames/moves
+      const relativePath = relative(dependencyFolderPath, file)
+      hash.update(relativePath)
+      // Include file content
+      let content = fileCache.get(file)
+      if (content === undefined) {
+        content = readFileSync(file)
+        if (content.byteLength <= NATIVE_PLUGIN_FILE_CACHE_MAX_FILE_BYTES && content.byteLength <= cacheBudget.remaining) {
+          fileCache.set(file, content)
+          cacheBudget.remaining -= content.byteLength
+        }
       }
-      catch {
-        // Skip files that can't be read
-      }
+      hash.update(content)
     }
-
-    return hash.digest('hex')
+    catch {
+      // Skip files that can't be read
+    }
   }
 
-  const [ios_checksum, android_checksum] = await Promise.all([
-    calculatePlatformChecksum(iosDir, 'ios'),
-    calculatePlatformChecksum(androidDir, 'android'),
-  ])
-
-  return { ios_checksum, android_checksum }
+  return hash.digest('hex')
 }
 
 // Collect every `node_modules` directory from `startDir` up to the filesystem
@@ -2697,40 +2722,50 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
         .map(nodeModulesPath => nodeModulesPath.trim())
         .filter(Boolean)
     : []
-  let dependencies
+
+  const firstPackageJson = packageJsonPath
+    ? packageJsonPath.split(',')[0].trim()
+    : undefined
+  const dir = !firstPackageJson ? findProjectRoot() : dirname(path.resolve(firstPackageJson))
+
+  const files = packageJsonPath
+    ? packageJsonPath.split(',').map(file => file.trim()).filter(Boolean)
+    : [join(dir, PACKNAME)]
+
+  const declaredDependencies = new Map<string, string>()
   try {
-    dependencies = await getAllPackagesDependencies(undefined, packageJsonPath)
+    for (const file of files) {
+      if (!existsSync(file)) {
+        const message = `Package.json at ${file} does not exist`
+        log.error(message)
+        throw new Error(message)
+      }
+    }
+    for (const file of files) {
+      const pkg = JSON.parse(readFileSync(file, 'utf-8'))
+      for (const dependency in (pkg.dependencies ?? {})) {
+        declaredDependencies.set(dependency, pkg.dependencies[dependency])
+      }
+      for (const dependency in (pkg.devDependencies ?? {})) {
+        declaredDependencies.set(dependency, pkg.devDependencies[dependency])
+      }
+    }
   }
   catch (err) {
     log.error('Invalid package.json, JSON parsing failed')
     log.error(`json parse error: ${formatError(err)}`)
     throw err instanceof Error ? err : new Error('Invalid package.json')
   }
-  const firstPackageJson = packageJsonPath
-    ? packageJsonPath.split(',')[0].trim()
-    : undefined
-  const dir = !firstPackageJson ? findProjectRoot() : dirname(path.resolve(firstPackageJson))
-  if (!dependencies) {
-    log.error('Missing dependencies section in package.json')
-    throw new Error('Missing dependencies section in package.json')
-  }
-
-  for (const [key, value] of Object.entries(dependencies)) {
-    if (typeof value !== 'string') {
-      log.error(`Invalid dependency ${key}: ${value}, expected string, got ${typeof value}`)
-      throw new Error(`Invalid dependency ${key}: expected string version`)
-    }
-  }
 
   const packageDirs = packageJsonPath
-    ? packageJsonPath.split(',').map(file => file.trim()).filter(Boolean).map(file => dirname(resolve(file)))
+    ? files.map(file => dirname(resolve(file)))
     : [dir]
   const nodeModulesPaths = nodeModules.length === 0
     ? [...new Set(packageDirs.flatMap(getHoistedNodeModulesPaths))]
     : nodeModules
 
-  const anyValidPath = nodeModulesPaths.some(path => existsSync(path))
-  if (!anyValidPath) {
+  const existingNodeModulesPaths = nodeModulesPaths.filter(modulePath => existsSync(modulePath))
+  if (existingNodeModulesPaths.length === 0) {
     const pm = findPackageManagerType(dir, 'npm')
     const installCmd = findInstallCommand(pm)
     log.error(`Missing node_modules folder at ${nodeModulesPaths.join(', ')}, please run ${pm} ${installCmd}`)
@@ -2738,81 +2773,127 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
   }
 
   let anyInvalid = false
-  const declaredDependencies = await getDeclaredPackageVersionMap(undefined, packageJsonPath)
-  const dependenciesObject = await Promise.all(Array.from(dependencies.entries())
-    .map(async ([key, value]) => {
-      let dependencyFound = false
-      let hasNativeFiles = false
-      let actualVersion = value
-      const requestedVersion = declaredDependencies.get(key) ?? value
-      let foundDependencyPath: string | undefined
+  const dependenciesObject = Array.from(declaredDependencies.entries()).map(([key, declaredVersion]) => {
+    let dependencyFound = false
+    let hasNativeFiles = false
+    let actualVersion: string | undefined
+    const requestedVersion = typeof declaredVersion === 'string' ? declaredVersion : returnVersion(declaredVersion)
+    let foundDependencyPath: string | undefined
+    let foundPkgJson: Record<string, unknown> | null = null
+    let walkResult: NativePluginWalkResult | undefined
 
-      for (const modulePath of nodeModulesPaths) {
-        const dependencyFolderPath = join(modulePath, key)
-        if (existsSync(dependencyFolderPath)) {
+    const lastModulePathIndex = existingNodeModulesPaths.length - 1
+    for (let i = 0; i <= lastModulePathIndex; i++) {
+      const modulePath = existingNodeModulesPaths[i]
+      const dependencyFolderPath = join(modulePath, key)
+      const pkgJsonPath = join(dependencyFolderPath, PACKNAME)
+      let parsedPkgJson: Record<string, unknown> | null = null
+
+      if (i === lastModulePathIndex) {
+        // Fast path on the only/final node_modules dir: reading package.json
+        // directly proves the package folder exists in a single syscall.
+        try {
+          const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'))
+          if (isRecord(parsed))
+            parsedPkgJson = parsed
           dependencyFound = true
-          foundDependencyPath = dependencyFolderPath
-          // Read actual version from node_modules package.json
-          // This handles catalog:, workspace:, link:, and other special specifiers
-          try {
-            const pkgJsonPath = join(dependencyFolderPath, PACKNAME)
-            if (existsSync(pkgJsonPath)) {
-              const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'))
-              if (pkgJson.version) {
-                actualVersion = pkgJson.version
-              }
-            }
-          }
-          catch {
-            // If we can't read the package.json, fall back to declared version
-          }
-          if (!dependencyDeclaresNativePlugin(dependencyFolderPath))
+        }
+        catch {
+          if (!existsSync(dependencyFolderPath))
             continue
-
-          try {
-            const files = readDirRecursively(dependencyFolderPath)
-            if (files.some(fileName => nativeFileRegex.test(fileName))) {
-              hasNativeFiles = true
-              break
-            }
-          }
-          catch (error) {
-            log.error(`Error reading node_modules files for ${key} package in ${modulePath}`)
-            log.error(formatError(error))
-            throw error instanceof Error ? error : new Error(`Error reading node_modules files for ${key}`)
-          }
+          dependencyFound = true
+        }
+      }
+      else {
+        if (!existsSync(dependencyFolderPath))
+          continue
+        dependencyFound = true
+        try {
+          const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'))
+          if (isRecord(parsed))
+            parsedPkgJson = parsed
+        }
+        catch {
+          // If we can't read the package.json, fall back to declared version below
         }
       }
 
-      if (!dependencyFound) {
-        anyInvalid = true
-        const pm = findPackageManagerType(dir, 'npm')
-        const installCmd = findInstallCommand(pm)
-        log.error(`Missing dependency ${key}, please run ${pm} ${installCmd}`)
-        return { name: key, version: actualVersion, requested_version: requestedVersion }
+      foundDependencyPath = dependencyFolderPath
+      if (parsedPkgJson) {
+        foundPkgJson = parsedPkgJson
+        if (typeof parsedPkgJson.version === 'string' && parsedPkgJson.version)
+          actualVersion = parsedPkgJson.version
       }
 
-      // Calculate platform checksums for native packages
-      let ios_checksum: string | undefined
-      let android_checksum: string | undefined
-      let native_fingerprint: string | undefined
-      if (hasNativeFiles && foundDependencyPath) {
-        const checksums = await calculatePlatformChecksums(foundDependencyPath)
-        ios_checksum = checksums.ios_checksum
-        android_checksum = checksums.android_checksum
-        native_fingerprint = calculateNativeFingerprint(foundDependencyPath)
+      let hasPluginXml = false
+      let declaresNative = packageDeclaresNativePlugin(foundPkgJson)
+      if (!declaresNative) {
+        hasPluginXml = existsSync(join(dependencyFolderPath, 'plugin.xml'))
+        declaresNative = hasPluginXml
       }
 
-      return {
-        name: key,
-        version: actualVersion,
-        requested_version: requestedVersion,
-        native: hasNativeFiles,
-        ios_checksum,
-        android_checksum,
-        native_fingerprint,
+      if (!declaresNative)
+        break
+
+      try {
+        walkResult = inspectNativePluginDirectory(dependencyFolderPath, hasPluginXml)
+        hasNativeFiles = walkResult.hasNativeFiles
       }
-    }))
+      catch (error) {
+        log.error(`Error reading node_modules files for ${key} package in ${modulePath}`)
+        log.error(formatError(error))
+        throw error instanceof Error ? error : new Error(`Error reading node_modules files for ${key}`)
+      }
+
+      break
+    }
+
+    if (!actualVersion) {
+      for (const modulePath of existingNodeModulesPaths) {
+        const version = readPackageJsonVersion(join(modulePath, key, PACKNAME))
+        if (version) {
+          actualVersion = version
+          break
+        }
+      }
+      actualVersion ??= returnVersion(declaredVersion)
+    }
+
+    if (!dependencyFound) {
+      anyInvalid = true
+      const pm = findPackageManagerType(dir, 'npm')
+      const installCmd = findInstallCommand(pm)
+      log.error(`Missing dependency ${key}, please run ${pm} ${installCmd}`)
+      return { name: key, version: actualVersion, requested_version: requestedVersion }
+    }
+
+    // Calculate platform checksums and native fingerprint in one pass reusing the walk and file cache
+    let ios_checksum: string | undefined
+    let android_checksum: string | undefined
+    let native_fingerprint: string | undefined
+    if (hasNativeFiles && foundDependencyPath && walkResult) {
+      const fileCache = new Map<string, Buffer>()
+      const cacheBudget = { remaining: NATIVE_PLUGIN_FILE_CACHE_MAX_TOTAL_BYTES }
+      ios_checksum = calculatePlatformChecksumFromFiles(foundDependencyPath, walkResult.iosFiles, fileCache, cacheBudget)
+      android_checksum = calculatePlatformChecksumFromFiles(foundDependencyPath, walkResult.androidFiles, fileCache, cacheBudget)
+      native_fingerprint = calculateNativeFingerprint(foundDependencyPath, {
+        packageJson: foundPkgJson,
+        files: walkResult.fingerprintFiles,
+        hasPluginXml: walkResult.hasPluginXml,
+        fileCache,
+      })
+    }
+
+    return {
+      name: key,
+      version: actualVersion,
+      requested_version: requestedVersion,
+      native: hasNativeFiles,
+      ios_checksum,
+      android_checksum,
+      native_fingerprint,
+    }
+  })
 
   if (anyInvalid || dependenciesObject.some(a => a.native === undefined)) {
     log.error('Missing dependencies or invalid dependencies')
