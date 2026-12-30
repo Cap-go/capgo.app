@@ -628,10 +628,21 @@ export async function updateDeliveryResult(
   )
 }
 
+export interface PreparedWebhookInfo {
+  id: string
+  org_id: string
+  name: string
+  url: string
+  secret: string
+  delivery_version: string
+  source: 'console' | 'mcp'
+  orgs: { management_email: string }
+}
+
 export type PreparedWebhookDeliveryAttempt
   = | { kind: 'delivery_not_found' }
     | { kind: 'already_succeeded' }
-    | { kind: 'reconciled_stranded' }
+    | { kind: 'reconciled_stranded', webhook: PreparedWebhookInfo, attemptCount: number }
     | { kind: 'in_flight' }
     | { kind: 'retry_scheduled', attemptCount: number, retryDelaySeconds: number }
     | { kind: 'not_claimable' }
@@ -643,16 +654,7 @@ export type PreparedWebhookDeliveryAttempt
           max_attempts: number
           delivery_version: string
         }
-        webhook: {
-          id: string
-          org_id: string
-          name: string
-          url: string
-          secret: string
-          delivery_version: string
-          source: 'console' | 'mcp'
-          orgs: { management_email: string }
-        }
+        webhook: PreparedWebhookInfo
         attemptCount: number
       }
 
@@ -673,7 +675,9 @@ export async function prepareWebhookDeliveryAttempt(
   c: Context,
   deliveryId: string,
   webhookId: string,
+  options?: { allowLegacyFailedRetry?: boolean },
 ): Promise<PreparedWebhookDeliveryAttempt> {
+  const allowLegacyFailedRetry = options?.allowLegacyFailedRetry === true
   return withDirectEndedAdminPg(c, async (pg) => {
     const row = await getWebhookDeliveryContext.run(pg, { deliveryId, webhookId })
     if (!row)
@@ -683,7 +687,16 @@ export async function prepareWebhookDeliveryAttempt(
     if (!row.webhook_id)
       return { kind: 'webhook_not_found' }
 
-    const resolvedWebhookId = row.webhook_id
+    const webhook: PreparedWebhookInfo = {
+      id: row.webhook_id,
+      org_id: row.webhook_org_id!,
+      name: row.webhook_name!,
+      url: row.webhook_url!,
+      secret: row.webhook_secret!,
+      delivery_version: row.webhook_delivery_version!,
+      source: row.webhook_source ?? 'console',
+      orgs: { management_email: row.org_management_email! },
+    }
     const readyAttempt = (attemptCount: number): PreparedWebhookDeliveryAttempt => ({
       kind: 'ready',
       delivery: {
@@ -691,22 +704,14 @@ export async function prepareWebhookDeliveryAttempt(
         max_attempts: row.max_attempts,
         delivery_version: row.delivery_delivery_version,
       },
-      webhook: {
-        id: resolvedWebhookId,
-        org_id: row.webhook_org_id!,
-        name: row.webhook_name!,
-        url: row.webhook_url!,
-        secret: row.webhook_secret!,
-        delivery_version: row.webhook_delivery_version!,
-        source: row.webhook_source ?? 'console',
-        orgs: { management_email: row.org_management_email! },
-      },
+      webhook,
       attemptCount,
     })
 
     const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, {
       deliveryId,
       claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
+      allowLegacyFailedRetry,
     })
     if (incremented)
       return readyAttempt(incremented.attempt_count)
@@ -717,12 +722,18 @@ export async function prepareWebhookDeliveryAttempt(
       effectiveMaxAttempts,
       maxRetryDelaySeconds: WEBHOOK_MAX_RETRY_AFTER_SECONDS,
     })
-    if (reconciliation?.reconciled)
-      return { kind: 'reconciled_stranded' }
+    if (reconciliation?.reconciled) {
+      return {
+        kind: 'reconciled_stranded',
+        webhook,
+        attemptCount: reconciliation.attempt_count,
+      }
+    }
     if (reconciliation?.is_claimable_now) {
       const retried = await incrementWebhookDeliveryAttemptCount.run(pg, {
         deliveryId,
         claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
+        allowLegacyFailedRetry: false,
       })
       if (retried)
         return readyAttempt(retried.attempt_count)
@@ -776,13 +787,13 @@ function isRetryablePostHttpDbError(error: unknown): boolean {
 
 async function withPostHttpAdminPgRetry<T>(
   c: Context,
-  run: (pg: PgClient) => Promise<T>,
+  run: (pg: PgClient, isRetry: boolean) => Promise<T>,
 ): Promise<T> {
   let firstPg: PgClient | undefined
   let closed = false
   try {
     firstPg = await getPgClient(c)
-    return await run(firstPg)
+    return await run(firstPg, false)
   }
   catch (error) {
     if (!isRetryablePostHttpDbError(error))
@@ -797,7 +808,7 @@ async function withPostHttpAdminPgRetry<T>(
       error: serializeError(error),
     })
     await new Promise(resolve => setTimeout(resolve, POST_HTTP_DB_RETRY_DELAY_MS))
-    return await withAdminPg(c, run)
+    return await withAdminPg(c, pg => run(pg, true))
   }
   finally {
     if (firstPg && !closed)
@@ -842,6 +853,7 @@ interface FinalizeDeliveryBaseParams {
 
 type RetryFinalizeResult
   = | { mode: 'stale' }
+    | { mode: 'recovered', nextRetryAt: string | null }
     | { mode: 'delayed' | 'immediate', nextRetryAt: string | null }
 
 async function finalizeAndEnqueueRetry(
@@ -850,16 +862,20 @@ async function finalizeAndEnqueueRetry(
   message: JsonInput,
   retryDelaySeconds: number,
   useDelay: boolean,
+  isRetry: boolean,
   hooks?: { onDelayedSendError?: () => void, onRollback?: () => void },
 ): Promise<RetryFinalizeResult> {
   return withPgTransaction(pg, async (tx) => {
-    const updated = await finalizeWebhookDelivery.run(tx, {
+    const finalized = await finalizeWebhookDelivery.run(tx, {
       ...baseParams,
       status: 'pending',
       retryDelaySeconds: useDelay ? retryDelaySeconds : 0,
     })
-    if (!updated)
+    if (!finalized?.applied) {
+      if (isRetry && finalized?.already_committed)
+        return { mode: 'recovered' as const, nextRetryAt: finalized.next_retry_at }
       return { mode: 'stale' as const }
+    }
     if (useDelay) {
       try {
         await queueWebhookDeliveryWithDelayQuery.run(tx, {
@@ -872,13 +888,13 @@ async function finalizeAndEnqueueRetry(
         hooks?.onDelayedSendError?.()
         throw error
       }
-      return { mode: 'delayed' as const, nextRetryAt: updated.next_retry_at }
+      return { mode: 'delayed' as const, nextRetryAt: finalized.next_retry_at }
     }
     await queueWebhookDeliveryQuery.run(tx, {
       queueName: 'webhook_delivery',
       message,
     })
-    return { mode: 'immediate' as const, nextRetryAt: updated.next_retry_at }
+    return { mode: 'immediate' as const, nextRetryAt: finalized.next_retry_at }
   }, hooks?.onRollback ? { onRollback: hooks.onRollback } : undefined)
 }
 
@@ -889,7 +905,9 @@ async function finalizeAndEnqueueRetry(
  * (`status = 'pending' AND attempt_count = :attemptCount AND completed_at IS NULL RETURNING id`)
  * and, on the same connection/transaction, either enqueues the pgmq retry message or
  * disables the webhook endpoint (410 Gone / max attempts reached) only when the
- * guarded UPDATE matched.
+ * guarded UPDATE matched. On a DB-only retry after a lost COMMIT ACK, matches
+ * `(status, attempt_count, completed_at)` to distinguish a recovered commit from
+ * a genuinely superseded attempt without repeating side effects.
  */
 export async function completeWebhookDelivery(
   c: Context,
@@ -909,12 +927,15 @@ export async function completeWebhookDelivery(
 
   if (outcome.kind === 'success') {
     try {
-      const updated = await withPostHttpAdminPgRetry(c, pg => finalizeWebhookDelivery.run(pg, {
-        ...baseParams,
-        status: 'success',
-        retryDelaySeconds: null,
-      }))
-      return updated ? 'applied' : 'stale'
+      const applied = await withPostHttpAdminPgRetry(c, async (pg, isRetry) => {
+        const finalized = await finalizeWebhookDelivery.run(pg, {
+          ...baseParams,
+          status: 'success',
+          retryDelaySeconds: null,
+        })
+        return Boolean(finalized?.applied || (isRetry && finalized?.already_committed))
+      })
+      return applied ? 'applied' : 'stale'
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error updating delivery result', error: serializeError(error) })
@@ -924,16 +945,17 @@ export async function completeWebhookDelivery(
 
   if (outcome.kind === 'disable') {
     try {
-      const applied = await withPostHttpAdminPgRetry(c, pg => withPgTransaction(pg, async (tx) => {
-        const updated = await finalizeWebhookDelivery.run(tx, {
+      const applied = await withPostHttpAdminPgRetry(c, (pg, isRetry) => withPgTransaction(pg, async (tx) => {
+        const finalized = await finalizeWebhookDelivery.run(tx, {
           ...baseParams,
           status: 'failed',
           retryDelaySeconds: null,
         })
-        if (!updated)
-          return false
-        await disableWebhookQuery.run(tx, { webhookId: outcome.webhookId })
-        return true
+        if (finalized?.applied) {
+          await disableWebhookQuery.run(tx, { webhookId: outcome.webhookId })
+          return true
+        }
+        return Boolean(isRetry && finalized?.already_committed)
       }))
       if (!applied)
         return 'stale'
@@ -959,7 +981,7 @@ export async function completeWebhookDelivery(
   ) as unknown as JsonInput
 
   try {
-    const result = await withPostHttpAdminPgRetry(c, async (pg) => {
+    const result = await withPostHttpAdminPgRetry(c, async (pg, isRetry) => {
       let delayedSendFailed = false
       let rollbackConfirmed = false
       try {
@@ -968,7 +990,7 @@ export async function completeWebhookDelivery(
         // next_retry_at from the same DB clock as pgmq.send's visibility
         // timestamp, and the delivery row never becomes pending without a
         // queued retry.
-        return await finalizeAndEnqueueRetry(pg, baseParams, message, outcome.retryDelaySeconds, true, {
+        return await finalizeAndEnqueueRetry(pg, baseParams, message, outcome.retryDelaySeconds, true, isRetry, {
           onDelayedSendError: () => {
             delayedSendFailed = true
           },
@@ -991,7 +1013,7 @@ export async function completeWebhookDelivery(
           error: serializeError(error),
         })
         try {
-          return await finalizeAndEnqueueRetry(pg, baseParams, message, 0, false)
+          return await finalizeAndEnqueueRetry(pg, baseParams, message, 0, false, isRetry)
         }
         catch (fallbackError) {
           cloudlogErr({
@@ -1013,7 +1035,7 @@ export async function completeWebhookDelivery(
       deliveryId,
       attemptCount,
       nextRetryAt: result.nextRetryAt,
-      retryDelaySeconds: result.mode === 'delayed' ? outcome.retryDelaySeconds : 0,
+      retryDelaySeconds: result.mode === 'immediate' ? 0 : outcome.retryDelaySeconds,
       responseStatus,
     })
     if (result.mode === 'delayed') {
@@ -1048,6 +1070,7 @@ export async function incrementAttemptCount(
     const row = await incrementWebhookDeliveryAttemptCount.run(pg, {
       deliveryId,
       claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
+      allowLegacyFailedRetry: false,
     })
     if (!row) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(null) })

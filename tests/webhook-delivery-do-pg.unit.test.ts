@@ -42,7 +42,9 @@ const state = vi.hoisted(() => ({
   staleCachedAttemptCount: null as number | null,
   onBeforeReconcile: null as (() => void) | null,
   onBeforeRetryClaim: null as (() => void) | null,
+  onBeforeRetryFinalize: null as (() => void) | null,
   claimAttemptCalls: 0,
+  finalizeCalls: 0,
   failDelayedQueueSendOnce: false,
   failDelayedQueueSendAlways: false,
   failImmediateQueueSend: false,
@@ -98,12 +100,25 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       const effectiveMax = Math.min(rawMax, 5)
       const nextRetryAtMs = typeof row?.next_retry_at === 'string' ? Date.parse(row.next_retry_at) : null
       const isDue = nextRetryAtMs === null || nextRetryAtMs <= Date.now()
-      if (status !== 'pending' || state.currentAttemptCount >= effectiveMax || !isDue)
+      const allowLegacyFailedRetry = values?.[2] === true
+      const eventType = typeof row?.event_type === 'string' ? row.event_type : 'app_versions.INSERT'
+      const responseStatus = typeof row?.response_status === 'number' ? row.response_status : null
+      const webhookEnabled = row?.webhook_enabled !== false
+      const isClaimableStatus = status === 'pending' || (
+        allowLegacyFailedRetry
+        && status === 'failed'
+        && state.currentAttemptCount > 0
+        && eventType !== 'test.ping'
+        && responseStatus !== 410
+        && webhookEnabled
+      )
+      if (!isClaimableStatus || state.currentAttemptCount >= effectiveMax || !isDue)
         return Promise.resolve({ rows: [] })
       const claimLeaseSeconds = typeof values?.[0] === 'number' ? values[0] : 30
       state.currentAttemptCount += 1
       state.deliveryRow = {
         ...row!,
+        status: 'pending',
         attempt_count: state.currentAttemptCount,
         completed_at: null,
         next_retry_at: new Date(Date.now() + claimLeaseSeconds * 1000).toISOString(),
@@ -186,6 +201,12 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
     })
   }
   if (text.includes('UPDATE public.webhook_deliveries') && text.includes('make_interval(secs => $6::int4)')) {
+    state.finalizeCalls += 1
+    if (state.finalizeCalls === 2 && state.onBeforeRetryFinalize) {
+      const hook = state.onBeforeRetryFinalize
+      state.onBeforeRetryFinalize = null
+      hook()
+    }
     if (state.failFinalizeOnceError) {
       const err = state.failFinalizeOnceError
       state.failFinalizeOnceError = null
@@ -199,20 +220,46 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       : new Date(Date.now() + retryDelaySeconds * 1000).toISOString()
     if (state.enforceStatefulAttemptClaim) {
       const row = state.deliveryRow
+      const expectedStatus = typeof values?.[0] === 'string' ? values[0] : null
+      const expectedCompletedAt = typeof values?.[3] === 'string' ? values[3] : null
       const expectedAttempt = typeof values?.[7] === 'number' ? values[7] : -1
-      if (!row || row.status !== 'pending' || state.currentAttemptCount !== expectedAttempt || row.completed_at !== null)
+      if (!row)
         return Promise.resolve({ rows: [] })
+      if (row.status !== 'pending' || state.currentAttemptCount !== expectedAttempt || row.completed_at !== null) {
+        const alreadyCommitted = row.status === expectedStatus
+          && state.currentAttemptCount === expectedAttempt
+          && row.completed_at === expectedCompletedAt
+        return Promise.resolve({
+          rows: [{
+            applied: false,
+            already_committed: alreadyCommitted,
+            next_retry_at: typeof row.next_retry_at === 'string' ? row.next_retry_at : null,
+          }],
+        })
+      }
       state.deliveryRow = {
         ...row,
-        status: typeof values?.[0] === 'string' ? values[0] : row.status,
+        status: expectedStatus ?? row.status,
         response_status: values?.[1] ?? null,
         response_body: values?.[2] ?? null,
         completed_at: values?.[3] ?? null,
         next_retry_at: computedNextRetryAt,
       }
-      return Promise.resolve({ rows: [{ id: String(values?.[6] ?? DELIVERY_ID), next_retry_at: computedNextRetryAt }] })
+      return Promise.resolve({
+        rows: [{
+          applied: true,
+          already_committed: false,
+          next_retry_at: computedNextRetryAt,
+        }],
+      })
     }
-    return Promise.resolve({ rows: [{ id: String(values?.[6] ?? DELIVERY_ID), next_retry_at: computedNextRetryAt }] })
+    return Promise.resolve({
+      rows: [{
+        applied: true,
+        already_committed: false,
+        next_retry_at: computedNextRetryAt,
+      }],
+    })
   }
   if (text.includes('UPDATE public.webhooks') && text.includes('SET enabled = false')) {
     return Promise.resolve({ rows: [] })
@@ -437,7 +484,9 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.staleCachedAttemptCount = null
     state.onBeforeReconcile = null
     state.onBeforeRetryClaim = null
+    state.onBeforeRetryFinalize = null
     state.claimAttemptCalls = 0
+    state.finalizeCalls = 0
     state.failDelayedQueueSendOnce = false
     state.failDelayedQueueSendAlways = false
     state.failImmediateQueueSend = false
@@ -653,10 +702,17 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(res.status).toBe(200)
 
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(state.getPgClientCalls).toHaveLength(1)
+    // 1 RW conn for Pre-HTTP reconcile + 1 RO conn for best-effort failure notification
+    expect(state.getPgClientCalls).toEqual([
+      { id: 1, readOnly: false },
+      { id: 2, readOnly: true },
+    ])
     expect(state.closeClientNowCalls).toEqual([1])
+    expect(state.closeClientCalls).toEqual([2])
     expect(state.queries).toHaveLength(3)
     expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(false)
+    expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
   })
 
   it('enforces lower configured max_attempts (3) and skips any 4th replayed message without HTTP fetch', async () => {
@@ -1005,11 +1061,13 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(delayedSendQueries).toHaveLength(1)
     expect(immediateSendQueries).toHaveLength(0)
 
-    // Delivery row remains pending with completed_at set from the committed attempt
+    // Delivery row remains pending with completed_at set from the committed attempt,
+    // and the DB-only retry recognizes its own recovered commit instead of logging stale/superseded
     expect(state.deliveryRow?.status).toBe('pending')
     expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
     const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
-    expect(loggedMessages).toContain('Webhook delivery attempt superseded before retry scheduling, skipping')
+    expect(loggedMessages).toContain('Scheduling webhook retry')
+    expect(loggedMessages).not.toContain('Webhook delivery attempt superseded before retry scheduling, skipping')
   })
 
   it('falls back to immediate pgmq.send once after a confirmed rollback when delayed pgmq.send fails with a SQL error', async () => {
@@ -1449,6 +1507,155 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(fetchMock).not.toHaveBeenCalled()
     expect(state.openConns.size).toBe(0)
   })
+
+  it('notifies org with unknown-outcome error without disabling endpoint when an interrupted final attempt is reconciled to failed', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 5
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 5,
+      max_attempts: 5,
+      completed_at: null,
+      next_retry_at: new Date(Date.now() - 1_000).toISOString(),
+    })
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+    expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.deliveryRow?.next_retry_at).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(false)
+    expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
+    const eventData = state.mockSendNotifOrg.mock.calls[0]?.[2] as Record<string, unknown>
+    expect(eventData).toMatchObject({
+      webhook_id: WEBHOOK_ID,
+      delivery_id: DELIVERY_ID,
+      attempts: 5,
+    })
+    expect(String(eventData.last_error)).toContain('outcome is unknown')
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('preserves terminal failure notification without double-disabling when terminal finalization COMMIT ack is lost', async () => {
+    const fetchMock = stubOutboundFetch(500, 'upstream down')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 4
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    state.failCommitAfterApplyingOnceError = new Error('Connection terminated unexpectedly')
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+
+    const webhookCalls = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCalls).toHaveLength(1)
+    expect(state.deliveryRow?.status).toBe('failed')
+    expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
+    // Endpoint disabled ONCE (inside the committed tx) and NOT repeated on DB-only retry
+    const disableQueries = state.queries.filter(q => q.text.includes('SET enabled = false'))
+    expect(disableQueries).toHaveLength(1)
+    // Recovered commit preserves the terminal failure notification
+    expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).toContain('Webhook delivery permanently failed')
+    expect(loggedMessages).not.toContain('Webhook delivery attempt superseded before terminal failure, skipping')
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('still classifies a genuinely superseded terminal attempt as stale on DB-only retry without notifying or disabling', async () => {
+    stubOutboundFetch(500, 'upstream down')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 4
+    state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
+    // First Post-HTTP finalize fails BEFORE commit (rolls back), and before the DB-only retry runs,
+    // another worker (e.g. stranded reconciler) closes the row with a different completed_at.
+    state.failFinalizeOnceError = new Error('Connection terminated unexpectedly')
+    const supersededCompletedAt = new Date(Date.now() - 5_000).toISOString()
+    state.onBeforeRetryFinalize = () => {
+      state.deliveryRow = {
+        ...state.deliveryRow!,
+        status: 'failed',
+        completed_at: supersededCompletedAt,
+        next_retry_at: null,
+      }
+    }
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+    expect(state.deliveryRow?.completed_at).toBe(supersededCompletedAt)
+    expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(false)
+    expect(state.mockSendNotifOrg).not.toHaveBeenCalled()
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).toContain('Webhook delivery attempt superseded before terminal failure, skipping')
+    expect(loggedMessages).not.toContain('Webhook delivery permanently failed')
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('claims an untagged failed-but-queued legacy retry during rollout when below cap and non-410, healing status to pending and delivering', async () => {
+    const fetchMock = stubOutboundFetch(200, 'recovered')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 1
+    state.deliveryRow = defaultContextRow({
+      status: 'failed',
+      attempt_count: 1,
+      max_attempts: 5,
+      response_status: 500,
+      completed_at: new Date(Date.now() - 5_000).toISOString(),
+      next_retry_at: null,
+    })
+
+    const res = await postDelivery()
+    expect(res.status).toBe(200)
+    expect(state.currentAttemptCount).toBe(2)
+    expect(state.deliveryRow?.status).toBe('success')
+    const webhookCalls = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCalls).toHaveLength(1)
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('does NOT reopen terminal failed deliveries (410 Gone, disabled webhook, attempt_count 0, test.ping, or tagged retry)', async () => {
+    const fetchMock = stubOutboundFetch(200, 'should not send')
+    state.enforceStatefulAttemptClaim = true
+
+    const cases: Array<{ name: string, row: Record<string, unknown>, attemptCount: number, msg?: { for_attempt?: number, rescheduled?: boolean } }> = [
+      {
+        name: '410 Gone',
+        attemptCount: 1,
+        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, response_status: 410, webhook_enabled: true }),
+      },
+      {
+        name: 'disabled webhook',
+        attemptCount: 1,
+        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, response_status: 500, webhook_enabled: false }),
+      },
+      {
+        name: 'dispatcher URL validation failure (attempt_count = 0)',
+        attemptCount: 0,
+        row: defaultContextRow({ status: 'failed', attempt_count: 0, max_attempts: 5, response_status: null, webhook_enabled: true }),
+      },
+      {
+        name: 'test.ping failure',
+        attemptCount: 1,
+        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, event_type: 'test.ping', response_status: 500, webhook_enabled: true }),
+      },
+      {
+        name: 'tagged new-worker retry message',
+        attemptCount: 1,
+        row: defaultContextRow({ status: 'failed', attempt_count: 1, max_attempts: 5, response_status: 500, webhook_enabled: true }),
+        msg: { for_attempt: 2 },
+      },
+    ]
+
+    for (const tc of cases) {
+      state.currentAttemptCount = tc.attemptCount
+      state.deliveryRow = tc.row
+      const res = await postDelivery(tc.msg)
+      expect(res.status, tc.name).toBe(200)
+      expect(state.deliveryRow?.status, tc.name).toBe('failed')
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.openConns.size).toBe(0)
+  })
 })
 
 describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle', () => {
@@ -1487,7 +1694,7 @@ describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle'
         if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count'))
           return Promise.resolve({ rows: [{ attempt_count: 1 }] })
         if (text.includes('UPDATE public.webhook_deliveries') && text.includes('make_interval(secs => $6::int4)'))
-          return Promise.resolve({ rows: [{ id: DELIVERY_ID, next_retry_at: null }] })
+          return Promise.resolve({ rows: [{ applied: true, already_committed: false, next_retry_at: null }] })
         return Promise.reject(new Error(`Unexpected SQL in real pg lifecycle test: ${text}`))
       })
       Object.assign(this, reyloClient)

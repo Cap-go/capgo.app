@@ -1,9 +1,25 @@
 UPDATE public.webhook_deliveries
 SET attempt_count = attempt_count + 1,
+    status = 'pending',
     completed_at = NULL,
     next_retry_at = now() + make_interval(secs => :claimLeaseSeconds::integer)
 WHERE id = :deliveryId
-  AND status = 'pending'
+  AND (
+    status = 'pending'
+    OR (
+      :allowLegacyFailedRetry::boolean
+      AND status = 'failed'
+      AND attempt_count > 0
+      AND event_type <> 'test.ping'
+      AND response_status IS DISTINCT FROM 410
+      AND EXISTS (
+        SELECT 1
+        FROM public.webhooks AS w
+        WHERE w.id = public.webhook_deliveries.webhook_id
+          AND w.enabled = true
+      )
+    )
+  )
   AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)
   AND (next_retry_at IS NULL OR next_retry_at <= now())
 RETURNING attempt_count
