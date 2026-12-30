@@ -105,11 +105,20 @@ async function openUpdateDialog(version: string) {
     await router.push(changelogLocation('console', { since: runningVersion }))
 }
 
+let unmounted = false
+let checkId = 0
+let latestSuccessfulCheck = 0
+
 async function checkForUpdate() {
   if (!runningVersion)
     return
+  const id = ++checkId
   const deployed = await fetchDeployedVersion()
-  if (!deployed || !isNewerVersion(deployed, runningVersion) || dismissedVersion() === deployed)
+  // Only a valid response supersedes earlier checks, including a rollback.
+  if (unmounted || !deployed || id < latestSuccessfulCheck)
+    return
+  latestSuccessfulCheck = id
+  if (!isNewerVersion(deployed, runningVersion) || dismissedVersion() === deployed)
     return
   await openUpdateDialog(deployed)
 }
@@ -156,7 +165,10 @@ watch(() => route.path, (path) => {
     void openUpdateDialog(version)
 })
 
-onBeforeUnmount(() => clearTimeout(queuedTimer))
+onBeforeUnmount(() => {
+  unmounted = true
+  clearTimeout(queuedTimer)
+})
 
 // Start a fresh ten-minute interval with one immediate check on each return.
 const { pause, resume } = useIntervalFn(() => void checkForUpdate(), CHECK_INTERVAL_MS, {

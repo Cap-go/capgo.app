@@ -20,6 +20,13 @@ const fetchVersion = vi.fn(async () => Response.json({ version: '1.0.0' }))
 let app: App | undefined
 let visibility: DocumentVisibilityState
 
+function delayNextVersion(version: string) {
+  fetchVersion.mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 5_000))
+    return Response.json({ version })
+  })
+}
+
 async function setVisibility(state: DocumentVisibilityState) {
   visibility = state
   document.dispatchEvent(new Event('visibilitychange'))
@@ -100,10 +107,7 @@ describe('console update checks', () => {
   })
 
   it('checks again on return even if a slow request is still in flight', async () => {
-    fetchVersion.mockImplementationOnce(async () => {
-      await new Promise(resolve => setTimeout(resolve, 5_000))
-      return Response.json({ version: '1.0.0' })
-    })
+    delayNextVersion('1.0.0')
     const { dialog } = await mountPrompt()
     await setVisibility('hidden')
     fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.1.0' }))
@@ -113,6 +117,55 @@ describe('console update checks', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(dialog.showDialog).toBe(true)
     expect(fetchVersion).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a version that arrives after unmount', async () => {
+    delayNextVersion('1.1.0')
+    const { dialog } = await mountPrompt()
+    app?.unmount()
+    app = undefined
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(dialog.showDialog).toBe(false)
+  })
+
+  it('ignores an older response after Later but still offers a subsequent rollback', async () => {
+    delayNextVersion('1.1.0')
+    const { dialog } = await mountPrompt()
+    await setVisibility('hidden')
+    fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.2.0' }))
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dialog.showDialog).toBe(true)
+    await dialog.closeDialog(dialog.dialogOptions.buttons?.find(button => button.role === 'cancel'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(dialog.showDialog).toBe(false)
+
+    fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.1.0' }))
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(dialog.showDialog).toBe(true)
+  })
+
+  it('ignores an older response when the latest check found the running version', async () => {
+    delayNextVersion('1.1.0')
+    const { dialog } = await mountPrompt()
+    await setVisibility('hidden')
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(dialog.showDialog).toBe(false)
+  })
+
+  it.each(['fails', 'stalls'])('accepts a slow success when the return check %s', async (outcome) => {
+    delayNextVersion('1.1.0')
+    const { dialog } = await mountPrompt()
+    await setVisibility('hidden')
+    if (outcome === 'fails')
+      fetchVersion.mockRejectedValueOnce(new TypeError('Offline'))
+    else
+      fetchVersion.mockImplementationOnce(() => new Promise<Response>(() => {}))
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchVersion).toHaveBeenCalledTimes(2)
+    expect(dialog.showDialog).toBe(true)
   })
 
   it('retries an offline return on the next visible poll and respects Later', async () => {
