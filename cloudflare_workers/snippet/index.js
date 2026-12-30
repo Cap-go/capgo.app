@@ -1403,10 +1403,7 @@ export default {
     forwardedHeaders.set(SNIPPET_FORWARD_HEADER, '1')
 
     const isManifestSize = matchesEndpoint(url.pathname.replace(/^\/plugin(?=\/)/, ''), '/updates/manifest_size')
-    const isCacheable = isManifestSize
-      ? Boolean(typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch)
-      : isCacheableEndpoint(url.pathname)
-    if (!isCacheable)
+    if (!isManifestSize && !isCacheableEndpoint(url.pathname))
       return stripEdgeHintHeaders(await fetch(new Request(request, { headers: forwardedHeaders })))
 
     // Cache API entries of hosts that reach the single EU plugin worker are shared.
@@ -1415,14 +1412,17 @@ export default {
 
     // Clone before reading so the pass-through Request preserves Cloudflare's
     // original routing metadata (including SSL-for-SaaS custom hostnames).
-    // On /updates/manifest_size (enforcing builds only), read at most a 4 KB
-    // prefix so multi-MB manifests are never buffered or JSON.parse-d in the
-    // 5 ms CPU / 2 MB RAM Snippet.
+    // On /updates/manifest_size, never buffer or JSON.parse the multi-MB body:
+    // ordinary builds stream straight through with the 3 s timeout/503 wrapper
+    // (no cloning or Cache API lookups), while enforcing builds read at most a
+    // 4 KB prefix for serving-region checks only (never learning/writing cache).
     let rawBody = ''
     let body
-    if (isManifestSize && (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch)) {
-      if (method === 'POST' || method === 'PUT')
+    if (isManifestSize) {
+      if ((typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch)
+        && (method === 'POST' || method === 'PUT')) {
         body = parseManifestSizePrefix(await readRequestPrefix(request, MANIFEST_SIZE_PREFIX_BYTES))
+      }
     }
     else if (method === 'POST' || method === 'PUT') {
       rawBody = TEXT_DECODER.decode(await request.clone().arrayBuffer())
@@ -1544,10 +1544,12 @@ export default {
           return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
         // Learn a restricted app's policy once per entry, so this data center
         // denies its deselected devices without a worker request.
+        // Never learn from /updates/manifest_size: its app_id comes from a 4 KB
+        // prefix, while JSON.parse on the worker keeps the last duplicate key.
         const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
         const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
         const policyReserve = response.headers.has(EDGE_IP_LIMIT_HEADER) ? 1 : 0
-        if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
+        if (!isManifestSize && learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
           && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, policyReserve))
           await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
       }
@@ -1567,7 +1569,7 @@ export default {
       // batch on_premise_app) can trigger rate-limit caching. Skipping clone().json()
       // on HTTP 200 /updates and /channel_self avoids buffering and parsing multi-MB
       // manifest responses inside the 5 ms CPU / 2 MB RAM Snippet limit.
-      if (appId && endpoint) {
+      if (!isManifestSize && appId && endpoint) {
         if (response.status === 429 || (endpoint === 'stats' && response.status === 200)) {
           try {
             const responseBody = await response.clone().json()

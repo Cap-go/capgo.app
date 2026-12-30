@@ -281,6 +281,32 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
       expect(fallbackRes.status).toBe(403)
       expect(workerFallbackFetcher).toHaveBeenCalledTimes(1)
       expect(receivedManifestFirst).toBe(manifestFirstPayload)
+
+      // 6. Duplicate app_id past the 4 KB prefix on /updates/manifest_size must never
+      // poison an unrelated app's serving policy in edge cache.
+      const duplicateAppIdPayload = `{"app_id":"com.colo.unrestricted.victim","platform":"ios","manifest":[${Array.from({ length: 80 }, (_, i) => `{"file_name":"assets/pad-${i}.js","file_hash":"${'a'.repeat(64)}"}`).join(',')}],"app_id":"com.colo.restricted.eu"}`
+      expect(Buffer.byteLength(duplicateAppIdPayload, 'utf8')).toBeGreaterThan(4096)
+
+      const duplicateFetcher = vi.fn(async () => new Response(JSON.stringify({ totalSize: 10, knownFiles: 1, unknownFiles: 0 }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Serving-Regions': 'EU',
+          'X-Serving-Policy-Generation': '1',
+        },
+      }))
+      vi.stubGlobal('fetch', duplicateFetcher)
+      const duplicateRes = await builtEpochSnippet.fetch(makeLargeManifestReq('/updates/manifest_size', 'CDG', duplicateAppIdPayload))
+      expect(duplicateRes.status).toBe(200)
+      expect(duplicateFetcher).toHaveBeenCalledTimes(1)
+
+      // Normal /updates for the unrelated app from JFK must still reach the worker (not 403).
+      const victimFetcher = vi.fn(async () => Response.json({ status: 'ok' }))
+      vi.stubGlobal('fetch', victimFetcher)
+      const victimRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'JFK' }, 'com.colo.unrestricted.victim'))
+      expect(victimRes.status).toBe(200)
+      expect(victimFetcher).toHaveBeenCalledTimes(1)
+
       parseSpy.mockRestore()
     }
     finally {

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Miniflare, Response as MiniflareResponse } from 'miniflare'
@@ -316,6 +317,210 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(await res.json()).toEqual({ totalSize: 999, knownFiles: 10_000, unknownFiles: 0 })
     expect(upstreamCalls).toHaveLength(1)
     expect(upstreamCalls[0].forwardHeader).toBe('1')
+    expect(receivedLength).toBe(payload.length)
+  })
+})
+
+describe('cloudflare snippet enforcing-epoch bundle in real workerd (Miniflare)', () => {
+  let mf: Miniflare
+  let upstreamCalls: Array<{ url: string, method: string, forwardHeader: string | null }> = []
+  let upstreamHandler: UpstreamHandler = () => new MiniflareResponse(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+
+  beforeAll(async () => {
+    const enforcingBundle = execFileSync('bun', ['--eval', `
+      const { buildSnippets } = await import('./scripts/snippet/build-snippets.ts')
+      const snippets = await buildSnippets({ servingEpoch: 'workerd-epoch-1' })
+      const lb = snippets.find(s => s.name === 'plugin_load_balancer')
+      if (!lb)
+        process.exit(1)
+      process.stdout.write(lb.code)
+    `], { cwd: ROOT, encoding: 'utf8' })
+
+    mf = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: 'snippet-enforcing',
+            compatibilityDate: '2025-05-01',
+            cache: { enabled: true },
+            manifest: {
+              mainModule: 'index.mjs',
+              modules: {
+                'index.mjs': { type: 'esm', contents: enforcingBundle },
+              },
+            },
+          },
+          dev: {
+            cacheAPI: true,
+            outboundService: {
+              type: 'fetcher',
+              async handler(request) {
+                const url = new URL(request.url)
+                upstreamCalls.push({
+                  url: request.url,
+                  method: request.method,
+                  forwardHeader: request.headers.get('x-capgo-snippet-forward'),
+                })
+                const bodyText = await request.text()
+                return upstreamHandler(url, request.method, bodyText)
+              },
+            },
+          },
+        },
+      ],
+    })
+    await mf.ready
+  })
+
+  afterAll(async () => {
+    await mf?.dispose()
+  })
+
+  it('prevents cross-app serving-policy poisoning when /updates/manifest_size repeats app_id past the 4 KB prefix', async () => {
+    upstreamCalls = []
+    const victimAppId = 'com.workerd.victim.unrestricted'
+    const restrictedAppId = 'com.workerd.attacker.eu'
+    const paddingEntries = Array.from({ length: 80 }, (_, i) =>
+      `{"file_name":"assets/chunk-${String(i).padStart(4, '0')}.js","file_hash":"${'a'.repeat(64)}"}`,
+    ).join(',')
+    // Prefix scanner sees victimAppId; worker's JSON.parse keeps last duplicate key (restrictedAppId).
+    const craftedManifestSizeBody = `{"app_id":"${victimAppId}","device_id":"99999999-9999-4999-8999-999999999999","platform":"ios","defaultChannel":"production","manifest":[${paddingEntries}],"app_id":"${restrictedAppId}"}`
+    expect(Buffer.byteLength(craftedManifestSizeBody, 'utf8')).toBeGreaterThan(4096)
+
+    upstreamHandler = (_url, _method, bodyText) => {
+      const parsed = JSON.parse(bodyText) as { app_id?: string }
+      if (parsed.app_id === restrictedAppId) {
+        return new MiniflareResponse(JSON.stringify({ totalSize: 123, knownFiles: 80, unknownFiles: 0 }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Serving-Regions': 'EU',
+            'X-Serving-Policy-Generation': '1',
+          },
+        })
+      }
+      return new MiniflareResponse(JSON.stringify({ status: 'ok', app_id: parsed.app_id }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    // 1. Send crafted /updates/manifest_size from allowed EU colo (worker responds 200 with EU policy headers).
+    const craftedRes = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: craftedManifestSizeBody,
+      cf: { colo: 'CDG', asn: 64512 },
+    })
+    expect(craftedRes.status).toBe(200)
+    expect(upstreamCalls).toHaveLength(1)
+
+    // 2. A normal /updates for the unrelated victim app from JFK must NOT be blocked by edge cache.
+    const victimUpdates = await mf.dispatchFetch('https://plugin.capgo.app/updates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: JSON.stringify({
+        app_id: victimAppId,
+        device_id: '99999999-9999-4999-8999-999999999999',
+        platform: 'ios',
+        defaultChannel: 'production',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        plugin_version: '7.40.0',
+        is_emulator: false,
+        is_prod: true,
+      }),
+      cf: { colo: 'JFK', asn: 64512 },
+    })
+    expect(victimUpdates.status).toBe(200)
+    expect(await victimUpdates.json()).toEqual({ status: 'ok', app_id: victimAppId })
+    expect(upstreamCalls).toHaveLength(2)
+  })
+
+  it('enforces a learned serving policy from the 4 KB prefix on 2 MB /updates/manifest_size and streams full body for allowed colos', async () => {
+    upstreamCalls = []
+    const restrictedAppId = 'com.workerd.enforced.eu'
+    let receivedLength = 0
+
+    upstreamHandler = (url, _method, bodyText) => {
+      receivedLength = bodyText.length
+      if (url.pathname === '/updates') {
+        return new MiniflareResponse(JSON.stringify({ status: 'ok' }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Serving-Regions': 'EU',
+            'X-Serving-Policy-Generation': '2',
+          },
+        })
+      }
+      return new MiniflareResponse(JSON.stringify({ totalSize: 456, knownFiles: 10_000, unknownFiles: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    // 1. Learn EU-only policy on /updates.
+    const learnRes = await mf.dispatchFetch('https://plugin.capgo.app/updates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: JSON.stringify({
+        app_id: restrictedAppId,
+        device_id: '88888888-8888-4888-8888-888888888888',
+        platform: 'ios',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        plugin_version: '7.40.0',
+        is_emulator: false,
+        is_prod: true,
+      }),
+      cf: { colo: 'CDG', asn: 64512 },
+    })
+    expect(learnRes.status).toBe(200)
+    expect(upstreamCalls).toHaveLength(1)
+
+    const manifest = Array.from({ length: 10_000 }, (_, i) => ({
+      file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
+      file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
+      download_url: `https://plugin.eu.capgo.app/files/read/attachments/orgs/org-1/apps/${restrictedAppId}/delta/file-${i}.js?key=42`,
+    }))
+    const payload = JSON.stringify({
+      app_id: restrictedAppId,
+      device_id: '88888888-8888-4888-8888-888888888888',
+      platform: 'ios',
+      version_name: '1.0.0',
+      version_build: '1.0.0',
+      plugin_version: '7.40.0',
+      is_emulator: false,
+      is_prod: true,
+      manifest,
+    })
+    expect(Buffer.byteLength(payload, 'utf8')).toBeGreaterThan(2 * 1024 * 1024)
+
+    // 2. Disallowed colo (JFK) is blocked at edge from the 4 KB prefix with zero upstream call.
+    const blockedRes = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: payload,
+      cf: { colo: 'JFK', asn: 64512 },
+    })
+    expect(blockedRes.status).toBe(403)
+    expect(await blockedRes.json()).toMatchObject({ error: 'serving_region_blocked' })
+    expect(upstreamCalls).toHaveLength(1)
+
+    // 3. Allowed colo (CDG) streams the full >2 MB body through untouched.
+    const allowedRes = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: payload,
+      cf: { colo: 'CDG', asn: 64512 },
+    })
+    expect(allowedRes.status).toBe(200)
+    expect(await allowedRes.json()).toEqual({ totalSize: 456, knownFiles: 10_000, unknownFiles: 0 })
+    expect(upstreamCalls).toHaveLength(2)
     expect(receivedLength).toBe(payload.length)
   })
 })

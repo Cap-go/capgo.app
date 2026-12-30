@@ -2217,6 +2217,66 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     }
   })
 
+  it('keeps the 3 s timeout and JSON 503 fallback on /updates/manifest_size without cloning or parsing the body', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const path of ['/updates/manifest_size', '/plugin/updates/manifest_size']) {
+        let aborted = false
+        const hangingUpstream = vi.fn((input: Request) => new Promise<Response>((_resolve, reject) => {
+          input.signal.addEventListener('abort', () => {
+            aborted = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          }, { once: true })
+        }))
+        installFetch(hangingUpstream)
+
+        const req = new Request(`https://plugin.capgo.app${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+          body: JSON.stringify({ ...updatesBody(), manifest: [{ file_name: 'a.js', file_hash: 'h', download_url: 'https://plugin.eu.capgo.app/f' }] }),
+        })
+        Object.defineProperty(req, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+        const cloneSpy = vi.spyOn(req, 'clone')
+        const parseSpy = vi.spyOn(JSON, 'parse')
+        cache.match.mockClear()
+
+        const pending = snippet.fetch(req)
+        await vi.advanceTimersByTimeAsync(3000)
+        const res = await pending
+
+        expect(aborted).toBe(true)
+        expect(res.status).toBe(503)
+        expect(res.headers.get('Content-Type')).toBe('application/json')
+        expect(res.headers.get('Retry-After')).toBe('30')
+        expect(cloneSpy).not.toHaveBeenCalled()
+        expect(parseSpy).not.toHaveBeenCalled()
+        expect(cache.match).not.toHaveBeenCalled()
+        expect(hangingUpstream).toHaveBeenCalledTimes(1)
+        parseSpy.mockRestore()
+        expect(await res.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
+      }
+
+      // A rejected upstream fetch is also caught and converted to JSON 503.
+      const failingUpstream = vi.fn(async () => {
+        throw new TypeError('network error')
+      })
+      installFetch(failingUpstream)
+      const failReq = new Request('https://plugin.capgo.app/updates/manifest_size', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+        body: JSON.stringify({ ...updatesBody(), manifest: [] }),
+      })
+      Object.defineProperty(failReq, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+      const failRes = await snippet.fetch(failReq)
+      expect(failRes.status).toBe(503)
+      expect(failRes.headers.get('Retry-After')).toBe('30')
+      expect(await failRes.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('decodes request body once per edge-answered /updates, /stats, and PUT /channel_self with identical output and headers', async () => {
     const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode')
     const decodedCountFor = (expectedText: string) =>
