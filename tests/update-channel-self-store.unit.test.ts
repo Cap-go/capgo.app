@@ -60,9 +60,12 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', ()
   sendStatsAndDevice: vi.fn(() => Promise.resolve()),
 }))
 
+const { resetLegacyChannelShutdownSkipCacheForTests } = await import('../backend/functions/_backend/plugin_runtime/utils/legacy_channel_shutdown.ts')
+
 describe('updates channel_self store override routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getAppStatusMock.mockResolvedValue({ status: null, allow_device_custom_id: true, block_provider_infra_requests: false, cacheHit: false })
     getChannelDeviceOverridePgMock.mockResolvedValue(null)
     requestInfosChannelPostgresMock.mockResolvedValue(null)
@@ -391,6 +394,7 @@ describe('updates channel_self store override routing', () => {
 
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getChannelDeviceOverridePgMock.mockResolvedValueOnce({
       app_id: 'com.test.app',
       device_id: '11111111-1111-4111-8111-111111111111',
@@ -424,6 +428,7 @@ describe('updates channel_self store override routing', () => {
 
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getAppOwnerPostgresMock.mockResolvedValueOnce({
       allow_device_custom_id: true,
       channel_device_count: 0,
@@ -440,6 +445,7 @@ describe('updates channel_self store override routing', () => {
 
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     currentPgDb = {}
     const channelDeviceOverride = vi.fn(async () => ({
       app_id: 'com.test.app',
@@ -458,6 +464,7 @@ describe('updates channel_self store override routing', () => {
 
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     channelDeviceOverride.mockRejectedValueOnce(new PluginStateMiss('device override not synced'))
     expect((await run()).status).toBe(200)
     await flushBackground()
@@ -467,6 +474,7 @@ describe('updates channel_self store override routing', () => {
     currentPgDb = {}
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getChannelDeviceOverridePgMock.mockRejectedValueOnce(new Error('replica down'))
     expect((await run()).status).toBe(200)
     await flushBackground()
@@ -498,6 +506,7 @@ describe('updates channel_self store override routing', () => {
     sendNotifToOrgMembersCachedMock.mockClear()
     closeClientMock.mockClear()
     getPgClientMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     const lookupClient = { client: 'lookup-pg' }
     getPgClientMock.mockResolvedValueOnce(lookupClient)
     let resolveLookup!: (value: null) => void

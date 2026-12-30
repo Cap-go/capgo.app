@@ -24,6 +24,41 @@ export const LEGACY_CHANNEL_UPGRADE_COMMAND = 'npx @capgo/cli@latest channel-sel
 
 const DAY_MS = 86_400_000
 const LEGACY_CHANNEL_SHUTDOWN_CRON = '0 0 * * *'
+export const PASSIVE_OVERRIDE_SKIP_CACHE_TTL_MS = 5 * 60 * 1000
+const PASSIVE_OVERRIDE_SKIP_CACHE_MAX_ENTRIES = 4096
+const passiveOverrideSkipCache = new Map<string, number>()
+
+function buildPassiveOverrideSkipKey(appId: string, deviceId: string, channelId: number): string {
+  return `${appId}\0${deviceId}\0${channelId}`
+}
+
+function isPassiveOverrideSkipCached(key: string, nowMs: number): boolean {
+  const expiresAt = passiveOverrideSkipCache.get(key)
+  if (expiresAt === undefined)
+    return false
+  if (nowMs >= expiresAt) {
+    passiveOverrideSkipCache.delete(key)
+    return false
+  }
+  passiveOverrideSkipCache.delete(key)
+  passiveOverrideSkipCache.set(key, expiresAt)
+  return true
+}
+
+function rememberPassiveOverrideSkip(key: string, nowMs: number) {
+  passiveOverrideSkipCache.delete(key)
+  passiveOverrideSkipCache.set(key, nowMs + PASSIVE_OVERRIDE_SKIP_CACHE_TTL_MS)
+  if (passiveOverrideSkipCache.size > PASSIVE_OVERRIDE_SKIP_CACHE_MAX_ENTRIES) {
+    const oldest = passiveOverrideSkipCache.keys().next().value
+    if (oldest !== undefined)
+      passiveOverrideSkipCache.delete(oldest)
+  }
+}
+
+/** Clear in-isolate passive override skip cache (unit tests only). */
+export function resetLegacyChannelShutdownSkipCacheForTests() {
+  passiveOverrideSkipCache.clear()
+}
 
 export type LegacyChannelShutdownStageId = '90d' | '60d' | '30d' | '14d' | '7d' | '2d' | 'past'
 
@@ -184,7 +219,12 @@ export function notifyLegacyChannelShutdownForPassiveOverride(
   // Keep unmarked pre-deploy override origin checks off the plugin response
   // path: run them in the background using PLUGIN_STATE when bound, or a
   // caller-provided lookup that opens and closes its own read-only client.
-  const stage = resolveLegacyChannelShutdownStage(nowMs)
+  const effectiveNowMs = nowMs ?? Date.now()
+  const skipKey = buildPassiveOverrideSkipKey(input.appId, overrideCheck.deviceId, overrideCheck.channelId)
+  if (isPassiveOverrideSkipCached(skipKey, effectiveNowMs))
+    return
+
+  const stage = resolveLegacyChannelShutdownStage(effectiveNowMs)
   const queueUniqId = buildLegacyChannelShutdownQueueUniqId(stage.uniqId, input.appId)
   backgroundTask(c, (async () => {
     try {
@@ -200,8 +240,10 @@ export function notifyLegacyChannelShutdownForPassiveOverride(
         appId: input.appId,
         ...overrideCheck,
       })
-      if (shouldSkip)
+      if (shouldSkip) {
+        rememberPassiveOverrideSkip(skipKey, effectiveNowMs)
         return
+      }
       await sendNotifToOrgMembersCached(
         c,
         LEGACY_CHANNEL_UPGRADE_EVENT,

@@ -134,9 +134,12 @@ async function fetchDelete(pluginVersion: string, env = {}) {
   }), env, { waitUntil: () => { } } as any)
 }
 
+const { resetLegacyChannelShutdownSkipCacheForTests } = await import('../backend/functions/_backend/plugin_runtime/utils/legacy_channel_shutdown.ts')
+
 describe('channel_self PUT database routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getAppOwnerPostgresMock.mockResolvedValue({
       allow_device_custom_id: true,
       owner_org: 'test-org',
@@ -426,6 +429,7 @@ describe('channel_self PUT database routing', () => {
 
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getChannelDeviceOverridePgMock.mockResolvedValueOnce({
       app_id: 'com.test.app',
       device_id: '11111111-1111-4111-8111-111111111111',
@@ -457,6 +461,7 @@ describe('channel_self PUT database routing', () => {
 
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getAppOwnerPostgresMock.mockResolvedValueOnce({
       allow_device_custom_id: true,
       channel_device_count: 0,
@@ -471,6 +476,7 @@ describe('channel_self PUT database routing', () => {
 
     getChannelDeviceOverridePgMock.mockClear()
     sendNotifToOrgMembersCachedMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     getChannelDeviceOverridePgMock.mockRejectedValueOnce(new Error('replica down'))
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
     await flushBackground()
@@ -503,6 +509,7 @@ describe('channel_self PUT database routing', () => {
     sendNotifToOrgMembersCachedMock.mockClear()
     closeClientMock.mockClear()
     getPgClientMock.mockClear()
+    resetLegacyChannelShutdownSkipCacheForTests()
     const requestClient = { client: 'request-pg' }
     const lookupClient = { client: 'lookup-pg' }
     getPgClientMock.mockReturnValueOnce(requestClient as any).mockReturnValueOnce(lookupClient as any)

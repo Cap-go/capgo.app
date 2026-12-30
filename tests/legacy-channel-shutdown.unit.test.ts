@@ -27,6 +27,8 @@ import {
   LEGACY_CHANNEL_UPGRADE_EVENT,
   notifyLegacyChannelShutdown,
   notifyLegacyChannelShutdownForPassiveOverride,
+  PASSIVE_OVERRIDE_SKIP_CACHE_TTL_MS,
+  resetLegacyChannelShutdownSkipCacheForTests,
   resolveLegacyChannelShutdownStage,
   shouldSkipLegacyChannelShutdownForOverride,
 } from '../backend/functions/_backend/plugin_runtime/utils/legacy_channel_shutdown.ts'
@@ -50,6 +52,7 @@ describe('legacy channel shutdown schedule', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     resetPluginNotificationQueueMemoryForTests()
+    resetLegacyChannelShutdownSkipCacheForTests()
   })
 
   it.each([
@@ -149,6 +152,12 @@ describe('legacy channel shutdown schedule', () => {
 })
 
 describe('shouldSkipLegacyChannelShutdownForOverride', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    resetPluginNotificationQueueMemoryForTests()
+    resetLegacyChannelShutdownSkipCacheForTests()
+  })
+
   it('short-circuits on explicit origin markers without invoking lookups', async () => {
     const lookup = vi.fn(() => Promise.resolve({ channelId: 42 }))
     const pgDb = {} as any
@@ -385,6 +394,47 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       expect(lookup).not.toHaveBeenCalled()
       expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
     }
+  })
+
+  it('briefly caches skipped unmarked passive override checks until TTL expiry', async () => {
+    const startMs = Date.parse('2026-12-29T12:00:00Z')
+    const store = { get: vi.fn(async () => null) }
+    const lookup = vi.fn(async () => ({ channelId: 42 }))
+    const c = {
+      env: { PLUGIN_NOTIFICATION_QUEUE: store },
+      req: { url: 'https://api.capgo.test/updates' },
+      get: () => 'req-1',
+    } as any
+    const input = {
+      orgId: 'org-1',
+      appId: 'com.example.app',
+      channel: 'beta',
+      pluginVersion: '7.33.0',
+      source: 'updates_override' as const,
+    }
+
+    for (let i = 0; i < 5; i++) {
+      notifyLegacyChannelShutdownForPassiveOverride(c, {} as any, input, {
+        deviceId: 'device-1',
+        channelId: 42,
+        lookupChannelDeviceOverride: lookup,
+      }, startMs + i * 1_000)
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(store.get).toHaveBeenCalledTimes(2)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    // Once TTL expires, the skip cache entry is cleared and the check runs again.
+    notifyLegacyChannelShutdownForPassiveOverride(c, {} as any, input, {
+      deviceId: 'device-1',
+      channelId: 42,
+      lookupChannelDeviceOverride: lookup,
+    }, startMs + PASSIVE_OVERRIDE_SKIP_CACHE_TTL_MS)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(store.get).toHaveBeenCalledTimes(4)
   })
 })
 
