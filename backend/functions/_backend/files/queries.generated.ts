@@ -108,14 +108,14 @@ export declare namespace getAppPreviewById {
 }
 
 export const getAppPreviewByIdIlike = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT app_id, allow_preview\nFROM public.apps\nWHERE app_id ILIKE :pattern\nLIMIT 1\n",
-  params: ["pattern"],
+  sql: "SELECT app_id, allow_preview\nFROM public.apps\nWHERE pg_catalog.lower(app_id) = pg_catalog.lower(:appId)\nLIMIT 1\n",
+  params: ["appId"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "SELECT app_id, allow_preview\nFROM public.apps\nWHERE app_id ILIKE $1\nLIMIT 1",
-  order: ["pattern"],
-  marks: [[65,67]],
-  inputs: {"pattern":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  text: "SELECT app_id, allow_preview\nFROM public.apps\nWHERE pg_catalog.lower(app_id) = pg_catalog.lower($1)\nLIMIT 1",
+  order: ["appId"],
+  marks: [[96,98]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["app_id","text"],["allow_preview","bool"]],
   readers: { bool: reylo.readBool },
   row: (v) => ({ "app_id": v[0], "allow_preview": v[1] }),
@@ -127,7 +127,7 @@ export const getAppPreviewByIdIlike = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": getAppPreviewByIdIlike.StandardQuery;
 };
 export declare namespace getAppPreviewByIdIlike {
-  type Params = { pattern: string };
+  type Params = { appId: string };
   type Row = {
     app_id: string;
     /** When true, bundle preview is enabled for this app */

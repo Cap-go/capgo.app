@@ -1,7 +1,8 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
--- 20261229171500_fix_channel_devices_normalized_index.sql and
--- 20261231001000_delta_unfinished_upload_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230105200_cron_stat_org_and_preview_ilike.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -42,7 +43,11 @@ WHERE n.nspname = 'public'
     'idx_daily_version_app_id_date_installed',
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_app_stats_refresh_state_completed_owner_org',
+    'idx_app_stats_refresh_state_pending',
+    'idx_apps_lower_app_id',
+    'idx_org_stats_refresh_state_pending'
   )
 ORDER BY c.relname
 \gexec
@@ -71,7 +76,17 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- process_cron_stat_org_jobs(): partial indexes for completed/pending app refresh state
+    -- and pending org refresh state, plus functional lower(app_id) index for /files preview fallback.
+    (6, 'idx_app_stats_refresh_state_completed_owner_org',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_stats_refresh_state_completed_owner_org ON public.app_stats_refresh_state USING btree (owner_org, stats_updated_at DESC) WHERE (stats_updated_at IS NOT NULL);'),
+    (7, 'idx_app_stats_refresh_state_pending',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_stats_refresh_state_pending ON public.app_stats_refresh_state USING btree (owner_org, stats_refresh_requested_at) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_updated_at < stats_refresh_requested_at));'),
+    (8, 'idx_apps_lower_app_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_apps_lower_app_id ON public.apps USING btree (pg_catalog.lower(app_id));'),
+    (9, 'idx_org_stats_refresh_state_pending',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_org_stats_refresh_state_pending ON public.org_stats_refresh_state USING btree (org_id) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_refresh_requested_at > stats_updated_at));')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
@@ -103,6 +118,24 @@ AND NOT EXISTS (
   FROM pg_catalog.pg_stats
   WHERE schemaname = 'public'
     AND tablename = 'idx_channel_devices_normalized_device_id_app'
+)
+\gexec
+
+SELECT $do$DO $an$ BEGIN IF EXISTS (SELECT 1 FROM public.apps LIMIT 1) THEN ANALYZE public.apps; END IF; END $an$;$do$
+WHERE EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_index AS i
+  JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relname = 'idx_apps_lower_app_id'
+    AND i.indisvalid
+)
+AND NOT EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_stats
+  WHERE schemaname = 'public'
+    AND tablename = 'idx_apps_lower_app_id'
 )
 \gexec
 
