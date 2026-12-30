@@ -117,6 +117,7 @@ const {
   classifyImageObjectPath,
   getStaleOrgLogoPaths,
   isEligibleForOrphanCleanup,
+  MAX_CONSECUTIVE_PAGE_ERRORS,
   MAX_CONTINUATIONS,
   ORPHAN_IMAGE_GRACE_MS,
   runWithDeadline,
@@ -205,6 +206,7 @@ describe('getStaleOrgLogoPaths', () => {
     ['treats signed logo URLs as the linked file path', 'https://example.supabase.co/storage/v1/object/sign/images/org/org-123/logo/facebook.com.png?token=abc', [{ name: 'facebook.com.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
     ['decodes signed logo URLs before comparing file names', 'https://example.supabase.co/storage/v1/object/sign/images/org/org-123/logo/company%20logo.png?token=abc', [{ name: 'company logo.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
     ['treats raw logo paths with a leading /images prefix as the linked file path', '/images/org/org-123/logo/current.png', [{ name: 'current.png', isFolder: false }, { name: 'older.png', isFolder: false }], ['older.png']],
+    ['keeps active logo files whose literal name contains percent-encoded sequences', 'org/org-123/logo/company%20logo.png', [{ name: 'company%20logo.png', isFolder: false }, { name: 'older.png', isFolder: false }], ['older.png']],
     ['deletes all org logo files when no linked logo remains', null, [{ name: 'first.png', isFolder: false }, { name: 'second.png', isFolder: false }], ['first.png', 'second.png']],
   ] as const)('%s', (_name, linkedLogo, files, stale) => {
     expect(getStaleOrgLogoPaths('org-123', [...files], linkedLogo)).toEqual(stale.map(name => `org/org-123/logo/${name}`))
@@ -549,7 +551,7 @@ describe('cron_clean_orphan_images handler', () => {
     mocks.db.orgs.set(ORG_ACTIVE, { id: ORG_ACTIVE, logo: `org/${ORG_ACTIVE}/logo/active.png` })
     mocks.db.apps.add('com.active.app')
 
-    // Case 1: users lookup drops -> 0 deletions across the entire page.
+    // Case 1: users lookup drops -> 0 user images touched; independently verified org orphan still cleaned.
     mocks.db.failOnTable = 'users'
     const r2UsersFail = createFakeR2Bucket([
       { key: `images/${USER_ACTIVE}/active.png`, lastModified: oldTime },
@@ -559,8 +561,11 @@ describe('cron_clean_orphan_images handler', () => {
     ])
     const res1 = await invokeCron({ ATTACHMENT_BUCKET: r2UsersFail.bucket })
     expect(res1.status).toBe(200)
-    expect(r2UsersFail.delete).not.toHaveBeenCalled()
-    expect(r2UsersFail.stored.size).toBe(4)
+    expect([...r2UsersFail.stored.keys()].sort()).toEqual([
+      `images/${USER_ACTIVE}/active.png`,
+      `images/${USER_DELETED}/orphan.png`,
+      `images/org/${ORG_ACTIVE}/logo/active.png`,
+    ])
 
     // Case 2: orgs lookup drops -> verified user orphan deleted, 0 org images touched.
     mocks.db.failOnTable = 'orgs'
@@ -616,19 +621,90 @@ describe('cron_clean_orphan_images handler', () => {
     expect(stuckBucket.list).toHaveBeenCalledTimes(1)
     expect(mocks.db.enqueuedContinuations).toHaveLength(0)
 
-    // Delete failure stops cleanly
-    const failingDeleteBucket = {
-      list: vi.fn().mockResolvedValue({
-        objects: [{ key: `images/${USER_DELETED}/a.png`, uploaded: oldTime }],
+    // Single bad page delete failure advances past the bad page and still cleans subsequent org pages
+    const page1And2Bucket = {
+      list: vi.fn()
+        .mockResolvedValueOnce({
+          objects: [{ key: `images/${USER_DELETED}/bad.png`, uploaded: oldTime }],
+          delimitedPrefixes: [],
+          truncated: true as const,
+          cursor: 'page-1-cursor',
+        })
+        .mockResolvedValueOnce({
+          objects: [{ key: `images/org/${ORG_DELETED}/logo/orphan.png`, uploaded: oldTime }],
+          delimitedPrefixes: [],
+          truncated: false as const,
+        }),
+      delete: vi.fn()
+        .mockRejectedValueOnce(new Error('R2 delete 503 on bad page'))
+        .mockResolvedValueOnce(undefined),
+    }
+    const res3 = await invokeCron({ ATTACHMENT_BUCKET: page1And2Bucket })
+    expect(res3.status).toBe(200)
+    expect(page1And2Bucket.list).toHaveBeenCalledTimes(2)
+    expect(page1And2Bucket.delete).toHaveBeenCalledTimes(2)
+    expect(page1And2Bucket.delete).toHaveBeenNthCalledWith(2, [`images/org/${ORG_DELETED}/logo/orphan.png`])
+
+    // Sustained outage stops after MAX_CONSECUTIVE_PAGE_ERRORS without enqueueing continuation
+    let consecutivePageIndex = 0
+    const sustainedFailureBucket = {
+      list: vi.fn().mockImplementation(async () => ({
+        objects: [{ key: `images/${USER_DELETED}/bad-${consecutivePageIndex}.png`, uploaded: oldTime }],
         delimitedPrefixes: [],
         truncated: true as const,
-        cursor: 'next-cursor',
-      }),
-      delete: vi.fn().mockRejectedValue(new Error('R2 delete 503')),
+        cursor: `cursor-${++consecutivePageIndex}`,
+      })),
+      delete: vi.fn().mockRejectedValue(new Error('R2 outage')),
     }
-    const res3 = await invokeCron({ ATTACHMENT_BUCKET: failingDeleteBucket })
-    expect(res3.status).toBe(200)
-    expect(failingDeleteBucket.list).toHaveBeenCalledTimes(1)
+    const res4 = await invokeCron({ ATTACHMENT_BUCKET: sustainedFailureBucket })
+    expect(res4.status).toBe(200)
+    expect(sustainedFailureBucket.list).toHaveBeenCalledTimes(MAX_CONSECUTIVE_PAGE_ERRORS)
     expect(mocks.db.enqueuedContinuations).toHaveLength(0)
+  })
+
+  it('returns 500 when enqueueing a continuation fails so pgmq retries from the same cursor', async () => {
+    const entries: StoredObject[] = Array.from({ length: 1_500 }, (_, i) => ({
+      key: `images/${makeUuid(1, i)}/orphan.png`,
+      lastModified: oldTime,
+    }))
+    const r2 = createFakeR2Bucket(entries)
+    mocks.db.failOnTable = 'pgmq'
+
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const originalDelete = r2.bucket.delete
+    r2.bucket.delete = vi.fn(async (keys: string | string[]) => {
+      await originalDelete(keys)
+      now += 11_000
+    })
+
+    const res = await invokeCron({ ATTACHMENT_BUCKET: r2.bucket })
+    expect(res.status).toBe(500)
+    expect(mocks.db.enqueuedContinuations).toHaveLength(0)
+  })
+
+  it('preserves active images whose literal filename contains percent-encoded characters like %20', async () => {
+    mocks.db.users.set(USER_ACTIVE, {
+      id: USER_ACTIVE,
+      image_url: `${USER_ACTIVE}/my%20avatar.png`,
+    })
+    mocks.db.orgs.set(ORG_ACTIVE, {
+      id: ORG_ACTIVE,
+      logo: `org/${ORG_ACTIVE}/logo/brand%20logo.png`,
+    })
+
+    const r2 = createFakeR2Bucket([
+      { key: `images/${USER_ACTIVE}/my%20avatar.png`, lastModified: oldTime },
+      { key: `images/${USER_ACTIVE}/stale.png`, lastModified: oldTime },
+      { key: `images/org/${ORG_ACTIVE}/logo/brand%20logo.png`, lastModified: oldTime },
+      { key: `images/org/${ORG_ACTIVE}/logo/stale.png`, lastModified: oldTime },
+    ])
+
+    const res = await invokeCron({ ATTACHMENT_BUCKET: r2.bucket })
+    expect(res.status).toBe(200)
+    expect([...r2.stored.keys()].sort()).toEqual([
+      `images/${USER_ACTIVE}/my%20avatar.png`,
+      `images/org/${ORG_ACTIVE}/logo/brand%20logo.png`,
+    ])
   })
 })

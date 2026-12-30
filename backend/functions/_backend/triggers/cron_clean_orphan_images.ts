@@ -3,7 +3,7 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import type { ImageFolderEntry, ImageObjectEntry } from '../utils/image_storage.ts'
 import type { PgClient } from '../utils/pg.ts'
-import { BRES, middlewareAPISecret } from '../utils/hono.ts'
+import { BRES, middlewareAPISecret, simpleErrorWithStatus } from '../utils/hono.ts'
 import { IMAGE_LIST_PAGE_SIZE, listImageObjectsPage, removeImages } from '../utils/image_storage.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
@@ -28,6 +28,8 @@ const LOOKUP_CHUNK_SIZE = 1_000
 export const ORPHAN_IMAGE_GRACE_MS = 60 * 60 * 1000
 // Hard ceiling on chained pgmq continuations per scheduled run to guard against runaway loops.
 export const MAX_CONTINUATIONS = 100
+// Stop early only when consecutive pages fail (e.g. prolonged DB/R2 outage), never on a single bad page.
+export const MAX_CONSECUTIVE_PAGE_ERRORS = 5
 const ORPHAN_IMAGES_QUEUE_NAME = 'cron_clean_orphan_images'
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -40,7 +42,7 @@ function decodePathSegment(value: string) {
   }
 }
 
-function normalizeImageStoragePath(path?: string | null) {
+function extractRawImageStoragePath(path?: string | null) {
   if (!path)
     return ''
 
@@ -48,18 +50,26 @@ function normalizeImageStoragePath(path?: string | null) {
   const signedUrlRegex = /\/storage\/v1\/object\/(?:public\/|sign\/)?images\/(.+)$/
   const signedUrlMatch = signedUrlRegex.exec(pathWithoutQuery)
   if (signedUrlMatch?.[1])
-    return decodePathSegment(signedUrlMatch[1]).replace(/^\/+/, '')
+    return signedUrlMatch[1].replace(/^\/+/, '')
 
-  return decodePathSegment(pathWithoutQuery).replace(/^\/+/, '').replace(/^images\//, '')
+  return pathWithoutQuery.replace(/^\/+/, '').replace(/^images\//, '')
+}
+
+function matchesLinkedImagePath(objectPath: string, linkedPath?: string | null) {
+  const rawLinkedPath = extractRawImageStoragePath(linkedPath)
+  if (!rawLinkedPath)
+    return false
+  if (objectPath === rawLinkedPath)
+    return true
+  const decodedLinkedPath = decodePathSegment(rawLinkedPath).replace(/^\/+/, '')
+  return objectPath === decodedLinkedPath
 }
 
 export function getStaleOrgLogoPaths(orgId: string, files: ImageFolderEntry[], linkedLogoPath?: string | null) {
-  const normalizedLinkedLogoPath = normalizeImageStoragePath(linkedLogoPath)
-
   return files
     .filter(file => !file.isFolder)
     .map(file => `org/${orgId}/logo/${file.name}`)
-    .filter(path => path !== normalizedLinkedLogoPath)
+    .filter(path => !matchesLinkedImagePath(path, linkedLogoPath))
 }
 
 export type ClassifiedImageObject
@@ -234,21 +244,15 @@ async function resolvePageReferences(
   }
 
   if (orgIds.size > 0) {
-    if (failed) {
+    try {
+      const orgs = await fetchExistingChunked([...orgIds], idsChunk => listExistingOrgsLogoByIds.run(pg, { orgIds: idsChunk }))
+      orgsById = new Map(orgs.map(org => [org.id, org]))
+    }
+    catch (error) {
       orgsById = null
       existingAppIds = null
-    }
-    else {
-      try {
-        const orgs = await fetchExistingChunked([...orgIds], idsChunk => listExistingOrgsLogoByIds.run(pg, { orgIds: idsChunk }))
-        orgsById = new Map(orgs.map(org => [org.id, org]))
-      }
-      catch (error) {
-        orgsById = null
-        existingAppIds = null
-        failed = true
-        onError('orgs lookup failed', error)
-      }
+      failed = true
+      onError('orgs lookup failed', error)
     }
   }
 
@@ -289,7 +293,7 @@ function collectVerifiedOrphans(
       if (!user) {
         userOrphans.push(item.path)
       }
-      else if (item.isDirectFile && item.path !== normalizeImageStoragePath(user.image_url)) {
+      else if (item.isDirectFile && !matchesLinkedImagePath(item.path, user.image_url)) {
         userOrphans.push(item.path)
       }
       continue
@@ -304,7 +308,7 @@ function collectVerifiedOrphans(
     }
 
     if (item.kind === 'org_logo') {
-      if (item.isDirectFile && item.path !== normalizeImageStoragePath(org.logo))
+      if (item.isDirectFile && !matchesLinkedImagePath(item.path, org.logo))
         orgOrphans.push(item.path)
     }
     else if (item.kind === 'org_app') {
@@ -382,6 +386,8 @@ app.post('/', middlewareAPISecret, async (c) => {
   let cursor = initial.cursor
   let abortedOnError = false
   let scanCompleted = false
+  let consecutivePageErrors = 0
+  let continuationEnqueueFailed = false
 
   const pg = await getPgClient(c)
   try {
@@ -400,6 +406,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       stats.pagesScanned++
       stats.objectsScanned += page.objects.length
 
+      let pageHadError = false
       const classified = filterAndClassifyPage(page.objects, Date.now(), stats)
       if (classified.length > 0) {
         const refs = await resolvePageReferences(pg, classified, (stage, error) => {
@@ -431,15 +438,23 @@ app.post('/', middlewareAPISecret, async (c) => {
           catch (error) {
             cloudlogErr({ requestId: c.get('requestId'), message: 'error deleting orphaned images batch', error, count: pathsToDelete.length })
             stats.errors++
-            abortedOnError = true
-            break
+            pageHadError = true
           }
         }
 
-        if (refs.failed) {
+        if (refs.failed)
+          pageHadError = true
+      }
+
+      if (pageHadError) {
+        consecutivePageErrors++
+        if (consecutivePageErrors >= MAX_CONSECUTIVE_PAGE_ERRORS) {
           abortedOnError = true
           break
         }
+      }
+      else {
+        consecutivePageErrors = 0
       }
 
       if (!page.nextCursor) {
@@ -466,6 +481,7 @@ app.post('/', middlewareAPISecret, async (c) => {
         catch (error) {
           cloudlogErr({ requestId: c.get('requestId'), message: 'error enqueueing orphan image cleanup continuation', error, continuation: initial.continuation + 1 })
           stats.errors++
+          continuationEnqueueFailed = true
         }
       }
       else {
@@ -495,6 +511,9 @@ app.post('/', middlewareAPISecret, async (c) => {
     continuation: stats.continuation,
     errors: stats.errors,
   })
+
+  if (continuationEnqueueFailed)
+    return simpleErrorWithStatus(c, 500, 'enqueue_continuation_failed', 'Failed to enqueue orphan image cleanup continuation')
 
   return c.json(BRES)
 })
