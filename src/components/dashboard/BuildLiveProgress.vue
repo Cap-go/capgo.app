@@ -128,8 +128,14 @@ function rowTime(r: { state: string, startedAt?: number, durationMs?: number }) 
   return ''
 }
 
+function shouldPollRow() {
+  // The cancel endpoint writes 'cancelled' without completed_at. Other outcomes
+  // (including stream messages) can still be waiting for the final saved row.
+  return !stopped && !row.value?.completed_at && row.value?.status !== 'cancelled'
+}
+
 async function fetchRow() {
-  if (fetching)
+  if (fetching || !shouldPollRow())
     return
   fetching = true
   let result
@@ -161,8 +167,7 @@ async function fetchRow() {
   }
   if (data)
     row.value = data
-  // Keep polling past the stream's outcome until the row itself is final (last_error, completed_at).
-  if (data?.completed_at)
+  if (!shouldPollRow())
     clearInterval(pollTimer)
 }
 
@@ -355,7 +360,7 @@ onMounted(async () => {
     seenRunning = true
     track('Build Live Viewed')
   }
-  if (!stopped && !row.value?.completed_at)
+  if (shouldPollRow())
     pollTimer = setInterval(() => void fetchRow(), POLL_MS)
 })
 
