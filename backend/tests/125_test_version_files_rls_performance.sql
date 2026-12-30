@@ -4,20 +4,21 @@
 -- and MFA semantics without exposing any new SECURITY DEFINER oracle.
 BEGIN;
 
-SELECT plan(14);
+SELECT plan(17);
 
--- 1. Policy uses STABLE is_readable_app_version_id(app_version_id) instead of readable_app_version_ids().
+-- 1. Policy uses rbac_internal.is_app_version_in_readable_apps with statement-level app_versions_readable_app_ids() instead of readable_app_version_ids().
 SELECT is(
   (
     SELECT qual NOT ILIKE '%readable_app_version_ids%'
-      AND qual ILIKE '%is_readable_app_version_id%'
+      AND qual ILIKE '%is_app_version_in_readable_apps%'
+      AND qual ILIKE '%app_versions_readable_app_ids%'
     FROM pg_policies
     WHERE schemaname = 'public'
       AND tablename = 'version_files'
       AND policyname = 'Allow select for auth, api keys (read+)'
   ),
   true,
-  'version_files SELECT policy uses is_readable_app_version_id instead of readable_app_version_ids()'
+  'version_files SELECT policy uses rbac_internal.is_app_version_in_readable_apps with statement-level app_versions_readable_app_ids()'
 );
 
 -- 2. readable_app_version_ids() stays intact and STABLE for compatibility.
@@ -183,9 +184,32 @@ SELECT is(
   'expired API key reads zero version_files rows'
 );
 
+-- 13-15. Unfiltered / multi-row reads for an app-scoped API key return only its bound app rows.
+SELECT set_config('request.headers', '{"capgkey":"vf-rls-app-key"}', true);
+
+SELECT is(
+  (SELECT count(*) FROM public.version_files WHERE app_version_id IN (SELECT version_id FROM vf_rls_fixtures)),
+  2::bigint,
+  'multi-row version_files query for app-scoped API key returns only bound app rows (active + deleted)'
+);
+
+SELECT is(
+  (SELECT count(*) FROM public.manifest WHERE file_name = 'vf-rls-entry.js'),
+  2::bigint,
+  'unfiltered-by-version manifest query for app-scoped API key returns only bound app rows'
+);
+
+SELECT is(
+  (SELECT count(*) FROM public.version_files WHERE app_version_id IN (
+    SELECT version_id FROM vf_rls_fixtures WHERE label IN ('vf-rls-sibling', 'vf-rls-other-org')
+  )),
+  0::bigint,
+  'multi-version IN query for app-scoped API key excludes sibling and other-org rows'
+);
+
 RESET ROLE;
 
--- 13-14. MFA enforcement inherited from app_versions RLS (aal1 blocked, aal2 allowed).
+-- 16-17. MFA enforcement via restrictive "Prevent non 2FA access" policy on version_files (aal1 blocked, aal2 allowed).
 SELECT tests.mark_email_otp_verified('test_user');
 
 INSERT INTO auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at)
