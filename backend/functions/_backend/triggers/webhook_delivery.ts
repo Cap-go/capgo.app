@@ -32,8 +32,8 @@ export const app = new Hono<MiddlewareKeyVariables>()
 type DeliveryContext = Context<MiddlewareKeyVariables>
 type NonReadyAttempt = Exclude<PreparedWebhookDeliveryAttempt, { kind: 'ready' }>
 
-const STRANDED_FINAL_ATTEMPT_ERROR
-  = 'Final webhook delivery attempt was interrupted before completion; final delivery outcome is unknown'
+const INTERRUPTED_ATTEMPT_ERROR
+  = 'Webhook delivery was interrupted. The delivery outcome is unknown.'
 
 interface DeliveryMessage {
   delivery_id: string
@@ -101,7 +101,7 @@ async function handleNonReadyAttempt(
         deliveryData,
         prepared.webhook,
         prepared.attemptCount,
-        STRANDED_FINAL_ATTEMPT_ERROR,
+        INTERRUPTED_ATTEMPT_ERROR,
       )
       return c.json(BRES)
     case 'in_flight':

@@ -1578,6 +1578,10 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.deliveryRow.status).toBe('failed')
     await expire()
     expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
+    expect(state.mockSendNotifOrg.mock.calls[0]?.[2]).toMatchObject({
+      attempts: prior + 1,
+      last_error: 'Webhook delivery was interrupted. The delivery outcome is unknown.',
+    })
     expect(fetchMock).toHaveBeenCalledTimes(calls)
     expect(state.currentAttemptCount).toBe(prior + 1)
     expect(state.openConns.size).toBe(0)
