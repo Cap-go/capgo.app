@@ -150,9 +150,12 @@ describe('native notification AE registry', () => {
       now: new Date('2026-05-06T00:00:00Z'),
     })
 
+    const groupByIndex = query.indexOf('GROUP BY blob1')
     expect(query).toContain("index1 IN ('com.demo.app:00'")
     expect(query).toContain("'com.demo.app:ff'")
-    expect(query).toContain("device_key = 'device-key'")
+    expect(query.indexOf("blob1 = 'device-key'")).toBeGreaterThan(-1)
+    expect(query.indexOf("blob1 = 'device-key'")).toBeLessThan(groupByIndex)
+    expect(query.indexOf("device_key = 'device-key'")).toBeGreaterThan(groupByIndex)
   })
 
   it.concurrent('builds deterministic cursor pages for queue fanout lookups', () => {

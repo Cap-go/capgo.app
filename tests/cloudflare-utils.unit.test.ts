@@ -112,6 +112,20 @@ describe('buildReadDevicesCFQuery', () => {
     expect(query).toContain('argMax(blob10, if(blob10 != \'\', timestamp, toDateTime(\'1970-01-01 00:00:00\'))) AS country_code')
   })
 
+  it.concurrent('pushes installSources into outer filter with country code and search parity', () => {
+    const query = buildReadDevicesCFQuery({
+      app_id: 'com.example.app',
+      installSources: ['app_store', 'testflight'],
+      search: 'abc',
+      limit: 1,
+    }, false)
+
+    const groupByIndex = query.indexOf('GROUP BY blob1')
+    expect(query.indexOf(`install_source IN ('app_store', 'testflight')`)).toBeGreaterThan(groupByIndex)
+    expect(query).toContain('argMax(blob10, if(blob10 != \'\', timestamp, toDateTime(\'1970-01-01 00:00:00\'))) AS country_code')
+    expect(query).not.toContain('toLower(device_id)')
+  })
+
   it.concurrent('applies descending cursor pagination after device grouping', () => {
     const query = buildReadDevicesCFQuery({
       app_id: 'com.example.app',

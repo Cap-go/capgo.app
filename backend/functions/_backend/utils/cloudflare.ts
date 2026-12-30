@@ -1763,17 +1763,25 @@ function buildReadDevicesCFVersionNameCondition(versionName: ReadDevicesParams['
   return buildVersionNameSqlCondition(versionName)
 }
 
-function buildReadDevicesCFSearchCondition(search: string | undefined, deviceIds: string[] | undefined) {
+function buildReadDevicesCFInstallSourcesCondition(installSources: string[] | undefined) {
+  if (!installSources?.length)
+    return ''
+  const nonEmptySources = [...new Set(installSources.filter(Boolean))]
+  return buildAnalyticsEngineSqlIn('install_source', nonEmptySources)
+}
+
+function buildReadDevicesCFSearchCondition(search: string | undefined, skipDeviceIdSearch: boolean) {
   if (!search)
     return undefined
   const searchLower = search.toLowerCase()
-  if (deviceIds?.length) {
+  if (skipDeviceIdSearch) {
     return `(${buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('version_name', searchLower)})`
   }
   return `(${buildAnalyticsEngineSqlContainsLower('device_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('version_name', searchLower)})`
 }
 
 function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrder: DevicesOrderCF | null, customIdMode: boolean) {
+  const skipDeviceIdSearch = Boolean(params.deviceIds?.length || params.installSources?.length)
   return [
     buildReadDevicesCFCursorCondition(params.cursor, devicesOrder),
     buildReadDevicesCFUpdatedAtGtCondition(params.updated_at_gt),
@@ -1781,11 +1789,12 @@ function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrd
     // Match the latest aggregated custom_id, not historical event rows.
     customIdMode ? `custom_id != ''` : undefined,
     buildReadDevicesCFCustomIdsCondition(params.customIds),
-    // Match the latest aggregated platform/version/search, not historical event rows.
+    // Match the latest aggregated platform/version/install_source/search, not historical event rows.
     buildReadDevicesCFPlatformCondition(params.platform),
     buildReadDevicesCFDefaultChannelCondition(params.default_channel),
     params.version_name_compare ? undefined : buildReadDevicesCFVersionNameCondition(params.version_name),
-    buildReadDevicesCFSearchCondition(params.search, params.deviceIds),
+    buildReadDevicesCFInstallSourcesCondition(params.installSources),
+    buildReadDevicesCFSearchCondition(params.search, skipDeviceIdSearch),
   ].filter((condition): condition is string => Boolean(condition))
 }
 
@@ -1813,7 +1822,7 @@ function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, 
   const devicesOrder = getReadDevicesCFOrder(params)
   const outerConditions = buildReadDevicesCFOuterConditions(params, devicesOrder, customIdMode)
   outerConditions.push(...versionConditions)
-  const includeCountryCode = !!params.deviceIds?.length
+  const includeCountryCode = Boolean(params.deviceIds?.length || params.installSources?.length)
   const outerFilter = outerConditions.length ? `WHERE ${outerConditions.join(' AND ')}` : ''
   let orderBy = 'device_id ASC'
   if (devicesOrder) {
@@ -1893,7 +1902,8 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
   }
 
   let readParams = params
-  if (params.installSources?.length) {
+  const hasUpdatedAtWindow = Boolean(params.updated_at_gt || params.updated_at_lte)
+  if (params.installSources?.length && hasUpdatedAtWindow) {
     const sourceDeviceIds = await readDeviceIdsByInstallSourcesCF(c, params.app_id, params.installSources)
     if (!sourceDeviceIds.length)
       return [] as DeviceRes[]
@@ -1910,6 +1920,9 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
       deviceIds,
       installSources: undefined,
     }
+  }
+  else if (params.installSources?.length && !params.installSources.some(Boolean)) {
+    return [] as DeviceRes[]
   }
 
   const versionMatcher = deviceVersionMatcher(readParams.version_name_compare, readParams.os_version_compare)
@@ -1929,12 +1942,12 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
 
   cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF query', query: lastQuery })
   try {
-    const hasDeviceIds = Boolean(readParams.deviceIds?.length)
+    const skipDeviceIdSearch = Boolean(readParams.deviceIds?.length || readParams.installSources?.length)
     const res = needsPostFilter
       ? await collectExactAnalyticsEngineSearchPage<DeviceInfoCF>({
           search: readParams.search,
           matchesRow: versionMatcher?.matchesRow,
-          getFields: row => (hasDeviceIds ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
+          getFields: row => (skipDeviceIdSearch ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
           initialCursor: readParams.cursor,
           offset: readParams.offset,
           limit: requestedLimit + 1,
