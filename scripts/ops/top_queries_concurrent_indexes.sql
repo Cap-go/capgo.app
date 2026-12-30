@@ -52,10 +52,15 @@ SELECT pg_catalog.format('DROP INDEX CONCURRENTLY pgmq.%I;', c.relname)
 FROM pg_catalog.pg_index AS i
 JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_class AS t ON t.oid = i.indrelid
+JOIN pg_catalog.pg_namespace AS tn ON tn.oid = t.relnamespace
 WHERE n.nspname = 'pgmq'
+  AND tn.nspname = 'pgmq'
+  AND t.relkind = 'r'
+  AND t.relname LIKE 'q\_%' ESCAPE '\'
   AND NOT i.indisvalid
-  AND c.relname LIKE 'q\_%\_stuck\_read\_ct\_idx' ESCAPE '\'
-  AND pg_catalog.pg_has_role(CURRENT_USER, c.relowner, 'MEMBER')
+  AND c.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
+  AND pg_catalog.pg_has_role(CURRENT_USER, c.relowner, 'USAGE')
 ORDER BY c.relname
 \gexec
 
@@ -101,7 +106,7 @@ ORDER BY items.ord
 -- Dynamic over existing pgmq.q_* tables so large/busy production queues build concurrently with zero write lock.
 SELECT pg_catalog.format(
   'CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON pgmq.%I (msg_id) WHERE (read_ct > 5);',
-  pg_catalog.left(t.relname || '_stuck_read_ct_idx', 63),
+  ((t.relname || '_stuck_read_ct_idx')::pg_catalog.name)::text,
   t.relname
 )
 FROM pg_catalog.pg_class AS t
@@ -109,7 +114,7 @@ JOIN pg_catalog.pg_namespace AS ns ON ns.oid = t.relnamespace
 WHERE ns.nspname = 'pgmq'
   AND t.relkind = 'r'
   AND t.relname LIKE 'q\_%' ESCAPE '\'
-  AND pg_catalog.pg_has_role(CURRENT_USER, t.relowner, 'MEMBER')
+  AND pg_catalog.pg_has_role(CURRENT_USER, t.relowner, 'USAGE')
   AND EXISTS (
     SELECT 1
     FROM pg_catalog.pg_attribute AS a
@@ -130,7 +135,7 @@ WHERE ns.nspname = 'pgmq'
     JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
     JOIN pg_catalog.pg_namespace AS idx_ns ON idx_ns.oid = idx.relnamespace
     WHERE idx_ns.nspname = 'pgmq'
-      AND idx.relname = pg_catalog.left(t.relname || '_stuck_read_ct_idx', 63)
+      AND idx.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
       AND i.indisvalid
   )
 ORDER BY t.relname

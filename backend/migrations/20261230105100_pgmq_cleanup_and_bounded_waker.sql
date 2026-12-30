@@ -4,7 +4,7 @@
 -- Companion zero-downtime index script for large/busy production pgmq.q_*
 -- tables: scripts/ops/top_queries_concurrent_indexes.sql
 -- On small databases (local, CI), partial stuck-message indexes build inline
--- with a 5s lock_timeout; on large production queue tables they emit a NOTICE
+-- with a 500ms lock_timeout; on large production queues they emit a NOTICE
 -- and skip so release deploys never take a write-blocking lock.
 
 -- ============================================================================
@@ -106,11 +106,9 @@ BEGIN
         IF deleted_batch > 0 THEN
           batches_used := batches_used + 1;
           deleted_archived_total := deleted_archived_total + deleted_batch;
-        END IF;
-        IF deleted_batch < v_batch_size THEN
-          v_archive_done[v_idx] := true;
-        ELSE
           has_more := true;
+        ELSE
+          v_archive_done[v_idx] := true;
         END IF;
       END IF;
 
@@ -135,11 +133,9 @@ BEGIN
         IF deleted_batch > 0 THEN
           batches_used := batches_used + 1;
           deleted_stuck_total := deleted_stuck_total + deleted_batch;
-        END IF;
-        IF deleted_batch < v_batch_size THEN
-          v_stuck_done[v_idx] := true;
-        ELSE
           has_more := true;
+        ELSE
+          v_stuck_done[v_idx] := true;
         END IF;
       END IF;
     END LOOP;
@@ -170,11 +166,10 @@ DECLARE
   v_rows bigint;
   v_bytes bigint;
   v_valid boolean;
+  v_prev_lock_timeout text := pg_catalog.current_setting('lock_timeout');
   v_max_inline_rows CONSTANT bigint := 100000;
   v_max_inline_bytes CONSTANT bigint := 16777216;
 BEGIN
-  SET LOCAL lock_timeout = '5s';
-
   IF pg_catalog.to_regnamespace('pgmq') IS NULL THEN
     RETURN;
   END IF;
@@ -206,9 +201,9 @@ BEGIN
       )
     ORDER BY c.relname
   LOOP
-    v_idx_name := pg_catalog.left(v_table.relname || '_stuck_read_ct_idx', 63);
+    v_idx_name := ((v_table.relname || '_stuck_read_ct_idx')::pg_catalog.name)::text;
 
-    IF NOT pg_catalog.pg_has_role(CURRENT_USER, v_table.relowner, 'MEMBER') THEN
+    IF NOT pg_catalog.pg_has_role(CURRENT_USER, v_table.relowner, 'USAGE') THEN
       RAISE NOTICE 'Skipping inline build of pgmq.% on pgmq.% because current role does not own table',
         v_idx_name, v_table.relname;
       CONTINUE;
@@ -225,9 +220,11 @@ BEGIN
         AND NOT i.indisvalid
     ) THEN
       BEGIN
+        SET LOCAL lock_timeout = '500ms';
         EXECUTE pg_catalog.format('DROP INDEX pgmq.%I', v_idx_name);
-      EXCEPTION WHEN lock_not_available OR insufficient_privilege THEN
-        RAISE NOTICE 'Skipping inline drop of invalid index pgmq.% because lock/privilege failed; handle via scripts/ops/top_queries_concurrent_indexes.sql',
+        PERFORM pg_catalog.set_config('lock_timeout', v_prev_lock_timeout, true);
+      EXCEPTION WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
+        RAISE NOTICE 'Skipping inline drop of invalid index pgmq.% because lock/deadlock/privilege failed; handle via scripts/ops/top_queries_concurrent_indexes.sql',
           v_idx_name;
         CONTINUE;
       END;
@@ -263,13 +260,15 @@ BEGIN
         v_idx_name, v_table.relname, v_rows, v_max_inline_rows, v_bytes, v_max_inline_bytes;
     ELSE
       BEGIN
+        SET LOCAL lock_timeout = '500ms';
         EXECUTE pg_catalog.format(
           'CREATE INDEX IF NOT EXISTS %I ON pgmq.%I (msg_id) WHERE (read_ct > 5)',
           v_idx_name,
           v_table.relname
         );
-      EXCEPTION WHEN lock_not_available OR insufficient_privilege THEN
-        RAISE NOTICE 'Skipping inline build of pgmq.% on pgmq.% because lock/privilege failed; build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
+        PERFORM pg_catalog.set_config('lock_timeout', v_prev_lock_timeout, true);
+      EXCEPTION WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
+        RAISE NOTICE 'Skipping inline build of pgmq.% on pgmq.% because lock/deadlock/privilege failed; build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
           v_idx_name, v_table.relname;
       END;
     END IF;
@@ -300,13 +299,15 @@ BEGIN
       AND d.deptype = 'e'
   ) INTO v_is_ext;
 
-  SELECT pg_catalog.pg_has_role(CURRENT_USER, p.proowner, 'MEMBER')
+  SELECT
+    pg_catalog.pg_has_role(CURRENT_USER, p.proowner, 'USAGE')
+    AND pg_catalog.has_schema_privilege(CURRENT_USER, 'pgmq', 'CREATE')
   INTO v_can_replace
   FROM pg_catalog.pg_proc AS p
   WHERE p.oid = v_proc_oid;
 
   IF v_is_ext OR NOT COALESCE(v_can_replace, false) THEN
-    RAISE NOTICE 'Skipping pgmq.create_non_partitioned(text) update (extension-owned or non-owned function)';
+    RAISE NOTICE 'Skipping pgmq.create_non_partitioned(text) update (extension-owned or insufficient privileges)';
     RETURN;
   END IF;
 
@@ -326,87 +327,91 @@ BEGIN
     ELSE ''
   END;
 
-  EXECUTE pg_catalog.format($fn$
-    CREATE OR REPLACE FUNCTION pgmq.create_non_partitioned(queue_name text) RETURNS void
-    LANGUAGE plpgsql
-    SET search_path TO ''
-    AS $body$
-    DECLARE
-      qtable TEXT := pgmq.format_table_name(queue_name, 'q');
-      qtable_seq TEXT := qtable || '_msg_id_seq';
-      atable TEXT := pgmq.format_table_name(queue_name, 'a');
-    BEGIN
-      PERFORM pgmq.validate_queue_name(queue_name);
+  BEGIN
+    EXECUTE pg_catalog.format($fn$
+      CREATE OR REPLACE FUNCTION pgmq.create_non_partitioned(queue_name text) RETURNS void
+      LANGUAGE plpgsql
+      SET search_path TO ''
+      AS $body$
+      DECLARE
+        qtable TEXT := pgmq.format_table_name(queue_name, 'q');
+        qtable_seq TEXT := qtable || '_msg_id_seq';
+        atable TEXT := pgmq.format_table_name(queue_name, 'a');
+      BEGIN
+        PERFORM pgmq.validate_queue_name(queue_name);
 
-      EXECUTE pg_catalog.format(
-        $QUERY$
-        CREATE TABLE IF NOT EXISTS pgmq.%%I (
-            msg_id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE TABLE IF NOT EXISTS pgmq.%%I (
+              msg_id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+              read_ct INT DEFAULT 0 NOT NULL,
+              enqueued_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
+              vt TIMESTAMP WITH TIME ZONE NOT NULL,
+              message JSONB%s
+          )
+          $QUERY$,
+          qtable
+        );
+
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE TABLE IF NOT EXISTS pgmq.%%I (
+            msg_id BIGINT PRIMARY KEY,
             read_ct INT DEFAULT 0 NOT NULL,
             enqueued_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
+            archived_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
             vt TIMESTAMP WITH TIME ZONE NOT NULL,
             message JSONB%s
-        )
-        $QUERY$,
-        qtable
-      );
-
-      EXECUTE pg_catalog.format(
-        $QUERY$
-        CREATE TABLE IF NOT EXISTS pgmq.%%I (
-          msg_id BIGINT PRIMARY KEY,
-          read_ct INT DEFAULT 0 NOT NULL,
-          enqueued_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
-          archived_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
-          vt TIMESTAMP WITH TIME ZONE NOT NULL,
-          message JSONB%s
+          );
+          $QUERY$,
+          atable
         );
-        $QUERY$,
-        atable
-      );
 
-      IF pgmq._extension_exists('pgmq') AND NOT pgmq._belongs_to_pgmq(qtable) THEN
-          EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD TABLE pgmq.%%I', qtable);
-          EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD SEQUENCE pgmq.%%I', qtable_seq);
-      END IF;
+        IF pgmq._extension_exists('pgmq') AND NOT pgmq._belongs_to_pgmq(qtable) THEN
+            EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD TABLE pgmq.%%I', qtable);
+            EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD SEQUENCE pgmq.%%I', qtable_seq);
+        END IF;
 
-      IF pgmq._extension_exists('pgmq') AND NOT pgmq._belongs_to_pgmq(atable) THEN
-          EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD TABLE pgmq.%%I', atable);
-      END IF;
+        IF pgmq._extension_exists('pgmq') AND NOT pgmq._belongs_to_pgmq(atable) THEN
+            EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD TABLE pgmq.%%I', atable);
+        END IF;
 
-      EXECUTE pg_catalog.format(
-        $QUERY$
-        CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (vt ASC);
-        $QUERY$,
-        qtable || '_vt_idx', qtable
-      );
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (vt ASC);
+          $QUERY$,
+          qtable || '_vt_idx', qtable
+        );
 
-      EXECUTE pg_catalog.format(
-        $QUERY$
-        CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (msg_id) WHERE (read_ct > 5);
-        $QUERY$,
-        pg_catalog.left(qtable || '_stuck_read_ct_idx', 63), qtable
-      );
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (msg_id) WHERE (read_ct > 5);
+          $QUERY$,
+          ((qtable || '_stuck_read_ct_idx')::pg_catalog.name)::text, qtable
+        );
 
-      EXECUTE pg_catalog.format(
-        $QUERY$
-        CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (archived_at);
-        $QUERY$,
-        'archived_at_idx_' || queue_name, atable
-      );
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (archived_at);
+          $QUERY$,
+          'archived_at_idx_' || queue_name, atable
+        );
 
-      EXECUTE pg_catalog.format(
-        $QUERY$
-        INSERT INTO pgmq.meta (queue_name, is_partitioned, is_unlogged)
-        VALUES (%%L, false, false)
-        ON CONFLICT
-        DO NOTHING;
-        $QUERY$,
-        queue_name
-      );
-    END;
-    $body$;
-  $fn$, v_headers_col, v_headers_col);
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          INSERT INTO pgmq.meta (queue_name, is_partitioned, is_unlogged)
+          VALUES (%%L, false, false)
+          ON CONFLICT
+          DO NOTHING;
+          $QUERY$,
+          queue_name
+        );
+      END;
+      $body$;
+    $fn$, v_headers_col, v_headers_col);
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'Skipping pgmq.create_non_partitioned(text) update (insufficient privileges)';
+  END;
 END
 $$;
 

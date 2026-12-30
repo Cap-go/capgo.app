@@ -3,7 +3,7 @@
 -- O(1) wake_cron_bandwidth_zone_queue probes.
 BEGIN;
 
-SELECT plan(26);
+SELECT plan(30);
 
 -- Helper: capture the EXPLAIN text plan for a query (empty search_path required).
 CREATE FUNCTION pg_temp.explain_plan(p_sql text) RETURNS text
@@ -88,6 +88,15 @@ SELECT ok(
   'wake_cron_bandwidth_zone_queue preserves service_role-only EXECUTE ACL'
 );
 
+SELECT ok(
+  (
+    SELECT p.proconfig @> ARRAY['search_path=""']
+    FROM pg_catalog.pg_proc AS p
+    WHERE p.oid = 'pgmq.create_non_partitioned(text)'::pg_catalog.regprocedure
+  ),
+  'pgmq.create_non_partitioned sets empty search_path'
+);
+
 -- 2. Partial stuck-message indexes exist on every existing pgmq.q_* table and on newly created queues.
 SELECT is(
   (
@@ -103,7 +112,7 @@ SELECT is(
         INNER JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
         INNER JOIN pg_catalog.pg_namespace AS idx_ns ON idx_ns.oid = idx.relnamespace
         WHERE idx_ns.nspname = 'pgmq'
-          AND idx.relname = pg_catalog.left(t.relname || '_stuck_read_ct_idx', 63)
+          AND idx.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
           AND i.indisvalid
       )
   ),
@@ -113,6 +122,8 @@ SELECT is(
 
 SELECT pgmq.create('test_r4_7_cleanup');
 SELECT pgmq.create('test_r4_7_empty');
+-- 47-character queue name (max pgmq length): table name is 49 chars, index name truncates to 63 bytes.
+SELECT pgmq.create('test_r4_7_long_queue_name_47_chars_0123456789ab');
 
 SELECT ok(
   EXISTS (
@@ -126,6 +137,25 @@ SELECT ok(
       AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '(read_ct > 5)'
   ),
   'pgmq.create automatically builds the partial (read_ct > 5) index on new queues'
+);
+
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_index AS i
+    INNER JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
+    INNER JOIN pg_catalog.pg_namespace AS idx_ns ON idx_ns.oid = idx.relnamespace
+    INNER JOIN pg_catalog.pg_class AS t ON t.oid = i.indrelid
+    INNER JOIN pg_catalog.pg_namespace AS tn ON tn.oid = t.relnamespace
+    WHERE idx_ns.nspname = 'pgmq'
+      AND tn.nspname = 'pgmq'
+      AND t.relname = 'q_test_r4_7_long_queue_name_47_chars_0123456789ab'
+      AND idx.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
+      AND pg_catalog.octet_length(idx.relname::text) = 63
+      AND i.indisvalid
+      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '(read_ct > 5)'
+  ),
+  'pgmq.create builds a 63-byte truncated partial index matching base-table lookup for 47-char queue names'
 );
 
 -- 3. Populate test_r4_7_cleanup with healthy rows, boundary read_ct = 5 rows,
@@ -201,6 +231,65 @@ SELECT is(
   (SELECT pg_catalog.count(*)::int FROM pgmq.q_test_r4_7_empty),
   0,
   'cleanup_queue_messages handles empty queues cleanly'
+);
+
+-- 3b. Short batch (ROW_COUNT < batch_size due to concurrent row change/skip) must not
+-- prematurely mark a queue done before all remaining rows are drained.
+SELECT pgmq.create('test_r4_7_short_batch');
+
+CREATE FUNCTION pg_temp.skip_first_delete_once() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path TO ''
+AS $$
+BEGIN
+  IF pg_catalog.current_setting('app.test_r4_7_skip_once', true) = '1' THEN
+    PERFORM pg_catalog.set_config('app.test_r4_7_skip_once', '0', true);
+    RETURN NULL;
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER trg_skip_first_stuck_delete
+  BEFORE DELETE ON pgmq.q_test_r4_7_short_batch
+  FOR EACH ROW
+  EXECUTE FUNCTION pg_temp.skip_first_delete_once();
+
+CREATE TRIGGER trg_skip_first_archive_delete
+  BEFORE DELETE ON pgmq.a_test_r4_7_short_batch
+  FOR EACH ROW
+  EXECUTE FUNCTION pg_temp.skip_first_delete_once();
+
+INSERT INTO pgmq.q_test_r4_7_short_batch (read_ct, vt, message)
+SELECT 6, pg_catalog.now(), pg_catalog.jsonb_build_object('seq', g)
+FROM pg_catalog.generate_series(1, 6) AS g;
+
+INSERT INTO pgmq.a_test_r4_7_short_batch (msg_id, read_ct, archived_at, vt, message)
+SELECT g, 1, pg_catalog.now() - INTERVAL '3 days', pg_catalog.now(), pg_catalog.jsonb_build_object('seq', g)
+FROM pg_catalog.generate_series(1, 6) AS g;
+
+-- First delete on archive gets ROW_COUNT = 3 < batch_size = 4; must keep draining.
+SELECT pg_catalog.set_config('app.test_r4_7_skip_once', '1', true);
+SELECT public.cleanup_queue_messages(100, 4, 60000);
+
+SELECT is(
+  (SELECT pg_catalog.count(*)::int FROM pgmq.a_test_r4_7_short_batch),
+  0,
+  'cleanup_queue_messages keeps draining expired archive rows after a short batch'
+);
+
+-- Re-populate stuck rows and trigger short batch on the stuck table too.
+INSERT INTO pgmq.q_test_r4_7_short_batch (read_ct, vt, message)
+SELECT 6, pg_catalog.now(), pg_catalog.jsonb_build_object('seq', g)
+FROM pg_catalog.generate_series(1, 6) AS g;
+
+SELECT pg_catalog.set_config('app.test_r4_7_skip_once', '1', true);
+SELECT public.cleanup_queue_messages(100, 4, 60000);
+
+SELECT is(
+  (SELECT pg_catalog.count(*)::int FROM pgmq.q_test_r4_7_short_batch WHERE read_ct > 5),
+  0,
+  'cleanup_queue_messages keeps draining stuck rows after a short batch'
 );
 
 -- 4. process_function_queue parity across 0, partial, exact multiple, >10x batch,
