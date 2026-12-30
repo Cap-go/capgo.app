@@ -38,12 +38,18 @@ import {
   evaluateLegacyChannelFleetShare,
 } from '../backend/functions/_backend/utils/legacy_channel_shutdown_gate.ts'
 import { bindPluginStateQueries, PluginStateMiss } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
+import {
+  buildPluginNotificationThrottleKey,
+  PLUGIN_NOTIFICATION_QUEUE_PREFIX,
+  resetPluginNotificationQueueMemoryForTests,
+} from '../backend/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
 import { getChannelDeviceOverridePg } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
 import { pgExecutor } from '../backend/functions/_backend/plugin_runtime/utils/pg_executor.ts'
 
 describe('legacy channel shutdown schedule', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetPluginNotificationQueueMemoryForTests()
   })
 
   it.each([
@@ -313,12 +319,72 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       channelId: 42,
       lookupChannelDeviceOverride: deferredLookup,
     })
+    await new Promise(resolve => setTimeout(resolve, 0))
     expect(deferredLookup).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
     resolveLookup(null)
     await new Promise(resolve => setTimeout(resolve, 0))
     await Promise.all(pending)
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+  })
+
+  it('skips unmarked origin lookups when the reminder is already queued or throttled', async () => {
+    resetPluginNotificationQueueMemoryForTests()
+    const nowMs = Date.parse('2026-12-29T12:00:00Z')
+    const stage = resolveLegacyChannelShutdownStage(nowMs)
+    const queueUniqId = buildLegacyChannelShutdownQueueUniqId(stage.uniqId, 'com.example.app')
+    const uniqHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(queueUniqId))))
+      .map(byte => byte.toString(16).padStart(2, '0'))
+      .join('')
+    const queueKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:${encodeURIComponent(LEGACY_CHANNEL_UPGRADE_EVENT)}:${uniqHash}`
+    const throttleKey = buildPluginNotificationThrottleKey(queueKey)
+    const input = {
+      orgId: 'org-1',
+      appId: 'com.example.app',
+      channel: 'beta',
+      pluginVersion: '7.33.0',
+      source: 'updates_override' as const,
+    }
+
+    for (const seededKey of [throttleKey, queueKey]) {
+      resetPluginNotificationQueueMemoryForTests()
+      sendNotifToOrgMembersCachedMock.mockClear()
+      const kv = new Map<string, string>([[seededKey, '1']])
+      const store = { get: vi.fn(async (key: string) => kv.get(key) ?? null) }
+      const pending: Promise<unknown>[] = []
+      const lookup = vi.fn(() => Promise.resolve(null))
+      const c = {
+        env: { PLUGIN_NOTIFICATION_QUEUE: store },
+        req: { url: 'https://api.capgo.test/updates' },
+        get: () => 'req-1',
+        executionCtx: { waitUntil: (promise: Promise<unknown>) => pending.push(promise) },
+      } as any
+
+      notifyLegacyChannelShutdownForPassiveOverride(c, {} as any, input, {
+        deviceId: 'device-1',
+        channelId: 42,
+        lookupChannelDeviceOverride: lookup,
+      }, nowMs)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      await Promise.all(pending)
+      expect(lookup).not.toHaveBeenCalled()
+      expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+      const readsAfterFirst = store.get.mock.calls.length
+      expect(readsAfterFirst).toBeGreaterThan(0)
+
+      // Second call hits the in-isolate dedup cache with zero extra KV reads.
+      pending.length = 0
+      notifyLegacyChannelShutdownForPassiveOverride(c, {} as any, input, {
+        deviceId: 'device-1',
+        channelId: 42,
+        lookupChannelDeviceOverride: lookup,
+      }, nowMs)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      await Promise.all(pending)
+      expect(store.get).toHaveBeenCalledTimes(readsAfterFirst)
+      expect(lookup).not.toHaveBeenCalled()
+      expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+    }
   })
 })
 

@@ -7,6 +7,7 @@ import {
   LEGACY_CHANNEL_UPGRADE_EVENT,
 } from './legacy_channel_shutdown_contract.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
+import { isPluginOrgMembersNotificationQueuedOrThrottled } from './plugin_notification_queue.ts'
 import { pluginStateQueriesFor } from './pluginStateRegistry.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -184,8 +185,16 @@ export function notifyLegacyChannelShutdownForPassiveOverride(
   // path: run them in the background using PLUGIN_STATE when bound, or a
   // caller-provided lookup that opens and closes its own read-only client.
   const stage = resolveLegacyChannelShutdownStage(nowMs)
+  const queueUniqId = buildLegacyChannelShutdownQueueUniqId(stage.uniqId, input.appId)
   backgroundTask(c, (async () => {
     try {
+      if (await isPluginOrgMembersNotificationQueuedOrThrottled(c, {
+        orgId: input.orgId,
+        eventName: LEGACY_CHANNEL_UPGRADE_EVENT,
+        uniqId: queueUniqId,
+      })) {
+        return
+      }
       const shouldSkip = await shouldSkipLegacyChannelShutdownForOverride({
         pgDb,
         appId: input.appId,
@@ -199,7 +208,7 @@ export function notifyLegacyChannelShutdownForPassiveOverride(
         'channel_self_rejected',
         buildLegacyChannelShutdownEventData(input, stage),
         input.orgId,
-        buildLegacyChannelShutdownQueueUniqId(stage.uniqId, input.appId),
+        queueUniqId,
         LEGACY_CHANNEL_SHUTDOWN_CRON,
         pgDb,
       )

@@ -654,11 +654,11 @@ export type OrgMembersOnceResult = 'sent' | 'already_claimed' | 'no_recipients' 
 
 export interface OrgMembersOnceOptions {
   /**
-   * Make the org-level `uniqId` claim mean "at least one recipient got the
-   * email". Each successful send writes a delivery marker, the no-recipient
-   * path claims `${uniqId}:no_recipients` instead of `uniqId`, and the org
-   * claim is only backfilled from earlier recipient claims when one of them
-   * has a delivery marker. Used by gates that delete data after a warning.
+   * Make the org-level `uniqId` claim require recorded delivery markers for
+   * every previously claimed recipient before it is written or backfilled.
+   * Each successful send writes a delivery marker, and the no-recipient path
+   * claims `${uniqId}:no_recipients` instead of `uniqId`. Used by gates that
+   * delete data after a warning and by concurrent multi-app org stage alerts.
    */
   recordDelivery?: boolean
 }
