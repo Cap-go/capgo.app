@@ -17,7 +17,7 @@ import FilterModal from '~/components/FilterModal.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import { RenderCell } from '~/components/RenderCell'
-import TableSearchContainer from '~/components/TableSearchContainer'
+import TableSection from '~/components/TableSection'
 import { createClearedFilters } from '~/composables/useFilterModal'
 import IconSortDown from '~/icons/chevron-down.svg?component'
 import IconPrev from '~/icons/chevron-left.svg?component'
@@ -797,7 +797,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
         <div v-if="$slots['toolbar-extras']" class="flex h-10 shrink-0 items-center self-end sm:self-auto">
           <slot name="toolbar-extras" />
         </div>
-        <TableSearchContainer class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs">
+        <TableSection class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs">
           <label :for="searchInputId" class="sr-only">{{ searchAriaLabel }}</label>
           <FormField
             :id="searchInputId"
@@ -805,7 +805,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
             :aria-label="searchAriaLabel"
             :disabled="isLoading" enterkeyhint="send" outer-class="mb-0! w-full sm:w-52 md:w-56 lg:w-64 xl:w-80"
           />
-        </TableSearchContainer>
+        </TableSection>
       </div>
     </div>
     <slot name="table-notice" />

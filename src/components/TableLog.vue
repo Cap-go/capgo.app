@@ -9,7 +9,7 @@ import FilterModal from '~/components/FilterModal.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import { RenderCell } from '~/components/RenderCell'
-import TableSearchContainer from '~/components/TableSearchContainer'
+import TableSection from '~/components/TableSection'
 import { createClearedFilters } from '~/composables/useFilterModal'
 import IconCheck from '~/icons/check.svg?component'
 import IconSortDown from '~/icons/chevron-down.svg?component'
@@ -477,7 +477,7 @@ onMounted(() => {
           </p>
         </FilterModal>
       </div>
-      <TableSearchContainer class="flex min-w-0 max-w-[13rem] overflow-hidden sm:max-w-[14rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs md:w-auto">
+      <TableSection class="flex min-w-0 max-w-[13rem] overflow-hidden sm:max-w-[14rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs md:w-auto">
         <FormField
           v-model="searchVal"
           :placeholder="searchPlaceholder"
@@ -486,9 +486,9 @@ onMounted(() => {
           enterkeyhint="send"
           outer-class="mb-0! w-48 sm:w-52 md:w-56 lg:w-64 xl:w-80"
         />
-      </TableSearchContainer>
+      </TableSection>
     </div>
-    <div class="block overflow-x-auto">
+    <TableSection class="block overflow-x-auto">
       <table id="custom_table" class="w-full text-sm text-left text-slate-600 dark:text-slate-300" :class="{ 'table-fixed': fixedLayout }">
         <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
           <tr>
@@ -600,7 +600,7 @@ onMounted(() => {
           </tr>
         </tbody>
       </table>
-    </div>
+    </TableSection>
     <nav class="native-bottom-offset fixed bottom-0 left-0 z-40 flex items-center justify-between w-full p-4 bg-white md:relative md:pt-4 md:bg-transparent dark:bg-gray-900 dark:md:bg-transparent" aria-label="Table navigation">
       <button
         type="button"

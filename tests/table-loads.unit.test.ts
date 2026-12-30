@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import type { App, Component } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, onMounted, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick, onMounted, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
 import DataTable from '../src/components/DataTable.vue'
 import TableLog from '../src/components/TableLog.vue'
 import BundleTable from '../src/components/tables/BundleTable.vue'
+import DeploymentTable from '../src/components/tables/DeploymentTable.vue'
 import DeviceTable from '../src/components/tables/DeviceTable.vue'
 import LogTable from '../src/components/tables/LogTable.vue'
 
@@ -123,6 +124,74 @@ it.each(['', '?action=ping&search=test&sort_created_at=asc&start=2025-01-01&end=
   expect(fetch).toHaveBeenCalledTimes(1)
   if (query)
     expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toMatchObject({ actions: ['ping'], search: 'test', order: [{ key: 'created_at', sortable: 'asc' }] })
+})
+
+it('skips unchanged log cells during filtering and reloads but tracks row edits and appends', async () => {
+  const rows = ref([{ value: 'first' }])
+  const displayFunction = vi.fn((row: { value: string }) => row.value)
+  const columns = [{ key: 'value', label: 'Value', displayFunction, to: (row: { value: string }) => `/device/${row.value}` }]
+  const loading = ref(false)
+  const filters = ref<Record<string, boolean>>({ 'action-get': false })
+  mount(() => h(TableLog, {
+    'appId': appId.value,
+    'currentPage': 1,
+    columns,
+    'elementList': rows.value,
+    'isLoading': loading.value,
+    'filterText': 'filter-actions',
+    'filters': filters.value,
+    'onUpdate:filters': (value: Record<string, boolean>) => { filters.value = value },
+  }))
+  await nextTick()
+  expect(displayFunction).toHaveBeenCalled()
+  displayFunction.mockClear()
+  const button = host.querySelector<HTMLButtonElement>('[data-test="log-table-filters-open"]')!
+  button.click()
+  await nextTick()
+  document.querySelector<HTMLInputElement>('#log-filter-option-action-get')!.click()
+  await nextTick()
+  expect(button.textContent).toContain('(1)')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await nextTick()
+  expect(document.querySelector('[data-test="log-table-filters-modal"]')).toBeNull()
+  loading.value = true
+  await nextTick()
+  expect(host.querySelector('button[aria-busy="true"]')).toBeTruthy()
+  loading.value = false
+  await nextTick()
+  expect(displayFunction).not.toHaveBeenCalled()
+
+  rows.value[0]!.value = 'changed'
+  await nextTick()
+  expect(host.querySelector('tbody a')?.textContent).toBe('changed')
+  rows.value.push({ value: 'older' })
+  await nextTick()
+  expect([...host.querySelectorAll('tbody a')].map(a => a.getAttribute('href'))).toEqual(['/device/changed', '/device/older'])
+
+  rows.value = []
+  await nextTick()
+  expect(host.querySelector('tbody')?.textContent).toContain(messages.no_elements_found)
+  loading.value = true
+  await nextTick()
+  expect(host.querySelectorAll('tbody tr.animate-pulse')).toHaveLength(10)
+})
+
+it('shows deployment skeletons and replaces linked rows when the sort changes', async () => {
+  vi.mocked(fetch).mockImplementation(async () => {
+    const version = vi.mocked(fetch).mock.calls.length
+    await delay()
+    return { ok: true, json: async () => [{ action: 'set', version, version_name: `v${version}` }] } as Response
+  })
+  mount(DeploymentTable)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(host.querySelectorAll('tbody tr.animate-pulse')).toHaveLength(10)
+  expect(host.querySelector('table')?.classList.contains('table-fixed')).toBe(false)
+  await vi.advanceTimersByTimeAsync(50)
+  expect(host.querySelector('tbody a')?.textContent).toBe('v1')
+  host.querySelector<HTMLElement>('thead th:nth-child(2)')!.click()
+  await vi.advanceTimersByTimeAsync(51)
+  expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).order).toEqual([{ key: 'action', sortable: 'asc' }])
+  expect(host.querySelector('tbody a')?.getAttribute('href')).toBe(`/app/${appId.value}/bundle/2`)
 })
 
 it('loads devices alongside counts and only requests filter choices on first open', async () => {
