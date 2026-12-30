@@ -10,6 +10,11 @@ const claimSql = readFileSync(new URL('../backend/functions/_backend/utils/queri
   .replaceAll(':allowLegacyFailedRetry', 'false')
   .replaceAll(':forAttempt::nullable(int4)', '$2::int4')
   .replaceAll(':messageId::nullable(text)', '$3::text')
+const expireSql = readFileSync(new URL('../backend/functions/_backend/utils/queries/webhook/expire_webhook_delivery_claim.sql', import.meta.url), 'utf8')
+  .replaceAll(':deliveryId', '$1')
+  .replaceAll(':webhookId', '$2')
+  .replaceAll(':attemptCount', '$3')
+  .replaceAll(':leaseDeadline', '$4')
 const deliveryId = '00000000-0000-4000-8000-000000000001'
 const webhookId = '00000000-0000-4000-8000-000000000002'
 const deadline = '2020-01-01 00:00:00.123456+00'
@@ -22,7 +27,7 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     await db.exec(`
       CREATE SCHEMA private;
       CREATE SCHEMA pgmq;
-      CREATE TABLE pgmq.q_webhook_delivery (msg_id bigint GENERATED ALWAYS AS IDENTITY, message jsonb, headers jsonb, read_ct integer DEFAULT 1, enqueued_at timestamptz DEFAULT now());
+      CREATE TABLE pgmq.q_webhook_delivery (msg_id bigint GENERATED ALWAYS AS IDENTITY, message jsonb, headers jsonb, read_ct integer DEFAULT 1, vt timestamptz DEFAULT now(), enqueued_at timestamptz DEFAULT now());
       CREATE TABLE public.webhooks (id uuid PRIMARY KEY, enabled boolean);
       CREATE TABLE public.webhook_deliveries (
         max_attempts integer DEFAULT 5, event_type text,
@@ -62,6 +67,38 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     }
     expect(await acknowledge(expiry)).toEqual({ status: 'failed', duration_ms: null })
     expect(await acknowledge(expiry)).toEqual({ status: 'failed', duration_ms: null })
+  })
+
+  it.each(['worker', 'ack'])('protects a hidden retry during %s expiry without extending exhausted budgets', async (path) => {
+    await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
+    const ids = { delivery_id: deliveryId, webhook_id: webhookId }
+    const source = JSON.stringify({ function_name: 'webhook_delivery', payload: { ...ids, url: 'https://example.com', for_attempt: 2 } })
+    const expire = async () => {
+      if (path === 'worker') {
+        await db.query(expireSql, [deliveryId, webhookId, 2, deadline])
+        return
+      }
+      const payload = { ...ids, expire_attempt: 2, lease_deadline: deadline }
+      await db.query(`INSERT INTO pgmq.q_webhook_delivery (message, headers) VALUES ($1, '{"webhook_expiry":true}')`, [
+        JSON.stringify({ function_name: 'webhook_delivery', payload }),
+      ])
+      await db.exec("DELETE FROM pgmq.q_webhook_delivery WHERE headers ? 'webhook_expiry'")
+    }
+    await db.query(`INSERT INTO public.webhook_deliveries (id, webhook_id, status, attempt_count, next_retry_at)
+      VALUES ($1, $2, 'pending', 2, $3)`, [deliveryId, webhookId, deadline])
+    await db.query(`INSERT INTO pgmq.q_webhook_delivery (message, read_ct, vt)
+      VALUES ($1, 5, now() + interval '90 seconds'), ($1, 4, now() + interval '90 seconds')`, [source])
+    await expire()
+    const status = async () => (await db.query('SELECT status FROM public.webhook_deliveries')).rows[0]
+    expect(await status()).toEqual({ status: 'pending' })
+    await db.exec('BEGIN')
+    const claimed = await db.query(claimSql, [deliveryId, 2, null])
+    await db.exec('ROLLBACK')
+    expect(claimed.rows).toMatchObject([{ attempt_count: 3 }])
+    await db.exec('UPDATE pgmq.q_webhook_delivery SET read_ct = 5')
+    await expire()
+    expect(await status()).toEqual({ status: 'failed' })
+    await db.exec('DELETE FROM pgmq.q_webhook_delivery')
   })
 
   it.each([

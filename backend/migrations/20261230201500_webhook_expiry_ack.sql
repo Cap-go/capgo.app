@@ -33,6 +33,23 @@ BEGIN
         CASE WHEN OLD.headers @> '{"webhook_expiry":true}'::jsonb THEN
           completed_at IS NULL
           AND attempt_count::text = payload ->> 'expire_attempt'
+          -- The original fifth-read source is still hidden. Only messages with
+          -- another dispatch remaining can recover this unfinished lease.
+          AND NOT EXISTS (
+            SELECT 1 FROM pgmq.q_webhook_delivery AS retry
+            WHERE retry.message #>> '{payload,delivery_id}' = delivery.id::text
+              AND retry.message #>> '{payload,webhook_id}' = delivery.webhook_id::text
+              AND retry.message ->> 'function_name' = 'webhook_delivery'
+              AND retry.message #>> '{payload,url}' IS NOT NULL
+              AND retry.read_ct < 5
+              AND delivery.attempt_count < LEAST(COALESCE(NULLIF(delivery.max_attempts, 0), 5), 5)
+              AND CASE
+                WHEN retry.message #>> '{payload,for_attempt}' IS NULL THEN true
+                WHEN pg_catalog.pg_input_is_valid(retry.message #>> '{payload,for_attempt}', 'integer') THEN
+                  (retry.message #>> '{payload,for_attempt}')::integer <= delivery.attempt_count + 1
+                ELSE false
+              END
+          )
           AND CASE WHEN pg_catalog.pg_input_is_valid(payload ->> 'lease_deadline', 'timestamptz')
                    THEN next_retry_at = (payload ->> 'lease_deadline')::timestamptz
                    ELSE false END
