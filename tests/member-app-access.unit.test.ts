@@ -99,7 +99,7 @@ async function mountPage(appCount: number, seed: Record<string, string>) {
   const host = document.createElement('div')
   const content = document.createElement('div')
   content.id = 'dialog-v2-content'
-  document.body.append(content)
+  document.body.appendChild(content)
   app.mount(host)
   await vi.advanceTimersByTimeAsync(2100)
   const dialog = useDialogV2Store()
