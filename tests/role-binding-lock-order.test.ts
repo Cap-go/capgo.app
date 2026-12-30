@@ -349,6 +349,33 @@ describe('api key paths lock the principal before the key row and the org', () =
     expect(await bindingCount(f)).toBe(0)
   })
 
+  it('schedules an account for deletion with delete_user', async () => {
+    const f = await createFixture()
+    await pool.query('UPDATE auth_cf.users SET last_sign_in_at = now() WHERE id = $1', [f.memberId])
+    await pool.query(
+      'INSERT INTO public.user_security (user_id, email_otp_verified_at) VALUES ($1, now()) ON CONFLICT (user_id) DO UPDATE SET email_otp_verified_at = now()',
+      [f.memberId],
+    )
+
+    await expectPrincipalFirst(f, lockRow(f), () => runAs(
+      { 'request.jwt.claims': JSON.stringify({ sub: f.memberId, role: 'authenticated' }), 'request.jwt.claim.sub': f.memberId },
+      client => client.query('SELECT public.delete_user()'),
+    ))
+
+    expect(await keyExists(f)).toBe(false)
+  })
+
+  // The owner's org is deleted with the account; the member's own bindings go with the member.
+  it.each(['memberId', 'ownerId'] as const)('deletes the due account of %s', async (account) => {
+    const f = await createFixture()
+    await pool.query('INSERT INTO public.to_delete_accounts (account_id, removal_date, removed_data) VALUES ($1, now() - interval \'1 day\', \'{}\')', [f[account]])
+
+    const result = await expectPrincipalFirst(f, lockOrg(f), () => pool.query('SELECT deleted_user_ids FROM public.delete_accounts_marked_for_deletion()'))
+
+    expect(result.rows[0].deleted_user_ids).toContain(f[account])
+    expect(await bindingCount(f)).toBe(0)
+  })
+
   it('transfers an app', async () => {
     const f = await createFixture()
 

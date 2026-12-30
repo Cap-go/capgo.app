@@ -529,3 +529,306 @@ BEGIN
 
 END;
 $$;
+
+-- Account deletion: same functions as the baseline, plus the principal locks.
+CREATE OR REPLACE FUNCTION public.delete_user() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  user_id_fn uuid;
+  user_email text;
+  old_record_json jsonb;
+  last_sign_in_at_ts timestamptz;
+  did_schedule integer;
+BEGIN
+  SELECT "auth"."uid"() INTO user_id_fn;
+  IF user_id_fn IS NULL THEN
+    RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT "email", "last_sign_in_at"
+  INTO user_email, last_sign_in_at_ts
+  FROM auth_cf."users"
+  WHERE "id" = user_id_fn;
+
+  -- Require proof of email ownership from the custom email OTP flow rather than
+  -- relying on Supabase auth email_confirmed_at, which may be auto-populated.
+  IF NOT "public"."is_recent_email_otp_verified"(user_id_fn) THEN
+    RAISE EXCEPTION 'email_not_verified' USING ERRCODE = 'P0003';
+  END IF;
+
+  IF last_sign_in_at_ts IS NULL OR last_sign_in_at_ts < NOW() - INTERVAL '5 minutes' THEN
+    RAISE EXCEPTION 'reauth_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT row_to_json(u)::jsonb INTO old_record_json
+  FROM (
+    SELECT *
+    FROM "public"."users"
+    WHERE id = user_id_fn
+  ) AS u;
+
+  IF old_record_json IS NULL THEN
+    RAISE EXCEPTION 'user_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  INSERT INTO "public"."to_delete_accounts" (
+    "account_id",
+    "removal_date",
+    "removed_data"
+  ) VALUES
+  (
+    user_id_fn,
+    NOW() + INTERVAL '30 days',
+    "jsonb_build_object"('email', user_email, 'apikeys', COALESCE((SELECT "jsonb_agg"("to_jsonb"(a.*)) FROM "public"."apikeys" a WHERE a."user_id" = user_id_fn), '[]'::jsonb))
+  )
+  ON CONFLICT ("account_id") DO NOTHING
+  RETURNING 1 INTO did_schedule;
+
+  IF did_schedule IS NULL THEN
+    RETURN;
+  END IF;
+
+  PERFORM "pgmq"."send"(
+    'on_user_delete'::text,
+    "jsonb_build_object"(
+      'payload', "jsonb_build_object"(
+        'old_record', old_record_json,
+        'table', 'users',
+        'type', 'DELETE'
+      ),
+      'function_name', 'on_user_delete'
+    )
+  );
+
+  -- API-key principals first: deleting a key row deletes its bindings.
+  PERFORM public.lock_rbac_apikey_principals(ARRAY(
+    SELECT apikeys.rbac_id
+    FROM public.apikeys
+    WHERE apikeys.user_id = user_id_fn
+  ));
+
+  DELETE FROM "public"."apikeys" WHERE "public"."apikeys"."user_id" = user_id_fn;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.delete_accounts_marked_for_deletion() RETURNS TABLE(deleted_count integer, deleted_user_ids uuid[])
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  account_record record;
+  org_record record;
+  deleted_users uuid[] := ARRAY[]::uuid[];
+  total_deleted integer := 0;
+  replacement_owner_id uuid;
+BEGIN
+  -- API-key principals first, for every due account at once: locks are held until this
+  -- transaction ends, so a later account must not add principals after an earlier org.
+  -- Covers the accounts' own keys and all keys bound to an org that is deleted below.
+  PERFORM public.lock_rbac_apikey_principals(ARRAY(
+    SELECT apikeys.rbac_id
+    FROM public.to_delete_accounts AS due
+    INNER JOIN public.apikeys ON apikeys.user_id = due.account_id
+    WHERE due.removal_date < pg_catalog.now()
+
+    UNION
+
+    SELECT key_bindings.principal_id
+    FROM (
+      SELECT due.account_id, bindings.org_id
+      FROM public.to_delete_accounts AS due
+      INNER JOIN public.role_bindings AS bindings
+        ON bindings.principal_type = public.rbac_principal_user()
+        AND bindings.principal_id = due.account_id
+        AND bindings.scope_type = public.rbac_scope_org()
+      WHERE due.removal_date < pg_catalog.now()
+
+      UNION
+
+      SELECT due.account_id, groups.org_id
+      FROM public.to_delete_accounts AS due
+      INNER JOIN public.group_members AS members ON members.user_id = due.account_id
+      INNER JOIN public.groups AS groups ON groups.id = members.group_id
+      WHERE due.removal_date < pg_catalog.now()
+    ) AS account_orgs
+    INNER JOIN public.role_bindings AS key_bindings
+      ON key_bindings.principal_type = public.rbac_principal_apikey()
+      AND key_bindings.org_id = account_orgs.org_id
+    WHERE public.is_effective_active_org_super_admin_user(account_orgs.org_id, account_orgs.account_id)
+      AND NOT public.has_effective_non_expiring_org_super_admin_after_removal(
+        account_orgs.org_id,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        account_orgs.account_id
+      )
+  ));
+
+  FOR account_record IN
+    SELECT account_id, removal_date, removed_data
+    FROM public.to_delete_accounts
+    WHERE removal_date < pg_catalog.now()
+  LOOP
+    BEGIN
+      FOR org_record IN
+        WITH user_orgs AS (
+          SELECT bindings.org_id
+          FROM public.role_bindings AS bindings
+          WHERE bindings.principal_type = public.rbac_principal_user()
+            AND bindings.principal_id = account_record.account_id
+            AND bindings.scope_type = public.rbac_scope_org()
+            AND bindings.org_id IS NOT NULL
+            AND (bindings.expires_at IS NULL OR bindings.expires_at > pg_catalog.now())
+
+          UNION
+
+          SELECT groups.org_id
+          FROM public.group_members AS members
+          INNER JOIN public.groups AS groups
+            ON groups.id = members.group_id
+          INNER JOIN public.role_bindings AS bindings
+            ON bindings.principal_type = public.rbac_principal_group()
+            AND bindings.principal_id = groups.id
+            AND bindings.org_id = groups.org_id
+            AND bindings.scope_type = public.rbac_scope_org()
+          WHERE members.user_id = account_record.account_id
+            AND (bindings.expires_at IS NULL OR bindings.expires_at > pg_catalog.now())
+        )
+        SELECT DISTINCT org_id
+        FROM user_orgs
+        ORDER BY org_id
+      LOOP
+        PERFORM public.lock_rbac_orgs(org_record.org_id);
+
+        IF public.is_effective_active_org_super_admin_user(org_record.org_id, account_record.account_id)
+          AND NOT public.has_effective_non_expiring_org_super_admin_after_removal(
+            org_record.org_id,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            account_record.account_id
+          )
+        THEN
+          -- Preserve the audit migration's tombstone and webhook suppression
+          -- behavior while deleting an organization with no durable successor.
+          PERFORM pg_catalog.set_config('capgo.deleting_org_id', org_record.org_id::text, true);
+          DELETE FROM public.deploy_history WHERE owner_org = org_record.org_id;
+          DELETE FROM public.channel_devices WHERE owner_org = org_record.org_id;
+          DELETE FROM public.channels WHERE owner_org = org_record.org_id;
+          DELETE FROM public.app_versions WHERE owner_org = org_record.org_id;
+          DELETE FROM public.apps WHERE owner_org = org_record.org_id;
+          DELETE FROM public.orgs WHERE id = org_record.org_id;
+          PERFORM pg_catalog.set_config('capgo.deleting_org_id', '', true);
+          CONTINUE;
+        END IF;
+
+        SELECT candidates.user_id
+        INTO replacement_owner_id
+        FROM (
+          SELECT bindings.principal_id AS user_id, bindings.granted_at
+          FROM public.role_bindings AS bindings
+          INNER JOIN public.roles AS roles
+            ON roles.id = bindings.role_id
+            AND roles.scope_type = bindings.scope_type
+          WHERE bindings.org_id = org_record.org_id
+            AND bindings.principal_type = public.rbac_principal_user()
+            AND bindings.principal_id <> account_record.account_id
+            AND bindings.scope_type = public.rbac_scope_org()
+            AND bindings.expires_at IS NULL
+            AND roles.name = public.rbac_role_org_super_admin()
+
+          UNION
+
+          SELECT members.user_id, bindings.granted_at
+          FROM public.role_bindings AS bindings
+          INNER JOIN public.roles AS roles
+            ON roles.id = bindings.role_id
+            AND roles.scope_type = bindings.scope_type
+          INNER JOIN public.groups AS groups
+            ON groups.id = bindings.principal_id
+            AND groups.org_id = bindings.org_id
+          INNER JOIN public.group_members AS members
+            ON members.group_id = groups.id
+          WHERE bindings.org_id = org_record.org_id
+            AND bindings.principal_type = public.rbac_principal_group()
+            AND bindings.scope_type = public.rbac_scope_org()
+            AND bindings.expires_at IS NULL
+            AND roles.name = public.rbac_role_org_super_admin()
+            AND members.user_id <> account_record.account_id
+        ) AS candidates
+        ORDER BY candidates.granted_at ASC, candidates.user_id ASC
+        LIMIT 1;
+
+        IF replacement_owner_id IS NOT NULL THEN
+          UPDATE public.apps
+          SET user_id = replacement_owner_id, updated_at = pg_catalog.now()
+          WHERE user_id = account_record.account_id AND owner_org = org_record.org_id;
+
+          UPDATE public.app_versions
+          SET user_id = replacement_owner_id, updated_at = pg_catalog.now()
+          WHERE user_id = account_record.account_id AND owner_org = org_record.org_id;
+
+          UPDATE public.channels
+          SET created_by = replacement_owner_id, updated_at = pg_catalog.now()
+          WHERE created_by = account_record.account_id AND owner_org = org_record.org_id;
+
+          UPDATE public.deploy_history
+          SET created_by = replacement_owner_id, updated_at = pg_catalog.now()
+          WHERE created_by = account_record.account_id AND owner_org = org_record.org_id;
+
+          UPDATE public.orgs
+          SET created_by = replacement_owner_id, updated_at = pg_catalog.now()
+          WHERE id = org_record.org_id AND created_by = account_record.account_id;
+        ELSE
+          RAISE WARNING 'No durable org_super_admin found to transfer ownership in org % for user %',
+            org_record.org_id, account_record.account_id;
+        END IF;
+
+      DELETE FROM public.channel_permission_overrides AS overrides
+      WHERE (
+        overrides.principal_type = public.rbac_principal_user()
+        AND overrides.principal_id = account_record.account_id
+      ) OR (
+        overrides.principal_type = public.rbac_principal_apikey()
+        AND EXISTS (
+          SELECT 1
+          FROM public.apikeys
+          WHERE apikeys.rbac_id = overrides.principal_id
+            AND apikeys.user_id = account_record.account_id
+        )
+      );
+      END LOOP;
+
+      DELETE FROM public.role_bindings
+      WHERE principal_type = public.rbac_principal_user()
+        AND principal_id = account_record.account_id;
+
+      DELETE FROM public.role_bindings AS bindings
+      USING public.apikeys
+      WHERE bindings.principal_type = public.rbac_principal_apikey()
+        AND bindings.principal_id = apikeys.rbac_id
+        AND apikeys.user_id = account_record.account_id;
+
+      DELETE FROM public.group_members WHERE user_id = account_record.account_id;
+      DELETE FROM public.org_users WHERE user_id = account_record.account_id;
+      DELETE FROM public.users WHERE id = account_record.account_id;
+      DELETE FROM auth_cf.users WHERE id = account_record.account_id;
+      DELETE FROM public.to_delete_accounts WHERE account_id = account_record.account_id;
+
+      deleted_users := pg_catalog.array_append(deleted_users, account_record.account_id);
+      total_deleted := total_deleted + 1;
+    EXCEPTION
+      WHEN OTHERS THEN
+        RAISE WARNING 'Failed to delete account %: %', account_record.account_id, SQLERRM;
+    END;
+  END LOOP;
+
+  deleted_count := total_deleted;
+  deleted_user_ids := deleted_users;
+  RETURN NEXT;
+END;
+$$;

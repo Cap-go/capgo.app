@@ -1,7 +1,7 @@
--- Client roles cannot clear orgs.created_via_apikey_rbac_id.
+-- Client roles cannot set or clear orgs.created_via_apikey_rbac_id.
 BEGIN;
 
-SELECT plan(1);
+SELECT plan(3);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('org_created_via_guard', 'org_created_via_guard@test.local');
@@ -56,6 +56,33 @@ WHERE roles.name = public.rbac_role_org_admin()
 ON CONFLICT DO NOTHING;
 
 SELECT tests.authenticate_as('org_created_via_guard');
+
+SELECT throws_ok(
+  $$
+    INSERT INTO public.orgs (created_by, name, management_email, created_via_apikey_rbac_id)
+    VALUES (
+      tests.get_supabase_uid('org_created_via_guard'),
+      'Created via apikey client insert',
+      'org-created-via-client@test.local',
+      '00000000-0000-4000-8000-0000000000aa'::uuid
+    )
+  $$,
+  '42501',
+  'ORG_CREATED_VIA_APIKEY_CLIENT_WRITE_DENIED',
+  'an authenticated user cannot set created_via_apikey_rbac_id on insert'
+);
+
+SELECT lives_ok(
+  $$
+    INSERT INTO public.orgs (created_by, name, management_email)
+    VALUES (
+      tests.get_supabase_uid('org_created_via_guard'),
+      'Created without apikey client insert',
+      'org-created-without-client@test.local'
+    )
+  $$,
+  'the same insert without created_via_apikey_rbac_id is accepted'
+);
 
 SELECT throws_ok(
   $$

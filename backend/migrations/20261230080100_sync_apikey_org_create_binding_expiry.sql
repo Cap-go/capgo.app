@@ -13,6 +13,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  PERFORM public.lock_rbac_apikey_principal(NEW.rbac_id);
+
   UPDATE public.role_bindings AS rb
   SET expires_at = NEW.expires_at
   FROM public.orgs AS o
