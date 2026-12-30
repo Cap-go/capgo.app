@@ -429,6 +429,7 @@ describe('organization logo token refresh and large-account reactivity', () => {
 
       // Rapid focus inside the 10s backoff window does not spam retries.
       window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(0)
       expect(mockInvoke).toHaveBeenCalledTimes(2)
 
       // Once backoff elapses and connection returns, the next focus forces a refresh and recovers the logo.
@@ -439,16 +440,112 @@ describe('organization logo token refresh and large-account reactivity', () => {
       })
       expect(mockInvoke).toHaveBeenCalledTimes(3)
 
-      // A second @error on the same logo schedules a forced refresh on the next 10-min interval (without spamming immediately).
+      // First @error while online recovers immediately and records the logo key.
+      mockInvoke.mockResolvedValueOnce(issuedToken('tok-first-online-recovery', baseSeconds + 7 * 24 * 3600))
+      triggerLogo.dispatchEvent(new Event('error'))
+      await vi.waitFor(() => {
+        expect(store.currentOrganization?.logo).toContain('t=tok-first-online-recovery')
+      })
+      expect(mockInvoke).toHaveBeenCalledTimes(4)
+
+      // A second @error on the same logo schedules a forced refresh on the next 10-min interval
+      // without issuing an immediate token request or retrying on focus before the interval elapses.
       mockInvoke.mockResolvedValueOnce(issuedToken('tok-second-recovery', baseSeconds + 7 * 24 * 3600))
       triggerLogo.dispatchEvent(new Event('error'))
-      expect(mockInvoke).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(0)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockInvoke).toHaveBeenCalledTimes(4)
+      expect(store.currentOrganization?.logo).toContain('t=tok-first-online-recovery')
 
+      // After the 10-minute refresh interval elapses, routine check (focus or interval) runs the scheduled forced refresh.
       await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      window.dispatchEvent(new Event('focus'))
       await vi.waitFor(() => {
         expect(store.currentOrganization?.logo).toContain('t=tok-second-recovery')
       })
-      expect(mockInvoke).toHaveBeenCalledTimes(4)
+      expect(mockInvoke).toHaveBeenCalledTimes(5)
+    }
+    finally {
+      mountedApp?.unmount()
+      container.remove()
+    }
+  })
+
+  it('applies backoff after a failed routine legacy-logo refresh instead of retrying on every focus', async () => {
+    vi.stubGlobal('computed', computed)
+    vi.stubGlobal('watch', watch)
+    vi.stubGlobal('nextTick', nextTick)
+    vi.stubGlobal('useTemplateRef', useTemplateRef)
+    vi.stubGlobal('useRoute', () => routeState)
+    vi.stubGlobal('useRouter', () => ({ push: vi.fn(), replace: vi.fn(), currentRoute: { value: routeState } }))
+    vi.stubGlobal('onClickOutside', vi.fn())
+    vi.stubGlobal('onKeyStroke', vi.fn())
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+
+    const legacyLogo0 = 'https://legacy.supabase.co/storage/v1/object/sign/images/org/0/logo/old0.png?token=old0'
+    const legacyLogo1 = 'https://legacy.supabase.co/storage/v1/object/sign/images/org/1/logo/old1.png?token=old1'
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        { ...makeOrg(0), logo: legacyLogo0 },
+        { ...makeOrg(1), logo: legacyLogo1 },
+      ],
+      error: null,
+    })
+
+    // Initial mount signs both legacy logos.
+    mockCreateSignedUrl
+      .mockResolvedValueOnce({ data: { signedUrl: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/0/logo/old0.png?token=initial0' }, error: null })
+      .mockResolvedValueOnce({ data: { signedUrl: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/1/logo/old1.png?token=initial1' }, error: null })
+      // Routine refresh 10 minutes later fails transiently (HTTP 502) for both legacy logos.
+      .mockResolvedValueOnce({ data: null, error: { context: { status: 502 }, message: 'Bad Gateway' } })
+      .mockResolvedValueOnce({ data: null, error: { context: { status: 502 }, message: 'Bad Gateway' } })
+      // Next attempt after backoff recovers.
+      .mockResolvedValueOnce({ data: { signedUrl: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/0/logo/old0.png?token=recovered0' }, error: null })
+      .mockResolvedValueOnce({ data: { signedUrl: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/1/logo/old1.png?token=recovered1' }, error: null })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const { default: DropdownOrganization } = await import('../src/components/dashboard/DropdownOrganization.vue')
+    const store = useOrganizationStore(pinia)
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let mountedApp: App | undefined
+    try {
+      mountedApp = createApp(DropdownOrganization)
+      mountedApp.use(pinia)
+      mountedApp.use(createI18n({ legacy: false, locale: 'en', messages: { en: {} }, missingWarn: false, fallbackWarn: false }))
+      mountedApp.mount(container)
+
+      await vi.waitFor(() => {
+        expect(store.organizations[0]?.logo).toContain('token=initial0')
+      })
+      expect(mockCreateSignedUrl).toHaveBeenCalledTimes(2)
+
+      // Advance 20 minutes so the 15-min legacy signedUrlCache expires and the routine interval hits HTTP 502 (2 calls: total 4).
+      await vi.advanceTimersByTimeAsync(20 * 60 * 1000)
+      await vi.waitFor(() => {
+        expect(mockCreateSignedUrl).toHaveBeenCalledTimes(4)
+      })
+
+      // 5 rapid focus events inside the 10s backoff window do NOT spam sign calls.
+      for (let i = 0; i < 5; i += 1) {
+        window.dispatchEvent(new Event('focus'))
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      expect(mockCreateSignedUrl).toHaveBeenCalledTimes(4)
+      expect(mockInvoke).not.toHaveBeenCalled()
+
+      // Once the 10s backoff elapses, focus retries once and recovers.
+      await vi.advanceTimersByTimeAsync(10_000)
+      window.dispatchEvent(new Event('focus'))
+      await vi.waitFor(() => {
+        expect(store.organizations[0]?.logo).toContain('token=recovered0')
+      })
+      expect(mockCreateSignedUrl).toHaveBeenCalledTimes(6)
+      expect(mockInvoke).not.toHaveBeenCalled()
     }
     finally {
       mountedApp?.unmount()

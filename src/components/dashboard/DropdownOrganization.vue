@@ -287,13 +287,10 @@ async function refreshOrganizationLogosIfNeeded(force = false): Promise<boolean>
   const now = Date.now()
   const intervalElapsed = now - lastOrganizationLogoRefreshAt.value >= ORGANIZATION_LOGO_REFRESH_INTERVAL_MS
   if (!force) {
-    if (needsForcedLogoRefresh.value) {
-      if (now - lastFailedLogoRefreshAt < FAILED_LOGO_REFRESH_BACKOFF_MS)
-        return false
-    }
-    else if (!intervalElapsed) {
+    if (!needsForcedLogoRefresh.value && !intervalElapsed)
       return true
-    }
+    if (now - lastFailedLogoRefreshAt < FAILED_LOGO_REFRESH_BACKOFF_MS)
+      return false
   }
 
   const shouldForce = force || needsForcedLogoRefresh.value || (intervalElapsed && needsScheduledForcedLogoRefresh.value)
