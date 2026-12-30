@@ -122,18 +122,18 @@ describe('production plugin deployment', () => {
     const updated = await syncWorkerCustomDomains(
       'capgo_plugin-eu-prod',
       ['plugin.eu.capgo.app', 'plugin.capgo.app', 'plugin.na.capgo.app', 'plugin.sa.capgo.app', 'plugin.as.capgo.app'],
-      { token: 'fake-token', accountId: '9ee3d7479a3c359681e3fab2c8cb22c0', fetcher },
+      { token: 'fake-token', accountId: '00000000000000000000000000000001', fetcher },
     )
 
     expect(updated).toEqual(['plugin.na.capgo.app', 'plugin.sa.capgo.app', 'plugin.as.capgo.app'])
     expect(calls.some(call => call.method === 'DELETE')).toBe(false)
     expect(calls[0]).toEqual({
-      url: 'https://api.cloudflare.com/client/v4/accounts/9ee3d7479a3c359681e3fab2c8cb22c0/workers/domains?zone_id=7fe39404d772c5a0b4444f5a0475a586',
+      url: 'https://api.cloudflare.com/client/v4/accounts/00000000000000000000000000000001/workers/domains?zone_id=7fe39404d772c5a0b4444f5a0475a586',
       method: 'GET',
       body: undefined,
     })
     expect(calls.slice(1)).toEqual(['plugin.na.capgo.app', 'plugin.sa.capgo.app', 'plugin.as.capgo.app'].map(hostname => ({
-      url: 'https://api.cloudflare.com/client/v4/accounts/9ee3d7479a3c359681e3fab2c8cb22c0/workers/domains',
+      url: 'https://api.cloudflare.com/client/v4/accounts/00000000000000000000000000000001/workers/domains',
       method: 'PUT',
       body: {
         enabled: true,
@@ -152,7 +152,7 @@ describe('production plugin deployment', () => {
     const fetcher = vi.fn() as unknown as typeof fetch
     await expect(syncWorkerCustomDomains('capgo_plugin-eu-prod', ['plugin.example.com'], {
       token: 'fake-token',
-      accountId: '9ee3d7479a3c359681e3fab2c8cb22c0',
+      accountId: '00000000000000000000000000000001',
       fetcher,
     })).rejects.toThrow('outside capgo.app')
     expect(fetcher).not.toHaveBeenCalled()
@@ -163,7 +163,7 @@ describe('production plugin deployment', () => {
     }, { status: 403 })) as unknown as typeof fetch
     await expect(syncWorkerCustomDomains('capgo_plugin-eu-prod', ['plugin.na.capgo.app'], {
       token: 'fake-token',
-      accountId: '9ee3d7479a3c359681e3fab2c8cb22c0',
+      accountId: '00000000000000000000000000000001',
       fetcher: failingList,
     })).rejects.toThrow('(HTTP 403): 10000 Authentication error')
 
@@ -174,7 +174,7 @@ describe('production plugin deployment', () => {
     }) as unknown as typeof fetch
     await expect(syncWorkerCustomDomains('capgo_plugin-eu-prod', ['plugin.na.capgo.app'], {
       token: 'fake-token',
-      accountId: '9ee3d7479a3c359681e3fab2c8cb22c0',
+      accountId: '00000000000000000000000000000001',
       fetcher: failingPut,
     })).rejects.toThrow('(HTTP 409): 10014 Hostname conflict')
   })

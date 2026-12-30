@@ -1390,7 +1390,6 @@ export default {
         redirect: 'manual',
         signal: abortController.signal,
       }))
-      clearTimeout(timeoutId)
 
       if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
         if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
@@ -1428,7 +1427,7 @@ export default {
             if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
               if (edgeKey && canCacheWorkerAnswer)
                 await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-              return buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers)
+              return stripEdgeHintHeaders(buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers))
             }
 
             // Batch /stats of an on-prem app: stored as the single event 429.
@@ -1436,13 +1435,13 @@ export default {
               const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
               const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
               await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
-              return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
+              return stripEdgeHintHeaders(new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers }))
             }
 
             if (isPlanUpgradeResponse(response.status, responseBody)) {
               if (edgeKey && canCacheWorkerAnswer)
                 await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-              return buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers)
+              return stripEdgeHintHeaders(buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers))
             }
           }
           catch {
@@ -1465,8 +1464,9 @@ export default {
 
       return stripEdgeHintHeaders(response)
     }
-    catch {
+    catch (error) {
       abortController.abort()
+      console.log(`Upstream request failed: ${error?.message ?? error}`)
       return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
         status: 503,
         headers: { [CT]: JSON_CT, [RA]: '30' },
