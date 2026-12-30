@@ -16,10 +16,15 @@ interface AppListOptions extends OptionsBase {
 
 export const APP_LIST_ORG_FILTER_WARNING = 'You have passed "--filter-by-org-id". You might have access to more apps. Remove the filter to see all apps'
 
-export function getAppListPath(page: number, orgId?: string) {
+const APP_LIST_LIMIT = 1000
+const LEGACY_APP_LIST_LIMIT = 50
+
+export function getAppListPath(page: number, orgId?: string, limit?: number) {
   const query = new URLSearchParams({ page: String(page) })
   if (orgId)
     query.set('org_id', orgId)
+  if (limit !== undefined)
+    query.set('limit', String(limit))
   return `app?${query.toString()}`
 }
 
@@ -74,16 +79,17 @@ function displayApps(data: AppRow[], options: AppListOptions, orgNames: Map<stri
   log.success(table.toString())
 }
 
-async function getActiveApps(
+export async function getActiveApps(
   apikey: string,
   silent: boolean,
   options: { apiHost?: string, filterByOrgId?: string },
 ) {
   const all: AppRow[] = []
   let page = 0
+  let limit: number | undefined = APP_LIST_LIMIT
   while (true) {
     const { data, error } = await invokeCapgoCliApi<AppRow[]>(
-      getAppListPath(page, options.filterByOrgId),
+      getAppListPath(page, options.filterByOrgId, limit),
       {
         apikey,
         method: 'GET',
@@ -92,17 +98,17 @@ async function getActiveApps(
       },
     )
 
-    if (error) {
+    if (error || !Array.isArray(data)) {
       if (!silent)
         log.error('Apps not found')
-      throw new Error(`Apps not found: ${formatError(error)}`)
+      throw new Error(`Apps not found: ${formatError(error ?? 'Invalid app list response')}`)
     }
 
-    const batch = Array.isArray(data) ? data : []
-    if (!batch.length)
-      break
-    all.push(...batch)
-    if (batch.length < 50)
+    all.push(...data)
+    // Older servers ignore limit. Only the first page can safely switch strides.
+    if (page === 0 && data.length === LEGACY_APP_LIST_LIMIT)
+      limit = undefined
+    if (data.length < (limit ?? LEGACY_APP_LIST_LIMIT))
       break
     page += 1
   }

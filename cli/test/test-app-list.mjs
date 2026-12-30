@@ -19,6 +19,64 @@ assert.equal(
   'app?page=2&org_id=org+id%2Fwith%3Freserved%3Dcharacters',
 )
 
+const apiHost = 'https://api.example.invalid'
+const filterByOrgId = 'org id/with?reserved=characters&limit=1'
+const key = 'app-list-test-key'
+const rows = Array.from({ length: 2050 }, (_, i) => ({
+  app_id: `com.example.app${i}`,
+  created_at: new Date(i * 1000).toISOString(),
+  owner_org: filterByOrgId,
+  icon_url: `https://example.invalid/icon/${i}`,
+}))
+const originalFetch = globalThis.fetch
+try {
+  for (const legacy of [false, true]) {
+    for (const count of [0, 49, 50, 51, 100, 975, 1000, 1050, 2000, 2050]) {
+      const source = rows.slice(0, count)
+      const pageSize = legacy || count === 50 ? 50 : 1000
+      let calls = 0
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input)
+        const page = calls++
+        assert.equal(url.origin + url.pathname, `${apiHost}/app`)
+        assert.equal(url.searchParams.get('page'), String(page))
+        assert.deepEqual(url.searchParams.getAll('org_id'), [filterByOrgId])
+        assert.deepEqual(url.searchParams.getAll('limit'), page && pageSize === 50 ? [] : ['1000'])
+        assert.equal(init.method, 'GET')
+        assert.equal(new Headers(init.headers).get('authorization'), key)
+        assert.equal(new Headers(init.headers).get('capgkey'), key)
+        const size = legacy ? 50 : Number(url.searchParams.get('limit') ?? 50)
+        return Response.json(source.slice(page * size, (page + 1) * size))
+      }
+      const result = await appList.getActiveApps(key, true, { apiHost, filterByOrgId })
+      assert.deepEqual(result, source.toReversed())
+      assert.equal(calls, Math.floor(count / pageSize) + 1)
+    }
+  }
+
+  for (const status of [401, 403, 500]) {
+    globalThis.fetch = async () => Response.json({}, { status })
+    await assert.rejects(appList.getActiveApps(key, true, { apiHost }), new RegExp(`Apps not found: .*status ${status}`))
+  }
+
+  for (const truncated of [false, true]) {
+    let calls = 0
+    globalThis.fetch = async () => {
+      if (++calls === 1)
+        return Response.json(rows.slice(0, 1000))
+      await new Promise(resolve => setTimeout(resolve, 5))
+      if (truncated)
+        return new Response('[{', { headers: { 'Content-Type': 'application/json' } })
+      throw new Error('connection dropped')
+    }
+    await assert.rejects(appList.getActiveApps(key, true, { apiHost }), truncated ? /Invalid app list response/ : /connection dropped/)
+    assert.equal(calls, 2, 'never return partial results on a failed second page')
+  }
+}
+finally {
+  globalThis.fetch = originalFetch
+}
+
 const csv = appList.formatAppsCsv(apps)
 assert.match(csv, /^Name,id,Created\n/)
 assert.match(csv, /"Alpha, ""Beta""",com\.example\.alpha,/)
