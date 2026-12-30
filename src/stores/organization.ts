@@ -2,8 +2,8 @@ import type { ComputedRef, Ref } from 'vue'
 import type { AuthChangeEvent } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
-import { stripeEnabled, useConsole } from '~/services/console'
+import { computed, nextTick, ref, watch } from 'vue'
+import { getAllDashboard, stripeEnabled, useConsole } from '~/services/console'
 import { readAllConsoleRows } from '~/services/consoleRows'
 import { addUtcDays, normalizeToUtcStartOfDay } from '~/services/date'
 import { invalidatePermissionCache } from '~/services/permissions'
@@ -65,10 +65,43 @@ interface OrganizationFetchOptions {
   }
 }
 
+const STORAGE_KEY = 'capgo_current_org_id'
+
+/** Last 30 UTC days. The end is the next UTC midnight, to include all of today's UTC data. */
+function dashboardRange() {
+  const todayUtc = normalizeToUtcStartOfDay()
+  return { start: addUtcDays(todayUtc, -29).toISOString(), end: addUtcDays(todayUtc, 1).toISOString() }
+}
+
+/** Usage of the organization selected last time, asked before the list confirms it. */
+function startStoredDashboard() {
+  const orgId = localStorage.getItem(STORAGE_KEY)
+  if (!orgId)
+    return undefined
+  const { start, end } = dashboardRange()
+  const promise = getAllDashboard(orgId, start, end, { early: true })
+  // Often dropped unused (token refused, another organization selected): never report it.
+  promise.catch(() => {})
+  return { orgId, start, end, promise }
+}
+
 /** We have RLS that ensure that we only select rows where we are member or owner. */
-export async function readOrganizations() {
+async function listOrganizations() {
   // Using get_orgs_v7 which includes 2FA and password policy fields
   return await useConsole().rpc('get_orgs_v7')
+}
+
+/**
+ * The organization list for the auth guard, sent before the session is confirmed, together
+ * with the usage of the stored organization. The store uses that usage only if the list
+ * makes it select the same organization; the guard drops both when the token is refused.
+ */
+export async function readOrganizations() {
+  const list = listOrganizations()
+  // Read from the stored token, without a request: no usage is asked before the second factor.
+  const { data: assurance } = await useConsole().auth.mfa.getAuthenticatorAssuranceLevel()
+  const startedDashboard = assurance && assurance.currentLevel === assurance.nextLevel ? startStoredDashboard() : undefined
+  return { ...await list, startedDashboard }
 }
 
 interface AppOnboardingRefreshOptions {
@@ -201,7 +234,8 @@ export const useOrganizationStore = defineStore('organization', () => {
   const selectionVersion = ref(0)
   const lastSelectedOrgId = ref<string | null>(null)
 
-  const STORAGE_KEY = 'capgo_current_org_id'
+  // Set only while the watcher below reacts to the organization selected by a first load.
+  let startedDashboard: ReturnType<typeof startStoredDashboard>
   let organizationLogoLoadRun = 0
   let organizationAppIconLoadRun = 0
   // Catalog requests have their own generation: an icon load starting while a
@@ -441,12 +475,12 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     // Always fetch last 30 UTC days of data and filter client-side for billing period
-    // End date should be next UTC midnight to include all of today's UTC data
-    const todayUtc = normalizeToUtcStartOfDay()
-    const last30DaysEnd = addUtcDays(todayUtc, 1)
-    const last30DaysStart = addUtcDays(todayUtc, -29)
+    const { start, end } = dashboardRange()
+    const started = startedDashboard?.orgId === currentOrganizationId && startedDashboard.start === start && startedDashboard.end === end
+      ? startedDashboard.promise
+      : undefined
     try {
-      await main.updateDashboard(currentOrganizationId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), dashboardPlanFit(currentOrganization.value))
+      await main.updateDashboard(currentOrganizationId, start, end, dashboardPlanFit(currentOrganization.value), started)
     }
     catch (error) {
       // Silently catch dashboard errors - they're logged elsewhere and shouldn't block UI
@@ -926,7 +960,8 @@ export const useOrganizationStore = defineStore('organization', () => {
     const fetchRun = ++organizationListFetchRun
     const invalidationVersion = organizationInvalidationVersion
 
-    const { data, error } = await (options.startedRequests?.organizations ?? readOrganizations())
+    const startedOrganizations = await options.startedRequests?.organizations
+    const { data, error } = startedOrganizations ?? await listOrganizations()
 
     if (error) {
       console.error('Cannot get orgs!', error)
@@ -982,7 +1017,12 @@ export const useOrganizationStore = defineStore('organization', () => {
       return
     }
 
+    startedDashboard = startedOrganizations?.startedDashboard
     currentOrganization.value = selectOrganizationFromList(selectableOrganizations)
+    // After the watcher, which is queued by the line above.
+    void nextTick(() => {
+      startedDashboard = undefined
+    })
     currentOrganizationFailed.value = computeOrganizationFailed(currentOrganization.value)
   }
 
