@@ -35,6 +35,11 @@ BEGIN
           AND (
             (attempt_count = 0 AND COALESCE(payload ->> 'for_attempt', '1') = '1')
             OR (completed_at IS NOT NULL AND payload ->> 'for_attempt' = (attempt_count + 1)::text)
+            -- Legacy workers enqueued untagged retries after recording the result.
+            -- An older source must not settle a later attempt's scheduled retry.
+            OR (completed_at IS NOT NULL AND attempt_count > 0
+                AND next_retry_at IS NOT NULL AND NOT (payload ? 'for_attempt')
+                AND OLD.enqueued_at >= completed_at)
             OR (completed_at IS NULL
                 AND OLD.headers ->> 'webhook_claim_attempt' = attempt_count::text
                 AND OLD.headers ->> 'webhook_claim_deadline' = next_retry_at::text)

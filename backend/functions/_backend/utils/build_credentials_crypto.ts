@@ -70,7 +70,7 @@ function isUsableFallbackSecret(secret: string | undefined): secret is string {
 
 function getDerivedEncryptionKey(secret: string): DerivedEncryptionKey {
   return getOrSetBoundedCache(encryptionKeyCache, secret, KEY_CACHE_MAX, () => ({
-    kid: `k_${createHash('sha256').update(`capgo-build-credentials-kid:v1:${secret}`, 'utf8').digest('hex').slice(0, 16)}`,
+    kid: `k_${createHash('sha256').update('capgo-build-credentials-kid:v1:').update(secret, 'utf8').digest('hex').slice(0, 16)}`,
     aesKey: Buffer.from(hkdfSync('sha256', Buffer.from(secret, 'utf8'), HKDF_SALT, HKDF_INFO, 32)),
   }))
 }

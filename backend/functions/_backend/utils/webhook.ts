@@ -662,6 +662,23 @@ export type PreparedWebhookDeliveryAttempt
         leaseDeadline: string
       }
 
+// Recovery messages can only close the original lease. Manual retries reuse
+// attempt numbers, so never claim or dispatch when the deadline is missing.
+async function expireInterruptedClaim(
+  pg: PgClient,
+  webhook: PreparedWebhookInfo,
+  deliveryId: string,
+  attemptCount: number,
+  leaseDeadline?: string,
+): Promise<PreparedWebhookDeliveryAttempt> {
+  if (!leaseDeadline)
+    return { kind: 'not_claimable' }
+  const expired = await expireWebhookDeliveryClaim.run(pg, { leaseDeadline, deliveryId, webhookId: webhook.id, attemptCount })
+  return expired
+    ? { kind: 'reconciled_stranded', webhook, attemptCount: expired.attempt_count }
+    : { kind: 'not_claimable' }
+}
+
 /**
  * Pre-HTTP step for webhook delivery (1 PG connection, closed and ended before
  * outbound HTTP): loads delivery + webhook + org management_email, skips
@@ -687,6 +704,10 @@ export async function prepareWebhookDeliveryAttempt(
     finalRead?: Pick<WebhookDeliveryPayload, 'event' | 'event_id'>
   },
 ): Promise<PreparedWebhookDeliveryAttempt> {
+  const finalRead = options?.finalRead
+  const messageId = c.req.header('x-capgo-queue-name') === 'webhook_delivery'
+    ? c.req.header('x-capgo-queue-msg-id')
+    : undefined
   // Legacy result writes always recorded a duration (including zero). Expiry
   // clears it so an untagged duplicate cannot reopen an interrupted delivery.
   const allowLegacyFailedRetry = options?.allowLegacyFailedRetry === true
@@ -709,22 +730,8 @@ export async function prepareWebhookDeliveryAttempt(
       source: row.webhook_source ?? 'console',
       orgs: { management_email: row.org_management_email! },
     }
-    // A final-read recovery message can only close its own expired claim.
-    // It must never claim another attempt or dispatch an HTTP request.
-    if (options?.expireAttempt !== undefined) {
-      // Manual retries reuse attempt numbers. Never expire a different lease.
-      if (!options.leaseDeadline)
-        return { kind: 'not_claimable' }
-      const expired = await expireWebhookDeliveryClaim.run(pg, {
-        leaseDeadline: options.leaseDeadline,
-        deliveryId,
-        webhookId,
-        attemptCount: options.expireAttempt,
-      })
-      return expired
-        ? { kind: 'reconciled_stranded', webhook, attemptCount: expired.attempt_count }
-        : { kind: 'not_claimable' }
-    }
+    if (options?.expireAttempt !== undefined)
+      return expireInterruptedClaim(pg, webhook, deliveryId, options.expireAttempt, options.leaseDeadline)
 
     const readyAttempt = (claim: { attempt_count: number, lease_deadline: string | null }): PreparedWebhookDeliveryAttempt => {
       if (!claim.lease_deadline)
@@ -742,10 +749,6 @@ export async function prepareWebhookDeliveryAttempt(
       }
     }
 
-    const finalRead = options?.finalRead
-    const messageId = c.req.header('x-capgo-queue-name') === 'webhook_delivery'
-      ? c.req.header('x-capgo-queue-msg-id')
-      : undefined
     const queueExpiry = async (tx: PgQueryClient | PgClient, attempt: number, deadline: string | null) => {
       if (!finalRead)
         return
