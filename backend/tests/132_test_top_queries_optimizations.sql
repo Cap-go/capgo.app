@@ -134,15 +134,15 @@ SELECT ok(
 SELECT ok(
   EXISTS (
     SELECT 1 FROM pg_catalog.pg_index i
-    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_version_meta_app_id_recorded_at')
+    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_version_meta_late_recorded')
       AND i.indrelid = 'public.version_meta'::regclass
-      AND i.indisvalid AND i.indpred IS NULL
-      AND i.indnkeyatts = 2 AND i.indnatts = 3
+      AND i.indisvalid AND i.indpred IS NOT NULL
+      AND i.indnkeyatts = 2 AND i.indnatts = 2
       AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false) = 'app_id'
       AND pg_catalog.pg_get_indexdef(i.indexrelid, 2, false) = 'recorded_at'
-      AND pg_catalog.pg_get_indexdef(i.indexrelid, 3, false) = '"timestamp"'
+      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = pg_catalog.format('("timestamp" < (recorded_at - %L::interval))', interval '1 hour')
   ),
-  'hourly storage freshness can seek recorded events by app and read the event timestamp from the index'
+  'hourly storage freshness indexes only writes recorded more than an hour late'
 );
 
 -- 6. delta_gc_unreferenced_paths and batched delta_gc_claim_unsettled behavior.

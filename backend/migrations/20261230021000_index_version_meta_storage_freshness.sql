@@ -1,20 +1,20 @@
--- read_storage_hourly_refreshed_at checks when an event was recorded, even
--- when the event itself is backdated. Seek recent writes for this app and
--- check the event timestamp without scanning its entire storage history.
+-- Hourly storage freshness uses the existing (app_id, timestamp) index
+-- for recent events. Only backdated writes more than an hour late need
+-- a second index. Keep this predicate in sync with read_storage_hourly_refreshed_at.
 -- Large or busy tables and interrupted builds go through the post-deploy
 -- concurrent index job in scripts/ops/top_queries_concurrent_indexes.sql.
 DO $$
 BEGIN
   SET LOCAL lock_timeout = '5s';
 
-  IF pg_catalog.to_regclass('public.idx_version_meta_app_id_recorded_at') IS NOT NULL THEN
+  IF pg_catalog.to_regclass('public.idx_version_meta_late_recorded') IS NOT NULL THEN
     IF EXISTS (
       SELECT 1
       FROM pg_catalog.pg_index AS i
-      WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_version_meta_app_id_recorded_at')
+      WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_version_meta_late_recorded')
         AND NOT i.indisvalid
     ) THEN
-      RAISE NOTICE 'Invalid idx_version_meta_app_id_recorded_at, rebuild via scripts/ops/top_queries_concurrent_indexes.sql';
+      RAISE NOTICE 'Invalid idx_version_meta_late_recorded, rebuild via scripts/ops/top_queries_concurrent_indexes.sql';
     END IF;
     RETURN;
   END IF;
@@ -27,13 +27,14 @@ BEGIN
         OR pg_catalog.pg_stat_get_live_tuples(c.oid) > 100000
         OR pg_catalog.pg_relation_size(c.oid) > 16777216)
   ) THEN
-    RAISE NOTICE 'Large version_meta table, build idx_version_meta_app_id_recorded_at via scripts/ops/top_queries_concurrent_indexes.sql';
+    RAISE NOTICE 'Large version_meta table, build idx_version_meta_late_recorded via scripts/ops/top_queries_concurrent_indexes.sql';
     RETURN;
   END IF;
 
-  CREATE INDEX IF NOT EXISTS idx_version_meta_app_id_recorded_at
-    ON public.version_meta (app_id, recorded_at) INCLUDE ("timestamp");
+  CREATE INDEX IF NOT EXISTS idx_version_meta_late_recorded
+    ON public.version_meta (app_id, recorded_at)
+    WHERE "timestamp" < recorded_at - interval '1 hour';
 EXCEPTION WHEN lock_not_available THEN
-  RAISE NOTICE 'Lock timeout on version_meta, build idx_version_meta_app_id_recorded_at via scripts/ops/top_queries_concurrent_indexes.sql';
+  RAISE NOTICE 'Lock timeout on version_meta, build idx_version_meta_late_recorded via scripts/ops/top_queries_concurrent_indexes.sql';
 END
 $$;
