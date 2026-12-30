@@ -132,16 +132,16 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
         completed_at: null,
         next_retry_at: new Date(Date.now() + claimLeaseSeconds * 1000).toISOString(),
       }
-      return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount }] })
+      return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount, lease_deadline: state.deliveryRow.next_retry_at }] })
     }
     return Promise.resolve({
-      rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount }],
+      rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount, lease_deadline: null }],
     })
   }
   if (text.includes("SET status = 'failed', completed_at = now()")) {
     const row = state.deliveryRow
     if (row?.status !== 'pending' || row.completed_at !== null || state.currentAttemptCount !== values?.[2]
-      || Date.parse(String(row.next_retry_at)) > Date.now())
+      || row.next_retry_at !== values?.[3] || Date.parse(String(row.next_retry_at)) > Date.now())
       return Promise.resolve({ rows: [] })
     state.deliveryRow = { ...row, status: 'failed', completed_at: new Date().toISOString(), next_retry_at: null, duration_ms: null, response_status: null, response_body: null }
     return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount }] })
@@ -469,7 +469,7 @@ function stubOutboundFetch(status: number, body: BodyInit = 'ok') {
   return fetchMock
 }
 
-function postDelivery(overrides: { expire_attempt?: number, for_attempt?: number, rescheduled?: boolean } = {}, queueHeaders: Record<string, string> = {}) {
+function postDelivery(overrides: { expire_attempt?: number, lease_deadline?: string, for_attempt?: number, rescheduled?: boolean } = {}, queueHeaders: Record<string, string> = {}) {
   return app.request(new Request('http://local/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...queueHeaders },
@@ -1631,12 +1631,19 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     })
     expect(Number(send?.values?.[2])).toBeGreaterThan(30)
     const calls = fetchMock.mock.calls.length
-    state.deliveryRow = { ...state.deliveryRow!, next_retry_at: new Date(Date.now() - 1000).toISOString() }
-    await postDelivery({ expire_attempt: prior + 2 })
-    expect(state.deliveryRow.status).toBe('pending')
-    expect((await expire()).status).toBe(200)
-    expect(state.deliveryRow.status).toBe('failed')
-    await expire()
+    expect(recovery.lease_deadline).toBe(state.deliveryRow.next_retry_at)
+    const deadline = Date.parse(recovery.lease_deadline)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline + 2000)
+    try {
+      await postDelivery({ expire_attempt: prior + 2, lease_deadline: recovery.lease_deadline })
+      expect(state.deliveryRow.status).toBe('pending')
+      expect((await expire()).status).toBe(200)
+      expect(state.deliveryRow.status).toBe('failed')
+      await expire()
+    }
+    finally {
+      clock.mockRestore()
+    }
     // A delayed untagged duplicate must not look like a legacy retry.
     expect((await postDelivery()).status).toBe(200)
     expect(state.deliveryRow.status).toBe('failed')
@@ -1646,6 +1653,17 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
       attempts: prior + 1,
       last_error: 'Webhook delivery was interrupted. The delivery outcome is unknown.',
     })
+    // A manual retry reused the attempt count and its own lease also elapsed.
+    state.deliveryRow = { ...state.deliveryRow, status: 'pending', completed_at: null, next_retry_at: new Date(deadline + 1000).toISOString() }
+    const later = vi.spyOn(Date, 'now').mockReturnValue(deadline + 3000)
+    try {
+      expect((await expire()).status).toBe(200)
+      expect(state.deliveryRow.status).toBe('pending')
+      expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      later.mockRestore()
+    }
     expect(fetchMock).toHaveBeenCalledTimes(calls)
     expect(state.currentAttemptCount).toBe(prior + 1)
     expect(state.openConns.size).toBe(0)
@@ -1836,7 +1854,7 @@ describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle'
         if (text.includes('FROM public.webhook_deliveries AS d') && text.includes('LEFT JOIN'))
           return Promise.resolve({ rows: [defaultContextRow()] })
         if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count'))
-          return Promise.resolve({ rows: [{ attempt_count: 1 }] })
+          return Promise.resolve({ rows: [{ attempt_count: 1, lease_deadline: null }] })
         if (text.includes('UPDATE public.webhook_deliveries') && text.includes('make_interval(secs => $6::int4)'))
           return Promise.resolve({ rows: [{ applied: true, already_committed: false, next_retry_at: null }] })
         return Promise.reject(new Error(`Unexpected SQL in real pg lifecycle test: ${text}`))

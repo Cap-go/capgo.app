@@ -6,5 +6,6 @@ WHERE id = :deliveryId
   AND status = 'pending'
   AND attempt_count = :attemptCount
   AND completed_at IS NULL
+  AND next_retry_at = :leaseDeadline::text::timestamptz
   AND next_retry_at <= now()
 RETURNING attempt_count

@@ -29,7 +29,7 @@ WITH claimed AS (
       OR :forAttempt::nullable(int4) = attempt_count + 1
       OR (completed_at IS NULL AND attempt_count > 0 AND :forAttempt::nullable(int4) <= attempt_count)
     )
-  RETURNING attempt_count
+  RETURNING attempt_count, next_retry_at::text AS lease_deadline
 ), restored AS (
   UPDATE public.webhook_deliveries
   SET status = 'pending', completed_at = COALESCE(completed_at, now())
@@ -47,4 +47,4 @@ WITH claimed AS (
       WHERE w.id = public.webhook_deliveries.webhook_id AND w.enabled
     )
 )
-SELECT attempt_count FROM claimed LIMIT 1
+SELECT attempt_count, lease_deadline FROM claimed LIMIT 1

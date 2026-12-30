@@ -41,6 +41,7 @@ interface DeliveryMessage {
   url: string
   payload: WebhookDeliveryPayload
   expire_attempt?: number
+  lease_deadline?: string
   for_attempt?: number
   rescheduled?: boolean
 }
@@ -321,6 +322,7 @@ app.post('/', middlewareAPISecret, async (c) => {
         allowLegacyFailedRetry,
         forAttempt: deliveryData.for_attempt,
         expireAttempt: deliveryData.expire_attempt,
+        leaseDeadline: deliveryData.lease_deadline,
         finalRead: finalRead ? deliveryData.payload : undefined,
       },
     )

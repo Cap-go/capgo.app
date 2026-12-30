@@ -681,6 +681,7 @@ export async function prepareWebhookDeliveryAttempt(
     allowLegacyFailedRetry?: boolean
     forAttempt?: number
     expireAttempt?: number
+    leaseDeadline?: string
     finalRead?: Pick<WebhookDeliveryPayload, 'event' | 'event_id'>
   },
 ): Promise<PreparedWebhookDeliveryAttempt> {
@@ -709,7 +710,11 @@ export async function prepareWebhookDeliveryAttempt(
     // A final-read recovery message can only close its own expired claim.
     // It must never claim another attempt or dispatch an HTTP request.
     if (options?.expireAttempt !== undefined) {
+      // Manual retries reuse attempt numbers. Never expire a different lease.
+      if (!options.leaseDeadline)
+        return { kind: 'not_claimable' }
       const expired = await expireWebhookDeliveryClaim.run(pg, {
+        leaseDeadline: options.leaseDeadline,
         deliveryId,
         webhookId,
         attemptCount: options.expireAttempt,
@@ -743,6 +748,8 @@ export async function prepareWebhookDeliveryAttempt(
       return withPgTransaction(pg, async (tx) => {
         const claimed = await incrementWebhookDeliveryAttemptCount.run(tx, params)
         if (claimed) {
+          if (!claimed.lease_deadline)
+            throw new Error('Missing webhook claim deadline')
           // No target URL or customer data. Older workers cannot mistake
           // this maintenance message for another outbound delivery.
           await queueWebhookDeliveryWithDelayQuery.run(tx, {
@@ -754,6 +761,8 @@ export async function prepareWebhookDeliveryAttempt(
                 delivery_id: deliveryId,
                 webhook_id: webhookId,
                 expire_attempt: claimed.attempt_count,
+                // Round-trip Postgres text without losing microseconds to JS Date.
+                lease_deadline: claimed.lease_deadline,
                 payload: { event: finalRead.event, event_id: finalRead.event_id },
               },
             },
