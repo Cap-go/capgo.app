@@ -127,7 +127,7 @@ async function mountAppSetting(initialApp = baseAppRow()) {
 }
 
 describe('AppSetting coalesced PATCH /apps save', () => {
-  it('coalesces all changed settings into a single apps update request with zero extra selects', async () => {
+  it('coalesces all changed general settings into a single apps update request with zero extra selects when serving policy is unchanged', async () => {
     const settings = await mountAppSetting()
 
     settings.appNameInput = 'Renamed App'
@@ -140,8 +140,6 @@ describe('AppSetting coalesced PATCH /apps save', () => {
     settings.allowDeviceCustomIdInput = true
     settings.blockProviderInfraRequestsInput = true
     settings.bundleIncompatibleAlertInput = 'all'
-    settings.servingRegionsInput = ['EU', 'NA', 'AS_JAPAN']
-    settings.servingRegionModeInput = 'block'
     settings.collectInputs.country = false
     settings.collectInputs.os_version = false
 
@@ -150,8 +148,6 @@ describe('AppSetting coalesced PATCH /apps save', () => {
     expect(mocks.select).not.toHaveBeenCalled()
     expect(mocks.update).toHaveBeenCalledTimes(1)
     expect(mocks.update).toHaveBeenCalledWith({
-      serving_regions: ['EU', 'NA', 'AS_JAPAN'],
-      serving_region_mode: 'block',
       name: 'Renamed App',
       ios_store_url: 'https://apps.apple.com/us/app/demo/id123456',
       android_store_url: 'https://play.google.com/store/apps/details?id=com.example.coalesce',
@@ -180,8 +176,8 @@ describe('AppSetting coalesced PATCH /apps save', () => {
       allow_device_custom_id: true,
       block_provider_infra_requests: true,
       bundle_incompatible_alert: 'all',
-      serving_regions: ['EU', 'NA', 'AS_JAPAN'],
-      serving_region_mode: 'block',
+      serving_regions: ['EU', 'NA'],
+      serving_region_mode: 'route',
     })
     expect(settings.appRef.device_data_collection).toEqual({
       ...DEFAULT_DEVICE_DATA_COLLECTION,
@@ -191,6 +187,105 @@ describe('AppSetting coalesced PATCH /apps save', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(10)
     expect(settings.isLoading).toBe(false)
+  })
+
+  it('sends serving-policy separately from coalesced general settings (2 requests when both change)', async () => {
+    const settings = await mountAppSetting()
+
+    settings.servingRegionsInput = ['EU', 'NA', 'AS_JAPAN']
+    settings.servingRegionModeInput = 'block'
+    settings.appNameInput = 'Renamed With Policy'
+    settings.allowPreviewInput = true
+    settings.collectInputs.country = false
+
+    await settings.onSubmit()
+
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(mocks.update).toHaveBeenCalledTimes(2)
+    expect(mocks.update).toHaveBeenNthCalledWith(1, {
+      serving_regions: ['EU', 'NA', 'AS_JAPAN'],
+      serving_region_mode: 'block',
+    })
+    expect(mocks.update).toHaveBeenNthCalledWith(2, {
+      name: 'Renamed With Policy',
+      allow_preview: true,
+      device_data_collection: {
+        ...DEFAULT_DEVICE_DATA_COLLECTION,
+        country: false,
+      },
+    })
+    expect(settings.appRef).toMatchObject({
+      serving_regions: ['EU', 'NA', 'AS_JAPAN'],
+      serving_region_mode: 'block',
+      name: 'Renamed With Policy',
+      allow_preview: true,
+    })
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(3)
+    expect(settings.isLoading).toBe(false)
+  })
+
+  it('still saves name and allow_preview when a serving-policy edit is rejected', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const settings = await mountAppSetting()
+
+    mocks.updateEq
+      .mockResolvedValueOnce({ error: { code: '42501', message: 'Policy update unavailable' } })
+      .mockResolvedValueOnce({ error: null })
+
+    settings.servingRegionsInput = ['NA']
+    settings.appNameInput = 'Saved despite policy failure'
+    settings.allowPreviewInput = true
+
+    await settings.onSubmit()
+
+    expect(mocks.update).toHaveBeenCalledTimes(2)
+    expect(mocks.update).toHaveBeenNthCalledWith(1, {
+      serving_regions: ['NA'],
+      serving_region_mode: 'route',
+    })
+    expect(mocks.update).toHaveBeenNthCalledWith(2, {
+      name: 'Saved despite policy failure',
+      allow_preview: true,
+    })
+    expect(settings.appRef).toMatchObject({
+      serving_regions: ['EU', 'NA'],
+      serving_region_mode: 'route',
+      name: 'Saved despite policy failure',
+      allow_preview: true,
+    })
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['serving-region-save-error'])
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['changed-app-name'])
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['changed-allow-preview'])
+    expect(settings.isLoading).toBe(false)
+    errorSpy.mockRestore()
+  })
+
+  it('keeps serving-policy saved if general settings update fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const settings = await mountAppSetting()
+
+    mocks.updateEq
+      .mockResolvedValueOnce({ error: null })
+      .mockResolvedValueOnce({ error: { message: 'db write failed' } })
+
+    settings.servingRegionsInput = ['EU']
+    settings.appNameInput = 'Should Not Apply'
+
+    await settings.onSubmit()
+
+    expect(mocks.update).toHaveBeenCalledTimes(2)
+    expect(settings.appRef).toMatchObject({
+      serving_regions: ['EU'],
+      serving_region_mode: 'route',
+      name: 'Initial App',
+    })
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['cannot-change-name'])
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(settings.isLoading).toBe(false)
+    errorSpy.mockRestore()
   })
 
   it('makes zero network requests when no settings changed', async () => {

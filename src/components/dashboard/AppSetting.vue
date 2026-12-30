@@ -424,12 +424,18 @@ interface PlannedAppSettingUpdate {
   successMessage?: string
 }
 
+interface PlannedServingPolicyUpdate {
+  patch: Pick<AppSettingsUpdate, 'serving_regions' | 'serving_region_mode'>
+  update: PlannedAppSettingUpdate
+}
+
 function planAppSettingsUpdate(form: AppSettingsFormInput) {
+  let servingPolicy: PlannedServingPolicyUpdate | null = null
   const patch: AppSettingsUpdate = {}
   const updates: PlannedAppSettingUpdate[] = []
   const validationErrors: string[] = []
 
-  // Serving regions
+  // Serving regions are planned separately so a policy rejection does not roll back general settings.
   const regions = [...servingRegionsInput.value]
   const mode = servingRegionModeInput.value
   const savedRegions = appRef.value?.serving_regions ?? DEFAULT_SERVING_REGIONS
@@ -437,15 +443,19 @@ function planAppSettingsUpdate(form: AppSettingsFormInput) {
   if (mode !== (appRef.value?.serving_region_mode ?? 'route')
     || regions.length !== savedRegions.length
     || !savedRegions.every(region => regionSet.has(region))) {
-    patch.serving_regions = regions
-    patch.serving_region_mode = mode
-    updates.push({
-      apply: (app) => {
-        app.serving_regions = regions
-        app.serving_region_mode = mode
+    servingPolicy = {
+      patch: {
+        serving_regions: regions,
+        serving_region_mode: mode,
       },
-      errorMessage: t('serving-region-save-error'),
-    })
+      update: {
+        apply: (app) => {
+          app.serving_regions = regions
+          app.serving_region_mode = mode
+        },
+        errorMessage: t('serving-region-save-error'),
+      },
+    }
   }
 
   // App name
@@ -620,7 +630,39 @@ function planAppSettingsUpdate(form: AppSettingsFormInput) {
     })
   }
 
-  return { patch, updates, validationErrors }
+  return { servingPolicy, patch, updates, validationErrors }
+}
+
+async function applyAppSettingsPatch(
+  patch: AppSettingsUpdate,
+  updates: PlannedAppSettingUpdate[],
+) {
+  let updateError: unknown = null
+  try {
+    const { error } = await capgo
+      .from('apps')
+      .update(patch)
+      .eq('app_id', props.appId)
+    updateError = error
+  }
+  catch (error) {
+    updateError = error
+  }
+
+  if (updateError) {
+    console.error('Error updating app settings:', updateError)
+    for (const update of updates)
+      toast.error(update.errorMessage)
+    return false
+  }
+
+  for (const update of updates) {
+    if (appRef.value)
+      update.apply(appRef.value)
+    if (update.successMessage)
+      toast.success(update.successMessage)
+  }
+  return true
 }
 
 async function submit(form: AppSettingsFormInput) {
@@ -631,38 +673,17 @@ async function submit(form: AppSettingsFormInput) {
       return
     }
 
-    const { patch, updates, validationErrors } = planAppSettingsUpdate(form)
+    const { servingPolicy, patch, updates, validationErrors } = planAppSettingsUpdate(form)
     for (const message of validationErrors)
       toast.error(message)
 
-    if (updates.length === 0)
-      return
+    // Keep serving-policy writes isolated so a rejected policy edit (e.g. 403/42501)
+    // does not roll back general settings like app name or allow_preview.
+    if (servingPolicy)
+      await applyAppSettingsPatch(servingPolicy.patch, [servingPolicy.update])
 
-    let updateError: unknown = null
-    try {
-      const { error } = await capgo
-        .from('apps')
-        .update(patch)
-        .eq('app_id', props.appId)
-      updateError = error
-    }
-    catch (error) {
-      updateError = error
-    }
-
-    if (updateError) {
-      console.error('Error updating app settings:', updateError)
-      for (const update of updates)
-        toast.error(update.errorMessage)
-      return
-    }
-
-    for (const update of updates) {
-      if (appRef.value)
-        update.apply(appRef.value)
-      if (update.successMessage)
-        toast.success(update.successMessage)
-    }
+    if (updates.length > 0)
+      await applyAppSettingsPatch(patch, updates)
   }
   finally {
     isLoading.value = false
