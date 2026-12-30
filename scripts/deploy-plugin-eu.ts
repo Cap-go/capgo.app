@@ -86,6 +86,7 @@ export async function syncWorkerCustomDomains(
         enabled: true,
         environment: 'production',
         hostname,
+        override_existing_origin: true,
         previews_enabled: false,
         service,
         zone_id: CAPGO_ZONE_ID,

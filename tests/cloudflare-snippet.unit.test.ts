@@ -2057,6 +2057,24 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     expect(subrequests(cache, failingWorker)).toBeLessThanOrEqual(2)
   })
 
+  it('returns 503 with Retry-After when reading an edge-fill response body stream fails', async () => {
+    const brokenBody = new ReadableStream({
+      start(controller) {
+        controller.error(new Error('stream broken'))
+      },
+    })
+    const failingBodyWorker = vi.fn(async () => new Response(brokenBody, {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': updatesFill },
+    }))
+    installFetch(failingBodyWorker)
+    const res = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('30')
+    expect(await res.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
+    expect(failingBodyWorker).toHaveBeenCalledTimes(1)
+  })
+
   it('strips internal X-Capgo-Edge-* headers on /plugin/* aliases and 5xx responses', async () => {
     const hintHeaders = {
       'Content-Type': 'application/json',

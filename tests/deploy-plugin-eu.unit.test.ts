@@ -84,6 +84,7 @@ describe('production plugin deployment', () => {
       writeFileSync(output, JSON.stringify({ type: 'version-upload', worker_name: 'capgo_plugin-eu-prod', version_id: null }))
     })
     await expect(deployPluginEu(run)).rejects.toThrow('refusing to deploy another version')
+    expect(run.promote).not.toHaveBeenCalled()
     expect(run.syncCustomDomains).not.toHaveBeenCalled()
   })
 
@@ -138,6 +139,7 @@ describe('production plugin deployment', () => {
         enabled: true,
         environment: 'production',
         hostname,
+        override_existing_origin: true,
         previews_enabled: false,
         service: 'capgo_plugin-eu-prod',
         zone_id: '7fe39404d772c5a0b4444f5a0475a586',

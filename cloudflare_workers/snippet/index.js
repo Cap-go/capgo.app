@@ -1384,13 +1384,86 @@ export default {
     budget.used++
     const abortController = new AbortController()
     const timeoutId = setTimeout(() => abortController.abort(), TIMEOUT_MS)
-    let response
     try {
-      response = await fetch(new Request(request, {
+      const response = await fetch(new Request(request, {
         headers: forwardedHeaders,
         redirect: 'manual',
         signal: abortController.signal,
       }))
+      clearTimeout(timeoutId)
+
+      if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
+        if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
+          return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
+        // Learn a restricted app's policy once per entry, so this data center
+        // denies its deselected devices without a worker request.
+        const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
+        const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
+        const policyReserve = response.headers.has(EDGE_IP_LIMIT_HEADER) ? 1 : 0
+        if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
+          && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, policyReserve))
+          await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
+      }
+
+      if (response.status >= 500)
+        return stripEdgeHintHeaders(response)
+
+      // A KV canary response must not seed any cache shared with DB/control
+      // devices. Keep rate-limit hints, but never learn its app-wide answers.
+      // X-Plugin-State-Shared: KV is authoritative (every device reads it).
+      const kvCanary = !!response.headers.get('X-Plugin-State')?.startsWith('kv') && response.headers.get('X-Plugin-State-Shared') !== '1'
+      // A restricted answer never seeds an app-wide edge answer.
+      const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER) && !kvCanary
+
+      // Check if this is an on-prem or plan-upgrade response that should be cached.
+      // Only 429 responses and HTTP 200 /stats responses (legacy { isOnprem: true } or
+      // batch on_premise_app) can trigger rate-limit caching. Skipping clone().json()
+      // on HTTP 200 /updates and /channel_self avoids buffering and parsing multi-MB
+      // manifest responses inside the 5 ms CPU / 2 MB RAM Snippet limit.
+      if (appId && endpoint) {
+        if (response.status === 429 || (endpoint === 'stats' && response.status === 200)) {
+          try {
+            const responseBody = await response.clone().json()
+
+            if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
+              if (edgeKey && canCacheWorkerAnswer)
+                await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
+              return buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers)
+            }
+
+            // Batch /stats of an on-prem app: stored as the single event 429.
+            if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && edgeKey && canCacheWorkerAnswer) {
+              const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
+              const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
+              await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
+              return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
+            }
+
+            if (isPlanUpgradeResponse(response.status, responseBody)) {
+              if (edgeKey && canCacheWorkerAnswer)
+                await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
+              return buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers)
+            }
+          }
+          catch {
+            // Response is not JSON or parsing failed - skip on-prem cache check and return original response
+          }
+        }
+        return await handleEdgeHints(budget, response, request, {
+          hostname,
+          edgeKey,
+          appId,
+          endpoint,
+          canCache: !response.headers.has(SERVING_REGIONS_HEADER),
+          kvCanary,
+          invalidKey: invalidVariant !== null,
+          blocked: blockedKey ? { key: blockedKey, body, existingFill: existingBlockedFill } : null,
+          existingFill: kvCanary ? existingKvFill : existingMainFill,
+          offerBodyMissed,
+        })
+      }
+
+      return stripEdgeHintHeaders(response)
     }
     catch {
       abortController.abort()
@@ -1402,78 +1475,5 @@ export default {
     finally {
       clearTimeout(timeoutId)
     }
-
-    if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
-      if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
-        return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
-      // Learn a restricted app's policy once per entry, so this data center
-      // denies its deselected devices without a worker request.
-      const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
-      const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
-      const policyReserve = response.headers.has(EDGE_IP_LIMIT_HEADER) ? 1 : 0
-      if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
-        && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, policyReserve))
-        await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
-    }
-
-    if (response.status >= 500)
-      return stripEdgeHintHeaders(response)
-
-    // A KV canary response must not seed any cache shared with DB/control
-    // devices. Keep rate-limit hints, but never learn its app-wide answers.
-    // X-Plugin-State-Shared: KV is authoritative (every device reads it).
-    const kvCanary = !!response.headers.get('X-Plugin-State')?.startsWith('kv') && response.headers.get('X-Plugin-State-Shared') !== '1'
-    // A restricted answer never seeds an app-wide edge answer.
-    const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER) && !kvCanary
-
-    // Check if this is an on-prem or plan-upgrade response that should be cached.
-    // Only 429 responses and HTTP 200 /stats responses (legacy { isOnprem: true } or
-    // batch on_premise_app) can trigger rate-limit caching. Skipping clone().json()
-    // on HTTP 200 /updates and /channel_self avoids buffering and parsing multi-MB
-    // manifest responses inside the 5 ms CPU / 2 MB RAM Snippet limit.
-    if (appId && endpoint) {
-      if (response.status === 429 || (endpoint === 'stats' && response.status === 200)) {
-        try {
-          const responseBody = await response.clone().json()
-
-          if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
-            if (edgeKey && canCacheWorkerAnswer)
-              await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-            return buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers)
-          }
-
-          // Batch /stats of an on-prem app: stored as the single event 429.
-          if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && edgeKey && canCacheWorkerAnswer) {
-            const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
-            const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
-            await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
-            return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
-          }
-
-          if (isPlanUpgradeResponse(response.status, responseBody)) {
-            if (edgeKey && canCacheWorkerAnswer)
-              await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-            return buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers)
-          }
-        }
-        catch {
-          // Response is not JSON or parsing failed - skip on-prem cache check and return original response
-        }
-      }
-      return await handleEdgeHints(budget, response, request, {
-        hostname,
-        edgeKey,
-        appId,
-        endpoint,
-        canCache: !response.headers.has(SERVING_REGIONS_HEADER),
-        kvCanary,
-        invalidKey: invalidVariant !== null,
-        blocked: blockedKey ? { key: blockedKey, body, existingFill: existingBlockedFill } : null,
-        existingFill: kvCanary ? existingKvFill : existingMainFill,
-        offerBodyMissed,
-      })
-    }
-
-    return stripEdgeHintHeaders(response)
   },
 }
