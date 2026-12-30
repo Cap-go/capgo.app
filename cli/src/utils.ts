@@ -721,7 +721,7 @@ export async function getMatchingPackagesDependencies(f: string, file: string | 
           return version
       }
 
-      // Fallback for non-standard layouts (e.g. Yarn PnP / NODE_PATH) using a
+      // Fallback for non-standard layouts (e.g. Yarn Plug'n'Play / NODE_PATH) using a
       // single shared createRequire instance per packageDir.
       if (shouldTryRequireFallback) {
         try {
