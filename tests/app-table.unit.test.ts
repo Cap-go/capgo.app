@@ -142,7 +142,7 @@ describe('AppTable search', () => {
     function enter(options: KeyboardEventInit = {}) {
       return input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...options }))
     }
-    return { container, search, type, enter }
+    return { container, input, search, type, enter }
   }
 
   it('submits only the latest text once and leaves the next edit its full debounce', async () => {
@@ -171,9 +171,54 @@ describe('AppTable search', () => {
   it('leaves repeated, composing and modified Enter alone', async () => {
     const { type, enter, search } = mountSearch()
     await type('atlas')
-    for (const options of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }, { shiftKey: true }])
+    for (const options of [{ repeat: true }, { isComposing: true }, { shiftKey: true }])
       expect(enter(options)).toBe(true)
     expect(search).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(search.mock.calls).toEqual([['atlas']])
+  })
+
+  it.each([true, false])('keeps IME confirmation separate from the next Enter (composition ends first=%s)', async (endsFirst) => {
+    const { input, type, enter, search } = mountSearch()
+    await type('atlas')
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    await type('atlas東京')
+    await vi.advanceTimersByTimeAsync(1100)
+    if (endsFirst)
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    expect(enter({ isComposing: !endsFirst })).toBe(true)
+    if (!endsFirst)
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect(search).not.toHaveBeenCalled()
+    enter()
+    expect(search.mock.calls).toEqual([['atlas東京']])
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(search).toHaveBeenCalledTimes(1)
+  })
+
+  it('debounces committed text when the IME confirms without a keyup', async () => {
+    const { input, type, enter, search } = mountSearch()
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    await type('東京')
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    enter()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(999)
+    expect(search).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(search.mock.calls).toEqual([['東京']])
+  })
+
+  it('resumes a pending search when composition is cancelled on blur', async () => {
+    const { input, type, enter, search } = mountSearch()
+    await type('atlas')
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    enter()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(search).not.toHaveBeenCalled()
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     await vi.advanceTimersByTimeAsync(1000)
     expect(search.mock.calls).toEqual([['atlas']])
   })

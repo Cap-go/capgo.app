@@ -356,6 +356,26 @@ const { start: debouncedUpdateUrlParams } = useTimeoutFn(updateUrlParams, 1000, 
 
 const searchTimer = useTimeoutFn(submitSearch, 1000, { immediate: false })
 let submittedSearch = searchVal.value
+let composingSearch = false
+let ignoreEnterUntil = 0
+
+function startSearchComposition() {
+  if (!props.searchOnEnter)
+    return
+  composingSearch = true
+  searchTimer.stop()
+}
+
+function endSearchComposition(event: Event) {
+  if (!composingSearch)
+    return
+  composingSearch = false
+  // WebKit can deliver the confirming keydown just after compositionend.
+  // Release on keyup or after a short grace period for IMEs without keyup.
+  ignoreEnterUntil = event.timeStamp + 50
+  if (searchVal.value !== submittedSearch)
+    searchTimer.start()
+}
 
 function submitSearch() {
   if (props.searchOnEnter && submittedSearch === searchVal.value)
@@ -365,7 +385,9 @@ function submitSearch() {
 }
 
 function onSearchEnter(event: KeyboardEvent) {
-  if (!props.searchOnEnter || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229)
+  if (!props.searchOnEnter || event.defaultPrevented || event.repeat || event.isComposing)
+    return
+  if (composingSearch || event.timeStamp < ignoreEnterUntil)
     return
   if (!(event.target instanceof HTMLInputElement) || event.target.form || event.target.disabled)
     return
@@ -416,7 +438,8 @@ watch(
 )
 
 watch(searchVal, () => {
-  searchTimer.start()
+  if (!composingSearch)
+    searchTimer.start()
   debouncedUpdateUrlParams()
   if (props.autoReload === false)
     return
@@ -816,7 +839,11 @@ const paginationClass = computed(() => props.mobileFixedPagination
         </div>
         <TableSearchContainer
           class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs"
+          @compositionstart="startSearchComposition"
+          @compositionend="endSearchComposition"
+          @focusout="endSearchComposition"
           @keydown.enter.exact="onSearchEnter"
+          @keyup.enter="ignoreEnterUntil = 0"
         >
           <label :for="searchInputId" class="sr-only">{{ searchAriaLabel }}</label>
           <FormField
