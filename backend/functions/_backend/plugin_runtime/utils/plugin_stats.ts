@@ -130,9 +130,9 @@ export function createStatsMau(c: Context, device_id: string, app_id: string, or
 export interface OnPremStatsOptions {
   /**
    * Coalesced batch mode for `/stats` batches: records all valid on-prem events
-   * in one `createIfNotExistStoreInfo` call, one weighted `APP_LOG_EXTERNAL`
-   * point per action kind (`doubles: [0, count]`), and one `cloudlog` entry,
-   * without allocating a 429 `Response` or mutating 429 headers on `c`.
+   * in one weighted `APP_LOG_EXTERNAL` point per action kind (`doubles: [0, count]`)
+   * and one `cloudlog` entry, without allocating a 429 `Response` or mutating 429
+   * headers on `c` (and without adding D1 writes beyond single-event behavior).
    */
   batch?: {
     statsCount: number
@@ -149,18 +149,6 @@ export async function onPremStats(c: Context, app_id: string, action: string, de
     const totalCount = statsCount + getCount
     if (!app_id || totalCount <= 0)
       return undefined
-
-    await backgroundTask(c, (async () => {
-      const res = await createIfNotExistStoreInfo(c, {
-        app_id,
-        updates: Math.max(1, getCount),
-        onprem: true,
-        capacitor: true,
-        capgo: true,
-      })
-      if (!res && getCount > 0)
-        await updateStoreApp(c, app_id, getCount)
-    })())
 
     const dimensions = getStatsLogDimensions(c, device, c.get('deviceDataCollection') ?? DEFAULT_DEVICE_DATA_COLLECTION)
     if (statsCount > 0)
@@ -280,7 +268,10 @@ export function createStatsLogsExternalBatch(
   }
 
   const supabaseAction: Database['public']['Enums']['stats_action'] = action === 'stats' ? 'get' : action
-  return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, undefined)))
+  return backgroundTask(c, (async () => {
+    for (let i = 0; i < count; i += 1)
+      await supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, undefined)
+  })())
 }
 
 export function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {

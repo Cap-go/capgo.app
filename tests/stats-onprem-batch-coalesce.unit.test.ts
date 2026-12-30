@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * Verifies that on-prem `/stats` batches coalesce `createIfNotExistStoreInfo`,
- * `APP_LOG_EXTERNAL.writeDataPoint` (1 weighted point with `doubles: [0, count]`),
- * and `cloudlog` while preserving exact HTTP 200 response shapes, `Cache-Control`
- * caching semantics for `cloudflare_workers/snippet/index.js`, per-event validation
- * on mixed batches, and unchanged single-event `/stats` behavior.
+ * Verifies that on-prem `/stats` batches coalesce `APP_LOG_EXTERNAL.writeDataPoint`
+ * (1 weighted point with `doubles: [0, count]`) and `cloudlog` while preserving exact
+ * HTTP 200 response shapes, `Cache-Control` caching semantics for
+ * `cloudflare_workers/snippet/index.js`, per-event validation on mixed batches,
+ * self-hosted `trackLogsSB` per-event count preservation, unchanged single-event
+ * `/stats` behavior, and zero extra D1 writes.
  */
 
 const REPLICA_CLIENT = { kind: 'replica' }
@@ -63,9 +64,11 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/utils.ts', async (im
   const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/utils.ts')>()
   return {
     ...actual,
+    // Match real backgroundTask(c, promise): never invoke function arguments.
     backgroundTask: vi.fn((_c: unknown, p: Promise<unknown> | (() => Promise<unknown>)) => {
-      const result = typeof p === 'function' ? p() : p
-      return Promise.resolve(result).catch(() => undefined)
+      if (typeof p === 'function')
+        return Promise.resolve()
+      return Promise.resolve(p).catch(() => undefined)
     }),
     isLimited: vi.fn(() => false),
   }
@@ -173,7 +176,7 @@ describe('on-prem /stats batch coalescing', () => {
     getAppOwnerPostgresMock.mockResolvedValue(null)
   })
 
-  it('coalesces a 500-event cached on-prem batch to 1 D1 op, 1 weighted AE point, and 1 cloudlog while preserving HTTP 200 shape and Cache-Control', async () => {
+  it('coalesces a 500-event cached on-prem batch to 1 weighted AE point and 1 cloudlog without adding D1 writes while preserving HTTP 200 shape and Cache-Control', async () => {
     const harness = createEnv({ storeAppExists: true, aeCap: 250 })
     const events = Array.from({ length: 500 }, (_, i) => statsEvent({
       action: i % 2 === 0 ? 'app_moved_to_foreground' : 'app_moved_to_background',
@@ -202,8 +205,8 @@ describe('on-prem /stats batch coalescing', () => {
     })
     expect(body.results.every((r, idx) => r.status === 'error' && r.error === 'on_premise_app' && r.index === idx)).toBe(true)
 
-    // 1 createIfNotExistStoreInfo SELECT (no INSERT since row already exists)
-    expect(harness.d1SelectCalls).toHaveLength(1)
+    // Preserves 0 D1 calls (matching single-event Workers behavior)
+    expect(harness.d1SelectCalls).toHaveLength(0)
     expect(harness.d1WriteCalls).toHaveLength(0)
 
     // 1 weighted APP_LOG_EXTERNAL point compatible with countUpdatesFromLogsExternalCF
@@ -220,7 +223,7 @@ describe('on-prem /stats batch coalescing', () => {
     expect(cloudlogMock).toHaveBeenCalledTimes(1)
   })
 
-  it('coalesces an uncached on-prem batch (!appOwner) with 1 owner lookup, 1 setAppStatus, 1 D1 op, and 1 weighted AE point', async () => {
+  it('coalesces an uncached on-prem batch (!appOwner) with 1 owner lookup, 1 setAppStatus, and 1 weighted AE point', async () => {
     getAppStatusMock.mockResolvedValue({
       status: null,
       allow_device_custom_id: true,
@@ -240,16 +243,15 @@ describe('on-prem /stats batch coalescing', () => {
 
     expect(getAppOwnerPostgresMock).toHaveBeenCalledTimes(1)
     expect(setAppStatusMock).toHaveBeenCalledTimes(1)
-    // 1 SELECT + 1 INSERT because store row did not exist yet
-    expect(harness.d1SelectCalls).toHaveLength(1)
-    expect(harness.d1WriteCalls).toHaveLength(1)
+    expect(harness.d1SelectCalls).toHaveLength(0)
+    expect(harness.d1WriteCalls).toHaveLength(0)
     expect(harness.writeDataPoint).toHaveBeenCalledTimes(1)
     expect(harness.aePoints[0]?.doubles).toEqual([0, 50])
     expect(harness.aePoints[0]?.blobs?.[1]).toBe('stats')
     expect(harness.aePoints[0]?.indexes).toEqual([APP_ID])
   })
 
-  it('coalesces mixed get and stats actions into one store update and per-kind weighted AE points', async () => {
+  it('coalesces mixed get and stats actions into per-kind weighted AE points', async () => {
     const harness = createEnv({ storeAppExists: true })
     const events = [
       ...Array.from({ length: 12 }, () => statsEvent({ action: 'app_moved_to_foreground' })),
@@ -260,10 +262,8 @@ describe('on-prem /stats batch coalescing', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=3600')
 
-    // 1 SELECT + 1 updateStoreApp(app_id, 3)
-    expect(harness.d1SelectCalls).toHaveLength(1)
-    expect(harness.d1WriteCalls).toHaveLength(1)
-    expect(harness.d1WriteCalls[0]?.args).toEqual([APP_ID, 3, 3])
+    expect(harness.d1SelectCalls).toHaveLength(0)
+    expect(harness.d1WriteCalls).toHaveLength(0)
 
     expect(harness.writeDataPoint).toHaveBeenCalledTimes(2)
     expect(harness.aePoints.map(p => ({ action: p.blobs?.[1], weight: p.doubles?.[1] }))).toEqual([
@@ -299,7 +299,7 @@ describe('on-prem /stats batch coalescing', () => {
     expect(body.results[5]).toEqual({ status: 'error', error: 'on_premise_app', message: 'On-premise app detected', index: 5 })
 
     // Only the 3 valid events are counted
-    expect(harness.d1SelectCalls).toHaveLength(1)
+    expect(harness.d1SelectCalls).toHaveLength(0)
     expect(harness.writeDataPoint).toHaveBeenCalledTimes(1)
     expect(harness.aePoints[0]?.doubles).toEqual([0, 3])
     expect(cloudlogMock).toHaveBeenCalledTimes(1)
@@ -352,27 +352,39 @@ describe('on-prem /stats batch coalescing', () => {
     expect(harness.aePoints[0]?.indexes).toEqual([APP_ID])
   })
 
-  it('handles D1 dropped connection and AE write errors gracefully without breaking the batch response', async () => {
-    // 1. D1 dropped connection: AE write still succeeds, HTTP 200 + Cache-Control preserved
-    const d1Fail = createEnv({ d1Throws: true })
-    const resD1 = await postStats(Array.from({ length: 20 }, () => statsEvent()), d1Fail.env)
-    expect(resD1.status).toBe(200)
-    expect(resD1.headers.get('Cache-Control')).toBe('public, max-age=3600')
-    expect(d1Fail.d1SelectCalls).toHaveLength(1)
-    expect(d1Fail.writeDataPoint).toHaveBeenCalledTimes(1)
-    expect(d1Fail.aePoints[0]?.doubles).toEqual([0, 20])
-    expect(cloudlogErrMock).toHaveBeenCalledTimes(1)
-
-    vi.clearAllMocks()
-
-    // 2. AE write error: D1 still ran once, HTTP 200 + Cache-Control preserved
+  it('handles AE write errors gracefully and preserves per-event counts on self-hosted trackLogsSB fallback', async () => {
+    // 1. AE write error: HTTP 200 + Cache-Control preserved
     const aeFail = createEnv({ aeThrows: true })
     const resAe = await postStats(Array.from({ length: 20 }, () => statsEvent()), aeFail.env)
     expect(resAe.status).toBe(200)
     expect(resAe.headers.get('Cache-Control')).toBe('public, max-age=3600')
-    expect(aeFail.d1SelectCalls).toHaveLength(1)
+    expect(aeFail.d1SelectCalls).toHaveLength(0)
     expect(aeFail.writeDataPoint).toHaveBeenCalledTimes(1)
     expect(cloudlogErrMock).toHaveBeenCalledTimes(1)
+
+    vi.clearAllMocks()
+
+    // 2. Self-hosted fallback (no APP_LOG_EXTERNAL): preserves all N event writes to trackLogsSB
+    const { registerPluginStatsSupabaseFallbacks } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const trackLogsSBMock = vi.fn(async () => undefined)
+    registerPluginStatsSupabaseFallbacks({
+      trackVersionUsageSB: vi.fn(async () => undefined),
+      trackDevicesSB: vi.fn(async () => undefined),
+      trackDeviceUsageSB: vi.fn(async () => undefined),
+      trackBandwidthUsageSB: vi.fn(async () => undefined),
+      trackLogsSB: trackLogsSBMock,
+    })
+    try {
+      const resSelfhost = await postStats(Array.from({ length: 5 }, () => statsEvent()), {
+        SELFHOSTED: 'true',
+      })
+      expect(resSelfhost.status).toBe(200)
+      expect(resSelfhost.headers.get('Cache-Control')).toBe('public, max-age=3600')
+      expect(trackLogsSBMock).toHaveBeenCalledTimes(5)
+    }
+    finally {
+      registerPluginStatsSupabaseFallbacks(null as any)
+    }
   })
 
   it('integrates cleanly with cloudflare_workers/snippet/index.js on-prem batch caching', async () => {
@@ -398,7 +410,7 @@ describe('on-prem /stats batch coalescing', () => {
     })
 
     try {
-      // First request reaches worker -> coalesced 1 D1 + 1 AE point, snippet caches via Cache-Control
+      // First request reaches worker -> coalesced 1 AE point, snippet caches via Cache-Control
       const first = await snippet.fetch(new Request('https://plugin.capgo.app/stats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -415,7 +427,7 @@ describe('on-prem /stats batch coalescing', () => {
         })),
       })
       expect(fetchSpy).toHaveBeenCalledTimes(1)
-      expect(harness.d1SelectCalls).toHaveLength(1)
+      expect(harness.d1SelectCalls).toHaveLength(0)
       expect(harness.writeDataPoint).toHaveBeenCalledTimes(1)
       expect(harness.aePoints[0]?.doubles).toEqual([0, 10])
 
