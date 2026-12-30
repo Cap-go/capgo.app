@@ -536,6 +536,16 @@ VALUES
     '{"email": "last_admin@test.com", "apikeys": []}'::JSONB
 );
 
+-- An enabled webhook, so only the deletion guard can keep the queue empty below.
+INSERT INTO public.webhooks (org_id, name, url, events, created_by)
+VALUES (
+    '88888888-8888-8888-8888-888888888888'::UUID,
+    'Deletion guard',
+    'https://example.com/hook',
+    ARRAY['apps', 'app_versions', 'channels', 'org_users', 'orgs'],
+    '88888888-8888-8888-8888-888888888888'::UUID
+);
+
 -- Ignore setup events so this test only observes deletion-time queue work.
 DELETE FROM pgmq.q_webhook_dispatcher
 WHERE message->'payload'->>'org_id' = '88888888-8888-8888-8888-888888888888';
