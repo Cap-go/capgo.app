@@ -664,7 +664,7 @@ export type PreparedWebhookDeliveryAttempt
  * Pre-HTTP step for webhook delivery (1 PG connection, closed and ended before
  * outbound HTTP): loads delivery + webhook + org management_email, skips
  * already-succeeded deliveries, and atomically claims a pending, due delivery
- * below the effective attempt cap (`attempt_count < LEAST(COALESCE(max_attempts, 5), 5)`
+ * below the effective attempt cap (`attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)`
  * and `next_retry_at IS NULL OR next_retry_at <= now()`), clearing
  * `completed_at` and setting a claim lease on `next_retry_at`.
  * If the claim matches 0 rows, exhaustively partitions pending rows on a single

@@ -103,7 +103,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       const row = state.deliveryRow
       const status = typeof row?.status === 'string' ? row.status : 'failed'
       const rawMax = typeof row?.max_attempts === 'number' ? row.max_attempts : 5
-      const effectiveMax = Math.min(rawMax, 5)
+      const effectiveMax = Math.min(rawMax || 5, 5)
       const nextRetryAtMs = typeof row?.next_retry_at === 'string' ? Date.parse(row.next_retry_at) : null
       const isDue = nextRetryAtMs === null || nextRetryAtMs <= Date.now()
       const allowLegacyFailedRetry = values?.[2] === true
@@ -555,7 +555,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[1]!.text).toContain('completed_at = NULL')
     expect(state.queries[1]!.text).toContain('next_retry_at = now() + make_interval')
     expect(state.queries[1]!.text).toContain(`status = 'pending'`)
-    expect(state.queries[1]!.text).toContain('attempt_count < LEAST(COALESCE(max_attempts, 5), 5)')
+    expect(state.queries[1]!.text).toContain('attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)')
     expect(state.queries[1]!.text).toContain('AND (next_retry_at IS NULL OR next_retry_at <= now())')
     expect(state.queries[2]!.connId).toBe(2)
     expect(state.queries[2]!.text).toContain('UPDATE public.webhook_deliveries')
@@ -1371,6 +1371,23 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.openConns.size).toBe(0)
     const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
     expect(loggedMessages).toContain('Webhook delivery retry is already scheduled for later, skipping stale duplicate')
+  })
+
+  it.each([0, 4, 5])('defaults a legacy zero max to five after %i attempts', async (prior) => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = prior
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: prior,
+      max_attempts: 0,
+      next_retry_at: null,
+    })
+    expect((await postDelivery()).status).toBe(200)
+    expect(state.currentAttemptCount).toBe(Math.min(prior + 1, 5))
+    expect(state.deliveryRow.status).toBe(prior < 5 ? 'success' : 'failed')
+    const calls = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(calls).toHaveLength(prior < 5 ? 1 : 0)
   })
 
   it('ignores a stale tag after backoff expires and leaves the due attempt for its own message', async () => {

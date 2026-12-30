@@ -22,7 +22,7 @@ WITH claimed AS (
         )
       )
     )
-    AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)
+    AND attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)
     AND (next_retry_at IS NULL OR next_retry_at <= now())
     AND (
       :forAttempt::nullable(int4) IS NULL
@@ -39,7 +39,7 @@ WITH claimed AS (
     AND duration_ms IS NOT NULL
     AND next_retry_at > now()
     AND attempt_count > 0
-    AND attempt_count < LEAST(COALESCE(max_attempts, 5), 5)
+    AND attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)
     AND event_type <> 'test.ping'
     AND response_status IS DISTINCT FROM 410
     AND EXISTS (
