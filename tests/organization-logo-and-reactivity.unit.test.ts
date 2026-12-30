@@ -510,4 +510,83 @@ describe('organization logo token refresh and large-account reactivity', () => {
       expect(slowOrgDone?.logo_is_loading).toBe(false)
     })
   })
+
+  it('does not overwrite a newer refreshed logo when a slower legacy URL finishes after onPartial', async () => {
+    mockInvoke
+      .mockResolvedValueOnce(issuedToken('tok-A', baseSeconds + 7 * 24 * 3600))
+      .mockResolvedValueOnce(issuedToken('tok-B', baseSeconds + 7 * 24 * 3600))
+
+    let resolveLegacy!: (value: { data: { signedUrl: string }, error: null }) => void
+    mockCreateSignedUrl
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveLegacy = resolve
+      }))
+      .mockResolvedValueOnce({ data: { signedUrl: 'https://signed.example.com/legacy-refreshed.png' }, error: null })
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        makeOrg(0),
+        {
+          ...makeOrg(1),
+          logo: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/1/logo/old.png?token=old',
+        },
+      ],
+      error: null,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(pinia)
+
+    const fetchPromise = store.fetchOrganizations()
+
+    await vi.waitFor(() => {
+      expect(store.organizations.find(o => o.gid === makeOrg(0).gid)?.logo).toContain('t=tok-A')
+    })
+
+    // A forced refresh updates org-0 to tok-B while org-1's legacy request is still in flight.
+    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(true)
+    expect(store.organizations.find(o => o.gid === makeOrg(0).gid)?.logo).toContain('t=tok-B')
+
+    // When the slow initial legacy request finishes, org-0 must stay on tok-B (never revert to tok-A).
+    resolveLegacy({ data: { signedUrl: 'https://signed.example.com/legacy-initial.png' }, error: null })
+    await fetchPromise
+    expect(store.organizations.find(o => o.gid === makeOrg(0).gid)?.logo).toContain('t=tok-B')
+  })
+
+  it('returns true from refreshOrganizationLogos when shared token succeeds even if a legacy logo 404s', async () => {
+    mockInvoke
+      .mockResolvedValueOnce(issuedToken('tok-1', baseSeconds + 7 * 24 * 3600))
+      .mockResolvedValueOnce(issuedToken('tok-2', baseSeconds + 7 * 24 * 3600))
+    mockCreateSignedUrl.mockResolvedValue({ data: null, error: { message: 'Object not found' } })
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        makeOrg(0),
+        {
+          ...makeOrg(1),
+          logo: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/1/logo/deleted.png?token=old',
+        },
+      ],
+      error: null,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(pinia)
+
+    // Empty store returns true explicitly.
+    await expect(store.refreshOrganizationLogos()).resolves.toBe(true)
+
+    await store.fetchOrganizations()
+    await vi.waitFor(() => {
+      expect(store.organizations.find(o => o.gid === makeOrg(0).gid)?.logo).toContain('t=tok-1')
+    })
+
+    // Shared token refresh succeeds -> returns true despite missing legacy logo 404.
+    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(true)
+    expect(store.organizations.find(o => o.gid === makeOrg(0).gid)?.logo).toContain('t=tok-2')
+  })
 })

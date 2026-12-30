@@ -365,6 +365,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     if (toSign.length > 0) {
+      const publishedIndices = new Set<number>()
       try {
         const signedLogos = await signImagePathsBatch(toSign.map(item => item.normalized), {
           onPartial: (partialLogos) => {
@@ -373,6 +374,7 @@ export const useOrganizationStore = defineStore('organization', () => {
               const { org, normalized } = toSign[index]!
               const signedLogo = partialLogos[index]
               if (signedLogo) {
+                publishedIndices.add(index)
                 partialPatches.set(org.gid, {
                   logo: signedLogo,
                   logo_storage_path: normalized,
@@ -384,6 +386,8 @@ export const useOrganizationStore = defineStore('organization', () => {
           },
         })
         for (let index = 0; index < toSign.length; index++) {
+          if (publishedIndices.has(index))
+            continue
           const { org, normalized } = toSign[index]!
           const signedLogo = signedLogos[index]
           patches.set(org.gid, {
@@ -395,8 +399,11 @@ export const useOrganizationStore = defineStore('organization', () => {
       }
       catch (error) {
         console.warn('Cannot load signed organization logos', { error })
-        for (const { org } of toSign)
-          patches.set(org.gid, { logo_is_loading: false })
+        for (let index = 0; index < toSign.length; index++) {
+          if (publishedIndices.has(index))
+            continue
+          patches.set(toSign[index]!.org.gid, { logo_is_loading: false })
+        }
       }
     }
 
@@ -440,6 +447,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     let signedIcons: string[] = []
+    const publishedIconIndices = new Set<number>()
     if (toSign.length > 0) {
       try {
         signedIcons = await signImagePathsBatch(toSign.map(app => app.icon_storage_path!), {
@@ -456,6 +464,7 @@ export const useOrganizationStore = defineStore('organization', () => {
               const signedIcon = partialIcons[index]
               if (!signedIcon)
                 continue
+              publishedIconIndices.add(index)
               const liveApp = _appsByAppId.value.get(app.app_id)
               if (!liveApp)
                 continue
@@ -482,6 +491,8 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     for (let index = 0; index < toSign.length; index++) {
+      if (publishedIconIndices.has(index))
+        continue
       const app = toSign[index]!
       const liveApp = _appsByAppId.value.get(app.app_id)
       if (!liveApp)
@@ -1135,24 +1146,25 @@ export const useOrganizationStore = defineStore('organization', () => {
     currentOrganizationFailed.value = computeOrganizationFailed(currentOrganization.value)
   }
 
-  const refreshOrganizationLogos = async (options: { forceRefresh?: boolean } = {}) => {
+  const refreshOrganizationLogos = async (options: { forceRefresh?: boolean } = {}): Promise<boolean> => {
     if (_organizations.value.size === 0)
-      return
+      return true
 
     const invalidationVersion = organizationInvalidationVersion
     const appliedFetchRun = lastAppliedOrganizationListFetchRun
-    const candidates: Array<{ orgId: string, logoStoragePath: string, signInput: string }> = []
+    const candidates: Array<{ orgId: string, logoStoragePath: string, signInput: string, isRelative: boolean }> = []
 
     for (const [orgId, org] of _organizations.value.entries()) {
       const logoSource = org.logo_storage_path ?? org.logo
       if (!logoSource)
         continue
 
-      const logoStoragePath = resolveImagePath(logoSource).normalized
+      const { normalized: logoStoragePath, shouldSign } = resolveImagePath(logoSource)
       candidates.push({
         orgId,
         logoStoragePath,
         signInput: logoStoragePath || org.logo || '',
+        isRelative: shouldSign && !logoStoragePath.includes('://'),
       })
     }
 
@@ -1174,7 +1186,12 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
       return false
 
-    const allRefreshed = signedUrls.every(Boolean)
+    // Separate shared-token refresh health from individual missing legacy URLs (404 -> ''):
+    // a single deleted legacy object must not hold global force-refresh or throttling open.
+    const hasRelativeCandidates = candidates.some(candidate => candidate.isRelative)
+    const tokenRefreshed = hasRelativeCandidates
+      ? candidates.every((candidate, index) => !candidate.isRelative || Boolean(signedUrls[index]))
+      : signedUrls.some(Boolean)
     let nextOrganizations: Map<string, Organization> | null = null
     for (let index = 0; index < candidates.length; index++) {
       const { orgId, logoStoragePath } = candidates[index]!
@@ -1197,7 +1214,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     if (!nextOrganizations)
-      return allRefreshed
+      return tokenRefreshed
 
     _organizations.value = nextOrganizations
     if (currentOrganization.value) {
@@ -1208,7 +1225,7 @@ export const useOrganizationStore = defineStore('organization', () => {
         currentOrganization.value.logo_is_loading = refreshedCurrentOrganization.logo_is_loading
       }
     }
-    return allRefreshed
+    return tokenRefreshed
   }
 
   const dedupFetchOrganizations = async (options: OrganizationFetchOptions = {}) => {
