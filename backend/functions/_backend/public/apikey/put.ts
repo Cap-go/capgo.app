@@ -21,6 +21,7 @@ import { isStripeConfigured } from '../../utils/utils.ts'
 import {
   deleteApikeyRoleBindings,
   getOwnedApikeyPublic,
+  listApikeyBindingOrgIds,
   listApikeyCreatedOrgIds,
   listApikeyOrgCreateBootstrapOrgIds,
   listApikeyRoleBindingGrants,
@@ -31,8 +32,9 @@ import {
   updateOwnedApikeyFields,
 } from '../app_queries.generated.ts'
 import { lockRbacApikeyPrincipal } from '../queries.generated.ts'
+import { assertExpirationMatchesOrgPoliciesPg } from './expiration_policies.ts'
 import { apiKeyBindingsAllowOrgCreate, assertApiKeyCanKeepOrgCreateGrant, parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
-import { apiKeyManagerPrincipal, assertApiKeyManagerCanAssignBindings, assertApiKeyManagerCanRotateTarget, ensureApiKeyCanManageTargetOrgIds, ensureApiKeyManagementAllowed, getApiKeyBindingOrgIds, isValidApiKeyIdFormat, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings, selectOwnedApiKeyByIdentifier } from './scope.ts'
+import { apiKeyManagerPrincipal, assertApiKeyManagerCanAssignBindings, assertApiKeyManagerCanRotateTarget, ensureApiKeyCanManageTargetOrgIds, ensureApiKeyManagementAllowed, isValidApiKeyIdFormat, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings, selectOwnedApiKeyByIdentifier } from './scope.ts'
 
 const app = honoFactory.createApp()
 type ApiKeyRow = Database['public']['Tables']['apikeys']['Row']
@@ -96,6 +98,41 @@ async function assertCanUpdateUserRolesInOrgs(
   }
 }
 
+interface ApikeyRenewalScope {
+  /** Orgs of the key's current (unexpired) bindings. */
+  currentBindingOrgIds: string[]
+  /** Orgs whose org-create bootstrap binding is renewed with the key, expired ones included. */
+  bootstrapOrgIds: string[]
+  /** Orgs the key created, with or without a remaining binding. */
+  createdOrgIds: string[]
+}
+
+/** Reads the orgs an update of this key acts on. Inside a write, call lockApikeyRenewalScope instead. */
+async function loadApikeyRenewalScope(pg: Parameters<typeof listApikeyBindingOrgIds.run>[0], rbacId: string): Promise<ApikeyRenewalScope> {
+  const bindingRows = await listApikeyBindingOrgIds.run(pg, { rbacIds: [rbacId] })
+  const bootstrapRows = await listApikeyOrgCreateBootstrapOrgIds.run(pg, { apikeyRbacId: rbacId })
+  const createdRows = await listApikeyCreatedOrgIds.run(pg, { apikeyRbacId: rbacId })
+  return {
+    currentBindingOrgIds: bindingRows.map(row => row.org_id).filter((orgId): orgId is string => Boolean(orgId)),
+    bootstrapOrgIds: bootstrapRows.map(row => row.id),
+    createdOrgIds: createdRows.map(row => row.id),
+  }
+}
+
+/**
+ * Locks the API-key principal, then reads its scope. Binding and org-create writes
+ * take the same lock, so the scope cannot change until the transaction ends.
+ * Lock order everywhere: API-key principal first, then orgs.
+ */
+async function lockApikeyRenewalScope(tx: Parameters<typeof lockRbacApikeyPrincipal.run>[0], rbacId: string): Promise<ApikeyRenewalScope> {
+  await lockRbacApikeyPrincipal.run(tx, { rbacId })
+  return await loadApikeyRenewalScope(tx, rbacId)
+}
+
+function uniqueOrgIds(...orgIdLists: string[][]): string[] {
+  return [...new Set(orgIdLists.flat())]
+}
+
 async function replaceApiKeyBindings(
   c: Context<MiddlewareKeyVariables>,
   auth: AuthInfo,
@@ -109,17 +146,14 @@ async function replaceApiKeyBindings(
     throw quickError(403, 'not_authorized', 'Only user sessions can update API key bindings', { requestId: c.get('requestId') })
   }
 
-  const affectedOrgIds = [...new Set([
-    ...currentBindingOrgIds,
-    ...bindings.map(binding => binding.org_id),
-  ])]
+  const requestedOrgIds = bindings.map(binding => binding.org_id)
 
   await assertApiKeyManagerCanAssignBindings(c, auth, bindings)
 
   // Intentionally stricter than POST /apikey: app admins (app.manage_apikeys)
   // may create app-scoped keys but not re-scope existing ones. Relaxing this
   // must re-run the escalation checks of assertCanManageApiKeyBindingsPg.
-  await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds)
+  await assertCanUpdateUserRolesInOrgs(c, uniqueOrgIds(currentBindingOrgIds, requestedOrgIds))
 
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
@@ -131,7 +165,12 @@ async function replaceApiKeyBindings(
 
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
-      await lockRbacApikeyPrincipal.run(tx, { rbacId: apikey.rbac_id })
+      const scope = await lockApikeyRenewalScope(tx, apikey.rbac_id)
+      const affectedOrgIds = uniqueOrgIds(
+        scope.currentBindingOrgIds,
+        updateData?.expires_at !== undefined ? scope.bootstrapOrgIds : [],
+        requestedOrgIds,
+      )
       await lockRbacOrgs(txPgSession, affectedOrgIds)
 
       await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
@@ -275,10 +314,16 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
 
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
-      await lockRbacApikeyPrincipal.run(tx, { rbacId: apikey.rbac_id })
-      await lockRbacOrgs(txPgSession, currentBindingOrgIds)
+      const scope = await lockApikeyRenewalScope(tx, apikey.rbac_id)
+      // A new expiry also renews bootstrap bindings, including the ones that already expired.
+      const updatesExpiry = updateData?.expires_at !== undefined
+      const affectedOrgIds = uniqueOrgIds(scope.currentBindingOrgIds, updatesExpiry ? scope.bootstrapOrgIds : [])
+      await lockRbacOrgs(txPgSession, affectedOrgIds)
 
-      await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { pgSession: txPgSession, userId: auth.userId })
+      await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
+      if (updatesExpiry) {
+        await assertExpirationMatchesOrgPoliciesPg(tx, affectedOrgIds, updateData.expires_at ?? null)
+      }
       if (updateData && Object.keys(updateData).length > 0) {
         const updated = await updateOwnedApikeyFields.run(tx, {
           name: updateData.name ?? null,
@@ -460,18 +505,9 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   }
 
   // Validate expiration against org policies (only if expiration or scopes are changing)
-  const currentBindingOrgIds = await getApiKeyBindingOrgIds(c, existingApikey.rbac_id)
-  const { bootstrapOrgIds, createdOrgIds } = await withServicePg(c, async (pg) => {
-    const [bootstrapRows, createdRows] = await Promise.all([
-      listApikeyOrgCreateBootstrapOrgIds.run(pg, { apikeyRbacId: existingApikey.rbac_id }),
-      listApikeyCreatedOrgIds.run(pg, { apikeyRbacId: existingApikey.rbac_id }),
-    ])
-    return {
-      bootstrapOrgIds: bootstrapRows.map(row => row.id),
-      createdOrgIds: createdRows.map(row => row.id),
-    }
-  })
-  const renewalScopeOrgIds = [...new Set([...currentBindingOrgIds, ...bootstrapOrgIds])]
+  // This read only rejects early; writes that renew bindings read the scope again under the principal lock.
+  const { currentBindingOrgIds, bootstrapOrgIds } = await withServicePg(c, pg => loadApikeyRenewalScope(pg, existingApikey.rbac_id))
+  const renewalScopeOrgIds = uniqueOrgIds(currentBindingOrgIds, bootstrapOrgIds)
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, renewalScopeOrgIds, 'cannot_update_apikey', { requestId })
   const touchesRenewalScope = expires_at !== undefined || regenerate
   if (auth.authType === 'jwt' && touchesRenewalScope) {
@@ -569,28 +605,27 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     if (expires_at !== undefined) {
       const txResult = await runServiceQuery(c, async (pgClient) => withPgTransaction(pgClient, async (tx) => {
         const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
-        await lockRbacApikeyPrincipal.run(tx, { rbacId: existingApikey.rbac_id })
+        const scope = await lockApikeyRenewalScope(tx, existingApikey.rbac_id)
+        const lockedRenewalOrgIds = uniqueOrgIds(scope.currentBindingOrgIds, scope.bootstrapOrgIds)
 
         const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: existingApikey.id, userId: auth.userId! })
         if (!lockedApikey) {
           return false
         }
 
-        const lockedOrgIds = [...new Set([...createdOrgIds, ...bootstrapOrgIds])]
-        if (lockedOrgIds.length) {
-          await lockRbacOrgs(txPgSession, lockedOrgIds)
-        }
+        await lockRbacOrgs(txPgSession, uniqueOrgIds(lockedRenewalOrgIds, scope.createdOrgIds))
 
         if (auth.authType === 'jwt') {
-          await assertCanUpdateUserRolesInOrgs(c, bootstrapOrgIds, { pgSession: txPgSession, userId: auth.userId! })
+          await assertCanUpdateUserRolesInOrgs(c, scope.bootstrapOrgIds, { pgSession: txPgSession, userId: auth.userId! })
         }
         else {
-          const checks = renewalScopeOrgIds.map(orgId => ({ permission: 'org.manage_apikeys' as const, scope: { orgId } }))
+          const checks = lockedRenewalOrgIds.map(orgId => ({ permission: 'org.manage_apikeys' as const, scope: { orgId } }))
           const allowed = await checkPermissionsBatchPg(c, checks, txPgSession, auth.userId!, getRequestApikeyString(c))
-          if (renewalScopeOrgIds.some((_orgId, idx) => !allowed[idx])) {
+          if (lockedRenewalOrgIds.length === 0 || lockedRenewalOrgIds.some((_orgId, idx) => !allowed[idx])) {
             throw quickError(401, 'cannot_update_apikey', 'API key cannot manage this API key', { requestId, apikeyId: authApikey?.id ?? auth.apikey?.id })
           }
         }
+        await assertExpirationMatchesOrgPoliciesPg(tx, lockedRenewalOrgIds, updateData.expires_at ?? null)
 
         const updated = await updateOwnedApikeyFields.run(tx, {
           name: updateData.name ?? null,

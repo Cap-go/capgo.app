@@ -1,4 +1,6 @@
 -- Stamp created_via_apikey_rbac_id on trusted API-key org INSERT paths.
+-- BEFORE triggers fire in name order: guard_org_created_via_apikey_rbac_id checks the
+-- value the client sent, then this trigger sets the trusted one.
 
 CREATE OR REPLACE FUNCTION public.stamp_org_created_via_apikey_on_insert() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -55,11 +57,6 @@ BEGIN
   END IF;
 
   NEW.created_via_apikey_rbac_id := api_key.rbac_id;
-  PERFORM pg_catalog.set_config(
-    'capgo.org_created_via_apikey_rbac_id',
-    api_key.rbac_id::text,
-    true
-  );
 
   RETURN NEW;
 END;
@@ -72,32 +69,3 @@ CREATE TRIGGER stamp_org_created_via_apikey_on_insert
 
 REVOKE ALL ON FUNCTION public.stamp_org_created_via_apikey_on_insert() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.stamp_org_created_via_apikey_on_insert() TO service_role;
-
-CREATE OR REPLACE FUNCTION public.guard_org_created_via_apikey_rbac_id() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO ''
-    AS $fn$
-DECLARE
-  v_request_role text := public.current_request_role();
-  v_stamp text := pg_catalog.current_setting('capgo.org_created_via_apikey_rbac_id', true);
-BEGIN
-  IF TG_OP = 'INSERT' THEN
-    IF NEW.created_via_apikey_rbac_id IS NOT NULL
-       AND NOT public.is_internal_request_role(v_request_role)
-       AND v_stamp IS DISTINCT FROM NEW.created_via_apikey_rbac_id::text THEN
-      RAISE EXCEPTION 'ORG_CREATED_VIA_APIKEY_CLIENT_WRITE_DENIED'
-        USING ERRCODE = '42501';
-    END IF;
-    RETURN NEW;
-  END IF;
-
-  IF NEW.created_via_apikey_rbac_id IS DISTINCT FROM OLD.created_via_apikey_rbac_id THEN
-    IF NOT public.is_internal_request_role(v_request_role) THEN
-      RAISE EXCEPTION 'ORG_CREATED_VIA_APIKEY_CLIENT_WRITE_DENIED'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
-  RETURN NEW;
-END;
-$fn$;

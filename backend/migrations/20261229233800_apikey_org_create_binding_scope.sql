@@ -7,6 +7,11 @@ ALTER TABLE public.orgs
 COMMENT ON COLUMN public.orgs.created_via_apikey_rbac_id IS
   'When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability.';
 
+-- Renewal looks up the orgs a key created; most orgs keep this NULL.
+CREATE INDEX IF NOT EXISTS idx_orgs_created_via_apikey_rbac_id
+  ON public.orgs USING btree (created_via_apikey_rbac_id)
+  WHERE created_via_apikey_rbac_id IS NOT NULL;
+
 CREATE OR REPLACE FUNCTION public.apikey_has_current_org_create_capability(p_apikey_rbac_id uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO ''
