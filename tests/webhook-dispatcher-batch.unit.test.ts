@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  insertFailedWebhookDeliveriesBatch,
+  insertWebhookDeliveriesBatch,
+} from '../backend/functions/_backend/utils/queries.generated.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '00000000-0000-4000-8000-000000000010'
@@ -318,7 +322,12 @@ describe('webhook_dispatcher batching and per-dispatch DoH deduplication', () =>
     expect(messages.map(m => m.payload.webhook_id)).toEqual([W1, W3])
   })
 
-  it('isolates failed-delivery DB errors from valid deliveries and rolls back pending batch if queueing fails', async () => {
+  it('locks matched webhooks with FOR KEY SHARE in both batch insert queries so concurrent deletes cannot fail the batch FK check', () => {
+    expect(insertWebhookDeliveriesBatch.sql).toContain('FOR KEY SHARE OF webhook')
+    expect(insertFailedWebhookDeliveriesBatch.sql).toContain('FOR KEY SHARE OF webhook')
+  })
+
+  it('isolates secondary failed-delivery DB errors after valid deliveries commit, and returns 500 on valid batch DB/queue failure so pgmq retries without duplicating side effects', async () => {
     setupDb(
       [
         makeWebhook(W1, 'https://public.example.com/ok', 'standard'),
@@ -337,15 +346,20 @@ describe('webhook_dispatcher batching and per-dispatch DoH deduplication', () =>
     const res = await postDispatch(3001)
     expect(res.status).toBe(200)
 
-    // Valid webhook still inserted and queued cleanly despite failed-record write error
+    // Valid webhook still inserted and queued cleanly despite secondary failed-record write error
     const sends = queriesMatching('pgmq.send_batch')
     expect(sends).toHaveLength(1)
     const messages = JSON.parse(sends[0][1][1] as string) as Array<{ payload: { webhook_id: string } }>
     expect(messages.map(m => m.payload.webhook_id)).toEqual([W1])
+    expect(mocks.dispatchMcpEventsFromAudit).toHaveBeenCalledTimes(1)
 
-    // Now simulate pgmq.send_batch failing: pending insert rolls back while failed insert still commits
+    // Simulate pgmq.send_batch failing even when a background waitUntil runtime is present:
+    // pending insert rolls back, response is 500 for pgmq retry (not 200 via backgroundTask),
+    // and neither failed-delivery inserts nor MCP event dispatches run before retry.
     vi.clearAllMocks()
     mocks.getPgClient.mockImplementation(async () => mockPgClient(mocks.query))
+    const waitUntil = vi.fn()
+    vi.stubGlobal('EdgeRuntime', { waitUntil })
     setupDb(
       [
         makeWebhook(W1, 'https://public.example.com/ok', 'standard'),
@@ -359,9 +373,44 @@ describe('webhook_dispatcher batching and per-dispatch DoH deduplication', () =>
     )
 
     const res2 = await postDispatch(3002)
-    expect(res2.status).toBe(200)
+    expect(res2.status).toBe(500)
     expect(queriesMatching('ROLLBACK')).toHaveLength(1)
+    expect(queriesMatching(`'failed'`)).toHaveLength(0)
+    expect(mocks.dispatchMcpEventsFromAudit).not.toHaveBeenCalled()
+    expect(waitUntil).not.toHaveBeenCalled()
+
+    // Simulate failed-delivery insert failing when there are NO valid targets: returns 500 for pgmq retry
+    // and does not dispatch MCP events before retry.
+    vi.clearAllMocks()
+    mocks.getPgClient.mockImplementation(async () => mockPgClient(mocks.query))
+    setupDb(
+      [
+        makeWebhook(W2, 'http://public.example.com/insecure', 'legacy'),
+      ],
+      (text) => {
+        if (text.includes(`'failed'`))
+          return Promise.reject(new Error('failed-insert transient error'))
+        return null
+      },
+    )
+
+    const res3 = await postDispatch(3003)
+    expect(res3.status).toBe(500)
     expect(queriesMatching(`'failed'`)).toHaveLength(1)
+    expect(mocks.dispatchMcpEventsFromAudit).not.toHaveBeenCalled()
+
+    // Malformed JSON body still returns 200 so poison payloads are not retried
+    vi.clearAllMocks()
+    const res4 = await app.request('http://localhost/', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apisecret': 'test-secret',
+      },
+      body: '{not-valid-json',
+    })
+    expect(res4.status).toBe(200)
+    expect(mocks.getPgClient).not.toHaveBeenCalled()
   })
 
   it('deduplicates DoH requests and preserves fail-open behavior when DoH returns HTTP 503', async () => {

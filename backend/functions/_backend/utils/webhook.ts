@@ -858,10 +858,15 @@ export interface FailedWebhookDeliveryTarget {
   responseBody: string
 }
 
+export interface WebhookBatchWriteOptions {
+  throwOnError?: boolean
+}
+
 /**
  * Creates one pending delivery per target with a single multi-row INSERT, then queues them all with
  * one pgmq.send_batch, both on one pg client. Returns the queued delivery rows ({ id, webhook_id }).
- * Both statements run in one transaction, so a queue failure rolls the rows back and is logged.
+ * Both statements run in one transaction, so a queue failure rolls the rows back and is logged
+ * (and rethrown when `options.throwOnError` is true so queue callers can retry).
  */
 export async function createAndQueueWebhookDeliveries(
   c: Context,
@@ -870,6 +875,7 @@ export async function createAndQueueWebhookDeliveries(
   payload: WebhookDeliveryPayload,
   deliveryVersion: WebhookDeliveryVersion = 'legacy',
   auditLogId: number | null = null,
+  options: WebhookBatchWriteOptions = {},
 ): Promise<{ id: string, webhook_id: string }[]> {
   if (targets.length === 0)
     return []
@@ -928,6 +934,8 @@ export async function createAndQueueWebhookDeliveries(
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error creating and queuing webhook deliveries', error: serializeError(error) })
+    if (options.throwOnError)
+      throw error
     return []
   }
   finally {
@@ -945,6 +953,7 @@ export async function createFailedWebhookDeliveries(
   eventType: string,
   payload: WebhookDeliveryPayload,
   auditLogId: number | null = null,
+  options: WebhookBatchWriteOptions = {},
 ): Promise<{ id: string, webhook_id: string }[]> {
   if (targets.length === 0)
     return []
@@ -963,6 +972,8 @@ export async function createFailedWebhookDeliveries(
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error recording failed webhook deliveries', error: serializeError(error) })
+    if (options.throwOnError)
+      throw error
     return []
   }
 }

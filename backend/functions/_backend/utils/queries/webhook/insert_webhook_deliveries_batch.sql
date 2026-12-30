@@ -16,4 +16,5 @@ SELECT
 FROM input
 CROSS JOIN unnest(:webhookIds::uuid[], :orgIds::uuid[], :deliveryVersions::text[]) AS target(webhook_id, org_id, delivery_version)
 JOIN public.webhooks AS webhook ON webhook.id = target.webhook_id
+FOR KEY SHARE OF webhook
 RETURNING id, webhook_id
