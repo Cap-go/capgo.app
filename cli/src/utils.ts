@@ -2624,6 +2624,7 @@ function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPl
     platformDir?: string,
   ): void => {
     const entries = readdirSync(currentDir, { withFileTypes: true })
+    const rootEntryNames = !relativeDir ? new Set(entries.map(e => e.name)) : null
     for (const entry of entries) {
       const fullPath = join(currentDir, entry.name)
       const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
@@ -2641,8 +2642,13 @@ function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPl
         if (name === 'ios' || name === 'android')
           return name
         const lower = name.toLowerCase()
-        if ((lower === 'ios' || lower === 'android') && existsSync(join(dependencyFolderPath, lower)))
+        if (
+          (lower === 'ios' || lower === 'android')
+          && !rootEntryNames?.has(lower)
+          && existsSync(join(dependencyFolderPath, lower))
+        ) {
           return lower
+        }
         return undefined
       }
 
@@ -2881,9 +2887,10 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
       }
 
       // Skip leftover/empty folders or stub package.json files without a version
-      // so we keep climbing to the real hoisted package.
+      // unless they declare a native plugin (e.g. a private linked plugin with no
+      // version field, or a Cordova plugin with plugin.xml).
       const hasValidPackageVersion = Boolean(parsedPkgJson && typeof parsedPkgJson.version === 'string' && parsedPkgJson.version)
-      if (!hasValidPackageVersion && !hasPluginXml)
+      if (!hasValidPackageVersion && !declaresNative)
         continue
 
       if (!declaresNative) {

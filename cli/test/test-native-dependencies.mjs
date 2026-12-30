@@ -476,6 +476,44 @@ try {
   symlinkSync(join(regressionDir, 'does-not-exist'), join(cyclicSymlinkPluginDir, 'ios'), 'dir')
   symlinkSync(cyclicSymlinkPluginDir, join(cyclicSymlinkPluginDir, 'android'), 'dir')
 
+  // 4a. Versionless private linked native plugin (no version field in package.json) must stay native
+  const versionlessNativePluginDir = join(regRootNm, 'versionless-private-plugin')
+  mkdirSync(versionlessNativePluginDir, { recursive: true })
+  writeJson(join(versionlessNativePluginDir, 'package.json'), {
+    name: 'versionless-private-plugin',
+    capacitor: { ios: { src: 'ios' } },
+  })
+  writeFiles(versionlessNativePluginDir, {
+    'ios/Sources/PrivatePlugin.swift': 'final class PrivatePlugin {}\n',
+  })
+
+  // 4b. Stub local package.json ({}) must not hide a complete hoisted native plugin
+  const stubLocalDir = join(regAppNm, 'stub-local-plugin')
+  mkdirSync(stubLocalDir, { recursive: true })
+  writeJson(join(stubLocalDir, 'package.json'), {})
+  const hoistedStubPluginDir = join(regRootNm, 'stub-local-plugin')
+  mkdirSync(hoistedStubPluginDir, { recursive: true })
+  writeJson(join(hoistedStubPluginDir, 'package.json'), {
+    name: 'stub-local-plugin',
+    version: '1.4.0',
+    capacitor: { ios: { src: 'ios' } },
+  })
+  writeFiles(hoistedStubPluginDir, {
+    'ios/Sources/StubHoistedPlugin.swift': 'final class StubHoistedPlugin {}\n',
+  })
+
+  // 4c. Mixed-case platform folder (iOS/) preserves checksum parity with main on case-insensitive FS
+  const mixedCaseIosPluginDir = join(regRootNm, 'mixed-case-ios-plugin')
+  mkdirSync(mixedCaseIosPluginDir, { recursive: true })
+  writeJson(join(mixedCaseIosPluginDir, 'package.json'), {
+    name: 'mixed-case-ios-plugin',
+    version: '1.0.0',
+    capacitor: { ios: { src: 'iOS' } },
+  })
+  writeFiles(mixedCaseIosPluginDir, {
+    'iOS/Sources/MixedCasePlugin.swift': 'final class MixedCasePlugin {}\n',
+  })
+
   const regPkgPath = join(regAppDir, 'package.json')
   writeJson(regPkgPath, {
     name: 'regression-app',
@@ -488,6 +526,9 @@ try {
       'symlink-ios-plugin': '^3.0.0',
       'symlink-android-plugin': '^3.0.0',
       'cyclic-symlink-plugin': '^1.0.0',
+      'versionless-private-plugin': 'file:../private-plugin',
+      'stub-local-plugin': '^1.4.0',
+      'mixed-case-ios-plugin': '^1.0.0',
     },
   })
 
@@ -598,6 +639,26 @@ try {
   assert.equal(cyclicDep?.native, true)
   assert.equal(cyclicDep?.ios_checksum, undefined)
   assert.equal(cyclicDep?.native_fingerprint, undefined)
+
+  // 4. Versionless native plugin, stub local package.json, and mixed-case iOS/ folder parity
+  const versionlessDep = regByName.get('versionless-private-plugin')
+  const versionlessRefChecksums = referencePlatformChecksums(versionlessNativePluginDir)
+  assert.equal(versionlessDep?.native, true)
+  assert.equal(versionlessDep?.ios_checksum, versionlessRefChecksums.ios_checksum)
+  assert.equal(versionlessDep?.native_fingerprint, calculateNativeFingerprint(versionlessNativePluginDir))
+
+  const stubHoistedDep = regByName.get('stub-local-plugin')
+  const stubHoistedRefChecksums = referencePlatformChecksums(hoistedStubPluginDir)
+  assert.equal(stubHoistedDep?.version, '1.4.0')
+  assert.equal(stubHoistedDep?.native, true)
+  assert.equal(stubHoistedDep?.ios_checksum, stubHoistedRefChecksums.ios_checksum)
+  assert.equal(stubHoistedDep?.native_fingerprint, calculateNativeFingerprint(hoistedStubPluginDir))
+
+  const mixedCaseDep = regByName.get('mixed-case-ios-plugin')
+  const mixedCaseRefChecksums = referencePlatformChecksums(mixedCaseIosPluginDir)
+  assert.equal(mixedCaseDep?.native, true)
+  assert.equal(mixedCaseDep?.ios_checksum, mixedCaseRefChecksums.ios_checksum)
+  assert.equal(mixedCaseDep?.native_fingerprint, calculateNativeFingerprint(mixedCaseIosPluginDir))
 
   console.log('leftover folders, nested node_modules, and symlinked platform directory regressions verified')
 }
