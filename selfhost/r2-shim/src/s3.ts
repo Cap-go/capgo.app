@@ -31,8 +31,87 @@ const ATTEMPTS = 3
 const BASE_DELAY_MS = 100
 const RETRY_IDEMPOTENT = new Set([429, 500, 502, 503, 504])
 const RETRY_CONDITIONAL = new Set([429, 503])
+const AWS_CLIENT_CACHE_MAX_ENTRIES = 16
+const SIGNING_KEY_CACHE_MAX_DAYS = 8
 
 const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
+
+class BoundedSigningKeyCache extends Map<string, ArrayBuffer> {
+  override set(key: string, value: ArrayBuffer): this {
+    if (!this.has(key) && this.size >= SIGNING_KEY_CACHE_MAX_DAYS) {
+      const oldest = this.keys().next().value
+      if (oldest !== undefined)
+        this.delete(oldest)
+    }
+    return super.set(key, value)
+  }
+}
+
+interface CachedAwsClientEntry {
+  accessKeyId: string
+  secretAccessKey: string
+  region: string
+  client: AwsClient
+}
+
+const awsClientCache = new Map<string, CachedAwsClientEntry>()
+let lastAwsClientEntry: CachedAwsClientEntry | null = null
+const defaultS3Clients = new WeakMap<Config, S3Client>()
+
+export function getAwsClient(config: Config): AwsClient {
+  if (
+    lastAwsClientEntry
+    && lastAwsClientEntry.accessKeyId === config.accessKeyId
+    && lastAwsClientEntry.secretAccessKey === config.secretAccessKey
+    && lastAwsClientEntry.region === config.region
+  ) {
+    return lastAwsClientEntry.client
+  }
+
+  const key = JSON.stringify([config.accessKeyId, config.secretAccessKey, config.region])
+  const cached = awsClientCache.get(key)
+  if (cached) {
+    awsClientCache.delete(key)
+    awsClientCache.set(key, cached)
+    lastAwsClientEntry = cached
+    return cached.client
+  }
+
+  // aws4fetch's own retries resend any request, conditional writes included: ours decide.
+  const client = new AwsClient({
+    accessKeyId: config.accessKeyId,
+    secretAccessKey: config.secretAccessKey,
+    service: 's3',
+    region: config.region,
+    cache: new BoundedSigningKeyCache(),
+    retries: 0,
+  })
+  if (awsClientCache.size >= AWS_CLIENT_CACHE_MAX_ENTRIES) {
+    const oldest = awsClientCache.keys().next().value
+    if (oldest !== undefined)
+      awsClientCache.delete(oldest)
+  }
+  const entry: CachedAwsClientEntry = {
+    accessKeyId: config.accessKeyId,
+    secretAccessKey: config.secretAccessKey,
+    region: config.region,
+    client,
+  }
+  awsClientCache.set(key, entry)
+  lastAwsClientEntry = entry
+  return client
+}
+
+export function getS3Client(config: Config, fetcher?: Fetcher): S3Client {
+  if (fetcher !== undefined)
+    return new S3Client(config, fetcher)
+  let client = defaultS3Clients.get(config)
+  if (!client) {
+    client = new S3Client(config)
+    defaultS3Clients.set(config, client)
+  }
+  return client
+}
 
 export class S3Client {
   private readonly aws: AwsClient
@@ -42,14 +121,7 @@ export class S3Client {
     private readonly fetcher: Fetcher = (request, init) => fetch(request, init),
     private readonly sleep: (ms: number) => Promise<void> = defaultSleep,
   ) {
-    // aws4fetch's own retries resend any request, conditional writes included: ours decide.
-    this.aws = new AwsClient({
-      accessKeyId: config.accessKeyId,
-      secretAccessKey: config.secretAccessKey,
-      service: 's3',
-      region: config.region,
-      retries: 0,
-    })
+    this.aws = getAwsClient(config)
   }
 
   /** The server's answer, whatever its status, after the retries `request.retry` allows. */
