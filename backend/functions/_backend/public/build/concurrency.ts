@@ -365,7 +365,7 @@ export interface SimulatorSlotReservation extends NativeBuildConcurrencyState {
 
 export async function reserveSimulatorSlot(
   c: Context,
-  input: { orgId: string, appId: string, userId: string, platform: 'ios' | 'android', name?: string },
+  input: { orgId: string, appId: string, userId: string, platform: 'ios' | 'android', name?: string, trialBuildRequestId?: string },
 ): Promise<SimulatorSlotReservation> {
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
   let client: PgQueryClient | null = null
@@ -403,6 +403,7 @@ export async function reserveSimulatorSlot(
       platform: input.platform,
       name: input.name ?? null,
       userId: input.userId,
+      trialBuildRequestId: input.trialBuildRequestId ?? null,
     })
     const id = inserted.id
     if (!id)
@@ -422,6 +423,9 @@ export async function reserveSimulatorSlot(
     }
     if (error instanceof HTTPException)
       throw error
+    // The free session of this trial build was taken meanwhile: the read before the lock was stale.
+    if ((error as { constraint?: string })?.constraint === 'simulator_sessions_one_per_trial_build')
+      throw quickError(409, 'trial_simulator_used', 'This trial build already used its free simulator session. Retry to open a regular one.', { app_id: input.appId }, undefined, { alert: false })
     logPgError(c, 'reserve_simulator_slot', error)
     throw simpleError('internal_error', 'Unable to reserve simulator slot', { error: (error as Error)?.message })
   }

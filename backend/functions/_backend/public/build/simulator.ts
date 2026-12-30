@@ -6,7 +6,8 @@ import { cloudlogErr } from '../../utils/logging.ts'
 import type { EmulatorSessionData } from './simulator_host.ts'
 import { recordBuildTime } from '../../utils/supabase.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
-import { getOwnedSimulatorSession, listAppSimulatorSessions, updateSimulatorSessionStatus } from '../queries.generated.ts'
+import { getOwnedSimulatorSession, listAppSimulatorSessions, trialSimulatorSessionUsed, updateSimulatorSessionStatus } from '../queries.generated.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 import { expireSimulatorSessions, reserveSimulatorSlot } from './concurrency.ts'
 import { savedOutputsForJobs } from './outputs.ts'
 import { ensureBuildPermission, ensureBuildTimePlanAllowed, getBuildOwnerOrg } from './request.ts'
@@ -230,6 +231,7 @@ interface SimulatorRow {
   device_stopped_at: string | null
   requested_by: string | null
   max_duration_minutes: number
+  trial_build_request_id: string | null
 }
 
 async function markSession(c: Context, id: string, status: 'in-progress' | 'stopped' | 'errored', extra?: { url?: string, emulatorId?: string, finishedAt?: string }) {
@@ -376,12 +378,38 @@ async function failSimulatorStartup(c: Context, slotId: string, emulatorId: stri
   throw quickError(502, 'simulator_unavailable', error instanceof Error ? error.message : 'Simulator did not start.', { app_id: appId }, error, { alert: false })
 }
 
+const SUCCEEDED_BUILD_STATUSES = new Set(['succeeded', 'released', 'completed'])
+
+export function isSucceededTrialBuild(build: { is_trial: boolean, platform: string, status: string }, platform: string): boolean {
+  return build.is_trial && build.platform === platform && SUCCEEDED_BUILD_STATUSES.has(build.status)
+}
+
+/**
+ * The trial build this session may run for free: the build named by build_job_id, when it is
+ * a trial build of this app and platform that succeeded and has not had its free session yet.
+ * The read may be stale; the unique index on trial_build_request_id is what enforces "one".
+ */
+async function freeTrialBuildRequestId(c: Context, appId: string, platform: string, jobId: string | undefined): Promise<string | undefined> {
+  if (!jobId)
+    return undefined
+  return withSimulatorRead(c, async (client) => {
+    const builds = await buildRequestsByJobAndApp(jobId, appId).run(client)
+    const build = builds.length === 1 ? builds[0] : undefined
+    if (!build || !isSucceededTrialBuild(build, platform))
+      return undefined
+    const { used } = await trialSimulatorSessionUsed.run(client, { trialBuildRequestId: build.id })
+    return used ? undefined : build.id
+  })
+}
+
 export async function startSimulator(c: Context, body: SimulatorBody, userId: string, principal: RlsPrincipal) {
   const { appId, platform, name } = simulatorRequestFields(body)
   await ensureBuildPermission(c, appId, userId)
   const orgId = await getBuildOwnerOrg(c, principal, appId)
-  await ensureBuildTimePlanAllowed(c, principal, orgId, appId)
-  const slot = await reserveSimulatorSlot(c, { orgId, appId, userId, platform, name })
+  const trialBuildRequestId = await freeTrialBuildRequestId(c, appId, platform, body.build_job_id)
+  if (!trialBuildRequestId)
+    await ensureBuildTimePlanAllowed(c, principal, orgId, appId)
+  const slot = await reserveSimulatorSlot(c, { orgId, appId, userId, platform, name, trialBuildRequestId })
   let emulatorId = ''
   try {
     const { accessKey, origin } = simulatorConfig(c)
@@ -649,8 +677,9 @@ export async function stopSimulator(c: Context, sessionId: string, body: Simulat
   const seconds = simulatorBillableSeconds(row.started_at, usageEnd, maxMinutes)
   const billedAt = simulatorBillingInstant(row.started_at, usageEnd, maxMinutes)
   const platform = row.platform === 'android' ? 'android' : 'ios'
-  let billingRecorded = seconds === 0
-  if (seconds > 0) {
+  // The free session of a trial build is never billed.
+  let billingRecorded = seconds === 0 || row.trial_build_request_id !== null
+  if (!billingRecorded) {
     const billingId = await recordBuildTime(c, orgId, row.requested_by || userId, row.id, platform, seconds, billedAt, appId)
     billingRecorded = billingId !== null
   }
