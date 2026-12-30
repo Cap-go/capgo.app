@@ -12,23 +12,23 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO public.orgs (id, created_by, name, management_email)
 SELECT id, '5c1d3c0e-7a55-4c1f-9d0b-0b7c2f1e9a01', 'Gate ' || label, 'webhook-gate@example.com' FROM gate_orgs;
 
-CREATE FUNCTION pg_temp.org(p_label text) RETURNS uuid LANGUAGE sql AS
-$$ SELECT id FROM gate_orgs WHERE label = p_label $$;
+CREATE FUNCTION pg_temp.org(p_label text) RETURNS uuid LANGUAGE sql SET search_path = '' AS
+$$ SELECT id FROM pg_temp.gate_orgs WHERE label = p_label $$;
 
-CREATE FUNCTION pg_temp.queued(p_label text) RETURNS bigint LANGUAGE sql AS $$
+CREATE FUNCTION pg_temp.queued(p_label text) RETURNS bigint LANGUAGE sql SET search_path = '' AS $$
   SELECT count(*) FROM pgmq.q_webhook_dispatcher
   WHERE message->'payload'->>'org_id' = pg_temp.org(p_label)::text
 $$;
 
-CREATE FUNCTION pg_temp.audited(p_label text) RETURNS bigint LANGUAGE sql AS $$
+CREATE FUNCTION pg_temp.audited(p_label text) RETURNS bigint LANGUAGE sql SET search_path = '' AS $$
   SELECT count(*) FROM public.audit_logs WHERE org_id = pg_temp.org(p_label)
 $$;
 
 -- A real customer write: it goes through audit_log_trigger, then on_audit_log_webhook.
-CREATE FUNCTION pg_temp.rename_org(p_label text, p_name text) RETURNS void LANGUAGE sql AS
+CREATE FUNCTION pg_temp.rename_org(p_label text, p_name text) RETURNS void LANGUAGE sql SET search_path = '' AS
 $$ UPDATE public.orgs SET name = p_name WHERE id = pg_temp.org(p_label) $$;
 
-CREATE FUNCTION pg_temp.add_webhook(p_label text, p_enabled boolean) RETURNS void LANGUAGE sql AS $$
+CREATE FUNCTION pg_temp.add_webhook(p_label text, p_enabled boolean) RETURNS void LANGUAGE sql SET search_path = '' AS $$
   INSERT INTO public.webhooks (org_id, name, url, enabled, events, created_by)
   VALUES (pg_temp.org(p_label), 'Gate', 'https://example.com/hook', p_enabled, ARRAY['channels'],
     '5c1d3c0e-7a55-4c1f-9d0b-0b7c2f1e9a01')
