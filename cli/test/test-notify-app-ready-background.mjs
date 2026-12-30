@@ -863,6 +863,52 @@ test('workspace import scanning ignores comments/strings/Vue markup and supports
     write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared/src/index.js'`)
     assert.equal(scanNotifyAppReadySource(project), 'found')
   }
+
+  // TypeScript prefers .ts over sibling .js on .js specifier, and package.json "main" over root index.ts.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: 'shared', type: 'module', main: 'src/entry.ts' })
+    write(join(root, 'packages/shared/index.ts'), `export const unrelated = true`)
+    write(join(root, 'packages/shared/src/entry.ts'), `export * from './ready.js'`)
+    write(join(root, 'packages/shared/src/ready.js'), `export const stale = true`)
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Package self-reference through "exports" without a workspace-root node_modules symlink (pnpm layout).
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), {
+      name: '@x/shared',
+      type: 'module',
+      exports: { '.': './src/index.ts', './ready': './src/ready.ts' },
+    })
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    write(join(root, 'packages/shared/src/index.ts'), `import '@x/shared/ready'`)
+    const project = app(root, 'apps/mobile')
+    mkdirSync(join(project.dir, 'node_modules/@x'), { recursive: true })
+    symlinkSync(join(root, 'packages/shared'), join(project.dir, 'node_modules/@x/shared'), 'dir')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '@x/shared'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Global require shadowed via destructuring or multi-declarator var must still suppress require()-based detection.
+  for (const shadowDecl of [
+    `const { require } = globalThis.loader`,
+    `var other = 1, require = globalThis.loader`,
+  ]) {
+    const project = app(fixture())
+    write(join(project.dir, 'src/shadow.js'), shadowDecl)
+    write(join(project.dir, 'src/main.js'), `
+      const { CapacitorUpdater } = require('@capgo/capacitor-updater')
+      CapacitorUpdater.notifyAppReady()
+    `)
+    assert.equal(scanNotifyAppReadySource(project), 'not_found', shadowDecl)
+  }
 })
 
 afterAll(() => {

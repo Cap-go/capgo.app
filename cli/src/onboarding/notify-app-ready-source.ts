@@ -10,8 +10,9 @@ const NOTIFY_APP_READY = 'notifyAppReady'
 const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|vue)$/
 const EXCLUDED_DIRECTORY = /^(?:\..*|node_modules|dist|build|www|coverage|android|ios|test|tests|__tests__|__mocks__|fixtures|__fixtures__|e2e|cypress|playwright|scripts)$/
 const EXCLUDED_FILE = /\.(?:test|spec|d)\.[cm]?[jt]sx?$|^capacitor\.config\./
-const REQUIRE_DECLARATION = /\b(?:function|const|let|var|class)\s+require\b/
+const REQUIRE_TOKEN = /\brequire\b/
 const IMPORT_PREFILTER = /\b(?:import|export|require)\b/
+const JS_EXTENSION = /\.[cm]?jsx?$/
 const RELATIVE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue']
 
 let cachedTs: typeof tsTypes | undefined
@@ -70,6 +71,9 @@ function packageNameFromSpecifier(spec: string): string | undefined {
 
 function resolveFastRelative(baseDir: string, spec: string): string | undefined {
   const candidate = resolve(baseDir, spec)
+  // Let TypeScript resolve explicit JS extensions so .js -> .ts substitution wins when both exist.
+  if (JS_EXTENSION.test(candidate))
+    return undefined
   if (SOURCE_EXTENSION.test(candidate) && existsSync(candidate))
     return candidate
   for (const ext of RELATIVE_EXTENSIONS) {
@@ -77,12 +81,53 @@ function resolveFastRelative(baseDir: string, spec: string): string | undefined 
     if (existsSync(withExt))
       return withExt
   }
+  // Let TypeScript resolve package directories with package.json so "main"/"exports" wins over root index.*.
+  if (existsSync(join(candidate, 'package.json')))
+    return undefined
   for (const ext of RELATIVE_EXTENSIONS) {
     const indexFile = join(candidate, `index${ext}`)
     if (existsSync(indexFile))
       return indexFile
   }
   return undefined
+}
+
+function findNearestPackageName(startDir: string, workspaceRoot: string, cache: Map<string, string | null>): string | null {
+  const visited: string[] = []
+  let current = startDir
+  while (true) {
+    if (cache.has(current)) {
+      const cached = cache.get(current)!
+      for (const dir of visited)
+        cache.set(dir, cached)
+      return cached
+    }
+    visited.push(current)
+    const pkgJsonPath = join(current, 'package.json')
+    if (existsSync(pkgJsonPath)) {
+      let name: string | null = null
+      try {
+        const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { name?: unknown }
+        if (typeof parsed.name === 'string' && parsed.name.length > 0)
+          name = parsed.name
+      }
+      catch {
+        // Ignore unreadable package.json.
+      }
+      for (const dir of visited)
+        cache.set(dir, name)
+      return name
+    }
+    if (current === workspaceRoot)
+      break
+    const parent = dirname(current)
+    if (parent === current)
+      break
+    current = parent
+  }
+  for (const dir of visited)
+    cache.set(dir, null)
+  return null
 }
 
 function hasWorkspaceNodeModule(pkgName: string, startDir: string, workspaceRoot: string): boolean {
@@ -286,7 +331,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
       if (hasNotify) {
         notifyCandidates.set(canonical, content)
       }
-      if (!hasUpdater && !hasNotify && content.includes('require') && REQUIRE_DECLARATION.test(content)) {
+      if (!hasUpdater && !hasNotify && REQUIRE_TOKEN.test(content)) {
         requireShadowCandidates.set(canonical, content)
       }
 
@@ -306,6 +351,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
       const mayUseTsAliases = tsConfigMayResolveAliases(tsConfigPath)
       const bareCache = new Map<string, string | null>()
       const workspacePkgCache = new Map<string, boolean>()
+      const nearestPkgNameCache = new Map<string, string | null>()
 
       const getOptions = (): { ts: typeof tsTypes, options: tsTypes.CompilerOptions } => {
         const ts = loadTypeScript()
@@ -356,6 +402,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
             }
             else {
               isWorkspacePkg = hasWorkspaceNodeModule(pkgName, baseDir, project.workspaceRoot)
+                || findNearestPackageName(baseDir, project.workspaceRoot, nearestPkgNameCache) === pkgName
               workspacePkgCache.set(pkgKey, isWorkspacePkg)
             }
           }
