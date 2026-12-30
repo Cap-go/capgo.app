@@ -158,6 +158,21 @@ describe('async parallel zip compression', () => {
     }
   })
 
+  it('deflates a single copy of a block at distances not divisible by three', async () => {
+    for (const distance of [9001, 16001]) {
+      const data = randomBytes(4 * 1024 * 1024)
+      data.write('ftypisom', 4)
+      // Place both blocks between compression samples.
+      data.writeUInt16LE(0, 32 * 1024)
+      const start = 32 * 1024 + 256
+      data.copy(data, start + distance, start, start + distance)
+      const zip = await buildZipBufferParallel([{ name: 'video.mp4', data, store: 'probe-video' }])
+      const entry = new AdmZip(zip).getEntry('video.mp4')!
+      expect(entry.header.method).toBe(8)
+      expect(entry.getData().equals(data)).toBe(true)
+    }
+  })
+
   it('counts ZIP metadata against the video budget and preserves explicit STORE entries', async () => {
     const data = randomBytes(4 * 1024 * 1024)
     data.write('ftypisom', 4)
