@@ -38,12 +38,41 @@ const MAX_MEMORY_ENTRIES = 200
  * @param {string} reqPath
  */
 function normalizePathname(reqPath) {
-  const withoutQuery = String(reqPath || '/').split(/[?#]/, 1)[0]
-  if (!withoutQuery)
+  const raw = String(reqPath || '/')
+  let end = raw.length
+  const qIdx = raw.indexOf('?')
+  if (qIdx !== -1 && qIdx < end)
+    end = qIdx
+  const hIdx = raw.indexOf('#')
+  if (hIdx !== -1 && hIdx < end)
+    end = hIdx
+  if (end === 0)
     return '/'
-  const collapsed = (withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`).replace(/\/+/g, '/')
-  const trimmed = collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed
-  return trimmed.toLowerCase()
+
+  let collapsed = ''
+  let prevSlash = false
+  for (let i = 0; i < end; i += 1) {
+    const ch = raw[i]
+    if (ch === '/') {
+      if (!prevSlash) {
+        collapsed += '/'
+        prevSlash = true
+      }
+    }
+    else {
+      if (collapsed.length === 0)
+        collapsed = '/'
+      collapsed += ch
+      prevSlash = false
+    }
+  }
+  if (collapsed.length === 0)
+    return '/'
+
+  let trimEnd = collapsed.length
+  while (trimEnd > 1 && collapsed[trimEnd - 1] === '/')
+    trimEnd -= 1
+  return collapsed.slice(0, trimEnd).toLowerCase()
 }
 
 /**
