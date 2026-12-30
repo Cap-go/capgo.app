@@ -320,16 +320,18 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(receivedLength).toBe(payload.length)
   })
 
-  it('does not abort a slow >3 s /updates/manifest_size request in workerd while still aborting slow /updates with JSON 503', async () => {
+  it('does not abort a >3 s streaming /updates/manifest_size upload in workerd while still aborting slow /updates with JSON 503', async () => {
     upstreamCalls = []
-    upstreamHandler = async (url) => {
-      await new Promise(resolve => setTimeout(resolve, 3200))
+    let receivedManifestBody = ''
+    upstreamHandler = async (url, _method, bodyText) => {
       if (url.pathname === '/updates/manifest_size') {
+        receivedManifestBody = bodyText
         return new MiniflareResponse(JSON.stringify({ totalSize: 271_000, knownFiles: 42, unknownFiles: 0 }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         })
       }
+      await new Promise(resolve => setTimeout(resolve, 3200))
       return new MiniflareResponse(JSON.stringify({ message: 'no_new_version_available' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -346,12 +348,31 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
       is_emulator: false,
       is_prod: true,
     }
+    const manifestPayload = JSON.stringify({
+      ...basePayload,
+      manifest: Array.from({ length: 1000 }, (_, i) => ({
+        file_name: `assets/chunk-${String(i).padStart(4, '0')}.js`,
+        file_hash: `${String(i).padStart(8, '0')}${'a'.repeat(56)}`,
+      })),
+    })
+    const encoder = new TextEncoder()
+    const payloadBytes = encoder.encode(manifestPayload)
+    const mid = Math.floor(payloadBytes.byteLength / 2)
+    const slowUploadStream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(payloadBytes.subarray(0, mid))
+        await new Promise(resolve => setTimeout(resolve, 3300))
+        controller.enqueue(payloadBytes.subarray(mid))
+        controller.close()
+      },
+    })
 
     const [slowManifestRes, slowUpdatesRes] = await Promise.all([
       mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...basePayload, manifest: [{ file_name: 'assets/app.js', file_hash: 'a'.repeat(64) }] }),
+        body: slowUploadStream,
+        duplex: 'half',
         cf: { colo: 'CDG', asn: 64512 },
       }),
       mf.dispatchFetch('https://plugin.capgo.app/updates', {
@@ -364,6 +385,7 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
 
     expect(slowManifestRes.status).toBe(200)
     expect(await slowManifestRes.json()).toEqual({ totalSize: 271_000, knownFiles: 42, unknownFiles: 0 })
+    expect(receivedManifestBody).toBe(manifestPayload)
 
     expect(slowUpdatesRes.status).toBe(503)
     expect(slowUpdatesRes.headers.get('Content-Type')).toBe('application/json')
