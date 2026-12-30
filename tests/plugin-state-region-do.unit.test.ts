@@ -918,7 +918,7 @@ describe('PluginStateRegion Durable Object & helpers', () => {
 
   it('binds PluginStateRegion on preprod and local while omitting prod_eu and selfhost', async () => {
     const doEnabledModes = ['preprod', 'local'] as const
-    const doOmittedModes = ['prod_eu', 'selfhost'] as const
+    const doOmittedModes = ['prod_eu', 'near_prod', 'selfhost'] as const
 
     for (const mode of doEnabledModes) {
       const cfg = await readWorkerConfig('plugin', mode)

@@ -101,6 +101,9 @@ namespace took about 35,000 KV writes, 33,000 deletes and 11,000 reads a day,
 and the pointer bucket about 41,000 Class A and 480,000 Class B operations a
 day.
 
+The optional [near worker](plugin-near-worker.md) reads the same documents in the
+data center each device reaches, under the same tags and lifetime.
+
 ## Snippet edge answers per cohort
 
 KV answers teach the snippet too, so the canary skips the Worker like the
@@ -363,13 +366,13 @@ region's data center and result.
 
 ## Controls
 
-| Setting                           | Scope                 | Default and purpose                                                                                                                                            |
-| --------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CAPGO_PLUGIN_STATE_SYNC_ENABLED` | `private.settings`    | Disabled. Set to `true` to enqueue changes and run backfill.                                                                                                   |
-| `PLUGIN_STATE_KV`                 | Plugin Worker runtime | Off. Accepts `off`, `on`, or a percentage such as `1%`. Sampling is stable by app and device across endpoints.                                                 |
+| Setting                           | Scope                 | Default and purpose                                                                                                                                                                                    |
+| --------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CAPGO_PLUGIN_STATE_SYNC_ENABLED` | `private.settings`    | Disabled. Set to `true` to enqueue changes and run backfill.                                                                                                                                           |
+| `PLUGIN_STATE_KV`                 | Plugin Worker runtime | Off. Accepts `off`, `on`, or a percentage such as `1%`. Sampling is stable by app and device across endpoints.                                                                                         |
 | `PLUGIN_STATE_KV_AUTHORITATIVE`   | Plugin Worker runtime | True. Trusts published app-deletion pointers and lets full-KV (`on`) regions share snippet edge answers. Unpublished app pointers always use replicas. Set `false` to opt out during a canary/rollout. |
-| `PLUGIN_STATE_KV_STRICT`          | Plugin Worker runtime | False. Tests enable it to reject database reads that escape a KV session.                                                                                      |
-| `PLUGIN_STATE_TIMING`             | Plugin Worker runtime | Off. Accepts the same percentage syntax and samples both response paths.                                                                                       |
+| `PLUGIN_STATE_KV_STRICT`          | Plugin Worker runtime | False. Tests enable it to reject database reads that escape a KV session.                                                                                                                              |
+| `PLUGIN_STATE_TIMING`             | Plugin Worker runtime | Off. Accepts the same percentage syntax and samples both response paths.                                                                                                                               |
 
 Set read/timing shares with the internal per-environment commands:
 
