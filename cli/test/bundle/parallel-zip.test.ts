@@ -173,6 +173,21 @@ describe('async parallel zip compression', () => {
     }
   })
 
+  it('deflates sparse copies that add up across the video', async () => {
+    const data = randomBytes(4 * 1024 * 1024)
+    data.write('ftypisom', 4)
+    // A single short copy per 96 KiB saves about 4% across the file.
+    const distance = 30001
+    const length = 4000
+    for (let start = 32 * 1024; start + distance + length <= data.length - 32 * 1024; start += 96 * 1024)
+      data.copy(data, start + distance, start, start + length)
+
+    const zip = await buildZipBufferParallel([{ name: 'video.mp4', data, store: 'probe-video' }])
+    const entry = new AdmZip(zip).getEntry('video.mp4')!
+    expect(entry.header.method).toBe(8)
+    expect(entry.getData().equals(data)).toBe(true)
+  })
+
   it('counts ZIP metadata against the video budget and preserves explicit STORE entries', async () => {
     const data = randomBytes(4 * 1024 * 1024)
     data.write('ftypisom', 4)

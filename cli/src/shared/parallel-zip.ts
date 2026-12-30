@@ -165,9 +165,9 @@ function hasRepeatedVideoData(data: Buffer, edgeSize: number): boolean {
   const seen = new Uint32Array(1 << slotBits).fill(0xFFFFFFFF)
   const blockSize = 3 * 32 * 1024
   const end = data.length - edgeSize
+  let repeats = 0
   for (let start = edgeSize; start < end; start += blockSize) {
     const limit = Math.min(start + blockSize, end)
-    let repeats = 0
     for (let i = start; i + 3 <= limit; i += 3) {
       // Use a discarded bit to choose the first or last three bytes. A
       // single copy at a distance not divisible by three can then match.
@@ -177,11 +177,14 @@ function hasRepeatedVideoData(data: Buffer, edgeSize: number): boolean {
       const triple = (word >>> shift) & 0xFEFEFE
       // Multiplicative hashing spreads triples with common prefixes.
       const slot = Math.imul(triple, 0x9E3779B1) >>> (32 - slotBits)
-      // Random data averages 128 matches per full block (32K × 2^13 / 2^21).
       if (seen[slot] === triple && ++repeats >= 384)
         return true
       seen[slot] = triple
     }
+    // Random data averages 128 matches per full block (32K × 2^13 / 2^21).
+    // Allow 25% headroom for noise and carry excess matches forward so
+    // sparse copies across consecutive blocks also trigger compression.
+    repeats = Math.max(0, repeats - 160)
   }
   return false
 }
