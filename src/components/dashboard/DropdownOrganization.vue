@@ -273,7 +273,7 @@ async function refreshOrganizationLogosIfNeeded(force = false) {
 
   isRefreshingBrokenLogos.value = true
   try {
-    await organizationStore.refreshOrganizationLogos()
+    await organizationStore.refreshOrganizationLogos({ forceRefresh: force })
     lastOrganizationLogoRefreshAt.value = Date.now()
   }
   catch (error) {
