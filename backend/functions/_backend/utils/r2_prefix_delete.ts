@@ -16,32 +16,24 @@ interface DeleteObjectsWithPrefixFastOptions {
   budgetMs?: number
 }
 
-function expectedAttachmentBucketName(envName: string): string | null {
-  if (envName.endsWith('-prod'))
-    return 'capgo'
-  if (envName.endsWith('-preprod'))
-    return 'capgo-preprod'
-  if (envName.endsWith('-local'))
-    return 'capgo-local'
-  return null
-}
+const ENV_SUFFIX_TO_ATTACHMENT_BUCKET: ReadonlyArray<readonly [string, string]> = [
+  ['-prod', 'capgo'],
+  ['-preprod', 'capgo-preprod'],
+  ['-local', 'capgo-local'],
+]
 
-// Mirrors imageR2Bucket() in utils/image_storage.ts: only use the direct R2 binding
-// when ATTACHMENT_BUCKET is present with list/delete methods and does not disagree
-// with S3_BUCKET for the worker's ENV_NAME. Local, selfhost, custom-bucket, and
-// mismatched environments fall back cleanly to s3.deleteObjectsWithPrefix().
-function directR2PrefixBucket(c: Context): R2PrefixDeleteBucket | undefined {
-  const bucket = (c.env as { ATTACHMENT_BUCKET?: unknown } | undefined)?.ATTACHMENT_BUCKET
-  if (!bucket || typeof bucket !== 'object' || typeof (bucket as R2Bucket).list !== 'function' || typeof (bucket as R2Bucket).delete !== 'function')
+function resolveDirectR2Bucket(c: Context): R2PrefixDeleteBucket | undefined {
+  const candidate = (c.env as { ATTACHMENT_BUCKET?: Partial<R2Bucket> } | undefined)?.ATTACHMENT_BUCKET
+  if (typeof candidate?.list !== 'function' || typeof candidate?.delete !== 'function')
     return undefined
   const envName = getEnv(c, 'ENV_NAME').trim()
   const configuredBucket = getEnv(c, 'S3_BUCKET').trim()
   if (envName && configuredBucket) {
-    const boundBucket = expectedAttachmentBucketName(envName)
-    if (!boundBucket || boundBucket !== configuredBucket)
+    const matched = ENV_SUFFIX_TO_ATTACHMENT_BUCKET.find(([suffix]) => envName.endsWith(suffix))
+    if (!matched || matched[1] !== configuredBucket)
       return undefined
   }
-  return bucket as R2PrefixDeleteBucket
+  return candidate as R2PrefixDeleteBucket
 }
 
 function resolveDeadline(options: DeleteObjectsWithPrefixFastOptions): number | undefined {
@@ -104,7 +96,7 @@ export async function deleteObjectsWithPrefixFast(
     throw new Error('deleteObjectsWithPrefixFast requires a non-empty prefix')
 
   const deadline = resolveDeadline(options)
-  const bucket = directR2PrefixBucket(c)
+  const bucket = resolveDirectR2Bucket(c)
   if (!bucket)
     return s3.deleteObjectsWithPrefix(c, prefix, deadline !== undefined ? { deadline } : {})
 
