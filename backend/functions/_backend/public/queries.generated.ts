@@ -1739,6 +1739,39 @@ export declare namespace listAppBuildCredentials {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "ciphertext"; decode(value: string): string }, { readonly name: "key_version"; decode(value: string): string }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }] } }
 }
 
+export const listAppBuildCredentialsSummary = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[114,116]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["platform","text"],["summary","json"],["created_at","timestamptz"],["updated_at","timestamptz"]],
+  readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "platform": v[0], "summary": v[1], "created_at": v[2], "updated_at": v[3] }),
+  key: ["platform"],
+  outer: {},
+  source: "backend/functions/_backend/public/queries/builds/list_app_build_credentials_summary.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listAppBuildCredentialsSummary.Params, listAppBuildCredentialsSummary.Row, "many", "postgres", listAppBuildCredentialsSummary.QueryError> & QueryColumns<listAppBuildCredentialsSummary.Row> & {
+  readonly source: string;
+  readonly "~standard": listAppBuildCredentialsSummary.StandardQuery;
+};
+export declare namespace listAppBuildCredentialsSummary {
+  type Params = { appId: string };
+  type Row = {
+    platform: "ios" | "android";
+    /** Non-secret facts only: credential key names, iOS distribution, team id, upload method. Never secret values. */
+    summary: Json;
+    created_at: string;
+    updated_at: string;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
+}
+
 export const listAppSimulatorSessions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT s.id, s.platform, s.status, s.url, s.started_at, s.finished_at,\n       l.build_time_unit, l.billable_seconds\nFROM public.simulator_sessions s\nLEFT JOIN public.build_logs l ON l.build_id = s.id::varchar AND l.org_id = s.owner_org\nWHERE s.owner_org = :orgId AND s.app_id = :appId\nORDER BY s.created_at DESC\nLIMIT 50\n",
   params: ["orgId","appId"],

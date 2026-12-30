@@ -29,7 +29,9 @@ interface Row {
 const db = vi.hoisted(() => ({
   rows: [] as Row[],
   audit: [] as Array<{ operation: string }>,
+  queries: [] as string[],
   cache: new Map<string, unknown>(),
+  failNextSummary: false,
   seq: 0,
 }))
 
@@ -48,11 +50,18 @@ function execute(sql: string, params: readonly unknown[] = []): Record<string, u
   }
   if (text.includes('FROM public.app_build_credentials') && !text.startsWith('UPDATE') && !text.startsWith('INSERT')) {
     const isList = text.includes('target_platform')
+    const isSummary = !text.includes('ciphertext')
+    if (isSummary && db.failNextSummary) {
+      db.failNextSummary = false
+      throw new Error('simulated summary db error')
+    }
     const appId = isList ? params[1] : params[0]
-    const platform = isList ? params[0] : params[1]
+    const platform = isList ? params[0] : (params.length > 1 ? params[1] : null)
     return db.rows
-      .filter(r => r.app_id === appId && (platform === null || r.platform === platform))
-      .map(r => ({ ...r }))
+      .filter(r => r.app_id === appId && (platform === null || platform === undefined || r.platform === platform))
+      .map(r => isSummary
+        ? { platform: r.platform, summary: r.summary, created_at: r.created_at, updated_at: r.updated_at }
+        : { ...r })
   }
   if (text.startsWith('UPDATE public.app_build_credentials')) {
     // Compare-and-swap on the stored ciphertext (WHERE app_id = $8 AND platform = $9 AND ciphertext = $10).
@@ -105,6 +114,7 @@ function fakeClient(inTransaction: boolean) {
       || (trimmed.startsWith('WITH') && !trimmed.includes('INSERT INTO') && !trimmed.includes('UPDATE ') && !trimmed.includes('DELETE '))
     const cacheable = !inTransaction && isReadOnlySelect
     const key = `${sql}\u0000${JSON.stringify(params)}`
+    db.queries.push(text)
     let rows: Record<string, unknown>[]
     if (cacheable && db.cache.has(key)) {
       rows = db.cache.get(key) as Record<string, unknown>[]
@@ -159,7 +169,9 @@ describe('stored build credentials under the Hyperdrive read cache', () => {
     vi.stubEnv('BUILD_CREDENTIALS_ENCRYPTION_KEY', ENV.BUILD_CREDENTIALS_ENCRYPTION_KEY)
     db.rows = []
     db.audit = []
+    db.queries = []
     db.cache.clear()
+    db.failNextSummary = false
   })
 
   afterEach(() => {
@@ -230,5 +242,64 @@ describe('stored build credentials under the Hyperdrive read cache', () => {
     expect(result).toEqual({ alias: 'renamed', stale: 409 })
     expect(db.rows).toHaveLength(1)
     expect(db.audit.map(a => a.operation)).toEqual(['INSERT', 'UPDATE'])
+  })
+
+  it('status route uses the summary-only projection without reading ciphertext while preserving response shape', async () => {
+    const hono = app()
+    // Store large multi-100-KiB credential payload (e.g. keystore/cert blobs).
+    const largeKeystore = Buffer.alloc(150 * 1024, 0x41).toString('base64')
+    const put = await hono.request('/build/credentials', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        app_id: APP_ID,
+        platform: 'android',
+        mode: 'replace',
+        credentials: { ...androidCredentials, ANDROID_KEYSTORE_FILE: largeKeystore },
+      }),
+    }, ENV)
+    expect(put.status).toBe(200)
+    expect(db.rows[0]!.ciphertext.length).toBeGreaterThan(200_000)
+
+    db.queries = []
+    const res = await hono.request(`/build/credentials?app_id=${APP_ID}`, {}, ENV)
+    expect(res.status).toBe(200)
+    const body = await res.json() as {
+      app_id: string
+      platforms: Array<{ platform: string, configured: boolean, created_at?: string, updated_at?: string, summary?: unknown }>
+    }
+
+    // Verify status query omitted ciphertext and other unused columns.
+    const statusQueries = db.queries.filter(q => q.includes('FROM public.app_build_credentials'))
+    expect(statusQueries).toHaveLength(1)
+    expect(statusQueries[0]).not.toContain('ciphertext')
+    expect(statusQueries[0]).not.toContain('key_version')
+    expect(statusQueries[0]).not.toContain('created_by')
+    expect(statusQueries[0]).toContain('platform')
+    expect(statusQueries[0]).toContain('summary')
+    expect(statusQueries[0]).toContain('created_at')
+    expect(statusQueries[0]).toContain('updated_at')
+
+    // Exact response shape preserved for configured + unconfigured platforms.
+    expect(body).toEqual({
+      app_id: APP_ID,
+      platforms: [
+        { platform: 'ios', configured: false },
+        {
+          platform: 'android',
+          configured: true,
+          created_at: db.rows[0]!.created_at,
+          updated_at: db.rows[0]!.updated_at,
+          summary: db.rows[0]!.summary,
+        },
+      ],
+    })
+  })
+
+  it('status route returns 503 database_unavailable when summary query fails', async () => {
+    const hono = app()
+    db.failNextSummary = true
+    const res = await hono.request(`/build/credentials?app_id=${APP_ID}`, {}, ENV)
+    expect(res.status).toBe(503)
   })
 })
