@@ -599,7 +599,11 @@ async function loadPage() {
 
   displayStore.NavTitle = t('bundle')
   const manifest = loadManifest(requestId)
-  const summary = await getVersion().catch(() => undefined)
+  const summary = await getVersion().catch((error) => {
+    if (requestId === pageLoadRequestId.value)
+      console.error('Failed to load bundle summary', error)
+    return undefined
+  })
   if (requestId !== pageLoadRequestId.value)
     return
   if (summary) {

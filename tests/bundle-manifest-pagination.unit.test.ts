@@ -169,6 +169,7 @@ describe('bundle manifest viewer client-side pagination', () => {
     document.body.innerHTML = ''
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('shows only the first page until the last batch, then enables global controls without remounting', async () => {
@@ -281,13 +282,15 @@ describe('bundle manifest viewer client-side pagination', () => {
   })
 
   it('retries a failed summary from scratch and ignores the earlier manifest response', async () => {
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failure = new Error('dropped connection')
     const stale = Promise.withResolvers<void>()
     let summaries = 0
     const offsets: number[] = []
     mocks.from.mockImplementation((table: string) => createQueryChain(async (_, range) => {
       if (table === 'app_versions') {
         if (++summaries === 1)
-          return { data: null, error: new Error('dropped connection') }
+          return { data: null, error: failure }
         return { data: { id: 10, name: '2.4.0' }, error: null }
       }
       offsets.push(range![0])
@@ -301,6 +304,7 @@ describe('bundle manifest viewer client-side pagination', () => {
     await settle()
     expect(getRowFileNames()).toEqual([])
     expect(document.querySelector('[data-test="manifest-load-error"]')).not.toBeNull()
+    expect(logError).toHaveBeenCalledWith('Failed to load bundle summary', failure)
     document.querySelector<HTMLButtonElement>('[data-test="manifest-load-retry"]')!.click()
     await settle()
     expect(getRowFileNames()).toEqual(['fresh-0001.js'])
@@ -388,13 +392,17 @@ describe('bundle manifest viewer client-side pagination', () => {
     expect(document.querySelector('nav')?.textContent).toContain('1001')
   })
 
-  it('stops stale batches and ignores a delayed summary after switching bundles', async () => {
+  it.each([false, true])('stops stale batches and ignores a delayed summary after switching bundles (failed: %s)', async (failed) => {
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
     const stale = Promise.withResolvers<void>()
     const offsets: number[] = []
     mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
       if (table === 'app_versions') {
-        if (filters.id === 10)
+        if (filters.id === 10) {
           await stale.promise
+          if (failed)
+            return { data: null, error: new Error('stale summary') }
+        }
         return { data: { id: filters.id, name: '2.4.0' }, error: null }
       }
       if (filters.app_version_id === 11)
@@ -413,6 +421,7 @@ describe('bundle manifest viewer client-side pagination', () => {
     await settle()
     expect(offsets).toEqual([0, 1000])
     expect(mocks.setBundleName.mock.calls).toEqual([['11', '2.4.0']])
+    expect(logError).not.toHaveBeenCalled()
     expect(getRowFileNames()).toEqual(['other-0001.js'])
   })
 
