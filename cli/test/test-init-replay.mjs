@@ -295,6 +295,52 @@ assert.deepEqual(
   'decoded SVG wraps double-width CJK characters crossing the right margin at 10x3',
 )
 
+const leadingZeroWidthFrame = await renderRedactedTerminalFrame('\u200B1234567890\nnext\nthird', 10, 3)
+assert.deepEqual(
+  await getDecodedSvgRows(leadingZeroWidthFrame),
+  [
+    '0         ',
+    'next      ',
+    'third     ',
+  ],
+  'decoded SVG advances a leading zero-width mark as a standalone cell matching xterm at 10x3',
+)
+
+const leadingZeroWidthFullFrame = await renderRedactedTerminalFrame('\u200B1234567890\nnext\nthird', 10, 4)
+assert.deepEqual(
+  await getDecodedSvgRows(leadingZeroWidthFullFrame),
+  [
+    '123456789',
+    '0         ',
+    'next      ',
+    'third     ',
+  ],
+  'decoded SVG omits standalone leading width-0 cell output while consuming its column at 10x4',
+)
+
+const multipleLeadingZeroWidthFrame = await renderRedactedTerminalFrame('\u200B\u200B1234567890\nnext\nthird', 10, 3)
+assert.deepEqual(
+  await getDecodedSvgRows(multipleLeadingZeroWidthFrame),
+  [
+    '90        ',
+    'next      ',
+    'third     ',
+  ],
+  'decoded SVG advances consecutive leading zero-width marks until a base character appears',
+)
+
+const wrapBoundaryCombiningFrame = await renderRedactedTerminalFrame('1234567890\u0301x\nnext\nthird', 10, 4)
+assert.deepEqual(
+  await getDecodedSvgRows(wrapBoundaryCombiningFrame),
+  [
+    '1234567890\u0301',
+    'x         ',
+    'next      ',
+    'third     ',
+  ],
+  'decoded SVG keeps a combining mark attached to the last cell before wrapping',
+)
+
 const fractionalColsFrame = await renderRedactedTerminalFrame('abcdef', 0.5, 3)
 assert.equal(fractionalColsFrame.text, 'abcdef', 'fractional cols terminates cleanly and preserves text')
 assert.deepEqual(

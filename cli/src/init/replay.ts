@@ -511,24 +511,38 @@ function pushWrappedLine(target: VisualRow[], line: string, cols: number) {
 
   let currentText = ''
   let currentWidth = 0
+  let hasBaseCell = false
   for (const ch of line) {
     const normalized = ch === '\t' ? ' ' : ch
     const width = xtermUnicode6Wcwidth(normalized.codePointAt(0)!)
     if (width === 0) {
-      currentText += normalized
+      if (hasBaseCell) {
+        currentText += normalized
+        continue
+      }
+      // Without a preceding base cell, xterm writes a standalone width-0 cell
+      // and advances one column; SerializeAddon omits width-0 cells.
+      if (currentWidth > cols) {
+        target.push({ text: currentText, width: cols })
+        currentText = ''
+        currentWidth = 0
+      }
+      currentWidth += 1
       continue
     }
     if (currentWidth > 0 && currentWidth + width > cols) {
-      target.push({ text: currentText, width: currentWidth })
+      target.push({ text: currentText, width: Math.min(currentWidth, cols) })
       currentText = normalized
       currentWidth = width
+      hasBaseCell = true
       continue
     }
     currentText += normalized
     currentWidth += width
+    hasBaseCell = true
   }
 
-  target.push({ text: currentText, width: currentWidth })
+  target.push({ text: currentText, width: Math.min(currentWidth, cols) })
 }
 
 function formatTerminalHtml(text: string, cols: number, rows: number) {
@@ -549,7 +563,7 @@ function formatTerminalHtml(text: string, cols: number, rows: number) {
   const parts: string[] = [TERMINAL_HTML_PREFIX]
 
   for (const row of visibleRows) {
-    if (row.text.length === 0) {
+    if (row.width === 0) {
       parts.push(blankRowHtml)
       continue
     }
