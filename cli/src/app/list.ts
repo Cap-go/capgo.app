@@ -5,7 +5,7 @@ import { intro, log, outro } from '@clack/prompts'
 import { Table } from '@sauber/table'
 import { trackEvent } from '../analytics/track'
 import { checkAlerts } from '../api/update'
-import { createCapgoClient, fetchOrganizations, findSavedKey, formatError, getHumanDate, invokeCapgoCliApi, resolveUserIdFromApiKey } from '../utils'
+import { createCapgoClient, fetchOrganizations, findSavedKey, formatError, getHumanDate, invokeCapgoCliApi, isCapgoCloudApiHost, resolveUserIdFromApiKey } from '../utils'
 
 interface AppListOptions extends OptionsBase {
   filterByOrgId?: string
@@ -82,11 +82,12 @@ function displayApps(data: AppRow[], options: AppListOptions, orgNames: Map<stri
 export async function getActiveApps(
   apikey: string,
   silent: boolean,
-  options: { apiHost?: string, filterByOrgId?: string },
+  options: { apiHost: string, filterByOrgId?: string },
 ) {
   const all: AppRow[] = []
   let page = 0
-  let limit: number | undefined = APP_LIST_LIMIT
+  // Self-hosted PostgREST can cap the returned rows without adjusting the page offset.
+  let limit = isCapgoCloudApiHost(options.apiHost) ? APP_LIST_LIMIT : undefined
   while (true) {
     const { data, error } = await invokeCapgoCliApi<AppRow[]>(
       getAppListPath(page, options.filterByOrgId, limit),
@@ -105,7 +106,7 @@ export async function getActiveApps(
     }
 
     all.push(...data)
-    // Older servers ignore limit. Only the first page can safely switch strides.
+    // A server ignoring limit returns 50. Only page zero can safely change page size.
     if (page === 0 && data.length === LEGACY_APP_LIST_LIMIT)
       limit = undefined
     if (data.length < (limit ?? LEGACY_APP_LIST_LIMIT))
@@ -146,7 +147,7 @@ export async function listAppInternal(options: AppListOptions, silent = false) {
 
   // TODO(cli-http): previously scoped via get_orgs_v6; GET app already scopes to key orgs server-side
   const allApps = await getActiveApps(options.apikey!, silent || Boolean(outputText), {
-    apiHost: options.apiHost,
+    apiHost: client.apiHost,
     filterByOrgId: options.filterByOrgId,
   })
 
