@@ -37,9 +37,10 @@ const EXISTENCE_CHECK_MAX_RETRY_AFTER_DELAY_MS = 30_000
 
 /**
  * Files up to this size are sent inside the TUS create request (one request, not two).
- * Bigger ones keep POST then PATCH: a create that drops midway leaves no URL to resume.
+ * Almost every file of a web build is smaller. Bigger ones keep POST then PATCH: when a create
+ * drops or its reply is lost, there is no URL to resume from and the whole file is sent again.
  */
-const SINGLE_REQUEST_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+const SINGLE_REQUEST_UPLOAD_MAX_BYTES = 256 * 1024
 
 function isRetryableExistenceCheckHttpStatus(status: number): boolean {
   return RETRYABLE_EXISTENCE_CHECK_HTTP_STATUSES.has(status)

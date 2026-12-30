@@ -14,6 +14,7 @@ import { uploadPartial } from '../../src/bundle/partial'
 import { runWithUploadReporter } from '../../src/bundle/reporter'
 
 const MB = 1024 * 1024
+const SINGLE_REQUEST_MAX = 256 * 1024
 const RECEIPT = 'X-Capgo-Manifest-Size-Receipt'
 
 interface SeenRequest {
@@ -144,14 +145,14 @@ function methods(state: TusState, file = 'f0.js') {
 }
 
 describe('single-request delta upload', () => {
-  it('sends files up to 5 MB in the create request and bigger ones as POST then PATCH', async () => {
+  it('sends files up to 256 KB in the create request and bigger ones as POST then PATCH', async () => {
     await withTusServer(() => {}, async (url, state) => {
-      const upload = await uploadFiles(url, [0, 1, 5 * MB, 5 * MB + 1])
+      const upload = await uploadFiles(url, [0, 1, SINGLE_REQUEST_MAX, SINGLE_REQUEST_MAX + 1])
       expectAllStored(state, upload)
       expect(methods(state, 'f0.js')).toEqual(['POST 0'])
       expect(methods(state, 'f1.js')).toEqual(['POST 1'])
-      expect(methods(state, 'f2.js')).toEqual([`POST ${5 * MB}`])
-      expect(methods(state, 'f3.js')).toEqual(['POST 0', `PATCH ${5 * MB + 1}`])
+      expect(methods(state, 'f2.js')).toEqual([`POST ${SINGLE_REQUEST_MAX}`])
+      expect(methods(state, 'f3.js')).toEqual(['POST 0', `PATCH ${SINGLE_REQUEST_MAX + 1}`])
       const create = state.requests.find(request => request.file === 'f1.js')!
       expect(create.headers).toMatchObject({
         'x-capgo-upload-token': 'token-1',
