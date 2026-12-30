@@ -255,6 +255,20 @@ describe('consoleQueryBillingDenial', () => {
     expect(state.pgQueries).toHaveLength(0)
   })
 
+  it('applies the build log paywall to both daily build time scopes', async () => {
+    state.userRows = [paidRow(), unpaidRow()]
+    state.pgRows.set('FROM public.apps', [
+      { app_id: APP_ID, owner_org: PAID_ORG_ID },
+      { app_id: UNPAID_APP_ID, owner_org: ORG_ID },
+    ])
+    const denial = (args: Record<string, string>) => consoleQueryBillingDenial(context(), rpc('get_build_time_daily_seconds', args), caller)
+    expect(await denial({ p_app_id: APP_ID })).toBeNull()
+    expect(await denial({ p_org_id: PAID_ORG_ID })).toBeNull()
+    expect((await denial({ p_app_id: UNPAID_APP_ID }))?.status).toBe(402)
+    expect((await denial({ p_org_id: ORG_ID }))?.status).toBe(402)
+    expect((await denial({}))?.status).toBe(402)
+  })
+
   it('lets a fully paid caller run gated queries without extra target lookups', async () => {
     state.userRows = [paidRow()]
     await expect(consoleQueryBillingDenial(context(), rpc('get_app_stats_refresh_state', { p_app_id: APP_ID }), caller)).resolves.toBeNull()
