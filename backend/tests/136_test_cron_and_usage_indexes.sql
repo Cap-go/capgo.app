@@ -109,6 +109,12 @@ SELECT
 FROM generate_series(1, 240) AS d
 CROSS JOIN generate_series(1, 80) AS a;
 
+-- Clear demo seed rows inside this rolled-back transaction so device_usage reflects
+-- multi-year history rather than backend/seed.sql's 60-day demo fleet (~73k rows
+-- across 5 apps, ~50% within 30 days, which makes Postgres 18 skip-scan the smaller
+-- app_id-leading index on a 30-day window). DELETE is MVCC-safe (no TRUNCATE).
+DELETE FROM public.device_usage;
+
 INSERT INTO public.device_usage (device_id, app_id, "timestamp", org_id, version_build, platform)
 SELECT
   'pgtap136-dev-' || (g % 2000),
@@ -195,22 +201,14 @@ SELECT ok(
   'selective device_usage timestamp window naturally selects idx_device_usage_timestamp_app_id_cover'
 );
 
--- Seed data puts ~50% of device_usage rows within the last 30 days, where Seq Scan
--- legitimately wins on a small unvacuumed test table. With enable_seqscan = off,
--- all device_usage indexes still compete fairly and the 30-day cron predicate must
--- prefer idx_device_usage_timestamp_app_id_cover over app_id-leading indexes.
-SET LOCAL enable_seqscan = off;
-
 SELECT ok(
   pg_temp.plan_text($q$
     SELECT DISTINCT du.app_id
     FROM public.device_usage du
     WHERE du."timestamp" >= pg_catalog.now() - INTERVAL '30 days'
   $q$) LIKE '%idx_device_usage_timestamp_app_id_cover%',
-  'process_cron_stats_jobs 30-day device_usage query prefers idx_device_usage_timestamp_app_id_cover over app_id-leading indexes'
+  'process_cron_stats_jobs 30-day device_usage query naturally selects idx_device_usage_timestamp_app_id_cover over app_id-leading indexes'
 );
-
-RESET enable_seqscan;
 
 SELECT ok(
   pg_temp.plan_text($q$
