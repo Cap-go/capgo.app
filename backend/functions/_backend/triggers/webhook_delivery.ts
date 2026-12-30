@@ -198,7 +198,7 @@ function buildPostHttpPlan(
   }
 
   return {
-    outcome: { kind: 'disable', webhookId: deliveryData.webhook_id },
+    outcome: result.leaseSkipped ? { kind: 'not_dispatched' } : { kind: 'disable', webhookId: deliveryData.webhook_id },
     staleMessage: 'Webhook delivery attempt superseded before terminal failure, skipping',
     appliedMessage: 'Webhook delivery permanently failed',
     extraFields: { attemptCount, maxAttempts },
@@ -215,7 +215,7 @@ async function sendTerminalFailureNotification(
 ): Promise<void> {
   // Send failure notification via Bento (webhook already fetched above).
   // Keep notification best-effort so a Bento blip never triggers a retry
-  // after the terminal delivery failure and webhook disable already committed.
+  // after the terminal delivery failure has committed.
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c, true)

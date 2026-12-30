@@ -572,7 +572,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID, 1, expect.any(String)])
   })
 
-  it('skips outbound HTTP when a delayed commit leaves too little lease time', async () => {
+  it.each([1, 5])('skips outbound HTTP without disabling the endpoint after a delayed commit on attempt %i', async (attempt) => {
+    state.incrementedAttemptCount = attempt
     const fetchMock = stubOutboundFetch(200)
     const start = Date.now()
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => state.closeClientNowCalls.length ? start + 12_000 : start)
@@ -580,7 +581,13 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
       const response = await postDelivery()
       expect(response.status).toBe(200)
       expect(fetchMock.mock.calls.filter(([input]) => String(input) === WEBHOOK_URL)).toHaveLength(0)
-      expect(state.queries.some(q => q.text.includes('pgmq.send('))).toBe(true)
+      expect(state.queries.some(q => q.text.includes('pgmq.send('))).toBe(attempt < 5)
+      expect(state.queries.some(q => q.text.includes('SET enabled = false'))).toBe(false)
+      if (attempt === 5) {
+        const final = state.queries.find(q => q.text.includes('RETURNING id, next_retry_at'))
+        expect(final?.values).toMatchObject(['failed', null, expect.stringContaining('lease time'), expect.any(String), null, null, DELIVERY_ID, 5, expect.any(String)])
+        expect(state.mockSendNotifOrg).toHaveBeenCalledTimes(1)
+      }
     }
     finally {
       clock.mockRestore()

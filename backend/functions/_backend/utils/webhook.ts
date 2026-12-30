@@ -493,7 +493,7 @@ export async function deliverWebhook(
   deliveryVersion: WebhookDeliveryVersion = 'legacy',
   mcpSubscriptionId?: string,
   leaseDeadline?: string,
-): Promise<{ success: boolean, status?: number, body?: string, duration?: number, retryAfter?: string | null }> {
+): Promise<{ success: boolean, status?: number, body?: string, duration?: number, retryAfter?: string | null, leaseSkipped?: true }> {
   const startTime = Date.now()
   const urlInfo = getWebhookLogUrlMetadata(url)
 
@@ -551,7 +551,7 @@ export async function deliverWebhook(
     // Commit, DNS and signing can consume the lease even after lock acquisition.
     // Leave five seconds for reconnecting and persisting the result.
     if (leaseDeadline !== undefined && !(Date.parse(leaseDeadline) - Date.now() >= WEBHOOK_DELIVERY_TIMEOUT_MS + 5000))
-      return { success: false, body: 'Insufficient webhook lease time before dispatch', duration: Date.now() - startTime }
+      return { success: false, leaseSkipped: true, body: 'Insufficient webhook lease time before dispatch', duration: Date.now() - startTime }
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), WEBHOOK_DELIVERY_TIMEOUT_MS)
@@ -846,6 +846,7 @@ export async function prepareWebhookDeliveryAttempt(
 
 export type WebhookDeliveryPostHttpOutcome
   = | { kind: 'success' }
+    | { kind: 'not_dispatched' }
     | {
         kind: 'retry'
         retryDelaySeconds: number
@@ -1018,12 +1019,14 @@ export async function completeWebhookDelivery(
     durationMs,
   }
 
-  if (outcome.kind === 'success') {
+  if (outcome.kind === 'success' || outcome.kind === 'not_dispatched') {
     try {
       const applied = await withPostHttpAdminPgRetry(c, async (pg, isRetry) => {
         const finalized = await finalizeWebhookDelivery.run(pg, {
           ...baseParams,
-          status: 'success',
+          status: outcome.kind === 'success' ? 'success' : 'failed',
+          // No HTTP duration. Untagged legacy retries must not reopen this failure.
+          durationMs: outcome.kind === 'success' ? durationMs : null,
           retryDelaySeconds: null,
         })
         return Boolean(finalized?.applied || (isRetry && finalized?.already_committed))
