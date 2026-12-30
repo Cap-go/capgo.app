@@ -110,7 +110,7 @@ export declare namespace approveMcpOauthRequest {
 export const checkDomainSso = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.check_domain_sso(p_domain => :domain)\n",
   params: ["domain"],
-  cardinality: "many",
+  cardinality: "maybeOne",
   readOnly: true,
   text: "SELECT *\nFROM public.check_domain_sso(p_domain => $1)",
   order: ["domain"],
@@ -122,7 +122,7 @@ export const checkDomainSso = /*#__PURE__*/ reylo.definePostgresQuery({
   outer: {},
   source: "backend/functions/_backend/private/auth_queries/sso/check_domain_sso.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkDomainSso.Params, checkDomainSso.Row, "many", "postgres", checkDomainSso.QueryError> & QueryColumns<checkDomainSso.Row> & {
+}) as Query<checkDomainSso.Params, checkDomainSso.Row, "maybeOne", "postgres", checkDomainSso.QueryError> & QueryColumns<checkDomainSso.Row> & {
   readonly source: string;
   readonly "~standard": checkDomainSso.StandardQuery;
 };
@@ -239,6 +239,7 @@ export const checkRbacPermissionNoPasswordPolicy = /*#__PURE__*/ reylo.definePos
   sql: "SELECT public.rbac_check_permission_no_password_policy(\n  p_permission_key => :permissionKey,\n  p_org_id => :orgId\n) AS allowed\n",
   params: ["permissionKey","orgId"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.rbac_check_permission_no_password_policy(\n  p_permission_key => $1,\n  p_org_id => $2\n) AS allowed",
   order: ["permissionKey","orgId"],
   marks: [[78,80],[96,98]],
@@ -969,6 +970,7 @@ export const findCanonicalAuthUserIdByEmail = /*#__PURE__*/ reylo.definePostgres
   sql: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower(:email)\n  AND au.id <> :excludedUserId\n  AND au.email_confirmed_at IS NOT NULL\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY(:trustedProviders::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1\n",
   params: ["email","excludedUserId","trustedProviders"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT au.id\nFROM auth_cf.users au\nLEFT JOIN public.users pu\n  ON pu.id = au.id\nWHERE lower(au.email) = lower($1)\n  AND au.id <> $2\n  AND au.email_confirmed_at IS NOT NULL\nORDER BY\n  CASE WHEN pu.id IS NOT NULL THEN 0 ELSE 1 END,\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM auth_cf.identities ai\n    WHERE ai.user_id = au.id\n      AND ai.provider = ANY($3::text[])\n  ) THEN 0 ELSE 1 END,\n  au.created_at ASC,\n  au.id ASC\nLIMIT 1",
   order: ["email","excludedUserId","trustedProviders"],
   marks: [[110,112],[129,131],[352,354]],
@@ -1296,7 +1298,7 @@ export declare namespace getPasswordPolicyHash {
 export const getSsoEnforcementByDomain = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.get_sso_enforcement_by_domain(p_domain => :domain)\n",
   params: ["domain"],
-  cardinality: "many",
+  cardinality: "maybeOne",
   readOnly: true,
   text: "SELECT *\nFROM public.get_sso_enforcement_by_domain(p_domain => $1)",
   order: ["domain"],
@@ -1308,7 +1310,7 @@ export const getSsoEnforcementByDomain = /*#__PURE__*/ reylo.definePostgresQuery
   outer: {},
   source: "backend/functions/_backend/private/auth_queries/sso/get_sso_enforcement_by_domain.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getSsoEnforcementByDomain.Params, getSsoEnforcementByDomain.Row, "many", "postgres", getSsoEnforcementByDomain.QueryError> & QueryColumns<getSsoEnforcementByDomain.Row> & {
+}) as Query<getSsoEnforcementByDomain.Params, getSsoEnforcementByDomain.Row, "maybeOne", "postgres", getSsoEnforcementByDomain.QueryError> & QueryColumns<getSsoEnforcementByDomain.Row> & {
   readonly source: string;
   readonly "~standard": getSsoEnforcementByDomain.StandardQuery;
 };
@@ -2041,6 +2043,7 @@ export const listLinkedSsoProvidersForOrg = /*#__PURE__*/ reylo.definePostgresQu
   sql: "SELECT p.id AS provider_id,\n       p.domain,\n       p.status,\n       p.org_id AS owner_org_id,\n       o.name AS owner_org_name,\n       l.role_mapping,\n       l.created_at\nFROM public.sso_provider_org_links l\nJOIN public.sso_providers p ON p.id = l.sso_provider_id\nJOIN public.orgs o ON o.id = p.org_id\nWHERE l.org_id = :orgId\nORDER BY p.domain\n",
   params: ["orgId"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT p.id AS provider_id,\n       p.domain,\n       p.status,\n       p.org_id AS owner_org_id,\n       o.name AS owner_org_name,\n       l.role_mapping,\n       l.created_at\nFROM public.sso_provider_org_links l\nJOIN public.sso_providers p ON p.id = l.sso_provider_id\nJOIN public.orgs o ON o.id = p.org_id\nWHERE l.org_id = $1\nORDER BY p.domain",
   order: ["orgId"],
   marks: [[319,321]],
@@ -2241,6 +2244,7 @@ export const listSharedSsoProviderLinks = /*#__PURE__*/ reylo.definePostgresQuer
   sql: "SELECT l.sso_provider_id AS provider_id,\n       l.org_id,\n       o.name AS org_name,\n       l.role_mapping IS NOT NULL AS has_role_mapping,\n       l.created_at\nFROM public.sso_provider_org_links l\nJOIN public.sso_providers p ON p.id = l.sso_provider_id\nJOIN public.orgs o ON o.id = l.org_id\nWHERE p.org_id = :orgId\nORDER BY o.name\n",
   params: ["orgId"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT l.sso_provider_id AS provider_id,\n       l.org_id,\n       o.name AS org_name,\n       l.role_mapping IS NOT NULL AS has_role_mapping,\n       l.created_at\nFROM public.sso_provider_org_links l\nJOIN public.sso_providers p ON p.id = l.sso_provider_id\nJOIN public.orgs o ON o.id = l.org_id\nWHERE p.org_id = $1\nORDER BY o.name",
   order: ["orgId"],
   marks: [[308,310]],

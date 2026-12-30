@@ -153,6 +153,7 @@ export const usersRef = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, email, first_name, last_name, image_url, country, created_at, updated_at, enable_notifications,\n  opt_for_newsletters, email_preferences, ban_time, created_via_invite, format_locale, discord_username, github_username,\n  github_id\nFROM public.users\n",
   params: [],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id, email, first_name, last_name, image_url, country, created_at, updated_at, enable_notifications,\n  opt_for_newsletters, email_preferences, ban_time, created_via_invite, format_locale, discord_username, github_username,\n  github_id\nFROM public.users",
   order: [],
   marks: [],

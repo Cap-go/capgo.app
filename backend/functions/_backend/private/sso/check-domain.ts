@@ -44,7 +44,7 @@ async function checkDomainRateLimit(c: Context): Promise<boolean> {
 }
 
 // supabase-js style result, so both lookups can run concurrently and report their own error.
-async function callDomainSsoAsAnon(c: Context, domain: string): Promise<{ data: checkDomainSso.Row[] | null, error: Error | null }> {
+async function callDomainSsoAsAnon(c: Context, domain: string): Promise<{ data: checkDomainSso.Row | null, error: Error | null }> {
   return querySsoRpcWithRetry(c, { kind: 'anon' }, client => checkDomainSso.run(client, { domain }), 'check_domain')
 }
 
@@ -108,8 +108,8 @@ app.post('/', async (c) => {
       return quickError(500, 'query_error', 'Failed to check domain', {}, queryCause)
     }
 
-    const enforcementRow = enforcementData?.[0]
-    const legacyRow = legacyData?.[0]
+    const enforcementRow = enforcementData
+    const legacyRow = legacyData
 
     if (!enforcementRow && !legacyRow) {
       cloudlog({ requestId, context: 'check_domain - no SSO provider found', domain })
