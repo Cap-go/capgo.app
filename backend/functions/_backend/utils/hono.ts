@@ -174,7 +174,14 @@ export function getAllowedCorsOrigin(origin: string, c: Context) {
 }
 
 export const useCors = cors({
-  origin: getAllowedCorsOrigin,
+  origin: (origin, c) => {
+    const allowed = getAllowedCorsOrigin(origin, c)
+    // Browsers keep a preflight answer only 5 s by default. 2 h is Chromium's maximum.
+    // Not cors({ maxAge }): that would also mark the answers of refused origins.
+    if (allowed && c.req.method === 'OPTIONS')
+      c.res.headers.set('Access-Control-Max-Age', '7200')
+    return allowed
+  },
   // x-image-* ride on the console image upload. A preflight that omits them
   // makes the browser drop the POST before it reaches storage.
   allowHeaders: [
