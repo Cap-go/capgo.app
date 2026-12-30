@@ -4,6 +4,7 @@ import type { PgClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
+import { deletePgmqQueueMessages } from '../triggers/queries.generated.ts'
 import { getOrSetBoundedCache } from './bounded_cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, closeClientNow, getPgClient, withPgTransaction } from './pg.ts'
@@ -733,7 +734,7 @@ export async function prepareWebhookDeliveryAttempt(
       const retried = await incrementWebhookDeliveryAttemptCount.run(pg, {
         deliveryId,
         claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS,
-        allowLegacyFailedRetry: false,
+        allowLegacyFailedRetry,
       })
       if (retried)
         return readyAttempt(retried.attempt_count)
@@ -1324,11 +1325,25 @@ export async function queueWebhookDeliveryWithDelay(
 ): Promise<void> {
   const message = buildWebhookDeliveryQueueMessage(deliveryId, webhookId, url, payload, metadata)
 
-  await withAdminPg(c, pg => withPgTransaction(pg, tx => queueWebhookDeliveryWithDelayQuery.run(tx, {
-    queueName: 'webhook_delivery',
-    message: message as unknown as JsonInput,
-    delaySeconds,
-  })))
+  const queueName = 'webhook_delivery'
+  const sourceId = Number(c.req.header('x-capgo-queue-msg-id'))
+  const fromQueue = c.req.header('x-capgo-queue-name') === queueName
+  await withAdminPg(c, pg => withPgTransaction(pg, async (tx) => {
+    // Replace the source message atomically. A replay after a lost commit
+    // acknowledgement finds no source row and cannot enqueue a second copy.
+    if (fromQueue && metadata?.rescheduled) {
+      if (!Number.isSafeInteger(sourceId) || sourceId <= 0)
+        throw new Error('Invalid webhook queue message ID')
+      const removed = await deletePgmqQueueMessages.run(tx, { queueName, msgIds: [sourceId] })
+      if (!removed.length)
+        return
+    }
+    await queueWebhookDeliveryWithDelayQuery.run(tx, {
+      queueName,
+      message: message as unknown as JsonInput,
+      delaySeconds,
+    })
+  }))
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Queued webhook delivery with delay',

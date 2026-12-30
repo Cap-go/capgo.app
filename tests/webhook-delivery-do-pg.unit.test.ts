@@ -18,6 +18,7 @@ interface RecordedQuery {
 }
 
 const state = vi.hoisted(() => ({
+  sourceDeleted: false,
   nextConnId: 1,
   openConns: new Set<number>(),
   events: [] as string[],
@@ -112,6 +113,8 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
         && responseStatus !== 410
         && webhookEnabled
       )
+      if (isClaimableStatus && status === 'failed' && !isDue && state.currentAttemptCount < effectiveMax)
+        state.deliveryRow = { ...row, status: 'pending' }
       if (!isClaimableStatus || state.currentAttemptCount >= effectiveMax || !isDue)
         return Promise.resolve({ rows: [] })
       const claimLeaseSeconds = typeof values?.[0] === 'number' ? values[0] : 30
@@ -264,6 +267,12 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
   if (text.includes('UPDATE public.webhooks') && text.includes('SET enabled = false')) {
     return Promise.resolve({ rows: [] })
   }
+  if (text.includes('pgmq.delete(')) {
+    expect(inTransaction).toBe(true)
+    const rows = state.sourceDeleted ? [] : [{ delete: 42 }]
+    state.sourceDeleted = true
+    return Promise.resolve({ rows })
+  }
   if (text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)')) {
     if (state.failDelayedQueueSendError) {
       const err = state.failDelayedQueueSendError
@@ -351,6 +360,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
     const txRecord = { connId: conn.id, committed: false }
     state.transactions.push(txRecord)
     state.events.push(`tx:begin:${conn.id}`)
+    const deletedSnapshot = state.sourceDeleted
     const deliverySnapshot = state.deliveryRow ? { ...state.deliveryRow } : null
     const tx = mockPgClient((text, values) => runMockQuery(conn.id, true, text, values))
     try {
@@ -369,6 +379,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
     }
     catch (error) {
       if (!txRecord.committed) {
+        state.sourceDeleted = deletedSnapshot
         state.deliveryRow = deliverySnapshot
         if (state.failRollbackOnce) {
           state.failRollbackOnce = false
@@ -443,10 +454,10 @@ function stubOutboundFetch(status: number, body: BodyInit = 'ok') {
   return fetchMock
 }
 
-function postDelivery(overrides: { for_attempt?: number, rescheduled?: boolean } = {}) {
+function postDelivery(overrides: { for_attempt?: number, rescheduled?: boolean } = {}, queueHeaders: Record<string, string> = {}) {
   return app.request(new Request('http://local/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...queueHeaders },
     body: JSON.stringify({
       delivery_id: DELIVERY_ID,
       webhook_id: WEBHOOK_ID,
@@ -460,6 +471,7 @@ function postDelivery(overrides: { for_attempt?: number, rescheduled?: boolean }
 describe('webhook_delivery DO PG connection consolidation & socket hygiene', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    state.sourceDeleted = false
     state.nextConnId = 1
     state.openConns.clear()
     state.events.length = 0
@@ -1241,12 +1253,30 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(webhookCallsOnDueRetry).toHaveLength(1)
   })
 
-  it('preserves a legacy old-worker immediate fallback row during rollout by rescheduling ONCE for the remaining backoff, then succeeds when due', async () => {
-    const fetchMock = stubOutboundFetch(200, 'ok')
+  it('atomically replaces a queue message once even when the reschedule commit acknowledgement is lost', async () => {
     state.enforceStatefulAttemptClaim = true
     state.currentAttemptCount = 1
     state.deliveryRow = defaultContextRow({
       status: 'pending',
+      attempt_count: 1,
+      completed_at: new Date().toISOString(),
+      next_retry_at: new Date(Date.now() + 180_000).toISOString(),
+    })
+    const headers = { 'x-capgo-queue-name': 'webhook_delivery', 'x-capgo-queue-msg-id': '42' }
+    state.failCommitAfterApplyingOnceError = new Error('Connection terminated')
+    expect((await postDelivery({}, headers)).status).toBe(500)
+    expect((await postDelivery({}, headers)).status).toBe(200)
+    expect(state.queries.filter(q => q.text.includes('pgmq.delete('))).toHaveLength(2)
+    expect(state.queries.filter(q => q.text.includes('pgmq.send('))).toHaveLength(1)
+    expect(state.currentAttemptCount).toBe(1)
+  })
+
+  it.each(['pending', 'failed'])('preserves a legacy %s fallback during backoff and succeeds when due', async (status) => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 1
+    state.deliveryRow = defaultContextRow({
+      status,
       attempt_count: 1,
       max_attempts: 5,
       completed_at: new Date(Date.now() - 5_000).toISOString(),
