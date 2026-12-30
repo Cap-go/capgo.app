@@ -561,6 +561,46 @@ describe('bento response acceptance and configuration', () => {
       expect(fetchMock.mock.calls[1]![1]?.signal).toBe(controller.signal)
     })
 
+    it('aborts a stalled lookup after the 10-second default timeout without trying the fallback', async () => {
+      vi.useFakeTimers()
+      try {
+        let capturedSignal: AbortSignal | null | undefined
+        fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+          capturedSignal = init?.signal
+          init?.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+          })
+        }))
+
+        const lookupPromise = getBentoSubscriberEmailByUuid(createContext(), visitorUuid)
+        await vi.advanceTimersByTimeAsync(10_000)
+
+        await expect(lookupPromise).resolves.toBeUndefined()
+        expect(capturedSignal?.aborted).toBe(true)
+        expect(fetchMock).toHaveBeenCalledOnce()
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('preserves abort errors when reading a stalled response body instead of logging invalid JSON', async () => {
+      const abortError = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+      const response = {
+        ok: true,
+        status: 200,
+        json: () => Promise.reject(abortError),
+      } as unknown as Response
+      fetchMock.mockResolvedValueOnce(response)
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBeUndefined()
+      expect(cloudlogErrMock).toHaveBeenCalledWith({
+        requestId: 'request-id',
+        message: 'getBentoSubscriberEmailByUuid error',
+        error: abortError,
+      })
+    })
+
     it('returns null without fetching for an invalid uuid', async () => {
       await expect(getBentoSubscriberEmailByUuid(createContext(), 'not-a-uuid')).resolves.toBeNull()
       expect(fetchMock).not.toHaveBeenCalled()

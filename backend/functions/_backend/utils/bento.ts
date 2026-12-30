@@ -73,7 +73,11 @@ function parseRetryAfterSeconds(header: string | null): number | null {
   return deltaSeconds > 0 ? deltaSeconds : 0
 }
 
-async function readBentoJson(response: Response) {
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')
+}
+
+async function readBentoJson(response: Response, signal?: AbortSignal) {
   if (!response.ok) {
     try {
       await response.body?.cancel()
@@ -90,7 +94,9 @@ async function readBentoJson(response: Response) {
   try {
     return await response.json()
   }
-  catch {
+  catch (error) {
+    if (signal?.aborted || isAbortError(error))
+      throw error
     throw new Error(`Bento API returned invalid JSON: ${response.status}`)
   }
 }
@@ -107,7 +113,7 @@ async function bentoFetch(c: Context, path: string, siteUuid: string, body: any,
     signal,
   })
 
-  return await readBentoJson(response)
+  return await readBentoJson(response, signal)
 }
 
 export async function bentoGet(c: Context, path: string, siteUuid: string, query: Record<string, string>, signal?: AbortSignal) {
@@ -131,7 +137,7 @@ export async function bentoGet(c: Context, path: string, siteUuid: string, query
     return null
   }
 
-  return await readBentoJson(response)
+  return await readBentoJson(response, signal)
 }
 
 export function parseBentoSubscriberEmail(result: unknown): string | null {
