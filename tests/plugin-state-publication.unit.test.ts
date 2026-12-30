@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { pluginStateImmutableKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { collectPluginStateGarbage, createPluginStateSyncStore } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
+import { collectPluginStateGarbage, createPluginStateSyncStore, pluginStateCleanupListLimit } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
 
 const KEY = 'ps1:v:com.test.publication:1.0.0'
@@ -216,5 +216,92 @@ describe('plugin immutable state garbage collection', () => {
     })
     expect(progress).toEqual({ cursor: null, complete: false, deleted: 0 })
     expect(provider.namespace.delete).not.toHaveBeenCalled()
+  })
+
+  it.concurrent('deduplicates R2 pointer reads across expired immutable keys sharing a logical key', async () => {
+    const provider = publicationProviders()
+    const now = Date.now() + 2 * 24 * 60 * 60 * 1000
+    const logicalKeys = Array.from({ length: 5 }, (_, index) => `ps1:v:com.test.gc-dedup:1.0.${index}`)
+    for (const logicalKey of logicalKeys) {
+      for (let gen = 1; gen <= 10; gen++)
+        await createPluginStateSyncStore(provider.namespace, provider.pointers, String(gen)).putJson(logicalKey, { id: gen })
+    }
+    provider.pointers.get.mockClear()
+    provider.namespace.delete.mockClear()
+
+    const budget = { remaining: 800 }
+    const progress = await collectPluginStateGarbage(provider.namespace, provider.pointers, {
+      budget,
+      cursor: null,
+      deadline: Date.now() + 5000,
+      now,
+    })
+
+    expect(progress).toEqual({ cursor: null, complete: true, deleted: 45 })
+    expect(provider.pointers.get).toHaveBeenCalledTimes(5)
+    expect(provider.namespace.delete).toHaveBeenCalledTimes(45)
+    // 1 KV list + 5 R2 gets + 45 KV deletes = 51 ops (saves 45 redundant R2 GETs)
+    expect(budget.remaining).toBe(800 - 1 - 5 - 45)
+    for (const logicalKey of logicalKeys)
+      expect(provider.publishedValue(logicalKey)).toEqual({ id: 10 })
+  })
+
+  it.concurrent('deduplicates missing-pointer reads without deleting any immutable keys', async () => {
+    const provider = publicationProviders()
+    const logicalKey = 'ps1:v:com.test.gc-missing:1.0.0'
+    for (let gen = 1; gen <= 6; gen++) {
+      const immKey = await pluginStateImmutableKey(logicalKey, String(gen))
+      provider.values.set(immKey, {
+        body: JSON.stringify({ id: gen }),
+        metadata: { logical_key: logicalKey, generation: String(gen), written_at: 1000 },
+      })
+    }
+    const budget = { remaining: 800 }
+    const progress = await collectPluginStateGarbage(provider.namespace, provider.pointers, {
+      budget,
+      cursor: null,
+      deadline: Date.now() + 5000,
+      now: Date.now() + 2 * 24 * 60 * 60 * 1000,
+    })
+    expect(progress).toEqual({ cursor: null, complete: true, deleted: 0 })
+    expect(provider.pointers.get).toHaveBeenCalledTimes(1)
+    expect(provider.namespace.delete).not.toHaveBeenCalled()
+    expect(budget.remaining).toBe(800 - 1 - 1)
+  })
+
+  it.concurrent('propagates transient R2 pointer GET errors once per logical key without deleting', async () => {
+    const provider = publicationProviders()
+    const logicalKey = 'ps1:v:com.test.gc-error:1.0.0'
+    for (let gen = 1; gen <= 8; gen++)
+      await createPluginStateSyncStore(provider.namespace, provider.pointers, String(gen)).putJson(logicalKey, { id: gen })
+    provider.pointers.get.mockReset()
+    provider.pointers.get.mockRejectedValue(new Error('transient R2 get error'))
+    provider.namespace.delete.mockClear()
+
+    const budget = { remaining: 800 }
+    await expect(collectPluginStateGarbage(provider.namespace, provider.pointers, {
+      budget,
+      cursor: null,
+      deadline: Date.now() + 5000,
+      now: Date.now() + 2 * 24 * 60 * 60 * 1000,
+    })).rejects.toThrow(/transient R2 get error|concurrent work failed/)
+
+    expect(provider.pointers.get).toHaveBeenCalledTimes(1)
+    expect(provider.namespace.delete).not.toHaveBeenCalled()
+    expect(budget.remaining).toBe(800 - 1 - 1)
+  })
+})
+
+describe('plugin state cleanup page sizing', () => {
+  it.concurrent('uses 1,000-key pages for existing apps and budget-bounded pages for deleted apps', () => {
+    expect(pluginStateCleanupListLimit(true, 800)).toBe(1000)
+    expect(pluginStateCleanupListLimit(true, 1)).toBe(1000)
+    expect(pluginStateCleanupListLimit(true, 0)).toBe(0)
+    expect(pluginStateCleanupListLimit(false, 800)).toBe(399)
+    expect(pluginStateCleanupListLimit(false, 2000)).toBe(500)
+    expect(pluginStateCleanupListLimit(false, 100)).toBe(49)
+    expect(pluginStateCleanupListLimit(false, 3)).toBe(1)
+    expect(pluginStateCleanupListLimit(false, 2)).toBe(0)
+    expect(pluginStateCleanupListLimit(false, 0)).toBe(0)
   })
 })

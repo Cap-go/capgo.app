@@ -1,0 +1,475 @@
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
+import { Hono } from 'hono/tiny'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { pluginStateAppKey, pluginStateDeviceKey, pluginStateVersionKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { drainPluginStateSync } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
+import { publicationProviders } from './plugin-state-publication-fixture.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+interface Connection { route: 'primary' | 'eu' }
+interface Statement { sql: string, params: unknown[] }
+
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => part.replace(/^"|"$/g, ''))
+  }
+  return []
+}
+
+const provider = vi.hoisted(() => ({
+  connect: vi.fn(),
+  execute: vi.fn(),
+  marker: vi.fn(),
+  inventory: vi.fn(),
+  owner: vi.fn(),
+  channels: vi.fn(),
+  channelListIds: vi.fn(),
+  log: vi.fn(),
+}))
+
+const barrier = '2026-12-30 00:00:00.123456+00'
+const fixtureOrg = '00000000-0000-4000-8000-000000000001'
+
+function wrapClient(client: Connection) {
+  return Object.assign(client, mockPgClient(async (sql: string, values?: readonly unknown[]) => {
+    const statement: Statement = { sql, params: values ? [...values] : [] }
+    if (statement.sql.includes('FROM public.read_replica_commit_marker'))
+      return provider.marker(client, statement)
+    if (statement.sql.includes('prepare_plugin_state_inventory'))
+      return provider.inventory(client, statement)
+    const result = await provider.execute(client, statement)
+    if (
+      (!result?.rows || result.rows.length === 0)
+      && (statement.sql.includes('ack_plugin_state_sync_progress')
+        || statement.sql.includes('ack_serving_policy_sync')
+        || statement.sql.includes('defer_serving_policy_sync')
+        || statement.sql.includes('ack_plugin_state_gc')
+        || statement.sql.includes('enqueue_plugin_state_full_sync')
+        || statement.sql.includes('commit_plugin_state_inventory'))
+    )
+      return { rows: [{ ok: null }] }
+    return result
+  }))
+}
+
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async (...args: unknown[]) => wrapClient(await provider.connect(...args)),
+  getPgExecutor: (client: Connection) => wrapClient(client),
+  withPgTransaction: async <T>(client: Connection, run: (client: Connection) => Promise<T>) => run(client),
+  closeClient: vi.fn(),
+}))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
+  cloudlog: provider.log,
+  cloudlogErr: provider.log,
+  serializeError: (error: unknown) => error,
+}))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts', () => ({
+  selectPluginStateOwner: provider.owner,
+  selectPluginStateChannels: provider.channels,
+  selectPluginStateChannelListIds: provider.channelListIds,
+}))
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  provider.connect.mockImplementation(async (_context: unknown, route?: boolean | 'eu-replica') => ({ route: route === 'eu-replica' ? 'eu' : 'primary' }))
+  provider.marker.mockResolvedValue({ rows: [{ ready: true }] })
+  provider.inventory.mockResolvedValue({ rows: [{ page: null }] })
+  provider.owner.mockResolvedValue(null)
+  provider.channels.mockResolvedValue([])
+  provider.channelListIds.mockResolvedValue([])
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function argument(statement: Statement, name: string) {
+  const match = new RegExp(`${name}\\s*=>\\s*\\$(\\d+)(::text\\[\\])?`).exec(statement.sql)
+  if (!match)
+    throw new Error(`Missing SQL argument ${name}`)
+  const raw = statement.params[Number(match[1]) - 1]
+  return match[2] ? parsePgTextArray(raw) : raw
+}
+
+function seedPointer(
+  storage: ReturnType<typeof publicationProviders>,
+  key: string,
+  options: { generation?: string, withMetadata?: boolean, kvKey?: string | null } = {},
+) {
+  const generation = options.generation ?? '1'
+  const kvKey = options.kvKey === undefined ? `kv:${key}` : options.kvKey
+  storage.objects.set(key, {
+    body: JSON.stringify({ f: 1, generation, kvKey }),
+    etag: `seed-etag-${storage.objects.size + 1}`,
+    customMetadata: options.withMetadata === false ? undefined : { generation, digest: 'a'.repeat(64) },
+  })
+}
+
+function totalProviderOps(storage: ReturnType<typeof publicationProviders>) {
+  return storage.namespace.get.mock.calls.length
+    + storage.namespace.put.mock.calls.length
+    + storage.namespace.delete.mock.calls.length
+    + storage.namespace.list.mock.calls.length
+    + storage.pointers.get.mock.calls.length
+    + storage.pointers.put.mock.calls.length
+    + storage.pointers.list.mock.calls.length
+}
+
+async function runDrain(storage: ReturnType<typeof publicationProviders>) {
+  const app = new Hono<MiddlewareKeyVariables>()
+  app.post('/', async c => c.json(await drainPluginStateSync(c)))
+  const response = await app.request('/', { method: 'POST' }, {
+    PLUGIN_STATE: storage.namespace,
+    PLUGIN_STATE_POINTERS: storage.pointers,
+  })
+  expect(response.status).toBe(200)
+  return response.json<{ claims: number, apps: number, failed: number }>()
+}
+
+describe('plugin_state_sync fullSync cleanup paging', () => {
+  it('pages clean_versions and clean_devices at 1,000 keys per page and tombstones only orphans', async () => {
+    const appId = 'com.example.large-cleanup'
+    const storage = publicationProviders()
+    const knownVersions = new Set<string>()
+    const knownDevices = new Set<string>()
+
+    for (let i = 0; i < 1250; i++) {
+      const name = `v-${String(i).padStart(4, '0')}`
+      if (i < 1225)
+        knownVersions.add(name)
+      seedPointer(storage, await pluginStateVersionKey(appId, name))
+    }
+    for (let i = 0; i < 1100; i++) {
+      const id = `dev-${String(i).padStart(4, '0')}`
+      if (i < 1085)
+        knownDevices.add(id)
+      seedPointer(storage, await pluginStateDeviceKey(appId, id))
+    }
+
+    provider.owner.mockResolvedValue({ owner_org: fixtureOrg })
+    const acks: Statement[] = []
+    const queriedVersionBatchSizes: number[] = []
+    const queriedDeviceBatchSizes: number[] = []
+    let claims = 0
+
+    provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+      if (statement.sql.includes('claim_serving_policy_sync_source'))
+        return { rows: [] }
+      if (statement.sql.includes('plugin_state_sync_enabled'))
+        return { rows: [{ enabled: true }] }
+      if (statement.sql.includes('claim_plugin_state_sync(')) {
+        if (++claims === 1) {
+          return { rows: [{ result: {
+            status: 'ok',
+            lease_token: 'lease-1',
+            generation: '2',
+            has_more: false,
+            apps: [{ app_id: appId, jobs: [{ kind: 'full', ref: JSON.stringify({ p: 'clean_versions', cursor: null }) }], attempts: 1, required_commit_at: barrier }],
+          } }] }
+        }
+        return { rows: [{ result: { status: 'empty' } }] }
+      }
+      if (statement.sql.includes('claim_plugin_state_gc'))
+        return { rows: [{ result: null }] }
+      if (statement.sql.includes('SELECT 1 AS found'))
+        return { rows: [{ found: 1 }] }
+      if (statement.sql.includes('av.name = ANY')) {
+        const names = parsePgTextArray(statement.params[1])
+        queriedVersionBatchSizes.push(names.length)
+        return { rows: names.filter(name => knownVersions.has(name)).map(name => ({ name })) }
+      }
+      if (statement.sql.includes('cd.device_id = ANY')) {
+        const ids = parsePgTextArray(statement.params[1])
+        queriedDeviceBatchSizes.push(ids.length)
+        return { rows: ids.filter(id => knownDevices.has(id)).map(device_id => ({ device_id })) }
+      }
+      if (statement.sql.includes('FROM public.orgs'))
+        return { rows: [{ customer_id: null, has_credits: true }] }
+      if (statement.sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+        acks.push(statement)
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected SQL: ${statement.sql}`)
+    })
+
+    expect(await runDrain(storage)).toEqual({ claims: 1, apps: 1, failed: 0 })
+    expect(storage.pointers.list).toHaveBeenCalledTimes(4)
+    expect(storage.pointers.list.mock.calls.every(([opts]) => opts.limit === 1000)).toBe(true)
+    expect(queriedVersionBatchSizes).toEqual([1000, 250])
+    expect(queriedDeviceBatchSizes).toEqual([1000, 100])
+    // 25 stale versions + 15 stale devices + 1 final app snapshot = 41 pointer writes
+    expect(storage.pointers.put).toHaveBeenCalledTimes(41)
+    expect(argument(acks[0], 'p_full_done')).toEqual([appId])
+    expect(JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, 'v-0000'))!.body)).toMatchObject({ generation: '1' })
+    expect(JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, 'v-1249'))!.body)).toMatchObject({ generation: '2', kvKey: null })
+    expect(JSON.parse(storage.objects.get(await pluginStateDeviceKey(appId, 'dev-0000'))!.body)).toMatchObject({ generation: '1' })
+    expect(JSON.parse(storage.objects.get(await pluginStateDeviceKey(appId, 'dev-1099'))!.body)).toMatchObject({ generation: '2', kvKey: null })
+  })
+
+  it('skips Postgres known-key lookups when cleanup pages are empty', async () => {
+    const appId = 'com.example.empty-cleanup'
+    const storage = publicationProviders()
+    provider.owner.mockResolvedValue({ owner_org: fixtureOrg })
+    const acks: Statement[] = []
+    let knownQueries = 0
+    let claims = 0
+
+    provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+      if (statement.sql.includes('claim_serving_policy_sync_source'))
+        return { rows: [] }
+      if (statement.sql.includes('plugin_state_sync_enabled'))
+        return { rows: [{ enabled: true }] }
+      if (statement.sql.includes('claim_plugin_state_sync(')) {
+        if (++claims === 1) {
+          return { rows: [{ result: {
+            status: 'ok',
+            lease_token: 'lease-empty',
+            generation: '2',
+            has_more: false,
+            apps: [{ app_id: appId, jobs: [{ kind: 'full', ref: JSON.stringify({ p: 'clean_versions', cursor: null }) }], attempts: 1, required_commit_at: barrier }],
+          } }] }
+        }
+        return { rows: [{ result: { status: 'empty' } }] }
+      }
+      if (statement.sql.includes('claim_plugin_state_gc'))
+        return { rows: [{ result: null }] }
+      if (statement.sql.includes('SELECT 1 AS found'))
+        return { rows: [{ found: 1 }] }
+      if (statement.sql.includes('= ANY')) {
+        knownQueries++
+        return { rows: [] }
+      }
+      if (statement.sql.includes('FROM public.orgs'))
+        return { rows: [{ customer_id: null, has_credits: true }] }
+      if (statement.sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+        acks.push(statement)
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected SQL: ${statement.sql}`)
+    })
+
+    expect(await runDrain(storage)).toEqual({ claims: 1, apps: 1, failed: 0 })
+    expect(storage.pointers.list).toHaveBeenCalledTimes(2)
+    expect(knownQueries).toBe(0)
+    expect(argument(acks[0], 'p_full_done')).toEqual([appId])
+  })
+
+  it.each([
+    { label: 'metadata pointers (1 op/key)', count: 2000, withMetadata: true },
+    { label: 'legacy pointers without metadata (2 ops/key)', count: 900, withMetadata: false },
+  ])('bounds deleted-app cleanup strictly within PROVIDER_OPERATION_BUDGET and resumes cursors cleanly ($label)', async ({ count, withMetadata }) => {
+    const appId = `com.example.deleted-${count}`
+    const storage = publicationProviders()
+    for (let i = 0; i < count; i++)
+      seedPointer(storage, await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`), { withMetadata })
+
+    let cursor: string | undefined = ''
+    let invocations = 0
+    const opsPerInvocation: number[] = []
+
+    while (cursor !== undefined && invocations < 10) {
+      invocations++
+      const opsBefore = totalProviderOps(storage)
+      let currentAck: Statement | null = null
+      let claimedOnce = false
+      const claimCursor = cursor
+
+      provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+        if (statement.sql.includes('claim_serving_policy_sync_source'))
+          return { rows: [] }
+        if (statement.sql.includes('plugin_state_sync_enabled'))
+          return { rows: [{ enabled: true }] }
+        if (statement.sql.includes('claim_plugin_state_sync(')) {
+          if (!claimedOnce) {
+            claimedOnce = true
+            return { rows: [{ result: {
+              status: 'ok',
+              lease_token: `del-lease-${invocations}`,
+              generation: String(invocations + 1),
+              has_more: false,
+              apps: [{ app_id: appId, jobs: [{ kind: 'full', ref: claimCursor }], attempts: 1, required_commit_at: barrier }],
+            } }] }
+          }
+          return { rows: [{ result: { status: 'empty' } }] }
+        }
+        if (statement.sql.includes('claim_plugin_state_gc'))
+          return { rows: [{ result: null }] }
+        if (statement.sql.includes('SELECT 1 AS found'))
+          return { rows: [] }
+        if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+          currentAck = statement
+          return { rows: [] }
+        }
+        throw new Error(`Unexpected SQL: ${statement.sql}`)
+      })
+
+      expect(await runDrain(storage)).toEqual({ claims: 1, apps: 1, failed: 0 })
+      const invOps = totalProviderOps(storage) - opsBefore
+      opsPerInvocation.push(invOps)
+      expect(invOps).toBeLessThanOrEqual(800)
+
+      const removed = argument(currentAck!, 'p_removed') as string[]
+      if (removed.includes(appId)) {
+        cursor = undefined
+        break
+      }
+      const continuations = JSON.parse(String(argument(currentAck!, 'p_continuations')))
+      cursor = continuations[appId]
+      expect(typeof cursor).toBe('string')
+    }
+
+    expect(cursor).toBeUndefined()
+    // Zero wasted pointer writes: exact count of version tombstones + 1 final app tombstone.
+    expect(storage.pointers.put).toHaveBeenCalledTimes(count + 1)
+    for (let i = 0; i < count; i++) {
+      const pointer = JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`))!.body)
+      expect(pointer.kvKey).toBeNull()
+    }
+    expect(storage.publishedValue(await pluginStateAppKey(appId))).toMatchObject({ exists: false })
+  })
+
+  it('sub-pages an existing app when a 1,000-key page holds more orphans than PROVIDER_OPERATION_BUDGET', async () => {
+    const appId = 'com.example.dense-orphans'
+    const storage = publicationProviders()
+    const knownVersions = new Set<string>()
+    for (let i = 0; i < 1000; i++) {
+      const name = `v-${String(i).padStart(4, '0')}`
+      if (i < 100)
+        knownVersions.add(name)
+      seedPointer(storage, await pluginStateVersionKey(appId, name))
+    }
+    provider.owner.mockResolvedValue({ owner_org: fixtureOrg })
+
+    let cursor: string | undefined = JSON.stringify({ p: 'clean_versions', cursor: null })
+    let invocations = 0
+
+    while (cursor !== undefined && invocations < 10) {
+      invocations++
+      const opsBefore = totalProviderOps(storage)
+      let currentAck: Statement | null = null
+      let claimedOnce = false
+      const claimCursor = cursor
+
+      provider.execute.mockImplementation(async (_client: Connection, statement: Statement) => {
+        if (statement.sql.includes('claim_serving_policy_sync_source'))
+          return { rows: [] }
+        if (statement.sql.includes('plugin_state_sync_enabled'))
+          return { rows: [{ enabled: true }] }
+        if (statement.sql.includes('claim_plugin_state_sync(')) {
+          if (!claimedOnce) {
+            claimedOnce = true
+            return { rows: [{ result: {
+              status: 'ok',
+              lease_token: `orphan-lease-${invocations}`,
+              generation: String(invocations + 1),
+              has_more: false,
+              apps: [{ app_id: appId, jobs: [{ kind: 'full', ref: claimCursor }], attempts: 1, required_commit_at: barrier }],
+            } }] }
+          }
+          return { rows: [{ result: { status: 'empty' } }] }
+        }
+        if (statement.sql.includes('claim_plugin_state_gc'))
+          return { rows: [{ result: null }] }
+        if (statement.sql.includes('SELECT 1 AS found'))
+          return { rows: [{ found: 1 }] }
+        if (statement.sql.includes('av.name = ANY')) {
+          const names = parsePgTextArray(statement.params[1])
+          return { rows: names.filter(name => knownVersions.has(name)).map(name => ({ name })) }
+        }
+        if (statement.sql.includes('FROM public.orgs'))
+          return { rows: [{ customer_id: null, has_credits: true }] }
+        if (statement.sql.includes('FROM public.channel_devices'))
+          return { rows: [] }
+        if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+          currentAck = statement
+          return { rows: [] }
+        }
+        throw new Error(`Unexpected SQL: ${statement.sql}`)
+      })
+
+      expect(await runDrain(storage)).toEqual({ claims: 1, apps: 1, failed: 0 })
+      expect(totalProviderOps(storage) - opsBefore).toBeLessThanOrEqual(800)
+
+      const fullDone = argument(currentAck!, 'p_full_done') as string[]
+      if (fullDone.includes(appId)) {
+        cursor = undefined
+        break
+      }
+      cursor = JSON.parse(String(argument(currentAck!, 'p_continuations')))[appId]
+    }
+
+    expect(cursor).toBeUndefined()
+    expect(invocations).toBeLessThanOrEqual(3)
+    for (let i = 0; i < 100; i++)
+      expect(JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`))!.body).kvKey).not.toBeNull()
+    for (let i = 100; i < 1000; i++)
+      expect(JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, `v-${String(i).padStart(4, '0')}`))!.body).kvKey).toBeNull()
+  })
+
+  it('preserves cursor and fails cleanly on transient R2 list errors, then recovers on retry', async () => {
+    const appId = 'com.example.list-error'
+    const storage = publicationProviders()
+    seedPointer(storage, await pluginStateVersionKey(appId, 'v-stale'))
+    provider.owner.mockResolvedValue({ owner_org: fixtureOrg })
+
+    storage.pointers.list.mockRejectedValueOnce(new Error('transient R2 list outage'))
+    const startCursor = JSON.stringify({ p: 'clean_versions', cursor: null })
+    const acks: Statement[] = []
+    let claimCount = 0
+
+    const mockDb = async (_client: Connection, statement: Statement) => {
+      if (statement.sql.includes('claim_serving_policy_sync_source'))
+        return { rows: [] }
+      if (statement.sql.includes('plugin_state_sync_enabled'))
+        return { rows: [{ enabled: true }] }
+      if (statement.sql.includes('claim_plugin_state_sync(')) {
+        if (claimCount++ === 0) {
+          return { rows: [{ result: {
+            status: 'ok',
+            lease_token: `err-lease-${claimCount}`,
+            generation: String(claimCount + 1),
+            has_more: false,
+            apps: [{ app_id: appId, jobs: [{ kind: 'full', ref: startCursor }], attempts: 1, required_commit_at: barrier }],
+          } }] }
+        }
+        return { rows: [{ result: { status: 'empty' } }] }
+      }
+      if (statement.sql.includes('claim_plugin_state_gc'))
+        return { rows: [{ result: null }] }
+      if (statement.sql.includes('SELECT 1 AS found'))
+        return { rows: [{ found: 1 }] }
+      if (statement.sql.includes('av.name = ANY'))
+        return { rows: [] }
+      if (statement.sql.includes('FROM public.orgs'))
+        return { rows: [{ customer_id: null, has_credits: true }] }
+      if (statement.sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      if (statement.sql.includes('ack_plugin_state_sync_progress')) {
+        acks.push(statement)
+        return { rows: [] }
+      }
+      throw new Error(`Unexpected SQL: ${statement.sql}`)
+    }
+
+    provider.execute.mockImplementation(mockDb)
+    expect(await runDrain(storage)).toEqual({ claims: 1, apps: 0, failed: 1 })
+    expect(argument(acks[0], 'p_failed')).toEqual([appId])
+    expect(argument(acks[0], 'p_continuations')).toBe('{}')
+    expect(JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, 'v-stale'))!.body).kvKey).not.toBeNull()
+
+    // Retry from the preserved cursor succeeds.
+    claimCount = 0
+    expect(await runDrain(storage)).toEqual({ claims: 1, apps: 1, failed: 0 })
+    expect(argument(acks[1], 'p_full_done')).toEqual([appId])
+    expect(JSON.parse(storage.objects.get(await pluginStateVersionKey(appId, 'v-stale'))!.body).kvKey).toBeNull()
+  })
+})

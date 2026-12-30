@@ -90,7 +90,13 @@ const MANIFEST_CONCURRENCY = 2
 const PAGE_SIZE = 48
 /** All KV and R2 operations share this cap, leaving room below the 1,000-operation limit. */
 const PROVIDER_OPERATION_BUDGET = 800
-const KV_LIST_LIMIT = 48
+/** R2 list() accepts up to 1,000 keys per page; active apps retain most keys so 1,000-key
+ * cleanup pages minimize R2 list and EU-replica PG round trips. */
+const KV_LIST_LIMIT = 1000
+/** Cap deleted-app cleanup pages so tombstones stay strictly within PROVIDER_OPERATION_BUDGET. */
+const CLEANUP_DELETE_LIST_LIMIT = 500
+/** After advancing at least one deleted-app cleanup page, yield instead of issuing tiny tail pages. */
+const CLEANUP_MIN_FOLLOWUP_LIST_LIMIT = 16
 const KV_MAX_VALUE_BYTES = 25 * 1024 * 1024
 /** Reserve headroom for rows, JS strings, document arrays, JSON encoding and Worker code. */
 const MANIFEST_MEMORY_LIMIT_BYTES = 4 * 1024 * 1024
@@ -843,6 +849,82 @@ function listedReferences(keys: ListedPointer[], prefix: string) {
   })
 }
 
+/** Conservative per-key R2 operation count for tombstoning a listed pointer:
+ * 1 R2 PUT when customMetadata provides generation+ETag, else 1 GET + 1 PUT. */
+function cleanupDeleteOpCost(pointer: ListedPointer) {
+  return pointer.etag && isPluginStateGeneration(pointer.generation) ? 1 : 2
+}
+
+/** Choose a cleanup page size that stays strictly inside the remaining provider budget.
+ * Existing apps (`exists === true`) retain most keys, so R2's 1,000-key page is safe
+ * (with bounded sub-paging if a single page holds more orphans than `remaining`).
+ * Deleted apps (`exists === false`) tombstone every listed key (up to 2 R2 ops/key for
+ * legacy pointers without metadata, plus 1 op for `list()`), so cap dynamically. */
+export function pluginStateCleanupListLimit(exists: boolean, remaining: number): number {
+  if (exists)
+    return remaining >= 1 ? KV_LIST_LIMIT : 0
+  return Math.min(CLEANUP_DELETE_LIST_LIMIT, Math.max(0, Math.floor((remaining - 1) / 2)))
+}
+
+async function cleanPrefixPage(options: {
+  exists: boolean
+  phase: 'clean_versions' | 'clean_devices'
+  nextPhase: FullSyncCursor
+  cursor: string | null
+  prefix: string
+  store: SyncStore
+  progressed: boolean
+  readKnown: (refs: string[]) => Promise<Set<string>>
+}): Promise<{ advanced: boolean, nextCursor: FullSyncCursor }> {
+  const { exists, phase, nextPhase, cursor, prefix, store, progressed, readKnown } = options
+  const limit = pluginStateCleanupListLimit(exists, store.remaining)
+  if (limit <= 0 || (!exists && progressed && limit < CLEANUP_MIN_FOLLOWUP_LIST_LIMIT))
+    return { advanced: false, nextCursor: { p: phase, cursor } }
+
+  const listed = await store.list({ prefix, cursor: cursor ?? undefined, limit })
+  const references = listedReferences(listed.keys, prefix)
+  const refs = references.map(entry => entry.ref)
+  const kept = exists && refs.length > 0 ? await readKnown(refs) : new Set<string>()
+  const stale = references.filter(entry => !kept.has(entry.ref))
+
+  if (exists && stale.length > 0) {
+    const estimatedOps = stale.reduce((sum, entry) => sum + cleanupDeleteOpCost(entry.pointer), 0)
+    if (estimatedOps > store.remaining) {
+      // A 1,000-key page on an existing app can hold more orphans/tombstones than fit in
+      // PROVIDER_OPERATION_BUDGET. Re-list a budget-bounded prefix from the same cursor so
+      // cleanup advances cleanly instead of hitting KvBudgetExhausted and replaying forever.
+      const staleNames = new Set(stale.map(entry => entry.pointer.name))
+      const deleteBudget = Math.max(0, store.remaining - 1)
+      let prefixCount = 0
+      let opsNeeded = 0
+      for (const key of listed.keys) {
+        const cost = staleNames.has(key.name) ? 2 : 0
+        if (opsNeeded + cost > deleteBudget)
+          break
+        opsNeeded += cost
+        prefixCount++
+      }
+      if (prefixCount === 0)
+        return { advanced: false, nextCursor: { p: phase, cursor } }
+      const bounded = await store.list({ prefix, cursor: cursor ?? undefined, limit: prefixCount })
+      const checkedRefs = new Set(refs)
+      const boundedStale = listedReferences(bounded.keys, prefix)
+        .filter(entry => checkedRefs.has(entry.ref) && !kept.has(entry.ref))
+      await runLimited(boundedStale, KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
+      return {
+        advanced: true,
+        nextCursor: bounded.list_complete ? nextPhase : { p: phase, cursor: bounded.cursor },
+      }
+    }
+  }
+
+  await runLimited(stale, KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
+  return {
+    advanced: true,
+    nextCursor: listed.list_complete ? nextPhase : { p: phase, cursor: listed.cursor },
+  }
+}
+
 /**
  * One step of an app's full sync: bundle names, device overrides, cleanup of
  * keys whose rows are gone, then the served manifests and the app document.
@@ -854,6 +936,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
   if (!exists && (cursor.p === 'versions' || cursor.p === 'devices'))
     cursor = { p: 'clean_versions', cursor: null }
 
+  let cleanupProgressed = false
   while (Date.now() < deadline) {
     try {
       switch (cursor.p) {
@@ -873,26 +956,38 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
       }
       case 'clean_versions': {
         const prefix = await pluginStateVersionKeyPrefix(appId)
-        const listed = await store.list({ prefix, cursor: cursor.cursor ?? undefined, limit: KV_LIST_LIMIT })
-        const references = listedReferences(listed.keys, prefix)
-        const names = references.map(entry => entry.ref)
-        const kept = exists && names.length > 0
-          ? new Set((await source.read(db => listPluginStateKnownVersions.run(db, { appId, names }))).map(row => row.name))
-          : new Set<string>()
-        await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
-        cursor = listed.list_complete ? { p: 'clean_devices', cursor: null } : { p: 'clean_versions', cursor: listed.cursor }
+        const step = await cleanPrefixPage({
+          exists,
+          phase: 'clean_versions',
+          nextPhase: { p: 'clean_devices', cursor: null },
+          cursor: cursor.cursor,
+          prefix,
+          store,
+          progressed: cleanupProgressed,
+          readKnown: async names => new Set((await source.read(db => listPluginStateKnownVersions.run(db, { appId, names }))).map(row => row.name)),
+        })
+        cursor = step.nextCursor
+        if (!step.advanced)
+          return { done: false, removed: false, cursor: JSON.stringify(cursor) }
+        cleanupProgressed = true
         break
       }
       case 'clean_devices': {
         const prefix = await pluginStateDeviceKeyPrefix(appId)
-        const listed = await store.list({ prefix, cursor: cursor.cursor ?? undefined, limit: KV_LIST_LIMIT })
-        const references = listedReferences(listed.keys, prefix)
-        const deviceIds = references.map(entry => entry.ref)
-        const kept = exists && deviceIds.length > 0
-          ? new Set((await source.read(db => listPluginStateKnownDevices.run(db, { appId, deviceIds }))).map(row => row.device_id))
-          : new Set<string>()
-        await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
-        cursor = listed.list_complete ? { p: 'manifests', after: null, revision: null } : { p: 'clean_devices', cursor: listed.cursor }
+        const step = await cleanPrefixPage({
+          exists,
+          phase: 'clean_devices',
+          nextPhase: { p: 'manifests', after: null, revision: null },
+          cursor: cursor.cursor,
+          prefix,
+          store,
+          progressed: cleanupProgressed,
+          readKnown: async deviceIds => new Set((await source.read(db => listPluginStateKnownDevices.run(db, { appId, deviceIds }))).map(row => row.device_id)),
+        })
+        cursor = step.nextCursor
+        if (!step.advanced)
+          return { done: false, removed: false, cursor: JSON.stringify(cursor) }
+        cleanupProgressed = true
         break
       }
       case 'manifests': {
@@ -1105,6 +1200,22 @@ export async function collectPluginStateGarbage(namespace: KvStore, pointers: Po
   reserveProviderOperation(options.budget)
   const listed = await namespace.list({ prefix: IMMUTABLE_KEY_PREFIX, cursor: startCursor ?? undefined, limit })
   const now = options.now ?? Date.now()
+  // Pointer generations are strictly monotonic, so memoizing per-run R2 reads
+  // is safe: an already-superseded key can never become reachable again, and a
+  // concurrently replaced key is conservatively retained until the next GC pass.
+  const pointerReads = new Map<string, Promise<ReturnType<typeof parsePluginStatePointer> | null>>()
+  const readPointer = (logicalKey: string) => {
+    let pending = pointerReads.get(logicalKey)
+    if (!pending) {
+      reserveProviderOperation(options.budget)
+      pending = (async () => {
+        const object = await pointers.get(logicalKey)
+        return object ? parsePluginStatePointer(await object.json()) : null
+      })()
+      pointerReads.set(logicalKey, pending)
+    }
+    return pending
+  }
   let completed = true
   let deleted = 0
   await runLimited(listed.keys, KV_CONCURRENCY, async (key) => {
@@ -1117,9 +1228,7 @@ export async function collectPluginStateGarbage(namespace: KvStore, pointers: Po
       return
     if (key.name !== await pluginStateImmutableKey(metadata.data.logical_key, metadata.data.generation))
       return
-    reserveProviderOperation(options.budget)
-    const object = await pointers.get(metadata.data.logical_key)
-    const pointer = object ? parsePluginStatePointer(await object.json()) : null
+    const pointer = await readPointer(metadata.data.logical_key)
     if (!pointer || pointer.kvKey === key.name)
       return
     const order = BigInt(pointer.generation) - BigInt(metadata.data.generation)
