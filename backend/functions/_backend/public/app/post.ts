@@ -105,8 +105,10 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
     // The creator becomes app_admin of the new app when their org role does
     // not already let them administer every app (e.g. org_member, which can
     // create apps). Same statement, so the app never exists without it.
+    // The API key that created it gets app_developer under the same condition.
     const createdRow = await createAppWithCreatorBinding.run(pgClient, {
       creatorUserId: auth.userId,
+      creatorApikeyRbacId: auth.authType === 'apikey' ? auth.apikey?.rbac_id ?? null : null,
       ownerOrg: dataInsert.owner_org,
       appId: dataInsert.app_id,
       iconUrl: dataInsert.icon_url,
