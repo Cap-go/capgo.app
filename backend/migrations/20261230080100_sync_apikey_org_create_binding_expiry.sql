@@ -1,8 +1,7 @@
 -- Keep org-creation bootstrap bindings aligned when apikeys.expires_at changes.
 
--- Orgs that already exist are not backfilled: created_via_apikey_rbac_id is new and
--- NULL for all of them, and nothing recorded which API key created each one. Their
--- bindings keep their current expiry.
+-- created_via_apikey_rbac_id is still NULL for orgs that already exist, so nothing changes
+-- for them here. 20261230080700 records the key where the creation grant proves it.
 
 CREATE OR REPLACE FUNCTION public.sync_apikey_org_create_bootstrap_binding_expiry() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
