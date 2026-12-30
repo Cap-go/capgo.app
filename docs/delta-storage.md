@@ -178,6 +178,13 @@ an unrelated org query completed in 7.5 ms, including driver scheduling.
   per run: objects younger than a day are skipped, paths still referenced by a
   live version, a version deleted less than 7 days ago or an in-progress upload
   are skipped, the rest is copied to `deleted-after-7-days/` and deleted.
+  The page lookup (`delta_gc_unreferenced_paths_by_app`) reads
+  `delta_files_app_path_key_idx`, plus the small
+  `delta_files_path_key_other_app_idx` for rows whose `app_id` is not the one in
+  their path. It only picks candidates, and falls back to
+  `delta_gc_unreferenced_paths` until both indexes are valid.
+  `delta_gc_begin_delete` authorizes every delete with
+  `delta_gc_unreferenced_paths`, which looks a path up over all apps.
   A pass lists the current owner's prefix and every former owner's prefix
   found in the app's `delta_files` paths (app transfers do not move objects).
   Seen prefixes are kept in `delta_gc_state.known_orgs`; a page with a failed

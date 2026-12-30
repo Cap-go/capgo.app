@@ -74,7 +74,7 @@ export const DELTA_GC_STORAGE_TIMEOUT_MS = 2_000
 type Database = ReturnType<typeof getPgExecutor>
 
 /**
- * Every delta_gc_* function but delta_gc_unreferenced_paths writes (claims,
+ * Every delta_gc_* function but delta_gc_unreferenced_paths* writes (claims,
  * leases, cursors, unsettled deletes). Hyperdrive can answer a bare SELECT of
  * one from its query cache without running it, so each write commits in its
  * own short transaction; none spans an R2 call. Reads stay cacheable.
@@ -155,6 +155,8 @@ async function forEachBounded<T>(items: T[], concurrency: number, shouldStart: (
 
 // Every spelling /files/read resolves to one object shares its path_key
 // (delta_canonical_path), so a key is unreferenced only when none is used.
+// Candidates only: this lookup reads the page's app (..._by_app), and
+// delta_gc_begin_delete checks each batch again over every app's rows.
 async function unreferencedPaths(db: GcDb, paths: string[]) {
   if (paths.length === 0)
     return []

@@ -1024,13 +1024,13 @@ export declare namespace deltaGcSettle {
 }
 
 export const deltaGcUnreferencedPaths = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.delta_gc_unreferenced_paths(:paths::text[]) AS paths\n",
+  sql: "SELECT public.delta_gc_unreferenced_paths_by_app(:paths::text[]) AS paths\n",
   params: ["paths"],
   cardinality: "one",
   readOnly: true,
-  text: "SELECT public.delta_gc_unreferenced_paths($1::text[]) AS paths",
+  text: "SELECT public.delta_gc_unreferenced_paths_by_app($1::text[]) AS paths",
   order: ["paths"],
-  marks: [[42,44]],
+  marks: [[49,51]],
   inputs: {"paths":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [["paths","text[]"]],
   row: (v) => ({ "paths": v[0] }),

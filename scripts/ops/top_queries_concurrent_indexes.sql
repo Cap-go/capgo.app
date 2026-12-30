@@ -1,6 +1,7 @@
 -- Zero-downtime production index rollout for migrations
--- 20261225120000_optimize_top_postgres_queries.sql and
--- 20261229171500_fix_channel_devices_normalized_index.sql.
+-- 20261225120000_optimize_top_postgres_queries.sql,
+-- 20261229171500_fix_channel_devices_normalized_index.sql and
+-- 20261230001239_delta_gc_lookup_by_app.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -37,6 +38,8 @@ WHERE n.nspname = 'public'
   AND c.relname IN (
     'delta_files_entry_key_cover_idx',
     'delta_files_path_key_cover_idx',
+    'delta_files_app_path_key_idx',
+    'delta_files_path_key_other_app_idx',
     'idx_devices_app_onboarding_signals_updated_at',
     'idx_daily_version_app_id_date_installed',
     'idx_channel_devices_normalized_device_id_app',
@@ -65,7 +68,13 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- delta_gc_unreferenced_paths_by_app: one app's paths, then the few rows whose app_id is not
+    -- the one in their path. The function uses the old lookup until both are valid.
+    (6, 'delta_files_app_path_key_idx',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS delta_files_app_path_key_idx ON public.delta_files USING btree (app_id, path_key) INCLUDE (id);'),
+    (7, 'delta_files_path_key_other_app_idx',
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS delta_files_path_key_other_app_idx ON public.delta_files USING btree (path_key) INCLUDE (id, app_id) WHERE (path_sha IS NULL AND (pg_catalog.split_part(s3_path, '/', 4) <> app_id OR pg_catalog.strpos(s3_path, '%') > 0));$idx$)
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
