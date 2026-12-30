@@ -704,6 +704,29 @@ export declare namespace finalizeDeletedVersionManifest {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const finalizeWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.webhook_deliveries\nSET status = :status,\n    response_status = :responseStatus::nullable(int4),\n    response_body = :responseBody::nullable(text),\n    completed_at = :completedAt::timestamptz,\n    duration_ms = :durationMs,\n    next_retry_at = :nextRetryAt::nullable(timestamptz)\nWHERE id = :deliveryId\n",
+  params: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId"],
+  cardinality: "none",
+  text: "UPDATE public.webhook_deliveries\nSET status = $1,\n    response_status = $2::int4,\n    response_body = $3::text,\n    completed_at = $4::timestamptz,\n    duration_ms = $5,\n    next_retry_at = $6::timestamptz\nWHERE id = $7",
+  order: ["status","responseStatus","responseBody","completedAt","durationMs","nextRetryAt","deliveryId"],
+  marks: [[46,48],[72,74],[102,104],[131,133],[166,168],[190,192],[217,219]],
+  inputs: {"status":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"responseStatus":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"responseBody":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"completedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"durationMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"nextRetryAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/utils/queries/webhook/finalize_webhook_delivery.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<finalizeWebhookDelivery.Params, finalizeWebhookDelivery.Row, "none", "postgres", finalizeWebhookDelivery.QueryError> & QueryColumns<finalizeWebhookDelivery.Row> & {
+  readonly source: string;
+  readonly "~standard": finalizeWebhookDelivery.StandardQuery;
+};
+export declare namespace finalizeWebhookDelivery {
+  type Params = { status: string; responseStatus?: number | null; responseBody?: string | null; completedAt: string; durationMs?: number | null; nextRetryAt?: string | null; deliveryId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
 export const findActiveApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1\n",
   params: ["expectedUserId","id"],
@@ -1388,32 +1411,6 @@ export declare namespace getUserIdFromApikey {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "get_user_id"; decode(value: string): string }] } }
 }
 
-export const getWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT attempt_count\nFROM public.webhook_deliveries\nWHERE id = :deliveryId\nLIMIT 1\n",
-  params: ["deliveryId"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT attempt_count\nFROM public.webhook_deliveries\nWHERE id = $1\nLIMIT 1",
-  order: ["deliveryId"],
-  marks: [[63,65]],
-  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["attempt_count","int"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "attempt_count": v[0] }),
-  outer: {"limit":true},
-  source: "backend/functions/_backend/utils/queries/webhook/get_webhook_delivery_attempt_count.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getWebhookDeliveryAttemptCount.Params, getWebhookDeliveryAttemptCount.Row, "maybeOne", "postgres", getWebhookDeliveryAttemptCount.QueryError> & QueryColumns<getWebhookDeliveryAttemptCount.Row> & {
-  readonly source: string;
-  readonly "~standard": getWebhookDeliveryAttemptCount.StandardQuery;
-};
-export declare namespace getWebhookDeliveryAttemptCount {
-  type Params = { deliveryId: string };
-  type Row = { attempt_count: number };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "attempt_count"; decode(value: string): number }] } }
-}
-
 export const getWebhookDeliveryById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.webhook_deliveries\nWHERE id = :deliveryId\n",
   params: ["deliveryId"],
@@ -1457,6 +1454,47 @@ export declare namespace getWebhookDeliveryById {
   };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "audit_log_id"; decode(value: string): bigint }, { readonly name: "event_type"; decode(value: string): string }, { readonly name: "status"; decode(value: string): string }, { readonly name: "request_payload"; decode(value: string): Json }, { readonly name: "response_status"; decode(value: string): number }, { readonly name: "response_body"; decode(value: string): string }, { readonly name: "response_headers"; decode(value: string): Json }, { readonly name: "attempt_count"; decode(value: string): number }, { readonly name: "max_attempts"; decode(value: string): number }, { readonly name: "next_retry_at"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "completed_at"; decode(value: string): string }, { readonly name: "duration_ms"; decode(value: string): number }, { readonly name: "delivery_version"; decode(value: string): string }] } }
+}
+
+export const getWebhookDeliveryContext = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  d.status,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = :webhookId\nWHERE d.id = :deliveryId\nLIMIT 1\n",
+  params: ["webhookId","deliveryId"],
+  cardinality: "maybeOne",
+  text: "SELECT\n  d.status,\n  d.max_attempts,\n  d.delivery_version AS delivery_delivery_version,\n  w.id AS webhook_id,\n  w.org_id AS webhook_org_id,\n  w.name AS webhook_name,\n  w.url AS webhook_url,\n  w.secret AS webhook_secret,\n  w.delivery_version AS webhook_delivery_version,\n  w.source AS webhook_source,\n  o.management_email AS org_management_email\nFROM public.webhook_deliveries AS d\nLEFT JOIN (\n  public.webhooks AS w\n  INNER JOIN public.orgs AS o ON o.id = w.org_id\n) ON w.id = $1\nWHERE d.id = $2\nLIMIT 1",
+  order: ["webhookId","deliveryId"],
+  marks: [[477,479],[493,495]],
+  inputs: {"webhookId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["status","text"],["max_attempts","int"],["delivery_delivery_version","text"],["webhook_id","text"],["webhook_org_id","text"],["webhook_name","text"],["webhook_url","text"],["webhook_secret","text"],["webhook_delivery_version","text"],["webhook_source","text"],["org_management_email","text"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "status": v[0], "max_attempts": v[1], "delivery_delivery_version": v[2], "webhook_id": v[3], "webhook_org_id": v[4], "webhook_name": v[5], "webhook_url": v[6], "webhook_secret": v[7], "webhook_delivery_version": v[8], "webhook_source": v[9], "org_management_email": v[10] }),
+  outer: {"limit":true},
+  source: "backend/functions/_backend/utils/queries/webhook/get_webhook_delivery_context.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getWebhookDeliveryContext.Params, getWebhookDeliveryContext.Row, "maybeOne", "postgres", getWebhookDeliveryContext.QueryError> & QueryColumns<getWebhookDeliveryContext.Row> & {
+  readonly source: string;
+  readonly "~standard": getWebhookDeliveryContext.StandardQuery;
+};
+export declare namespace getWebhookDeliveryContext {
+  type Params = { webhookId: string; deliveryId: string };
+  type Row = {
+    status: string;
+    max_attempts: number;
+    /** Delivery format version used for this webhook attempt. */
+    delivery_delivery_version: string;
+    webhook_id: string | null;
+    webhook_org_id: string | null;
+    webhook_name: string | null;
+    webhook_url: string | null;
+    /** Standard Webhooks HMAC-SHA256 secret in whsec_ base64 format. */
+    webhook_secret: string | null;
+    /** Webhook delivery format version. legacy preserves existing Capgo payloads; standard uses Standard Webhooks payload and headers. */
+    webhook_delivery_version: string | null;
+    /** console = dashboard webhooks; mcp = MCP Events subscriptions. */
+    webhook_source: "console" | "mcp" | null;
+    org_management_email: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): string }, { readonly name: "max_attempts"; decode(value: string): number }, { readonly name: "delivery_delivery_version"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }, { readonly name: "webhook_org_id"; decode(value: string): string }, { readonly name: "webhook_name"; decode(value: string): string }, { readonly name: "webhook_url"; decode(value: string): string }, { readonly name: "webhook_secret"; decode(value: string): string }, { readonly name: "webhook_delivery_version"; decode(value: string): string }, { readonly name: "webhook_source"; decode(value: string): "console" | "mcp" }, { readonly name: "org_management_email"; decode(value: string): string }] } }
 }
 
 export const getWebhookWithOrgEmail = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1579,6 +1617,30 @@ export declare namespace incrementAppManifestBundleCount {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const incrementWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = :deliveryId\n  AND status <> 'success'\nRETURNING attempt_count\n",
+  params: ["deliveryId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.webhook_deliveries\nSET attempt_count = attempt_count + 1\nWHERE id = $1\n  AND status <> 'success'\nRETURNING attempt_count",
+  order: ["deliveryId"],
+  marks: [[82,84]],
+  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["attempt_count","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "attempt_count": v[0] }),
+  source: "backend/functions/_backend/utils/queries/webhook/increment_webhook_delivery_attempt_count.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<incrementWebhookDeliveryAttemptCount.Params, incrementWebhookDeliveryAttemptCount.Row, "maybeOne", "postgres", incrementWebhookDeliveryAttemptCount.QueryError> & QueryColumns<incrementWebhookDeliveryAttemptCount.Row> & {
+  readonly source: string;
+  readonly "~standard": incrementWebhookDeliveryAttemptCount.StandardQuery;
+};
+export declare namespace incrementWebhookDeliveryAttemptCount {
+  type Params = { deliveryId: string };
+  type Row = { attempt_count: number };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "attempt_count"; decode(value: string): number }] } }
 }
 
 export const insertBandwidthUsage = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3561,28 +3623,6 @@ export declare namespace updateMcpWebhookVerification {
   type Row = { id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
-export const updateWebhookDeliveryAttemptCount = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.webhook_deliveries\nSET attempt_count = :attemptCount\nWHERE id = :deliveryId\n",
-  params: ["attemptCount","deliveryId"],
-  cardinality: "none",
-  text: "UPDATE public.webhook_deliveries\nSET attempt_count = $1\nWHERE id = $2",
-  order: ["attemptCount","deliveryId"],
-  marks: [[53,55],[67,69]],
-  inputs: {"attemptCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
-  source: "backend/functions/_backend/utils/queries/webhook/update_webhook_delivery_attempt_count.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<updateWebhookDeliveryAttemptCount.Params, updateWebhookDeliveryAttemptCount.Row, "none", "postgres", updateWebhookDeliveryAttemptCount.QueryError> & QueryColumns<updateWebhookDeliveryAttemptCount.Row> & {
-  readonly source: string;
-  readonly "~standard": updateWebhookDeliveryAttemptCount.StandardQuery;
-};
-export declare namespace updateWebhookDeliveryAttemptCount {
-  type Params = { attemptCount: number; deliveryId: string };
-  type Row = never;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
 export const updateWebhookDeliveryResult = /*#__PURE__*/ reylo.definePostgresQuery({

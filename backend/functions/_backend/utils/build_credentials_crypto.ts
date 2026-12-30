@@ -20,6 +20,8 @@
  */
 import type { Context } from 'hono'
 import type { BuildPlatform } from './build_credentials_validation.ts'
+import { Buffer } from 'node:buffer'
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { quickError } from './hono.ts'
 import { getEnv } from './utils.ts'
 
@@ -31,61 +33,65 @@ export const BUILD_CREDENTIALS_UPLOAD_TTL_SECONDS = 10 * 60
 const ENVELOPE_VERSION = 'v1'
 const MIN_SECRET_BYTES = 32
 const MIN_FALLBACK_SECRET_BYTES = 16
-const encoder = new TextEncoder()
+const GCM_IV_BYTES = 12
+const GCM_AUTH_TAG_BYTES = 16
+const KEY_CACHE_MAX = 16
+const HKDF_SALT = Buffer.from('capgo-build-credentials', 'utf8')
+const HKDF_INFO = Buffer.from('aes-256-gcm:v1', 'utf8')
 const decoder = new TextDecoder()
 
+interface DerivedEncryptionKey {
+  aesKey: Buffer
+  kid: string
+}
+
+const encryptionKeyCache = new Map<string, DerivedEncryptionKey>()
+const uploadHmacKeyCache = new Map<string, Buffer>()
+
 export function toBase64Url(bytes: Uint8Array): string {
-  let binary = ''
-  for (const byte of bytes)
-    binary += String.fromCodePoint(byte)
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64url')
 }
 
 export function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
-  if (!/^[\w-]*$/.test(value))
+  if (!/^[\w-]*$/.test(value) || value.length % 4 === 1)
     throw new Error('invalid base64url')
-  const padded = value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - (value.length % 4)) % 4)
-  const binary = atob(padded)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++)
-    bytes[i] = binary.codePointAt(i) ?? 0
-  return bytes
-}
-
-function toHex(buffer: ArrayBuffer): string {
-  return Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('')
+  return new Uint8Array(Buffer.from(value, 'base64url'))
 }
 
 function isStrongSecret(secret: string | undefined): secret is string {
-  return !!secret && encoder.encode(secret).byteLength >= MIN_SECRET_BYTES
+  return !!secret && Buffer.byteLength(secret, 'utf8') >= MIN_SECRET_BYTES
 }
 
 /** API_SECRET already guards internal service calls; HKDF still separates this use of it. */
 function isUsableFallbackSecret(secret: string | undefined): secret is string {
-  return !!secret && encoder.encode(secret).byteLength >= MIN_FALLBACK_SECRET_BYTES
+  return !!secret && Buffer.byteLength(secret, 'utf8') >= MIN_FALLBACK_SECRET_BYTES
+}
+
+function getDerivedEncryptionKey(secret: string): DerivedEncryptionKey {
+  const cached = encryptionKeyCache.get(secret)
+  if (cached)
+    return cached
+  const kid = `k_${createHash('sha256').update(`capgo-build-credentials-kid:v1:${secret}`, 'utf8').digest('hex').slice(0, 16)}`
+  const aesKey = Buffer.from(hkdfSync('sha256', Buffer.from(secret, 'utf8'), HKDF_SALT, HKDF_INFO, 32))
+  const entry: DerivedEncryptionKey = { aesKey, kid }
+  if (encryptionKeyCache.size >= KEY_CACHE_MAX) {
+    const oldest = encryptionKeyCache.keys().next().value
+    if (oldest !== undefined)
+      encryptionKeyCache.delete(oldest)
+  }
+  encryptionKeyCache.set(secret, entry)
+  return entry
 }
 
 export async function buildCredentialsKeyVersion(secret: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(`capgo-build-credentials-kid:v1:${secret}`))
-  return `k_${toHex(digest).slice(0, 16)}`
-}
-
-async function deriveAesKey(secret: string): Promise<CryptoKey> {
-  const ikm = await crypto.subtle.importKey('raw', encoder.encode(secret), 'HKDF', false, ['deriveKey'])
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode('capgo-build-credentials'), info: encoder.encode('aes-256-gcm:v1') },
-    ikm,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  )
+  return getDerivedEncryptionKey(secret).kid
 }
 
 /** `code_sync` seals the app's repository token (app_code_sync) with the same keyring. */
 export type SealScope = BuildPlatform | 'code_sync'
 
-function buildAad(appId: string, platform: SealScope): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(encoder.encode(`capgo-build-credentials:${ENVELOPE_VERSION}\n${appId}\n${platform}`))
+function buildAad(appId: string, platform: SealScope): Buffer {
+  return Buffer.from(`capgo-build-credentials:${ENVELOPE_VERSION}\n${appId}\n${platform}`, 'utf8')
 }
 
 export interface SealedBuildCredentials {
@@ -99,16 +105,17 @@ export async function sealBuildCredentials(input: {
   platform: SealScope
   credentials: Record<string, string>
 }): Promise<SealedBuildCredentials> {
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const key = await deriveAesKey(input.secret)
-  const encrypted = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: buildAad(input.appId, input.platform) },
-    key,
-    encoder.encode(JSON.stringify(input.credentials)),
-  )
+  const iv = randomBytes(GCM_IV_BYTES)
+  const { aesKey, kid } = getDerivedEncryptionKey(input.secret)
+  const cipher = createCipheriv('aes-256-gcm', aesKey, iv)
+  cipher.setAAD(buildAad(input.appId, input.platform))
+  const encrypted = cipher.update(JSON.stringify(input.credentials), 'utf8')
+  const final = cipher.final()
+  const authTag = cipher.getAuthTag()
+  const sealed = Buffer.concat([encrypted, final, authTag])
   return {
-    ciphertext: `${ENVELOPE_VERSION}:${toBase64Url(iv)}:${toBase64Url(new Uint8Array(encrypted))}`,
-    keyVersion: await buildCredentialsKeyVersion(input.secret),
+    ciphertext: `${ENVELOPE_VERSION}:${iv.toString('base64url')}:${sealed.toString('base64url')}`,
+    keyVersion: kid,
   }
 }
 
@@ -129,27 +136,40 @@ export async function openBuildCredentials(input: {
   keyVersion: string
 }): Promise<{ credentials: Record<string, string>, needsReseal: boolean }> {
   const { keyring } = input
-  let secret: string | undefined
+  const currentDerived = getDerivedEncryptionKey(keyring.current)
+  let aesKey: Buffer | undefined
   let needsReseal = false
-  if (input.keyVersion === await buildCredentialsKeyVersion(keyring.current)) {
-    secret = keyring.current
+  if (input.keyVersion === currentDerived.kid) {
+    aesKey = currentDerived.aesKey
   }
-  else if (keyring.previous && input.keyVersion === await buildCredentialsKeyVersion(keyring.previous)) {
-    secret = keyring.previous
-    needsReseal = true
+  else if (keyring.previous) {
+    const previousDerived = getDerivedEncryptionKey(keyring.previous)
+    if (input.keyVersion === previousDerived.kid) {
+      aesKey = previousDerived.aesKey
+      needsReseal = true
+    }
   }
-  if (!secret)
+  if (!aesKey)
     throw new Error('build credentials sealed with an unknown key version')
 
-  const [version, ivValue, cipherValue] = input.ciphertext.split(':')
+  const parts = input.ciphertext.split(':')
+  if (parts.length !== 3)
+    throw new Error('invalid build credentials envelope')
+  const [version, ivValue, cipherValue] = parts
   if (version !== ENVELOPE_VERSION || !ivValue || !cipherValue)
     throw new Error('invalid build credentials envelope')
-  const key = await deriveAesKey(secret)
-  const plaintext = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: fromBase64Url(ivValue), additionalData: buildAad(input.appId, input.platform) },
-    key,
-    fromBase64Url(cipherValue),
-  )
+  const iv = fromBase64Url(ivValue)
+  const cipherAndTag = fromBase64Url(cipherValue)
+  if (cipherAndTag.byteLength < GCM_AUTH_TAG_BYTES)
+    throw new Error('invalid build credentials envelope')
+  const ciphertext = cipherAndTag.subarray(0, cipherAndTag.byteLength - GCM_AUTH_TAG_BYTES)
+  const authTag = cipherAndTag.subarray(cipherAndTag.byteLength - GCM_AUTH_TAG_BYTES)
+
+  const decipher = createDecipheriv('aes-256-gcm', aesKey, iv)
+  decipher.setAAD(buildAad(input.appId, input.platform))
+  decipher.setAuthTag(authTag)
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+
   const parsed = JSON.parse(decoder.decode(plaintext)) as unknown
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
     throw new Error('invalid build credentials payload')
@@ -198,18 +218,24 @@ export interface BuildCredentialsUploadClaims {
 
 const TOKEN_DOMAIN = 'capgo-build-credentials-upload:v1'
 
-async function hmac(secret: string, value: string): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  return new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`${TOKEN_DOMAIN}.${value}`)))
+function getUploadHmacKey(secret: string): Buffer {
+  const cached = uploadHmacKeyCache.get(secret)
+  if (cached)
+    return cached
+  const key = Buffer.from(secret, 'utf8')
+  if (uploadHmacKeyCache.size >= KEY_CACHE_MAX) {
+    const oldest = uploadHmacKeyCache.keys().next().value
+    if (oldest !== undefined)
+      uploadHmacKeyCache.delete(oldest)
+  }
+  uploadHmacKeyCache.set(secret, key)
+  return key
 }
 
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length)
-    return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++)
-    diff |= a[i]! ^ b[i]!
-  return diff === 0
+function hmac(secret: string, value: string): Buffer {
+  return createHmac('sha256', getUploadHmacKey(secret))
+    .update(`${TOKEN_DOMAIN}.${value}`, 'utf8')
+    .digest()
 }
 
 export function getBuildCredentialsUploadSecret(c: Context): string {
@@ -220,8 +246,8 @@ export function getBuildCredentialsUploadSecret(c: Context): string {
 }
 
 export async function createBuildCredentialsUploadToken(secret: string, claims: Omit<BuildCredentialsUploadClaims, 'nonce'>): Promise<string> {
-  const payload = toBase64Url(encoder.encode(JSON.stringify({ ...claims, nonce: toBase64Url(crypto.getRandomValues(new Uint8Array(12))) })))
-  return `${payload}.${toBase64Url(await hmac(secret, payload))}`
+  const payload = Buffer.from(JSON.stringify({ ...claims, nonce: randomBytes(12).toString('base64url') }), 'utf8').toString('base64url')
+  return `${payload}.${hmac(secret, payload).toString('base64url')}`
 }
 
 export type BuildCredentialsUploadTokenVerification =
@@ -242,7 +268,8 @@ export async function verifyBuildCredentialsUploadToken(secret: string, token: s
   catch {
     return { ok: false, reason: 'invalid' }
   }
-  if (!constantTimeEqual(provided, await hmac(secret, payload)))
+  const expected = hmac(secret, payload)
+  if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected))
     return { ok: false, reason: 'invalid' }
 
   let claims: BuildCredentialsUploadClaims

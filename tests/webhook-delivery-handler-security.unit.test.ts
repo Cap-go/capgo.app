@@ -5,35 +5,23 @@ const {
   mockCloudlog,
   mockCloudlogErr,
   mockCloseClient,
+  mockCompleteWebhookDelivery,
   mockDeliverWebhook,
-  mockDisableWebhook,
-  mockGetDeliveryById,
   mockGetPgSession,
   mockGetPgClient,
-  mockGetWebhookById,
-  mockIncrementAttemptCount,
-  mockMarkDeliveryFailed,
-  mockQueueWebhookDeliveryWithDelay,
-  mockScheduleRetry,
+  mockPrepareWebhookDeliveryAttempt,
   mockSendNotifOrg,
-  mockUpdateDeliveryResult,
 } = vi.hoisted(() => ({
   mockBackgroundTask: vi.fn(),
   mockCloudlog: vi.fn(),
   mockCloudlogErr: vi.fn(),
   mockCloseClient: vi.fn(),
+  mockCompleteWebhookDelivery: vi.fn(),
   mockDeliverWebhook: vi.fn(),
-  mockDisableWebhook: vi.fn(),
-  mockGetDeliveryById: vi.fn(),
   mockGetPgSession: vi.fn(),
   mockGetPgClient: vi.fn(),
-  mockGetWebhookById: vi.fn(),
-  mockIncrementAttemptCount: vi.fn(),
-  mockMarkDeliveryFailed: vi.fn(),
-  mockQueueWebhookDeliveryWithDelay: vi.fn(),
-  mockScheduleRetry: vi.fn(),
+  mockPrepareWebhookDeliveryAttempt: vi.fn(),
   mockSendNotifOrg: vi.fn(),
-  mockUpdateDeliveryResult: vi.fn(),
 }))
 
 vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
@@ -66,15 +54,9 @@ vi.mock('../backend/functions/_backend/utils/webhook.ts', async (importOriginal)
 
   return {
     ...actual,
+    completeWebhookDelivery: mockCompleteWebhookDelivery,
     deliverWebhook: mockDeliverWebhook,
-    disableWebhook: mockDisableWebhook,
-    getDeliveryById: mockGetDeliveryById,
-    getWebhookById: mockGetWebhookById,
-    incrementAttemptCount: mockIncrementAttemptCount,
-    markDeliveryFailed: mockMarkDeliveryFailed,
-    queueWebhookDeliveryWithDelay: mockQueueWebhookDeliveryWithDelay,
-    scheduleRetry: mockScheduleRetry,
-    updateDeliveryResult: mockUpdateDeliveryResult,
+    prepareWebhookDeliveryAttempt: mockPrepareWebhookDeliveryAttempt,
   }
 })
 
@@ -112,34 +94,34 @@ function resetMocks() {
   mockBackgroundTask.mockImplementation(async (_c, task) => task)
   mockGetPgClient.mockReturnValue({ release: vi.fn() })
   mockGetPgSession.mockReturnValue({})
-  mockGetDeliveryById.mockResolvedValue({
-    status: 'pending',
-    max_attempts: 10,
-    delivery_version: 'standard',
-  })
-  mockGetWebhookById.mockResolvedValue({
-    id: 'webhook-1',
-    name: 'Sensitive webhook',
-    org_id: 'org-1',
-    secret: 'whsec_test',
-    url: sensitiveUrl,
-    delivery_version: 'standard',
-    orgs: {
-      management_email: 'owner@example.com',
+  mockPrepareWebhookDeliveryAttempt.mockResolvedValue({
+    kind: 'ready',
+    delivery: {
+      status: 'pending',
+      max_attempts: 10,
+      delivery_version: 'standard',
     },
+    webhook: {
+      id: 'webhook-1',
+      name: 'Sensitive webhook',
+      org_id: 'org-1',
+      secret: 'whsec_test',
+      url: sensitiveUrl,
+      delivery_version: 'standard',
+      source: 'console',
+      orgs: {
+        management_email: 'owner@example.com',
+      },
+    },
+    attemptCount: 1,
   })
-  mockIncrementAttemptCount.mockResolvedValue(1)
   mockDeliverWebhook.mockResolvedValue({
     success: true,
     status: 200,
     body: 'ok',
     duration: 10,
   })
-  mockUpdateDeliveryResult.mockResolvedValue(undefined)
-  mockScheduleRetry.mockResolvedValue(5)
-  mockQueueWebhookDeliveryWithDelay.mockResolvedValue(undefined)
-  mockMarkDeliveryFailed.mockResolvedValue(undefined)
-  mockDisableWebhook.mockResolvedValue(undefined)
+  mockCompleteWebhookDelivery.mockResolvedValue(undefined)
   mockSendNotifOrg.mockResolvedValue(true)
 }
 
@@ -211,10 +193,26 @@ describe('webhook delivery handler security', () => {
   })
 
   it('does not send raw webhook URLs to failure notifications', async () => {
-    mockGetDeliveryById.mockResolvedValue({
-      status: 'pending',
-      max_attempts: 1,
-      delivery_version: 'standard',
+    mockPrepareWebhookDeliveryAttempt.mockResolvedValue({
+      kind: 'ready',
+      delivery: {
+        status: 'pending',
+        max_attempts: 1,
+        delivery_version: 'standard',
+      },
+      webhook: {
+        id: 'webhook-1',
+        name: 'Sensitive webhook',
+        org_id: 'org-1',
+        secret: 'whsec_test',
+        url: sensitiveUrl,
+        delivery_version: 'standard',
+        source: 'console',
+        orgs: {
+          management_email: 'owner@example.com',
+        },
+      },
+      attemptCount: 1,
     })
     mockDeliverWebhook.mockResolvedValue({
       success: false,

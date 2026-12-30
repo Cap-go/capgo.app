@@ -4,22 +4,17 @@ import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { sendNotifOrg } from '../utils/notifications.ts'
-import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import {
+  completeWebhookDelivery,
   deliverWebhook,
-  disableWebhook,
-  getDeliveryById,
-  getWebhookById,
   getWebhookLogUrlMetadata,
   getWebhookPayloadEvent,
   getWebhookPayloadEventId,
-  incrementAttemptCount,
-  markDeliveryFailed,
+  getWebhookRetryDelaySeconds,
   normalizeWebhookDeliveryVersion,
-  queueWebhookDeliveryWithDelay,
-  scheduleRetry,
-  updateDeliveryResult,
+  prepareWebhookDeliveryAttempt,
   WEBHOOK_MAX_ATTEMPTS,
 } from '../utils/webhook.ts'
 
@@ -38,11 +33,14 @@ interface DeliveryMessage {
  * This trigger processes individual webhook deliveries.
  *
  * Flow:
- * 1. Receive delivery data from queue
- * 2. Deliver the webhook to the user's endpoint
- * 3. On success: mark as success
- * 4. On failure: retry with backoff (hard max WEBHOOK_MAX_ATTEMPTS = 5)
- * 5. After max retries: mark as failed and send notification via Bento
+ * 1. Pre-HTTP (1 PG connection, closed before outbound HTTP): load delivery +
+ *    webhook (+ org management_email), skip if already succeeded, and atomically
+ *    increment attempt_count.
+ * 2. Deliver the webhook to the user's endpoint (zero PG connections held).
+ * 3. Post-HTTP (1 PG connection): write final delivery state in a single UPDATE
+ *    and, on the same connection/transaction, enqueue pgmq retry (hard max
+ *    WEBHOOK_MAX_ATTEMPTS = 5) or disable the webhook on 410 / max retries.
+ * 4. After max retries: send notification via Bento.
  */
 app.post('/', middlewareAPISecret, async (c) => {
   try {
@@ -77,9 +75,9 @@ app.post('/', middlewareAPISecret, async (c) => {
       return c.json(BRES)
     }
 
-    // Get the current delivery record
-    const delivery = await getDeliveryById(c, deliveryData.delivery_id)
-    if (!delivery) {
+    // Pre-HTTP (1 PG connection, closed before outbound HTTP fetch)
+    const prepared = await prepareWebhookDeliveryAttempt(c, deliveryData.delivery_id, deliveryData.webhook_id)
+    if (prepared.kind === 'delivery_not_found') {
       cloudlogErr({
         requestId: c.get('requestId'),
         message: 'Delivery record not found',
@@ -88,8 +86,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       return c.json(BRES)
     }
 
-    // Skip if already completed successfully
-    if (delivery.status === 'success') {
+    if (prepared.kind === 'already_succeeded') {
       cloudlog({
         requestId: c.get('requestId'),
         message: 'Delivery already successful, skipping',
@@ -98,9 +95,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       return c.json(BRES)
     }
 
-    // Get webhook to retrieve secret for signing
-    const webhook = await getWebhookById(c, deliveryData.webhook_id)
-    if (!webhook) {
+    if (prepared.kind === 'webhook_not_found') {
       cloudlogErr({
         requestId: c.get('requestId'),
         message: 'Webhook not found for delivery',
@@ -109,12 +104,10 @@ app.post('/', middlewareAPISecret, async (c) => {
       return c.json(BRES)
     }
 
-    // Increment attempt count
-    const attemptCount = await incrementAttemptCount(c, deliveryData.delivery_id)
+    const { delivery, webhook, attemptCount } = prepared
     const deliveryVersion = normalizeWebhookDeliveryVersion(delivery.delivery_version ?? webhook.delivery_version)
 
-    // Attempt delivery with signature
-    const webhookSource = (webhook as { source?: string }).source ?? 'console'
+    // Attempt delivery with signature (no PG connection held across outbound HTTP)
     const result = await deliverWebhook(
       c,
       deliveryData.delivery_id,
@@ -122,20 +115,22 @@ app.post('/', middlewareAPISecret, async (c) => {
       deliveryData.payload,
       webhook.secret,
       deliveryVersion,
-      webhookSource === 'mcp' ? deliveryData.webhook_id : undefined,
+      webhook.source === 'mcp' ? deliveryData.webhook_id : undefined,
     )
 
-    // Update delivery record with result
-    await updateDeliveryResult(
-      c,
-      deliveryData.delivery_id,
-      result.success,
-      result.status || null,
-      result.body || null,
-      result.duration || 0,
-    )
+    const responseStatus = result.status || null
+    const responseBody = result.body || null
+    const durationMs = result.duration || 0
 
     if (result.success) {
+      await completeWebhookDelivery(c, {
+        deliveryId: deliveryData.delivery_id,
+        responseStatus,
+        responseBody,
+        durationMs,
+        outcome: { kind: 'success' },
+      })
+
       cloudlog({
         requestId: c.get('requestId'),
         message: 'Webhook delivered successfully',
@@ -148,8 +143,13 @@ app.post('/', middlewareAPISecret, async (c) => {
 
     // 410 Gone is an explicit opt-out: disable the endpoint and stop retrying.
     if (result.status === 410) {
-      await markDeliveryFailed(c, deliveryData.delivery_id)
-      await disableWebhook(c, deliveryData.webhook_id)
+      await completeWebhookDelivery(c, {
+        deliveryId: deliveryData.delivery_id,
+        responseStatus,
+        responseBody,
+        durationMs,
+        outcome: { kind: 'disable', webhookId: deliveryData.webhook_id },
+      })
 
       cloudlog({
         requestId: c.get('requestId'),
@@ -166,13 +166,24 @@ app.post('/', middlewareAPISecret, async (c) => {
     const maxAttempts = Math.min(delivery.max_attempts || WEBHOOK_MAX_ATTEMPTS, WEBHOOK_MAX_ATTEMPTS)
 
     if (attemptCount < maxAttempts) {
-      const retryDelaySeconds = await scheduleRetry(
-        c,
-        deliveryData.delivery_id,
-        attemptCount,
-        result.retryAfter,
-        result.status ?? null,
-      )
+      const retryDelaySeconds = getWebhookRetryDelaySeconds(attemptCount, result.retryAfter, result.status ?? null)
+      const nextRetryAt = new Date(Date.now() + retryDelaySeconds * 1000).toISOString()
+
+      await completeWebhookDelivery(c, {
+        deliveryId: deliveryData.delivery_id,
+        responseStatus,
+        responseBody,
+        durationMs,
+        outcome: {
+          kind: 'retry',
+          attemptCount,
+          retryDelaySeconds,
+          nextRetryAt,
+          webhookId: deliveryData.webhook_id,
+          url: deliveryData.url,
+          payload: deliveryData.payload,
+        },
+      })
 
       cloudlog({
         requestId: c.get('requestId'),
@@ -182,21 +193,16 @@ app.post('/', middlewareAPISecret, async (c) => {
         maxAttempts,
         retryDelaySeconds,
       })
-
-      // Queue for retry
-      await backgroundTask(c, queueWebhookDeliveryWithDelay(
-        c,
-        deliveryData.delivery_id,
-        deliveryData.webhook_id,
-        deliveryData.url,
-        deliveryData.payload,
-        retryDelaySeconds,
-      ))
     }
     else {
-      // Max retries reached, mark as permanently failed
-      await markDeliveryFailed(c, deliveryData.delivery_id)
-      await disableWebhook(c, deliveryData.webhook_id)
+      // Max retries reached, mark as permanently failed and disable webhook
+      await completeWebhookDelivery(c, {
+        deliveryId: deliveryData.delivery_id,
+        responseStatus,
+        responseBody,
+        durationMs,
+        outcome: { kind: 'disable', webhookId: deliveryData.webhook_id },
+      })
 
       cloudlog({
         requestId: c.get('requestId'),
@@ -207,40 +213,38 @@ app.post('/', middlewareAPISecret, async (c) => {
       })
 
       // Send failure notification via Bento (webhook already fetched above)
-      if (webhook) {
-        const pgClient = await getPgClient(c, true)
-        const pgDb = getPgExecutor(pgClient)
-        try {
-          await backgroundTask(c, sendNotifOrg(
-            c,
-            'webhook:delivery_failed',
-            {
-              webhook_name: webhook.name,
-              webhook_id: webhook.id,
-              webhook_url_info: getWebhookLogUrlMetadata(webhook.url),
-              event_type: getWebhookPayloadEvent(deliveryData.payload),
-              attempts: attemptCount,
-              last_error: result.body?.slice(0, 500) || 'Unknown error',
-              delivery_id: deliveryData.delivery_id,
-            },
-            webhook.org_id,
-            `webhook_failure_${webhook.id}_${getWebhookPayloadEventId(deliveryData.payload)}`,
-            '0 0 * * *', // Rate limit to once per day per webhook+event
-            webhook.orgs.management_email,
-            pgDb,
-          ))
+      const pgClient = await getPgClient(c, true)
+      const pgDb = getPgExecutor(pgClient)
+      try {
+        await backgroundTask(c, sendNotifOrg(
+          c,
+          'webhook:delivery_failed',
+          {
+            webhook_name: webhook.name,
+            webhook_id: webhook.id,
+            webhook_url_info: getWebhookLogUrlMetadata(webhook.url),
+            event_type: getWebhookPayloadEvent(deliveryData.payload),
+            attempts: attemptCount,
+            last_error: result.body?.slice(0, 500) || 'Unknown error',
+            delivery_id: deliveryData.delivery_id,
+          },
+          webhook.org_id,
+          `webhook_failure_${webhook.id}_${getWebhookPayloadEventId(deliveryData.payload)}`,
+          '0 0 * * *', // Rate limit to once per day per webhook+event
+          webhook.orgs.management_email,
+          pgDb,
+        ))
 
-          cloudlog({
-            requestId: c.get('requestId'),
-            message: 'Sent webhook failure notification',
-            webhookId: webhook.id,
-            webhookName: webhook.name,
-            orgId: webhook.org_id,
-          })
-        }
-        finally {
-          closeClient(c, pgClient)
-        }
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Sent webhook failure notification',
+          webhookId: webhook.id,
+          webhookName: webhook.name,
+          orgId: webhook.org_id,
+        })
+      }
+      finally {
+        closeClient(c, pgClient)
       }
     }
 

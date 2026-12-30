@@ -1,4 +1,6 @@
 import type { Context } from 'hono'
+import { Buffer } from 'node:buffer'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { DELETE_OBJECTS_MAX_KEYS, initS3, s3 } from './s3.ts'
 import { getEnv } from './utils.ts'
 
@@ -16,7 +18,8 @@ const IMAGE_TOKEN_VERSION = 'v1'
 // fetches a new one before it runs out.
 export const IMAGE_TOKEN_TTL_SECONDS = 60 * 60 * 12
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const encoder = new TextEncoder()
+const IMAGE_TOKEN_KEY_CACHE_MAX = 16
+const imageTokenKeyCache = new Map<string, Buffer>()
 
 export interface ImageFolderEntry {
   /** Name relative to the listed folder (no slashes). */
@@ -236,30 +239,31 @@ export function presignImageUrl(c: Context, path: string, expirySeconds = IMAGE_
   })
 }
 
-async function imageTokenKey(c: Context) {
+function imageTokenKey(c: Context): Buffer | null {
   const secret = getEnv(c, 'S3_SECRET_ACCESS_KEY')
   if (!secret)
     return null
-  const material = await crypto.subtle.digest('SHA-256', encoder.encode(`capgo-image-token:${IMAGE_TOKEN_VERSION}:${secret}`))
-  return crypto.subtle.importKey('raw', material, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
-}
-
-function imageTokenPayload(userId: string, expiresAt: number) {
-  return encoder.encode(`${IMAGE_TOKEN_VERSION}\n${expiresAt}\n${userId}`)
-}
-
-function toBase64Url(bytes: ArrayBuffer) {
-  return btoa(String.fromCodePoint(...new Uint8Array(bytes))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
-}
-
-function fromBase64Url(value: string) {
-  try {
-    const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'))
-    return Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
+  const cached = imageTokenKeyCache.get(secret)
+  if (cached)
+    return cached
+  const material = createHash('sha256')
+    .update(`capgo-image-token:${IMAGE_TOKEN_VERSION}:${secret}`, 'utf8')
+    .digest()
+  if (imageTokenKeyCache.size >= IMAGE_TOKEN_KEY_CACHE_MAX) {
+    const oldest = imageTokenKeyCache.keys().next().value
+    if (oldest !== undefined)
+      imageTokenKeyCache.delete(oldest)
   }
-  catch {
+  imageTokenKeyCache.set(secret, material)
+  return material
+}
+
+function fromBase64Url(value: string): Buffer | null {
+  if (!/^[A-Za-z0-9_-]*={0,2}$/.test(value))
     return null
-  }
+  if (value.length % 4 === 1 || (value.includes('=') && value.length % 4 !== 0))
+    return null
+  return Buffer.from(value, 'base64url')
 }
 
 /**
@@ -270,12 +274,14 @@ function fromBase64Url(value: string) {
  * user may see and URLs stay stable (cacheable) for its lifetime.
  */
 export async function createImageToken(c: Context, userId: string, expiresInSeconds = IMAGE_TOKEN_TTL_SECONDS) {
-  const key = await imageTokenKey(c)
+  const key = imageTokenKey(c)
   if (!key || !UUID_REGEX.test(userId))
     return null
   const expiresAt = Math.floor(Date.now() / 1000) + Math.min(expiresInSeconds, IMAGE_TOKEN_TTL_SECONDS)
-  const signature = await crypto.subtle.sign('HMAC', key, imageTokenPayload(userId, expiresAt))
-  return { token: `${userId}.${expiresAt}.${toBase64Url(signature)}`, expiresAt }
+  const signature = createHmac('sha256', key)
+    .update(`${IMAGE_TOKEN_VERSION}\n${expiresAt}\n${userId}`, 'utf8')
+    .digest('base64url')
+  return { token: `${userId}.${expiresAt}.${signature}`, expiresAt }
 }
 
 /** The user an image token was issued to, or null when it is invalid or expired. */
@@ -287,8 +293,11 @@ export async function verifyImageToken(c: Context, token: string): Promise<strin
   if (expiresAt < Math.floor(Date.now() / 1000))
     return null
   const signature = fromBase64Url(signatureRaw)
-  const key = await imageTokenKey(c)
+  const key = imageTokenKey(c)
   if (!signature || !key)
     return null
-  return await crypto.subtle.verify('HMAC', key, signature, imageTokenPayload(userId, expiresAt)) ? userId : null
+  const expected = createHmac('sha256', key)
+    .update(`${IMAGE_TOKEN_VERSION}\n${expiresAt}\n${userId}`, 'utf8')
+    .digest()
+  return signature.length === expected.length && timingSafeEqual(signature, expected) ? userId : null
 }

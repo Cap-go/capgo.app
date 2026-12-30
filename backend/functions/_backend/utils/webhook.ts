@@ -2,14 +2,18 @@ import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
 import type { PgClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
+import { Buffer } from 'node:buffer'
+import { createHmac } from 'node:crypto'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
 import { getPublicHostnameValidationError, getPublicUrlSyntaxValidationError } from './publicUrl.ts'
 import {
   disableWebhook as disableWebhookQuery,
-  getWebhookDeliveryAttemptCount,
+  finalizeWebhookDelivery,
   getWebhookDeliveryById,
+  getWebhookDeliveryContext,
   getWebhookWithOrgEmail,
+  incrementWebhookDeliveryAttemptCount,
   insertWebhookDeliveriesBatch,
   insertWebhookDelivery,
   markWebhookDeliveryFailed,
@@ -17,7 +21,6 @@ import {
   queueWebhookDelivery as queueWebhookDeliveryQuery,
   queueWebhookDeliveryWithDelay as queueWebhookDeliveryWithDelayQuery,
   scheduleWebhookDeliveryRetry,
-  updateWebhookDeliveryAttemptCount,
   updateWebhookDeliveryResult,
 } from './queries.generated.ts'
 import { getEnv } from './utils.ts'
@@ -292,6 +295,27 @@ export async function createDeliveryRecord(
   }
 }
 
+const WEBHOOK_SECRET_CACHE_MAX = 16
+const legacyWebhookSecretCache = new Map<string, Buffer>()
+const standardWebhookSecretCache = new Map<string, Buffer>()
+
+function setBoundedSecretCache(cache: Map<string, Buffer>, secret: string, key: Buffer): Buffer {
+  if (cache.size >= WEBHOOK_SECRET_CACHE_MAX) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined)
+      cache.delete(oldest)
+  }
+  cache.set(secret, key)
+  return key
+}
+
+function getLegacyWebhookSecretKey(secret: string): Buffer {
+  const cached = legacyWebhookSecretCache.get(secret)
+  if (cached)
+    return cached
+  return setBoundedSecretCache(legacyWebhookSecretCache, secret, Buffer.from(secret, 'utf8'))
+}
+
 /**
  * Generate the legacy Capgo HMAC-SHA256 signature for webhook payload
  * The signature format is: v1={timestamp}.{hmac}
@@ -302,64 +326,31 @@ export async function generateWebhookSignature(
   timestamp: string,
   payload: string,
 ): Promise<string> {
-  const signaturePayload = `${timestamp}.${payload}`
-
-  const encoder = new TextEncoder()
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
-
-  const signature = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    encoder.encode(signaturePayload),
-  )
-
-  const hexSignature = Array.from(new Uint8Array(signature))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')
+  const hexSignature = createHmac('sha256', getLegacyWebhookSecretKey(secret))
+    .update(`${timestamp}.${payload}`, 'utf8')
+    .digest('hex')
 
   return `v1=${timestamp}.${hexSignature}`
 }
 
-function base64Encode(bytes: ArrayBuffer): string {
-  const byteArray = new Uint8Array(bytes)
-  const binary = Array.from(byteArray, byte => String.fromCodePoint(byte)).join('')
-  return btoa(binary)
-}
+function decodeSerializedWebhookSecret(secret: string): Buffer {
+  const cached = standardWebhookSecretCache.get(secret)
+  if (cached)
+    return cached
 
-function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength)
-  copy.set(bytes)
-  return copy.buffer
-}
-
-function decodeSerializedWebhookSecret(secret: string): ArrayBuffer {
-  const encoder = new TextEncoder()
-  if (!secret.startsWith('whsec_'))
-    return bytesToArrayBuffer(encoder.encode(secret))
-
-  try {
-    const decoded = atob(secret.slice('whsec_'.length))
-    const bytes = new Uint8Array(decoded.length)
-    for (let i = 0; i < decoded.length; i++)
-      bytes[i] = decoded.codePointAt(i) ?? 0
-
-    // Standard Webhooks symmetric keys are 24-64 random bytes. Existing Capgo
-    // whsec hex strings decode to 24 bytes, so they can verify through standard
-    // libraries without rotating customer secrets.
-    if (bytes.length >= 24 && bytes.length <= 64)
-      return bytesToArrayBuffer(bytes)
-  }
-  catch {
-    // Fall through to legacy raw-text signing for malformed historical secrets.
+  if (secret.startsWith('whsec_')) {
+    const raw = secret.slice('whsec_'.length).replace(/[\t\n\f\r ]+/g, '')
+    if (raw.length % 4 !== 1 && /^[A-Za-z0-9+/]*={0,2}$/.test(raw) && (!raw.includes('=') || raw.length % 4 === 0)) {
+      const decoded = Buffer.from(raw, 'base64')
+      // Standard Webhooks symmetric keys are 24-64 random bytes. Existing Capgo
+      // whsec hex strings decode to 24 bytes, so they can verify through standard
+      // libraries without rotating customer secrets.
+      if (decoded.byteLength >= 24 && decoded.byteLength <= 64)
+        return setBoundedSecretCache(standardWebhookSecretCache, secret, decoded)
+    }
   }
 
-  return bytesToArrayBuffer(encoder.encode(secret))
+  return setBoundedSecretCache(standardWebhookSecretCache, secret, Buffer.from(secret, 'utf8'))
 }
 
 /**
@@ -372,23 +363,11 @@ export async function generateStandardWebhookSignature(
   timestamp: string,
   payload: string,
 ): Promise<string> {
-  const signaturePayload = `${messageId}.${timestamp}.${payload}`
-  const encoder = new TextEncoder()
-  const key = await crypto.subtle.importKey(
-    'raw',
-    decodeSerializedWebhookSecret(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
+  const signature = createHmac('sha256', decodeSerializedWebhookSecret(secret))
+    .update(`${messageId}.${timestamp}.${payload}`, 'utf8')
+    .digest('base64')
 
-  const signature = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    encoder.encode(signaturePayload),
-  )
-
-  return `v1,${base64Encode(signature)}`
+  return `v1,${signature}`
 }
 
 export function parseRetryAfterSeconds(retryAfter: string | null | undefined, now = new Date()): number | null {
@@ -638,6 +617,270 @@ export async function updateDeliveryResult(
   )
 }
 
+export type PreparedWebhookDeliveryAttempt
+  = | { kind: 'delivery_not_found' }
+    | { kind: 'already_succeeded' }
+    | { kind: 'webhook_not_found' }
+    | {
+        kind: 'ready'
+        delivery: {
+          status: string
+          max_attempts: number
+          delivery_version: string
+        }
+        webhook: {
+          id: string
+          org_id: string
+          name: string
+          url: string
+          secret: string
+          delivery_version: string
+          source: 'console' | 'mcp'
+          orgs: { management_email: string }
+        }
+        attemptCount: number
+      }
+
+/**
+ * Pre-HTTP step for webhook delivery (1 PG connection, closed before outbound HTTP):
+ * loads delivery + webhook + org management_email, skips already-succeeded deliveries,
+ * and atomically increments attempt_count = attempt_count + 1 RETURNING attempt_count.
+ */
+export async function prepareWebhookDeliveryAttempt(
+  c: Context,
+  deliveryId: string,
+  webhookId: string,
+): Promise<PreparedWebhookDeliveryAttempt> {
+  return withAdminPg(c, async (pg) => {
+    const row = await getWebhookDeliveryContext.run(pg, { deliveryId, webhookId })
+    if (!row)
+      return { kind: 'delivery_not_found' }
+    if (row.status === 'success')
+      return { kind: 'already_succeeded' }
+    if (!row.webhook_id)
+      return { kind: 'webhook_not_found' }
+
+    let attemptCount = 0
+    try {
+      const incremented = await incrementWebhookDeliveryAttemptCount.run(pg, { deliveryId })
+      if (!incremented)
+        return { kind: 'already_succeeded' }
+      attemptCount = incremented.attempt_count
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(error) })
+    }
+
+    return {
+      kind: 'ready',
+      delivery: {
+        status: row.status,
+        max_attempts: row.max_attempts,
+        delivery_version: row.delivery_delivery_version,
+      },
+      webhook: {
+        id: row.webhook_id,
+        org_id: row.webhook_org_id!,
+        name: row.webhook_name!,
+        url: row.webhook_url!,
+        secret: row.webhook_secret!,
+        delivery_version: row.webhook_delivery_version!,
+        source: row.webhook_source ?? 'console',
+        orgs: { management_email: row.org_management_email! },
+      },
+      attemptCount,
+    }
+  })
+}
+
+export type WebhookDeliveryPostHttpOutcome
+  = | { kind: 'success' }
+    | {
+        kind: 'retry'
+        attemptCount: number
+        retryDelaySeconds: number
+        nextRetryAt: string
+        webhookId: string
+        url: string
+        payload: WebhookDeliveryPayload
+      }
+    | {
+        kind: 'disable'
+        webhookId: string
+      }
+
+export interface CompleteWebhookDeliveryInput {
+  deliveryId: string
+  responseStatus: number | null
+  responseBody: string | null
+  durationMs: number
+  outcome: WebhookDeliveryPostHttpOutcome
+}
+
+/**
+ * Post-HTTP step for webhook delivery (1 PG connection):
+ * writes the final webhook_deliveries state in one single UPDATE and, on the
+ * same connection/transaction, either enqueues the pgmq retry message or
+ * disables the webhook endpoint (410 Gone / max attempts reached).
+ */
+export async function completeWebhookDelivery(
+  c: Context,
+  input: CompleteWebhookDeliveryInput,
+): Promise<void> {
+  const completedAt = new Date().toISOString()
+  const { deliveryId, responseStatus, responseBody, durationMs, outcome } = input
+
+  if (outcome.kind === 'success') {
+    await updateOrLog(
+      c,
+      'Error updating delivery result',
+      pg => finalizeWebhookDelivery.run(pg, {
+        deliveryId,
+        status: 'success',
+        responseStatus,
+        responseBody,
+        completedAt,
+        durationMs,
+        nextRetryAt: null,
+      }),
+    )
+    return
+  }
+
+  if (outcome.kind === 'disable') {
+    const ok = await updateOrLog(
+      c,
+      'Error finalizing failed webhook delivery',
+      pg => withPgTransaction(pg, async (tx) => {
+        await finalizeWebhookDelivery.run(tx, {
+          deliveryId,
+          status: 'failed',
+          responseStatus,
+          responseBody,
+          completedAt,
+          durationMs,
+          nextRetryAt: null,
+        })
+        await disableWebhookQuery.run(tx, { webhookId: outcome.webhookId })
+      }),
+    )
+    if (ok) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'Disabled webhook endpoint',
+        webhookId: outcome.webhookId,
+      })
+    }
+    return
+  }
+
+  const message = {
+    function_name: 'webhook_delivery',
+    function_type: 'cloudflare',
+    payload: {
+      delivery_id: deliveryId,
+      webhook_id: outcome.webhookId,
+      url: outcome.url,
+      payload: outcome.payload,
+    },
+  }
+
+  try {
+    await withAdminPg(c, async (pg) => {
+      try {
+        // Single UPDATE + pgmq.send with delay in one transaction so Hyperdrive
+        // never answers pgmq.send from its query cache and the delivery row never
+        // becomes pending without a queued retry.
+        await withPgTransaction(pg, async (tx) => {
+          await finalizeWebhookDelivery.run(tx, {
+            deliveryId,
+            status: 'pending',
+            responseStatus,
+            responseBody,
+            completedAt,
+            durationMs,
+            nextRetryAt: outcome.nextRetryAt,
+          })
+          await queueWebhookDeliveryWithDelayQuery.run(tx, {
+            queueName: 'webhook_delivery',
+            message: message as unknown as JsonInput,
+            delaySeconds: outcome.retryDelaySeconds,
+          })
+        })
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Scheduled webhook retry',
+          deliveryId,
+          attemptCount: outcome.attemptCount,
+          nextRetryAt: outcome.nextRetryAt,
+          retryDelaySeconds: outcome.retryDelaySeconds,
+          responseStatus,
+        })
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Queued webhook delivery with delay',
+          deliveryId,
+          webhookId: outcome.webhookId,
+          delaySeconds: outcome.retryDelaySeconds,
+        })
+      }
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Error queuing webhook delivery with delay, falling back to immediate',
+          error: serializeError(error),
+        })
+        try {
+          await withPgTransaction(pg, async (tx) => {
+            await finalizeWebhookDelivery.run(tx, {
+              deliveryId,
+              status: 'pending',
+              responseStatus,
+              responseBody,
+              completedAt,
+              durationMs,
+              nextRetryAt: outcome.nextRetryAt,
+            })
+            await queueWebhookDeliveryQuery.run(tx, {
+              queueName: 'webhook_delivery',
+              message: message as unknown as JsonInput,
+            })
+          })
+        }
+        catch (fallbackError) {
+          cloudlogErr({
+            requestId: c.get('requestId'),
+            message: 'Error in fallback queue',
+            error: serializeError(fallbackError),
+          })
+          await finalizeWebhookDelivery.run(pg, {
+            deliveryId,
+            status: 'failed',
+            responseStatus,
+            responseBody,
+            completedAt,
+            durationMs,
+            nextRetryAt: null,
+          }).catch((persistError) => {
+            cloudlogErr({
+              requestId: c.get('requestId'),
+              message: 'Error updating delivery result',
+              error: serializeError(persistError),
+            })
+          })
+        }
+      }
+    })
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Error scheduling retry',
+      error: serializeError(error),
+    })
+  }
+}
+
 /**
  * Increment attempt count for a delivery
  */
@@ -646,23 +889,12 @@ export async function incrementAttemptCount(
   deliveryId: string,
 ): Promise<number> {
   return withAdminPg(c, async (pg) => {
-    let attemptCount: number | undefined
-    let error: unknown = null
-    try {
-      attemptCount = (await getWebhookDeliveryAttemptCount.run(pg, { deliveryId }))?.attempt_count
-    }
-    catch (lookupError) {
-      error = lookupError
-    }
-    if (attemptCount === undefined) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(error) })
+    const row = await incrementWebhookDeliveryAttemptCount.run(pg, { deliveryId })
+    if (!row) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(null) })
       return 0
     }
-
-    const newCount = attemptCount + 1
-    // As before, a failed write is not reported: the caller proceeds with the new count.
-    await updateWebhookDeliveryAttemptCount.run(pg, { deliveryId, attemptCount: newCount }).catch(() => {})
-    return newCount
+    return row.attempt_count
   }).catch((error: unknown) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(error) })
     return 0
