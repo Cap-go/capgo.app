@@ -40,6 +40,8 @@ const emit = defineEmits<{ retry: [], done: [], close: [], download: [], finishe
 const POLL_MS = 3000
 const HEARTBEAT_MS = 2000
 const MAX_RECONNECTS = 5
+// Only the first heartbeat syncs the reader. The builder pushes updates after that.
+const KEEPALIVE_MS = 25_000
 
 const { t } = useI18n()
 const capgo = useConsole()
@@ -201,6 +203,7 @@ function scheduleReconnect(jobId: string) {
   if (stopped || outcome.value || reconnects >= MAX_RECONNECTS)
     return
   reconnects += 1
+  // Keep the original heartbeat retry delay independent of the open socket's keepalive.
   reconnectTimer = setTimeout(() => void connectStream(jobId), HEARTBEAT_MS * reconnects)
 }
 
@@ -245,7 +248,7 @@ async function connectStream(jobId: string) {
   }
   ws.addEventListener('open', () => {
     heartbeat()
-    heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS)
+    heartbeatTimer = setInterval(heartbeat, KEEPALIVE_MS)
   })
   ws.addEventListener('message', (event: MessageEvent) => {
     if (typeof event.data !== 'string')

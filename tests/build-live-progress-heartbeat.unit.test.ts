@@ -1,0 +1,184 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick } from 'vue'
+import BuildLiveProgress from '../src/components/dashboard/BuildLiveProgress.vue'
+
+const read = vi.fn()
+const invoke = vi.fn()
+vi.mock('~/services/console', () => ({
+  useConsole: () => ({
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: read }) }) }),
+  }),
+}))
+vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: (...args: unknown[]) => invoke(...args) }))
+vi.mock('~/stores/organization', () => ({ useOrganizationStore: () => ({}) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('~/services/tracking', () => ({ sendEvent: vi.fn() }))
+
+const sockets: Stream[] = []
+
+class Stream extends EventTarget {
+  static OPEN = 1
+  readyState = 0
+  sent: unknown[] = []
+
+  constructor() {
+    super()
+    sockets.push(this)
+  }
+
+  open() {
+    this.readyState = Stream.OPEN
+    this.dispatchEvent(new Event('open'))
+  }
+
+  send(data: string) {
+    this.sent.push(JSON.parse(data))
+  }
+
+  receive(data: unknown) {
+    this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }))
+  }
+
+  close() {
+    this.readyState = 3
+    this.dispatchEvent(new Event('close'))
+  }
+}
+
+const token = { data: { logs_url: 'https://example.com/build_logs_direct/job-1', logs_token: 'test' } }
+const running = { status: 'running', created_at: '2026-01-01T00:00:00Z', builder_job_id: 'job-1' }
+const replay = { type: 'heartbeat', lastId: 0 }
+
+describe('BuildLiveProgress stream', () => {
+  const finished = vi.fn()
+  let app: ReturnType<typeof createApp>
+  let container: HTMLDivElement
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', Stream)
+    read.mockResolvedValue({ data: running })
+    invoke.mockResolvedValue(token)
+    container = document.createElement('div')
+    app = createApp(BuildLiveProgress, {
+      appId: 'com.example.app',
+      buildId: 'build-1',
+      platform: 'ios',
+      onFinished: finished,
+    })
+    app.component('Spinner', { render: () => null })
+  })
+
+  afterEach(() => {
+    if (container.hasChildNodes())
+      app.unmount()
+    sockets.length = 0
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.resetAllMocks()
+  })
+
+  async function mount() {
+    app.mount(container)
+    await vi.advanceTimersByTimeAsync(0)
+  }
+
+  it('syncs on open, then sends the latest cursor every 25s while status polls stay at 3s', async () => {
+    await mount()
+    const ws = sockets[0]
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(ws.sent).toEqual([])
+    expect(read).toHaveBeenCalledTimes(11)
+
+    ws.open()
+    expect(ws.sent).toEqual([replay])
+    ws.receive({ type: 'status', id: 7, status: 'running' })
+    await vi.advanceTimersByTimeAsync(24_999)
+    expect(ws.sent).toEqual([replay])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(ws.sent).toEqual([replay, { type: 'heartbeat', lastId: 7 }])
+    ws.receive({ type: 'status', id: 8, status: 'running' })
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(ws.sent).toHaveLength(3)
+    expect(ws.sent[2]).toEqual({ type: 'heartbeat', lastId: 8 })
+    app.unmount()
+    expect(ws.readyState).toBe(3)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('replays on reconnect and applies a pushed outcome before the next heartbeat', async () => {
+    await mount()
+    const first = sockets[0]
+    first.open()
+    first.receive({ type: 'status', id: 2, status: 'running' })
+    first.close()
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(sockets).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    const second = sockets[1]
+    second.open()
+    expect(second.sent).toEqual([replay])
+    second.receive({ type: 'batch_messages', messages: [{ type: 'status', id: 1, status: 'failed' }] })
+    await nextTick()
+    expect(finished).not.toHaveBeenCalled()
+    second.receive({ type: 'status', id: 3, status: 'succeeded' })
+    await nextTick()
+    expect(finished.mock.calls).toEqual([['success']])
+    expect(second.readyState).toBe(3)
+    read.mockResolvedValue({ data: { ...running, status: 'succeeded', completed_at: new Date().toISOString() } })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(sockets).toHaveLength(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('still receives pushes when a suspended tab runs intervals only once a minute', async () => {
+    const interval = setInterval
+    vi.stubGlobal('setInterval', (callback: () => void, delay: number) => interval(callback, Math.max(delay, 60_000)))
+    await mount()
+    const ws = sockets[0]
+    ws.open()
+    ws.receive({ type: 'status', id: 4, status: 'running' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(ws.sent).toEqual([replay, { type: 'heartbeat', lastId: 4 }])
+    ws.receive({ type: 'status', id: 5, status: 'failed' })
+    await nextTick()
+    expect(finished.mock.calls).toEqual([['failure']])
+    expect(ws.readyState).toBe(3)
+  })
+
+  it('keeps bounded reconnect delays through token failures and sockets that deliver no data', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    invoke.mockRejectedValueOnce(new Error('offline'))
+    await mount()
+    for (const [index, delay] of [2000, 4000, 6000, 8000, 10_000].entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(sockets).toHaveLength(index)
+      await vi.advanceTimersByTimeAsync(1)
+      const ws = sockets[index]
+      ws.open()
+      expect(ws.sent).toEqual([replay])
+      ws.close()
+    }
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(invoke).toHaveBeenCalledTimes(6)
+    expect(read).toHaveBeenCalledTimes(21)
+    app.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ignores a slow token response after the status poll reports failure', async () => {
+    const pending = Promise.withResolvers<typeof token>()
+    invoke.mockReturnValueOnce(pending.promise)
+    await mount()
+    read.mockResolvedValue({ data: { ...running, status: 'failed', completed_at: new Date().toISOString() } })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(finished.mock.calls).toEqual([['failure']])
+    pending.resolve(token)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(sockets).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
