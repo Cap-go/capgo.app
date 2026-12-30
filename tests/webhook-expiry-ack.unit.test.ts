@@ -103,6 +103,36 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     await db.exec('DELETE FROM pgmq.q_webhook_delivery')
   })
 
+  it.each([
+    { tags: [2, null], completed: true },
+    { tags: [null, 2], completed: true },
+    { tags: [1, null], completed: false },
+    { tags: [null, 1], completed: false },
+  ])('settles only after both eligible sources exhaust their reads ($tags, completed=$completed)', async ({ tags, completed }) => {
+    await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
+    await db.query(`INSERT INTO public.webhook_deliveries
+      (id, webhook_id, status, attempt_count, completed_at, next_retry_at)
+      VALUES ($1, $2, 'pending', 1, CASE WHEN $3 THEN now() - interval '1 minute' END, now() - interval '1 second')`, [deliveryId, webhookId, completed])
+    const ids = []
+    for (const tag of tags) {
+      const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com', for_attempt: tag ?? undefined }
+      const result = await db.query<{ msg_id: bigint }>(`INSERT INTO pgmq.q_webhook_delivery (message, read_ct, enqueued_at)
+        VALUES ($1, 5, now() - interval '1 hour') RETURNING msg_id`, [JSON.stringify({ function_name: 'webhook_delivery', payload })])
+      ids.push(result.rows[0].msg_id)
+    }
+    for (const [index, id] of ids.entries()) {
+      await db.exec("BEGIN; ALTER TABLE pgmq.q_webhook_delivery ADD CONSTRAINT reject_expiry CHECK (NOT (headers ? 'webhook_expiry'))")
+      const claim = await db.query(claimSql, [deliveryId, tags[index], null])
+      expect(claim.rows).toMatchObject([{ attempt_count: 2 }])
+      await expect(db.exec(`INSERT INTO pgmq.q_webhook_delivery (message, headers)
+        VALUES ('{}', '{"webhook_expiry":true}')`)).rejects.toThrow(/reject_expiry/)
+      await db.exec('ROLLBACK')
+      await db.query('UPDATE pgmq.q_webhook_delivery SET read_ct = 6 WHERE msg_id = $1', [id])
+      await db.query('DELETE FROM pgmq.q_webhook_delivery WHERE msg_id = $1', [id])
+      expect((await db.query('SELECT status FROM public.webhook_deliveries')).rows).toEqual([{ status: index === 0 ? 'pending' : 'failed' }])
+    }
+  })
+
   it.each([0, 1])('settles a rolled-back fifth claim after %i prior attempts without taking another lease', async (prior) => {
     await db.exec('TRUNCATE public.webhook_deliveries')
     await db.query(`INSERT INTO public.webhook_deliveries
@@ -125,12 +155,17 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     const status = async () => (await db.query('SELECT status FROM public.webhook_deliveries')).rows[0]
     expect(await status()).toEqual({ status: 'failed' })
     await db.query("UPDATE public.webhook_deliveries SET status = 'pending', completed_at = NULL, attempt_count = 1, next_retry_at = $1", [deadline])
-    await db.exec('INSERT INTO pgmq.q_webhook_delivery OVERRIDING SYSTEM VALUE SELECT * FROM archive; DELETE FROM pgmq.q_webhook_delivery')
+    // Keep an actual retry source queued while the exhausted duplicate is removed.
+    await db.query('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, 1)', [
+      JSON.stringify({ function_name: 'webhook_delivery', payload: { ...payload, for_attempt: 2 } }),
+    ])
+    await db.exec('INSERT INTO pgmq.q_webhook_delivery OVERRIDING SYSTEM VALUE SELECT * FROM archive; DELETE FROM pgmq.q_webhook_delivery WHERE read_ct = 6')
     expect(await status()).toEqual({ status: 'pending' })
     await db.exec(`UPDATE public.webhook_deliveries SET completed_at = now() - interval '1 second', next_retry_at = now();
       UPDATE archive SET enqueued_at = now() - interval '1 hour';
       INSERT INTO pgmq.q_webhook_delivery OVERRIDING SYSTEM VALUE SELECT * FROM archive;
-      DELETE FROM pgmq.q_webhook_delivery;`)
+      DELETE FROM pgmq.q_webhook_delivery WHERE read_ct = 6;`)
     expect(await status()).toEqual({ status: 'pending' })
+    await db.exec('DELETE FROM pgmq.q_webhook_delivery')
   })
 })

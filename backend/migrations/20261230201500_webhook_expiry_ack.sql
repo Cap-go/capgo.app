@@ -38,41 +38,34 @@ BEGIN
           -- A failed final-read enqueue rolls back the claim. The next read
           -- archives the source without dispatch, so settle only its due work.
           OLD.read_ct > 5 AND OLD.message ->> 'function_name' = 'webhook_delivery'
-          AND payload ? 'url'
-          -- Early rescheduling can leave two sources for the same attempt.
-          -- A hidden message may already be executing its fifth read.
-          AND NOT EXISTS (
-            SELECT 1 FROM pgmq.q_webhook_delivery AS sibling
-            WHERE sibling.message #>> '{payload,delivery_id}' = payload ->> 'delivery_id'
-              AND sibling.message #>> '{payload,webhook_id}' = payload ->> 'webhook_id'
-              AND sibling.message ->> 'function_name' = 'webhook_delivery'
-              AND sibling.message #>> '{payload,url}' IS NOT NULL
-              AND sibling.read_ct <= 5
-              -- Match increment_webhook_delivery_attempt_count.sql. An unfinished
-              -- lease can be recovered by redelivery of an earlier attempt.
-              AND delivery.attempt_count < LEAST(COALESCE(NULLIF(delivery.max_attempts, 0), 5), 5)
-              AND CASE
-                -- A queued untagged source can claim any due attempt, even if
-                -- it is too old to settle that attempt on its own archival.
-                WHEN sibling.message #>> '{payload,for_attempt}' IS NULL THEN true
-                WHEN pg_catalog.pg_input_is_valid(sibling.message #>> '{payload,for_attempt}', 'integer') THEN
-                  (sibling.message #>> '{payload,for_attempt}')::integer = delivery.attempt_count + 1
-                  OR (delivery.completed_at IS NULL AND delivery.attempt_count > 0
-                      AND (sibling.message #>> '{payload,for_attempt}')::integer <= delivery.attempt_count)
-                ELSE false
-              END
-          )
+          AND payload ->> 'url' IS NOT NULL
+          -- Apply the same claim rule to the removed source and its siblings.
+          -- bool_and is true only when the removed source is the sole eligible
+          -- one. No eligible source yields NULL, leaving unrelated work alone.
           AND (
-            (attempt_count = 0 AND COALESCE(payload ->> 'for_attempt', '1') = '1')
-            OR (completed_at IS NOT NULL AND payload ->> 'for_attempt' = (attempt_count + 1)::text)
-            -- Legacy workers enqueued untagged retries after recording the result.
-            -- An older source must not settle a later attempt's scheduled retry.
-            OR (completed_at IS NOT NULL AND attempt_count > 0
-                AND next_retry_at IS NOT NULL AND NOT (payload ? 'for_attempt')
-                AND OLD.enqueued_at >= completed_at)
-            OR (completed_at IS NULL
-                AND OLD.headers ->> 'webhook_claim_attempt' = attempt_count::text
-                AND OLD.headers ->> 'webhook_claim_deadline' = next_retry_at::text)
+            SELECT pg_catalog.bool_and(source.archived)
+            FROM (
+              SELECT true AS archived, payload ->> 'for_attempt' AS tag
+              UNION ALL
+              SELECT false, sibling.message #>> '{payload,for_attempt}'
+              FROM pgmq.q_webhook_delivery AS sibling
+              WHERE sibling.message #>> '{payload,delivery_id}' = payload ->> 'delivery_id'
+                AND sibling.message #>> '{payload,webhook_id}' = payload ->> 'webhook_id'
+                AND sibling.message ->> 'function_name' = 'webhook_delivery'
+                AND sibling.message #>> '{payload,url}' IS NOT NULL
+                AND sibling.read_ct <= 5
+                AND delivery.attempt_count < LEAST(COALESCE(NULLIF(delivery.max_attempts, 0), 5), 5)
+            ) AS source
+            -- Match increment_webhook_delivery_attempt_count.sql, including
+            -- recovery of an unfinished lease by redelivery of an older tag.
+            WHERE CASE
+              WHEN source.tag IS NULL THEN true
+              WHEN pg_catalog.pg_input_is_valid(source.tag, 'integer') THEN
+                source.tag::integer = delivery.attempt_count + 1
+                OR (delivery.completed_at IS NULL AND delivery.attempt_count > 0
+                    AND source.tag::integer <= delivery.attempt_count)
+              ELSE false
+            END
           )
         END
       );
