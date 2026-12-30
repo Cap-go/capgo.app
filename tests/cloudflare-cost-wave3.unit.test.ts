@@ -20,10 +20,6 @@ import {
 } from '../backend/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
 import { markPluginStateServed } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import {
-  decodeSnippetEdgeStat,
-  SNIPPET_EDGE_STAT_HEADER,
-} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import {
   setSnippetBlockedFill,
   SNIPPET_EDGE_ANSWERS_TAG,
   SNIPPET_EDGE_BLOCKED_ACTIONS,
@@ -296,18 +292,21 @@ describe('wave 3 Cloudflare cost optimizations', () => {
         return req
       }
 
-      // First request misses blockedKey, invokes worker, and caches v7 fill.
+      // Under the 3-subrequest Business budget, v7 blocked fill caching is skipped:
+      // the snippet strips X-Capgo-Edge-Fill, writes no cache entry, and forwards to the worker.
+      const putsBefore = mem.stats.puts
       const first = await snippet.fetch(makeReq())
       expect(first.status).toBe(200)
+      expect(first.headers.get(SNIPPET_EDGE_FILL_HEADER)).toBeNull()
       expect(workerFetch).toHaveBeenCalledTimes(1)
+      expect(mem.stats.puts).toBe(putsBefore)
 
-      // Second request is answered directly by the snippet with X-Capgo-Edge-Stat!
       const second = await snippet.fetch(makeReq())
       expect(second.status).toBe(200)
-      expect(second.headers.get('X-Capgo-Edge')).toBe('answer')
-      expect(workerFetch).toHaveBeenCalledTimes(1)
-      const stat = decodeSnippetEdgeStat(second.headers.get(SNIPPET_EDGE_STAT_HEADER)!)
-      expect(stat).toMatchObject({ e: 'updates', n: '1.0.0', a: 'disableAutoUpdateUnderNative' })
+      expect(second.headers.get('X-Capgo-Edge')).toBeNull()
+      expect(second.headers.get(SNIPPET_EDGE_FILL_HEADER)).toBeNull()
+      expect(workerFetch).toHaveBeenCalledTimes(2)
+      expect(mem.stats.puts).toBe(putsBefore)
     })
 
     it('answers file-level *_fail stats at the edge while forwarding bundle-level *_fail and skipping redundant stats fill puts', async () => {
