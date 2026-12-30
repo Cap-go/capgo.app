@@ -16,6 +16,7 @@ const DEFAULT_UPDATE_ENUMERATION_MISS_LIMIT = 5
 const UPDATE_ENUMERATION_SLOT_MULTIPLIER = 4
 export const UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES = 8
 export const UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES = 4_096
+export const UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_LENGTH = 256
 
 const textEncoder = new TextEncoder()
 const HEX_BYTE_TABLE = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
@@ -181,9 +182,13 @@ async function hmacSha256Hex(value: string, key: CryptoKey): Promise<string> {
 
 export async function hashUpdateEnumerationAppId(c: Context, appId: string): Promise<string> {
   const normalized = appId.trim().toLowerCase()
+  const shouldCacheHash = normalized.length <= UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_LENGTH
   const secret = getUpdateEnumerationHashSecret(c)
   if (secret) {
     const keyEntry = getOrImportHmacKey(secret)
+    if (!shouldCacheHash)
+      return hmacSha256Hex(normalized, await keyEntry.key)
+
     const cacheKey = `${keyEntry.id}:${normalized}`
     const cached = getCachedAppIdHash(cacheKey)
     if (cached !== undefined)
@@ -193,6 +198,9 @@ export async function hashUpdateEnumerationAppId(c: Context, appId: string): Pro
     setCachedAppIdHash(cacheKey, hash)
     return hash
   }
+
+  if (!shouldCacheHash)
+    return sha256Hex(normalized)
 
   const cacheKey = `0:${normalized}`
   const cached = getCachedAppIdHash(cacheKey)
@@ -326,7 +334,7 @@ export async function recordUpdateEnumerationMiss(c: Context, appId: string): Pr
   catch (error) {
     cloudlog({
       requestId: c.get('requestId'),
-      message: 'Update enumeration guard slot write failed while recording miss',
+      message: 'Update enumeration guard failed while recording miss',
       error,
     })
     return { limited: false }

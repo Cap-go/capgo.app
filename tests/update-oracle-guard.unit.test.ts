@@ -9,6 +9,7 @@ import {
   recordUpdateEnumerationMiss,
   resetUpdateEnumerationMemoryForTests,
   UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES,
+  UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_LENGTH,
   UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES,
   updateEnumerationLimitedResponse,
 } from '../backend/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts'
@@ -357,5 +358,82 @@ describe('update enumeration guard', () => {
     }
     expect(signSpy).toHaveBeenCalledTimes(2)
     expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(cacheSizeBeforeFlood)
+  })
+
+  it('skips caching oversized app_id hashes while still returning exact digests', async () => {
+    const makeCtx = (secret?: string) => {
+      if (secret === undefined)
+        delete process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET
+      else
+        process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET = secret
+      return {
+        env: secret === undefined ? {} : { RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET: secret },
+      } as unknown as Context
+    }
+
+    const secret = 'oversized-secret'
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey')
+    const signSpy = vi.spyOn(crypto.subtle, 'sign')
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest')
+
+    // Exactly at the limit is cached normally.
+    const maxLenAppId = `com.${'a'.repeat(UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_LENGTH - 4)}`
+    expect(maxLenAppId.length).toBe(UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_LENGTH)
+    const maxLenExpected = createHmac('sha256', secret).update(maxLenAppId).digest('hex')
+    expect(await hashUpdateEnumerationAppId(makeCtx(secret), maxLenAppId)).toBe(maxLenExpected)
+    expect(await hashUpdateEnumerationAppId(makeCtx(secret), maxLenAppId)).toBe(maxLenExpected)
+    expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(1)
+    expect(importSpy).toHaveBeenCalledTimes(1)
+    expect(signSpy).toHaveBeenCalledTimes(1)
+
+    // Above the limit computes exact HMAC without inserting into the LRU, while reusing CryptoKey.
+    const oversizedAppId = `com.${'b'.repeat(UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_LENGTH - 3)}`
+    expect(oversizedAppId.length).toBe(UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_LENGTH + 1)
+    const oversizedExpected = createHmac('sha256', secret).update(oversizedAppId).digest('hex')
+    expect(await hashUpdateEnumerationAppId(makeCtx(secret), `  ${oversizedAppId.toUpperCase()}  `)).toBe(oversizedExpected)
+    expect(await hashUpdateEnumerationAppId(makeCtx(secret), oversizedAppId)).toBe(oversizedExpected)
+    expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(1)
+    expect(importSpy).toHaveBeenCalledTimes(1)
+    expect(signSpy).toHaveBeenCalledTimes(3)
+
+    // Above the limit in unkeyed SHA-256 fallback mode also skips caching and returns exact digest.
+    const oversizedUnkeyedExpected = createHash('sha256').update(oversizedAppId).digest('hex')
+    expect(await hashUpdateEnumerationAppId(makeCtx(), oversizedAppId)).toBe(oversizedUnkeyedExpected)
+    expect(await hashUpdateEnumerationAppId(makeCtx(), oversizedAppId)).toBe(oversizedUnkeyedExpected)
+    expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(1)
+    expect(digestSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('evicts cached HMAC key entry after importKey rejects so a subsequent call re-imports and succeeds', async () => {
+    const secret = 'transient-import-failure-secret'
+    process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET = secret
+    const ctx = {
+      env: { RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET: secret },
+    } as unknown as Context
+
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new Error('transient importKey failure'))
+
+    // Both concurrent callers share the rejected import promise and reject cleanly.
+    const [firstResult, secondResult] = await Promise.allSettled([
+      hashUpdateEnumerationAppId(ctx, 'com.example.first'),
+      hashUpdateEnumerationAppId(ctx, 'com.example.second'),
+    ])
+    expect(firstResult.status).toBe('rejected')
+    expect(secondResult.status).toBe('rejected')
+    expect(importSpy).toHaveBeenCalledTimes(1)
+    expect(getUpdateEnumerationHashCacheStatsForTests().hmacKeyCacheSize).toBe(0)
+    expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(0)
+
+    // Next call re-imports the key cleanly and produces the exact HMAC digest.
+    const expected = createHmac('sha256', secret).update('com.example.retry').digest('hex')
+    const recovered = await hashUpdateEnumerationAppId(ctx, 'com.example.retry')
+    expect(recovered).toBe(expected)
+    expect(importSpy).toHaveBeenCalledTimes(2)
+    expect(getUpdateEnumerationHashCacheStatsForTests().hmacKeyCacheSize).toBe(1)
+
+    // Subsequent call reuses the recovered cached key without another import.
+    expect(await hashUpdateEnumerationAppId(ctx, 'com.example.retry')).toBe(expected)
+    expect(importSpy).toHaveBeenCalledTimes(2)
   })
 })
