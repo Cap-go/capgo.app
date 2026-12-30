@@ -1364,10 +1364,10 @@ export declare namespace insertOtaKeyVaultOrNoop {
 }
 
 export const listAccessibleOrgs = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT gid\nFROM public.get_orgs_v6()\n",
+  sql: "SELECT gid\nFROM public.get_app_list_org_ids()\n",
   params: [],
   cardinality: "many",
-  text: "SELECT gid\nFROM public.get_orgs_v6()",
+  text: "SELECT gid\nFROM public.get_app_list_org_ids()",
   order: [],
   marks: [],
   inputs: {},
