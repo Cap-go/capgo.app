@@ -165,28 +165,41 @@ let relativeImportCount = 0
 const brokenChunkImports = []
 const staticChunkDeps = new Map()
 const dynamicChunkDeps = new Map()
-const dynamicImportCallPattern = /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g
+
+function collectRelativeImportsFromAst(fileName, source) {
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS)
+  const staticSet = new Set()
+  const dynamicSet = new Set()
+  const visit = (node) => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
+      && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+      && node.moduleSpecifier.text.startsWith('.')) {
+      staticSet.add(node.moduleSpecifier.text)
+    }
+    else if (ts.isCallExpression(node)
+      && node.expression.kind === ts.SyntaxKind.ImportKeyword
+      && node.arguments.length >= 1 && ts.isStringLiteral(node.arguments[0])
+      && node.arguments[0].text.startsWith('.')) {
+      dynamicSet.add(node.arguments[0].text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return { staticImports: [...staticSet], dynamicImports: [...dynamicSet] }
+}
 
 for (const file of cliDistJsFiles) {
   const source = file.content.replace(/^#!.*\n/, '')
-  const importedFiles = ts.preProcessFile(source, true, true).importedFiles
-  const relativeImports = new Set()
-  for (const imp of importedFiles) {
-    if (!imp.fileName.startsWith('.'))
-      continue
+  const { staticImports, dynamicImports } = collectRelativeImportsFromAst(file.name, source)
+  const allRelative = new Set([...staticImports, ...dynamicImports])
+  for (const spec of allRelative) {
     relativeImportCount++
-    relativeImports.add(imp.fileName)
-    if (!existsSync(resolve('./dist', imp.fileName))) {
-      brokenChunkImports.push(`${file.name} -> ${imp.fileName}`)
+    if (!existsSync(resolve('./dist', spec))) {
+      brokenChunkImports.push(`${file.name} -> ${spec}`)
     }
   }
-  const dynamicSet = new Set()
-  for (const match of source.matchAll(dynamicImportCallPattern)) {
-    if (relativeImports.has(match[1]))
-      dynamicSet.add(match[1])
-  }
-  dynamicChunkDeps.set(file.name, [...dynamicSet])
-  staticChunkDeps.set(file.name, [...relativeImports].filter(spec => !dynamicSet.has(spec)))
+  dynamicChunkDeps.set(file.name, dynamicImports)
+  staticChunkDeps.set(file.name, staticImports.filter(spec => !dynamicImports.includes(spec)))
 }
 
 if (brokenChunkImports.length > 0) {
@@ -282,7 +295,7 @@ if (!mcpActionMatch) {
   console.error('❌ Could not locate mcp command action in dist/index.js')
   process.exit(1)
 }
-const mcpSeedChunks = [...mcpActionMatch[1].matchAll(dynamicImportCallPattern)].map(match => match[1].replace(/^\.\//, ''))
+const mcpSeedChunks = collectRelativeImportsFromAst('mcp-action.js', mcpActionMatch[1]).dynamicImports.map(spec => spec.replace(/^\.\//, ''))
 if (mcpSeedChunks.length === 0) {
   console.error('❌ Could not resolve MCP seed chunks from dist/index.js')
   process.exit(1)

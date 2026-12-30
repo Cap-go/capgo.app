@@ -818,6 +818,8 @@ test('workspace import scanning ignores comments/strings/Vue markup and supports
   assert.equal(makeWorkspace('main.ts', `/* import '@x/shared' */\nexport const ok = 1`), 'not_found')
   assert.equal(makeWorkspace('main.ts', `const s = "import '@x/shared'"\nexport { s }`), 'not_found')
   assert.equal(makeWorkspace('App.vue', `<template><!-- import '@x/shared' --><div>import '@x/shared'</div></template><script setup>const x = 1</script>`), 'not_found')
+  // A comment ending in a backslash must not hide an import on the next line during escape decoding.
+  assert.equal(makeWorkspace('main.ts', `// path C:\\dir\\\nimport '@x/shared'`), 'found')
 
   // Must follow valid dynamic/commented/trailing-comma/template-literal imports.
   assert.equal(makeWorkspace('main.ts', `void import(/* webpackChunkName: "s" */ '@x/shared')`), 'found')

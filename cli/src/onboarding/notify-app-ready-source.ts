@@ -76,7 +76,7 @@ function extractImportSpecifiers(ts: typeof tsTypes, filePath: string, content: 
   const script = isVue ? vueScripts(content) : content
   if (isVue) {
     const scriptSearch = script.includes('\\') ? decodeJsEscapes(script) : script
-    if (!IMPORT_PREFILTER.test(scriptSearch))
+    if (!IMPORT_PREFILTER.test(script) && !IMPORT_PREFILTER.test(scriptSearch))
       return []
   }
   return ts.preProcessFile(script, true, true).importedFiles
@@ -328,21 +328,22 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
 
       const content = readFileSync(canonical, 'utf8')
       const searchText = content.includes('\\') ? decodeJsEscapes(content) : content
-      const hasUpdater = searchText.includes(UPDATER_PACKAGE)
-      const hasNotify = searchText.includes(NOTIFY_APP_READY)
+      const hasUpdater = content.includes(UPDATER_PACKAGE) || searchText.includes(UPDATER_PACKAGE)
+      const hasNotify = content.includes(NOTIFY_APP_READY) || searchText.includes(NOTIFY_APP_READY)
+      const hasRequire = REQUIRE_TOKEN.test(content) || (searchText !== content && REQUIRE_TOKEN.test(searchText))
       if (hasUpdater) {
         updaterCandidates.set(canonical, content)
-        if (REQUIRE_TOKEN.test(searchText))
+        if (hasRequire)
           anyUpdaterUsesRequire = true
       }
       if (hasNotify) {
         notifyCandidates.set(canonical, content)
       }
-      if (!hasUpdater && !hasNotify && REQUIRE_TOKEN.test(searchText)) {
+      if (!hasUpdater && !hasNotify && hasRequire) {
         requireShadowCandidates.set(canonical, content)
       }
 
-      if (needsImportFollowing && IMPORT_PREFILTER.test(searchText)) {
+      if (needsImportFollowing && (IMPORT_PREFILTER.test(content) || (searchText !== content && IMPORT_PREFILTER.test(searchText)))) {
         const specs = extractImportSpecifiers(loadTypeScript(), canonical, content)
         if (specs.length > 0)
           importQueue.push({ original: canonical, specs })
