@@ -59,7 +59,18 @@ export const modes = {
   //   bun run updates-edge-cache:set 1%
   prod_eu: {
     ...prodEu,
-    domains: ['plugin.capgo.app', ...prodEu.domains],
+    domains: [
+      'plugin.capgo.app',
+      ...prodEu.domains,
+      'plugin.me.capgo.app',
+      'plugin.hk.capgo.app',
+      'plugin.jp.capgo.app',
+      'plugin.as.capgo.app',
+      'plugin.na.capgo.app',
+      'plugin.af.capgo.app',
+      'plugin.oc.capgo.app',
+      'plugin.sa.capgo.app',
+    ],
     triggers: [
       ...route(
         'capgo.app',
@@ -106,18 +117,10 @@ export const modes = {
       SNIPPET_EDGE_STATS_REPLAY: bindings.queue({ name: 'capgo-snippet-edge-stats-replay' }),
     },
   },
-  prod_me: prodRegion('me', 'gcp:me-central1'),
-  prod_hk: prodRegion('hk', 'gcp:asia-east2'),
-  prod_jp: prodRegion('jp', 'gcp:asia-northeast1'),
-  prod_as: prodRegion('as', 'gcp:asia-south1'),
-  prod_na: prodRegion('na', 'gcp:us-east5'),
-  prod_af: prodRegion('af', 'gcp:africa-south1'),
-  prod_oc: prodRegion('oc', 'gcp:australia-southeast1'),
-  prod_sa: prodRegion('sa', 'gcp:southamerica-east1'),
   preprod: {
     ...base,
     name: 'capgo_plugin-eu-preprod',
-    observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
+    observability: { enabled: true, headSamplingRate: 0.1, issues: { enabled: true } },
     placement: EU_PLACEMENT,
     domains: ['plugin.preprod.capgo.app'],
     exports: regionStateDoExports,

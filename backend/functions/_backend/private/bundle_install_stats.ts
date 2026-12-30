@@ -9,6 +9,7 @@ import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { CacheHelper } from '../utils/cache.ts'
 import { MAX_ANALYTICS_QUERY_LIMIT, parseStatsDurationMs, readLegacyCheckFailuresCF, readUpdateDeliveryTimingEventsCF, resolveUpdateDeliveryTimingDurationMs } from '../utils/cloudflare.ts'
+import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { mergeLegacyCheckFailures } from '../utils/legacyDownloadFail.ts'
@@ -31,6 +32,7 @@ import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 dayjs.extend(utc)
 
+const INSTALL_TIMING_DAY_CONCURRENCY = 4
 const maxInstallMs = 7_200_000
 const pairingLookbackMs = 2 * 60 * 60 * 1000
 const BUNDLE_INSTALL_STATS_CACHE_TTL_SECONDS = 300
@@ -444,36 +446,43 @@ async function readInstallTimingEventsCFChunked(
   // One AE query per UTC day keeps the request bounded (≈ days+1 queries with
   // lookback). If a day still hits the 50k row cap, fail closed instead of
   // returning truncated percentiles or fanning into hundreds of sub-slices.
-  const events: UpdateDeliveryTimingEventCF[] = []
-  let cursor = params.queryStart.utc().startOf('day')
   const end = params.endExclusive.utc()
-
-  while (cursor.isBefore(end)) {
+  const days: { start: dayjs.Dayjs, end: dayjs.Dayjs }[] = []
+  for (let cursor = params.queryStart.utc().startOf('day'); cursor.isBefore(end); cursor = cursor.add(1, 'day')) {
     const next = cursor.add(1, 'day')
-    const chunkEnd = next.isBefore(end) ? next : end
+    days.push({ start: cursor, end: next.isBefore(end) ? next : end })
+  }
+
+  // Any failing day sends the request to Postgres, so stop the other days at
+  // once: the fallback must not wait for them, nor their 429 retries.
+  const failed = new AbortController()
+  const readDay = async (day: typeof days[number]) => {
     const chunk = await readUpdateDeliveryTimingEventsCF(c, {
-      start_date: cursor.toISOString(),
-      end_date: chunkEnd.toISOString(),
+      start_date: day.start.toISOString(),
+      end_date: day.end.toISOString(),
       actions: [...installTimingActions],
       app_ids: [params.appId],
       version_names: params.versionNames,
-    })
+    }, failed.signal)
     if (chunk.length >= MAX_ANALYTICS_QUERY_LIMIT) {
       cloudlog({
         requestId: c.get('requestId'),
         message: 'bundle_install_stats timing day window capped',
         app_id: params.appId,
-        start: cursor.toISOString(),
-        end: chunkEnd.toISOString(),
+        start: day.start.toISOString(),
+        end: day.end.toISOString(),
         rows: chunk.length,
       })
       throw simpleError('fetch_error', 'Install timing sample set too large for this period')
     }
-    events.push(...chunk)
-    cursor = next
+    return chunk
   }
+  const chunks = await mapWithConcurrency(days, INSTALL_TIMING_DAY_CONCURRENCY, day => readDay(day).catch((error) => {
+    failed.abort(error)
+    throw error
+  }))
 
-  return events
+  return chunks.flat()
 }
 
 async function readBundleInstallStatsSB(
@@ -782,4 +791,5 @@ export const bundleInstallStatsTestUtils = {
   filterResponseByVersionName,
   parseMetaDurationMs: parseStatsDurationMs,
   readsSuccessFromVersionUsage,
+  readInstallTimingEventsCFChunked,
 }

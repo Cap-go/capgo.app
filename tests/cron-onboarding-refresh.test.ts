@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { afterAll, describe, expect, it } from 'vitest'
 import { refreshAppOnboardingBatch } from '../backend/functions/_backend/utils/app_onboarding_refresh.ts'
+import { readAppOnboardingSignals } from '../backend/functions/_backend/utils/billing_queries.generated.ts'
 import { getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
 import { getPostgresClient } from './test-utils.ts'
 
@@ -98,6 +99,76 @@ describe('backend onboarding refresh', () => {
       await client.query('BEGIN')
       await fixture(client, 501, 'paid')
       expect((await client.query('SELECT public.enqueue_app_onboarding_refreshes(999999) AS count')).rows[0].count).toBe(500)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('finds the first and last install day without reading the whole install history', async () => {
+    const client = await (await getPostgresClient()).connect()
+    try {
+      await client.query('BEGIN')
+      const { ids } = await fixture(client, 25)
+      const [long, zeroOnly, single, future, nullInstall, duplicates, dst, skippedDay] = ids
+      await client.query(`INSERT INTO public.daily_version(app_id,date,version_name,install)
+        SELECT $1, '2026-01-01'::date - day, 'v' || version, CASE WHEN day IN (0, 400) THEN 0 ELSE 1 END
+        FROM generate_series(0, 400) AS day, generate_series(1, 2) AS version`, [long])
+      const rows: [string, string, string, number | null][] = [
+        [zeroOnly, '2026-02-01', 'a', 0],
+        [zeroOnly, '2026-02-02', 'a', 0],
+        [single, '2026-02-03', 'a', 1],
+        [future, '2026-02-04', 'a', 1],
+        [future, '2999-12-31', 'a', 1],
+        // Rows without an install surround the only day that counts.
+        [nullInstall, '2026-02-05', 'a', null],
+        [nullInstall, '2026-02-06', 'a', 2],
+        [nullInstall, '2026-02-07', 'a', null],
+        [duplicates, '2026-02-08', 'a', 1],
+        [duplicates, '2026-02-08', 'b', 5],
+        [duplicates, '2026-02-09', 'a', 5],
+        [duplicates, '2026-02-09', 'b', 1],
+        // Midnight does not exist on 2018-11-04 and happens twice on 2018-02-18 in Sao Paulo.
+        [dst, '2018-02-17', 'a', 1],
+        [dst, '2018-02-18', 'a', 1],
+        [dst, '2018-11-03', 'a', 1],
+        [dst, '2018-11-04', 'a', 1],
+        // Samoa had no 2011-12-30: that date and the next one cast to the same instant.
+        [skippedDay, '2011-12-30', 'a', 1],
+        [skippedDay, '2011-12-31', 'a', 1],
+      ]
+      for (const row of rows)
+        await client.query('INSERT INTO public.daily_version(app_id,date,version_name,install) VALUES ($1,$2,$3,$4)', row)
+
+      for (const timeZone of ['UTC', 'America/Sao_Paulo', 'Pacific/Apia']) {
+        await client.query('SELECT set_config(\'TimeZone\', $1, true)', [timeZone])
+        const signals = await readAppOnboardingSignals.run(getPgExecutor(client), { dueIds: ids })
+        // The reference casts first, then takes the smallest and largest instant.
+        const expected = (await client.query(`SELECT batch.app_id,
+            min(dv.date::timestamptz) AS first_install_at, max(dv.date::timestamptz) AS last_install_at
+          FROM pg_catalog.unnest($1::varchar[]) AS batch(app_id)
+          LEFT JOIN public.daily_version dv ON dv.app_id = batch.app_id AND dv.install > 0
+          GROUP BY batch.app_id ORDER BY batch.app_id`, [ids])).rows
+        const instant = (value: unknown) => value ? new Date(value as string).toISOString() : null
+        const pick = (row: any) => [row.app_id, instant(row.first_install_at), instant(row.last_install_at)]
+        expect(signals.map(pick), timeZone).toEqual(expected.map(pick))
+        const byApp = new Map(signals.map(row => [row.app_id, row]))
+        expect(byApp.get(zeroOnly)?.first_install_at).toBeNull()
+        expect(byApp.get(ids[24])?.last_install_at).toBeNull()
+        expect(byApp.get(single)?.first_install_at).toBeTruthy()
+      }
+
+      // A small test table can make a full scan look cheap; production never scans it.
+      await client.query('SET LOCAL enable_seqscan = off')
+      const { rows: [explained] } = await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${readAppOnboardingSignals.sql}`, [ids])
+      const installRowsRead = (node: any): number =>
+        (node['Relation Name'] === 'daily_version'
+          ? (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops']
+          : 0)
+        + (node.Plans ?? []).reduce((total: number, child: any) => total + installRowsRead(child), 0)
+      // One row per end and per app. Sorting the history instead reads more than 1,500.
+      expect(installRowsRead(explained['QUERY PLAN'][0].Plan)).toBeLessThanOrEqual(ids.length * 2)
     }
     finally {
       await client.query('ROLLBACK')

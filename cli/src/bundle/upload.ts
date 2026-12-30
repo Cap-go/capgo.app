@@ -19,7 +19,7 @@ import { fetchChannelCompatibilityContext } from '../api/channels'
 import { fetchCliChannels, fetchLatestBundle } from '../api/cli-data'
 import { printAgentUploadTrialNote, runCliPreflight } from '../api/preflight'
 import { signedChecksumContentKey } from '../api/crypto'
-import { checkAlerts } from '../api/update'
+import { startUpdateCheck } from '../api/update'
 import { fetchBundleVersionRow, upsertAppVersion } from '../api/versions'
 import { loadSavedCredentials } from '../build/credentials'
 import { CORDOVA_DEFAULT_WEB_DIR } from '../cordova/project'
@@ -1065,7 +1065,16 @@ async function formatFunctionInvokeError(error: unknown): Promise<string> {
   return formatError(error)
 }
 
+/** The server refused to link the bundle: name channel.promote_bundle when that is what the key lacks. */
+async function channelLinkFailureMessage(client: CapgoClientType, apikey: string, appid: string, targetChannel: UploadTargetChannel, detail: string): Promise<string> {
+  const canPromote = await hasCliPermission(client, apikey, 'channel.promote_bundle', { appId: appid, channelId: targetChannel.id }, true).catch(() => true)
+  return canPromote
+    ? `Cannot set channel because this API key does not have the required RBAC permission. ${detail}`
+    : 'Cannot set channel because this API key lacks channel.promote_bundle for the target channel'
+}
+
 async function promoteExistingChannel(
+  client: CapgoClientType,
   apikey: string,
   appid: string,
   versionId: number,
@@ -1086,7 +1095,7 @@ async function promoteExistingChannel(
   })
 
   if (error) {
-    await uploadFailIfChannelError(error, async () => `Cannot set channel because this API key does not have the required RBAC permission. ${await formatFunctionInvokeError(error)}`)
+    await uploadFailIfChannelError(error, async () => channelLinkFailureMessage(client, apikey, appid, targetChannel, await formatFunctionInvokeError(error)))
   }
 
   const bundleUrl = `${localConfig.hostWeb}/app/${appid}/channel/${targetChannel.id}`
@@ -1121,30 +1130,22 @@ async function setVersionInChannel(
   selfAssign?: boolean,
   cliHost?: { apiHost?: string },
 ): Promise<boolean> {
-  const canPromoteTargetChannel = targetChannel !== null
-    && await hasCliPermission(client, apikey, 'channel.promote_bundle', { appId: appid, channelId: targetChannel.id })
   const canCreateChannel = targetChannel === null
     && await hasCliPermission(client, apikey, 'app.create_channel', { appId: appid })
 
-  if (targetChannel && !canPromoteTargetChannel) {
-    const message = 'Cannot set channel because this API key lacks channel.promote_bundle for the target channel'
-    if (requireChannelAssignment)
-      uploadFail(message)
-    log.warn(message)
-    return false
-  }
-
-  if (targetChannel && canPromoteTargetChannel) {
+  // preflightRequiredChannelAssignments already required channel.promote_bundle before the upload, and
+  // PUT /bundle and POST /channel enforce it again on the write.
+  if (targetChannel) {
     if (selfAssign) {
       const canUpdateChannelSettings = await hasCliPermission(client, apikey, 'channel.update_settings', { appId: appid, channelId: targetChannel.id })
       if (!canUpdateChannelSettings) {
         log.warn('Cannot enable device self-assign because this API key lacks channel.update_settings')
-        return promoteExistingChannel(apikey, appid, versionId, targetChannel, localConfig, displayBundleUrl, cliHost)
+        return promoteExistingChannel(client, apikey, appid, versionId, targetChannel, localConfig, displayBundleUrl, cliHost)
       }
     }
 
     if (!selfAssign)
-      return promoteExistingChannel(apikey, appid, versionId, targetChannel, localConfig, displayBundleUrl, cliHost)
+      return promoteExistingChannel(client, apikey, appid, versionId, targetChannel, localConfig, displayBundleUrl, cliHost)
 
     const { error: dbError3, data } = await invokeCapgoCliApi<{ id?: number, public?: boolean }>('channel', {
       apikey,
@@ -1158,7 +1159,7 @@ async function setVersionInChannel(
       apiHost: cliHost?.apiHost,
     })
     if (dbError3) {
-      await uploadFailIfChannelError(dbError3, () => `Cannot set channel because this API key does not have the required RBAC permission. ${formatError(dbError3)}`)
+      await uploadFailIfChannelError(dbError3, () => channelLinkFailureMessage(client, apikey, appid, targetChannel, formatError(dbError3)))
     }
     // POST /channel returns only { status } for existing channels; fall back to the row read earlier.
     const channelId = Number(data?.id ?? targetChannel.id)
@@ -1326,22 +1327,24 @@ export async function uploadBundleInternal(preAppid: string, options: OptionsUpl
     // must remove the prepared delta bytes; a long-lived SDK/MCP process would otherwise keep a
     // bundle-sized temp directory per failed upload until it exits.
     const payloadCaches = new Set<ManifestPayloadCache>()
+    if (!silent)
+      getUploadReporter().intro(`Uploading with CLI version ${pack.version}`)
+    const updateCheck = startUpdateCheck(getUploadReporter())
     try {
-      return await uploadBundleInternalWithReporter(preAppid, options, silent, payloadCaches)
+      return await uploadBundleInternalWithReporter(preAppid, options, silent, payloadCaches, updateCheck.report)
     }
     finally {
+      updateCheck.report()
+      updateCheck.stop()
       await Promise.all([...payloadCaches].map(cache => cache.dispose()))
     }
   })
 }
 
-async function uploadBundleInternalWithReporter(preAppid: string, options: OptionsUpload, silent: boolean, payloadCaches: Set<ManifestPayloadCache>): Promise<UploadBundleResult> {
-  if (!silent)
-    getUploadReporter().intro(`Uploading with CLI version ${pack.version}`)
+async function uploadBundleInternalWithReporter(preAppid: string, options: OptionsUpload, silent: boolean, payloadCaches: Set<ManifestPayloadCache>, reportUpdate: () => void): Promise<UploadBundleResult> {
   let sessionKey: Buffer | undefined
   const pm = getPMAndCommand()
   const s3UploadConfig = resolveS3UploadConfig(options)
-  await checkAlerts(getUploadReporter())
 
   if (options.verbose) {
     log.info(`[Verbose] Starting upload process with options:`)
@@ -1401,7 +1404,10 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     }
   }
 
+  // Loads the API config beside the files config. createCapgoClient below reuses it, or asks again and reports the failure.
+  const apiConfigLoad = createCapgoClient(apikey, options.apiHost, true, undefined, options.filesHost).catch(() => {})
   const fileConfig = await getRemoteFileConfig(apikey)
+  reportUpdate()
   if (options.verbose) {
     log.info(`[Verbose] Remote file config retrieved:`)
     log.info(`  - Max upload length: ${Math.floor(fileConfig.maxUploadLength / 1024 / 1024)} MB`)
@@ -1444,6 +1450,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   if (options.verbose)
     log.info(`[Verbose] Local config loaded: host=${localConfig.hostWeb}`)
 
+  await apiConfigLoad
   const client = await createCapgoClient(apikey, options.apiHost, false, undefined, options.filesHost)
   if (options.verbose)
     log.info(`[Verbose] Capgo API client created successfully`)
@@ -1526,6 +1533,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     }
   }
 
+  reportUpdate()
   log.info(`Upload ${appid}@${bundle} started from path "${path}" to Capgo cloud`)
 
   if (options.verbose)
@@ -2043,7 +2051,9 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
 
   // App existence and app.upload_bundle permission were already verified up front (before any
   // upload). Here we only need the extra bundle.delete permission for linked-bundle cleanup.
-  const canDeleteBundle = await hasCliPermission(client, apikey, 'bundle.delete', { appId: appid })
+  // Nothing else reads it, so other uploads skip the request.
+  const canDeleteBundle = (options.deleteLinkedBundleOnUpload || options.verbose)
+    && await hasCliPermission(client, apikey, 'bundle.delete', { appId: appid })
 
   if (options.verbose) {
     log.info(`[Verbose] Permissions:`)
@@ -2205,6 +2215,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
 
   if (!silent && !result.skipped) {
     await printAgentUploadTrialNote(preflight)
+    reportUpdate()
     getUploadReporter().outro('Time to share your update to the world 🌍')
   }
 

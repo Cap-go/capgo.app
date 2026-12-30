@@ -88,7 +88,7 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(first.headers.get('X-Onprem-Cached')).toBe('false')
     expect(first.headers.get('X-Onprem-App-Id')).toBe('com.workerd.onprem.shared')
     expect(upstreamCalls).toHaveLength(1)
-    expect(upstreamCalls[0].url).toBe('https://plugin.eu.capgo.app/stats')
+    expect(upstreamCalls[0].url).toBe('https://api.capgo.app/stats')
     expect(upstreamCalls[0].forwardHeader).toBe('1')
 
     // Second request on plugin.capgo.app hits the shared normalized cache key in workerd caches.default.
@@ -134,7 +134,7 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(onpremRes.headers.get('X-Onprem-App-Id')).toBe('com.workerd.onprem.updates')
     expect(onpremRes.headers.get('Retry-After')).toBe('300')
     expect(upstreamCalls).toHaveLength(1)
-    expect(upstreamCalls[0].url).toBe('https://plugin.na.capgo.app/updates')
+    expect(upstreamCalls[0].url).toBe('https://plugin.capgo.app/updates')
 
     upstreamCalls = []
     upstreamHandler = () => new MiniflareResponse(JSON.stringify({
@@ -168,22 +168,9 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(upstreamCalls).toHaveLength(1)
   })
 
-  it('fails over cleanly from an unhealthy primary regional worker to the secondary within the 5-subrequest budget', async () => {
+  it('passes 5xx responses through directly with the forward header', async () => {
     upstreamCalls = []
-    let failedOrigin = ''
-    upstreamHandler = (url) => {
-      if (!failedOrigin) {
-        failedOrigin = url.origin
-        return new MiniflareResponse('Bad Gateway', { status: 502 })
-      }
-      if (url.origin === failedOrigin) {
-        return new MiniflareResponse('Still Bad Gateway', { status: 502 })
-      }
-      return new MiniflareResponse(JSON.stringify({ version: '1.0.1', url: 'https://files.capgo.app/bundle.zip' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
+    upstreamHandler = () => new MiniflareResponse('Bad Gateway', { status: 502 })
 
     const body = JSON.stringify({
       app_id: 'com.workerd.failover.app',
@@ -198,47 +185,53 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
       body,
       cf: { colo: 'NRT', asn: 64512 },
     })
-    expect(res.status).toBe(200)
-    expect(await res.json()).toMatchObject({ version: '1.0.1' })
-    expect(upstreamCalls).toHaveLength(2)
-    expect(upstreamCalls[0].url).toBe('https://plugin.jp.capgo.app/updates')
-    expect(upstreamCalls[1].url).toBe('https://plugin.hk.capgo.app/updates')
-    expect(upstreamCalls.every(call => call.forwardHeader === '1')).toBe(true)
+    expect(res.status).toBe(502)
+    expect(upstreamCalls).toHaveLength(1)
+    expect(upstreamCalls[0].url).toBe('https://plugin.capgo.app/updates')
+    expect(upstreamCalls[0].forwardHeader).toBe('1')
   })
 
-  it('routes newly added colos and falls back to nearest hub coordinates for unknown colos in minified workerd bundle', async () => {
+  it('shares cache entries across legacy regional plugin hostnames in minified workerd bundle', async () => {
     upstreamCalls = []
-    upstreamHandler = () => new MiniflareResponse(JSON.stringify({ ok: true }), {
+    // HTTP 200 is used because Miniflare's local caches.default stub skips caching 429;
+    // production Cloudflare edge Snippets cache 429 as well.
+    upstreamHandler = () => new MiniflareResponse(JSON.stringify({
+      isOnprem: true,
+      message: 'On-premise app detected',
+    }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=300',
+        'Retry-After': '300',
+      },
     })
 
     const body = JSON.stringify({
-      app_id: 'com.workerd.colo.routing',
+      app_id: 'com.workerd.regional.shared',
+      action: 'install',
       device_id: '66666666-6666-4666-8666-666666666666',
       platform: 'android',
-      version_build: '1.0.0',
     })
 
-    const resKnown = await mf.dispatchFetch('https://plugin.capgo.app/updates', {
+    const first = await mf.dispatchFetch('https://plugin.na.capgo.app/stats', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
-      cf: { colo: 'JAI', asn: 64512 },
+      cf: { colo: 'IAD', asn: 64512 },
     })
-    expect(resKnown.status).toBe(200)
+    expect(first.status).toBe(200)
+    expect(first.headers.get('X-Onprem-Cached')).toBe('false')
 
-    const resUnknown = await mf.dispatchFetch('https://plugin.capgo.app/updates', {
+    const second = await mf.dispatchFetch('https://plugin.jp.capgo.app/stats', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
-      cf: { colo: 'ZZZ', latitude: '-33.86', longitude: '151.21', asn: 64512 },
+      cf: { colo: 'NRT', asn: 64512 },
     })
-    expect(resUnknown.status).toBe(200)
-
-    expect(upstreamCalls.map(call => call.url)).toEqual([
-      'https://plugin.as.capgo.app/updates',
-      'https://plugin.oc.capgo.app/updates',
-    ])
+    expect(second.status).toBe(200)
+    expect(second.headers.get('X-Onprem-Cached')).toBe('true')
+    expect(upstreamCalls).toHaveLength(1)
+    expect(upstreamCalls[0].url).toBe('https://plugin.na.capgo.app/stats')
   })
 })

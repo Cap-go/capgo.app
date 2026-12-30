@@ -34,7 +34,7 @@ describe('scripts/cloudflare.ts', () => {
   it('uploads secrets only to Workers that a mode deploys', async () => {
     const names = (await Promise.all(WORKERS.map(async worker => Object.values(await readWorkerConfigs(worker))))).flat().map(config => config.name)
     const uploads = Object.values(scripts).flatMap(script => [...script.matchAll(/wrangler secret bulk \S+ --name (\S+)/g)].map(match => match[1]))
-    expect(uploads.length).toBeGreaterThan(10)
+    expect(uploads.length).toBeGreaterThanOrEqual(8)
     expect(uploads.filter(name => !names.includes(name))).toEqual([])
   })
 })

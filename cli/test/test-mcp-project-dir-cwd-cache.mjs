@@ -54,13 +54,17 @@ const bundlePath = join(process.cwd(), 'dist', 'index.js')
 // publish they differ, and doctor fails as "not up to date". This test is about
 // project resolution, so registry lookups return "not found" (no comparison).
 const registryStub = join(tmp, 'no-npm-registry.mjs')
-writeFileSync(registryStub, `const realFetch = globalThis.fetch
-globalThis.fetch = (input, init) => {
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-  if (url.startsWith('https://registry.npmjs.org/'))
-    return Promise.resolve(new Response('{}', { status: 404 }))
-  return realFetch(input, init)
+writeFileSync(registryStub, `import { EventEmitter } from 'node:events'
+import https from 'node:https'
+import { syncBuiltinESMExports } from 'node:module'
+const realGet = https.get
+https.get = (url, options, onResponse) => {
+  if (!String(url).startsWith('https://registry.npmjs.org/'))
+    return realGet(url, options, onResponse)
+  queueMicrotask(() => onResponse({ statusCode: 404, resume() {} }))
+  return new EventEmitter()
 }
+syncBuiltinESMExports()
 `)
 
 async function withServer(fn) {

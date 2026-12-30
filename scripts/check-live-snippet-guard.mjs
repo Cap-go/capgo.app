@@ -98,9 +98,12 @@ export async function readLiveGuard({ token, expected, fetcher = fetch }) {
   } }
 }
 
+const LEGACY_ACCEPTED_RELEASE_SHA = 'c0fcaab5a3c0645225655f91a73f4dc2bc5bdfa6'
+
 // Execute only a module already equal to the pinned public build. The context has
 // no process, token, real fetch, imports or real Cache API. All fixtures are fake.
-export async function validateGuard(code) {
+export async function validateGuard(code, { legacyFailover = false } = {}) {
+  const maxOperations = legacyFailover ? 5 : 3
   const appId = 'com.example.snippetguard'
   const deviceId = '00000000-0000-4000-8000-000000000001'
   const otherDeviceId = '00000000-0000-4000-8000-000000000002'
@@ -163,7 +166,7 @@ export async function validateGuard(code) {
     const skips = source?.startsWith('kv') === true
     assert.equal(calls.appPuts().length > 0, !skips)
     assert.equal(calls.fetches(), 1)
-    assert.ok(calls.operations() <= 5)
+    assert.ok(calls.operations() <= maxOperations)
     assert.equal(first.headers.get('X-Capgo-Edge-Fill'), null)
     const second = await handler.fetch(request(endpoint, otherDeviceId))
     assert.equal(JSON.stringify(await second.json()), JSON.stringify(bodyFor(kind)))
@@ -188,7 +191,7 @@ export async function validateGuard(code) {
     assert.equal(result.headers.get('X-Capgo-Edge-Ip-Limit'), null)
     assert.equal(calls.appPuts().length, 0)
     assert.equal(calls.puts.filter(key => key.includes('/edge-ip-limit-v1/')).length, 1)
-    assert.ok(calls.operations() <= 5)
+    assert.ok(calls.operations() <= maxOperations)
     passed++
     const retry = runtime(() => new Response(JSON.stringify(bodyFor('on-prem')), { status: 429, headers: {
       'X-Plugin-State': source, 'Cache-Control': 'public, max-age=600', 'Retry-After': '600', 'X-RateLimit-Reset': String(reset),
@@ -197,15 +200,24 @@ export async function validateGuard(code) {
     assert.equal(retryResult.headers.get('Retry-After'), '600')
     assert.equal(retryResult.headers.get('X-RateLimit-Reset'), String(reset))
     assert.equal(retry.appPuts().length > 0, !source.startsWith('kv'))
-    assert.ok(retry.operations() <= 5)
+    assert.ok(retry.operations() <= maxOperations)
     passed++
   }
   for (const source of ['db', 'kv']) {
-    const fallback = runtime(n => n === 1 ? new Response('upstream error', { status: 502 }) : response('on-prem', source, 429))
-    assert.equal((await handler.fetch(request())).status, 429)
-    assert.equal(fallback.fetches(), 2)
-    assert.equal(fallback.appPuts().length, 0)
-    assert.ok(fallback.operations() <= 5)
+    if (legacyFailover) {
+      const fallback = runtime(n => n === 1 ? new Response('upstream error', { status: 502 }) : response('on-prem', source, 429))
+      assert.equal((await handler.fetch(request())).status, 429)
+      assert.equal(fallback.fetches(), 2)
+      assert.equal(fallback.appPuts().length, 0)
+      assert.ok(fallback.operations() <= maxOperations)
+    }
+    else {
+      const upstreamError = runtime(() => new Response('upstream error', { status: 502 }))
+      assert.equal((await handler.fetch(request())).status, 502)
+      assert.equal(upstreamError.fetches(), 1)
+      assert.equal(upstreamError.appPuts().length, 0)
+      assert.ok(upstreamError.operations() <= maxOperations)
+    }
     passed++
     const plain = runtime(() => new Response('plain backend reply', { headers: {
       'Content-Type': 'text/plain', 'X-Plugin-State': source, 'X-Fixture-Header': 'preserved',
@@ -215,7 +227,7 @@ export async function validateGuard(code) {
     assert.equal(result.headers.get('X-Fixture-Header'), 'preserved')
     assert.equal(plain.fetches(), 1)
     assert.equal(plain.appPuts().length, 0)
-    assert.ok(plain.operations() <= 5)
+    assert.ok(plain.operations() <= maxOperations)
     passed++
     await shared('on-prem', source, 'channel_self')
   }
@@ -243,7 +255,9 @@ async function main() {
   ])
   if (code !== expected || sha256(code) !== receipt.moduleSha256)
     throw new CheckFailure('captured_module_changed')
-  const guard = await validateGuard(code)
+  const guard = await validateGuard(code, {
+    legacyFailover: process.env.ACCEPTED_RELEASE_SHA === LEGACY_ACCEPTED_RELEASE_SHA,
+  })
   const result = { ...receipt, guard, validatedAt: new Date().toISOString(),
     acceptedReleaseSha: process.env.ACCEPTED_RELEASE_SHA,
     checkerSha: process.env.CHECKER_SHA, bunBuildVersion: process.env.BUN_BUILD_VERSION,

@@ -2263,6 +2263,7 @@ LIMIT ${limit}`
 export async function readUpdateDeliveryTimingEventsCF(
   c: Context,
   params: ReadUpdateDeliveryTimingEventsCFParams,
+  signal?: AbortSignal,
 ): Promise<UpdateDeliveryTimingEventCF[]> {
   if (!c.env.APP_LOG)
     return []
@@ -2286,7 +2287,7 @@ export async function readUpdateDeliveryTimingEventsCF(
       duration_ms: number | string | null
       sample_weight: number | string | null
       created_at: string
-    }>(c, query)
+    }>(c, query, signal)
     // index1 holds the Analytics Engine index (mapped when an app id exceeds 96
     // bytes). Scoped reads restore the real id; platform-wide scans keep the
     // index, which callers only use as a grouping and cursor key.

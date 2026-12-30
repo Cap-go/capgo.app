@@ -10,7 +10,7 @@
  * without a code deploy. Values: off | on | a share of devices like 1%, 0.5, 25.
  *
  *   bun run updates-edge-cache:set 1%                 # every prod_* plugin env
- *   bun run updates-edge-cache:set on prod_eu prod_na # only these envs
+ *   bun run updates-edge-cache:set on prod_eu # only these envs
  *   bun run updates-edge-cache:set 10% preprod
  *   bun run updates-edge-cache:set off --dry-run
  *
