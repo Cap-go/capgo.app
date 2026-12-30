@@ -4,6 +4,7 @@ import type { UploadBundleResult } from '../schemas/bundle'
 import type { AppVersionInsert, ChannelRow } from '../types/api'
 import type { Compatibility, manifestType } from '../utils'
 import type { AutoBumpLevel } from '../versionHelpers'
+import type { BackgroundUpload } from './background-upload'
 import type { ResolvedManifestUpload } from './manifest-upload'
 import type { UploadReporter, UploadSpinner } from './reporter'
 import type { OptionsUpload } from './upload_interface'
@@ -30,12 +31,14 @@ import { parsePackageJsonOptionPaths, resolveAppIdWithRecovery } from '../recove
 import { ensureNotifyAppReadyInBuildFolder } from '../recovery/notify-app-ready'
 import { showReplicationProgress } from '../replicationProgress'
 import { CliUserError } from '../shared/cli-user-error'
+import { isTransientNetworkError } from '../shared/network-error'
 import { runWorkerPool } from '../shared/worker-pool'
 import { formatTable } from '../terminal-table'
 import { usesAlwaysDirectUpdate } from '../updaterConfig'
 import { baseKeyV2, canPromptInteractively, channelUpdatePackageCliError, checkCompatibilityCloud, createCapgoClient, deletedFailedVersion, deltaManifestTooLargeMessage, findSavedKey, formatError, formatVerboseError, getBundleVersion, getCompatibilityDetails, getLocalConfig, getLocalDependencies, getOrganizationId, getPMAndCommand, getRemoteChecksums, getRemoteFileConfig, hasCliPermission, invokeCapgoCliApi, isCompatible, MAX_MANIFEST_ENTRIES, regexSemver, resolveUserIdFromApiKey, sendEvent, setVersionManifest, updateConfigUpdater, UPLOAD_TIMEOUT, UPLOAD_TIMEOUT_ERROR_NAME, uploadTimeoutMessage, uploadTUS, uploadUrl } from '../utils'
 import { autoBumpVersionBy, getVersionSuggestions, interactiveVersionBump, normalizeAutoBumpInput } from '../versionHelpers'
 import { resolveAutoBumpLevelFromAi } from './auto-bump-ai'
+import { startBackgroundUpload } from './background-upload'
 import { maybePromptBuilderCta, shouldBlockIncompatibleUpload } from './builder-cta'
 import { checkIndexPosition, searchInDirectory } from './check'
 import { summarizeUploadCompatibility } from './compatibility'
@@ -675,7 +678,7 @@ async function prepareBundleFile(path: string, options: OptionsUpload, apikey: s
   return { zipped, ivSessionKey, sessionKey, checksum, encryptionMethod, finalKeyData, keyId }
 }
 
-async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType, appid: string, bundle: string, orgId: string, zipped: Buffer, options: OptionsUpload, tusChunkSize: number) {
+async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType, appid: string, bundle: string, orgId: string, zipped: Buffer, options: OptionsUpload, tusChunkSize: number, deltaUpload?: BackgroundUpload<unknown>) {
   const spinner = getUploadReporter().spinner()
   spinner.start(`Uploading Bundle`)
   const startTime = performance.now()
@@ -722,12 +725,23 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
         log.info(`[Verbose] TUS upload completed, updating database with R2 path...`)
 
       const filePath = `orgs/${orgId}/apps/${appid}/${bundle}.zip`
+      const recordPath = () => upsertAppVersion(apikey, {
+        app_id: appid,
+        name: bundle,
+        r2_path: filePath,
+      }, { apikey, apiHost: options.apiHost })
       try {
-        await upsertAppVersion(apikey, {
-          app_id: appid,
-          name: bundle,
-          r2_path: filePath,
-        }, { apikey, apiHost: options.apiHost })
+        try {
+          await recordPath()
+        }
+        catch (error) {
+          // Delta files sent at the same time can fill a slow uplink until this
+          // request times out: send it once more when the uplink is free.
+          if (!deltaUpload || !isTransientNetworkError(error))
+            throw error
+          await deltaUpload.settled()
+          await recordPath()
+        }
       }
       catch (changeError) {
         log.error(`Cannot finish TUS upload ${formatError(changeError)}`)
@@ -836,6 +850,8 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
     if (options.verbose)
       log.info(`[Verbose] Cleaning up failed version from database...`)
 
+    // No delta file may be sent for a version that is being deleted.
+    await deltaUpload?.cancel()
     try {
       await deletedFailedVersion(apikey, appid, bundle, options)
       if (options.verbose)
@@ -870,6 +886,10 @@ export interface UploadTelemetry {
   deltaFiles?: number
   deltaBrotliFiles?: number
   deltaUploadSeconds?: number
+  /** Zip and delta files were sent at the same time: both durations overlap, so never add them up. */
+  uploadParallel?: boolean
+  /** From the first upload starting to the last one ending. */
+  uploadTotalSeconds?: number
 }
 
 /**
@@ -894,6 +914,8 @@ export function appUploadedTelemetryTags(telemetry: UploadTelemetry): Record<str
     delta,
     ...(delta ? { delta_files: telemetry.deltaFiles ?? 0, delta_brotli_files: telemetry.deltaBrotliFiles ?? 0 } : {}),
     ...(telemetry.deltaUploadSeconds !== undefined ? { delta_upload_seconds: telemetry.deltaUploadSeconds } : {}),
+    ...(telemetry.uploadParallel !== undefined ? { upload_parallel: telemetry.uploadParallel } : {}),
+    ...(telemetry.uploadTotalSeconds !== undefined ? { upload_total_seconds: telemetry.uploadTotalSeconds } : {}),
   }
 }
 
@@ -2080,10 +2102,40 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       log.info(`[Verbose] S3 upload complete, external URL: ${versionData.external_url}`)
   }
   else if (zipped) {
+    const uploadStartedAt = performance.now()
+    const uploadDelta = (authorization: ResolvedManifestUpload) => {
+      if (options.verbose) {
+        log.info(`[Verbose] Starting delta file upload...`)
+        log.info(`  - Manifest entries: ${manifest.length}`)
+        log.info(`  - Encryption: ${encryptionData ? 'enabled' : 'disabled'}`)
+      }
+      return uploadPartial(
+        apikey,
+        manifest,
+        path,
+        appid,
+        orgId,
+        encryptionData,
+        options,
+        authorization,
+        manifestPayloadCache,
+        uploadTelemetry,
+      )
+    }
+
+    // The zip and the delta files do not need each other: send them together. The zip
+    // stays in front (output, failures), exactly as if the delta files came after it.
+    let backgroundDelta: BackgroundUpload<Awaited<ReturnType<typeof uploadPartial>>> | undefined
     if (shouldUploadFullZip(options)) {
       if (options.verbose)
         log.info(`[Verbose] Starting full bundle upload to Capgo Cloud...`)
-      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize)
+      // The plain HTTP PUT has one timeout for the whole zip, so it keeps the uplink for itself.
+      if (options.delta && manifestUploadAuthorization && (options.tus || options.multipart)) {
+        const authorization = manifestUploadAuthorization
+        backgroundDelta = startBackgroundUpload(() => uploadDelta(authorization))
+      }
+      uploadTelemetry.uploadParallel = !!backgroundDelta
+      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize, backgroundDelta)
       uploadTelemetry.uploadMethod = zipUpload.method
       uploadTelemetry.uploadSeconds = zipUpload.seconds
     }
@@ -2098,27 +2150,10 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
         if (options.verbose)
           log.info(`[Verbose] Dry upload mode: skipping delta upload`)
       }
-      if (options.verbose && options.delta) {
-        log.info(`[Verbose] Starting delta file upload...`)
-        log.info(`  - Manifest entries: ${manifest.length}`)
-        log.info(`  - Encryption: ${encryptionData ? 'enabled' : 'disabled'}`)
-      }
-
       if (options.delta) {
         if (!manifestUploadAuthorization)
           uploadFail('Cannot upload delta files without manifest upload authorization')
-        finalManifest = await uploadPartial(
-          apikey,
-          manifest,
-          path,
-          appid,
-          orgId,
-          encryptionData,
-          options,
-          manifestUploadAuthorization,
-          manifestPayloadCache,
-          uploadTelemetry,
-        )
+        finalManifest = await (backgroundDelta ? backgroundDelta.join() : uploadDelta(manifestUploadAuthorization))
       }
 
       if (options.verbose && finalManifest)
@@ -2161,6 +2196,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     finally {
       await manifestPayloadCache?.dispose()
     }
+    uploadTelemetry.uploadTotalSeconds = Number(((performance.now() - uploadStartedAt) / 1000).toFixed(2))
 
     if (finalManifest?.length) {
       if (options.verbose)
