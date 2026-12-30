@@ -92,7 +92,7 @@ function keysInDeleteXml(body: string) {
   return [...body.matchAll(/<Key>(.*?)<\/Key>/g)].map(match => match[1])
 }
 
-function createFakeR2Bucket(initialKeys: string[]) {
+function createFakeR2Bucket(initialKeys: string[], uploaded: Date = new Date('2026-01-01T00:00:00.000Z')) {
   const stored = new Set(initialKeys)
   const list = vi.fn(async (options?: { prefix?: string, limit?: number, cursor?: string }) => {
     const prefix = options?.prefix ?? ''
@@ -102,7 +102,7 @@ function createFakeR2Bucket(initialKeys: string[]) {
     const page = start < 0 ? [] : matching.slice(start, start + limit)
     const truncated = start >= 0 && start + page.length < matching.length
     return {
-      objects: page.map(key => ({ key })),
+      objects: page.map(key => ({ key, uploaded })),
       delimitedPrefixes: [],
       ...(truncated ? { truncated: true as const, cursor: page.at(-1)! } : { truncated: false as const }),
     }
@@ -232,6 +232,65 @@ describe('R2 image storage', () => {
     expect(keysInDeleteXml((mocks.client.makeRequest.mock.calls[1]![0] as { payload: string }).payload)).toHaveLength(500)
     expect(mocks.client.deleteObject).not.toHaveBeenCalled()
     expect(stored.size).toBe(0)
+  })
+
+  it('lists flat paginated image objects via R2 binding when ATTACHMENT_BUCKET is bound', async () => {
+    const uploaded = new Date('2026-05-01T12:00:00.000Z')
+    const keys = [
+      ...Array.from({ length: 1_250 }, (_, i) => `images/${USER_ID}/img-${String(i).padStart(4, '0')}.png`),
+      `images/${USER_ID}/dir-marker/`,
+      'other-prefix/ignored.png',
+    ]
+    const r2 = createFakeR2Bucket(keys, uploaded)
+    const ctx = context(USER_ID, { ATTACHMENT_BUCKET: r2.bucket })
+
+    const page1 = await storage.listImageObjectsPage(ctx, '', null, 1_000)
+    expect(page1.objects).toHaveLength(999) // 1,000 raw objects minus 1 trailing-slash dir marker
+    expect(page1.objects[0]).toEqual({ path: `${USER_ID}/img-0000.png`, lastModified: uploaded })
+    expect(page1.nextCursor).toBe(`images/${USER_ID}/img-0998.png`)
+
+    const page2 = await storage.listImageObjectsPage(ctx, '', page1.nextCursor, 1_000)
+    expect(page2.objects).toHaveLength(251)
+    expect(page2.objects.at(-1)).toEqual({ path: `${USER_ID}/img-1249.png`, lastModified: uploaded })
+    expect(page2.nextCursor).toBeNull()
+    expect(r2.list).toHaveBeenCalledTimes(2)
+    expect(mocks.client.listObjectsGrouped).not.toHaveBeenCalled()
+  })
+
+  it('lists flat paginated image objects via S3 fallback without delimiter when R2 binding is absent or mismatched', async () => {
+    const keys = [
+      ...Array.from({ length: 1_200 }, (_, i) => `images/org/${ORG_ID}/app-${String(i).padStart(4, '0')}/icon`),
+      `images/org/${ORG_ID}/dir-marker/`,
+    ]
+    mockS3KeyStore(keys)
+
+    const page1 = await storage.listImageObjectsPage(context(), '', null, 1_000)
+    expect(page1.objects).toHaveLength(1_000)
+    expect(page1.objects[0]?.path).toBe(`org/${ORG_ID}/app-0000/icon`)
+    expect(page1.objects[0]?.lastModified).toEqual(new Date(0))
+    expect(page1.nextCursor).toBeTruthy()
+    expect(mocks.client.listObjectsGrouped).toHaveBeenCalledWith({
+      prefix: 'images/',
+      pageSize: 1_000,
+      maxResults: 1_000,
+      continuationToken: undefined,
+    })
+
+    const page2 = await storage.listImageObjectsPage(context(), '', page1.nextCursor, 1_000)
+    // Remaining 200 app icons; trailing-slash dir-marker/ sorts after app-1199 and is skipped.
+    expect(page2.objects).toHaveLength(200)
+    expect(page2.nextCursor).toBeNull()
+
+    // Mismatched ENV_NAME vs S3_BUCKET also falls back to S3 instead of R2.
+    const r2 = createFakeR2Bucket([`images/${USER_ID}/wrong.png`])
+    const mismatched = context(USER_ID, {
+      ATTACHMENT_BUCKET: r2.bucket,
+      ENV_NAME: 'capgo_api-preprod',
+      S3_BUCKET: 'capgo',
+    })
+    const fallbackPage = await storage.listImageObjectsPage(mismatched, '', null, 10)
+    expect(r2.list).not.toHaveBeenCalled()
+    expect(fallbackPage.objects).toHaveLength(10)
   })
 
   it('lists one folder level as files and sub-folders', async () => {
@@ -416,7 +475,7 @@ describe('R2 image storage', () => {
     const spy = vi.spyOn(Date, 'now').mockImplementation(() => now)
     r2.list.mockImplementationOnce(async () => {
       now = 2_500
-      return { objects: [{ key: `images/org/${ORG_ID}/a.png` }], delimitedPrefixes: [], truncated: false as const }
+      return { objects: [{ key: `images/org/${ORG_ID}/a.png`, uploaded: new Date(0) }], delimitedPrefixes: [], truncated: false as const }
     })
     try {
       await expect(storage.removeImageFolder(context(USER_ID, { ATTACHMENT_BUCKET: r2.bucket }), `org/${ORG_ID}`, { deadline: 2_000 })).resolves.toBe(0)
