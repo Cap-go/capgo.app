@@ -11,9 +11,10 @@ import { version } from '../../utils/version.ts'
 import { checkDomainSso } from '../auth_queries.generated.ts'
 import { querySsoEnforcementByDomain, querySsoRpcWithRetry } from './domain-enforcement.ts'
 
-// Rate limiting: 10 requests per minute per IP
+// Rate limiting: 60 requests per minute per IP (high enough for shared corporate NATs
+// running debounced login checks while still curbing domain enumeration).
 const RATE_LIMIT_WINDOW_SECONDS = 60
-const RATE_LIMIT_MAX_REQUESTS = 10
+const RATE_LIMIT_MAX_REQUESTS = 60
 const RATE_LIMIT_CACHE_PATH = '/.sso-check-domain-rate'
 
 interface RateLimitCounter {
@@ -29,16 +30,17 @@ async function checkDomainRateLimit(c: Context): Promise<boolean> {
   const existing = await cacheHelper.matchJson<RateLimitCounter>(cacheKey)
 
   const now = Date.now()
-  const inWindow = existing && existing.resetAt > now
-  const count = inWindow ? existing.count + 1 : 1
-  const resetAt = inWindow ? existing.resetAt : now + RATE_LIMIT_WINDOW_SECONDS * 1000
-
-  await cacheHelper.putJson(cacheKey, { count, resetAt } satisfies RateLimitCounter, Math.max(1, Math.ceil((resetAt - now) / 1000)))
-
-  if (count > RATE_LIMIT_MAX_REQUESTS) {
-    cloudlog({ requestId: c.get('requestId'), message: 'check-domain rate limited', ip, count })
+  const inWindow = Boolean(existing && existing.resetAt > now)
+  // Fixed window: once over the limit, reject without rewriting the cache entry.
+  if (inWindow && existing!.count >= RATE_LIMIT_MAX_REQUESTS) {
+    cloudlog({ requestId: c.get('requestId'), message: 'check-domain rate limited', ip, count: existing!.count })
     return true
   }
+
+  const count = inWindow ? existing!.count + 1 : 1
+  const resetAt = inWindow ? existing!.resetAt : now + RATE_LIMIT_WINDOW_SECONDS * 1000
+
+  await cacheHelper.putJson(cacheKey, { count, resetAt } satisfies RateLimitCounter, Math.max(1, Math.ceil((resetAt - now) / 1000)))
 
   return false
 }

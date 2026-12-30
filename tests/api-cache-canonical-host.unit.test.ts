@@ -1,5 +1,16 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const runtimeKeyOverride = vi.hoisted(() => ({ current: undefined as string | undefined }))
+
+vi.mock('hono/adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('hono/adapter')>()
+  return {
+    ...actual,
+    getRuntimeKey: () => runtimeKeyOverride.current ?? actual.getRuntimeKey(),
+  }
+})
+
 import { CACHE_QUOTA_READ_UNAVAILABLE, CacheHelper, canonicalApiCacheHostname } from '../backend/functions/_backend/utils/cache.ts'
 import { deleteAppStatus, getAppStatus, setAppStatus } from '../backend/functions/_backend/utils/appStatus.ts'
 import { DEFAULT_DEVICE_DATA_COLLECTION } from '../backend/functions/_backend/utils/deviceDataCollection.ts'
@@ -58,6 +69,7 @@ function makeContext(url: string, headers: Record<string, string> = {}, env: Rec
 }
 
 afterEach(() => {
+  runtimeKeyOverride.current = undefined
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
@@ -110,6 +122,36 @@ describe('CacheHelper.buildRequest canonical hostname normalization', () => {
 })
 
 describe('CacheHelper persistence, round-trip, and deletion on production API hosts', () => {
+  it('uses caches.default in the workerd runtime to store, read, and delete under https://plugin.eu.capgo.app/...', async () => {
+    runtimeKeyOverride.current = 'workerd'
+    const { cache, store, droppedPuts } = createProdLikeCache()
+    const matchSpy = vi.spyOn(cache, 'match')
+    const putSpy = vi.spyOn(cache, 'put')
+    const deleteSpy = vi.spyOn(cache, 'delete')
+    // Intentionally omit `open` so this test fails if resolveGlobalCache() does not use `caches.default`.
+    vi.stubGlobal('caches', { default: cache })
+
+    const apiHelper = new CacheHelper(makeContext('https://api.capgo.app/private/public_stats'))
+    const cnHelper = new CacheHelper(makeContext('https://api.capgo.com.cn/private/public_stats'))
+    const apiKey = apiHelper.buildRequest('/.public-stats', { scope: 'summary' })
+    const cnKey = cnHelper.buildRequest('/.public-stats', { scope: 'summary' })
+
+    expect(await apiHelper.matchJson(apiKey)).toBeNull()
+    expect(await apiHelper.putJson(apiKey, { apps: 1234 }, 120)).toBe(true)
+    expect(droppedPuts).toEqual([])
+    expect([...store.keys()]).toEqual(['https://plugin.eu.capgo.app/.public-stats?scope=summary'])
+
+    await expect(cnHelper.matchJson(cnKey)).resolves.toEqual({ apps: 1234 })
+
+    await cnHelper.delete(cnKey)
+    expect(store.size).toBe(0)
+    await expect(apiHelper.matchJson(apiKey)).resolves.toBeNull()
+
+    expect(matchSpy).toHaveBeenCalledTimes(3)
+    expect(putSpy).toHaveBeenCalledTimes(1)
+    expect(deleteSpy).toHaveBeenCalledTimes(1)
+  })
+
   it('persists writes, serves hits across api.capgo.app and api.capgo.com.cn, and evicts on delete', async () => {
     const { cache, store, droppedPuts } = createProdLikeCache()
     vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue(cache) })

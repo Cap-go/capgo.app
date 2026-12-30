@@ -154,6 +154,11 @@ async function hashRateLimitKey(value: string) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+interface EmailPreferencesRateLimitData {
+  count: number
+  resetAt?: number
+}
+
 async function bumpRateLimit(
   c: Parameters<typeof getClientIP>[0],
   path: string,
@@ -162,24 +167,45 @@ async function bumpRateLimit(
 ) {
   const cacheHelper = new CacheHelper(c)
   const cacheKey = cacheHelper.buildRequest(path, keyParams)
-  const data = await cacheHelper.matchJson<{ count: number }>(cacheKey)
-  const count = (data?.count ?? 0) + 1
-  await cacheHelper.putJson(cacheKey, { count }, RATE_LIMIT_TTL_SECONDS)
-  return count > max
+  const existing = await cacheHelper.matchJson<EmailPreferencesRateLimitData>(cacheKey)
+  const now = Date.now()
+  const windowOpen = typeof existing?.resetAt === 'number' && existing.resetAt > now
+
+  // Fixed window: once the limit is reached for this window, reject without rewriting or extending TTL.
+  if (windowOpen && existing.count >= max)
+    return true
+
+  const resetAt = windowOpen ? existing.resetAt! : now + RATE_LIMIT_TTL_SECONDS * 1000
+  const count = (windowOpen ? existing.count : 0) + 1
+  const ttlSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
+  await cacheHelper.putJson(cacheKey, { count, resetAt } satisfies EmailPreferencesRateLimitData, ttlSeconds)
+  return false
+}
+
+async function isEmailPreferencesIpRateLimited(
+  c: Parameters<typeof getClientIP>[0],
+): Promise<boolean> {
+  const ip = getClientIP(c)
+  if (ip === 'unknown')
+    return false
+  return await bumpRateLimit(c, RATE_LIMIT_PATH, { ip }, RATE_LIMIT_MAX_PER_IP)
+}
+
+async function isEmailPreferencesTargetRateLimited(
+  c: Parameters<typeof getClientIP>[0],
+  target: string,
+): Promise<boolean> {
+  const emailKey = await hashRateLimitKey(target)
+  return await bumpRateLimit(c, RATE_LIMIT_EMAIL_PATH, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
 }
 
 async function isEmailPreferencesRateLimited(
   c: Parameters<typeof getClientIP>[0],
-  email: string,
+  target: string,
 ): Promise<boolean> {
-  const ip = getClientIP(c)
-  if (ip !== 'unknown') {
-    if (await bumpRateLimit(c, RATE_LIMIT_PATH, { ip }, RATE_LIMIT_MAX_PER_IP))
-      return true
-  }
-
-  const emailKey = await hashRateLimitKey(email)
-  return await bumpRateLimit(c, RATE_LIMIT_EMAIL_PATH, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
+  if (await isEmailPreferencesIpRateLimited(c))
+    return true
+  return await isEmailPreferencesTargetRateLimited(c, target)
 }
 
 async function resolvePreferenceEmail(
@@ -239,8 +265,8 @@ app.post('/', async (c) => {
     return c.json({ error: 'invalid_payload', status: 'Error', message: 'Invalid email preferences payload' }, 400)
   }
 
-  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : bentoVisitorIdRateLimitKey(parsed.data.uuid!)
-  if (await isEmailPreferencesRateLimited(c, rateLimitKey))
+  // Enforce per-IP throttling before Turnstile verification to shield captcha checks from IP floods.
+  if (await isEmailPreferencesIpRateLimited(c))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const captchaSecret = getEnv(c, 'CAPTCHA_SECRET_KEY')
@@ -250,6 +276,11 @@ app.post('/', async (c) => {
     }
     await verifyCaptchaToken(c, parsed.data.captcha_token, captchaSecret)
   }
+
+  // Enforce per-email/UUID throttling after captcha so unverified callers cannot lock out a victim's opt-out.
+  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : bentoVisitorIdRateLimitKey(parsed.data.uuid!)
+  if (await isEmailPreferencesTargetRateLimited(c, rateLimitKey))
+    return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const unsubscribeAll = parsed.data.unsubscribe_all === true
   const preferenceOptOuts = sanitizeOptOutPreferences(parsed.data.preferences)

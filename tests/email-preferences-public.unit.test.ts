@@ -33,8 +33,8 @@ const {
         return ''
       return ''
     }),
-    matchJsonMock: vi.fn(async () => null),
-    putJsonMock: vi.fn(async () => undefined),
+    matchJsonMock: vi.fn(async (_req: Request): Promise<unknown> => null),
+    putJsonMock: vi.fn(async (_req: Request, _payload: unknown, _ttlSeconds?: number) => undefined),
     syncUserPreferenceTagsMock: vi.fn(async () => undefined),
     unsubscribeBentoMock: vi.fn(async () => true),
     getBentoSubscriberEmailByUuidMock: vi.fn(async (): Promise<string | null | undefined> => null),
@@ -588,5 +588,68 @@ describe('public email preferences endpoint', () => {
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({ status: 'ok' })
     expect(usersUpdateEqMock).not.toHaveBeenCalled()
+  })
+
+  it('uses a fixed 15-minute window and does not rewrite cache entries once over the limit', async () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    const cacheStore = new Map<string, unknown>()
+    matchJsonMock.mockImplementation(async (req: Request) => cacheStore.get(req.url) ?? null)
+    putJsonMock.mockImplementation(async (req: Request, payload: unknown) => {
+      cacheStore.set(req.url, payload)
+    })
+
+    try {
+      const windowEnd = 1_000_000 + 15 * 60 * 1000
+      for (let i = 0; i < 10; i++) {
+        vi.setSystemTime(1_000_000 + i * 30_000)
+        const res = await postPreferences({
+          email: 'limited@example.com',
+          preferences: { onboarding: false },
+        })
+        expect(res.status).toBe(200)
+      }
+
+      // 11th request hits the per-email limit (10) and must NOT rewrite the per-email entry.
+      const putsBeforeReject = putJsonMock.mock.calls.length
+      vi.setSystemTime(1_000_000 + 10 * 60 * 1000)
+      const rejected = await postPreferences({
+        email: 'limited@example.com',
+        preferences: { onboarding: false },
+      })
+      expect(rejected.status).toBe(429)
+      const emailPutsAfterReject = putJsonMock.mock.calls
+        .slice(putsBeforeReject)
+        .filter(([req]) => req.url.includes('/rate-limit/email-preferences-email'))
+      expect(emailPutsAfterReject).toHaveLength(0)
+
+      // Stored per-email counter preserves original resetAt (never extended).
+      const emailKey = [...cacheStore.keys()].find(k => k.includes('/rate-limit/email-preferences-email'))!
+      expect(cacheStore.get(emailKey)).toEqual({ count: 10, resetAt: windowEnd })
+
+      // After the fixed window expires, requests succeed again.
+      vi.setSystemTime(windowEnd + 1)
+      const recovered = await postPreferences({
+        email: 'limited@example.com',
+        preferences: { onboarding: false },
+      })
+      expect(recovered.status).toBe(200)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not bump the per-email rate limit before captcha verification passes', async () => {
+    getEnvMock.mockImplementation((_c: unknown, key: string) => (key === 'CAPTCHA_SECRET_KEY' ? 'test-secret' : ''))
+
+    const response = await postPreferences({
+      email: 'victim@example.com',
+      preferences: { onboarding: false },
+    })
+
+    expect(response.status).toBe(400)
+    const putUrls = putJsonMock.mock.calls.map(([req]) => req.url)
+    expect(putUrls.some(url => url.includes('/rate-limit/email-preferences?'))).toBe(true)
+    expect(putUrls.some(url => url.includes('/rate-limit/email-preferences-email'))).toBe(false)
   })
 })
