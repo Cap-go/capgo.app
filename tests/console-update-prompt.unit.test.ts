@@ -240,11 +240,39 @@ describe('console update checks', () => {
     expect(dialog.dialogOptions.title).toBe(version ?? '1.1.0')
   })
 
-  it('leaves an already open update dialog alone on rollback', async () => {
-    const { dialog } = await mountPrompt()
-    await checkOnReturn('1.1.0')
-    await checkOnReturn('1.0.0')
+  it.each([
+    { check: '1.0.0', expected: null },
+    { check: '1.2.0', expected: '1.2.0' },
+    { check: '1.3.0', expected: '1.3.0' },
+    { check: '1.1.0', expected: '1.1.0' },
+    { check: null, expected: '1.2.0' },
+  ])('keeps the active dialog but resumes only the eligible release after /mcp (check $check)', async ({ check, expected }) => {
+    const { dialog, router } = await mountPrompt()
+    await checkOnReturn('1.2.0')
+    await checkOnReturn(check)
     expect(dialog.showDialog).toBe(true)
-    expect(dialog.dialogOptions.title).toBe('1.1.0')
+    expect(dialog.dialogOptions.title).toBe('1.2.0')
+
+    await router.push('/mcp')
+    await dialog.closeDialog() // App.vue closes the shared dialog on auth routes.
+    await vi.advanceTimersByTimeAsync(400)
+    expect(dialog.showDialog).toBe(false)
+    await router.push('/apps')
+    expect(dialog.showDialog).toBe(expected !== null)
+    if (expected)
+      expect(dialog.dialogOptions.title).toBe(expected)
+  })
+
+  it('does not resume a previously dismissed replacement after /mcp', async () => {
+    const { dialog, router } = await mountPrompt()
+    await checkOnReturn('1.1.0')
+    await dialog.closeDialog(dialog.dialogOptions.buttons?.find(button => button.role === 'cancel'))
+    await checkOnReturn('1.2.0')
+    expect(dialog.dialogOptions.title).toBe('1.2.0')
+    await checkOnReturn('1.1.0')
+    await router.push('/mcp')
+    await dialog.closeDialog()
+    await router.push('/apps')
+    expect(dialog.showDialog).toBe(false)
   })
 })

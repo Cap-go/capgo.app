@@ -61,6 +61,7 @@ async function fetchDeployedVersion(): Promise<string | null> {
 }
 
 const pendingVersion = ref<string | null>(null)
+let latestEligibleVersion: string | null = null
 let queuedTimer: ReturnType<typeof setTimeout> | undefined
 
 async function openUpdateDialog(version: string) {
@@ -96,9 +97,9 @@ async function openUpdateDialog(version: string) {
     globalThis.location.reload()
     return
   }
-  // Entering a sign-in or authorization page closes this dialog without an answer: keep the update for later.
+  // Auth navigation interrupts the dialog. A check may have replaced or withdrawn its release while it was open.
   if (isAuthFlowPath(route.path)) {
-    pendingVersion.value = version
+    pendingVersion.value = latestEligibleVersion
     return
   }
   rememberDismissed(version)
@@ -122,9 +123,9 @@ async function checkForUpdate() {
   // A rollback can withdraw an update even during the delay after another dialog closes.
   clearTimeout(queuedTimer)
   pendingVersion.value = null
-  if (!isNewerVersion(deployed, runningVersion) || dismissedVersion() === deployed)
-    return
-  await openUpdateDialog(deployed)
+  latestEligibleVersion = isNewerVersion(deployed, runningVersion) && dismissedVersion() !== deployed ? deployed : null
+  if (latestEligibleVersion)
+    await openUpdateDialog(latestEligibleVersion)
 }
 
 function announceWhatsNew() {
