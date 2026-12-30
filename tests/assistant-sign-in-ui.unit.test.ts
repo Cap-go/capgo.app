@@ -286,6 +286,11 @@ describe('assistant provisional replies', () => {
   it.each([
     ['following', true],
     ['following', false],
+    ['rotation', true],
+    ['rotation', false],
+    ['reading during rotation', true],
+    ['reading before rotation', false],
+    ['reading with a pending scroll on rotation', true],
     ['finishes before resize notification', false],
     ['reading before resize', true],
     ['reading during resize', true],
@@ -309,16 +314,19 @@ describe('assistant provisional replies', () => {
     const { onPreview, finish } = await startReply()
     const panel = element<HTMLElement>('[data-test="assistant-messages"]')
     let height = 474
+    let width = 364
+    let contentHeight = 1000
     Object.defineProperties(panel, {
       clientHeight: { get: () => height },
-      scrollHeight: { value: 1000 },
+      clientWidth: { get: () => width },
+      scrollHeight: { get: () => contentHeight },
     })
     function scroll(top: number) {
       panel.scrollTop = top
       panel.dispatchEvent(new Event('scroll'))
     }
-    const scrollTo = vi.spyOn(panel, 'scrollTo').mockImplementation(() => scroll(1000 - height))
-    const startedAbove = scenario === 'reading before resize' || scenario.startsWith('returned')
+    const scrollTo = vi.spyOn(panel, 'scrollTo').mockImplementation(() => scroll(contentHeight - height))
+    const startedAbove = scenario.startsWith('reading before') || scenario.startsWith('returned')
     scroll(startedAbove ? 200 : 526)
     observers.get(panel)?.()
     await flushUpdates()
@@ -326,17 +334,27 @@ describe('assistant provisional replies', () => {
       onPreview('First')
     await flushUpdates()
     height = 202
+    if (scenario.endsWith('rotation')) {
+      // Widening rewraps messages. Chromium anchors the first visible message
+      // before delivering resize, scroll and ResizeObserver notifications.
+      width = 418
+      contentHeight -= 182
+      panel.scrollTop -= scenario === 'reading with a pending scroll on rotation' ? 300 : 91
+      window.dispatchEvent(new Event('resize'))
+      scroll(scenario === 'reading during rotation' ? 100 : panel.scrollTop)
+    }
     if (scenario.endsWith('during resize'))
       scroll(scenario.startsWith('reading') ? 200 : 798)
+    const readerTop = panel.scrollTop
     if (scenario.endsWith('at finish')) {
       // The reply can finish before either the scroll or resize notification.
       panel.scrollTop = scenario.startsWith('reading') ? 200 : 798
     }
     else if (scenario !== 'finishes before resize notification') {
-      const reading = scenario === 'reading during resize' || (startedAbove && scenario !== 'returned during resize')
+      const reading = (scenario.startsWith('reading') && scenario !== 'reading after resize') || scenario === 'returned to bottom'
       observers.get(panel)?.()
       await flushUpdates()
-      expect(panel.scrollTop).toBe(reading ? 200 : 798)
+      expect(panel.scrollTop).toBe(reading ? readerTop : contentHeight - height)
     }
 
     if (scenario === 'reading after resize')

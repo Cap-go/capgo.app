@@ -143,6 +143,16 @@ function atBottom() {
     && (panel.clientWidth !== observedSize.width || panel.clientHeight !== observedSize.height)
 }
 
+// A wider viewport can rewrap messages and move the browser's scroll anchor
+// up. Measure the new position before scroll events and ResizeObserver run.
+useEventListener('resize', () => {
+  const panel = scroller.value
+  if (!loading.value || !followOnResize || !panel || !observedSize || panel.clientWidth <= observedSize.width)
+    return
+  // Don't absorb a pending scroll beyond the previously visible reply.
+  if (panel.scrollHeight - panel.scrollTop <= observedSize.height + 2)
+    lastScrollTop = panel.scrollTop
+})
 useEventListener(scroller, 'scroll', () => {
   followOnResize = atBottom()
   lastScrollTop = scroller.value?.scrollTop ?? 0
