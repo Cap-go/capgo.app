@@ -6302,7 +6302,7 @@ $$;
 ALTER FUNCTION "public"."cleanup_audit_logs_bookkeeping_noise"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."cleanup_audit_logs_for_long_canceled_orgs"("max_batches" integer DEFAULT 1000000, "batch_size" integer DEFAULT 1000, "max_runtime_ms" integer DEFAULT 60000) RETURNS bigint
+CREATE OR REPLACE FUNCTION "public"."cleanup_audit_logs_for_long_canceled_orgs"("max_batches" integer DEFAULT 50, "batch_size" integer DEFAULT 1000, "max_runtime_ms" integer DEFAULT 60000) RETURNS bigint
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
@@ -6310,11 +6310,17 @@ DECLARE
   batch_no integer := 0;
   deleted_batch integer;
   deleted_total bigint := 0;
-  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 1000000));
+  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 50));
   v_batch_size integer := GREATEST(1, COALESCE(batch_size, 1000));
   v_max_runtime_ms integer := GREATEST(1000, COALESCE(max_runtime_ms, 60000));
   started_at timestamptz := pg_catalog.clock_timestamp();
   remaining_ms bigint;
+  -- Orgs left to purge, and the last audit row handled for the first of them.
+  v_org_ids uuid[];
+  v_after_at timestamptz := '-infinity'::timestamptz;
+  v_after_id bigint := 0;
+  v_last_org bigint;
+  v_last_org_kept boolean;
 BEGIN
   LOOP
     batch_no := batch_no + 1;
@@ -6330,23 +6336,76 @@ BEGIN
     PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
 
     BEGIN
-      DELETE FROM public.audit_logs AS al
-      WHERE al.ctid IN (
-        SELECT audit.ctid
-        FROM public.audit_logs AS audit
-        WHERE audit.org_id IN (SELECT public.long_canceled_org_ids())
-        ORDER BY audit.org_id, audit.created_at, audit.id
-        LIMIT v_batch_size
-      );
+      -- Listing the orgs reads every canceled org's activity: do it once.
+      IF v_org_ids IS NULL THEN
+        SELECT COALESCE(pg_catalog.array_agg(org.id ORDER BY org.id), '{}'::uuid[])
+        INTO v_org_ids
+        FROM public.long_canceled_org_ids() AS org(id);
+      END IF;
 
-      GET DIAGNOSTICS deleted_batch = ROW_COUNT;
+      -- Rows deleted by earlier batches stay in the index until commit, so each
+      -- batch starts after the last row handled instead of walking over them.
+      WITH picked AS MATERIALIZED (
+        SELECT org.id AS org_id, org.ord, oldest.ctid AS row_ctid, oldest.created_at, oldest.id
+        FROM pg_catalog.unnest(v_org_ids) WITH ORDINALITY AS org(id, ord)
+        CROSS JOIN LATERAL (
+          SELECT audit.ctid, audit.created_at, audit.id
+          FROM public.audit_logs AS audit
+          WHERE audit.org_id = org.id
+            AND (audit.created_at, audit.id) > (
+              CASE WHEN org.ord = 1 THEN v_after_at ELSE '-infinity'::timestamptz END,
+              CASE WHEN org.ord = 1 THEN v_after_id ELSE 0 END
+            )
+          ORDER BY audit.created_at, audit.id
+          LIMIT v_batch_size
+        ) AS oldest
+        ORDER BY org.ord, oldest.created_at, oldest.id
+        LIMIT v_batch_size
+      ),
+      -- The list can be stale by now: an org that resubscribed, bought credits
+      -- or became active since then keeps its logs.
+      still_canceled AS MATERIALIZED (
+        SELECT batch_org.org_id
+        FROM (SELECT DISTINCT picked.org_id FROM picked) AS batch_org
+        WHERE public.canceled_org_may_receive_retention_deletion(batch_org.org_id, 90)
+      ),
+      deleted AS (
+        DELETE FROM public.audit_logs AS al
+        WHERE al.ctid IN (
+          SELECT picked.row_ctid
+          FROM picked
+          INNER JOIN still_canceled ON still_canceled.org_id = picked.org_id
+        )
+        RETURNING 1
+      ),
+      last_picked AS (
+        SELECT picked.*
+        FROM picked
+        ORDER BY picked.ord DESC, picked.created_at DESC, picked.id DESC
+        LIMIT 1
+      )
+      SELECT
+        (SELECT count(*) FROM deleted),
+        last_picked.ord,
+        last_picked.created_at,
+        last_picked.id,
+        last_picked.org_id NOT IN (SELECT still_canceled.org_id FROM still_canceled)
+      INTO deleted_batch, v_last_org, v_after_at, v_after_id, v_last_org_kept
+      FROM last_picked;
     EXCEPTION
       WHEN query_canceled OR lock_not_available THEN
         EXIT;
     END;
 
+    EXIT WHEN v_last_org IS NULL;
     deleted_total := deleted_total + deleted_batch;
-    EXIT WHEN deleted_batch = 0;
+
+    IF v_last_org_kept THEN
+      v_last_org := v_last_org + 1;
+      v_after_at := '-infinity'::timestamptz;
+      v_after_id := 0;
+    END IF;
+    v_org_ids := v_org_ids[v_last_org:];
   END LOOP;
 
   PERFORM pg_catalog.set_config('statement_timeout', '0', true);
@@ -26914,22 +26973,37 @@ CREATE OR REPLACE FUNCTION "public"."role_bindings_readable_ids"() RETURNS "uuid
     FROM "public"."channels"
     INNER JOIN manager_apps ON manager_apps.app_id = channels.app_id
     WHERE channels.rbac_id IS NOT NULL
-  )
-  SELECT COALESCE(array_agg(DISTINCT role_bindings.id), '{}'::uuid[])
-  FROM "public"."role_bindings"
-  WHERE role_bindings.org_id IN (SELECT admin_orgs.org_id FROM admin_orgs)
-    OR (
-      role_bindings.scope_type = "public"."rbac_scope_app"()
+  ),
+  -- One branch per visibility rule, so each can use its own index. A binding can
+  -- match several rules: the DISTINCT below removes the duplicates.
+  visible_bindings AS (
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.org_id IN (SELECT admin_orgs.org_id FROM admin_orgs)
+
+    UNION ALL
+
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.scope_type = "public"."rbac_scope_app"()
       AND role_bindings.app_id IN (SELECT manager_apps.id FROM manager_apps)
-    )
-    OR (
-      role_bindings.scope_type = "public"."rbac_scope_app"()
+
+    UNION ALL
+
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.scope_type = "public"."rbac_scope_app"()
       AND role_bindings.app_id IN (SELECT member_apps.id FROM member_apps)
-    )
-    OR (
-      role_bindings.scope_type = "public"."rbac_scope_channel"()
+
+    UNION ALL
+
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.scope_type = "public"."rbac_scope_channel"()
       AND role_bindings.channel_id IN (SELECT manager_channels.channel_id FROM manager_channels)
-    )
+  )
+  SELECT COALESCE(array_agg(DISTINCT visible_bindings.id), '{}'::uuid[])
+  FROM visible_bindings
 $$;
 
 
@@ -29031,34 +29105,27 @@ BEGIN
     UPDATE public.app_versions AS target
     SET deleted = true
     WHERE target.id IN (
-        SELECT eligible.id
-        FROM (
-            SELECT
-                av.id,
-                av.created_at,
-                row_number() OVER (
-                    PARTITION BY av.app_id
-                    ORDER BY av.created_at, av.id
-                ) AS app_rank
+        SELECT oldest.id
+        FROM public.apps AS a
+        CROSS JOIN LATERAL (
+            SELECT av.id, av.created_at
             FROM public.app_versions AS av
-            WHERE av.deleted = false
-              AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) >= 0
-              AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) < 63113904
+            WHERE av.app_id = a.app_id
+              AND av.deleted = false
               AND av.name NOT IN ('builtin', 'unknown')
-              AND av.created_at < (
-                  SELECT NOW() - make_interval(secs => apps.retention)
-                  FROM public.apps
-                  WHERE apps.app_id = av.app_id
-              )
+              AND av.created_at < NOW() - make_interval(secs => a.retention)
               AND NOT EXISTS (
                   SELECT 1
                   FROM public.channels AS c
                   WHERE c.app_id = av.app_id
                     AND (c.version = av.id OR c.rollout_version = av.id)
               )
-        ) AS eligible
-        WHERE eligible.app_rank <= 100
-        ORDER BY eligible.created_at, eligible.id
+            ORDER BY av.created_at, av.id
+            LIMIT 100
+        ) AS oldest
+        WHERE a.retention >= 0
+          AND a.retention < 63113904
+        ORDER BY oldest.created_at, oldest.id
         LIMIT 300
     );
 END;
@@ -29502,20 +29569,42 @@ BEGIN
   END IF;
 
   -- The bundle's latest stored interval and its events (lifetime 0 before any).
-  SELECT COALESCE(max(event.lifetime), 0)
-  INTO v_lifetime
-  FROM public.version_meta event
-  WHERE event.app_id = p_app_id
-    AND event.version_id = p_version_id;
+  -- One lookup per sign: each one seeks its partial unique index.
+  v_lifetime := COALESCE(GREATEST(
+    (
+      SELECT max(event.lifetime)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.size > 0
+    ),
+    (
+      SELECT max(event.lifetime)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.size < 0
+    )
+  ), 0);
 
   SELECT
-    min(event.timestamp) FILTER (WHERE event.size > 0),
-    min(event.timestamp) FILTER (WHERE event.size < 0)
-  INTO v_lifetime_added_at, v_lifetime_removed_at
-  FROM public.version_meta event
-  WHERE event.app_id = p_app_id
-    AND event.version_id = p_version_id
-    AND event.lifetime = v_lifetime;
+    (
+      SELECT min(event.timestamp)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.lifetime = v_lifetime
+        AND event.size > 0
+    ),
+    (
+      SELECT min(event.timestamp)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.lifetime = v_lifetime
+        AND event.size < 0
+    )
+  INTO v_lifetime_added_at, v_lifetime_removed_at;
 
   v_event_at := pg_catalog.timezone('UTC', LEAST(COALESCE(p_timestamp, pg_catalog.clock_timestamp()), pg_catalog.clock_timestamp()));
 
@@ -36486,11 +36575,11 @@ CREATE INDEX "delta_files_app_id_idx" ON "public"."delta_files" USING "btree" ("
 
 
 
-CREATE UNIQUE INDEX "delta_files_entry_key_idx" ON "public"."delta_files" USING "btree" ("entry_key");
+CREATE UNIQUE INDEX "delta_files_entry_key_cover_idx" ON "public"."delta_files" USING "btree" ("entry_key") INCLUDE ("id", "file_size");
 
 
 
-CREATE INDEX "delta_files_path_key_idx" ON "public"."delta_files" USING "btree" ("path_key");
+CREATE INDEX "delta_files_path_key_cover_idx" ON "public"."delta_files" USING "btree" ("path_key") INCLUDE ("id", "app_id");
 
 
 
@@ -36804,6 +36893,10 @@ CREATE INDEX "idx_daily_storage_hourly_date" ON "public"."daily_storage_hourly" 
 
 
 CREATE INDEX "idx_daily_storage_hourly_owner_org_date" ON "public"."daily_storage_hourly" USING "btree" ("owner_org", "date");
+
+
+
+CREATE INDEX "idx_daily_version_app_id_date_installed" ON "public"."daily_version" USING "btree" ("app_id", "date") WHERE ("install" > 0);
 
 
 
