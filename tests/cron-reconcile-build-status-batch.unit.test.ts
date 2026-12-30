@@ -74,6 +74,7 @@ function makeBuild(overrides: Partial<{
   requested_by: string
   platform: 'ios' | 'android'
   build_mode: string
+  is_trial: boolean
   status: string
   created_at: string
 }> = {}) {
@@ -85,6 +86,7 @@ function makeBuild(overrides: Partial<{
     requested_by: overrides.requested_by ?? '22222222-2222-4222-8222-222222222222',
     platform: overrides.platform ?? 'ios',
     build_mode: overrides.build_mode ?? 'release',
+    is_trial: overrides.is_trial ?? false,
     status: overrides.status ?? 'running',
     created_at: overrides.created_at ?? new Date(Date.now() - 2 * HOUR).toISOString(),
   }
@@ -660,5 +662,46 @@ describe('cron_reconcile_build_status batching, onboarding pre-filter, and bound
       deferred: 1,
       errors: 0,
     }))
+  })
+
+  it('skips recordBuildTime for terminal trial builds while still reconciling status, onboarding, and events', async () => {
+    const startedAt = Date.now() - 10 * 60 * 1000
+    const completedAt = Date.now() - 5 * 60 * 1000
+    const builds = [
+      makeBuild({ id: uuid(1), builder_job_id: 'job-trial', app_id: 'com.test.trial', platform: 'ios', is_trial: true }),
+      makeBuild({ id: uuid(2), builder_job_id: 'job-paid', app_id: 'com.test.trial', platform: 'android', is_trial: false }),
+    ]
+
+    mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+      if (text.includes('FROM public.build_requests'))
+        return { rows: builds }
+      if (text.includes('FROM public.apps'))
+        return { rows: [makeAppRow('com.test.trial', activeBuilderOnboarding('pending', 'pending'))] }
+      if (text.includes('UPDATE public.build_requests'))
+        return { rows: [{ id: values[8] }] }
+      throw new Error(`Unexpected query: ${text}`)
+    })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      job: { status: 'succeeded', started_at: startedAt, completed_at: completedAt, error: null },
+      machine: null,
+    }), { status: 200 }))
+
+    const response = await runReconcile()
+
+    expect(response.status).toBe(200)
+    expect(mocks.checklist).toHaveBeenCalledTimes(2)
+    expect(mocks.emit).toHaveBeenCalledTimes(2)
+    expect(mocks.recordBuildTime).toHaveBeenCalledTimes(1)
+    expect(mocks.recordBuildTime).toHaveBeenCalledWith(
+      expect.anything(),
+      builds[1]!.owner_org,
+      builds[1]!.requested_by,
+      'job-paid',
+      'android',
+      300,
+      completedAt,
+      'com.test.trial',
+    )
   })
 })

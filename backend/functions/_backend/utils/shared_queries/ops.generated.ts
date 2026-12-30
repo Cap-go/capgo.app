@@ -53,17 +53,17 @@ export declare namespace advisoryXactLockByKey {
 }
 
 export const buildRequestsRef = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, app_id, owner_org, requested_by, platform, build_mode, status, builder_job_id, queue_priority,\n  uses_stored_credentials, upload_session_key, upload_path, upload_expires_at, runner_wait_seconds, ai_analyzed,\n  ios_dependency_manager, xcode_version, created_at, updated_at, started_at, completed_at\nFROM public.build_requests\n",
+  sql: "SELECT id, app_id, owner_org, requested_by, platform, build_mode, status, builder_job_id, queue_priority,\n  uses_stored_credentials, upload_session_key, upload_path, upload_expires_at, runner_wait_seconds, ai_analyzed,\n  ios_dependency_manager, xcode_version, is_trial, created_at, updated_at, started_at, completed_at\nFROM public.build_requests\n",
   params: [],
   cardinality: "many",
   readOnly: true,
-  text: "SELECT id, app_id, owner_org, requested_by, platform, build_mode, status, builder_job_id, queue_priority,\n  uses_stored_credentials, upload_session_key, upload_path, upload_expires_at, runner_wait_seconds, ai_analyzed,\n  ios_dependency_manager, xcode_version, created_at, updated_at, started_at, completed_at\nFROM public.build_requests",
+  text: "SELECT id, app_id, owner_org, requested_by, platform, build_mode, status, builder_job_id, queue_priority,\n  uses_stored_credentials, upload_session_key, upload_path, upload_expires_at, runner_wait_seconds, ai_analyzed,\n  ios_dependency_manager, xcode_version, is_trial, created_at, updated_at, started_at, completed_at\nFROM public.build_requests",
   order: [],
   marks: [],
   inputs: {},
-  columns: [["id","text"],["app_id","text"],["owner_org","text"],["requested_by","text"],["platform","text"],["build_mode","text"],["status","text"],["builder_job_id","text"],["queue_priority","int"],["uses_stored_credentials","bool"],["upload_session_key","text"],["upload_path","text"],["upload_expires_at","timestamptz"],["runner_wait_seconds","int8"],["ai_analyzed","bool"],["ios_dependency_manager","text"],["xcode_version","text"],["created_at","timestamptz"],["updated_at","timestamptz"],["started_at","timestamptz"],["completed_at","timestamptz"]],
+  columns: [["id","text"],["app_id","text"],["owner_org","text"],["requested_by","text"],["platform","text"],["build_mode","text"],["status","text"],["builder_job_id","text"],["queue_priority","int"],["uses_stored_credentials","bool"],["upload_session_key","text"],["upload_path","text"],["upload_expires_at","timestamptz"],["runner_wait_seconds","int8"],["ai_analyzed","bool"],["ios_dependency_manager","text"],["xcode_version","text"],["is_trial","bool"],["created_at","timestamptz"],["updated_at","timestamptz"],["started_at","timestamptz"],["completed_at","timestamptz"]],
   readers: { bool: reylo.readBool, int: reylo.readNumber, int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "app_id": v[1], "owner_org": v[2], "requested_by": v[3], "platform": v[4], "build_mode": v[5], "status": v[6], "builder_job_id": v[7], "queue_priority": v[8], "uses_stored_credentials": v[9], "upload_session_key": v[10], "upload_path": v[11], "upload_expires_at": v[12], "runner_wait_seconds": v[13], "ai_analyzed": v[14], "ios_dependency_manager": v[15], "xcode_version": v[16], "created_at": v[17], "updated_at": v[18], "started_at": v[19], "completed_at": v[20] }),
+  row: (v) => ({ "id": v[0], "app_id": v[1], "owner_org": v[2], "requested_by": v[3], "platform": v[4], "build_mode": v[5], "status": v[6], "builder_job_id": v[7], "queue_priority": v[8], "uses_stored_credentials": v[9], "upload_session_key": v[10], "upload_path": v[11], "upload_expires_at": v[12], "runner_wait_seconds": v[13], "ai_analyzed": v[14], "ios_dependency_manager": v[15], "xcode_version": v[16], "is_trial": v[17], "created_at": v[18], "updated_at": v[19], "started_at": v[20], "completed_at": v[21] }),
   key: ["id"],
   outer: {},
   source: "backend/functions/_backend/utils/shared_queries/ops/build_requests_ref.sql",
@@ -97,6 +97,8 @@ export declare namespace buildRequestsRef {
     ios_dependency_manager: "cocoapods" | "spm" | null;
     /** Xcode version of the builder runner that ran the build (its major is the iOS SDK). NULL until a runner claims the build or when the builder does not report it. */
     xcode_version: string | null;
+    /** Trial build: requested without signing credentials, not billed. Set by the backend only. */
+    is_trial: boolean;
     created_at: string;
     updated_at: string;
     /** Builder-reported job start (UTC). Used for capacity reconstruction. */
@@ -105,7 +107,7 @@ export declare namespace buildRequestsRef {
     completed_at: string | null;
   };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "requested_by"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "build_mode"; decode(value: string): string }, { readonly name: "status"; decode(value: string): string }, { readonly name: "builder_job_id"; decode(value: string): string }, { readonly name: "queue_priority"; decode(value: string): number }, { readonly name: "uses_stored_credentials"; decode(value: string): boolean }, { readonly name: "upload_session_key"; decode(value: string): string }, { readonly name: "upload_path"; decode(value: string): string }, { readonly name: "upload_expires_at"; decode(value: string): string }, { readonly name: "runner_wait_seconds"; decode(value: string): bigint }, { readonly name: "ai_analyzed"; decode(value: string): boolean }, { readonly name: "ios_dependency_manager"; decode(value: string): "cocoapods" | "spm" }, { readonly name: "xcode_version"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "started_at"; decode(value: string): string }, { readonly name: "completed_at"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "requested_by"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "build_mode"; decode(value: string): string }, { readonly name: "status"; decode(value: string): string }, { readonly name: "builder_job_id"; decode(value: string): string }, { readonly name: "queue_priority"; decode(value: string): number }, { readonly name: "uses_stored_credentials"; decode(value: string): boolean }, { readonly name: "upload_session_key"; decode(value: string): string }, { readonly name: "upload_path"; decode(value: string): string }, { readonly name: "upload_expires_at"; decode(value: string): string }, { readonly name: "runner_wait_seconds"; decode(value: string): bigint }, { readonly name: "ai_analyzed"; decode(value: string): boolean }, { readonly name: "ios_dependency_manager"; decode(value: string): "cocoapods" | "spm" }, { readonly name: "xcode_version"; decode(value: string): string }, { readonly name: "is_trial"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "started_at"; decode(value: string): string }, { readonly name: "completed_at"; decode(value: string): string }] } }
 }
 
 export const lockRbacOrg = /*#__PURE__*/ reylo.definePostgresQuery({

@@ -99,8 +99,11 @@ const isOnboardingRoute = computed(() => isAuthFlowPath(route.path)
   || route.path.startsWith('/onboarding/')
   || /^\/app\/new\/?$/.test(route.path)
   || (isGettingStartedRoute.value && reachedMilestones.value.length === 0))
+// Plans and billing pages run their own checkout: a milestone prompt there could open right after a
+// checkout closes, before the org reads as paying, and then fail to schedule on top of the new subscription.
+const isBillingRoute = computed(() => /^\/settings\/organization\/(?:plans|billing)\/?$/i.test(route.path))
 const pendingMilestone = computed(() => {
-  if (!orgId.value || !isTrial.value || isOnboardingRoute.value)
+  if (!orgId.value || !isTrial.value || isOnboardingRoute.value || isBillingRoute.value)
     return null
   return pickTrialCardMilestone(reachedMilestones.value, readHandledTrialCardMilestones(orgId.value))
 })

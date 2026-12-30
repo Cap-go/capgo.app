@@ -1146,6 +1146,7 @@ export type Database = {
           created_at: string
           id: string
           ios_dependency_manager: string | null
+          is_trial: boolean
           last_error: string | null
           owner_org: string
           platform: string
@@ -1173,6 +1174,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org: string
           platform: string
@@ -1199,6 +1201,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org?: string
           platform?: string
@@ -1231,6 +1234,40 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      build_trial_attempts: {
+        Row: {
+          app_id: string
+          attempts: number
+          created_at: string
+          owner_org: string
+          platform: string
+          succeeded: boolean
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          attempts?: number
+          created_at?: string
+          owner_org: string
+          platform: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          app_id?: string
+          attempts?: number
+          created_at?: string
+          owner_org?: string
+          platform?: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       cancel_attempts: {
         Row: {

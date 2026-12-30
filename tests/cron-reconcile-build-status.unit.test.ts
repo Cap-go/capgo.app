@@ -43,6 +43,7 @@ function staleBuild(id: string, createdAt: number) {
     requested_by: '22222222-2222-4222-8222-222222222222',
     platform: 'ios',
     build_mode: 'release',
+    is_trial: false,
     status: 'running',
     created_at: new Date(createdAt).toISOString(),
   }

@@ -60,6 +60,7 @@ interface StaleBuild {
   requested_by: string
   platform: string
   build_mode: string
+  is_trial: boolean
   status: string
   created_at: string
 }
@@ -425,8 +426,10 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
     // recordBuildTime stays unconditional on terminal status: it's idempotent
     // at the DB layer, and skipping it on the CAS-lost branch would let
     // billing miss a build (worse than the rare duplicate).
+    // A trial build is free: its time is never recorded.
     if (
-      (isTerminalBuildStatus(effectiveStatus) || timeoutApplied)
+      !build.is_trial
+      && (isTerminalBuildStatus(effectiveStatus) || timeoutApplied)
       && builderJob.job.started_at
       && effectiveCompletedAt
       && effectiveBuildTimeSeconds !== null
