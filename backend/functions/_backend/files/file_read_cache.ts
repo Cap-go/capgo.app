@@ -14,12 +14,29 @@ export const FILE_READ_TRACKING_QUERY_PARAMS = ['device_id', 'sg'] as const
 export const DELETED_FILE_CACHE_HEADER = 'x-capgo-file-deleted'
 const DELETED_FILE_MARKER_ORIGIN = 'https://capgo-files-cache.internal'
 const FILE_READ_CACHE_NAME = 'capgo-file-read-cache'
-const FILE_READ_CACHE_ORIGINS = ['https://plugin.eu.capgo.app', 'https://files.capgo.app'] as const
+const FILE_READ_CACHE_FULL_PREFIX_ORIGINS = [
+  'https://plugin.eu.capgo.app',
+  'https://files.capgo.app',
+] as const
+// Regional plugin hosts in cloudflare_workers/files/cloudflare.config.ts route
+// /files* only and keep their own hostname in canonicalCacheHostname().
+const FILE_READ_CACHE_REGIONAL_ORIGINS = [
+  'https://plugin.na.capgo.app',
+  'https://plugin.sa.capgo.app',
+  'https://plugin.af.capgo.app',
+  'https://plugin.as.capgo.app',
+  'https://plugin.oc.capgo.app',
+  'https://plugin.hk.capgo.app',
+  'https://plugin.jp.capgo.app',
+  'https://plugin.me.capgo.app',
+] as const
 const FILE_READ_PATH_PREFIXES = [
   '/files/read/attachments/',
   '/private/files/read/attachments/',
   '/read/attachments/',
 ] as const
+const FILE_READ_REGIONAL_PATH_PREFIXES = ['/files/read/attachments/'] as const
+const CONDITIONAL_CACHE_MATCH_HEADERS = ['if-none-match', 'if-modified-since'] as const
 
 /** Fail-open quickly on database blips; full zip download must not wait on 10s pool connect. */
 const DELETED_LOOKUP_TIMEOUT_MS = 2000
@@ -41,7 +58,19 @@ export function getAttachmentFileIdFromReadPath(pathname: string): string | null
   return null
 }
 
-export function buildFileReadCacheRequest(request: Request): Request {
+export interface BuildFileReadCacheRequestOptions {
+  /**
+   * Forward conditional GET headers (`If-None-Match`, `If-Modified-Since`) so
+   * `cache.match()` can answer matching hits with 304 Not Modified.
+   * Omit (default `false`) for `cache.put()` and `cache.delete()` keys.
+   */
+  includeConditionalHeaders?: boolean
+}
+
+export function buildFileReadCacheRequest(
+  request: Request,
+  options?: BuildFileReadCacheRequestOptions,
+): Request {
   const cacheUrl = new URL(request.url)
   cacheUrl.hostname = canonicalCacheHostname(cacheUrl.hostname)
   for (const queryParam of FILE_READ_TRACKING_QUERY_PARAMS) {
@@ -49,10 +78,27 @@ export function buildFileReadCacheRequest(request: Request): Request {
   }
   cacheUrl.searchParams.set('range', request.headers.get('range') || '')
   cacheUrl.searchParams.sort()
+
+  let headers: Headers | undefined
+  if (options?.includeConditionalHeaders && request.method === 'GET') {
+    for (const headerName of CONDITIONAL_CACHE_MATCH_HEADERS) {
+      const value = request.headers.get(headerName)
+      if (value != null) {
+        headers ??= new Headers()
+        headers.set(headerName, value)
+      }
+    }
+  }
+
   // Cloudflare Cache API only caches GET entries and misses them for HEAD keys;
   // keying both GET and HEAD on a clean canonical GET request lets HEAD reuse
   // cached GET entries (files.ts strips and cancels the body for HEAD).
-  return new Request(cacheUrl.toString(), { method: 'GET' })
+  // Conditional GET headers are forwarded only on cache.match() lookups so
+  // Cloudflare can answer matching hits with 304 while cache.put()/delete()
+  // always use a clean headerless GET key.
+  return headers
+    ? new Request(cacheUrl.toString(), { method: 'GET', headers })
+    : new Request(cacheUrl.toString(), { method: 'GET' })
 }
 
 export function buildDeletedFileMarkerRequest(fileId: string): Request {
@@ -139,18 +185,28 @@ function buildFileReadCacheRequestsForPath(fileId: string, checksum?: string | n
   if (checksum)
     identityParamSets.push({ key: checksum })
 
+  const originGroups: ReadonlyArray<{
+    origins: readonly string[]
+    prefixes: readonly string[]
+  }> = [
+    { origins: FILE_READ_CACHE_FULL_PREFIX_ORIGINS, prefixes: FILE_READ_PATH_PREFIXES },
+    { origins: FILE_READ_CACHE_REGIONAL_ORIGINS, prefixes: FILE_READ_REGIONAL_PATH_PREFIXES },
+  ]
+
   const seen = new Set<string>()
   const requests: Request[] = []
-  for (const origin of FILE_READ_CACHE_ORIGINS) {
-    for (const prefix of FILE_READ_PATH_PREFIXES) {
-      for (const identityParams of identityParamSets) {
-        const url = new URL(`${prefix}${fileId}`, origin)
-        for (const [key, value] of Object.entries(identityParams))
-          url.searchParams.set(key, value)
-        const cacheRequest = buildFileReadCacheRequest(new Request(url))
-        if (!seen.has(cacheRequest.url)) {
-          seen.add(cacheRequest.url)
-          requests.push(cacheRequest)
+  for (const { origins, prefixes } of originGroups) {
+    for (const origin of origins) {
+      for (const prefix of prefixes) {
+        for (const identityParams of identityParamSets) {
+          const url = new URL(`${prefix}${fileId}`, origin)
+          for (const [key, value] of Object.entries(identityParams))
+            url.searchParams.set(key, value)
+          const cacheRequest = buildFileReadCacheRequest(new Request(url))
+          if (!seen.has(cacheRequest.url)) {
+            seen.add(cacheRequest.url)
+            requests.push(cacheRequest)
+          }
         }
       }
     }

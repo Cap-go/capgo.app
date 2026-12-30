@@ -338,7 +338,7 @@ function ensureNoTransformResponse(response: Response): Response {
 
   const headers = new Headers(response.headers)
   headers.set('cache-control', cacheControl)
-  return new Response(response.body, {
+  return new Response(response.status === 304 ? null : response.body, {
     headers,
     status: response.status,
     statusText: response.statusText,
@@ -440,10 +440,18 @@ async function getHandler(c: Context): Promise<Response> {
   // skipping the inner caches.default read/write avoids duplicate storage and cache churn.
   const fromFilesEdgeSnippet = c.req.header(FILES_SNIPPET_HEADER) === '1'
   const useInnerFileReadCache = !fromFilesEdgeSnippet || wantsReceipt
-  const cacheKey = buildFileReadCacheRequest(c.req.raw)
-  let response = cache && useInnerFileReadCache ? await cache.match(cacheKey) : null
+  const cacheMatchKey = buildFileReadCacheRequest(c.req.raw, { includeConditionalHeaders: true })
+  let response = cache && useInnerFileReadCache ? await cache.match(cacheMatchKey) : null
   if (response != null) {
-    if (await isAttachmentVersionDeleted(c, fileId)) {
+    let isDeleted = false
+    try {
+      isDeleted = await isAttachmentVersionDeleted(c, fileId)
+    }
+    catch (error) {
+      cancelR2Body(response.body)
+      throw error
+    }
+    if (isDeleted) {
       cancelR2Body(response.body)
       cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache hit for deleted version', fileId })
       return notFoundAttachmentResponse(c, isHead)
@@ -481,7 +489,7 @@ async function getHandler(c: Context): Promise<Response> {
         }
       }
     }
-    if (isHead) {
+    if (isHead || cachedResponse.status === 304) {
       cancelR2Body(cachedResponse.body)
       return new Response(null, {
         headers: cachedHeaders,
@@ -634,8 +642,9 @@ async function getHandler(c: Context): Promise<Response> {
   response = new Response(object.body, { headers })
   if (cache && useInnerFileReadCache && !await isAttachmentVersionDeleted(c, fileId)) {
     const cacheResponse = response.clone()
+    const cachePutKey = buildFileReadCacheRequest(c.req.raw)
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache saved', fileId })
-    await backgroundTask(c, cache.put(cacheKey, cacheResponse))
+    await backgroundTask(c, cache.put(cachePutKey, cacheResponse))
   }
   return response
 }

@@ -71,6 +71,7 @@ function createStrictCfCache() {
   const entries = new Map<string, StoredEntry>()
   const cloneSpy = vi.fn()
   const cancelSpy = vi.fn()
+  const putRequests: Request[] = []
 
   const cache = {
     async match(request: Request) {
@@ -82,6 +83,30 @@ function createStrictCfCache() {
       const stored = entries.get(request.url)
       if (!stored)
         return undefined
+
+      const storedHeaders = new Headers(stored.headers)
+      const ifNoneMatch = request.headers.get('if-none-match')
+      const storedEtag = storedHeaders.get('etag')
+      const ifModifiedSince = request.headers.get('if-modified-since')
+      const storedLastModified = storedHeaders.get('last-modified')
+      const etagMatches = Boolean(ifNoneMatch && storedEtag && (ifNoneMatch === '*' || ifNoneMatch.split(',').map(v => v.trim()).includes(storedEtag)))
+      const notModifiedSince = Boolean(
+        !ifNoneMatch
+        && ifModifiedSince
+        && storedLastModified
+        && Number.isFinite(Date.parse(ifModifiedSince))
+        && Number.isFinite(Date.parse(storedLastModified))
+        && Date.parse(storedLastModified) <= Date.parse(ifModifiedSince),
+      )
+      if (etagMatches || notModifiedSince) {
+        const headers304 = new Headers()
+        for (const name of ['etag', 'cache-control', 'last-modified']) {
+          const val = storedHeaders.get(name)
+          if (val != null)
+            headers304.set(name, val)
+        }
+        return new Response(null, { status: 304, statusText: 'Not Modified', headers: headers304 })
+      }
 
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -105,6 +130,7 @@ function createStrictCfCache() {
       return response
     },
     async put(request: Request, response: Response) {
+      putRequests.push(request)
       const url = new URL(request.url)
       if (NON_PERSISTING_CF_HOSTS.has(url.hostname) || request.method !== 'GET')
         return
@@ -123,7 +149,7 @@ function createStrictCfCache() {
     },
   }
 
-  return { cache, entries, cloneSpy, cancelSpy }
+  return { cache, entries, cloneSpy, cancelSpy, putRequests }
 }
 
 function createR2Object(key: string, bodyText = 'bundle payload bytes'): R2ObjectBody {
@@ -246,29 +272,54 @@ describe('file read cache key canonicalization, HEAD hits, and zero-overhead liv
     const apiKey = buildFileReadCacheRequest(new Request(`https://api.capgo.app/files/read/attachments/${fileId}`))
     const cnKeyedKey = buildFileReadCacheRequest(new Request(`https://api.capgo.com.cn/files/read/attachments/${fileId}?device_id=dev-1&key=${checksum}`))
     const filesHostKey = buildFileReadCacheRequest(new Request(`https://files.capgo.app/files/read/attachments/${fileId}?key=${checksum}`))
+    const naKey = buildFileReadCacheRequest(new Request(`https://plugin.na.capgo.app/files/read/attachments/${fileId}?key=${checksum}`))
+    const hkKey = buildFileReadCacheRequest(new Request(`https://plugin.hk.capgo.app/files/read/attachments/${fileId}`))
 
     await cache.put(apiKey, new Response('zip-1'))
     await cache.put(cnKeyedKey, new Response('zip-2'))
     await cache.put(filesHostKey, new Response('zip-3'))
+    await cache.put(naKey, new Response('zip-na'))
+    await cache.put(hkKey, new Response('zip-hk'))
 
     // Confirm all entries were stored under canonical keys in strict CF cache.
     expect(apiKey.url).toBe(`https://plugin.eu.capgo.app/files/read/attachments/${fileId}?range=`)
     expect(cnKeyedKey.url).toBe(`https://plugin.eu.capgo.app/files/read/attachments/${fileId}?key=${checksum}&range=`)
+    expect(naKey.url).toBe(`https://plugin.na.capgo.app/files/read/attachments/${fileId}?key=${checksum}&range=`)
+    expect(hkKey.url).toBe(`https://plugin.hk.capgo.app/files/read/attachments/${fileId}?range=`)
     expect(await cache.match(apiKey)).toBeDefined()
     expect(await cache.match(cnKeyedKey)).toBeDefined()
     expect(await cache.match(filesHostKey)).toBeDefined()
+    expect(await cache.match(naKey)).toBeDefined()
+    expect(await cache.match(hkKey)).toBeDefined()
 
-    // Purge request list uses canonicalized GET requests with no duplicates.
+    // Purge request list uses canonicalized GET requests with regional origins and no duplicates.
     const purgeRequests = fileReadCacheTestUtils.buildFileReadCacheRequestsForPath(fileId, checksum)
     expect(purgeRequests.every(req => req.method === 'GET')).toBe(true)
     expect(purgeRequests.some(req => new URL(req.url).hostname === 'api.capgo.app')).toBe(false)
     expect(new Set(purgeRequests.map(req => req.url)).size).toBe(purgeRequests.length)
+    const purgeHosts = new Set(purgeRequests.map(req => new URL(req.url).hostname))
+    for (const host of [
+      'plugin.eu.capgo.app',
+      'plugin.na.capgo.app',
+      'plugin.sa.capgo.app',
+      'plugin.af.capgo.app',
+      'plugin.as.capgo.app',
+      'plugin.oc.capgo.app',
+      'plugin.hk.capgo.app',
+      'plugin.jp.capgo.app',
+      'plugin.me.capgo.app',
+      'files.capgo.app',
+    ]) {
+      expect(purgeHosts.has(host)).toBe(true)
+    }
 
     await purgeFileReadCache(fileId, checksum)
 
     expect(await cache.match(apiKey)).toBeUndefined()
     expect(await cache.match(cnKeyedKey)).toBeUndefined()
     expect(await cache.match(filesHostKey)).toBeUndefined()
+    expect(await cache.match(naKey)).toBeUndefined()
+    expect(await cache.match(hkKey)).toBeUndefined()
     expect(entries.has(buildDeletedFileMarkerRequest(fileId).url)).toBe(true)
   })
 
@@ -454,5 +505,100 @@ describe('file read cache key canonicalization, HEAD hits, and zero-overhead liv
     expect(markerGet.status).toBe(404)
     expect(markerHead.status).toBe(404)
     expect(queryMock).not.toHaveBeenCalled()
+  })
+
+  it('forwards conditional GET headers to cache.match for 304 hits while keeping cache.put keys clean', async () => {
+    const { cache, putRequests } = createStrictCfCache()
+    globalThis.caches = { default: cache } as any
+
+    const { buildFileReadCacheRequest } = await import('../backend/functions/_backend/files/file_read_cache.ts')
+    const fileId = 'orgs/org-1/apps/com.example.conditional/delta/hash_app.js'
+    const url = `https://api.capgo.app/files/read/attachments/${fileId}?device_id=dev-1`
+    const lastModified = 'Wed, 01 Dec 2026 00:00:00 GMT'
+
+    // Unit check: only GET + includeConditionalHeaders preserves If-None-Match / If-Modified-Since.
+    const conditionalGet = new Request(url, {
+      method: 'GET',
+      headers: {
+        'authorization': 'Bearer secret',
+        'if-none-match': '"etag-1"',
+        'if-modified-since': lastModified,
+      },
+    })
+    const matchReq = buildFileReadCacheRequest(conditionalGet, { includeConditionalHeaders: true })
+    expect(matchReq.headers.get('if-none-match')).toBe('"etag-1"')
+    expect(matchReq.headers.get('if-modified-since')).toBe(lastModified)
+    expect(matchReq.headers.get('authorization')).toBeNull()
+
+    const putReq = buildFileReadCacheRequest(conditionalGet)
+    expect(putReq.headers.get('if-none-match')).toBeNull()
+    expect(putReq.headers.get('if-modified-since')).toBeNull()
+
+    const conditionalHead = new Request(url, {
+      method: 'HEAD',
+      headers: { 'if-none-match': '"etag-1"', 'if-modified-since': lastModified },
+    })
+    const headMatchReq = buildFileReadCacheRequest(conditionalHead, { includeConditionalHeaders: true })
+    expect(headMatchReq.headers.get('if-none-match')).toBeNull()
+    expect(headMatchReq.headers.get('if-modified-since')).toBeNull()
+
+    // End-to-end: cold conditional GET stores with clean key, warm conditional GET returns 304.
+    const payload = 'console.log("conditional");'
+    retryGetMock.mockResolvedValue(createR2Object(fileId, payload))
+    const appGlobal = await createFilesApp()
+    const waits: Promise<unknown>[] = []
+    const ctx = { waitUntil: (p: Promise<unknown>) => waits.push(p) } as any
+    const bucket = { put: vi.fn(), head: vi.fn(), get: vi.fn() }
+
+    const coldRes = await appGlobal.fetch(
+      new Request(url, { headers: { 'if-none-match': '"stale-etag"', 'if-modified-since': lastModified } }),
+      { ATTACHMENT_BUCKET: bucket },
+      ctx,
+    )
+    expect(coldRes.status).toBe(200)
+    expect(await coldRes.text()).toBe(payload)
+    await Promise.all(waits)
+    waits.length = 0
+
+    // cache.put must receive a clean headerless GET request.
+    expect(putRequests).toHaveLength(1)
+    expect(putRequests[0]!.method).toBe('GET')
+    expect(putRequests[0]!.headers.get('if-none-match')).toBeNull()
+    expect(putRequests[0]!.headers.get('if-modified-since')).toBeNull()
+
+    // Matching If-None-Match on GET returns 304 Not Modified with zero R2 reads.
+    const notModifiedRes = await appGlobal.fetch(
+      new Request(`https://api.capgo.com.cn/files/read/attachments/${fileId}`, {
+        headers: { 'if-none-match': '"etag-1"' },
+      }),
+      { ATTACHMENT_BUCKET: bucket },
+      ctx,
+    )
+    expect(notModifiedRes.status).toBe(304)
+    expect(notModifiedRes.headers.get('etag')).toBe('"etag-1"')
+    expect((await notModifiedRes.arrayBuffer()).byteLength).toBe(0)
+    expect(retryGetMock).toHaveBeenCalledTimes(1)
+
+    // Non-matching If-None-Match still gets 200 from cache.
+    const mismatchRes = await appGlobal.fetch(
+      new Request(url, { headers: { 'if-none-match': '"other-etag"' } }),
+      { ATTACHMENT_BUCKET: bucket },
+      ctx,
+    )
+    expect(mismatchRes.status).toBe(200)
+    expect(await mismatchRes.text()).toBe(payload)
+    expect(retryGetMock).toHaveBeenCalledTimes(1)
+
+    // HEAD with matching If-None-Match keeps 200 metadata (including Content-Length).
+    const headRes = await appGlobal.fetch(
+      new Request(url, { method: 'HEAD', headers: { 'if-none-match': '"etag-1"' } }),
+      { ATTACHMENT_BUCKET: bucket },
+      ctx,
+    )
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('content-length')).toBe(String(payload.length))
+    expect((await headRes.arrayBuffer()).byteLength).toBe(0)
+    expect(retryGetMock).toHaveBeenCalledTimes(1)
+    expect(retryHeadMock).not.toHaveBeenCalled()
   })
 })
