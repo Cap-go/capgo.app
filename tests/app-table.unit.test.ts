@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from '../messages/en.json'
+import DataTable from '../src/components/DataTable.vue'
 import AppTable from '../src/components/tables/AppTable.vue'
 
 type AppRow = Database['public']['Tables']['apps']['Row']
@@ -110,5 +111,98 @@ describe('AppTable', () => {
     await nextTick()
 
     expect(container.querySelectorAll('[data-test="app-row"]')).toHaveLength(0)
+  })
+})
+
+describe('AppTable search', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    history.replaceState({}, '', '/')
+  })
+
+  function mountSearch({ form = false, regularTable = false, url = '/apps' } = {}) {
+    vi.useFakeTimers()
+    history.replaceState({}, '', url)
+    const container = document.createElement(form ? 'form' : 'div')
+    document.body.appendChild(container)
+    const search = vi.fn()
+    const app = createApp(() => regularTable
+      ? h(DataTable, { 'columns': [], 'currentPage': 1, 'total': 0, 'elementList': [], 'onUpdate:search': search })
+      : h(AppTable, { 'apps': [], 'serverSidePagination': true, 'deleteButton': true, 'onUpdate:search': search }))
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en }, missingWarn: false }))
+    app.component('DataTable', DataTable)
+    app.mount(container)
+    apps.push(app)
+    const input = container.querySelector<HTMLInputElement>('input[enterkeyhint]')!
+    function type(value: string) {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return nextTick()
+    }
+    function enter(options: KeyboardEventInit = {}) {
+      return input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...options }))
+    }
+    return { container, search, type, enter }
+  }
+
+  it('submits only the latest text once and leaves the next edit its full debounce', async () => {
+    const { type, enter, search } = mountSearch()
+    await type('a')
+    await vi.advanceTimersByTimeAsync(500)
+    await type('atlas')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(search).not.toHaveBeenCalled()
+    enter()
+    enter()
+    expect(search.mock.calls).toEqual([['atlas']])
+    await vi.advanceTimersByTimeAsync(100)
+    await type('atlas two')
+    await vi.advanceTimersByTimeAsync(999)
+    expect(search).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    enter()
+    expect(search.mock.calls).toEqual([['atlas'], ['atlas two']])
+    await type('')
+    enter()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(search.mock.calls).toEqual([['atlas'], ['atlas two'], ['']])
+  })
+
+  it('leaves repeated, composing and modified Enter alone', async () => {
+    const { type, enter, search } = mountSearch()
+    await type('atlas')
+    for (const options of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }, { shiftKey: true }])
+      expect(enter(options)).toBe(true)
+    expect(search).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(search.mock.calls).toEqual([['atlas']])
+  })
+
+  it.each([{ form: true }, { regularTable: true }])('keeps native Enter and normal typing debounce for %o', async (options) => {
+    const { type, enter, search } = mountSearch(options)
+    await type('atlas')
+    expect(enter()).toBe(true)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(search).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(search.mock.calls).toEqual([['atlas']])
+  })
+
+  it('does not resubmit a restored search or revive text after clearing or leaving', async () => {
+    const { type, enter, search, container } = mountSearch({ url: '/apps?search=atlas' })
+    await nextTick()
+    enter()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(search.mock.calls).toEqual([['atlas']])
+    await type('pending')
+    container.querySelector<HTMLButtonElement>('[data-test="data-table-empty-clear"]')!.click()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(search.mock.calls).toEqual([['atlas'], ['']])
+    await type('leaving')
+    apps.pop()!.unmount()
+    history.replaceState({}, '', '/settings')
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(location.search).toBe('')
+    expect(search).toHaveBeenCalledTimes(2)
   })
 })
