@@ -44,7 +44,6 @@ WHERE n.nspname = 'public'
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id',
-    'idx_app_stats_refresh_state_completed_owner_org',
     'idx_app_stats_refresh_state_pending',
     'idx_apps_lower_app_id',
     'idx_org_stats_refresh_state_pending'
@@ -77,15 +76,14 @@ FROM (
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
       $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
-    -- process_cron_stat_org_jobs(): partial indexes for completed/pending app refresh state
-    -- and pending org refresh state, plus functional lower(app_id) index for /files preview fallback.
-    (6, 'idx_app_stats_refresh_state_completed_owner_org',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_stats_refresh_state_completed_owner_org ON public.app_stats_refresh_state USING btree (owner_org, stats_updated_at DESC) WHERE (stats_updated_at IS NOT NULL);'),
-    (7, 'idx_app_stats_refresh_state_pending',
+    -- process_cron_stat_org_jobs(): partial indexes for pending app/org refresh state
+    -- (app_stats_refresh_state_owner_org_updated_idx already exists in baseline),
+    -- plus functional lower(app_id) index for /files preview fallback.
+    (6, 'idx_app_stats_refresh_state_pending',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_stats_refresh_state_pending ON public.app_stats_refresh_state USING btree (owner_org, stats_refresh_requested_at) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_updated_at < stats_refresh_requested_at));'),
-    (8, 'idx_apps_lower_app_id',
+    (7, 'idx_apps_lower_app_id',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_apps_lower_app_id ON public.apps USING btree (pg_catalog.lower(app_id));'),
-    (9, 'idx_org_stats_refresh_state_pending',
+    (8, 'idx_org_stats_refresh_state_pending',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_org_stats_refresh_state_pending ON public.org_stats_refresh_state USING btree (org_id) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_refresh_requested_at > stats_updated_at));')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (

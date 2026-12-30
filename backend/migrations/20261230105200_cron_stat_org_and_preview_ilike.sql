@@ -1,29 +1,37 @@
 -- Optimize two high-frequency full-table-scan bottlenecks:
--- 1. public.process_cron_stat_org_jobs() (runs every minute under global cron advisory lock 1):
---    - Previously scanned all of public.org_stats_refresh_state, joined public.orgs for every
---      org, and ran correlated EXISTS/NOT EXISTS probes on public.app_stats_refresh_state and
---      pgmq.q_cron_stat_org for every idle org.
+-- 1. public.process_cron_stat_org_jobs() (runs every minute under global cron
+--    advisory lock 1):
+--    - Previously scanned all of public.org_stats_refresh_state, joined
+--      public.orgs for every org, and ran correlated EXISTS/NOT EXISTS probes
+--      on public.app_stats_refresh_state and pgmq.q_cron_stat_org for every
+--      idle org.
 --    - Adds guarded partial indexes:
---        * idx_app_stats_refresh_state_completed_owner_org on public.app_stats_refresh_state
---        * idx_app_stats_refresh_state_pending on public.app_stats_refresh_state
---        * idx_org_stats_refresh_state_pending on public.org_stats_refresh_state
---      (pgmq.q_cron_stat_org_payload_org_id_idx already exists in baseline.)
---    - Rewrites process_cron_stat_org_jobs() to drive batch candidate discovery from pending
---      requested orgs UNION app-completed orgs with a materialized queued-org set, and only
---      locks/joins public.orgs for matched candidates while preserving SET search_path = '',
---      FOR UPDATE OF state SKIP LOCKED, ORDER BY org_id, batch cap, and in-loop re-checks.
+--        * idx_app_stats_refresh_state_pending on
+--          public.app_stats_refresh_state
+--        * idx_org_stats_refresh_state_pending on
+--          public.org_stats_refresh_state
+--      (app_stats_refresh_state_owner_org_updated_idx and
+--       pgmq.q_cron_stat_org_payload_org_id_idx already exist in baseline.)
+--    - Rewrites process_cron_stat_org_jobs() to drive batch candidate
+--      discovery from pending requested orgs UNION app-completed orgs with a
+--      materialized queued-org set, and only locks/joins public.orgs for
+--      matched candidates while preserving SET search_path = '',
+--      FOR UPDATE OF state SKIP LOCKED, ORDER BY org_id, batch cap, and
+--      in-loop re-checks.
 -- 2. Public /files preview case-insensitive fallback lookup on public.apps:
 --    - Adds guarded expression index idx_apps_lower_app_id on public.apps
---      (pg_catalog.lower(app_id)) so WHERE pg_catalog.lower(app_id) = pg_catalog.lower(:appId)
---      runs an O(log N) Index Scan instead of a full sequential scan of public.apps.
+--      (pg_catalog.lower(app_id)) so
+--      WHERE pg_catalog.lower(app_id) = pg_catalog.lower(:appId)
+--      runs an O(log N) Index Scan instead of a full sequential scan.
 --
 -- Companion zero-downtime concurrent index rollout for large production tables:
 --   scripts/ops/top_queries_concurrent_indexes.sql
 
 -- =============================================================================
 -- Guarded inline index creation for empty/small databases (local, CI).
--- Tables are visited in alphabetical order with lock_timeout = '5s' so
--- automated release deploys never block live traffic on large tables.
+-- Tables are visited in writer lock order (apps, org_stats_refresh_state,
+-- app_stats_refresh_state) with lock_timeout = '500ms' so automated release
+-- deploys never block live traffic or deadlock on busy tables.
 -- =============================================================================
 
 DO $$
@@ -33,26 +41,13 @@ DECLARE
   v_valid boolean;
   v_item record;
   v_apps_indexed boolean := false;
+  v_prev_lock_timeout text := pg_catalog.current_setting('lock_timeout');
 BEGIN
-  SET LOCAL lock_timeout = '5s';
+  SET LOCAL lock_timeout = '500ms';
 
   FOR v_item IN
     SELECT *
     FROM (VALUES
-      (
-        'app_stats_refresh_state',
-        'idx_app_stats_refresh_state_completed_owner_org',
-        100000::bigint,
-        16777216::bigint,
-        'CREATE INDEX IF NOT EXISTS idx_app_stats_refresh_state_completed_owner_org ON public.app_stats_refresh_state USING btree (owner_org, stats_updated_at DESC) WHERE (stats_updated_at IS NOT NULL)'
-      ),
-      (
-        'app_stats_refresh_state',
-        'idx_app_stats_refresh_state_pending',
-        100000::bigint,
-        16777216::bigint,
-        'CREATE INDEX IF NOT EXISTS idx_app_stats_refresh_state_pending ON public.app_stats_refresh_state USING btree (owner_org, stats_refresh_requested_at) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_updated_at < stats_refresh_requested_at))'
-      ),
       (
         'apps',
         'idx_apps_lower_app_id',
@@ -66,6 +61,13 @@ BEGIN
         100000::bigint,
         16777216::bigint,
         'CREATE INDEX IF NOT EXISTS idx_org_stats_refresh_state_pending ON public.org_stats_refresh_state USING btree (org_id) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_refresh_requested_at > stats_updated_at))'
+      ),
+      (
+        'app_stats_refresh_state',
+        'idx_app_stats_refresh_state_pending',
+        100000::bigint,
+        16777216::bigint,
+        'CREATE INDEX IF NOT EXISTS idx_app_stats_refresh_state_pending ON public.app_stats_refresh_state USING btree (owner_org, stats_refresh_requested_at) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_updated_at < stats_refresh_requested_at))'
       )
     ) AS t(table_name, index_name, max_inline_rows, max_inline_bytes, create_sql)
   LOOP
@@ -81,8 +83,8 @@ BEGIN
     ) THEN
       BEGIN
         EXECUTE pg_catalog.format('DROP INDEX public.%I', v_item.index_name);
-      EXCEPTION WHEN lock_not_available THEN
-        RAISE NOTICE 'Skipping inline drop of invalid index %.% because lock acquisition timed out; handle via scripts/ops/top_queries_concurrent_indexes.sql',
+      EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+        RAISE NOTICE 'Skipping inline drop of invalid index %.% because lock acquisition timed out or deadlocked; handle via scripts/ops/top_queries_concurrent_indexes.sql',
           v_item.table_name, v_item.index_name;
         CONTINUE;
       END;
@@ -125,8 +127,8 @@ BEGIN
         IF v_item.index_name = 'idx_apps_lower_app_id' THEN
           v_apps_indexed := true;
         END IF;
-      EXCEPTION WHEN lock_not_available THEN
-        RAISE NOTICE 'Skipping inline build of %.% because lock acquisition timed out; build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
+      EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+        RAISE NOTICE 'Skipping inline build of %.% because lock acquisition timed out or deadlocked; build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
           v_item.table_name, v_item.index_name;
       END;
     END IF;
@@ -136,10 +138,12 @@ BEGIN
   IF v_apps_indexed THEN
     BEGIN
       ANALYZE public.apps;
-    EXCEPTION WHEN lock_not_available THEN
-      RAISE NOTICE 'Skipping ANALYZE public.apps because lock acquisition timed out';
+    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+      RAISE NOTICE 'Skipping ANALYZE public.apps because lock acquisition timed out or deadlocked';
     END;
   END IF;
+
+  PERFORM pg_catalog.set_config('lock_timeout', v_prev_lock_timeout, true);
 END
 $$;
 
@@ -148,8 +152,8 @@ $$;
 -- =============================================================================
 
 CREATE OR REPLACE FUNCTION public.process_cron_stat_org_jobs(
-  p_batch_size integer DEFAULT 500,
-  p_org_id uuid DEFAULT NULL::uuid
+    p_batch_size integer DEFAULT 500,
+    p_org_id uuid DEFAULT NULL::uuid
 ) RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -219,7 +223,7 @@ BEGIN
       UNION
 
       -- Branch 2: orgs whose apps have a newer completed refresh and no pending apps
-      -- (idx_app_stats_refresh_state_completed_owner_org + idx_app_stats_refresh_state_pending)
+      -- (app_stats_refresh_state_owner_org_updated_idx + idx_app_stats_refresh_state_pending)
       SELECT state.org_id
       FROM (
         SELECT

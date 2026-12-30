@@ -52,10 +52,10 @@ SELECT ok(
     JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
-      AND c.relname = 'idx_app_stats_refresh_state_completed_owner_org'
+      AND c.relname = 'app_stats_refresh_state_owner_org_updated_idx'
       AND i.indisvalid
   ),
-  'idx_app_stats_refresh_state_completed_owner_org exists and is valid'
+  'app_stats_refresh_state_owner_org_updated_idx exists and is valid'
 );
 
 SELECT ok(
@@ -208,8 +208,8 @@ SELECT ok(
       WHERE completed.stats_updated_at IS NOT NULL
       GROUP BY completed.owner_org
     $q$
-  ) LIKE '%idx_app_stats_refresh_state_completed_owner_org%',
-  'completed app stats aggregation plans an index scan on idx_app_stats_refresh_state_completed_owner_org'
+  ) LIKE '%app_stats_refresh_state_owner_org_updated_idx%',
+  'completed app stats aggregation plans an index scan on app_stats_refresh_state_owner_org_updated_idx'
 );
 
 SELECT ok(
