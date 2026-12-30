@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import AlertsMenu from '../src/components/dashboard/AlertsMenu.vue'
+import { SESSION_STORAGE_KEY } from '../src/services/consoleAuth'
+import { createConsoleClient } from '../src/services/consoleClient'
 import { useDismissedAlertsStore } from '../src/stores/dismissedAlerts'
+import { fakeJwt } from './console-auth-fixtures'
 
 const mocks = vi.hoisted(() => ({
   refreshDeployment: vi.fn(),
@@ -663,5 +666,150 @@ describe('AlertsMenu refresh behavior', () => {
     releaseAccount1()
     await flushAsync()
     expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
+  })
+
+  it('re-fetches and discards stale alerts on cross-tab account switch without manual cache clear or remount', async () => {
+    const makeSession = (userId: string) => ({
+      access_token: fakeJwt({ sub: userId, email: `${userId}@example.com` }),
+      refresh_token: `refresh-${userId}`,
+      expires_in: 3600,
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: 'bearer',
+      user: { id: userId, email: `${userId}@example.com`, factors: [] },
+    })
+    const user1Session = makeSession('user-1')
+    const user2Session = makeSession('user-2')
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user1Session))
+    vi.stubEnv('VITE_API_HOST', 'https://api.example.com')
+
+    let releaseUser1!: (value: Response) => void
+    const user1EventsResponse = new Promise<Response>((resolve) => {
+      releaseUser1 = resolve
+    })
+    const eventAuthHeaders: Array<string | null> = []
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string }
+      const authHeader = new Headers(init?.headers).get('Authorization')
+      if (body.name === 'compatibility_events') {
+        eventAuthHeaders.push(authHeader)
+        if (authHeader === `Bearer ${user1Session.access_token}`)
+          return user1EventsResponse
+        return new Response(JSON.stringify({ data: [], error: null, count: null, status: 200 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ data: [], error: null, count: null, status: 200 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = createConsoleClient()
+    mocks.consoleClient = client
+    mocks.loadOrgProblemOccurrences.mockImplementation((...args: Parameters<NonNullable<typeof mocks.realLoadOrgProblemOccurrences>>) =>
+      mocks.realLoadOrgProblemOccurrences!(...args),
+    )
+
+    try {
+      // Initial mount under user 1 starts an in-flight org alerts HTTP query.
+      const toggle = await mountOrgMenu()
+      await vi.waitFor(() => expect(eventAuthHeaders).toEqual([`Bearer ${user1Session.access_token}`]))
+
+      // Another tab switches accounts; do NOT manually clear the cache or remount the menu.
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user2Session))
+      window.dispatchEvent(new StorageEvent('storage', { key: SESSION_STORAGE_KEY }))
+
+      // Reopening the menu before navigation starts a fresh query for user 2 instead of joining user 1's request.
+      toggle.click()
+      await flushAsync()
+      expect(eventAuthHeaders).toEqual([
+        `Bearer ${user1Session.access_token}`,
+        `Bearer ${user2Session.access_token}`,
+      ])
+      expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
+      expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
+
+      // Releasing user 1's late alert does not leak into the mounted menu.
+      releaseUser1(new Response(JSON.stringify({
+        data: [makeOpenEventRow(99)],
+        error: null,
+        count: null,
+        status: 200,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      await flushAsync()
+      expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
+      expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
+    }
+    finally {
+      client.auth.dispose()
+      localStorage.removeItem(SESSION_STORAGE_KEY)
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('discards user 1 pending alerts on cross-tab account switch even if the menu is not reopened', async () => {
+    const makeSession = (userId: string) => ({
+      access_token: fakeJwt({ sub: userId, email: `${userId}@example.com` }),
+      refresh_token: `refresh-${userId}`,
+      expires_in: 3600,
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: 'bearer',
+      user: { id: userId, email: `${userId}@example.com`, factors: [] },
+    })
+    const user1Session = makeSession('user-1')
+    const user2Session = makeSession('user-2')
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user1Session))
+    vi.stubEnv('VITE_API_HOST', 'https://api.example.com')
+
+    let releaseUser1!: (value: Response) => void
+    const user1EventsResponse = new Promise<Response>((resolve) => {
+      releaseUser1 = resolve
+    })
+    let eventQueries = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string }
+      if (body.name === 'compatibility_events') {
+        eventQueries += 1
+        return user1EventsResponse
+      }
+      return new Response(JSON.stringify({ data: [], error: null, count: null, status: 200 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    const client = createConsoleClient()
+    mocks.consoleClient = client
+    mocks.loadOrgProblemOccurrences.mockImplementation((...args: Parameters<NonNullable<typeof mocks.realLoadOrgProblemOccurrences>>) =>
+      mocks.realLoadOrgProblemOccurrences!(...args),
+    )
+
+    try {
+      await mountOrgMenu()
+      await vi.waitFor(() => expect(eventQueries).toBe(1))
+
+      // Another tab switches accounts before user 1's initial lookup resolves.
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user2Session))
+      window.dispatchEvent(new StorageEvent('storage', { key: SESSION_STORAGE_KEY }))
+
+      // User 1's response lands without the menu being reopened or remounted; stale alerts are discarded.
+      releaseUser1(new Response(JSON.stringify({
+        data: [makeOpenEventRow(101)],
+        error: null,
+        count: null,
+        status: 200,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      await flushAsync()
+      expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
+    }
+    finally {
+      client.auth.dispose()
+      localStorage.removeItem(SESSION_STORAGE_KEY)
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    }
   })
 })

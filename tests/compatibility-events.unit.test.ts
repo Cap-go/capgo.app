@@ -1,6 +1,9 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clearOrgProblemOccurrencesCache, compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { SESSION_STORAGE_KEY } from '../src/services/consoleAuth'
+import { createConsoleClient } from '../src/services/consoleClient'
+import { fakeJwt, memoryStorage } from './console-auth-fixtures'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -389,6 +392,8 @@ describe('loadOrgProblemOccurrences', () => {
   describe('in-flight deduplication and cache clearing', () => {
     afterEach(() => {
       clearOrgProblemOccurrencesCache()
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
       vi.restoreAllMocks()
     })
 
@@ -477,9 +482,9 @@ describe('loadOrgProblemOccurrences', () => {
       await Promise.resolve()
       expect(getQueries1()).toBe(2)
 
-      // Completing the pre-clear request must not evict the new in-flight entry.
+      // Completing the pre-clear request discards its superseded result and must not evict the new in-flight entry.
       releaseStale1()
-      expect(await stale1).toHaveLength(1)
+      expect(await stale1).toEqual([])
       const fresh1Dup = loadOrgProblemOccurrences(client1, ['com.demo.a'])
       expect(fresh1Dup).toBe(fresh1)
       expect(getQueries1()).toBe(2)
@@ -492,7 +497,166 @@ describe('loadOrgProblemOccurrences', () => {
       expect(getQueries2()).toBe(2)
 
       releaseStale2()
-      expect(await stale2).toHaveLength(1)
+      expect(await stale2).toEqual([])
+    })
+
+    it('clears pending org alerts and discards superseded results on cross-tab account switch with the real console client', async () => {
+      const storage = memoryStorage()
+      const fakeWindow = Object.assign(new EventTarget(), {
+        location: { hostname: 'web.capgo.app', origin: 'https://web.capgo.app' },
+      })
+      const makeSession = (userId: string, tokenSuffix = '') => ({
+        access_token: fakeJwt({ sub: userId, email: `${userId}@example.com`, suffix: tokenSuffix }),
+        refresh_token: `refresh-${userId}`,
+        expires_in: 3600,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        token_type: 'bearer',
+        user: { id: userId, email: `${userId}@example.com`, factors: [] },
+      })
+      const user1Session = makeSession('user-1')
+      const user2Session = makeSession('user-2')
+      storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user1Session))
+
+      vi.stubEnv('VITE_API_HOST', 'https://api.example.com')
+      vi.stubGlobal('localStorage', storage)
+      vi.stubGlobal('window', fakeWindow)
+
+      let releaseUser1Events!: (value: Response) => void
+      const user1EventsResponse = new Promise<Response>((resolve) => {
+        releaseUser1Events = resolve
+      })
+      const eventAuthHeaders: Array<string | null> = []
+      const queriedTables: string[] = []
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string }
+        const authHeader = new Headers(init?.headers).get('Authorization')
+        queriedTables.push(body.name ?? '')
+        if (body.name === 'compatibility_events') {
+          eventAuthHeaders.push(authHeader)
+          if (authHeader === `Bearer ${user1Session.access_token}`)
+            return user1EventsResponse
+          return new Response(JSON.stringify({ data: [], error: null, count: null, status: 200 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ data: [], error: null, count: null, status: 200 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const client = createConsoleClient()
+      try {
+        // User 1 starts a pending org alerts lookup.
+        const first = loadOrgProblemOccurrences(client, ['com.demo.a'])
+        await vi.waitFor(() => expect(eventAuthHeaders).toEqual([`Bearer ${user1Session.access_token}`]))
+
+        // Another tab switches accounts via storage event (emits SIGNED_IN without calling clearOrgProblemOccurrencesCache).
+        storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user2Session))
+        fakeWindow.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_STORAGE_KEY }))
+
+        // Loading the same apps on the same client starts a fresh request for user 2 instead of joining user 1's promise.
+        const second = loadOrgProblemOccurrences(client, ['com.demo.a'])
+        expect(second).not.toBe(first)
+        expect(await second).toEqual([])
+        expect(eventAuthHeaders).toEqual([
+          `Bearer ${user1Session.access_token}`,
+          `Bearer ${user2Session.access_token}`,
+        ])
+
+        // Releasing user 1's late response discards the superseded alert and does not query channels/app_versions for it.
+        releaseUser1Events(new Response(JSON.stringify({
+          data: [makeRow({ id: 77, app_id: 'com.demo.a' })],
+          error: null,
+          count: null,
+          status: 200,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        expect(await first).toEqual([])
+        expect(queriedTables).toEqual(['compatibility_events', 'compatibility_events'])
+      }
+      finally {
+        client.auth.dispose()
+      }
+    })
+
+    it('discards superseded results on cross-tab sign-out while keeping deduplication across INITIAL_SESSION and TOKEN_REFRESHED', async () => {
+      const storage = memoryStorage()
+      const fakeWindow = Object.assign(new EventTarget(), {
+        location: { hostname: 'web.capgo.app', origin: 'https://web.capgo.app' },
+      })
+      const makeSession = (userId: string, tokenSuffix = '') => ({
+        access_token: fakeJwt({ sub: userId, email: `${userId}@example.com`, suffix: tokenSuffix }),
+        refresh_token: `refresh-${userId}`,
+        expires_in: 3600,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        token_type: 'bearer',
+        user: { id: userId, email: `${userId}@example.com`, factors: [] },
+      })
+      const user1Session = makeSession('user-1', 'v1')
+      const user1Refreshed = makeSession('user-1', 'v2')
+      storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user1Session))
+
+      vi.stubEnv('VITE_API_HOST', 'https://api.example.com')
+      vi.stubGlobal('localStorage', storage)
+      vi.stubGlobal('window', fakeWindow)
+
+      let releaseEvents!: (value: Response) => void
+      let callCount = 0
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string }
+        if (body.name === 'compatibility_events') {
+          callCount += 1
+          return new Promise<Response>((resolve) => {
+            releaseEvents = resolve
+          })
+        }
+        if (body.name === 'channels')
+          return new Response(JSON.stringify({ data: [{ id: 10, disable_auto_update: 'none' }], error: null, count: null, status: 200 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ data: [{ id: 200, min_update_version: null }], error: null, count: null, status: 200 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const client = createConsoleClient()
+      try {
+        const first = loadOrgProblemOccurrences(client, ['com.demo.a'])
+        // Allow INITIAL_SESSION microtask to fire and emit TOKEN_REFRESHED for the same user.
+        await Promise.resolve()
+        await Promise.resolve()
+        storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user1Refreshed))
+        fakeWindow.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_STORAGE_KEY }))
+
+        // Same-user refresh and INITIAL_SESSION keep deduplication and do not discard the result.
+        const second = loadOrgProblemOccurrences(client, ['com.demo.a'])
+        expect(second).toBe(first)
+        await vi.waitFor(() => expect(callCount).toBe(1))
+
+        releaseEvents(new Response(JSON.stringify({
+          data: [makeRow({ id: 88, app_id: 'com.demo.a' })],
+          error: null,
+          count: null,
+          status: 200,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        expect(await first).toHaveLength(1)
+
+        // Now verify cross-tab sign-out (SIGNED_OUT) supersedes an in-flight lookup and discards its alerts.
+        const third = loadOrgProblemOccurrences(client, ['com.demo.a'])
+        await vi.waitFor(() => expect(callCount).toBe(2))
+        storage.removeItem(SESSION_STORAGE_KEY)
+        fakeWindow.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_STORAGE_KEY }))
+
+        releaseEvents(new Response(JSON.stringify({
+          data: [makeRow({ id: 89, app_id: 'com.demo.a' })],
+          error: null,
+          count: null,
+          status: 200,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        expect(await third).toEqual([])
+      }
+      finally {
+        client.auth.dispose()
+      }
     })
   })
 })

@@ -362,15 +362,53 @@ export interface OrgCompatibilityAlert {
 const ORG_COMPATIBILITY_PAGE_SIZE = 200
 const ORG_COMPATIBILITY_MAX_PAGES = 25
 
-let pendingOrgOccurrences = new WeakMap<ReturnType<typeof useConsole>, Map<string, Promise<OrgCompatibilityAlert[]>>>()
+interface PendingOrgClientState {
+  pending: Map<string, Promise<OrgCompatibilityAlert[]>>
+  generation: number
+  epoch: number
+}
+
+const pendingOrgStates = new WeakMap<ReturnType<typeof useConsole>, PendingOrgClientState>()
+let orgCacheEpoch = 0
 
 /**
  * Drop all in-flight org compatibility alert lookups across all clients (for
  * example on logout or account switch) so a new sign-in never shares a pending
- * request started under the previous session.
+ * request started under the previous session and any superseded result is
+ * discarded.
  */
 export function clearOrgProblemOccurrencesCache() {
-  pendingOrgOccurrences = new WeakMap()
+  orgCacheEpoch += 1
+}
+
+function getPendingOrgClientState(client: ReturnType<typeof useConsole>): PendingOrgClientState {
+  let state = pendingOrgStates.get(client)
+  if (!state) {
+    const nextState: PendingOrgClientState = {
+      pending: new Map(),
+      generation: 0,
+      epoch: orgCacheEpoch,
+    }
+    pendingOrgStates.set(client, nextState)
+    if (typeof client.auth?.onAuthStateChange === 'function') {
+      client.auth.onAuthStateChange((event) => {
+        // Only account/session transitions invalidate in-flight lookups;
+        // INITIAL_SESSION fires asynchronously after subscribing and
+        // TOKEN_REFRESHED keeps the same user.
+        if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
+          nextState.generation += 1
+          nextState.pending.clear()
+        }
+      })
+    }
+    state = nextState
+  }
+  else if (state.epoch !== orgCacheEpoch) {
+    state.pending.clear()
+    state.generation += 1
+    state.epoch = orgCacheEpoch
+  }
+  return state
 }
 
 /**
@@ -392,27 +430,35 @@ export function loadOrgProblemOccurrences(
   if (uniqueAppIds.length === 0)
     return Promise.resolve([])
 
-  let pending = pendingOrgOccurrences.get(client)
-  if (!pending) {
-    pending = new Map()
-    pendingOrgOccurrences.set(client, pending)
-  }
+  const state = getPendingOrgClientState(client)
   const key = [...uniqueAppIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('\0')
-  const existing = pending.get(key)
+  const existing = state.pending.get(key)
   if (existing)
     return existing
 
-  const request = fetchOrgProblemOccurrences(client, uniqueAppIds).finally(() => {
-    if (pending.get(key) === request)
-      pending.delete(key)
-  })
-  pending.set(key, request)
+  const startGeneration = state.generation
+  const startEpoch = orgCacheEpoch
+  const isSuperseded = () => state.generation !== startGeneration || orgCacheEpoch !== startEpoch
+
+  const request = fetchOrgProblemOccurrences(client, uniqueAppIds, isSuperseded)
+    .then(alerts => (isSuperseded() ? [] : alerts))
+    .catch((error) => {
+      if (isSuperseded())
+        return []
+      throw error
+    })
+    .finally(() => {
+      if (state.pending.get(key) === request)
+        state.pending.delete(key)
+    })
+  state.pending.set(key, request)
   return request
 }
 
 async function fetchOrgProblemOccurrences(
   client: ReturnType<typeof useConsole>,
   uniqueAppIds: readonly string[],
+  isSuperseded: () => boolean,
 ): Promise<OrgCompatibilityAlert[]> {
   const strategyByChannel = new Map<number, string | null>()
   const minUpdateVersionByBundle = new Map<number, string | null>()
@@ -422,6 +468,9 @@ async function fetchOrgProblemOccurrences(
   let cursorId: number | null = null
 
   for (let pageIndex = 0; pageIndex < ORG_COMPATIBILITY_MAX_PAGES; pageIndex++) {
+    if (isSuperseded())
+      return []
+
     let query = client
       .from('compatibility_events')
       .select('id, app_id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')
@@ -433,6 +482,8 @@ async function fetchOrgProblemOccurrences(
       query = query.lt('id', cursorId)
 
     const { data, error } = await query
+    if (isSuperseded())
+      return []
     if (error)
       throw error
 
@@ -462,6 +513,8 @@ async function fetchOrgProblemOccurrences(
             ? client.from('app_versions').select('id, min_update_version').in('id', missingBundleIds)
             : Promise.resolve({ data: [] as { id: number, min_update_version: string | null }[], error: null }),
         ])
+        if (isSuperseded())
+          return []
         if (channels.error)
           throw channels.error
         if (bundles.error)
@@ -476,6 +529,8 @@ async function fetchOrgProblemOccurrences(
           minUpdateVersionByBundle.set(bundle.id, bundle.min_update_version)
       }
       catch (lookupError) {
+        if (isSuperseded())
+          return []
         strategyLookupFailed = true
         console.error('[compatibility] Cannot read org channel strategies, counting every open event on page', lookupError)
       }
@@ -502,6 +557,9 @@ async function fetchOrgProblemOccurrences(
       break
     cursorId = nextCursor
   }
+
+  if (isSuperseded())
+    return []
 
   const sortableAlerts: Array<{ alert: OrgCompatibilityAlert, latestAtMs: number }> = []
   for (const [appId, appEvents] of byApp.entries()) {
