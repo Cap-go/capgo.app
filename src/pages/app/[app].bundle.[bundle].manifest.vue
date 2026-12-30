@@ -64,6 +64,7 @@ const diffDownloadSize = ref<ManifestDownloadSizeResult | null>(null)
 const diffDownloadSizeLoading = ref(false)
 const diffDownloadSizeRequestId = ref(0)
 const pageLoadRequestId = ref(0)
+let pageReads: AbortController
 const search = ref('')
 const currentPage = ref(1)
 let isTableHydrating = true
@@ -323,6 +324,7 @@ async function fetchManifestEntries(versionId: number, isCurrent: () => boolean,
       .eq('app_version_id', versionId)
       .order('file_name', { ascending: true })
       .order('id', { ascending: true })
+      .abortSignal(pageReads.signal)
       .range(offset, offset + MANIFEST_PAGE_SIZE - 1)
 
     if (!isCurrent())
@@ -403,6 +405,7 @@ async function getVersion() {
     .select(BUNDLE_SUMMARY_COLUMNS)
     .eq('app_id', packageId.value)
     .eq('id', id.value)
+    .abortSignal(pageReads.signal)
     .maybeSingle()
 
   if (error)
@@ -583,6 +586,9 @@ watch([diffEntries, compareVersionId, tableLoading, compareLoadError], async ([e
 
 async function loadPage() {
   const requestId = ++pageLoadRequestId.value
+  // Stop transport retries as well as ignoring late results from an old route.
+  pageReads?.abort()
+  pageReads = new AbortController()
   loading.value = true
   isTableHydrating = true
   packageId.value = getRouteParam(route.params.app)
@@ -620,6 +626,7 @@ async function loadPage() {
     // Stop paging when the summary is unavailable. A missing row is a
     // successful null result, whereas a failed request can be retried.
     manifestRequestId.value += 1
+    pageReads.abort()
     manifestEntries.value = []
     isLoadingManifest.value = false
     manifestLoadError.value = summary === null ? null : t('error-loading-data')
@@ -638,6 +645,7 @@ watch(
 onBeforeUnmount(() => {
   pageLoadRequestId.value += 1
   compareRequestId.value += 1
+  pageReads.abort()
 })
 </script>
 
@@ -653,9 +661,10 @@ onBeforeUnmount(() => {
           docs-url="https://capgo.app/docs/webapp/bundles/"
         >
           <template v-if="!manifestLoadError && (isPreview || manifestEntries.length > 0)" #actions>
+            <!-- The picker starts paging channels and deployments as soon as it has an app ID. -->
             <BundleCompareSelect
               v-model="selectedCompareVersion"
-              :app-id="packageId"
+              :app-id="isPreview ? '' : packageId"
               :current-version-id="id"
               :label="t('manifest-compare-label')"
               :none-label="t('manifest-compare-none')"

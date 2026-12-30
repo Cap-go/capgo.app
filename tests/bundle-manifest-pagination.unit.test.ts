@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import BundleCompareSelect from '../src/components/bundle/BundleCompareSelect.vue'
 import DataTable from '../src/components/DataTable.vue'
+import { createConsoleClient } from '../src/services/consoleClient'
 import { formatBytes } from '../src/services/conversion'
 
 const mocks = vi.hoisted(() => ({
@@ -104,6 +106,10 @@ function createQueryChain(
       return chain
     },
     order: () => chain,
+    abortSignal: (signal: AbortSignal) => {
+      filters.signal = signal
+      return chain
+    },
     range: (from: number, to: number) => resolver(filters, [from, to]),
     single: () => resolver(filters),
     maybeSingle: () => resolver(filters),
@@ -118,12 +124,12 @@ async function settle() {
   }
 }
 
-function mountManifestPage() {
+function mountManifestPage(realPicker = false) {
   document.body.innerHTML = '<div id="app"></div>'
   app = createApp(ManifestPage)
   app.use(createPinia())
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
-  app.component('BundleCompareSelect', BundleCompareSelectStub)
+  app.component('BundleCompareSelect', realPicker ? BundleCompareSelect : BundleCompareSelectStub)
   app.component('DataTable', DataTable)
   app.component('PageLoader', PageLoaderStub)
   app.component('Spinner', SpinnerStub)
@@ -223,6 +229,37 @@ describe('bundle manifest viewer client-side pagination', () => {
     expect(getRowFileNames()).toEqual(['assets/file-10001.js'])
   })
 
+  it('starts picker queries only after the manifest finishes', async () => {
+    const tail = Promise.withResolvers<void>()
+    const queries: string[] = []
+    const client = createConsoleClient({ persistSession: false })
+    mocks.from.mockImplementation(client.from)
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      const { name, operations } = JSON.parse(init.body)
+      queries.push(name)
+      const args = (method: string) => operations.find((op: { method: string }) => op.method === method)?.args
+      let data: unknown = []
+      if (name === 'app_versions' && args('maybeSingle'))
+        data = { id: 10, name: '2.4.0' }
+      if (name === 'version_manifest') {
+        if (args('range')[0])
+          await tail.promise
+        else
+          data = makeManifest(1000, 10)
+      }
+      return Response.json({ data, error: null, count: null, status: 200 })
+    }))
+
+    mountManifestPage(true)
+    await vi.waitFor(() => expect(getRowFileNames()).toHaveLength(100))
+    expect(queries.filter(name => name !== 'version_manifest')).toEqual(['app_versions'])
+    expect(document.querySelector<HTMLButtonElement>('.d-dropdown > button')?.disabled).toBe(true)
+    tail.resolve()
+    await vi.waitFor(() => expect(queries).toContain('deploy_history'))
+    expect(queries).toContain('channels')
+    expect(document.querySelector<HTMLButtonElement>('.d-dropdown > button')?.disabled).toBe(false)
+  })
+
   it.each([
     { query: '?page=1', preview: true, page: 1, first: '0001' },
     { query: '?source=bundles', preview: true, page: 1, first: '0001' },
@@ -286,13 +323,15 @@ describe('bundle manifest viewer client-side pagination', () => {
     const failure = new Error('dropped connection')
     const stale = Promise.withResolvers<void>()
     let summaries = 0
+    const signals: AbortSignal[] = []
     const offsets: number[] = []
-    mocks.from.mockImplementation((table: string) => createQueryChain(async (_, range) => {
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
       if (table === 'app_versions') {
         if (++summaries === 1)
           return { data: null, error: failure }
         return { data: { id: 10, name: '2.4.0' }, error: null }
       }
+      signals.push(filters.signal as AbortSignal)
       offsets.push(range![0])
       if (offsets.length === 1) {
         await stale.promise
@@ -305,6 +344,7 @@ describe('bundle manifest viewer client-side pagination', () => {
     expect(getRowFileNames()).toEqual([])
     expect(document.querySelector('[data-test="manifest-load-error"]')).not.toBeNull()
     expect(logError).toHaveBeenCalledWith('Failed to load bundle summary', failure)
+    expect(signals[0].aborted).toBe(true)
     document.querySelector<HTMLButtonElement>('[data-test="manifest-load-retry"]')!.click()
     await settle()
     expect(getRowFileNames()).toEqual(['fresh-0001.js'])
@@ -312,6 +352,7 @@ describe('bundle manifest viewer client-side pagination', () => {
     await settle()
     expect(offsets).toEqual([0, 0])
     expect(summaries).toBe(2)
+    expect(signals[1].aborted).toBe(false)
     expect(getRowFileNames()).toEqual(['fresh-0001.js'])
   })
 
@@ -390,6 +431,28 @@ describe('bundle manifest viewer client-side pagination', () => {
     await settle()
     expect(offsets).toEqual([0, 1000, 0, 1000])
     expect(document.querySelector('nav')?.textContent).toContain('1001')
+  })
+
+  it('aborts pending summary and manifest reads on navigation and unmount', async () => {
+    const signals: AbortSignal[] = []
+    const pending = Promise.withResolvers<void>()
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters) => {
+      signals.push(filters.signal as AbortSignal)
+      await pending.promise
+      return { data: table === 'app_versions' ? { id: filters.id, name: '2.4.0' } : [], error: null }
+    }))
+    mountManifestPage()
+    await settle()
+    expect(signals.map(signal => signal?.aborted)).toEqual([false, false])
+    route.params = { app: 'com.example.app', bundle: '11' }
+    await settle()
+    expect(signals.map(signal => signal.aborted)).toEqual([true, true, false, false])
+    app?.unmount()
+    app = undefined
+    expect(signals.every(signal => signal.aborted)).toBe(true)
+    pending.resolve()
+    await settle()
+    expect(mocks.setBundleName).not.toHaveBeenCalled()
   })
 
   it.each([false, true])('stops stale batches and ignores a delayed summary after switching bundles (failed: %s)', async (failed) => {
