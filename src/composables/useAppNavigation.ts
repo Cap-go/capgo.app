@@ -209,6 +209,10 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     if (!isNewOnboardingUser(main.auth?.created_at ?? main.user?.created_at))
       return null
 
+    // Memberships load before apps. Only a single membership can require setup.
+    if (organizationStore.appsCatalogLoading && organizationStore.hasMultipleCurrentMemberships())
+      return null
+
     const catalogReady = await awaitBoundedCatalogReady()
     const orgs = organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org))
     if (orgs.length !== 1)
