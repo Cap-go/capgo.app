@@ -38,6 +38,7 @@ SELECT
     false
   ) AS retry_scheduled,
   d.attempt_count,
+  d.next_retry_at::text AS lease_deadline,
   CASE
     WHEN d.next_retry_at IS NOT NULL AND d.next_retry_at > now()
       THEN LEAST(

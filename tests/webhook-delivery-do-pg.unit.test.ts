@@ -203,6 +203,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
           in_flight: inFlight,
           retry_scheduled: retryScheduled,
           attempt_count: state.currentAttemptCount,
+          lease_deadline: row.next_retry_at,
           retry_delay_seconds: retryDelaySeconds,
         }],
       })
@@ -1543,7 +1544,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.openConns.size).toBe(0)
   })
 
-  it('returns retryable 500 (never silently acknowledges 200) if a concurrent worker claims a just-due row before the retried guarded claim', async () => {
+  it.each([4, 5])('protects a competing just-due claim on queue read %i', async (read) => {
     const fetchMock = stubOutboundFetch(200, 'ok')
     state.enforceStatefulAttemptClaim = true
     state.currentAttemptCount = 1
@@ -1570,7 +1571,19 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
       }
     }
 
-    const res = await postDelivery()
+    const res = await postDelivery({}, {
+      'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-read-count': String(read),
+      'x-capgo-queue-max-reads': '5',
+    })
+    const sends = state.queries.filter(q => q.text.includes('pgmq.send('))
+    expect(sends).toHaveLength(read === 5 ? 1 : 0)
+    if (read === 5) {
+      expect(JSON.parse(String(sends[0].values?.[1])).payload).toMatchObject({
+        expire_attempt: 2,
+        lease_deadline: state.deliveryRow.next_retry_at,
+      })
+    }
     expect(res.status).toBe(500)
     expect(state.currentAttemptCount).toBe(2)
     expect(state.deliveryRow?.status).toBe('pending')
@@ -1605,6 +1618,24 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.deliveryRow?.next_retry_at).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
     expect(state.openConns.size).toBe(0)
+  })
+
+  it('schedules expiry for a live lease observed on the final queue read', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 3
+    const deadline = new Date(Date.now() + 30_000).toISOString()
+    state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: 3, completed_at: null, next_retry_at: deadline })
+    const response = await postDelivery({}, {
+      'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-read-count': '5',
+      'x-capgo-queue-max-reads': '5',
+    })
+    expect(response.status).toBe(500)
+    const sends = state.queries.filter(q => q.text.includes('pgmq.send('))
+    expect(sends).toHaveLength(1)
+    expect(JSON.parse(String(sends[0].values?.[1])).payload).toMatchObject({ expire_attempt: 3, lease_deadline: deadline })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it.each([0, 4])('closes an interrupted claim after %i prior attempts on the last queue read without another HTTP call', async (prior) => {

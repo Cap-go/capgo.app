@@ -31,9 +31,16 @@ $$;
 
 REVOKE ALL ON FUNCTION private.expire_webhook_claim_on_ack() FROM PUBLIC;
 
-CREATE TRIGGER expire_webhook_claim_on_ack
-AFTER DELETE ON pgmq.q_webhook_delivery
-FOR EACH ROW
--- Check the small header only, avoiding detoasting ordinary webhook bodies.
-WHEN (OLD.headers @> '{"webhook_expiry":true}'::jsonb)
-EXECUTE FUNCTION private.expire_webhook_claim_on_ack();
+-- Reduced database snapshots do not install the pgmq queues.
+DO $install$
+BEGIN
+  IF pg_catalog.to_regclass('pgmq.q_webhook_delivery') IS NOT NULL THEN
+    CREATE TRIGGER expire_webhook_claim_on_ack
+    AFTER DELETE ON pgmq.q_webhook_delivery
+    FOR EACH ROW
+    -- Check the small header only, avoiding detoasting ordinary webhook bodies.
+    WHEN (OLD.headers @> '{"webhook_expiry":true}'::jsonb)
+    EXECUTE FUNCTION private.expire_webhook_claim_on_ack();
+  END IF;
+END;
+$install$;

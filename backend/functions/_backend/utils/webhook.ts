@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
-import type { PgClient } from './pg.ts'
+import type { PgClient, PgQueryClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
@@ -742,11 +742,36 @@ export async function prepareWebhookDeliveryAttempt(
       }
     }
 
+    const finalRead = options?.finalRead
+    const queueExpiry = async (tx: PgQueryClient | PgClient, attempt: number, deadline: string | null) => {
+      if (!finalRead)
+        return
+      if (!deadline)
+        throw new Error('Missing webhook claim deadline')
+      // No target URL or customer data. Older workers cannot mistake
+      // this maintenance message for another outbound delivery.
+      await queueWebhookExpiry.run(tx, {
+        queueName: 'webhook_delivery',
+        message: {
+          function_name: 'webhook_delivery',
+          function_type: 'cloudflare',
+          payload: {
+            delivery_id: deliveryId,
+            webhook_id: webhookId,
+            expire_attempt: attempt,
+            // Round-trip Postgres text without losing microseconds to JS Date.
+            lease_deadline: deadline,
+            payload: { event: finalRead.event, event_id: finalRead.event_id },
+          },
+        },
+        delaySeconds: WEBHOOK_CLAIM_LEASE_SECONDS + 1,
+      })
+    }
+
     const claim = () => {
       // A completed attempt requires the exact next tag. An expired unfinished
       // lease can still be recovered by redelivery of its original message.
       const params = { deliveryId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry, forAttempt: options?.forAttempt }
-      const finalRead = options?.finalRead
       if (!finalRead)
         return incrementWebhookDeliveryAttemptCount.run(pg, params)
 
@@ -754,28 +779,8 @@ export async function prepareWebhookDeliveryAttempt(
       // delayed expiry check in the same transaction as the last-read claim.
       return withPgTransaction(pg, async (tx) => {
         const claimed = await incrementWebhookDeliveryAttemptCount.run(tx, params)
-        if (claimed) {
-          if (!claimed.lease_deadline)
-            throw new Error('Missing webhook claim deadline')
-          // No target URL or customer data. Older workers cannot mistake
-          // this maintenance message for another outbound delivery.
-          await queueWebhookExpiry.run(tx, {
-            queueName: 'webhook_delivery',
-            message: {
-              function_name: 'webhook_delivery',
-              function_type: 'cloudflare',
-              payload: {
-                delivery_id: deliveryId,
-                webhook_id: webhookId,
-                expire_attempt: claimed.attempt_count,
-                // Round-trip Postgres text without losing microseconds to JS Date.
-                lease_deadline: claimed.lease_deadline,
-                payload: { event: finalRead.event, event_id: finalRead.event_id },
-              },
-            },
-            delaySeconds: WEBHOOK_CLAIM_LEASE_SECONDS + 1,
-          })
-        }
+        if (claimed)
+          await queueExpiry(tx, claimed.attempt_count, claimed.lease_deadline)
         return claimed
       })
     }
@@ -785,12 +790,22 @@ export async function prepareWebhookDeliveryAttempt(
       return readyAttempt(incremented)
 
     const effectiveMaxAttempts = getEffectiveWebhookMaxAttempts(row.max_attempts)
-    const reconciliation = await reconcileStrandedWebhookDelivery.run(pg, {
+    const reconcile = () => reconcileStrandedWebhookDelivery.run(pg, {
       deliveryId,
       effectiveMaxAttempts,
       forAttempt: options?.forAttempt,
       maxRetryDelaySeconds: WEBHOOK_MAX_RETRY_AFTER_SECONDS,
     })
+    let reconciliation = await reconcile()
+    if (reconciliation?.is_claimable_now) {
+      const retried = await claim()
+      if (retried)
+        return readyAttempt(retried)
+      if (!finalRead)
+        return { kind: 'in_flight' }
+      // A competing worker may have claimed the row at the due boundary.
+      reconciliation = await reconcile()
+    }
     if (reconciliation?.reconciled) {
       return {
         kind: 'reconciled_stranded',
@@ -798,14 +813,10 @@ export async function prepareWebhookDeliveryAttempt(
         attemptCount: reconciliation.attempt_count,
       }
     }
-    if (reconciliation?.is_claimable_now) {
-      const retried = await claim()
-      if (retried)
-        return readyAttempt(retried)
+    if (reconciliation?.in_flight) {
+      await queueExpiry(pg, reconciliation.attempt_count, reconciliation.lease_deadline)
       return { kind: 'in_flight' }
     }
-    if (reconciliation?.in_flight)
-      return { kind: 'in_flight' }
     if (reconciliation?.retry_scheduled) {
       const rawDelay = reconciliation.retry_delay_seconds ?? 1
       const retryDelaySeconds = Math.max(1, Math.min(WEBHOOK_MAX_RETRY_AFTER_SECONDS, Math.ceil(rawDelay)))
