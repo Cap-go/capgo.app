@@ -47,6 +47,29 @@ describe('analytics write dedup under eviction', () => {
     expect(allowAppLogDownloadStart(app, '0', '1.0', 'attempt', 0)).toBe(true)
   })
 
+  it('skips promoted eviction candidates even when hits drain the whole batch', () => {
+    const offer = (id: number) => allowAppLogGet(app, String(id), '1.0', 0)
+    for (let i = 0; i <= 50_000; i++)
+      offer(i)
+
+    // The first eviction removed 0. Promote 1 and 3, leaving 2 as the oldest.
+    expect(offer(1)).toBe(false)
+    expect(offer(3)).toBe(false)
+    expect(offer(50_001)).toBe(true)
+    expect(offer(2)).toBe(true) // evicts 4
+
+    // Move the entire remaining prefix to the tail without another eviction.
+    for (let i = 5; i <= 1_000; i++) {
+      if (offer(i))
+        throw new Error(`Unexpected eviction of ${i}`)
+    }
+    expect(offer(4)).toBe(true) // evicts 1001
+    expect(offer(1_001)).toBe(true)
+    expect(offer(1)).toBe(false)
+    expect(offer(3)).toBe(false)
+    expect(offer(5)).toBe(false)
+  })
+
   it('promotes suppressed manifest failures and replaces the counter at the window boundary', () => {
     const log = (id: number, time = 0) => allowManifestFileFailLog(app, String(id), '1.0:file', time)
     for (const id of [0, 1]) {

@@ -25,75 +25,52 @@ const APP_LOG_GET_MEMORY_MAX_ENTRIES = 50_000
 const APP_LOG_DOWNLOAD_START_MEMORY_MAX_ENTRIES = 50_000
 const UTC_HOUR_MS = 60 * 60 * 1000
 
-/**
- * Restarting Map.keys() on each eviction repeatedly scans deleted slots in V8.
- * Keep recency in a doubly linked list of reusable slots instead. Slot zero is
- * the sentinel: next[0] is the oldest slot and prev[0] is the newest. Allocate
- * links on first use so isolates that never write pay no per-slot cost.
- */
-function createLru<T>(limit: number) {
-  const slots = new Map<string, number>()
-  const keys: string[] = []
-  const values: T[] = []
-  const Links = limit <= 0xFFFF ? Uint16Array : Uint32Array
-  let next = new Links(0)
-  let prev = new Links(0)
+// Amortize V8's scan over deleted Map slots without duplicating every key.
+const EVICTION_BATCH_SIZE = 512
 
-  function promote(slot: number) {
-    if (slot === prev[0])
-      return
-    next[prev[slot]] = next[slot]
-    prev[next[slot]] = prev[slot]
-    append(slot)
+function createLru<T>(limit: number) {
+  const entries = new Map<string, T>()
+  const oldest = new Set<string>()
+  let cursor = oldest.values()
+
+  function evict() {
+    if (oldest.size === 0) {
+      // Only retain an iterator over this bounded prefix. A long-lived iterator
+      // over entries can pin previous backing stores across Map rehashes.
+      for (const key of entries.keys()) {
+        oldest.add(key)
+        if (oldest.size >= EVICTION_BATCH_SIZE)
+          break
+      }
+      cursor = oldest.values()
+    }
+    // Promotions remove keys from the prefix. Set iteration skips those keys,
+    // so the next remaining key is still the exact least recently used entry.
+    const victim = cursor.next().value!
+    oldest.delete(victim)
+    entries.delete(victim)
   }
 
-  function append(slot: number) {
-    prev[slot] = prev[0]
-    next[slot] = 0
-    next[prev[0]] = slot
-    prev[0] = slot
+  function set(key: string, value: T) {
+    if (entries.delete(key))
+      oldest.delete(key)
+    else if (entries.size === limit)
+      evict()
+    entries.set(key, value)
   }
 
   return {
     get(key: string) {
-      const slot = slots.get(key)
-      if (slot === undefined)
-        return undefined
-      promote(slot)
-      return values[slot]
+      const value = entries.get(key)
+      if (value !== undefined)
+        set(key, value)
+      return value
     },
-    set(key: string, value: T) {
-      const existing = slots.get(key)
-      if (existing !== undefined) {
-        values[existing] = value
-        promote(existing)
-        return
-      }
-
-      let slot: number
-      if (slots.size === limit) {
-        slot = next[0]
-        slots.delete(keys[slot])
-        promote(slot)
-      }
-      else {
-        if (slots.size === 0) {
-          next = new Links(limit + 1)
-          prev = new Links(limit + 1)
-        }
-        slot = slots.size + 1
-        append(slot)
-      }
-      slots.set(key, slot)
-      keys[slot] = key
-      values[slot] = value
-    },
+    set,
     clear() {
-      slots.clear()
-      keys.length = 0
-      values.length = 0
-      next = new Links(0)
-      prev = new Links(0)
+      entries.clear()
+      oldest.clear()
+      cursor = oldest.values()
     },
   }
 }
