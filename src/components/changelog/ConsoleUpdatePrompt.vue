@@ -158,14 +158,20 @@ watch(() => route.path, (path) => {
 
 onBeforeUnmount(() => clearTimeout(queuedTimer))
 
+// Start a fresh ten-minute interval with one immediate check on each return.
+const { pause, resume } = useIntervalFn(() => void checkForUpdate(), CHECK_INTERVAL_MS, {
+  immediate: false,
+  immediateCallback: true,
+})
+
 onMounted(() => {
   announceWhatsNew()
-  void checkForUpdate()
-})
-useIntervalFn(() => void checkForUpdate(), CHECK_INTERVAL_MS)
-watch(visibility, (state) => {
-  if (state === 'visible')
-    void checkForUpdate()
+  watch(visibility, (state) => {
+    if (state === 'visible')
+      resume()
+    else
+      pause()
+  }, { immediate: true })
 })
 </script>
 

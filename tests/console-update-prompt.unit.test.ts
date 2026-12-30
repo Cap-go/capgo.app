@@ -1,0 +1,149 @@
+// @vitest-environment happy-dom
+
+import type { App } from 'vue'
+import { createPinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick } from 'vue'
+import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { toast } from 'vue-sonner'
+import ConsoleUpdatePrompt from '~/components/changelog/ConsoleUpdatePrompt.vue'
+import { setLastSeenConsoleVersion } from '~/services/changelog'
+import { useDialogV2Store } from '~/stores/dialogv2'
+
+vi.mock('vue-sonner', () => ({ toast: vi.fn() }))
+vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: vi.fn() }))
+vi.mock('~/components/changelog/ChangelogDigestCard.vue', () => ({ default: { render: () => null } }))
+
+const interval = 10 * 60_000
+const fetchVersion = vi.fn(async () => Response.json({ version: '1.0.0' }))
+let app: App | undefined
+let visibility: DocumentVisibilityState
+
+async function setVisibility(state: DocumentVisibilityState) {
+  visibility = state
+  document.dispatchEvent(new Event('visibilitychange'))
+  await nextTick()
+}
+
+async function mountPrompt(path = '/apps') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: {} }],
+  })
+  await router.push(path)
+  const pinia = createPinia()
+  app = createApp(ConsoleUpdatePrompt)
+    .use(pinia)
+    .use(router)
+    .use(createI18n({ legacy: false, locale: 'en', missingWarn: false }))
+  app.mount('#app')
+  await vi.advanceTimersByTimeAsync(0)
+  return { dialog: useDialogV2Store(pinia), router }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubEnv('VITE_APP_VERSION', '1.0.0')
+  vi.stubGlobal('fetch', fetchVersion)
+  visibility = 'visible'
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+  document.body.innerHTML = '<div id="app"></div><div id="dialog-v2-content"></div>'
+})
+
+afterEach(() => {
+  app?.unmount()
+  app = undefined
+  document.body.replaceChildren()
+  sessionStorage.clear()
+  localStorage.clear()
+  vi.restoreAllMocks()
+  vi.resetAllMocks()
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('console update checks', () => {
+  it('checks on mount and every ten visible minutes, pausing until each return', async () => {
+    await mountPrompt()
+    expect(fetchVersion).toHaveBeenCalledTimes(1)
+    expect(fetchVersion).toHaveBeenCalledWith(expect.stringMatching(/^\/version\.json\?ts=/), { cache: 'no-store' })
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(fetchVersion).toHaveBeenCalledTimes(2)
+    for (const count of [2, 4]) {
+      await setVisibility('hidden')
+      await vi.advanceTimersByTimeAsync(48 * interval)
+      expect(fetchVersion).toHaveBeenCalledTimes(count)
+      await setVisibility('visible')
+      expect(fetchVersion).toHaveBeenCalledTimes(count + 1)
+      await vi.advanceTimersByTimeAsync(interval)
+      expect(fetchVersion).toHaveBeenCalledTimes(count + 2)
+    }
+    app?.unmount()
+    app = undefined
+    await setVisibility('hidden')
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(fetchVersion).toHaveBeenCalledTimes(6)
+  })
+
+  it('keeps the what’s new toast on a hidden mount and waits for visibility to check', async () => {
+    setLastSeenConsoleVersion('0.9.0')
+    visibility = 'hidden'
+    await mountPrompt()
+    await vi.advanceTimersByTimeAsync(2 * interval)
+    expect(fetchVersion).not.toHaveBeenCalled()
+    await setVisibility('visible')
+    expect(fetchVersion).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks again on return even if a slow request is still in flight', async () => {
+    fetchVersion.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5_000))
+      return Response.json({ version: '1.0.0' })
+    })
+    const { dialog } = await mountPrompt()
+    await setVisibility('hidden')
+    fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.1.0' }))
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dialog.dialogOptions.id).toBe('console-update-available')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(dialog.showDialog).toBe(true)
+    expect(fetchVersion).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries an offline return on the next visible poll and respects Later', async () => {
+    const { dialog } = await mountPrompt()
+    await setVisibility('hidden')
+    fetchVersion.mockRejectedValueOnce(new TypeError('Offline'))
+    fetchVersion.mockImplementation(async () => Response.json({ version: '1.1.0' }))
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(interval - 1)
+    expect(dialog.showDialog).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(dialog.dialogOptions.id).toBe('console-update-available')
+    await dialog.closeDialog(dialog.dialogOptions.buttons?.find(button => button.role === 'cancel'))
+    await setVisibility('hidden')
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dialog.showDialog).toBe(false)
+  })
+
+  it('defers a release found on return through sign-in and an existing dialog', async () => {
+    const { dialog, router } = await mountPrompt('/login')
+    await setVisibility('hidden')
+    fetchVersion.mockResolvedValueOnce(Response.json({ version: '1.2.0' }))
+    await setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(dialog.showDialog).toBe(false)
+    dialog.openDialog({ id: 'existing' })
+    await router.push('/apps')
+    expect(dialog.dialogOptions.id).toBe('existing')
+    await dialog.closeDialog()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(dialog.dialogOptions.id).toBe('console-update-available')
+  })
+})
