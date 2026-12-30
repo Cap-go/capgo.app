@@ -290,7 +290,7 @@ function sanitizePostHogStringValue(key: string, value: string): string {
   if (looksLikeConsoleUrlString(key, value)) {
     const sanitizedUrl = sanitizePostHogUrl(value)
     if (sanitizedUrl !== value)
-      return sanitizedUrl
+      return scrubSensitiveParamsEmbeddedInString(sanitizedUrl)
   }
   return scrubSensitiveParamsEmbeddedInString(value)
 }

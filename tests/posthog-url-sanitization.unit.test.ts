@@ -353,5 +353,17 @@ describe('postHog URL sanitization', () => {
       .toBe('https://console.capgo.app/reset?tab=1')
     expect(sanitizePostHogUrl('https://console.capgo.app/invitation?invite_magic%5Fstring=enc-invite&step=2'))
       .toBe('https://console.capgo.app/invitation?step=2')
+
+    const malformed = sanitizePostHogInvitationEvent({
+      event: '$pageview',
+      properties: {
+        $current_url: 'https://console.capgo.app/cb&code=SECRET?access_token=S2',
+        $set: {
+          $initial_current_url: 'https://console.capgo.app/cb&code=SECRET?access_token=S2',
+        },
+      },
+    }) as { properties: { $current_url: string, $set: { $initial_current_url: string } } }
+    expect(malformed.properties.$current_url).toBe('https://console.capgo.app/cb')
+    expect(malformed.properties.$set.$initial_current_url).toBe('https://console.capgo.app/cb')
   })
 })
