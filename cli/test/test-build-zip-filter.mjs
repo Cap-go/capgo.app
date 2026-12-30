@@ -1441,4 +1441,241 @@ await t('generated android build zip resolves each package from one root and kee
   }
 })
 
+await t('generated ios build zip rewrites extensionless text files (Podfile/Fastfile), skips extensionless binaries and public/ web assets, and uses STORE for media', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-ios-perf-'))
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({
+        name: 'perf-ios-app',
+        dependencies: {
+          '@capacitor/ios': '^8.0.0',
+          '@capacitor/app': '^8.0.0',
+          'my-unscoped-plugin': '^1.0.0',
+        },
+      }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({ appId: 'com.example.perf', appName: 'Perf', webDir: 'dist', ios: { path: 'ios' } }, null, 2),
+    )
+
+    // Extensionless text files that MUST still be rewritten.
+    writeFile(
+      join(testRoot, 'ios', 'App', 'Podfile'),
+      [
+        "platform :ios, '15.0'",
+        "pod 'CapacitorApp', :path => '..\\..\\node_modules\\.pnpm\\@capacitor+app@8.0.0\\node_modules\\@capacitor\\app'",
+        "pod 'MyUnscopedPlugin', :path => '../../node_modules/my-unscoped-plugin'",
+        '',
+      ].join('\n'),
+    )
+    writeFile(
+      join(testRoot, 'ios', 'App', 'fastlane', 'Fastfile'),
+      "PLUGIN_DIR = '../../../node_modules/.pnpm/@capacitor+app@8.0.0/node_modules/@capacitor/app'\n",
+    )
+
+    // Extensionless binary (no dot anywhere in path) with invalid UTF-8 bytes AND a pnpm-like string.
+    // Must NOT be decoded or rewritten!
+    const extensionlessBinary = Buffer.concat([
+      Buffer.from([0xCF, 0xFA, 0xED, 0xFE, 0xFF, 0x80, 0x00]),
+      Buffer.from('node_modules/.pnpm/fake@1.0.0/node_modules/fake', 'ascii'),
+      Buffer.from([0x00, 0xFE, 0xFF]),
+    ])
+    mkdirSync(join(testRoot, 'ios', 'App', 'App', 'Models'), { recursive: true })
+    writeFileSync(join(testRoot, 'ios', 'App', 'App', 'Models', 'CoreMLWeights'), extensionlessBinary)
+
+    // Binary plist with a pnpm-like string must stay byte-identical.
+    const binaryPlist = Buffer.concat([
+      Buffer.from('bplist00', 'ascii'),
+      Buffer.from([0xFF, 0xFE]),
+      Buffer.from('node_modules/.pnpm/fake@1.0.0/node_modules/fake', 'ascii'),
+    ])
+    writeFileSync(join(testRoot, 'ios', 'App', 'App', 'Binary.plist'), binaryPlist)
+
+    // Copied web assets under ios/App/App/public/ must NOT be rewritten, and media uses STORE.
+    const publicJsonContent = '{"note":"path: \\"C:\\\\Users\\\\dev\\" node_modules/.pnpm/x/node_modules/y"}\n'
+    writeFile(join(testRoot, 'ios', 'App', 'App', 'public', 'data.json'), publicJsonContent)
+    writeFile(join(testRoot, 'ios', 'App', 'App', 'public', 'node_modules', 'kept.txt'), 'nested-in-platform-dir\n')
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03, 0x04])
+    mkdirSync(join(testRoot, 'ios', 'App', 'App', 'public', 'assets'), { recursive: true })
+    writeFileSync(join(testRoot, 'ios', 'App', 'App', 'public', 'assets', 'hero.png'), pngBytes)
+    writeFile(join(testRoot, 'ios', 'App', 'App', 'AppDelegate.swift'), 'import UIKit\n// no rewrite needles\n')
+
+    // Native + unrelated node_modules packages to verify identical inclusion when skipping root node_modules walk.
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'ios', 'package.json'), '{"name":"@capacitor/ios"}')
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'ios', 'Capacitor', 'CAPBridge.swift'), '// cap\n')
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'app', 'package.json'), '{"name":"@capacitor/app"}')
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'app', 'CapacitorApp.podspec'), "Pod::Spec.new { |s| s.name = 'CapacitorApp' }\n")
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'app', 'ios', 'Plugin.swift'), '// app\n')
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'app', 'node_modules', 'nested', 'index.js'), '// excluded\n')
+    writeFile(join(testRoot, 'node_modules', 'my-unscoped-plugin', 'package.json'), '{"name":"my-unscoped-plugin"}')
+    writeFile(join(testRoot, 'node_modules', 'my-unscoped-plugin', 'sub', 'MyUnscopedPlugin.podspec'), "Pod::Spec.new { |s| s.name = 'MyUnscopedPlugin' }\n")
+    writeFile(join(testRoot, 'node_modules', 'my-unscoped-plugin', 'ios', 'MyPlugin.swift'), '// unscoped\n')
+    writeFile(join(testRoot, 'node_modules', 'unrelated-pkg', 'index.js'), '// excluded\n')
+    writeFile(join(testRoot, 'node_modules', '@unrelated', 'scoped-pkg', 'index.js'), '// excluded\n')
+
+    await zipDirectory(testRoot, zipPath, 'ios', { ios: { path: 'ios' } })
+
+    const zip = new AdmZip(zipPath)
+    const entryNames = zip.getEntries().map(entry => entry.entryName).sort()
+
+    // Exact expected file list: native plugins preserved, unrelated/nested node_modules excluded, platformDir node_modules kept.
+    assert.deepEqual(entryNames, [
+      'capacitor.config.json',
+      'ios/App/App/AppDelegate.swift',
+      'ios/App/App/Binary.plist',
+      'ios/App/App/Models/CoreMLWeights',
+      'ios/App/App/public/assets/hero.png',
+      'ios/App/App/public/data.json',
+      'ios/App/App/public/node_modules/kept.txt',
+      'ios/App/Podfile',
+      'ios/App/fastlane/Fastfile',
+      'node_modules/@capacitor/app/CapacitorApp.podspec',
+      'node_modules/@capacitor/app/ios/Plugin.swift',
+      'node_modules/@capacitor/app/package.json',
+      'node_modules/@capacitor/ios/Capacitor/CAPBridge.swift',
+      'node_modules/@capacitor/ios/package.json',
+      'node_modules/my-unscoped-plugin/ios/MyPlugin.swift',
+      'node_modules/my-unscoped-plugin/package.json',
+      'node_modules/my-unscoped-plugin/sub/MyUnscopedPlugin.podspec',
+      'package.json',
+    ])
+
+    // Extensionless text files were rewritten.
+    assert.equal(
+      zip.readAsText('ios/App/Podfile'),
+      [
+        "platform :ios, '15.0'",
+        "pod 'CapacitorApp', :path => '../../node_modules/@capacitor/app'",
+        "pod 'MyUnscopedPlugin', :path => '../../node_modules/my-unscoped-plugin'",
+        '',
+      ].join('\n'),
+    )
+    assert.equal(
+      zip.readAsText('ios/App/fastlane/Fastfile'),
+      "PLUGIN_DIR = '../../../node_modules/@capacitor/app'\n",
+    )
+
+    // Extensionless binary, binary plist, and public/ web asset JSON were untouched byte-for-byte.
+    assert.deepEqual(zip.getEntry('ios/App/App/Models/CoreMLWeights').getData(), extensionlessBinary)
+    assert.deepEqual(zip.getEntry('ios/App/App/Binary.plist').getData(), binaryPlist)
+    assert.equal(zip.readAsText('ios/App/App/public/data.json'), publicJsonContent)
+
+    // Pre-compressed media uses STORE (method 0), text uses DEFLATE (method 8).
+    assert.equal(zip.getEntry('ios/App/App/public/assets/hero.png').header.method, 0)
+    assert.deepEqual(zip.getEntry('ios/App/App/public/assets/hero.png').getData(), pngBytes)
+    assert.equal(zip.getEntry('ios/App/App/AppDelegate.swift').header.method, 8)
+
+    // Verify with system `unzip -t` when available.
+    const unzipCheck = spawnSync('unzip', ['-v'], { encoding: 'utf8' })
+    if (unzipCheck.status === 0) {
+      const res = spawnSync('unzip', ['-t', zipPath], { encoding: 'utf8' })
+      assert.equal(res.status, 0, res.stderr || res.stdout)
+    }
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
+await t('generated android build zip rewrites gradlew, preserves scoped/unscoped Cordova plugins, leaves extensionless binaries untouched, and uses STORE for jar/aar/png', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-android-perf-'))
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({ name: 'perf-android-app', version: '1.0.0' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({ appId: 'com.example.perf', appName: 'Perf', webDir: 'dist', android: { path: 'android' } }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'android', 'capacitor.settings.gradle'),
+      "include ':capacitor-android'\nproject(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')\n",
+    )
+    writeFile(
+      join(testRoot, 'android', 'capacitor-cordova-android-plugins', 'build.gradle'),
+      [
+        'apply from: "../../node_modules/@scope/cordova-plugin-foo/extras.gradle"',
+        'apply from: "../../node_modules/onesignal-cordova-plugin/build-extras.gradle"',
+        '',
+      ].join('\n'),
+    )
+    writeFile(
+      join(testRoot, 'android', 'gradlew'),
+      '#!/usr/bin/env sh\n# ref: ../node_modules/.bun/@capacitor+android@8.0.0+abc/node_modules/@capacitor/android\n',
+    )
+
+    const binaryWeights = Buffer.concat([
+      Buffer.from([0xFF, 0xFE, 0x80, 0x00]),
+      Buffer.from('node_modules/.bun/fake@1.0.0/node_modules/fake', 'ascii'),
+    ])
+    mkdirSync(join(testRoot, 'android', 'app', 'src', 'main', 'assets', 'ml'), { recursive: true })
+    writeFileSync(join(testRoot, 'android', 'app', 'src', 'main', 'assets', 'ml', 'weights'), binaryWeights)
+
+    const publicWebJson = '{"raw":"new File(\\"..\\\\node_modules\\\\fake\\")"}\n'
+    writeFile(join(testRoot, 'android', 'app', 'src', 'main', 'assets', 'public', 'config.json'), publicWebJson)
+
+    const jarBytes = Buffer.from([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x01, 0x02])
+    const aarBytes = Buffer.from([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x03, 0x04])
+    mkdirSync(join(testRoot, 'android', 'gradle', 'wrapper'), { recursive: true })
+    mkdirSync(join(testRoot, 'android', 'app', 'libs'), { recursive: true })
+    writeFileSync(join(testRoot, 'android', 'gradle', 'wrapper', 'gradle-wrapper.jar'), jarBytes)
+    writeFileSync(join(testRoot, 'android', 'app', 'libs', 'vendor.aar'), aarBytes)
+
+    // Native + Cordova + unrelated packages in node_modules.
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'android', 'package.json'), '{"name":"@capacitor/android"}')
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'), '// cap\n')
+    writeFile(join(testRoot, 'node_modules', '@scope', 'cordova-plugin-foo', 'package.json'), '{"name":"@scope/cordova-plugin-foo"}')
+    writeFile(join(testRoot, 'node_modules', '@scope', 'cordova-plugin-foo', 'extras.gradle'), '// scoped extras\n')
+    writeFile(join(testRoot, 'node_modules', '@scope', 'cordova-plugin-foo', 'node_modules', 'dep', 'index.js'), '// excluded\n')
+    writeFile(join(testRoot, 'node_modules', 'onesignal-cordova-plugin', 'package.json'), '{"name":"onesignal-cordova-plugin"}')
+    writeFile(join(testRoot, 'node_modules', 'onesignal-cordova-plugin', 'build-extras.gradle'), '// onesignal\n')
+    writeFile(join(testRoot, 'node_modules', 'onesignal-cordova-plugin', 'node_modules', 'dep', 'index.js'), '// excluded\n')
+    writeFile(join(testRoot, 'node_modules', 'unrelated', 'index.js'), '// excluded\n')
+
+    await zipDirectory(testRoot, zipPath, 'android', { android: { path: 'android' } })
+
+    const zip = new AdmZip(zipPath)
+    const entryNames = zip.getEntries().map(entry => entry.entryName).sort()
+
+    assert.deepEqual(entryNames, [
+      'android/app/libs/vendor.aar',
+      'android/app/src/main/assets/ml/weights',
+      'android/app/src/main/assets/public/config.json',
+      'android/capacitor-cordova-android-plugins/build.gradle',
+      'android/capacitor.settings.gradle',
+      'android/gradle/wrapper/gradle-wrapper.jar',
+      'android/gradlew',
+      'capacitor.config.json',
+      'node_modules/@capacitor/android/capacitor/build.gradle',
+      'node_modules/@capacitor/android/package.json',
+      'node_modules/@scope/cordova-plugin-foo/extras.gradle',
+      'node_modules/@scope/cordova-plugin-foo/package.json',
+      'node_modules/onesignal-cordova-plugin/build-extras.gradle',
+      'node_modules/onesignal-cordova-plugin/package.json',
+      'package.json',
+    ])
+
+    assert.equal(
+      zip.readAsText('android/gradlew'),
+      '#!/usr/bin/env sh\n# ref: ../node_modules/@capacitor/android\n',
+    )
+    assert.deepEqual(zip.getEntry('android/app/src/main/assets/ml/weights').getData(), binaryWeights)
+    assert.equal(zip.readAsText('android/app/src/main/assets/public/config.json'), publicWebJson)
+    assert.equal(zip.getEntry('android/gradle/wrapper/gradle-wrapper.jar').header.method, 0)
+    assert.equal(zip.getEntry('android/app/libs/vendor.aar').header.method, 0)
+    assert.deepEqual(zip.getEntry('android/gradle/wrapper/gradle-wrapper.jar').getData(), jarBytes)
+    assert.deepEqual(zip.getEntry('android/app/libs/vendor.aar').getData(), aarBytes)
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
 process.stdout.write('OK\n')

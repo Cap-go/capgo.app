@@ -184,7 +184,7 @@ async function extractNativeDependencies(
         // Match lines like: pod 'CapacitorApp', :path => '../../node_modules/@capacitor/app'
         const podMatches = podfileContent.matchAll(/pod\s+['"][^'"]+['"],\s*:path\s*=>\s*['"](?:\.\.[\\/])+node_modules[\\/]([^'"]+)['"]/g)
         for (const match of podMatches) {
-          let pkgPath = match[1]
+          let pkgPath = match[1].replace(/\\/g, '/')
           const lastNmIdx = pkgPath.lastIndexOf('node_modules/')
           if (lastNmIdx !== -1)
             pkgPath = pkgPath.substring(lastNmIdx + 'node_modules/'.length)
@@ -453,28 +453,44 @@ function addDirectoryToZip(
   platform: 'ios' | 'android',
   nativeDeps: NativeDependencies,
   platformDir: string,
+  allPackages: readonly string[] = [...nativeDeps.packages, ...nativeDeps.cordovaPackages],
 ) {
-  const items = readdirSync(dirPath)
+  const items = readdirSync(dirPath, { withFileTypes: true })
+  const normalizedPlatformDir = platformDir.replace(/\\/g, '/').replace(/\/+$/, '')
 
-  for (const item of items) {
+  for (const dirent of items) {
+    const item = dirent.name
     const itemPath = join(dirPath, item)
     const itemZipPath = zipPath ? `${zipPath}/${item}` : item
-    const lstats = lstatSync(itemPath)
 
-    if (lstats.isSymbolicLink()) {
+    let isSymlink = dirent.isSymbolicLink()
+    let isDirectory = dirent.isDirectory()
+    let isFile = dirent.isFile()
+    let lstats: Stats | undefined
+
+    // Some filesystems return DT_UNKNOWN where dirent type helpers are all false.
+    if (!isSymlink && !isDirectory && !isFile) {
+      lstats = lstatSync(itemPath)
+      isSymlink = lstats.isSymbolicLink()
+      isDirectory = lstats.isDirectory()
+      isFile = lstats.isFile()
+    }
+
+    if (isSymlink) {
       const linkTarget = readlinkSync(itemPath)
       if (!EXCLUDED_ZIP_DIRS.has(item) && shouldPreserveZipSymlink(itemZipPath, linkTarget, platform, nativeDeps, platformDir)) {
         if (item !== '.DS_Store' && !item.endsWith('.log') && shouldIncludeFile(itemZipPath, platform, nativeDeps, platformDir)) {
-          addSymlinkToZip(entries, itemZipPath, linkTarget, lstats.mode)
+          const mode = (lstats ?? lstatSync(itemPath)).mode
+          addSymlinkToZip(entries, itemZipPath, linkTarget, mode)
         }
         continue
       }
-    }
 
-    let stats: Stats
-    if (lstats.isSymbolicLink()) {
       try {
-        stats = statSync(itemPath)
+        const targetStats = statSync(itemPath)
+        isDirectory = targetStats.isDirectory()
+        isFile = targetStats.isFile()
+        lstats = targetStats
       }
       catch (err: any) {
         if (err?.code === 'ENOENT')
@@ -482,52 +498,59 @@ function addDirectoryToZip(
         throw err
       }
     }
-    else {
-      stats = lstats
-    }
 
-    if (stats.isDirectory()) {
+    if (isDirectory) {
       if (EXCLUDED_ZIP_DIRS.has(item))
         continue
 
-      // Always recurse into node_modules (we filter inside)
+      const normalizedItemPath = itemZipPath.replace(/\\/g, '/')
+
+      // Skip node_modules outside platformDir/resources: project-root node_modules is
+      // populated directly by addNativePackagesFromNodeModules for exact native packages,
+      // and nested node_modules inside packages are excluded by shouldIncludeFile.
       if (item === 'node_modules') {
-        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir)
-        continue
+        if (
+          !normalizedItemPath.startsWith(`${normalizedPlatformDir}/`)
+          && !normalizedItemPath.startsWith('resources/')
+        ) {
+          continue
+        }
       }
 
       // For resources folder, always recurse
       if (item === 'resources') {
-        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir)
+        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir, allPackages)
         continue
       }
 
       // For other directories, check if we need to recurse into them
       // We should recurse if:
       // 1. This directory itself should be included (matches a pattern)
-      // 2. This directory is a prefix of a dependency path (need to traverse to reach it)
-      const normalizedItemPath = itemZipPath.replace(/\\/g, '/')
-      const allPackages = [...nativeDeps.packages, ...nativeDeps.cordovaPackages]
+      // 2. This directory is a prefix of a nested platform directory (e.g. projects/app/android)
+      // 3. This directory is inside an included native package under node_modules/
       const shouldRecurse = shouldIncludeFile(itemZipPath, platform, nativeDeps, platformDir)
-        // Ensure we can reach nested platform directories like projects/app/android.
-        || platformDir === normalizedItemPath
-        || platformDir.startsWith(`${normalizedItemPath}/`)
-        || allPackages.some((pkg) => {
-          const depPath = `node_modules/${pkg}/`
-          return depPath.startsWith(`${normalizedItemPath}/`) || normalizedItemPath.startsWith(`node_modules/${pkg}`)
-        })
+        || normalizedPlatformDir === normalizedItemPath
+        || normalizedPlatformDir.startsWith(`${normalizedItemPath}/`)
+        || (
+          normalizedItemPath.startsWith('node_modules/')
+          && allPackages.some((pkg) => {
+            const depPath = `node_modules/${pkg}/`
+            return depPath.startsWith(`${normalizedItemPath}/`) || normalizedItemPath.startsWith(`node_modules/${pkg}`)
+          })
+        )
 
       if (shouldRecurse) {
-        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir)
+        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir, allPackages)
       }
     }
-    else if (stats.isFile()) {
+    else if (isFile) {
       // Skip excluded files
       if (item === '.DS_Store' || item.endsWith('.log'))
         continue
 
       // Check if we should include this file
       if (shouldIncludeFile(itemZipPath, platform, nativeDeps, platformDir)) {
+        const stats = lstats ?? statSync(itemPath)
         addFileToZip(entries, itemPath, itemZipPath, stats)
       }
     }
@@ -653,6 +676,67 @@ function addNativePackagesFromNodeModules(
   }
 }
 
+const REWRITE_TEXT_EXTENSIONS = new Set([
+  '.gradle',
+  '.swift',
+  '.json',
+  '.lock',
+  '.xml',
+  '.properties',
+  '.pbxproj',
+  '.xcconfig',
+  '.plist',
+  '.podspec',
+  '.rb',
+  '.yaml',
+  '.yml',
+])
+const REWRITE_EXTENSIONLESS_TEXT_FILES = new Set([
+  'Podfile',
+  'Gemfile',
+  'Fastfile',
+  'Appfile',
+  'Matchfile',
+  'Gymfile',
+  'Deliverfile',
+  'Scanfile',
+  'Pluginfile',
+  'Brewfile',
+  'Rakefile',
+  'Makefile',
+  'gradlew',
+])
+const PNPM_PATH_PATTERN = /node_modules\/\.pnpm\/[^/\n\r]+(?:\/[^/\n\r]+)*\/node_modules\//g
+const BUN_PATH_PATTERN = /node_modules\/\.bun\/[^/\n\r]+(?:\/[^/\n\r]+)*\/node_modules\//g
+
+function isCopiedWebAssetPath(entryName: string, platform: 'ios' | 'android', normalizedPlatformDir: string): boolean {
+  if (platform === 'ios') {
+    return entryName.startsWith(`${normalizedPlatformDir}/App/App/public/`)
+      || entryName.startsWith(`${normalizedPlatformDir}/App/public/`)
+  }
+  return entryName.startsWith(`${normalizedPlatformDir}/app/src/main/assets/public/`)
+}
+
+function isRewriteCandidatePath(entryName: string, platform: 'ios' | 'android', normalizedPlatformDir: string): boolean {
+  if (isCopiedWebAssetPath(entryName, platform, normalizedPlatformDir))
+    return false
+  const basename = posix.basename(entryName)
+  const ext = posix.extname(basename).toLowerCase()
+  if (ext)
+    return REWRITE_TEXT_EXTENSIONS.has(ext)
+  return REWRITE_EXTENSIONLESS_TEXT_FILES.has(basename)
+}
+
+function mayNeedPathRewrite(raw: Buffer, platform: 'ios' | 'android'): boolean {
+  if (raw.includes('node_modules'))
+    return true
+  if (platform === 'ios' && raw.includes('../../../../'))
+    return true
+  if (raw.includes(0x5C) && (raw.includes('path:') || raw.includes(':path') || raw.includes('File')))
+    return true
+  return false
+}
+
 /**
  * Zip directory for native build, including only necessary files:
  * - ios/ OR android/ folder (based on platform)
@@ -683,48 +767,29 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
   // Package.swift, Podfile, Podfile.lock, Pods.xcodeproj/project.pbxproj, .xcconfig files,
   // Manifest.lock, settings.gradle, etc. The cloud builder only ships the flat plugin dirs,
   // so these store paths must be collapsed back to node_modules/@scope/pkg.
-  const pnpmPathPattern = /node_modules\/\.pnpm\/[^/\n\r]+(?:\/[^/\n\r]+)*\/node_modules\//g
-  const bunPathPattern = /node_modules\/\.bun\/[^/\n\r]+(?:\/[^/\n\r]+)*\/node_modules\//g
-  const textExtensions = new Set([
-    '',
-    '.gradle',
-    '.swift',
-    '.json',
-    '.lock',
-    '.xml',
-    '.properties',
-    '.pbxproj',
-    '.xcconfig',
-    '.plist',
-    '.podspec',
-    '.rb',
-    '.yaml',
-    '.yml',
-  ])
+  const normalizedPlatformDir = platformDir.replace(/\\/g, '/').replace(/\/+$/, '')
   const rewriteCandidates: ParallelZipEntryInput[] = []
   for (const entry of entries.values()) {
     if (entry.isDirectory || isSymlinkZipEntry(entry) || !entry.localPath)
       continue
-    const ext = entry.name.includes('.') ? `.${entry.name.split('.').pop()}` : ''
-    const basename = entry.name.split('/').pop() || ''
-    if (!textExtensions.has(ext) && basename !== 'Podfile')
+    if (!isRewriteCandidatePath(entry.name, platform, normalizedPlatformDir))
       continue
     rewriteCandidates.push(entry)
   }
 
   await runWorkerPool(rewriteCandidates.length, defaultCpuConcurrency(), async (index) => {
     const entry = rewriteCandidates[index]!
-    const ext = entry.name.includes('.') ? `.${entry.name.split('.').pop()}` : ''
+    const ext = posix.extname(posix.basename(entry.name)).toLowerCase()
     const raw = await readFileAsync(entry.localPath!)
-    entry.localPath = undefined
     // Skip binary property lists so UTF-8 decoding cannot corrupt them.
-    if (ext === '.plist' && raw.subarray(0, 8).toString('ascii') === 'bplist00') {
-      entry.data = raw
+    if (ext === '.plist' && raw.subarray(0, 8).toString('ascii') === 'bplist00')
       return
-    }
+    // Fast raw-buffer needle pre-check before UTF-8 decoding and regex scans.
+    if (!mayNeedPathRewrite(raw, platform))
+      return
     const original = raw.toString('utf-8')
     let rewritten = normalizeNativeDependencyPathsInText(original)
-    rewritten = rewritten.replace(pnpmPathPattern, 'node_modules/').replace(bunPathPattern, 'node_modules/')
+    rewritten = rewritten.replace(PNPM_PATH_PATTERN, 'node_modules/').replace(BUN_PATH_PATTERN, 'node_modules/')
 
     // pnpm can leave deep relative paths in iOS files like Package.swift and Pods output.
     // Collapse any excessive ../ before project-root ios/ or node_modules/ paths back to
@@ -759,7 +824,10 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
       )
     }
 
-    entry.data = rewritten !== original ? Buffer.from(rewritten, 'utf-8') : raw
+    if (rewritten !== original) {
+      entry.localPath = undefined
+      entry.data = Buffer.from(rewritten, 'utf-8')
+    }
   })
 
   // Cloud builders may only parse JSON configs. Ensure a resolved JSON exists even if the project

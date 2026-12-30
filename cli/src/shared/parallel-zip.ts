@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { readdirSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { platform as osPlatform } from 'node:os'
 import { join, posix } from 'node:path'
@@ -41,6 +41,36 @@ const MIN_VIDEO_PROBE_SIZE = 4 * 1024 * 1024
 const MAX_VIDEO_STORE_ARCHIVE_SIZE = 64 * 1024 * 1024
 
 const DEFAULT_MADE_BY = (osPlatform() === 'win32' ? 0x0A00 : 0x0300) | 20
+
+/** Extensions whose payloads are already compressed and waste CPU under DEFLATE. */
+const PRECOMPRESSED_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.avif',
+  '.woff2',
+  '.mp4',
+  '.mov',
+  '.webm',
+  '.mp3',
+  '.aac',
+  '.ogg',
+  '.m4a',
+  '.flac',
+  '.zip',
+  '.jar',
+  '.aar',
+  '.gz',
+  '.br',
+  '.7z',
+])
+
+function isPrecompressedZipExtension(entryName: string): boolean {
+  const ext = posix.extname(entryName).toLowerCase()
+  return ext.length > 0 && PRECOMPRESSED_EXTENSIONS.has(ext)
+}
 
 const nativeCrc32: ((data: Uint8Array) => number) | undefined = (
   zlib as typeof zlib & { crc32?: (data: Uint8Array) => number }
@@ -110,7 +140,7 @@ export interface ParallelZipEntryInput {
   localPath?: string
   /** Whether this entry is a directory. */
   isDirectory?: boolean
-  /** Store uncompressed (method 0), or probe large videos in web bundles. */
+  /** Store uncompressed (method 0), or probe large videos in web bundles. Defaults to true for pre-compressed media/archive extensions, false otherwise. */
   store?: boolean | 'probe-video'
   /** Modification timestamp (defaults to current time). */
   mtime?: Date
@@ -309,7 +339,10 @@ export async function buildZipBufferParallel(
     }
 
     const crc = computeCrc32(rawData)
-    if (entry.store === true || (entry.store === 'probe-video' && await shouldStoreVideo(name, rawData))) {
+    const shouldStore = entry.store === true
+      || (entry.store === 'probe-video' && await shouldStoreVideo(name, rawData))
+      || (entry.store === undefined && isPrecompressedZipExtension(name))
+    if (shouldStore) {
       return {
         name,
         nameBuf,
@@ -530,32 +563,75 @@ export async function zipFolderParallel(
   const activeDirs = new Set<string>([rootRealPath])
   const entries: ParallelZipEntryInput[] = []
 
-  const walk = (dirPath: string, relPrefix: string) => {
-    const items = readdirSync(dirPath)
-    for (const item of items) {
+  const walk = (dirPath: string, relPrefix: string, currentRealDir: string) => {
+    const items = readdirSync(dirPath, { withFileTypes: true })
+    for (const dirent of items) {
+      const item = dirent.name
       const fullPath = join(dirPath, item)
       const relZipPath = relPrefix ? `${relPrefix}/${item}` : item
-      const stats = statSync(fullPath)
 
-      if (stats.isDirectory()) {
+      let isSymlink = dirent.isSymbolicLink()
+      let isDirectory = dirent.isDirectory()
+      let isFile = dirent.isFile()
+
+      if (!isSymlink && !isDirectory && !isFile) {
+        const lstats = lstatSync(fullPath)
+        isSymlink = lstats.isSymbolicLink()
+        isDirectory = lstats.isDirectory()
+        isFile = lstats.isFile()
+      }
+
+      if (isSymlink) {
+        const stats = statSync(fullPath)
+        if (stats.isDirectory()) {
+          entries.push({
+            name: `${relZipPath}/`,
+            isDirectory: true,
+            mtime: stats.mtime,
+            unixMode: stats.mode,
+          })
+          const realDir = realpathSync(fullPath)
+          if (!activeDirs.has(realDir)) {
+            activeDirs.add(realDir)
+            try {
+              walk(fullPath, relZipPath, realDir)
+            }
+            finally {
+              activeDirs.delete(realDir)
+            }
+          }
+        }
+        else if (stats.isFile()) {
+          entries.push({
+            name: relZipPath,
+            localPath: fullPath,
+            isDirectory: false,
+            mtime: stats.mtime,
+            unixMode: stats.mode,
+          })
+        }
+      }
+      else if (isDirectory) {
+        const stats = statSync(fullPath)
         entries.push({
           name: `${relZipPath}/`,
           isDirectory: true,
           mtime: stats.mtime,
           unixMode: stats.mode,
         })
-        const realDir = realpathSync(fullPath)
+        const realDir = join(currentRealDir, item)
         if (!activeDirs.has(realDir)) {
           activeDirs.add(realDir)
           try {
-            walk(fullPath, relZipPath)
+            walk(fullPath, relZipPath, realDir)
           }
           finally {
             activeDirs.delete(realDir)
           }
         }
       }
-      else if (stats.isFile()) {
+      else if (isFile) {
+        const stats = statSync(fullPath)
         entries.push({
           name: relZipPath,
           localPath: fullPath,
@@ -568,6 +644,6 @@ export async function zipFolderParallel(
     }
   }
 
-  walk(folderPath, '')
+  walk(folderPath, '', rootRealPath)
   return buildZipBufferParallel(entries, options)
 }
