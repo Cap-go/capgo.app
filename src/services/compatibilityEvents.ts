@@ -405,7 +405,7 @@ export async function loadOrgProblemOccurrences(
   if (uniqueAppIds.length === 0)
     return []
 
-  const key = `${options?.authGeneration ?? 0}:${[...uniqueAppIds].sort().join('\0')}`
+  const key = `${options?.authGeneration ?? 0}:${[...uniqueAppIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('\0')}`
   let cache = orgOccurrencesCache.get(client)
   if (!cache) {
     cache = new Map()
