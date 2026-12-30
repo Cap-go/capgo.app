@@ -333,7 +333,7 @@ function filterAndClassifyPage(objects: ImageObjectEntry[], now: number, stats: 
   return classified
 }
 
-async function enqueueContinuation(pg: PgClient, cursor: string, continuation: number) {
+async function enqueueContinuation(pg: PgClient, cursor: string | null, continuation: number) {
   const message = {
     function_name: ORPHAN_IMAGES_QUEUE_NAME,
     function_type: 'cloudflare',
@@ -381,6 +381,7 @@ app.post('/', middlewareAPISecret, async (c) => {
 
   let cursor = initial.cursor
   let abortedOnError = false
+  let scanCompleted = false
 
   const pg = await getPgClient(c)
   try {
@@ -443,6 +444,7 @@ app.post('/', middlewareAPISecret, async (c) => {
 
       if (!page.nextCursor) {
         cursor = null
+        scanCompleted = true
         break
       }
       if (page.nextCursor === cursor) {
@@ -455,7 +457,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       cursor = page.nextCursor
     }
 
-    if (!abortedOnError && cursor !== null) {
+    if (!abortedOnError && !scanCompleted) {
       if (initial.continuation < MAX_CONTINUATIONS) {
         try {
           await enqueueContinuation(pg, cursor, initial.continuation + 1)

@@ -486,6 +486,41 @@ describe('cron_clean_orphan_images handler', () => {
     expect(mocks.db.enqueuedContinuations).toHaveLength(0)
   })
 
+  it('still enqueues a continuation when page 1 exhausts the budget before deletion while cursor is null', async () => {
+    const entries: StoredObject[] = [
+      { key: `images/${makeUuid(1, 9999)}/orphan.png`, lastModified: oldTime },
+    ]
+    const r2 = createFakeR2Bucket(entries)
+
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const originalList = r2.bucket.list
+    r2.bucket.list = vi.fn(async (options?: { prefix?: string, cursor?: string, limit?: number }) => {
+      const result = await originalList(options)
+      // Simulate page 1 listing + DB lookups exceeding the 10s budget before delete.
+      now += 11_000
+      return result
+    })
+
+    const res = await invokeCron({ ATTACHMENT_BUCKET: r2.bucket })
+    expect(res.status).toBe(200)
+    expect(r2.delete).not.toHaveBeenCalled()
+    expect(r2.stored.size).toBe(1)
+    expect(mocks.db.enqueuedContinuations).toEqual([
+      {
+        queueName: 'cron_clean_orphan_images',
+        message: {
+          function_name: 'cron_clean_orphan_images',
+          function_type: 'cloudflare',
+          payload: {
+            cursor: null,
+            continuation: 1,
+          },
+        },
+      },
+    ])
+  })
+
   it('stops re-enqueueing once MAX_CONTINUATIONS is reached', async () => {
     const entries: StoredObject[] = Array.from({ length: 1_200 }, (_, i) => ({
       key: `images/${makeUuid(1, i)}/orphan.png`,
