@@ -3,7 +3,7 @@ import type { AssistantAction, AssistantCard, AssistantTurn } from '~/services/a
 import type { ChatGptCredentials } from '~/services/chatgptAuth'
 import type { ChatGptCallback } from '~/utils/chatgptCallback'
 import { Capacitor } from '@capacitor/core'
-import { onKeyStroke, useEventListener, useLocalStorage } from '@vueuse/core'
+import { onKeyStroke, useEventListener, useLocalStorage, useResizeObserver } from '@vueuse/core'
 import { computed, nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -129,13 +129,34 @@ watch([userId, apikey, needsConnect], invalidateTurn, { flush: 'sync' })
 watch([() => pageContext.value.path, () => pageContext.value.appId, () => pageContext.value.orgId], clearPreview, { flush: 'sync' })
 onUnmounted(invalidateTurn)
 
+let observedSize: { width: number, height: number } | undefined
+let followOnResize = true
+
 function atBottom() {
   const panel = scroller.value
-  return !panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
+  if (!panel)
+    return true
+  // Layout can move the bottom before ResizeObserver runs, even on the last frame.
+  if (observedSize && (panel.clientWidth !== observedSize.width || panel.clientHeight !== observedSize.height))
+    return followOnResize
+  return panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
 }
+
+useEventListener(scroller, 'scroll', () => {
+  followOnResize = atBottom()
+})
+useResizeObserver(scroller, () => {
+  const panel = scroller.value
+  if (!panel)
+    return
+  observedSize = { width: panel.clientWidth, height: panel.clientHeight }
+  if (loading.value && followOnResize)
+    void scrollToBottom('instant')
+})
 
 async function scrollToBottom(behavior: ScrollBehavior = 'smooth') {
   await nextTick()
+  followOnResize = true
   scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior })
 }
 

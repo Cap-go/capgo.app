@@ -283,6 +283,67 @@ describe('assistant provisional replies', () => {
     expect(scroll).toHaveBeenCalledTimes(atBottom ? 1 : 0)
   })
 
+  it.each([
+    ['following', true],
+    ['following', false],
+    ['finishes before resize notification', false],
+    ['reading before resize', true],
+    ['reading after resize', false],
+    ['returned to bottom', true],
+  ] as const)('respects the reader when the panel shrinks (%s, preview: %s)', async (scenario, streaming) => {
+    const observers = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observers.set(target, this.callback)
+      }
+
+      disconnect() {
+        observers.clear()
+      }
+    })
+    const { onPreview, finish } = await startReply()
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    let height = 474
+    Object.defineProperties(panel, {
+      clientHeight: { get: () => height },
+      scrollHeight: { value: 1000 },
+    })
+    function scroll(top: number) {
+      panel.scrollTop = top
+      panel.dispatchEvent(new Event('scroll'))
+    }
+    const scrollTo = vi.spyOn(panel, 'scrollTo').mockImplementation(() => scroll(1000 - height))
+    const reading = scenario === 'reading before resize' || scenario === 'returned to bottom'
+    scroll(reading ? 200 : 526)
+    observers.get(panel)?.()
+    await flushUpdates()
+    if (streaming)
+      onPreview('First')
+    await flushUpdates()
+    height = 202
+    if (scenario !== 'finishes before resize notification') {
+      observers.get(panel)?.()
+      await flushUpdates()
+      expect(panel.scrollTop).toBe(reading ? 200 : 798)
+    }
+
+    if (scenario === 'reading after resize')
+      scroll(200)
+    if (scenario === 'returned to bottom')
+      scroll(798)
+    scrollTo.mockClear()
+    if (streaming)
+      onPreview('First line')
+    await flushUpdates()
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(scrollTo).toHaveBeenCalledTimes(scenario.startsWith('reading') ? 0 : Number(streaming) + 1)
+    app!.unmount()
+    app = undefined
+    expect(observers.size).toBe(0)
+  })
+
   it('reopens at the current bottom and respects scrolling after the last delta', async () => {
     const { onPreview, finish } = await startReply()
     const toggle = element('[data-test="assistant-toggle"]')
