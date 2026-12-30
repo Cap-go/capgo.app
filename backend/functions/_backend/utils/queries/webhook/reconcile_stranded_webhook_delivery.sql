@@ -46,7 +46,13 @@ SELECT
         GREATEST(1::numeric, CEIL(EXTRACT(EPOCH FROM (d.next_retry_at - now()))))
       )::integer
     ELSE NULL
-  END AS retry_delay_seconds
+  END AS retry_delay_seconds,
+  EXISTS (
+    SELECT 1 FROM pgmq.q_webhook_delivery AS q
+    WHERE q.msg_id = :messageId::nullable(text)::bigint
+      AND q.headers ->> 'webhook_claim_deadline' = d.next_retry_at::text
+      AND q.headers ->> 'webhook_claim_attempt' = d.attempt_count::text
+  ) AS owns_claim
 FROM public.webhook_deliveries AS d
 WHERE d.id = :deliveryId
 LIMIT 1

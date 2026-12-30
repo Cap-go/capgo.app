@@ -743,6 +743,9 @@ export async function prepareWebhookDeliveryAttempt(
     }
 
     const finalRead = options?.finalRead
+    const messageId = c.req.header('x-capgo-queue-name') === 'webhook_delivery'
+      ? c.req.header('x-capgo-queue-msg-id')
+      : undefined
     const queueExpiry = async (tx: PgQueryClient | PgClient, attempt: number, deadline: string | null) => {
       if (!finalRead)
         return
@@ -771,7 +774,7 @@ export async function prepareWebhookDeliveryAttempt(
     const claim = () => {
       // A completed attempt requires the exact next tag. An expired unfinished
       // lease can still be recovered by redelivery of its original message.
-      const params = { deliveryId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry, forAttempt: options?.forAttempt }
+      const params = { deliveryId, messageId: finalRead ? undefined : messageId, claimLeaseSeconds: WEBHOOK_CLAIM_LEASE_SECONDS, allowLegacyFailedRetry, forAttempt: options?.forAttempt }
       if (!finalRead)
         return incrementWebhookDeliveryAttemptCount.run(pg, params)
 
@@ -795,6 +798,7 @@ export async function prepareWebhookDeliveryAttempt(
       effectiveMaxAttempts,
       forAttempt: options?.forAttempt,
       maxRetryDelaySeconds: WEBHOOK_MAX_RETRY_AFTER_SECONDS,
+      messageId: finalRead ? messageId : undefined,
     })
     let reconciliation = await reconcile()
     if (reconciliation?.is_claimable_now) {
@@ -814,7 +818,8 @@ export async function prepareWebhookDeliveryAttempt(
       }
     }
     if (reconciliation?.in_flight) {
-      await queueExpiry(pg, reconciliation.attempt_count, reconciliation.lease_deadline)
+      if (reconciliation.owns_claim)
+        await queueExpiry(pg, reconciliation.attempt_count, reconciliation.lease_deadline)
       return { kind: 'in_flight' }
     }
     if (reconciliation?.retry_scheduled) {

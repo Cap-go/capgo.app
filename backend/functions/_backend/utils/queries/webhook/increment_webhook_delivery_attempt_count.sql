@@ -30,6 +30,16 @@ WITH claimed AS (
       OR (completed_at IS NULL AND attempt_count > 0 AND :forAttempt::nullable(int4) <= attempt_count)
     )
   RETURNING attempt_count, next_retry_at::text AS lease_deadline
+), owner AS (
+  -- A later read of this message can exhaust its queue budget while the
+  -- holder is still working. A different message must not expire this lease.
+  UPDATE pgmq.q_webhook_delivery AS q
+  SET headers = COALESCE(q.headers, '{}'::jsonb) || jsonb_build_object(
+    'webhook_claim_deadline', claimed.lease_deadline,
+    'webhook_claim_attempt', claimed.attempt_count
+  )
+  FROM claimed
+  WHERE q.msg_id = :messageId::nullable(text)::bigint
 ), restored AS (
   UPDATE public.webhook_deliveries
   SET status = 'pending', completed_at = COALESCE(completed_at, now())

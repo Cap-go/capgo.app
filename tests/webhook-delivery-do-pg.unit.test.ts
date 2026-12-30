@@ -44,6 +44,7 @@ const state = vi.hoisted(() => ({
   onBeforeReconcile: null as (() => void) | null,
   onBeforeRetryClaim: null as (() => void) | null,
   onBeforeRetryFinalize: null as (() => void) | null,
+  claimOwner: undefined as string | undefined,
   claimAttemptCalls: 0,
   finalizeCalls: 0,
   failDelayedQueueSendOnce: false,
@@ -124,6 +125,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       if (!isClaimableStatus || state.currentAttemptCount >= effectiveMax || !isDue || !matchesAttempt(values?.[3], row?.completed_at))
         return Promise.resolve({ rows: [] })
       const claimLeaseSeconds = typeof values?.[0] === 'number' ? values[0] : 30
+      state.claimOwner = values?.[4] as string | undefined
       state.currentAttemptCount += 1
       state.deliveryRow = {
         ...row!,
@@ -204,6 +206,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
           retry_scheduled: retryScheduled,
           attempt_count: state.currentAttemptCount,
           lease_deadline: row.next_retry_at,
+          owns_claim: !!state.claimOwner && state.claimOwner === values?.[4],
           retry_delay_seconds: retryDelaySeconds,
         }],
       })
@@ -513,6 +516,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     state.onBeforeReconcile = null
     state.onBeforeRetryClaim = null
     state.onBeforeRetryFinalize = null
+    state.claimOwner = undefined
     state.claimAttemptCalls = 0
     state.finalizeCalls = 0
     state.failDelayedQueueSendOnce = false
@@ -1562,6 +1566,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
       }
     }
     state.onBeforeRetryClaim = () => {
+      state.claimOwner = '42'
       state.currentAttemptCount = 2
       state.deliveryRow = {
         ...state.deliveryRow!,
@@ -1573,6 +1578,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
 
     const res = await postDelivery({}, {
       'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-msg-id': '42',
       'x-capgo-queue-read-count': String(read),
       'x-capgo-queue-max-reads': '5',
     })
@@ -1620,14 +1626,43 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.openConns.size).toBe(0)
   })
 
+  it('preserves a different message’s remaining reads after a duplicate exhausts its budget', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: 0, next_retry_at: null })
+    const send = (id: string, read: string) => postDelivery({}, {
+      'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-msg-id': id,
+      'x-capgo-queue-read-count': read,
+      'x-capgo-queue-max-reads': '5',
+    })
+    state.failFinalizeError = new Error('interrupted owner')
+    expect((await send('41', '1')).status).toBe(500)
+    expect((await send('42', '5')).status).toBe(500)
+    expect(state.queries.some(q => q.text.includes('pgmq.send('))).toBe(false)
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === WEBHOOK_URL)).toHaveLength(1)
+    state.failFinalizeError = null
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 121_000)
+    try {
+      expect((await send('41', '2')).status).toBe(200)
+      expect(state.deliveryRow.status).toBe('success')
+      expect(fetchMock.mock.calls.filter(([input]) => String(input) === WEBHOOK_URL)).toHaveLength(2)
+    }
+    finally {
+      clock.mockRestore()
+    }
+  })
+
   it('schedules expiry for a live lease observed on the final queue read', async () => {
     const fetchMock = stubOutboundFetch(200, 'ok')
     state.enforceStatefulAttemptClaim = true
+    state.claimOwner = '42'
     state.currentAttemptCount = 3
     const deadline = new Date(Date.now() + 30_000).toISOString()
     state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: 3, completed_at: null, next_retry_at: deadline })
     const response = await postDelivery({}, {
       'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-msg-id': '42',
       'x-capgo-queue-read-count': '5',
       'x-capgo-queue-max-reads': '5',
     })
