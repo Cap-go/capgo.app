@@ -203,7 +203,7 @@ describe('enforcing download URLs', () => {
     const gatedApp = new Hono().get('/', c => c.json(getManifestUrl(c, 789, manifestInput, 'device-5k', grant)))
     const gatedResult = await (await gatedApp.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: baseHref })).json() as Array<{ file_name: string, download_url: string }>
     expect(gatedResult).toHaveLength(4_999)
-    expect(gatedResult[0]!.download_url).toBe(`${baseHref}${manifestInput[0]!.s3_path!.replace(' ', '%20')}?key=789&device_id=device-5k&sg=${grant}`)
+    expect(gatedResult[0]!.download_url).toBe(`${baseHref}${manifestInput[0]!.s3_path!.replaceAll(' ', '%20')}?key=789&device_id=device-5k&sg=${grant}`)
     expect(gatedResult[1]!.download_url).toBe(`${baseHref}${manifestInput[1]!.s3_path!}?key=789&device_id=device-5k&sg=${grant}`)
     expect(gatedResult[4_998]!.file_name).toBe('assets/file-4999.js')
 
