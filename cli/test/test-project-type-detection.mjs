@@ -209,11 +209,11 @@ await test('main file lookup uses the selected package directory', async () => {
   }
 })
 
-await test('findMainFile skips native/build dirs and bounds traversal depth', async () => {
+await test('findMainFile skips native/coverage dirs and bounds traversal depth', async () => {
   const dir = makeProjectDir('find-main-depth-and-excludes')
   try {
-    // Excluded directories that would otherwise be visited before `src/`
-    for (const excluded of ['android', 'ios', 'build', 'Pods', 'www', 'coverage']) {
+    // Excluded directories that cannot hold web entry files
+    for (const excluded of ['android', 'ios', 'Pods', 'coverage']) {
       const excludedDir = join(dir, excluded)
       mkdirSync(join(excludedDir, 'nested', 'deep'), { recursive: true })
       writeFileSync(join(excludedDir, 'index.js'), 'export {}\n')
@@ -233,6 +233,20 @@ await test('findMainFile skips native/build dirs and bounds traversal depth', as
   }
   finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('findMainFile preserves detection of www/index.js and build/index.js', async () => {
+  for (const webDir of ['www', 'build']) {
+    const dir = makeProjectDir(`find-main-${webDir}`)
+    try {
+      mkdirSync(join(dir, webDir), { recursive: true })
+      writeFileSync(join(dir, webDir, 'index.js'), 'console.log("web")\n')
+      assert.equal(await findMainFile(true, dir), join(dir, webDir, 'index.js'))
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
 

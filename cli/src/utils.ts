@@ -10,7 +10,7 @@ import type { Compatibility, CompatibilityDetails, IncompatibilityReason, Native
 import type { Organization } from './types/api'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, platform as osPlatform } from 'node:os'
 import path, { dirname, join, relative, resolve } from 'node:path'
@@ -1513,7 +1513,7 @@ export function findSavedKey(quiet = false, report: (message: string) => void = 
   return key
 }
 
-const FIND_MAIN_FILE_EXCLUDED_DIRS = new Set(['ios', 'android', 'build', 'Pods', 'www', 'coverage'])
+const FIND_MAIN_FILE_EXCLUDED_DIRS = new Set(['ios', 'android', 'Pods', 'coverage'])
 
 interface GetFilesOptions {
   maxDepth?: number
@@ -2555,18 +2555,52 @@ interface NativePluginWalkResult {
   fingerprintFiles: string[]
 }
 
-function hasNativeSourceInDir(dirPath: string): boolean {
-  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
-    const fullPath = join(dirPath, entry.name)
-    if (entry.isDirectory()) {
-      if (hasNativeSourceInDir(fullPath))
-        return true
+function collectPlatformChecksumFiles(
+  platformDir: string,
+  platform: 'ios' | 'android',
+  targetFiles: string[],
+): void {
+  const visitedDirs = new Set<string>()
+
+  const walkPlatform = (currentDir: string, relativeDir: string): void => {
+    try {
+      const canonicalDir = realpathSync(currentDir)
+      if (visitedDirs.has(canonicalDir))
+        return
+      visitedDirs.add(canonicalDir)
     }
-    else if (nativeFileRegex.test(entry.name)) {
-      return true
+    catch {
+      return
+    }
+
+    let entries
+    try {
+      entries = readdirSync(currentDir, { withFileTypes: true })
+    }
+    catch {
+      return
+    }
+
+    for (const entry of entries) {
+      const fullPath = join(currentDir, entry.name)
+      const relativePath = `${relativeDir}/${entry.name}`
+      if (entry.isDirectory()) {
+        walkPlatform(fullPath, relativePath)
+        continue
+      }
+
+      if (nativeFileRegex.test(entry.name))
+        targetFiles.push(fullPath)
+      // Preserve duplicate inclusion of `ios/Package.swift` (both native source
+      // and platform config) for bit-for-bit ios_checksum parity.
+      if (platform === 'ios' && relativePath === 'ios/Package.swift')
+        targetFiles.push(fullPath)
+      else if (platform === 'android' && (relativePath === 'android/build.gradle' || relativePath === 'android/build.gradle.kts'))
+        targetFiles.push(fullPath)
     }
   }
-  return false
+
+  walkPlatform(platformDir, platform)
 }
 
 /**
@@ -2581,9 +2615,13 @@ function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPl
   const iosFiles: string[] = []
   const androidFiles: string[] = []
   const fingerprintFiles: string[] = []
-  const ignoredRootDirs: string[] = []
 
-  const walk = (currentDir: string, relativeDir: string, platformBranch: 'ios' | 'android' | undefined): void => {
+  const walk = (
+    currentDir: string,
+    relativeDir: string,
+    platformBranch: 'ios' | 'android' | undefined,
+    inNestedNodeModules: boolean,
+  ): void => {
     const entries = readdirSync(currentDir, { withFileTypes: true })
     for (const entry of entries) {
       const fullPath = join(currentDir, entry.name)
@@ -2594,61 +2632,58 @@ function inspectNativePluginDirectory(dependencyFolderPath: string, initialHasPl
           hasPluginXml = true
         if (entry.name.endsWith('.podspec') || entry.name === 'Package.swift')
           iosFiles.push(fullPath)
-        if (NATIVE_FINGERPRINT_IGNORED_ROOT_ENTRIES.has(entry.name)) {
-          if (entry.isDirectory()) {
-            ignoredRootDirs.push(fullPath)
-          }
-          else if (!hasNativeFiles && nativeFileRegex.test(entry.name)) {
-            hasNativeFiles = true
-          }
+        if (NATIVE_FINGERPRINT_IGNORED_ROOT_ENTRIES.has(entry.name))
           continue
-        }
       }
 
       if (entry.isDirectory()) {
         const nextBranch = !relativeDir
           ? (entry.name === 'ios' ? 'ios' : entry.name === 'android' ? 'android' : undefined)
           : platformBranch
-        walk(fullPath, relativePath, nextBranch)
+        walk(fullPath, relativePath, nextBranch, inNestedNodeModules || entry.name === 'node_modules')
+        continue
       }
-      else {
-        const isNativeSource = nativeFileRegex.test(entry.name)
-        if (isNativeSource)
-          hasNativeFiles = true
 
-        if (platformBranch === 'ios') {
-          if (isNativeSource)
-            iosFiles.push(fullPath)
-          // Preserve duplicate inclusion of `ios/Package.swift` (both native source
-          // and platform config) for bit-for-bit ios_checksum parity.
-          if (relativePath === 'ios/Package.swift')
-            iosFiles.push(fullPath)
+      // Preserve platform-root symlink traversal for checksums (`readdirSync(join(dep, platform))`
+      // follows a symlinked `ios`/`android` root), while keeping the symlink entry in
+      // `fingerprintFiles` so `calculateNativeFingerprint` matches standalone behavior.
+      if (!relativeDir && (entry.name === 'ios' || entry.name === 'android') && entry.isSymbolicLink()) {
+        try {
+          if (statSync(fullPath).isDirectory())
+            collectPlatformChecksumFiles(fullPath, entry.name, entry.name === 'ios' ? iosFiles : androidFiles)
         }
-        else if (platformBranch === 'android') {
-          if (isNativeSource)
-            androidFiles.push(fullPath)
-          if (relativePath === 'android/build.gradle' || relativePath === 'android/build.gradle.kts')
-            androidFiles.push(fullPath)
+        catch {
+          // Ignore broken or inaccessible platform symlinks
         }
-
-        if (!NATIVE_FINGERPRINT_WEB_FILE_REGEX.test(relativePath))
-          fingerprintFiles.push(relativePath)
+        fingerprintFiles.push(relativePath)
+        continue
       }
-    }
-  }
 
-  walk(dependencyFolderPath, '', undefined)
-
-  // Parity with full recursive scan: if no native source was found outside
-  // ignored root dirs (e.g. nested node_modules), scan them until first match.
-  if (!hasNativeFiles && ignoredRootDirs.length > 0) {
-    for (const ignoredDir of ignoredRootDirs) {
-      if (hasNativeSourceInDir(ignoredDir)) {
+      const isNativeSource = nativeFileRegex.test(entry.name)
+      if (isNativeSource && !inNestedNodeModules)
         hasNativeFiles = true
-        break
+
+      if (platformBranch === 'ios') {
+        if (isNativeSource)
+          iosFiles.push(fullPath)
+        // Preserve duplicate inclusion of `ios/Package.swift` (both native source
+        // and platform config) for bit-for-bit ios_checksum parity.
+        if (relativePath === 'ios/Package.swift')
+          iosFiles.push(fullPath)
       }
+      else if (platformBranch === 'android') {
+        if (isNativeSource)
+          androidFiles.push(fullPath)
+        if (relativePath === 'android/build.gradle' || relativePath === 'android/build.gradle.kts')
+          androidFiles.push(fullPath)
+      }
+
+      if (!NATIVE_FINGERPRINT_WEB_FILE_REGEX.test(relativePath))
+        fingerprintFiles.push(relativePath)
     }
   }
+
+  walk(dependencyFolderPath, '', undefined, false)
 
   return { hasNativeFiles, hasPluginXml, iosFiles, androidFiles, fingerprintFiles }
 }
@@ -2818,18 +2853,24 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
         }
       }
 
+      let hasPluginXml = false
+      let declaresNative = packageDeclaresNativePlugin(parsedPkgJson)
+      if (!declaresNative) {
+        hasPluginXml = existsSync(join(dependencyFolderPath, 'plugin.xml'))
+        declaresNative = hasPluginXml
+      }
+
+      // Skip leftover/empty folders (e.g. stale Gradle build output or nested
+      // node_modules left after hoisting) that contain neither a valid
+      // package.json nor plugin.xml so we keep climbing to the hoisted package.
+      if (!parsedPkgJson && !hasPluginXml)
+        continue
+
       foundDependencyPath = dependencyFolderPath
       if (parsedPkgJson) {
         foundPkgJson = parsedPkgJson
         if (typeof parsedPkgJson.version === 'string' && parsedPkgJson.version)
           actualVersion = parsedPkgJson.version
-      }
-
-      let hasPluginXml = false
-      let declaresNative = packageDeclaresNativePlugin(foundPkgJson)
-      if (!declaresNative) {
-        hasPluginXml = existsSync(join(dependencyFolderPath, 'plugin.xml'))
-        declaresNative = hasPluginXml
       }
 
       if (!declaresNative)

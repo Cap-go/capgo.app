@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { chdir, cwd } from 'node:process'
 import { calculateNativeFingerprint } from '../src/native-fingerprint.ts'
-import { checkCompatibilityCloud, getAllPackagesDependencies, getLocalDependencies } from '../src/utils.ts'
+import { checkCompatibilityCloud, getAllPackagesDependencies, getCompatibilityDetails, getLocalDependencies } from '../src/utils.ts'
 
 const fixtureDir = join(tmpdir(), `capgo-native-dependencies-${process.pid}`)
 const nodeModulesDir = join(fixtureDir, 'node_modules')
@@ -334,4 +334,273 @@ try {
 }
 finally {
   rmSync(parityDir, { recursive: true, force: true })
+}
+
+// Regression tests for review findings:
+// 1. Leftover/empty local node_modules/<plugin> shadowing a hoisted native plugin
+// 2. Nested node_modules containing native files (root & non-root)
+// 3. Symlinked ios / android platform directories (checksums, same-version change detection, broken/cyclic links)
+const regressionDir = join(tmpdir(), `capgo-native-dependencies-regressions-${process.pid}`)
+const regAppDir = join(regressionDir, 'packages', 'app')
+const regRootNm = join(regressionDir, 'node_modules')
+const regAppNm = join(regAppDir, 'node_modules')
+
+try {
+  mkdirSync(regAppNm, { recursive: true })
+  mkdirSync(regRootNm, { recursive: true })
+
+  // 1a. Leftover app/node_modules/leftover-gradle-plugin with only android/build/tmp.txt
+  //     shadowing a real hoisted native plugin in root node_modules
+  writeFiles(join(regAppNm, 'leftover-gradle-plugin'), {
+    'android/build/tmp.txt': 'stale gradle artifact\n',
+  })
+  const hoistedGradlePluginDir = join(regRootNm, 'leftover-gradle-plugin')
+  mkdirSync(hoistedGradlePluginDir, { recursive: true })
+  writeJson(join(hoistedGradlePluginDir, 'package.json'), {
+    name: 'leftover-gradle-plugin',
+    version: '1.0.0',
+    capacitor: { ios: { src: 'ios' }, android: { src: 'android' } },
+  })
+  writeFiles(hoistedGradlePluginDir, {
+    'ios/Sources/LeftoverPlugin.swift': 'final class LeftoverPlugin {}\n',
+    'android/build.gradle': 'dependencies { implementation "androidx.core:core:1.12.0" }\n',
+    'android/src/main/java/LeftoverPlugin.java': 'public class LeftoverPlugin {}\n',
+  })
+
+  // 1b. Leftover app/node_modules/leftover-nm-plugin with only nested node_modules/
+  //     shadowing a real hoisted native plugin in root node_modules
+  writeFiles(join(regAppNm, 'leftover-nm-plugin'), {
+    'node_modules/sub/index.js': 'export {}\n',
+  })
+  const hoistedNmPluginDir = join(regRootNm, 'leftover-nm-plugin')
+  mkdirSync(hoistedNmPluginDir, { recursive: true })
+  writeJson(join(hoistedNmPluginDir, 'package.json'), {
+    name: 'leftover-nm-plugin',
+    version: '2.1.0',
+    capacitor: { ios: { src: 'ios' } },
+  })
+  writeFiles(hoistedNmPluginDir, {
+    'ios/Sources/HoistedPlugin.swift': 'final class HoistedPlugin {}\n',
+  })
+
+  // 2a. Non-native parent declaring capacitor.ios/android with native files only in root node_modules/
+  const nestedRootNmPluginDir = join(regRootNm, 'nested-root-nm-only')
+  mkdirSync(nestedRootNmPluginDir, { recursive: true })
+  writeJson(join(nestedRootNmPluginDir, 'package.json'), {
+    name: 'nested-root-nm-only',
+    version: '1.0.0',
+    capacitor: { ios: { src: 'ios' }, android: { src: 'android' } },
+  })
+  writeFiles(nestedRootNmPluginDir, {
+    'dist/index.js': 'export {}\n',
+    'node_modules/child-native/ios/Child.swift': 'final class Child {}\n',
+  })
+
+  // 2b. Non-native parent declaring capacitor.ios/android with native files only in example/node_modules/
+  const nestedExampleNmPluginDir = join(regRootNm, 'nested-example-nm-only')
+  mkdirSync(nestedExampleNmPluginDir, { recursive: true })
+  writeJson(join(nestedExampleNmPluginDir, 'package.json'), {
+    name: 'nested-example-nm-only',
+    version: '1.0.0',
+    capacitor: { ios: { src: 'ios' }, android: { src: 'android' } },
+  })
+  writeFiles(nestedExampleNmPluginDir, {
+    'dist/index.js': 'export {}\n',
+    'example/node_modules/child-native/ios/Child.swift': 'final class Child {}\n',
+  })
+
+  // 2c. Real native plugin that ALSO contains a vendored non-root node_modules (ios/node_modules/)
+  //     must stay native AND keep non-root node_modules files in fingerprint & checksum parity
+  const vendoredNativePluginDir = join(regRootNm, 'vendored-nested-nm-native')
+  mkdirSync(vendoredNativePluginDir, { recursive: true })
+  writeJson(join(vendoredNativePluginDir, 'package.json'), {
+    name: 'vendored-nested-nm-native',
+    version: '1.2.0',
+    capacitor: { ios: { src: 'ios' } },
+  })
+  writeFiles(vendoredNativePluginDir, {
+    'ios/Sources/OwnPlugin.swift': 'final class OwnPlugin {}\n',
+    'ios/node_modules/vendor/Vendor.swift': 'final class Vendor {}\n',
+  })
+
+  // 3a. Plugin with symlinked ios/ directory + real android/ directory
+  const sharedIosDir = join(regressionDir, 'shared-ios')
+  writeFiles(sharedIosDir, {
+    'Package.swift': '// swift-tools-version:5.9\nlet shared = 1\n',
+    'Sources/LinkedIosPlugin.swift': 'final class LinkedIosPlugin { let v = 1 }\n',
+  })
+  const symlinkIosPluginDir = join(regRootNm, 'symlink-ios-plugin')
+  mkdirSync(symlinkIosPluginDir, { recursive: true })
+  writeJson(join(symlinkIosPluginDir, 'package.json'), {
+    name: 'symlink-ios-plugin',
+    version: '3.0.0',
+    capacitor: { ios: { src: 'ios' }, android: { src: 'android' } },
+  })
+  symlinkSync(sharedIosDir, join(symlinkIosPluginDir, 'ios'), 'dir')
+  writeFiles(symlinkIosPluginDir, {
+    'LinkedIos.podspec': 's.version = package[\'version\']\n',
+    'android/build.gradle': 'dependencies { implementation "androidx.core:core:1.12.0" }\n',
+    'android/src/main/java/LinkedAndroid.java': 'public class LinkedAndroid {}\n',
+  })
+
+  // 3b. Plugin with real ios/ directory + symlinked android/ directory
+  const sharedAndroidDir = join(regressionDir, 'shared-android')
+  writeFiles(sharedAndroidDir, {
+    'build.gradle': 'dependencies { implementation "androidx.core:core:1.13.0" }\n',
+    'build.gradle.kts': 'dependencies { implementation("androidx.core:core:1.13.0") }\n',
+    'src/main/kotlin/LinkedAndroidPlugin.kt': 'class LinkedAndroidPlugin\n',
+  })
+  const symlinkAndroidPluginDir = join(regRootNm, 'symlink-android-plugin')
+  mkdirSync(symlinkAndroidPluginDir, { recursive: true })
+  writeJson(join(symlinkAndroidPluginDir, 'package.json'), {
+    name: 'symlink-android-plugin',
+    version: '3.1.0',
+    capacitor: { ios: { src: 'ios' }, android: { src: 'android' } },
+  })
+  writeFiles(symlinkAndroidPluginDir, {
+    'ios/Sources/RealIosPlugin.swift': 'final class RealIosPlugin {}\n',
+  })
+  symlinkSync(sharedAndroidDir, join(symlinkAndroidPluginDir, 'android'), 'dir')
+
+  // 3c. Plugin with broken symlinked ios/ + self-cyclic symlinked android/ (must not crash or hang)
+  const cyclicSymlinkPluginDir = join(regRootNm, 'cyclic-symlink-plugin')
+  mkdirSync(cyclicSymlinkPluginDir, { recursive: true })
+  writeJson(join(cyclicSymlinkPluginDir, 'package.json'), {
+    name: 'cyclic-symlink-plugin',
+    version: '1.0.0',
+    capacitor: { ios: { src: 'ios' }, android: { src: 'android' } },
+  })
+  writeFiles(cyclicSymlinkPluginDir, {
+    'RootNative.swift': 'final class RootNative {}\n',
+  })
+  symlinkSync(join(regressionDir, 'does-not-exist'), join(cyclicSymlinkPluginDir, 'ios'), 'dir')
+  symlinkSync(cyclicSymlinkPluginDir, join(cyclicSymlinkPluginDir, 'android'), 'dir')
+
+  const regPkgPath = join(regAppDir, 'package.json')
+  writeJson(regPkgPath, {
+    name: 'regression-app',
+    dependencies: {
+      'leftover-gradle-plugin': '^1.0.0',
+      'leftover-nm-plugin': '^2.0.0',
+      'nested-root-nm-only': '^1.0.0',
+      'nested-example-nm-only': '^1.0.0',
+      'vendored-nested-nm-native': '^1.0.0',
+      'symlink-ios-plugin': '^3.0.0',
+      'symlink-android-plugin': '^3.0.0',
+      'cyclic-symlink-plugin': '^1.0.0',
+    },
+  })
+
+  const regDeps = await getLocalDependencies(regPkgPath, undefined)
+  const regByName = new Map(regDeps.map(dep => [dep.name, dep]))
+
+  // 1. Leftover folders must not hide hoisted native plugins
+  for (const [pkgName, pkgDir, expectedVersion] of [
+    ['leftover-gradle-plugin', hoistedGradlePluginDir, '1.0.0'],
+    ['leftover-nm-plugin', hoistedNmPluginDir, '2.1.0'],
+  ]) {
+    const dep = regByName.get(pkgName)
+    const refChecksums = referencePlatformChecksums(pkgDir)
+    const refFingerprint = calculateNativeFingerprint(pkgDir)
+    assert.equal(dep?.version, expectedVersion, `${pkgName} version`)
+    assert.equal(dep?.native, true, `${pkgName} native`)
+    assert.equal(dep?.ios_checksum, refChecksums.ios_checksum, `${pkgName} ios_checksum`)
+    assert.equal(dep?.android_checksum, refChecksums.android_checksum, `${pkgName} android_checksum`)
+    assert.equal(dep?.native_fingerprint, refFingerprint, `${pkgName} native_fingerprint`)
+    assert.match(dep?.native_fingerprint ?? '', /^v1:[0-9a-f]{64}$/, `${pkgName} fingerprint format`)
+  }
+
+  // Verify checkCompatibilityCloud catches version_mismatch on the hoisted plugin
+  const leftoverCompat = await checkCompatibilityCloud(
+    'key',
+    'com.example.app',
+    'prod',
+    regPkgPath,
+    undefined,
+    {},
+    [{ name: 'leftover-gradle-plugin', version: '0.5.0', requested_version: '^0.5.0' }],
+    regDeps,
+  )
+  const leftoverMismatch = leftoverCompat.finalCompatibility.find(item => item.name === 'leftover-gradle-plugin')
+  assert.ok(leftoverMismatch, 'leftover-gradle-plugin must be included in compatibility check')
+  const leftoverDetails = getCompatibilityDetails(leftoverMismatch)
+  assert.equal(leftoverDetails.compatible, false)
+  assert.ok(leftoverDetails.reasons.includes('version_mismatch'))
+
+  // 2. Nested node_modules native files must NOT make a non-native parent native
+  for (const pkgName of ['nested-root-nm-only', 'nested-example-nm-only']) {
+    const dep = regByName.get(pkgName)
+    assert.equal(dep?.native, false, `${pkgName} must not be native`)
+    assert.equal(dep?.ios_checksum, undefined, `${pkgName} ios_checksum`)
+    assert.equal(dep?.android_checksum, undefined, `${pkgName} android_checksum`)
+    assert.equal(dep?.native_fingerprint, undefined, `${pkgName} native_fingerprint`)
+  }
+
+  // Real native plugin with vendored non-root node_modules preserves exact parity
+  const vendoredDep = regByName.get('vendored-nested-nm-native')
+  const vendoredRefChecksums = referencePlatformChecksums(vendoredNativePluginDir)
+  const vendoredRefFingerprint = calculateNativeFingerprint(vendoredNativePluginDir)
+  assert.equal(vendoredDep?.native, true)
+  assert.equal(vendoredDep?.ios_checksum, vendoredRefChecksums.ios_checksum)
+  assert.equal(vendoredDep?.android_checksum, vendoredRefChecksums.android_checksum)
+  assert.equal(vendoredDep?.native_fingerprint, vendoredRefFingerprint)
+
+  // 3. Symlinked ios / android directories preserve platform checksum parity with main
+  for (const [pkgName, pkgDir] of [
+    ['symlink-ios-plugin', symlinkIosPluginDir],
+    ['symlink-android-plugin', symlinkAndroidPluginDir],
+  ]) {
+    const dep = regByName.get(pkgName)
+    const refChecksums = referencePlatformChecksums(pkgDir)
+    const refFingerprint = calculateNativeFingerprint(pkgDir)
+    assert.equal(dep?.native, true, `${pkgName} native`)
+    assert.ok(dep?.ios_checksum, `${pkgName} ios_checksum must be populated`)
+    assert.ok(dep?.android_checksum, `${pkgName} android_checksum must be populated`)
+    assert.equal(dep?.ios_checksum, refChecksums.ios_checksum, `${pkgName} ios_checksum parity`)
+    assert.equal(dep?.android_checksum, refChecksums.android_checksum, `${pkgName} android_checksum parity`)
+    assert.equal(dep?.native_fingerprint, refFingerprint, `${pkgName} native_fingerprint parity`)
+    assert.equal(dep?.native_fingerprint, undefined, `${pkgName} fingerprint falls back to undefined on symlink`)
+  }
+
+  // Same-version change inside symlinked ios target must change ios_checksum and trigger incompatibility
+  const initialSymlinkIos = regByName.get('symlink-ios-plugin')
+  writeFileSync(join(sharedIosDir, 'Sources', 'LinkedIosPlugin.swift'), 'final class LinkedIosPlugin { let v = 2 }\n')
+  const updatedRegDeps = await getLocalDependencies(regPkgPath, undefined)
+  const updatedSymlinkIos = updatedRegDeps.find(dep => dep.name === 'symlink-ios-plugin')
+  assert.notEqual(updatedSymlinkIos?.ios_checksum, initialSymlinkIos?.ios_checksum)
+  assert.equal(updatedSymlinkIos?.ios_checksum, referencePlatformChecksums(symlinkIosPluginDir).ios_checksum)
+
+  const symlinkChangeCompat = await checkCompatibilityCloud(
+    'key',
+    'com.example.app',
+    'prod',
+    regPkgPath,
+    undefined,
+    {},
+    [{
+      name: 'symlink-ios-plugin',
+      version: initialSymlinkIos.version,
+      requested_version: initialSymlinkIos.requested_version,
+      ios_checksum: initialSymlinkIos.ios_checksum,
+      android_checksum: initialSymlinkIos.android_checksum,
+      native_fingerprint: initialSymlinkIos.native_fingerprint,
+    }],
+    updatedRegDeps,
+  )
+  const symlinkMismatch = symlinkChangeCompat.finalCompatibility.find(item => item.name === 'symlink-ios-plugin')
+  assert.ok(symlinkMismatch, 'symlink-ios-plugin must be included in compatibility check')
+  const symlinkDetails = getCompatibilityDetails(symlinkMismatch)
+  assert.equal(symlinkDetails.compatible, false)
+  assert.ok(symlinkDetails.reasons.includes('ios_code_changed'))
+
+  // Broken and self-cyclic platform symlinks complete safely without hanging or throwing
+  const cyclicDep = regByName.get('cyclic-symlink-plugin')
+  assert.equal(cyclicDep?.native, true)
+  assert.equal(cyclicDep?.ios_checksum, undefined)
+  assert.equal(cyclicDep?.native_fingerprint, undefined)
+
+  console.log('leftover folders, nested node_modules, and symlinked platform directory regressions verified')
+}
+finally {
+  rmSync(regressionDir, { recursive: true, force: true })
 }
