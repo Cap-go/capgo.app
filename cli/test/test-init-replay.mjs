@@ -189,12 +189,12 @@ assert.match(
   /&lt;script&gt;alert\(&quot;x&quot; &amp; &#39;y&#39;\)&lt;\/script&gt;/,
   'terminal HTML escapes &, <, >, ", and single quotes',
 )
-assert.doesNotMatch(escapedFrame.html, /<script>/, 'terminal HTML does not contain unescaped script tags')
+assert.equal(escapedFrame.html.toLowerCase().includes('<script>'), false, 'terminal HTML does not contain unescaped script tags')
 const escapedSnapshot = await createTerminalSnapshot(escapedFrame)
 const escapedSvgBase64 = escapedSnapshot.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.src.replace('data:image/svg+xml;base64,', '')
 const escapedSvg = Buffer.from(escapedSvgBase64, 'base64').toString('utf8')
 assert.match(escapedSvg, /&lt;script&gt;alert\(&quot;x&quot; &amp; &#39;y&#39;\)&lt;\/script&gt;/, 'SVG embeds properly escaped HTML')
-assert.doesNotMatch(escapedSvg, /<script>/, 'SVG does not contain unescaped script tags')
+assert.equal(escapedSvg.toLowerCase().includes('<script>'), false, 'SVG does not contain unescaped script tags')
 
 const wrappedFrame = await renderRedactedTerminalFrame(`${'a'.repeat(25)}\n\nnext`, 10, 6)
 const wrappedSpans = [...wrappedFrame.html.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1])
