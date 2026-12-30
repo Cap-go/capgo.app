@@ -47,6 +47,7 @@ const BATCH_LIMIT = 500
 const BUILDER_FETCH_CONCURRENCY = 5
 const BUILDER_FETCH_TIMEOUT_MS = 4_000
 const RECONCILE_DEADLINE_MS = 10_000
+const RECONCILE_ROTATION_INTERVAL_MS = 15 * 60_000
 
 const ORPHAN_BUILD_ERROR = 'Build request was never submitted to builder'
 const MISSING_BUILDER_JOB_ERROR = 'Build job no longer exists in builder'
@@ -204,47 +205,53 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
   const builderBuilds = staleBuilds.filter(b => !!b.builder_job_id)
 
   const appTimeouts = new Map<string, { timeoutSeconds: number, timeoutUpdatedAt: string }>()
-  const appOnboarding = new Map<string, unknown>()
+  let appOnboardingById: Map<string, unknown> | null = null
+  let appsPrefetchOk = true
   const relevantAppIds = [...new Set([
     ...orphanBuilds.map(build => build.app_id),
     ...builderBuilds.map(build => build.app_id),
   ])]
   if (relevantAppIds.length > 0) {
-    let appRows: { app_id: string, build_timeout_seconds: bigint, build_timeout_updated_at: string, onboarding: unknown }[]
     try {
-      appRows = await appsFull.extend(where`${appsFull.$app_id} = ANY(${relevantAppIds})`).run(pg)
+      const appRows = await appsFull.extend(where`${appsFull.$app_id} = ANY(${relevantAppIds})`).run(pg)
+      appOnboardingById = new Map<string, unknown>()
+      for (const app of appRows) {
+        appTimeouts.set(app.app_id, {
+          timeoutSeconds: Number(app.build_timeout_seconds),
+          timeoutUpdatedAt: app.build_timeout_updated_at,
+        })
+        appOnboardingById.set(app.app_id, app.onboarding)
+      }
     }
     catch (appTimeoutError) {
+      appsPrefetchOk = false
       cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to query app build timeouts', error: appTimeoutError instanceof Error ? appTimeoutError.message : String(appTimeoutError) })
-      return c.json(BRES)
-    }
-
-    for (const app of appRows) {
-      appTimeouts.set(app.app_id, {
-        timeoutSeconds: Number(app.build_timeout_seconds),
-        timeoutUpdatedAt: app.build_timeout_updated_at,
-      })
-      appOnboarding.set(app.app_id, app.onboarding)
     }
   }
 
   // Pre-filter against the batch-loaded onboarding snapshot so apps outside
   // active v4 builder onboarding skip the primary `apps FOR UPDATE` transaction.
+  // When the prefetch failed (`appOnboardingById === null`), fall back to calling
+  // `persistBuilderBuildOutcome` unconditionally.
   async function persistBuilderBuildOutcomeIfNeeded(appId: string, platform: 'ios' | 'android', status: string) {
-    const onboarding = appOnboarding.get(appId)
+    if (appOnboardingById === null) {
+      await persistBuilderBuildOutcome(c, { appId, platform, status })
+      return
+    }
+    const onboarding = appOnboardingById.get(appId)
     if (buildBuilderBuildOutcomePatch(onboarding, [{ platform, status }]) === null)
       return
     const persisted = await persistBuilderBuildOutcome(c, { appId, platform, status })
     if (persisted) {
-      const latest = appOnboarding.get(appId)
+      const latest = appOnboardingById.get(appId)
       const appliedPatch = buildBuilderBuildOutcomePatch(latest, [{ platform, status }])
       if (appliedPatch)
-        appOnboarding.set(appId, applyAppOnboardingPatch(latest, appliedPatch))
+        appOnboardingById.set(appId, applyAppOnboardingPatch(latest, appliedPatch))
     }
   }
 
   if (orphanBuilds.length > 0) {
-    // Sort by primary key before batching for deterministic row-lock ordering.
+    // Sort by primary key before batching; the SQL CTE also locks matching rows in PK order.
     const sortedOrphans = [...orphanBuilds].sort((a, b) => a.id.localeCompare(b.id))
     let updatedIds: Set<string> | null = null
     try {
@@ -278,8 +285,12 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
         const key = `${build.app_id}:${build.platform}`
         if (onboardingUpdates.has(key))
           continue
-        if (buildBuilderBuildOutcomePatch(appOnboarding.get(build.app_id), [{ platform: build.platform, status: BUILD_TIMEOUT_STATUS }]) !== null)
+        if (
+          appOnboardingById === null
+          || buildBuilderBuildOutcomePatch(appOnboardingById.get(build.app_id), [{ platform: build.platform, status: BUILD_TIMEOUT_STATUS }]) !== null
+        ) {
           onboardingUpdates.set(key, { appId: build.app_id, platform: build.platform })
+        }
       }
 
       if (onboardingUpdates.size > 0) {
@@ -459,28 +470,42 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
   }
 
   if (builderBuilds.length > 0) {
-    let nextBuilderIndex = 0
-    const workerCount = Math.min(BUILDER_FETCH_CONCURRENCY, builderBuilds.length)
-    await Promise.all(Array.from({ length: workerCount }, async () => {
-      while (nextBuilderIndex < builderBuilds.length && Date.now() < deadlineAt) {
-        const build = builderBuilds[nextBuilderIndex++]!
-        try {
-          await reconcileOneBuilderBuild(build)
-          reconciled++
+    if (!appsPrefetchOk) {
+      deferred = builderBuilds.length
+    }
+    else {
+      // Rotate the starting offset by one worker wave per 15-minute cron tick so
+      // persistently hanging builds at the front of `updated_at ASC` cannot
+      // exhaust the 10s deadline on every tick and starve builds behind them.
+      const rotationOffset = builderBuilds.length > BUILDER_FETCH_CONCURRENCY
+        ? (Math.floor(startTime / RECONCILE_ROTATION_INTERVAL_MS) * BUILDER_FETCH_CONCURRENCY) % builderBuilds.length
+        : 0
+      const orderedBuilderBuilds = rotationOffset > 0
+        ? builderBuilds.slice(rotationOffset).concat(builderBuilds.slice(0, rotationOffset))
+        : builderBuilds
+      let nextBuilderIndex = 0
+      const workerCount = Math.min(BUILDER_FETCH_CONCURRENCY, orderedBuilderBuilds.length)
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextBuilderIndex < orderedBuilderBuilds.length && Date.now() < deadlineAt) {
+          const build = orderedBuilderBuilds[nextBuilderIndex++]!
+          try {
+            await reconcileOneBuilderBuild(build)
+            reconciled++
+          }
+          catch (error) {
+            cloudlogErr({
+              requestId: c.get('requestId'),
+              message: 'Error reconciling build',
+              buildId: build.id,
+              jobId: build.builder_job_id,
+              error: String(error),
+            })
+            errors++
+          }
         }
-        catch (error) {
-          cloudlogErr({
-            requestId: c.get('requestId'),
-            message: 'Error reconciling build',
-            buildId: build.id,
-            jobId: build.builder_job_id,
-            error: String(error),
-          })
-          errors++
-        }
-      }
-    }))
-    deferred = builderBuilds.length - nextBuilderIndex
+      }))
+      deferred = orderedBuilderBuilds.length - nextBuilderIndex
+    }
   }
 
   cloudlog({

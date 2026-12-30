@@ -139,6 +139,11 @@ describe('cron_reconcile_build_status batching, onboarding pre-filter, and bound
     let singleUpdateCount = 0
 
     mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+      if (text.includes('UPDATE public.build_requests') && text.includes('unnest')) {
+        batchUpdates.push({ sql: text, values })
+        const ids = parsePgTextArray(values[0])
+        return { rows: ids.filter(id => !casLostIds.has(id)).map(id => ({ id })) }
+      }
       if (text.includes('FROM public.build_requests'))
         return { rows: orphans }
       if (text.includes('FROM public.apps')) {
@@ -150,11 +155,6 @@ describe('cron_reconcile_build_status batching, onboarding pre-filter, and bound
             ...Array.from({ length: 54 }, (_, i) => makeAppRow(`com.test.non-onboarding-${i + 6}`, {})),
           ],
         }
-      }
-      if (text.includes('UPDATE public.build_requests') && text.includes('unnest')) {
-        batchUpdates.push({ sql: text, values })
-        const ids = parsePgTextArray(values[3])
-        return { rows: ids.filter(id => !casLostIds.has(id)).map(id => ({ id })) }
       }
       if (text.includes('UPDATE public.build_requests')) {
         singleUpdateCount++
@@ -171,8 +171,10 @@ describe('cron_reconcile_build_status batching, onboarding pre-filter, and bound
     expect(appQueryCount).toBe(1)
     expect(singleUpdateCount).toBe(0)
     expect(batchUpdates).toHaveLength(1)
+    expect(batchUpdates[0]!.sql).toContain('ORDER BY id')
+    expect(batchUpdates[0]!.sql).toContain('FOR UPDATE')
 
-    const [status, lastError, updatedAt, rawIds, rawPreviousStatuses] = batchUpdates[0]!.values as [string, string, string, unknown, unknown]
+    const [rawIds, status, lastError, updatedAt, rawPreviousStatuses] = batchUpdates[0]!.values as [unknown, string, string, string, unknown]
     const ids = parsePgTextArray(rawIds)
     const previousStatuses = parsePgTextArray(rawPreviousStatuses)
     expect(status).toBe('failed')
@@ -264,15 +266,15 @@ describe('cron_reconcile_build_status batching, onboarding pre-filter, and bound
 
     let appsQueries = 0
     mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+      if (text.includes('UPDATE public.build_requests') && text.includes('unnest')) {
+        const ids = parsePgTextArray(values[0])
+        return { rows: ids.map(id => ({ id })) }
+      }
       if (text.includes('FROM public.build_requests'))
         return { rows: builds }
       if (text.includes('FROM public.apps')) {
         appsQueries++
         return { rows: [makeAppRow('com.test.active-mixed', activeBuilderOnboarding('pending', 'pending'))] }
-      }
-      if (text.includes('UPDATE public.build_requests') && text.includes('unnest')) {
-        const ids = parsePgTextArray(values[3])
-        return { rows: ids.map(id => ({ id })) }
       }
       if (text.includes('UPDATE public.build_requests'))
         return { rows: [{ id: values[8] }] }
@@ -423,6 +425,8 @@ describe('cron_reconcile_build_status batching, onboarding pre-filter, and bound
 
   it('stops launching new builder fetches after the 10_000ms run deadline so remaining builds defer to the next tick', async () => {
     vi.useFakeTimers()
+    // Pin to a 15-minute boundary divisible by 12 so rotationOffset is 0 for 12 builds.
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
     const builds = Array.from({ length: 12 }, (_, i) =>
       makeBuild({ id: uuid(i + 1), builder_job_id: `job-${i}`, app_id: 'com.test.deadline' }))
 
@@ -476,6 +480,184 @@ describe('cron_reconcile_build_status batching, onboarding pre-filter, and bound
       total: 12,
       reconciled: 5,
       deferred: 7,
+      errors: 0,
+    }))
+  })
+
+  it('rotates builder build start offset across ticks so hanging builds at the front cannot starve builds behind them', async () => {
+    vi.useFakeTimers()
+    const FIFTEEN_MIN_MS = 15 * 60_000
+    // 1_963_600 is divisible by 25, so tick 0 starts at rotationOffset = 0.
+    const tick0Time = 1_963_600 * FIFTEEN_MIN_MS
+    vi.setSystemTime(tick0Time)
+
+    // 15 persistently hanging builds at the front + 10 healthy builds behind them (total 25).
+    const builds = [
+      ...Array.from({ length: 15 }, (_, i) =>
+        makeBuild({ id: uuid(i + 1), builder_job_id: `hang-${i}`, app_id: 'com.test.rotate' })),
+      ...Array.from({ length: 10 }, (_, i) =>
+        makeBuild({ id: uuid(i + 16), builder_job_id: `ok-${i}`, app_id: 'com.test.rotate' })),
+    ]
+
+    const updatedBuildIds: string[] = []
+    mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+      if (text.includes('FROM public.build_requests'))
+        return { rows: builds }
+      if (text.includes('FROM public.apps'))
+        return { rows: [makeAppRow('com.test.rotate', {})] }
+      if (text.includes('UPDATE public.build_requests')) {
+        const id = values[8] as string
+        updatedBuildIds.push(id)
+        return { rows: [{ id }] }
+      }
+      throw new Error(`Unexpected query: ${text}`)
+    })
+
+    const fetchedJobsByTick: string[][] = [[], []]
+    let currentTick = 0
+    let markWave1Started!: () => void
+    let wave1Started = new Promise<void>((resolve) => {
+      markWave1Started = resolve
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const jobId = String(input).split('/').pop()!
+      fetchedJobsByTick[currentTick]!.push(jobId)
+      if (fetchedJobsByTick[currentTick]!.length === 5)
+        markWave1Started()
+      if (jobId.startsWith('hang-')) {
+        const signal = init?.signal as AbortSignal
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted', 'AbortError'))
+          }, { once: true })
+        })
+      }
+      return Promise.resolve(new Response(JSON.stringify({
+        job: { status: 'succeeded', started_at: Date.now() - 60_000, completed_at: Date.now(), error: null },
+        machine: null,
+      }), { status: 200 }))
+    })
+
+    // Tick 0 (offset 0): the 15 leading hanging builds consume 3 x 4s waves and exhaust the 10s deadline.
+    const tick0Promise = runReconcile()
+    await wave1Started
+    await vi.advanceTimersByTimeAsync(4_000)
+    await vi.advanceTimersByTimeAsync(4_000)
+    await vi.advanceTimersByTimeAsync(4_000)
+    const tick0Response = await tick0Promise
+
+    expect(tick0Response.status).toBe(200)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(fetchedJobsByTick[0]!.filter(job => job.startsWith('ok-'))).toEqual([])
+    expect(updatedBuildIds).toEqual([])
+    expect(mocks.cloudlog).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Build status reconciliation completed',
+      total: 25,
+      reconciled: 0,
+      deferred: 10,
+      errors: 15,
+    }))
+
+    // Tick 1 (+15 min, offset 5): starts past the first 5 hanging builds, reaches all 10 healthy builds
+    // behind them at t=8s before the 10s deadline, and reconciles every one of them.
+    currentTick = 1
+    wave1Started = new Promise<void>((resolve) => {
+      markWave1Started = resolve
+    })
+    mocks.cloudlog.mockClear()
+    vi.setSystemTime(tick0Time + FIFTEEN_MIN_MS)
+
+    const tick1Promise = runReconcile()
+    await wave1Started
+    await vi.advanceTimersByTimeAsync(4_000)
+    await vi.advanceTimersByTimeAsync(4_000)
+    await vi.advanceTimersByTimeAsync(4_000)
+    const tick1Response = await tick1Promise
+
+    expect(tick1Response.status).toBe(200)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(new Set(fetchedJobsByTick[1]!.filter(job => job.startsWith('ok-')))).toEqual(
+      new Set(Array.from({ length: 10 }, (_, i) => `ok-${i}`)),
+    )
+    expect(updatedBuildIds).toHaveLength(10)
+    expect(mocks.cloudlog).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Build status reconciliation completed',
+      total: 25,
+      reconciled: 10,
+      deferred: 0,
+      errors: 15,
+    }))
+  })
+
+  it('still completes orphan cleanup and falls back to unconditional onboarding persistence when apps prefetch fails', async () => {
+    const builds = [
+      makeBuild({
+        id: uuid(2),
+        builder_job_id: null,
+        app_id: 'com.test.orphan-a',
+        platform: 'ios',
+        status: 'pending',
+        created_at: new Date(Date.now() - 2 * HOUR).toISOString(),
+      }),
+      makeBuild({
+        id: uuid(1),
+        builder_job_id: null,
+        app_id: 'com.test.orphan-a',
+        platform: 'ios',
+        status: 'uploading',
+        created_at: new Date(Date.now() - 3 * HOUR).toISOString(),
+      }),
+      makeBuild({
+        id: uuid(3),
+        builder_job_id: null,
+        app_id: 'com.test.orphan-b',
+        platform: 'android',
+        status: 'pending',
+        created_at: new Date(Date.now() - 2 * HOUR).toISOString(),
+      }),
+      makeBuild({
+        id: uuid(4),
+        builder_job_id: 'job-builder-1',
+        app_id: 'com.test.builder-c',
+        platform: 'ios',
+        status: 'running',
+      }),
+    ]
+
+    let batchUpdateCount = 0
+    mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+      if (text.includes('UPDATE public.build_requests') && text.includes('unnest')) {
+        batchUpdateCount++
+        const ids = parsePgTextArray(values[0])
+        return { rows: ids.map(id => ({ id })) }
+      }
+      if (text.includes('FROM public.build_requests'))
+        return { rows: builds }
+      if (text.includes('FROM public.apps'))
+        throw new Error('transient apps read failure')
+      throw new Error(`Unexpected query: ${text}`)
+    })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const response = await runReconcile()
+
+    expect(response.status).toBe(200)
+    expect(batchUpdateCount).toBe(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Failed to query app build timeouts',
+      error: 'transient apps read failure',
+    }))
+    // Falls back to calling persistBuilderBuildOutcome unconditionally (deduplicated per app+platform).
+    expect(mocks.checklist).toHaveBeenCalledTimes(2)
+    expect(mocks.checklist).toHaveBeenCalledWith(expect.anything(), { appId: 'com.test.orphan-a', platform: 'ios', status: 'failed' })
+    expect(mocks.checklist).toHaveBeenCalledWith(expect.anything(), { appId: 'com.test.orphan-b', platform: 'android', status: 'failed' })
+    expect(mocks.cloudlog).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Build status reconciliation completed',
+      total: 4,
+      orphaned: 3,
+      reconciled: 0,
+      deferred: 1,
       errors: 0,
     }))
   })
