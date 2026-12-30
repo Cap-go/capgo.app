@@ -1,9 +1,9 @@
-import type { AutoBumpInput, AutoBumpLevel, AutoBumpRelease } from './shared/auto-bump'
+import type { AutoBumpLevel, AutoBumpRelease } from './shared/auto-bump'
 import { isCancel as pIsCancel, log as pLog, select as pSelect, text as pText } from '@clack/prompts'
 import { format, increment, parse } from '@std/semver'
 import { autoBumpLevelToRelease, normalizeAutoBumpInput, normalizeAutoBumpLevel } from './shared/auto-bump'
 
-export type { AutoBumpInput, AutoBumpLevel, AutoBumpRelease }
+export type { AutoBumpLevel, AutoBumpRelease }
 export { autoBumpLevelToRelease, normalizeAutoBumpInput, normalizeAutoBumpLevel }
 
 function fallbackBump(currentVersion: string, release: AutoBumpRelease): string {
