@@ -249,6 +249,40 @@ describe('assistant provisional replies', () => {
     expect(scroll).toHaveBeenCalledTimes(resume ? 2 : 0)
   })
 
+  it.each([
+    ['navigation', true],
+    ['navigation', false],
+    ['tool', true],
+    ['tool', false],
+    ['no preview', true],
+    ['no preview', false],
+  ] as const)('uses the reader position at completion after %s (at bottom: %s)', async (scenario, atBottom) => {
+    const { onPreview, finish } = await startReply()
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    Object.defineProperties(panel, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 1000 },
+    })
+    if (scenario !== 'no preview') {
+      // Start in the opposite position so the last preview measurement is stale.
+      panel.scrollTop = atBottom ? 200 : 600
+      onPreview('Partial reply')
+      await flushUpdates()
+      if (scenario === 'navigation')
+        route.fullPath = '/apps'
+      else
+        onPreview('')
+      await flushUpdates()
+    }
+    expect(panel.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    panel.scrollTop = atBottom ? 600 : 200
+    const scroll = vi.spyOn(panel, 'scrollTo')
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(panel.textContent).toContain('Final')
+    expect(scroll).toHaveBeenCalledTimes(atBottom ? 1 : 0)
+  })
+
   it('reopens at the current bottom and respects scrolling after the last delta', async () => {
     const { onPreview, finish } = await startReply()
     const toggle = element('[data-test="assistant-toggle"]')

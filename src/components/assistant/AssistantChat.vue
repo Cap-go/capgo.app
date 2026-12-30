@@ -342,12 +342,11 @@ async function run(confirm?: { tool: string, arguments: Record<string, unknown> 
   const id = ++turnId
   const context = pageContext.value
   previewTurn = id
-  let followReply = true
   function onPreview(text: string) {
     if (id !== previewTurn)
       return
     // Measure before the bubble grows or disappears. Keep the reader's place if they scrolled up.
-    followReply = atBottom()
+    const followReply = atBottom()
     preview.value = text
     if (text && followReply)
       void scrollToBottom('instant')
@@ -378,8 +377,8 @@ async function run(confirm?: { tool: string, arguments: Record<string, unknown> 
     showTurnError(error)
   }
   finally {
-    if (preview.value)
-      followReply = atBottom()
+    // The reader can scroll after a tool or navigation clears the preview.
+    const followReply = atBottom()
     clearPreview()
     loading.value = false
     if (followReply)
