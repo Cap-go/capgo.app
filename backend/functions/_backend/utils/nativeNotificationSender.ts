@@ -1,20 +1,24 @@
 import type { MessageBatch } from '@cloudflare/workers-types'
+import { Buffer } from 'node:buffer'
 import type {
   NativeNotificationProvider,
   NativeNotificationProviderConfig,
   NativeNotificationQueueMessage,
   NativeNotificationRegistryRow,
+  NotificationQueueBinding,
 } from './nativeNotifications.ts'
 import {
   buildNotificationRegistryLookupQuery,
-  createNotificationDeliveryEventProofFromKey,
-  decryptProviderSecretWithKey,
+  createNotificationDeliveryEventProofSync,
+  decryptNotificationCiphertextSync,
+  deriveNotificationAesKeyBuffer,
+  deriveNotificationHmacKeyBuffer,
+  enqueueNativeNotificationMessages,
   getAllNotificationBuckets,
   getNotificationBucket,
   getNotificationEventIndex,
   getNotificationIndex,
-  importNotificationAesKey,
-  importNotificationHmacKey,
+  sha256HexSync,
 } from './nativeNotifications.ts'
 import { type AnalyticsEngineDatasetLike, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 
@@ -27,10 +31,100 @@ const MAX_NOTIFICATION_SEND_CONCURRENCY = 32
 const DEFAULT_NOTIFICATION_RETRY_DELAY_SECONDS = 30
 const DEFAULT_NOTIFICATION_REGISTRY_DATASET = 'notification_registry'
 
-type NotificationQueueBinding = {
-  send?: (body: NativeNotificationQueueMessage, options?: { delaySeconds?: number }) => Promise<unknown>
+const MAX_ISOLATE_CACHE_ENTRIES = 64
+const FCM_ACCESS_TOKEN_MAX_TTL_MS = 50 * 60 * 1000
+const FCM_ACCESS_TOKEN_SAFETY_MARGIN_SECONDS = 120
+// Apple requires provider tokens to be refreshed at most once every 20m and at least once every 60m.
+const APNS_JWT_TTL_MS = 45 * 60 * 1000
+const PROVIDER_SECRET_CACHE_TTL_MS = 10 * 60 * 1000
+const DERIVED_KEY_CACHE_TTL_MS = 10 * 60 * 1000
+
+interface TimedCacheEntry<T> {
+  value: T
+  expiresAt: number
 }
-type DeliveryTrackedEvent = 'received' | 'opened' | 'background_started' | 'background_finished'
+
+interface CachedAesKey {
+  key: Buffer
+  keyDigest: string
+}
+
+interface FcmAccessTokenResult {
+  token: string
+  fromIsolateCache: boolean
+}
+
+interface CachedFcmTokenEntry {
+  promise: Promise<FcmAccessTokenResult>
+  resolvedToken?: string
+}
+
+interface ApnsJwtResult {
+  jwt: string
+  fromIsolateCache: boolean
+}
+
+interface CachedApnsJwtEntry {
+  promise: Promise<ApnsJwtResult>
+  resolvedJwt?: string
+}
+
+// Isolate-level caches store ONLY resolved values with bounded size + TTL (never cross-request Promises).
+const isolateAesKeyCache = new Map<string, TimedCacheEntry<CachedAesKey>>()
+const isolateHmacKeyCache = new Map<string, TimedCacheEntry<Buffer>>()
+const isolateProviderSecretCache = new Map<string, TimedCacheEntry<unknown>>()
+const isolateFcmTokenCache = new Map<string, TimedCacheEntry<string>>()
+const isolateApnsJwtCache = new Map<string, TimedCacheEntry<string>>()
+
+export function clearNativeNotificationIsolateCaches(): void {
+  isolateAesKeyCache.clear()
+  isolateHmacKeyCache.clear()
+  isolateProviderSecretCache.clear()
+  isolateFcmTokenCache.clear()
+  isolateApnsJwtCache.clear()
+}
+
+function getTimedCacheValue<T>(cache: Map<string, TimedCacheEntry<T>>, key: string, now = Date.now()): T | undefined {
+  const entry = cache.get(key)
+  if (!entry)
+    return undefined
+  if (entry.expiresAt <= now) {
+    cache.delete(key)
+    return undefined
+  }
+  // Refresh insertion order for LRU eviction.
+  cache.delete(key)
+  cache.set(key, entry)
+  return entry.value
+}
+
+function setTimedCacheValue<T>(
+  cache: Map<string, TimedCacheEntry<T>>,
+  key: string,
+  value: T,
+  ttlMs: number,
+  maxEntries = MAX_ISOLATE_CACHE_ENTRIES,
+  now = Date.now(),
+): void {
+  if (ttlMs <= 0) {
+    cache.delete(key)
+    return
+  }
+  cache.delete(key)
+  if (cache.size >= maxEntries) {
+    for (const [entryKey, entry] of cache) {
+      if (entry.expiresAt <= now)
+        cache.delete(entryKey)
+    }
+    while (cache.size >= maxEntries) {
+      const oldestKey = cache.keys().next().value
+      if (oldestKey === undefined)
+        break
+      cache.delete(oldestKey)
+    }
+  }
+  cache.set(key, { value, expiresAt: now + ttlMs })
+}
 
 interface SendOutcome {
   ok: boolean
@@ -41,12 +135,13 @@ interface SendOutcome {
 }
 
 interface SendCredentialCache {
-  aesDecryptKeys: Map<string, Promise<CryptoKey>>
-  hmacSignKeys: Map<string, Promise<CryptoKey>>
-  providerSecrets: Map<string, Promise<unknown>>
-  fcmAccessTokens: Map<string, Promise<string>>
+  aesKeys: Map<string, CachedAesKey>
+  hmacKeys: Map<string, Buffer>
+  providerCredentialKeys: Map<string, string>
+  providerSecrets: Map<string, unknown>
+  fcmAccessTokens: Map<string, CachedFcmTokenEntry>
   fcmTokenRetries: Map<string, number>
-  apnsJwtTokens: Map<string, Promise<string>>
+  apnsJwtTokens: Map<string, CachedApnsJwtEntry>
 }
 
 const MAX_FCM_TOKEN_TRANSIENT_RETRIES = 2
@@ -82,7 +177,6 @@ interface ResolvedDevicePage {
 }
 
 const textEncoder = new TextEncoder()
-const textDecoder = new TextDecoder()
 
 function readEnv(env: NotificationEnv, name: string): string {
   const value = env[name]
@@ -175,37 +269,8 @@ async function runWithConcurrency<T>(
     throw firstError
 }
 
-function getOrLoadCached<T>(
-  cache: Map<string, Promise<T>>,
-  key: string,
-  loader: () => Promise<T>,
-): Promise<T> {
-  const existing = cache.get(key)
-  if (existing)
-    return existing
-  const created = loader()
-  cache.set(key, created)
-  return created
-}
-
 function toBase64Url(bytes: Uint8Array): string {
-  let binary = ''
-  bytes.forEach((byte) => {
-    binary += String.fromCodePoint(byte)
-  })
-  let encoded = btoa(binary).replaceAll('+', '-').replaceAll('/', '_')
-  while (encoded.endsWith('='))
-    encoded = encoded.slice(0, -1)
-  return encoded
-}
-
-function fromBase64Url(value: string): Uint8Array {
-  const padded = value.replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(value.length / 4) * 4, '=')
-  const binary = atob(padded)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++)
-    bytes[i] = binary.codePointAt(i) ?? 0
-  return bytes
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64url')
 }
 
 function pemToArrayBuffer(pem: string): ArrayBuffer {
@@ -213,37 +278,53 @@ function pemToArrayBuffer(pem: string): ArrayBuffer {
     .replace(/-----BEGIN [^-]+-----/g, '')
     .replace(/-----END [^-]+-----/g, '')
     .replace(/\s+/g, '')
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++)
-    bytes[i] = binary.codePointAt(i) ?? 0
-  return bytes.buffer
+  const decoded = Buffer.from(base64, 'base64')
+  return decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset + decoded.byteLength)
 }
 
 function jsonBase64Url(value: Record<string, unknown>): string {
-  return toBase64Url(textEncoder.encode(JSON.stringify(value)))
+  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
 }
 
-function getAesDecryptKey(secret: string, cache: SendCredentialCache): Promise<CryptoKey> {
-  return getOrLoadCached(cache.aesDecryptKeys, secret, () => importNotificationAesKey(secret, ['decrypt']))
+function getAesKey(secret: string, cache: SendCredentialCache): CachedAesKey {
+  const batchCached = cache.aesKeys.get(secret)
+  if (batchCached)
+    return batchCached
+  const isolateCached = getTimedCacheValue(isolateAesKeyCache, secret)
+  if (isolateCached) {
+    cache.aesKeys.set(secret, isolateCached)
+    return isolateCached
+  }
+  const key = deriveNotificationAesKeyBuffer(secret)
+  const created: CachedAesKey = { key, keyDigest: key.toString('hex') }
+  setTimedCacheValue(isolateAesKeyCache, secret, created, DERIVED_KEY_CACHE_TTL_MS)
+  cache.aesKeys.set(secret, created)
+  return created
 }
 
-function getHmacSignKey(env: NotificationEnv, cache: SendCredentialCache): Promise<CryptoKey> {
+function getHmacKey(env: NotificationEnv, cache: SendCredentialCache): Buffer {
   const secret = getNotificationHashSecret(env)
-  return getOrLoadCached(cache.hmacSignKeys, secret, () => importNotificationHmacKey(secret))
+  const batchCached = cache.hmacKeys.get(secret)
+  if (batchCached)
+    return batchCached
+  const isolateCached = getTimedCacheValue(isolateHmacKeyCache, secret)
+  if (isolateCached) {
+    cache.hmacKeys.set(secret, isolateCached)
+    return isolateCached
+  }
+  const key = deriveNotificationHmacKeyBuffer(secret)
+  setTimedCacheValue(isolateHmacKeyCache, secret, key, DERIVED_KEY_CACHE_TTL_MS)
+  cache.hmacKeys.set(secret, key)
+  return key
 }
 
-async function decryptToken(env: NotificationEnv, encryptedToken: string, cache: SendCredentialCache): Promise<string> {
+function decryptToken(env: NotificationEnv, encryptedToken: string, cache: SendCredentialCache): string {
   const secret = readEnv(env, 'NOTIFICATIONS_TOKEN_SECRET') || readEnv(env, 'API_SECRET')
   if (!secret)
     throw new Error('Missing notification token secret')
-  const [version, ivValue, cipherValue] = encryptedToken.split(':')
-  if (version !== 'v1' || !ivValue || !cipherValue)
-    throw new Error('Invalid notification token ciphertext')
-  const key = await getAesDecryptKey(secret, cache)
+  const { key } = getAesKey(secret, cache)
   try {
-    const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(fromBase64Url(ivValue)) }, key, new Uint8Array(fromBase64Url(cipherValue)))
-    return textDecoder.decode(decrypted)
+    return decryptNotificationCiphertextSync(key, encryptedToken)
   }
   catch {
     throw new Error('Invalid notification token ciphertext')
@@ -258,53 +339,89 @@ function getBoolean(value: unknown): boolean {
   return value === true || value === 'true'
 }
 
-function parseSecretValue(env: NotificationEnv, secretRef: string | null | undefined): unknown {
+function providerCredentialCacheKey(
+  env: NotificationEnv,
+  providerConfig: NativeNotificationProviderConfig,
+  cache?: SendCredentialCache,
+): string {
+  if (providerConfig.secretCiphertext)
+    return `ciphertext:${providerConfig.secretCiphertext}`
+  const secretRef = providerConfig.secretRef ?? ''
   if (!secretRef)
-    return null
+    return 'ref:'
+  const batchKey = `ref:${secretRef}`
+  const cached = cache?.providerCredentialKeys.get(batchKey)
+  if (cached)
+    return cached
   const raw = readEnv(env, secretRef)
-  if (!raw)
-    return null
-  try {
-    return JSON.parse(raw)
-  }
-  catch {
-    return raw
-  }
+  const resolved = raw ? `ref:${secretRef}:${sha256HexSync(raw)}` : batchKey
+  cache?.providerCredentialKeys.set(batchKey, resolved)
+  return resolved
 }
 
-function providerCredentialCacheKey(providerConfig: NativeNotificationProviderConfig): string {
-  return providerConfig.secretCiphertext
-    ? `ciphertext:${providerConfig.secretCiphertext}`
-    : `ref:${providerConfig.secretRef ?? ''}`
-}
-
-async function resolveProviderSecretValue(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, cache: SendCredentialCache): Promise<unknown> {
+function resolveProviderSecretValue(
+  env: NotificationEnv,
+  providerConfig: NativeNotificationProviderConfig,
+  cache: SendCredentialCache,
+): unknown {
   if (providerConfig.secretCiphertext) {
     const secretKey = readEnv(env, 'NOTIFICATIONS_TOKEN_SECRET') || readEnv(env, 'API_SECRET')
     if (!secretKey)
       throw new Error('Missing notification token secret')
     const secretCiphertext = providerConfig.secretCiphertext
-    return getOrLoadCached(cache.providerSecrets, `ciphertext:${secretCiphertext}`, async () => {
-      const aesKey = await getAesDecryptKey(secretKey, cache)
-      const plaintext = await decryptProviderSecretWithKey(aesKey, secretCiphertext)
-      try {
-        return JSON.parse(plaintext)
-      }
-      catch {
-        return plaintext
-      }
-    })
+    const { key: aesKey, keyDigest } = getAesKey(secretKey, cache)
+    const cacheKey = `${keyDigest}:ciphertext:${secretCiphertext}`
+    if (cache.providerSecrets.has(cacheKey))
+      return cache.providerSecrets.get(cacheKey)
+    const isolateCached = getTimedCacheValue(isolateProviderSecretCache, cacheKey)
+    if (isolateCached !== undefined) {
+      cache.providerSecrets.set(cacheKey, isolateCached)
+      return isolateCached
+    }
+    const plaintext = decryptNotificationCiphertextSync(aesKey, secretCiphertext)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(plaintext)
+    }
+    catch {
+      parsed = plaintext
+    }
+    setTimedCacheValue(isolateProviderSecretCache, cacheKey, parsed, PROVIDER_SECRET_CACHE_TTL_MS)
+    cache.providerSecrets.set(cacheKey, parsed)
+    return parsed
   }
   if (!providerConfig.secretRef)
     return null
   const secretRef = providerConfig.secretRef
-  return getOrLoadCached(cache.providerSecrets, `ref:${secretRef}`, async () => parseSecretValue(env, secretRef))
+  const batchKey = `ref:${secretRef}`
+  if (cache.providerSecrets.has(batchKey))
+    return cache.providerSecrets.get(batchKey)
+  const raw = readEnv(env, secretRef)
+  if (!raw)
+    return null
+  const isolateKey = providerCredentialCacheKey(env, providerConfig, cache)
+  const isolateCached = getTimedCacheValue(isolateProviderSecretCache, isolateKey)
+  if (isolateCached !== undefined) {
+    cache.providerSecrets.set(batchKey, isolateCached)
+    return isolateCached
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  }
+  catch {
+    parsed = raw
+  }
+  setTimedCacheValue(isolateProviderSecretCache, isolateKey, parsed, PROVIDER_SECRET_CACHE_TTL_MS)
+  cache.providerSecrets.set(batchKey, parsed)
+  return parsed
 }
 
 function createSendCredentialCache(): SendCredentialCache {
   return {
-    aesDecryptKeys: new Map(),
-    hmacSignKeys: new Map(),
+    aesKeys: new Map(),
+    hmacKeys: new Map(),
+    providerCredentialKeys: new Map(),
     providerSecrets: new Map(),
     fcmAccessTokens: new Map(),
     fcmTokenRetries: new Map(),
@@ -441,28 +558,22 @@ function getNotificationHashSecret(env: NotificationEnv): string {
   return secret
 }
 
-async function withDeliveryMetadata(
+function withDeliveryMetadata(
   env: NotificationEnv,
   message: NativeNotificationQueueMessage,
   device: NativeNotificationRegistryRow,
   notificationId: string,
   cache: SendCredentialCache,
-): Promise<NativeNotificationQueueMessage> {
+): NativeNotificationQueueMessage {
   const campaignId = message.campaignId
-  const hmacKey = await getHmacSignKey(env, cache)
-  const deliveryEvents: DeliveryTrackedEvent[] = ['received', 'opened', 'background_started', 'background_finished']
-  const eventProofEntries = await Promise.all(deliveryEvents.map(async event => [
-    event,
-    await createNotificationDeliveryEventProofFromKey(hmacKey, {
-      appId: message.appId,
-      recipientKey: device.recipient_key,
-      deviceKey: device.device_key,
-      campaignId,
-      notificationId,
-      event,
-    }),
-  ] as const))
-  const eventProofs = Object.fromEntries(eventProofEntries) as Record<DeliveryTrackedEvent, string>
+  const hmacKey = getHmacKey(env, cache)
+  const proofBase = {
+    appId: message.appId,
+    recipientKey: device.recipient_key,
+    deviceKey: device.device_key,
+    campaignId,
+    notificationId,
+  }
   return {
     ...message,
     payload: {
@@ -473,10 +584,10 @@ async function withDeliveryMetadata(
         capgoNotificationId: notificationId,
         capgoRecipientKey: device.recipient_key,
         capgoDeviceKey: device.device_key,
-        capgoReceivedEventProof: eventProofs.received,
-        capgoOpenedEventProof: eventProofs.opened,
-        capgoBackgroundStartedEventProof: eventProofs.background_started,
-        capgoBackgroundFinishedEventProof: eventProofs.background_finished,
+        capgoReceivedEventProof: createNotificationDeliveryEventProofSync(hmacKey, { ...proofBase, event: 'received' }),
+        capgoOpenedEventProof: createNotificationDeliveryEventProofSync(hmacKey, { ...proofBase, event: 'opened' }),
+        capgoBackgroundStartedEventProof: createNotificationDeliveryEventProofSync(hmacKey, { ...proofBase, event: 'background_started' }),
+        capgoBackgroundFinishedEventProof: createNotificationDeliveryEventProofSync(hmacKey, { ...proofBase, event: 'background_finished' }),
         ...(Number.isFinite(message.badge) ? { capgoBadge: String(Math.max(0, Math.trunc(message.badge ?? 0))) } : {}),
         ...(Number.isFinite(message.badgeRevision) ? { capgoBadgeRevision: String(Math.max(0, Math.trunc(message.badgeRevision ?? 0))) } : {}),
       },
@@ -515,12 +626,26 @@ async function signEcJwt(header: Record<string, unknown>, claims: Record<string,
   return `${unsigned}.${toBase64Url(new Uint8Array(signature))}`
 }
 
-async function loadFcmAccessToken(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, cache: SendCredentialCache): Promise<string> {
-  const secretValue = await resolveProviderSecretValue(env, providerConfig, cache)
+function computeFcmTokenTtlMs(expiresInSeconds: unknown): number {
+  if (typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds) && expiresInSeconds > 0) {
+    const safeSeconds = expiresInSeconds - FCM_ACCESS_TOKEN_SAFETY_MARGIN_SECONDS
+    if (safeSeconds <= 0)
+      return 0
+    return Math.min(FCM_ACCESS_TOKEN_MAX_TTL_MS, Math.trunc(safeSeconds * 1000))
+  }
+  return FCM_ACCESS_TOKEN_MAX_TTL_MS
+}
+
+async function loadFcmAccessToken(
+  env: NotificationEnv,
+  providerConfig: NativeNotificationProviderConfig,
+  cache: SendCredentialCache,
+): Promise<{ accessToken: string, ttlMs: number, cacheable: boolean }> {
+  const secretValue = resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
   const directAccessToken = getString(secretObject.access_token)
   if (directAccessToken)
-    return directAccessToken
+    return { accessToken: directAccessToken, ttlMs: 0, cacheable: false }
   const privateKey = getString(secretObject.private_key) || getString(secretValue)
   const clientEmail = getString(secretObject.client_email) || getString(providerConfig.config.serviceAccountEmail)
   if (!privateKey || !clientEmail)
@@ -549,30 +674,71 @@ async function loadFcmAccessToken(env: NotificationEnv, providerConfig: NativeNo
   catch {
     throw new FcmTokenExchangeError('Unable to get Android push access token', true)
   }
-  const json = await response.json().catch(() => ({})) as { access_token?: string, error?: string }
+  const json = await response.json().catch(() => ({})) as { access_token?: string, expires_in?: number, error?: string }
   if (!response.ok || !json.access_token) {
     const transient = response.status === 408 || response.status === 429 || response.status >= 500
     throw new FcmTokenExchangeError('Unable to get Android push access token', transient)
   }
-  return json.access_token
+  return {
+    accessToken: json.access_token,
+    ttlMs: computeFcmTokenTtlMs(json.expires_in),
+    cacheable: true,
+  }
 }
 
-async function getFcmAccessToken(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, cache: SendCredentialCache): Promise<string> {
-  const cacheKey = `fcm:${providerCredentialCacheKey(providerConfig)}:${getString(providerConfig.config.serviceAccountEmail)}`
+function getFcmTokenCacheKey(
+  env: NotificationEnv,
+  providerConfig: NativeNotificationProviderConfig,
+  cache: SendCredentialCache,
+): string {
+  return `fcm:${providerCredentialCacheKey(env, providerConfig, cache)}:${getString(providerConfig.config.serviceAccountEmail)}`
+}
+
+async function getFcmAccessToken(
+  env: NotificationEnv,
+  providerConfig: NativeNotificationProviderConfig,
+  cache: SendCredentialCache,
+  cacheKey: string,
+): Promise<FcmAccessTokenResult> {
+  const isolateToken = getTimedCacheValue(isolateFcmTokenCache, cacheKey)
+  if (isolateToken)
+    return { token: isolateToken, fromIsolateCache: true }
+
   const existing = cache.fcmAccessTokens.get(cacheKey)
   if (existing)
-    return existing
-  const tracked = loadFcmAccessToken(env, providerConfig, cache).catch((error) => {
+    return existing.promise
+
+  const entry: CachedFcmTokenEntry = {
+    promise: null as unknown as Promise<FcmAccessTokenResult>,
+  }
+  const tracked = loadFcmAccessToken(env, providerConfig, cache).then(({ accessToken, ttlMs, cacheable }) => {
+    entry.resolvedToken = accessToken
+    if (cacheable && ttlMs > 0)
+      setTimedCacheValue(isolateFcmTokenCache, cacheKey, accessToken, ttlMs)
+    return { token: accessToken, fromIsolateCache: false }
+  }).catch((error) => {
     const isTransient = error instanceof FcmTokenExchangeError && error.transient
     const retries = cache.fcmTokenRetries.get(cacheKey) ?? 0
-    if (isTransient && retries < MAX_FCM_TOKEN_TRANSIENT_RETRIES && cache.fcmAccessTokens.get(cacheKey) === tracked) {
+    if (isTransient && retries < MAX_FCM_TOKEN_TRANSIENT_RETRIES && cache.fcmAccessTokens.get(cacheKey) === entry) {
       cache.fcmTokenRetries.set(cacheKey, retries + 1)
       cache.fcmAccessTokens.delete(cacheKey)
     }
     throw error
   })
-  cache.fcmAccessTokens.set(cacheKey, tracked)
+  entry.promise = tracked
+  cache.fcmAccessTokens.set(cacheKey, entry)
   return tracked
+}
+
+function evictFcmAccessToken(cache: SendCredentialCache, cacheKey: string, failedToken: string): void {
+  if (isolateFcmTokenCache.get(cacheKey)?.value === failedToken)
+    isolateFcmTokenCache.delete(cacheKey)
+  if (cache.fcmAccessTokens.get(cacheKey)?.resolvedToken === failedToken)
+    cache.fcmAccessTokens.delete(cacheKey)
+}
+
+function isFcmInvalidAuthTokenError(responseStatus: number, json: FcmSendError): boolean {
+  return responseStatus === 401 || json.error?.status === 'UNAUTHENTICATED'
 }
 
 function buildFcmBody(token: string, message: NativeNotificationQueueMessage) {
@@ -663,22 +829,42 @@ function isInvalidFcmToken(json: FcmSendError): boolean {
 }
 
 async function sendFcm(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, token: string, message: NativeNotificationQueueMessage, cache: SendCredentialCache): Promise<SendOutcome> {
-  const secretValue = await resolveProviderSecretValue(env, providerConfig, cache)
+  const secretValue = resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
   const projectId = getString(providerConfig.config.projectId) || getString(secretObject.project_id)
   if (!projectId)
     return { ok: false, transient: false, error: 'Missing Android push project id' }
 
-  const accessToken = await getFcmAccessToken(env, providerConfig, cache)
-  const response = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json; charset=UTF-8',
-    },
-    body: JSON.stringify(buildFcmBody(token, message)),
-  })
-  const json = await response.json().catch(() => ({})) as FcmSendError
+  const fcmCacheKey = getFcmTokenCacheKey(env, providerConfig, cache)
+  const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`
+  const body = JSON.stringify(buildFcmBody(token, message))
+  const postFcm = async (accessToken: string) => {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body,
+    })
+    const json = await response.json().catch(() => ({})) as FcmSendError
+    return { response, json }
+  }
+
+  let { token: accessToken, fromIsolateCache } = await getFcmAccessToken(env, providerConfig, cache, fcmCacheKey)
+  let { response, json } = await postFcm(accessToken)
+
+  if (!response.ok && isFcmInvalidAuthTokenError(response.status, json)) {
+    evictFcmAccessToken(cache, fcmCacheKey, accessToken)
+    if (fromIsolateCache) {
+      const refreshed = await getFcmAccessToken(env, providerConfig, cache, fcmCacheKey)
+      accessToken = refreshed.token
+      ;({ response, json } = await postFcm(accessToken))
+      if (!response.ok && isFcmInvalidAuthTokenError(response.status, json))
+        evictFcmAccessToken(cache, fcmCacheKey, accessToken)
+    }
+  }
+
   if (response.ok)
     return { ok: true, transient: false, notificationId: json.name }
 
@@ -692,14 +878,54 @@ async function sendFcm(env: NotificationEnv, providerConfig: NativeNotificationP
   }
 }
 
-async function buildApnsJwt(providerConfig: NativeNotificationProviderConfig, privateKey: string, cache: SendCredentialCache): Promise<string> {
+async function buildApnsJwt(
+  env: NotificationEnv,
+  providerConfig: NativeNotificationProviderConfig,
+  privateKey: string,
+  cache: SendCredentialCache,
+): Promise<{ jwt: string, fromIsolateCache: boolean, cacheKey: string }> {
   const teamId = getString(providerConfig.config.teamId)
   const keyId = getString(providerConfig.config.keyId)
   if (!teamId || !keyId)
     throw new Error('Missing iOS push team id or key id')
-  const cacheKey = `apns:${providerCredentialCacheKey(providerConfig)}:${teamId}:${keyId}`
-  return getOrLoadCached(cache.apnsJwtTokens, cacheKey, () =>
-    signEcJwt({ alg: 'ES256', kid: keyId }, { iss: teamId, iat: Math.floor(Date.now() / 1000) }, privateKey))
+  const cacheKey = `apns:${providerCredentialCacheKey(env, providerConfig, cache)}:${teamId}:${keyId}`
+  const isolateJwt = getTimedCacheValue(isolateApnsJwtCache, cacheKey)
+  if (isolateJwt)
+    return { jwt: isolateJwt, fromIsolateCache: true, cacheKey }
+
+  const existing = cache.apnsJwtTokens.get(cacheKey)
+  if (existing) {
+    const result = await existing.promise
+    return { ...result, cacheKey }
+  }
+
+  const entry: CachedApnsJwtEntry = {
+    promise: null as unknown as Promise<ApnsJwtResult>,
+  }
+  const tracked = signEcJwt(
+    { alg: 'ES256', kid: keyId },
+    { iss: teamId, iat: Math.floor(Date.now() / 1000) },
+    privateKey,
+  ).then((jwt) => {
+    entry.resolvedJwt = jwt
+    setTimedCacheValue(isolateApnsJwtCache, cacheKey, jwt, APNS_JWT_TTL_MS)
+    return { jwt, fromIsolateCache: false }
+  })
+  entry.promise = tracked
+  cache.apnsJwtTokens.set(cacheKey, entry)
+  const result = await tracked
+  return { ...result, cacheKey }
+}
+
+function evictApnsJwt(cache: SendCredentialCache, cacheKey: string, failedJwt: string): void {
+  if (isolateApnsJwtCache.get(cacheKey)?.value === failedJwt)
+    isolateApnsJwtCache.delete(cacheKey)
+  if (cache.apnsJwtTokens.get(cacheKey)?.resolvedJwt === failedJwt)
+    cache.apnsJwtTokens.delete(cacheKey)
+}
+
+function isApnsProviderTokenError(reason: string): boolean {
+  return reason === 'ExpiredProviderToken' || reason === 'InvalidProviderToken'
 }
 
 function buildApnsPayload(message: NativeNotificationQueueMessage) {
@@ -735,7 +961,7 @@ function buildApnsPayload(message: NativeNotificationQueueMessage) {
 }
 
 async function sendApns(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, token: string, message: NativeNotificationQueueMessage, cache: SendCredentialCache): Promise<SendOutcome> {
-  const secretValue = await resolveProviderSecretValue(env, providerConfig, cache)
+  const secretValue = resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
   const privateKey = getString(secretObject.private_key) || getString(secretValue)
   const bundleId = getString(providerConfig.config.bundleId)
@@ -746,24 +972,44 @@ async function sendApns(env: NotificationEnv, providerConfig: NativeNotification
   const host = getBoolean(providerConfig.config.sandbox) || providerConfig.config.environment === 'sandbox'
     ? 'https://api.sandbox.push.apple.com'
     : 'https://api.push.apple.com'
-  const response = await fetch(`${host}/3/device/${encodeURIComponent(token)}`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `bearer ${await buildApnsJwt(providerConfig, privateKey, cache)}`,
-      'Content-Type': 'application/json',
-      'apns-topic': bundleId,
-      'apns-push-type': background ? 'background' : 'alert',
-      'apns-priority': background ? '5' : '10',
-      'apns-collapse-id': buildCollapseId(message),
-    },
-    body: JSON.stringify(buildApnsPayload(message)),
-  })
+  const endpoint = `${host}/3/device/${encodeURIComponent(token)}`
+  const body = JSON.stringify(buildApnsPayload(message))
+  const postApns = async (jwt: string) => {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Authorization': `bearer ${jwt}`,
+        'Content-Type': 'application/json',
+        'apns-topic': bundleId,
+        'apns-push-type': background ? 'background' : 'alert',
+        'apns-priority': background ? '5' : '10',
+        'apns-collapse-id': buildCollapseId(message),
+      },
+      body,
+    })
+    if (response.ok)
+      return { response, reason: '' }
+    const json = await response.json().catch(() => ({})) as { reason?: string }
+    return { response, reason: json.reason ?? 'iOS push rejected notification' }
+  }
+
+  let { jwt, fromIsolateCache, cacheKey } = await buildApnsJwt(env, providerConfig, privateKey, cache)
+  let { response, reason } = await postApns(jwt)
+
+  if (!response.ok && isApnsProviderTokenError(reason)) {
+    evictApnsJwt(cache, cacheKey, jwt)
+    if (fromIsolateCache) {
+      const refreshed = await buildApnsJwt(env, providerConfig, privateKey, cache)
+      jwt = refreshed.jwt
+      ;({ response, reason } = await postApns(jwt))
+      if (!response.ok && isApnsProviderTokenError(reason))
+        evictApnsJwt(cache, cacheKey, jwt)
+    }
+  }
 
   if (response.ok)
     return { ok: true, transient: false, notificationId: response.headers.get('apns-id') ?? undefined }
 
-  const json = await response.json().catch(() => ({})) as { reason?: string }
-  const reason = json.reason ?? 'iOS push rejected notification'
   return {
     ok: false,
     transient: response.status === 429 || response.status >= 500,
@@ -856,10 +1102,8 @@ async function sendToDevice(env: NotificationEnv, message: NativeNotificationQue
   const providerConfig = getProviderConfig(message, device.provider)
   if (!providerConfig)
     return { ok: false, transient: false, error: `Missing configured provider for ${device.provider}` }
-  const [deliveryMessage, token] = await Promise.all([
-    withDeliveryMetadata(env, message, device, notificationId, cache),
-    decryptToken(env, device.encrypted_token, cache),
-  ])
+  const deliveryMessage = withDeliveryMetadata(env, message, device, notificationId, cache)
+  const token = decryptToken(env, device.encrypted_token, cache)
   if (device.provider === 'fcm')
     return sendFcm(env, providerConfig, token, deliveryMessage, cache)
   if (device.provider === 'apns')
@@ -967,16 +1211,20 @@ export async function processNativeNotificationQueueMessage(message: NativeNotif
 }
 
 async function enqueueContinuationWork(queue: NotificationQueueBinding, env: NotificationEnv, message: NativeNotificationQueueMessage, remainingDevices: NativeNotificationRegistryRow[], continuationMessage?: NativeNotificationQueueMessage) {
-  const send = queue.send?.bind(queue)
-  if (!send)
+  if (typeof queue.send !== 'function' && typeof queue.sendBatch !== 'function')
     throw new Error('Notification continuation queue is not configured')
   if (continuationMessage) {
-    await send(continuationMessage)
+    if (typeof queue.send === 'function')
+      await queue.send(continuationMessage)
+    else
+      await queue.sendBatch!([{ body: continuationMessage }])
     return
   }
-  await Promise.all(chunkDeviceRows(remainingDevices, resolveSendBatchSize(env, message)).map(devices =>
-    send({ ...message, devices }),
-  ))
+  const messages = chunkDeviceRows(remainingDevices, resolveSendBatchSize(env, message)).map(devices => ({
+    ...message,
+    devices,
+  }))
+  await enqueueNativeNotificationMessages(queue, messages)
 }
 
 export async function processNativeNotificationQueueBatch(batch: MessageBatch<NativeNotificationQueueMessage>, env: NotificationEnv) {
@@ -996,12 +1244,19 @@ export async function processNativeNotificationQueueBatch(batch: MessageBatch<Na
       }
 
       if (retryDevices.length) {
-        if (!queue?.send)
+        if (!queue || (typeof queue.send !== 'function' && typeof queue.sendBatch !== 'function'))
           throw new Error('Notification retry queue is not configured')
-        await queue.send(
-          { ...queueMessage.body, attempt: retryAttempt(queueMessage.body) + 1, devices: retryDevices, skipQueuedEvents: true },
-          { delaySeconds: retryDelaySeconds(env, queueMessage.body) },
-        )
+        const retryMessage: NativeNotificationQueueMessage = {
+          ...queueMessage.body,
+          attempt: retryAttempt(queueMessage.body) + 1,
+          devices: retryDevices,
+          skipQueuedEvents: true,
+        }
+        const delaySeconds = retryDelaySeconds(env, queueMessage.body)
+        if (typeof queue.send === 'function')
+          await queue.send(retryMessage, { delaySeconds })
+        else
+          await queue.sendBatch!([{ body: retryMessage, delaySeconds }])
       }
       queueMessage.ack()
     }
