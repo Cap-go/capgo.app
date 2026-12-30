@@ -5,14 +5,80 @@ import { BILLING_COUNTRIES } from '../../shared/billing-profile.ts'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { simpleError } from './hono.ts'
 
+const MAX_INTL_CACHE_SIZE = 64
+
+class BoundedFormatterCache<V> {
+  private readonly map = new Map<string, V>()
+  private lastKey: string | undefined
+  private lastValue: V | undefined
+
+  constructor(private readonly maxSize: number) {}
+
+  getOrCreate(key: string, create: () => V): V {
+    if (this.lastKey === key && this.lastValue !== undefined)
+      return this.lastValue
+
+    const existing = this.map.get(key)
+    if (existing !== undefined) {
+      this.map.delete(key)
+      this.map.set(key, existing)
+      this.lastKey = key
+      this.lastValue = existing
+      return existing
+    }
+
+    const created = create()
+    if (this.map.size >= this.maxSize) {
+      const oldestKey = this.map.keys().next().value
+      if (oldestKey !== undefined) {
+        this.map.delete(oldestKey)
+        if (this.lastKey === oldestKey) {
+          this.lastKey = undefined
+          this.lastValue = undefined
+        }
+      }
+    }
+    this.map.set(key, created)
+    this.lastKey = key
+    this.lastValue = created
+    return created
+  }
+}
+
+const currencyFormatters = new BoundedFormatterCache<Intl.NumberFormat>(MAX_INTL_CACHE_SIZE)
+const dateTimeFormatters = new BoundedFormatterCache<Intl.DateTimeFormat>(MAX_INTL_CACHE_SIZE)
+const displayNamesFormatters = new BoundedFormatterCache<Intl.DisplayNames>(MAX_INTL_CACHE_SIZE)
+
+function getCurrencyFormatter(currency: string) {
+  const code = currency.toUpperCase()
+  return currencyFormatters.getOrCreate(
+    code,
+    () => new Intl.NumberFormat('en-US', { style: 'currency', currency: code, currencyDisplay: 'symbol', maximumFractionDigits: 8 }),
+  )
+}
+
+function getDateFormatter(month: 'long' | 'short') {
+  return dateTimeFormatters.getOrCreate(
+    month,
+    () => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month, day: 'numeric' }),
+  )
+}
+
+function getRegionDisplayNames() {
+  return displayNamesFormatters.getOrCreate('en:region', () => new Intl.DisplayNames(['en'], { type: 'region' }))
+}
+
 function date(seconds: number) {
-  return new Date(seconds * 1000).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
+  const value = new Date(seconds * 1000)
+  if (Number.isNaN(value.getTime()))
+    return value.toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
+  return getDateFormatter('long').format(value)
 }
 
 function address(value: Stripe.Address | null | undefined): string[] {
   if (!value)
     return []
-  return [value.line1, value.line2, [value.postal_code, value.city, value.state].filter(Boolean).join(' '), value.country ? new Intl.DisplayNames(['en'], { type: 'region' }).of(value.country) : null].filter((line): line is string => !!line)
+  return [value.line1, value.line2, [value.postal_code, value.city, value.state].filter(Boolean).join(' '), value.country ? getRegionDisplayNames().of(value.country) : null].filter((line): line is string => !!line)
 }
 
 type Money = (amount: number) => string
@@ -103,7 +169,7 @@ function invoiceSeller(invoice: Stripe.Invoice, account: Stripe.Account, taxIds:
 
 function invoiceLine(line: Stripe.InvoiceLineItem, rates: Map<string, Stripe.TaxRate>, money: Money): InvoiceDocument['lines'][number] {
   const period = line.period
-    ? new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' }).formatRange(new Date(line.period.start * 1000), new Date(line.period.end * 1000)).split('–').map(part => part.trim()).join('–')
+    ? getDateFormatter('short').formatRange(new Date(line.period.start * 1000), new Date(line.period.end * 1000)).split('–').map(part => part.trim()).join('–')
     : ''
   return {
     description: line.description ?? 'Subscription',
@@ -124,7 +190,8 @@ function invoiceLine(line: Stripe.InvoiceLineItem, rates: Map<string, Stripe.Tax
 export function buildInvoiceDocument(invoice: Stripe.Invoice, account: Stripe.Account, lines: Stripe.InvoiceLineItem[], taxIds: Stripe.TaxId[], rates: Map<string, Stripe.TaxRate>): InvoiceDocument {
   if (!invoice.number || !invoice.status || invoice.status === 'draft')
     throw simpleError('invoice_not_finalized', 'The invoice is not finalized')
-  const money: Money = amount => new Intl.NumberFormat('en-US', { style: 'currency', currency: invoice.currency.toUpperCase(), currencyDisplay: 'symbol', maximumFractionDigits: 8 }).format(stripeAmountToMajorUnits(amount, invoice.currency))
+  const formatter = getCurrencyFormatter(invoice.currency)
+  const money: Money = amount => formatter.format(stripeAmountToMajorUnits(amount, invoice.currency))
   return {
     number: invoice.number,
     issued: date(invoice.effective_at ?? invoice.status_transitions.finalized_at ?? invoice.created),
@@ -225,6 +292,38 @@ export function applySavedInvoiceDetails(invoice: Stripe.Invoice, customer: Stri
   return { ...invoice, customer_name: savedName || null, customer_address: savedAddress, customer_tax_ids: customerTaxIds }
 }
 
+async function loadDocumentInvoice(ctx: InAppBillingContext, invoice: Stripe.Invoice): Promise<Stripe.Invoice> {
+  const customer = await ctx.stripe.customers.retrieve(ctx.customerId)
+  if (customer.deleted)
+    return invoice
+  const customerTaxIds: InvoiceTaxId[] = []
+  for await (const taxId of ctx.stripe.customers.listTaxIds(ctx.customerId, { limit: 100 })) {
+    if (customerTaxIds.length >= 100)
+      throw simpleError('too_many_billing_tax_ids', 'Contact support to download this invoice')
+    customerTaxIds.push({ type: taxId.type, value: taxId.value })
+  }
+  return applySavedInvoiceDetails(invoice, customer, customerTaxIds)
+}
+
+async function loadInvoiceLinesAndExtraRates(ctx: InAppBillingContext, invoiceId: string, knownRateIds: Set<string>) {
+  const lines: Stripe.InvoiceLineItem[] = []
+  for await (const line of ctx.stripe.invoices.listLineItems(invoiceId, { limit: 100 })) {
+    if (lines.length >= 1000)
+      throw simpleError('invoice_too_large', 'Contact support to download this invoice')
+    lines.push(line)
+  }
+  const extraRateIds = [...new Set(
+    lines
+      .flatMap(line => line.taxes ?? [])
+      .map(tax => tax.tax_rate_details?.tax_rate)
+      .filter((id): id is string => !!id && !knownRateIds.has(id)),
+  )]
+  const extraRates = extraRateIds.length
+    ? await Promise.all(extraRateIds.map(id => ctx.stripe.taxRates.retrieve(id)))
+    : []
+  return { lines, extraRates }
+}
+
 export async function getInvoiceDocument(ctx: InAppBillingContext, invoiceId: unknown): Promise<InvoiceDocument> {
   if (typeof invoiceId !== 'string' || !/^in_[a-zA-Z0-9]+$/.test(invoiceId))
     throw simpleError('invalid_invoice', 'Invalid invoice')
@@ -237,27 +336,18 @@ export async function getInvoiceDocument(ctx: InAppBillingContext, invoiceId: un
     throw simpleError('invoice_not_finalized', 'The invoice is not finalized')
   if (invoice.issuer?.type === 'account' || invoice.on_behalf_of)
     throw simpleError('unsupported_invoice_issuer', 'This invoice has a different issuer')
-  const customer = await ctx.stripe.customers.retrieve(ctx.customerId)
-  let documentInvoice: Stripe.Invoice = invoice
-  if (!customer.deleted) {
-    const customerTaxIds: InvoiceTaxId[] = []
-    for await (const taxId of ctx.stripe.customers.listTaxIds(ctx.customerId, { limit: 100 })) {
-      if (customerTaxIds.length >= 100)
-        throw simpleError('too_many_billing_tax_ids', 'Contact support to download this invoice')
-      customerTaxIds.push({ type: taxId.type, value: taxId.value })
-    }
-    documentInvoice = applySavedInvoiceDetails(invoice, customer, customerTaxIds)
-  }
-  const lines: Stripe.InvoiceLineItem[] = []
-  for await (const line of ctx.stripe.invoices.listLineItems(invoiceId, { limit: 100 })) {
-    if (lines.length >= 1000)
-      throw simpleError('invoice_too_large', 'Contact support to download this invoice')
-    lines.push(line)
-  }
-  const [account, taxIds, rates] = await Promise.all([
+  const invoiceTaxRateIds = new Set(
+    (invoice.total_taxes ?? [])
+      .map(tax => tax.tax_rate_details?.tax_rate)
+      .filter((id): id is string => !!id),
+  )
+  const [documentInvoice, { lines, extraRates }, account, taxIds, invoiceRates] = await Promise.all([
+    loadDocumentInvoice(ctx, invoice),
+    loadInvoiceLinesAndExtraRates(ctx, invoiceId, invoiceTaxRateIds),
     ctx.stripe.accounts.retrieve(null),
     Promise.all((invoice.account_tax_ids ?? []).map(tax => typeof tax === 'string' ? ctx.stripe.taxIds.retrieve(tax) : tax)),
-    Promise.all([...new Set([...(invoice.total_taxes ?? []), ...lines.flatMap(line => line.taxes ?? [])].map(tax => tax.tax_rate_details?.tax_rate).filter((id): id is string => !!id))].map(id => ctx.stripe.taxRates.retrieve(id))),
+    Promise.all([...invoiceTaxRateIds].map(id => ctx.stripe.taxRates.retrieve(id))),
   ])
+  const rates = [...invoiceRates, ...extraRates]
   return buildInvoiceDocument(documentInvoice, account, lines, taxIds.filter((tax): tax is Stripe.TaxId => !tax.deleted), new Map(rates.map(rate => [rate.id, rate])))
 }
