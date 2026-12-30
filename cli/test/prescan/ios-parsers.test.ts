@@ -30,8 +30,14 @@ import {
   hasMarketingIcon,
   readContentsJson,
 } from '../../src/build/prescan/ios-appicon'
+import { writeFileSync } from 'node:fs'
 import { Buffer } from 'node:buffer'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { findSignableTargets } from '../../src/build/pbxproj-parser'
+import { runPrescan } from '../../src/build/prescan/engine'
+import { ALL_CHECKS } from '../../src/build/prescan/registry'
+import type { ScanContext } from '../../src/build/prescan/types'
 import { makeProfileXml, makeProject } from './helpers'
 
 // Self-contained inline fixtures mirroring the real Capacitor-8 SPM tutorial
@@ -777,5 +783,318 @@ describe('ios-appicon: grounding against the real AppIcon.appiconset', () => {
   it('resolves the real appicon dir from the pbxproj AppIcon name', () => {
     const pbx = REAL_SHAPED_PBX
     expect(appIconSetDir(REAL_PROJECT_DIR, pbx)).toBe(join(REAL_PROJECT_DIR, 'ios', 'App', 'App', 'Assets.xcassets', 'AppIcon.appiconset'))
+  })
+})
+
+function buildLargePbxproj(fileCount: number, opts: { stripSectionComments?: boolean, deploymentTarget?: string, bitcode?: 'YES' | 'NO' } = {}): string {
+  const buildFiles: string[] = []
+  const fileRefs: string[] = []
+  for (let i = 0; i < fileCount; i++) {
+    const bf = `BF${i.toString(16).toUpperCase().padStart(22, '0')}`
+    const fr = `FR${i.toString(16).toUpperCase().padStart(22, '0')}`
+    const name = `View${i}.swift`
+    buildFiles.push(`\t\t${bf} /* ${name} in Sources */ = {isa = PBXBuildFile; fileRef = ${fr} /* ${name} */; };`)
+    fileRefs.push(`\t\t${fr} /* ${name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${name}; sourceTree = "<group>"; };`)
+  }
+  const dt = opts.deploymentTarget ?? '15.0'
+  const bitcode = opts.bitcode ?? 'NO'
+  let content = `// !$*UTF8*$!
+{
+\tobjects = {
+/* Begin PBXBuildFile section */
+${buildFiles.join('\n')}
+/* End PBXBuildFile section */
+/* Begin PBXFileReference section */
+${fileRefs.join('\n')}
+/* End PBXFileReference section */
+/* Begin PBXNativeTarget section */
+\t\tAAA1 /* App */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = LIST_APP /* Build configuration list for PBXNativeTarget "App" */;
+\t\t\tname = App;
+\t\t\tproductType = "com.apple.product-type.application";
+\t\t};
+\t\tBBB1 /* ShareExt */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = LIST_EXT /* Build configuration list for PBXNativeTarget "ShareExt" */;
+\t\t\tname = ShareExt;
+\t\t\tproductType = "com.apple.product-type.app-extension";
+\t\t};
+\t\tCCC1 /* WatchApp */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = LIST_WATCH /* Build configuration list for PBXNativeTarget "WatchApp" */;
+\t\t\tname = WatchApp;
+\t\t\tproductType = "com.apple.product-type.application.watchapp2";
+\t\t};
+\t\tDDD1 /* Pods_App */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = LIST_PODS /* Build configuration list for PBXNativeTarget "Pods_App" */;
+\t\t\tname = Pods_App;
+\t\t\tproductType = "com.apple.product-type.framework";
+\t\t};
+/* End PBXNativeTarget section */
+/* Begin PBXProject section */
+\t\tPROJ /* Project object */ = {
+\t\t\tisa = PBXProject;
+\t\t\tattributes = {
+\t\t\t\tTargetAttributes = {
+\t\t\t\t\tAAA1 = { ProvisioningStyle = Automatic; };
+\t\t\t\t};
+\t\t\t};
+\t\t\tbuildConfigurationList = LIST_PROJ /* Build configuration list for PBXProject "App" */;
+\t\t};
+/* End PBXProject section */
+/* Begin XCBuildConfiguration section */
+\t\tCFG_PROJ_DEBUG /* Debug */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = ${dt};
+\t\t\t};
+\t\t\tname = Debug;
+\t\t};
+\t\tCFG_PROJ_RELEASE /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = ${dt};
+\t\t\t};
+\t\t\tname = Release;
+\t\t};
+\t\tCFG_APP_DEBUG /* Debug */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tDEVELOPMENT_TEAM = TEAM123456;
+\t\t\t\tENABLE_BITCODE = ${bitcode};
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = ${dt};
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.example.large;
+\t\t\t\tSWIFT_VERSION = 5.0;
+\t\t\t};
+\t\t\tname = Debug;
+\t\t};
+\t\tCFG_APP_STAGING /* Staging */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tDEVELOPMENT_TEAM = TEAM123456;
+\t\t\t\tENABLE_BITCODE = ${bitcode};
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = ${dt};
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.example.large;
+\t\t\t\tSWIFT_VERSION = 5.0;
+\t\t\t};
+\t\t\tname = Staging;
+\t\t};
+\t\tCFG_APP_RELEASE /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tDEVELOPMENT_TEAM = TEAM123456;
+\t\t\t\tENABLE_BITCODE = ${bitcode};
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = ${dt};
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.example.large;
+\t\t\t\tSWIFT_VERSION = 5.0;
+\t\t\t};
+\t\t\tname = Release;
+\t\t};
+\t\tCFG_EXT_RELEASE /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tDEVELOPMENT_TEAM = TEAM123456;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.example.large.share;
+\t\t\t};
+\t\t\tname = Release;
+\t\t};
+\t\tCFG_WATCH_RELEASE /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tDEVELOPMENT_TEAM = TEAM123456;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.example.large.watch;
+\t\t\t};
+\t\t\tname = Release;
+\t\t};
+/* End XCBuildConfiguration section */
+/* Begin XCConfigurationList section */
+\t\tLIST_PROJ /* Build configuration list for PBXProject "App" */ = {
+\t\t\tisa = XCConfigurationList;
+\t\t\tbuildConfigurations = (
+\t\t\t\tCFG_PROJ_DEBUG /* Debug */,
+\t\t\t\tCFG_PROJ_RELEASE /* Release */,
+\t\t\t);
+\t\t};
+\t\tLIST_APP /* Build configuration list for PBXNativeTarget "App" */ = {
+\t\t\tisa = XCConfigurationList;
+\t\t\tbuildConfigurations = (
+\t\t\t\tCFG_APP_DEBUG /* Debug */,
+\t\t\t\tCFG_APP_STAGING /* Staging (Beta) */,
+\t\t\t\tCFG_APP_RELEASE /* Release */,
+\t\t\t);
+\t\t};
+\t\tLIST_EXT /* Build configuration list for PBXNativeTarget "ShareExt" */ = {
+\t\t\tisa = XCConfigurationList;
+\t\t\tbuildConfigurations = (
+\t\t\t\tCFG_EXT_RELEASE /* Release */,
+\t\t\t);
+\t\t};
+\t\tLIST_WATCH /* Build configuration list for PBXNativeTarget "WatchApp" */ = {
+\t\t\tisa = XCConfigurationList;
+\t\t\tbuildConfigurations = (
+\t\t\t\tCFG_WATCH_RELEASE /* Release */,
+\t\t\t);
+\t\t};
+/* End XCConfigurationList section */
+\t};
+}
+`
+  if (opts.stripSectionComments)
+    content = content.replace(/\/\* (?:Begin|End) [^*]+ section \*\/\n?/g, '')
+  return content
+}
+
+describe('ios-pbxsettings & pbxproj-parser: edge cases, parity, cache invalidation, and scale', () => {
+  it('produces identical results with and without section comment markers across multiple targets and configs', () => {
+    const withMarkers = buildLargePbxproj(200)
+    const withoutMarkers = buildLargePbxproj(200, { stripSectionComments: true })
+
+    expect(findSignableTargets(withoutMarkers)).toEqual(findSignableTargets(withMarkers))
+    expect(readBuildConfigs(withoutMarkers)).toEqual(readBuildConfigs(withMarkers))
+    expect(readTargetConfigs(withoutMarkers)).toEqual(readTargetConfigs(withMarkers))
+    expect(readMinimumIosDeploymentTarget(withoutMarkers)).toBe(readMinimumIosDeploymentTarget(withMarkers))
+    expect(readBuildSetting(withoutMarkers, 'PRODUCT_BUNDLE_IDENTIFIER')).toBe('com.example.large')
+
+    // Multi-target + Staging config with parentheses in inline comment
+    const targets = readTargetConfigs(withMarkers)
+    expect(targets.map(t => t.target.name)).toEqual(['App', 'ShareExt', 'WatchApp'])
+    expect(targets[0].configs.map(c => c.name)).toEqual(['Debug', 'Staging', 'Release'])
+  })
+
+  it('handles quoted braces, escaped quotes, and nested dicts inside buildSettings without losing config name', () => {
+    const pbx = `// !$*UTF8*$!
+{
+\tobjects = {
+\t\tCFG1 /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {
+\t\t\t\tINFOPLIST_FILE = "\${SRCROOT}/App/Info.plist";
+\t\t\t\tCUSTOM_JSON = "{\\"key\\": \\"val}\\"}";
+\t\t\t\tNESTED_DICT = {
+\t\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 10.0;
+\t\t\t\t};
+\t\t\t\tOTHER_LDFLAGS = (
+\t\t\t\t\t"$(inherited)",
+\t\t\t\t\t"-ObjC",
+\t\t\t\t);
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 16.0;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.example.quoted;
+\t\t\t};
+\t\t\tname = Release;
+\t\t};
+\t};
+}`
+    const configs = readBuildConfigs(pbx)
+    expect(configs.length).toBe(1)
+    expect(configs[0].name).toBe('Release')
+    expect(configs[0].settings.INFOPLIST_FILE).toBe('${SRCROOT}/App/Info.plist')
+    expect(configs[0].settings.IPHONEOS_DEPLOYMENT_TARGET).toBe('16.0')
+    expect(configs[0].settings.PRODUCT_BUNDLE_IDENTIFIER).toBe('com.example.quoted')
+    expect(configs[0].settings.OTHER_LDFLAGS).toBeUndefined()
+    expect(configs[0].settings.NESTED_DICT).toBeUndefined()
+  })
+
+  it('degrades gracefully on malformed, truncated, and unbalanced pbxproj inputs', () => {
+    const cases = [
+      '',
+      'not a pbxproj at all',
+      '/* Begin XCBuildConfiguration section */\n\t\tBROKEN /* Release */ = { isa = XCBuildConfiguration; buildSettings = { FOO = "unterminated',
+      '/* Begin PBXNativeTarget section */\n\t\tAAA1 /* App */ = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; buildConfigurationList = MISSING;',
+    ]
+    for (const input of cases) {
+      expect(() => findSignableTargets(input)).not.toThrow()
+      expect(() => readBuildConfigs(input)).not.toThrow()
+      expect(() => readTargetConfigs(input)).not.toThrow()
+      expect(() => readMinimumIosDeploymentTarget(input)).not.toThrow()
+      expect(() => readBuildSetting(input, 'PRODUCT_BUNDLE_IDENTIFIER')).not.toThrow()
+    }
+  })
+
+  it('returns defensive clones so caller mutation cannot poison the parsed cache', () => {
+    const pbx = FIXTURE_PBX
+    const firstTargets = findSignableTargets(pbx)
+    firstTargets[0].bundleId = 'mutated.id'
+    firstTargets.push({ name: 'Injected', bundleId: 'x', productType: 'y' })
+    expect(findSignableTargets(pbx).length).toBe(1)
+    expect(findSignableTargets(pbx)[0].bundleId).toBe('com.demo.app')
+
+    const firstConfigs = readBuildConfigs(pbx)
+    firstConfigs[0].settings.IPHONEOS_DEPLOYMENT_TARGET = '99.0'
+    expect(readBuildConfigs(pbx)[0].settings.IPHONEOS_DEPLOYMENT_TARGET).toBe('15.0')
+  })
+
+  it('invalidates scan cache when project.pbxproj is modified between runPrescan calls on the same ctx', async () => {
+    const initialPbx = buildLargePbxproj(100, { deploymentTarget: '15.0', bitcode: 'NO' })
+    // Same byte-length deploymentTarget (15.0 -> 12.0) and bitcode toggle (NO -> YES)
+    const modifiedPbx = buildLargePbxproj(100, { deploymentTarget: '12.0', bitcode: 'YES' })
+    const dir = makeProject({
+      'package.json': JSON.stringify({ dependencies: { '@capacitor/core': '^8.0.0', '@capacitor/ios': '^8.0.0' } }),
+      'ios/App/App.xcodeproj/project.pbxproj': initialPbx,
+    })
+    const ctx: ScanContext = {
+      appId: 'com.example.large',
+      nativeAppId: 'com.example.large',
+      platform: 'ios',
+      hostPlatform: process.platform,
+      projectDir: dir,
+      distributionMode: 'ad_hoc',
+    }
+
+    const report1 = await runPrescan(ctx, ALL_CHECKS)
+    expect(report1.findings.some(f => f.id === 'ios/xcode-enable-bitcode-leftover')).toBe(false)
+    expect(report1.findings.some(f => f.id === 'ios/xcode-deployment-target-capacitor')).toBe(false)
+
+    // Modify pbxproj on disk and re-run with the exact same ScanContext instance
+    writeFileSync(join(dir, 'ios/App/App.xcodeproj/project.pbxproj'), modifiedPbx, 'utf8')
+    const report2 = await runPrescan(ctx, ALL_CHECKS)
+    expect(report2.findings.some(f => f.id === 'ios/xcode-enable-bitcode-leftover')).toBe(true)
+    expect(report2.findings.some(f => f.id === 'ios/xcode-deployment-target-capacitor')).toBe(true)
+  })
+
+  it('parses a 3 MB pbxproj (with and without section markers) in well under 1 second', async () => {
+    const largeWithMarkers = buildLargePbxproj(10_000)
+    const largeNoMarkers = buildLargePbxproj(10_000, { stripSectionComments: true })
+    expect(Buffer.byteLength(largeWithMarkers, 'utf8')).toBeGreaterThan(2_000_000)
+
+    const t0 = performance.now()
+    expect(findSignableTargets(largeWithMarkers).length).toBe(3)
+    expect(readBuildConfigs(largeWithMarkers).length).toBe(7)
+    expect(readTargetConfigs(largeWithMarkers).length).toBe(3)
+    expect(readMinimumIosDeploymentTarget(largeWithMarkers)).toBe(15)
+    const withMarkersMs = performance.now() - t0
+
+    const t1 = performance.now()
+    expect(findSignableTargets(largeNoMarkers).length).toBe(3)
+    expect(readBuildConfigs(largeNoMarkers).length).toBe(7)
+    expect(readTargetConfigs(largeNoMarkers).length).toBe(3)
+    expect(readMinimumIosDeploymentTarget(largeNoMarkers)).toBe(15)
+    const noMarkersMs = performance.now() - t1
+
+    expect(withMarkersMs).toBeLessThan(1000)
+    expect(noMarkersMs).toBeLessThan(1000)
+
+    const dir = makeProject({
+      'package.json': JSON.stringify({ dependencies: { '@capacitor/core': '^8.0.0', '@capacitor/ios': '^8.0.0' } }),
+      'ios/App/App.xcodeproj/project.pbxproj': largeWithMarkers,
+    })
+    const t2 = performance.now()
+    const report = await runPrescan({
+      appId: 'com.example.large',
+      nativeAppId: 'com.example.large',
+      platform: 'ios',
+      hostPlatform: process.platform,
+      projectDir: dir,
+      distributionMode: 'ad_hoc',
+    }, ALL_CHECKS)
+    const prescanMs = performance.now() - t2
+    expect(report.checksRun).toBeGreaterThan(0)
+    expect(prescanMs).toBeLessThan(2000)
   })
 })

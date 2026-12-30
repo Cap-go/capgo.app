@@ -364,4 +364,44 @@ t('writeReleaseBundleId returns changed:0 when no project exists', () => {
   }
 })
 
+t('findSignableTargets handles quoted/nested braces in buildSettings and parenthesized config comments', () => {
+  const tricky = `// !$*UTF8*$!
+{
+  objects = {
+    AA01 /* App */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL01;
+      name = App;
+      productType = "com.apple.product-type.application";
+    };
+    LL01 /* Build configuration list for PBXNativeTarget "App" */ = {
+      isa = XCConfigurationList;
+      buildConfigurations = (
+        CC01 /* Debug (Dev) */,
+        CC02 /* Release (Prod) */,
+      );
+    };
+    CC01 /* Debug (Dev) */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        OTHER_LDFLAGS = "\${SRCROOT}/foo } bar";
+        PRODUCT_BUNDLE_IDENTIFIER = "com.example.debug";
+      };
+      name = Debug;
+    };
+    CC02 /* Release (Prod) */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CUSTOM_JSON = "{\\"a\\": 1}";
+        PRODUCT_BUNDLE_IDENTIFIER = "com.example.release";
+      };
+      name = Release;
+    };
+  };
+}`
+  const targets = findSignableTargets(tricky)
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0].bundleId, 'com.example.release')
+})
+
 process.stdout.write('OK\n')
