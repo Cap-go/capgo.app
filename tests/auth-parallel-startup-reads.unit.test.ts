@@ -1,0 +1,323 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeJwt, memoryStorage } from './console-auth-fixtures'
+
+// On a full page load the guard sends its reads next to the /user check of the stored token,
+// and applies nothing until that check confirms the token. The auth client, the console client
+// and the stores are the real ones: only the network and the side-effect services are fakes.
+
+const setUser = vi.fn()
+const sendEvent = vi.fn(async () => null)
+const setWebsitePaidUserCookie = vi.fn()
+
+vi.mock('~/services/loader', () => ({ hideLoader: vi.fn(async () => {}) }))
+vi.mock('~/services/posthog', () => ({ setUser, reset: vi.fn() }))
+vi.mock('~/services/tracking', () => ({ sendEvent }))
+vi.mock('~/services/affonso', () => ({ sendAffonsoSignup: vi.fn(async () => {}) }))
+vi.mock('~/services/signupAttribution', () => ({ applySignupAttributionToPostHog: vi.fn() }))
+vi.mock('~/services/websiteAuthCookie', () => ({
+  clearWebsitePaidUserCookie: vi.fn(),
+  setWebsitePaidUserCookie,
+  syncWebsitePaidUserCookieFromOrganizations: vi.fn(),
+}))
+
+const SESSION_KEY = 'capgo.console.auth'
+const EARLY_READS = ['get_orgs_v7', 'is_account_disabled', 'is_platform_admin', 'plans', 'users']
+const DASHBOARD = { path: '/dashboard', fullPath: '/dashboard', meta: { middleware: 'auth' }, query: {} }
+const LOGIN = { path: '/login', query: { to: '/dashboard' } }
+
+function storedSession(id = 'user-1', { expiresIn = 3600, user = {} }: { expiresIn?: number, user?: Record<string, unknown> } = {}) {
+  return {
+    access_token: fakeJwt({ sub: id }, expiresIn),
+    refresh_token: `refresh-${id}`,
+    token_type: 'bearer',
+    expires_in: expiresIn,
+    expires_at: Math.floor(Date.now() / 1000) + expiresIn,
+    user: {
+      id,
+      email: `${id}@example.com`,
+      email_confirmed_at: '2026-01-01T00:00:00.000Z',
+      created_at: '2026-01-01T00:00:00.000Z',
+      app_metadata: { provider: 'email', providers: ['email'] },
+      user_metadata: {},
+      factors: [],
+      ...user,
+    },
+  }
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+const row = (data: unknown) => () => json({ data, error: null, count: null, status: 200 })
+const refused = () => json({ error_code: 'bad_jwt', msg: 'invalid JWT' }, 401)
+
+type Answer = () => Response | Promise<Response>
+let answers: Record<string, Answer>
+let requests: { name: string, token: string | null }[]
+let storage: Storage
+
+/** Answers `name` only when released, to choose the order the network answers in. */
+function hold(name: string) {
+  const answer = answers[name]!
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  answers[name] = async () => {
+    await gate
+    return answer()
+  }
+  return () => release()
+}
+
+function sent(...names: string[]) {
+  return requests.map(request => request.name).filter(name => names.length === 0 || names.includes(name)).sort()
+}
+
+function settle() {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, 5)
+  })
+}
+
+async function load(session: ReturnType<typeof storedSession> | null) {
+  if (session)
+    storage.setItem(SESSION_KEY, JSON.stringify(session))
+  const { createPinia, setActivePinia } = await import('pinia')
+  setActivePinia(createPinia())
+  const router = { beforeEach: vi.fn() }
+  const { install } = await import('../src/modules/auth.ts')
+  const { useMainStore } = await import('../src/stores/main.ts')
+  const { useOrganizationStore } = await import('../src/stores/organization.ts')
+  install({ router } as never)
+  const guard = router.beforeEach.mock.calls[0]![0]
+  const next = vi.fn()
+  return {
+    main: useMainStore(),
+    organizations: useOrganizationStore(),
+    next,
+    navigate: (to: object = DASHBOARD, callback = next) => guard(to, { path: '/', fullPath: '/', meta: {}, query: {} }, callback) as Promise<void>,
+  }
+}
+
+function expectNothingApplied({ main, organizations }: Awaited<ReturnType<typeof load>>) {
+  expect(main.user).toBeUndefined()
+  expect(main.plans).toEqual([])
+  expect(main.isAdmin).toBe(false)
+  expect(organizations.organizations).toEqual([])
+  expect(organizations.currentOrganization).toBeUndefined()
+  expect(setUser).not.toHaveBeenCalled()
+  expect(sendEvent).not.toHaveBeenCalled()
+  expect(setWebsitePaidUserCookie).not.toHaveBeenCalled()
+  expect(Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter(key => key !== SESSION_KEY)).toEqual([])
+}
+
+describe('auth guard startup reads on a full page load', () => {
+  const unhandled = vi.fn()
+
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    process.on('unhandledRejection', unhandled)
+    storage = memoryStorage()
+    requests = []
+    answers = {
+      'user': () => json({ id: 'user-1' }),
+      'is_account_disabled': row(false),
+      'users': row({ id: 'user-1', email: 'user-1@example.com', first_name: 'Example', last_name: 'User', image_url: null, onboarding: { profile_completed_at: '2026-01-01T00:00:00.000Z' } }),
+      'plans': () => json([{ name: 'Solo' }]),
+      'get_orgs_v7': row([{ gid: 'org-1', name: 'Example org', role: 'org_super_admin', app_count: 1, paying: true, logo: null }]),
+      'is_platform_admin': row(true),
+      'verify_mfa': row(false),
+      'apps': row([]),
+      'provision-user': () => json({ success: true }),
+    }
+    vi.stubGlobal('localStorage', storage)
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input), 'https://api.example.com').pathname
+      const name = path.endsWith('/console/query') ? JSON.parse(String(init?.body)).name : path.split('/').pop()
+      requests.push({ name, token: new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? null })
+      return (answers[name] ?? row(null))()
+    }))
+  })
+
+  afterEach(async () => {
+    await settle()
+    process.off('unhandledRejection', unhandled)
+    expect(unhandled).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('sends every read while the /user check is still pending', async () => {
+    const confirm = hold('user')
+    const page = await load(storedSession())
+    const navigation = page.navigate()
+    await settle()
+
+    expect(sent()).toEqual([...EARLY_READS, 'user'].sort())
+
+    confirm()
+    await navigation
+  })
+
+  it('applies nothing until the token is confirmed, then uses the answers without asking again', async () => {
+    const confirm = hold('user')
+    const page = await load(storedSession())
+    const navigation = page.navigate()
+    await settle()
+
+    expectNothingApplied(page)
+    expect(page.main.auth).toBeUndefined()
+    expect(page.next).not.toHaveBeenCalled()
+
+    confirm()
+    await navigation
+
+    expect(page.next.mock.calls).toEqual([[]])
+    expect(page.main.auth?.id).toBe('user-1')
+    expect(page.main.user?.id).toBe('user-1')
+    expect(page.main.plans).toEqual([{ name: 'Solo' }])
+    expect(page.main.isAdmin).toBe(true)
+    expect(page.organizations.currentOrganization?.gid).toBe('org-1')
+    expect(setUser).toHaveBeenCalledTimes(1)
+    expect(sent('user', ...EARLY_READS)).toEqual([...EARLY_READS, 'user'].sort())
+  })
+
+  it('drops the answers when the token is refused, whether they come before or after', async () => {
+    const releaseOrganizations = hold('get_orgs_v7')
+    answers.user = refused
+    // A dropped read may fail too: it must not surface anywhere.
+    answers.is_platform_admin = refused
+    const page = await load(storedSession())
+    await page.navigate()
+
+    expect(page.next.mock.calls).toEqual([[LOGIN]])
+    releaseOrganizations()
+    await settle()
+    expectNothingApplied(page)
+    expect(page.next).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends nothing when signed out', async () => {
+    const page = await load(null)
+    await page.navigate()
+
+    expect(requests).toEqual([])
+    expect(page.next.mock.calls).toEqual([[LOGIN]])
+  })
+
+  it('refreshes an expired token first and never sends a read with the old one', async () => {
+    const fresh = storedSession()
+    answers.token = () => json(fresh)
+    const page = await load(storedSession('user-1', { expiresIn: -60 }))
+    await page.navigate()
+
+    expect(page.next.mock.calls).toEqual([[]])
+    // A token the provider just issued needs no /user check.
+    expect(sent('token', 'user', ...EARLY_READS)).toEqual([...EARLY_READS, 'token'].sort())
+    expect(requests.filter(request => EARLY_READS.includes(request.name) && request.name !== 'plans').map(request => request.token)).toEqual(Array.from({ length: 4 }).fill(fresh.access_token))
+  })
+
+  it.each([
+    ['refused', () => json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400)],
+    ['unreachable', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('sends no read when the refresh of an expired token is %s', async (_name, answer) => {
+    answers.token = answer
+    const page = await load(storedSession('user-1', { expiresIn: -60 }))
+    await page.navigate()
+
+    expect(sent(...EARLY_READS)).toEqual([])
+    expect(page.next.mock.calls).toEqual([[LOGIN]])
+    expectNothingApplied(page)
+  })
+
+  it('lets a transient /user failure through with one request per read', async () => {
+    answers.user = () => json({ msg: 'unavailable' }, 500)
+    const page = await load(storedSession())
+    await page.navigate()
+
+    expect(page.next.mock.calls).toEqual([[]])
+    expect(sent(...EARLY_READS)).toEqual(EARLY_READS)
+  })
+
+  it.each([
+    ['users', { path: '/login', query: { profile_unavailable: '1', to: '/dashboard' } }],
+    ['get_orgs_v7', undefined],
+    ['is_account_disabled', undefined],
+    ['is_platform_admin', undefined],
+    ['plans', undefined],
+  ])('keeps the session when only %s answers 401', async (name, target) => {
+    answers[name] = refused
+    const page = await load(storedSession())
+    await page.navigate()
+
+    expect(page.next.mock.calls).toEqual([target ? [target] : []])
+    expect(storage.getItem(SESSION_KEY)).not.toBeNull()
+    expect(page.main.auth?.id).toBe('user-1')
+  })
+
+  it('drops the answers when another tab signs in as someone else during the check', async () => {
+    const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/dashboard') })
+    vi.stubGlobal('window', tab)
+    const confirm = hold('user')
+    const page = await load(storedSession())
+    const navigation = page.navigate()
+    await settle()
+
+    storage.setItem(SESSION_KEY, JSON.stringify(storedSession('user-2')))
+    tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+    confirm()
+    await navigation
+
+    expect(page.next.mock.calls).toEqual([[LOGIN]])
+    expectNothingApplied(page)
+  })
+
+  it('drops the answers when MFA is still required', async () => {
+    const page = await load(storedSession('user-1', { user: { factors: [{ id: 'factor-1', factor_type: 'totp', status: 'verified' }] } }))
+    await page.navigate()
+
+    expect(page.next.mock.calls).toEqual([[LOGIN]])
+    expectNothingApplied(page)
+  })
+
+  it('sends a disabled account to its page', async () => {
+    answers.is_account_disabled = row(true)
+    const page = await load(storedSession())
+    await page.navigate()
+
+    expect(page.next.mock.calls).toEqual([[{ path: '/accountDisabled', query: { to: '/dashboard' } }]])
+    expect(sent('is_account_disabled')).toHaveLength(1)
+  })
+
+  it('lists the organizations of an SSO user only after provisioning', async () => {
+    const confirm = hold('user')
+    const page = await load(storedSession('user-1', { user: { app_metadata: { provider: 'sso:example', providers: ['sso:example'] } } }))
+    const navigation = page.navigate()
+    await settle()
+    expect(sent()).toEqual([...EARLY_READS.filter(name => name !== 'get_orgs_v7'), 'user'].sort())
+
+    confirm()
+    await navigation
+    const names = requests.map(request => request.name)
+    expect(names.indexOf('get_orgs_v7')).toBeGreaterThan(names.indexOf('provision-user'))
+    expect(names.indexOf('provision-user')).toBeGreaterThan(-1)
+    expect(sent(...EARLY_READS)).toEqual(EARLY_READS)
+  })
+
+  it('does not send the early reads twice when a second navigation starts during the check', async () => {
+    const confirm = hold('user')
+    const page = await load(storedSession())
+    const first = page.navigate()
+    const second = page.navigate({ ...DASHBOARD, path: '/apps', fullPath: '/apps' }, vi.fn())
+    await settle()
+    expect(sent()).toEqual([...EARLY_READS, 'user'].sort())
+
+    confirm()
+    await Promise.all([first, second])
+    expect(page.main.user?.id).toBe('user-1')
+  })
+})

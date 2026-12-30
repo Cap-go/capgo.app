@@ -92,7 +92,7 @@ export const useMainStore = defineStore('main', () => {
     isAdmin.value = false
   }
 
-  const resolvePlatformAdminStatus = async () => {
+  const resolvePlatformAdminStatus = async (startedRequest?: Promise<boolean>) => {
     const generation = authGeneration.value
     const epoch = platformAdminStatusEpoch
     if (platformAdminStatusGeneration === generation)
@@ -100,7 +100,7 @@ export const useMainStore = defineStore('main', () => {
     if (platformAdminStatusRequest?.generation === generation && platformAdminStatusRequest.epoch === epoch)
       return platformAdminStatusRequest.promise
 
-    const promise: Promise<boolean> = isPlatformAdmin()
+    const promise: Promise<boolean> = (startedRequest ?? isPlatformAdmin())
       .then((status) => {
         if (authGeneration.value === generation && platformAdminStatusEpoch === epoch) {
           isAdmin.value = status
