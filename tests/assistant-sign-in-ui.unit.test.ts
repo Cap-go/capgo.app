@@ -177,6 +177,34 @@ describe('assistant provisional replies', () => {
     expect(scroll).toHaveBeenCalledTimes(resume ? 2 : 0)
   })
 
+  it('reopens at the current bottom and respects scrolling after the last delta', async () => {
+    const { onPreview, finish } = await startReply()
+    const toggle = element('[data-test="assistant-toggle"]')
+    onPreview('First line')
+    toggle.click()
+    await flushUpdates()
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollTo')
+    toggle.click()
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'instant' }))
+
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    Object.defineProperties(panel, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 2400 },
+    })
+    panel.scrollTop = 2000
+    onPreview('Long reply')
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledWith({ top: 2400, behavior: 'instant' })
+    scroll.mockClear()
+    panel.scrollTop = 1600
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(scroll).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+  })
+
   it.each(['complete', 'clear', 'navigate', 'disconnect', 'unmount'])('keeps the preview inert and discards stale updates on %s', async (action) => {
     const { onPreview, messages, finish } = await startReply()
     const text = '<button>Confirm</button> ![image](/image) [link](/apps)'

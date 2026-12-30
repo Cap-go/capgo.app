@@ -302,16 +302,46 @@ function cancelPaste() {
   signInWindow = null
 }
 
+function showTurnError(error: unknown) {
+  if (error instanceof ChatGptAuthError || (error instanceof AssistantUpstreamError && error.code === 'chatgpt_reconnect_required')) {
+    // Expired, revoked in ChatGPT settings, or plan usage removed: show "Continue with ChatGPT" again.
+    signOutChatGpt(userId.value)
+    reloadLocalState()
+    connectError.value = t('assistant-chatgpt-reconnect')
+    return
+  }
+  if (error instanceof AssistantUpstreamError && error.code === 'assistant_key_invalid') {
+    // The Capgo key was revoked or expired: Connect mints a new one.
+    saveAssistantKey(userId.value, '')
+    reloadLocalState()
+    return
+  }
+  if (error instanceof AssistantUpstreamError && error.code === 'chatgpt_usage_limit') {
+    entries.value.push({ id: nextId++, role: 'assistant', content: '', cards: [], actions: [], usageLimit: true })
+    return
+  }
+  if (error instanceof AssistantUpstreamError && error.code === 'assistant_session_required') {
+    entries.value.push({ id: nextId++, role: 'assistant', content: t('assistant-session-required'), cards: [], actions: [], error: true })
+    return
+  }
+  console.error('Assistant request failed', error)
+  const content = error instanceof AssistantUpstreamError && error.code === 'chatgpt_not_eligible' ? t('assistant-chatgpt-not-eligible') : t('assistant-error')
+  entries.value.push({ id: nextId++, role: 'assistant', content, cards: [], actions: [], error: true })
+}
+
 async function run(confirm?: { tool: string, arguments: Record<string, unknown> }) {
   const id = ++turnId
   const context = pageContext.value
   let followReply = true
+  function atBottom() {
+    const panel = scroller.value
+    return !panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
+  }
   function onPreview(text: string) {
     if (id !== turnId || context !== pageContext.value)
       return
     // Measure before the bubble grows or disappears. Keep the reader's place if they scrolled up.
-    const panel = scroller.value
-    followReply = !panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
+    followReply = atBottom()
     preview.value = text
     if (text && followReply)
       void scrollToBottom('instant')
@@ -339,32 +369,11 @@ async function run(confirm?: { tool: string, arguments: Record<string, unknown> 
     if (id !== turnId)
       return finishTurn('cancelled')
     finishTurn('error', analyticsErrorCode(error))
-    if (error instanceof ChatGptAuthError || (error instanceof AssistantUpstreamError && error.code === 'chatgpt_reconnect_required')) {
-      // Expired, revoked in ChatGPT settings, or plan usage removed: show "Continue with ChatGPT" again.
-      signOutChatGpt(userId.value)
-      reloadLocalState()
-      connectError.value = t('assistant-chatgpt-reconnect')
-      return
-    }
-    if (error instanceof AssistantUpstreamError && error.code === 'assistant_key_invalid') {
-      // The Capgo key was revoked or expired: Connect mints a new one.
-      saveAssistantKey(userId.value, '')
-      reloadLocalState()
-      return
-    }
-    if (error instanceof AssistantUpstreamError && error.code === 'chatgpt_usage_limit') {
-      entries.value.push({ id: nextId++, role: 'assistant', content: '', cards: [], actions: [], usageLimit: true })
-      return
-    }
-    if (error instanceof AssistantUpstreamError && error.code === 'assistant_session_required') {
-      entries.value.push({ id: nextId++, role: 'assistant', content: t('assistant-session-required'), cards: [], actions: [], error: true })
-      return
-    }
-    console.error('Assistant request failed', error)
-    const content = error instanceof AssistantUpstreamError && error.code === 'chatgpt_not_eligible' ? t('assistant-chatgpt-not-eligible') : t('assistant-error')
-    entries.value.push({ id: nextId++, role: 'assistant', content, cards: [], actions: [], error: true })
+    showTurnError(error)
   }
   finally {
+    if (preview.value)
+      followReply = atBottom()
     preview.value = ''
     loading.value = false
     if (followReply)
@@ -433,7 +442,7 @@ watch(open, (value) => {
     return
   reloadLocalState()
   assistantAnalytics.opened(!needsConnect.value)
-  scrollToBottom()
+  scrollToBottom(loading.value ? 'instant' : 'smooth')
 })
 </script>
 
