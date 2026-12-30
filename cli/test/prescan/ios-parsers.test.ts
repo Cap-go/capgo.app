@@ -1097,4 +1097,121 @@ describe('ios-pbxsettings & pbxproj-parser: edge cases, parity, cache invalidati
     expect(report.checksRun).toBeGreaterThan(0)
     expect(prescanMs).toBeLessThan(2000)
   })
+
+  it('collects duplicated sections and objects placed outside section markers', () => {
+    const pbx = `// !$*UTF8*$!
+{
+\tobjects = {
+/* Begin PBXNativeTarget section */
+\t\tAAA1 /* App */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = LIST_APP;
+\t\t\tname = App;
+\t\t\tproductType = "com.apple.product-type.application";
+\t\t};
+/* End PBXNativeTarget section */
+/* Begin PBXNativeTarget section */
+\t\tBBB1 /* ExtDup */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = LIST_EXT1;
+\t\t\tname = ExtDup;
+\t\t\tproductType = "com.apple.product-type.app-extension";
+\t\t};
+/* End PBXNativeTarget section */
+\t\tCCC1 /* ExtOutside */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = LIST_EXT2;
+\t\t\tname = ExtOutside;
+\t\t\tproductType = "com.apple.product-type.app-extension";
+\t\t};
+/* Begin XCBuildConfiguration section */
+\t\tCFG_APP = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = com.example.app; IPHONEOS_DEPLOYMENT_TARGET = 15.0; }; name = Release; };
+/* End XCBuildConfiguration section */
+/* Begin XCBuildConfiguration section */
+\t\tCFG_EXT1 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = com.example.app.ext1; }; name = Release; };
+/* End XCBuildConfiguration section */
+\t\tCFG_EXT2 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = com.example.app.ext2; }; name = Release; };
+/* Begin XCConfigurationList section */
+\t\tLIST_APP = { isa = XCConfigurationList; buildConfigurations = ( CFG_APP ); };
+\t\tLIST_EXT1 = { isa = XCConfigurationList; buildConfigurations = ( CFG_EXT1 ); };
+\t\tLIST_EXT2 = { isa = XCConfigurationList; buildConfigurations = ( CFG_EXT2 ); };
+/* End XCConfigurationList section */
+\t};
+}`
+    const targets = findSignableTargets(pbx)
+    expect(targets.map(t => [t.name, t.bundleId])).toEqual([
+      ['App', 'com.example.app'],
+      ['ExtDup', 'com.example.app.ext1'],
+      ['ExtOutside', 'com.example.app.ext2'],
+    ])
+    expect(readTargetConfigs(pbx).map(t => t.target.name)).toEqual(['App', 'ExtDup', 'ExtOutside'])
+    expect(readMinimumIosDeploymentTarget(pbx)).toBe(15)
+  })
+
+  it('keeps first-wins semantics when config or configuration-list IDs are duplicated', () => {
+    const pbx = `// !$*UTF8*$!
+{
+\tobjects = {
+\t\tAAA1 = { isa = PBXNativeTarget; buildConfigurationList = LIST1; name = App; productType = "com.apple.product-type.application"; };
+\t\tLIST1 = { isa = XCConfigurationList; buildConfigurations = ( CFG1 ); };
+\t\tLIST1 = { isa = XCConfigurationList; buildConfigurations = ( CFG2 ); };
+\t\tCFG1 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = com.example.first; IPHONEOS_DEPLOYMENT_TARGET = 16.0; }; name = Release; };
+\t\tCFG1 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = com.example.second; IPHONEOS_DEPLOYMENT_TARGET = 12.0; }; name = Release; };
+\t\tCFG2 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = com.example.wronglist; IPHONEOS_DEPLOYMENT_TARGET = 11.0; }; name = Release; };
+\t};
+}`
+    const targets = findSignableTargets(pbx)
+    expect(targets.length).toBe(1)
+    expect(targets[0].bundleId).toBe('com.example.first')
+    const targetConfigs = readTargetConfigs(pbx)
+    expect(targetConfigs.length).toBe(1)
+    expect(targetConfigs[0].configs.length).toBe(1)
+    expect(targetConfigs[0].configs[0].settings.PRODUCT_BUNDLE_IDENTIFIER).toBe('com.example.first')
+    expect(targetConfigs[0].configs[0].settings.IPHONEOS_DEPLOYMENT_TARGET).toBe('16.0')
+  })
+
+  it('parses single-line buildSettings with multiple semicolon-separated keys, quoted semicolons, comments, and nested collections', () => {
+    const pbx = `// !$*UTF8*$!
+{
+\tobjects = {
+\t\tCFG1 /* Release */ = {
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = { A = 1; B = 2; QUOTED = "x; y = 3"; /* inline */ C = "hello" /* note */; NESTED = { INNER = 99; }; ARR = ( "a", "b" ); PRODUCT_BUNDLE_IDENTIFIER = "com.example.oneline"; IPHONEOS_DEPLOYMENT_TARGET = 17.0; };
+\t\t\tname = Release;
+\t\t};
+\t};
+}`
+    const configs = readBuildConfigs(pbx)
+    expect(configs.length).toBe(1)
+    expect(configs[0].name).toBe('Release')
+    expect(configs[0].settings).toEqual({
+      A: '1',
+      B: '2',
+      QUOTED: 'x; y = 3',
+      C: 'hello',
+      PRODUCT_BUNDLE_IDENTIFIER: 'com.example.oneline',
+      IPHONEOS_DEPLOYMENT_TARGET: '17.0',
+    })
+    expect(readBuildSetting(pbx, 'A')).toBe('1')
+    expect(readBuildSetting(pbx, 'B')).toBe('2')
+    expect(readBuildSetting(pbx, 'QUOTED')).toBe('x; y = 3')
+    expect(readBuildSetting(pbx, 'INNER')).toBeNull()
+  })
+
+  it('stays linear (O(N)) on thousands of repeated unclosed objects and bare isa statements', () => {
+    const unclosedObjects = Array.from(
+      { length: 8000 },
+      (_, i) => `CFG${i} = { isa = XCBuildConfiguration; buildSettings = { IPHONEOS_DEPLOYMENT_TARGET = 15.0; };`,
+    ).join('\n')
+    const t0 = performance.now()
+    expect(readBuildConfigs(unclosedObjects)).toEqual([])
+    const unclosedMs = performance.now() - t0
+    expect(unclosedMs).toBeLessThan(500)
+
+    const bareIsa = 'isa = XCBuildConfiguration;\n'.repeat(8000)
+    const t1 = performance.now()
+    expect(readBuildConfigs(bareIsa)).toEqual([])
+    const bareMs = performance.now() - t1
+    expect(bareMs).toBeLessThan(500)
+  })
 })

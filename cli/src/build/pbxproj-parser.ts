@@ -61,24 +61,81 @@ function isSpace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13 || code === 12
 }
 
-function extractPbxSectionWithHint(
-  content: string,
-  sectionName: string,
-  hintStart = 0,
-): { text: string, endPos: number } {
+function hasIsaStatementInRange(text: string, isa: string, start: number, end: number): boolean {
+  let pos = start
+  while (pos < end) {
+    const idx = text.indexOf(isa, pos)
+    if (idx === -1 || idx + isa.length > end)
+      return false
+    let after = idx + isa.length
+    while (after < end && isSpace(text.charCodeAt(after)))
+      after++
+    if (after < end && text.charCodeAt(after) === 59 /* ';' */) {
+      let before = idx - 1
+      while (before >= start && isSpace(text.charCodeAt(before)))
+        before--
+      if (before >= start && text.charCodeAt(before) === 61 /* '=' */) {
+        before--
+        while (before >= start && isSpace(text.charCodeAt(before)))
+          before--
+        const isaStart = before - 2
+        if (
+          isaStart >= start
+          && text.charCodeAt(isaStart) === 105 /* 'i' */
+          && text.charCodeAt(isaStart + 1) === 115 /* 's' */
+          && text.charCodeAt(isaStart + 2) === 97 /* 'a' */
+        ) {
+          return true
+        }
+      }
+    }
+    pos = idx + isa.length
+  }
+  return false
+}
+
+/**
+ * Collect every `/* Begin <sectionName> section *\/ ... /* End <sectionName> section *\/`
+ * block and concatenate them. Falls back to the full text when markers are
+ * absent or when an `isa = <sectionName>;` statement appears outside the marked
+ * section(s) (e.g. duplicated sections or objects misplaced after a bad merge).
+ */
+function extractPbxSection(content: string, sectionName: string): string {
   const beginMarker = `/* Begin ${sectionName} section */`
-  let start = hintStart > 0 ? content.indexOf(beginMarker, hintStart) : -1
-  if (start === -1)
-    start = content.indexOf(beginMarker)
-  if (start === -1)
-    return { text: content, endPos: hintStart }
-  const bodyStart = start + beginMarker.length
   const endMarker = `/* End ${sectionName} section */`
-  const end = content.indexOf(endMarker, bodyStart)
-  if (end === -1)
-    return { text: content.slice(bodyStart), endPos: content.length }
-  const afterEnd = end + endMarker.length
-  return { text: content.slice(bodyStart, end), endPos: afterEnd }
+  const spans: { outerStart: number, bodyStart: number, bodyEnd: number, outerEnd: number }[] = []
+
+  let pos = 0
+  while (pos < content.length) {
+    const beginIdx = content.indexOf(beginMarker, pos)
+    if (beginIdx === -1)
+      break
+    const bodyStart = beginIdx + beginMarker.length
+    const endIdx = content.indexOf(endMarker, bodyStart)
+    if (endIdx === -1) {
+      spans.push({ outerStart: beginIdx, bodyStart, bodyEnd: content.length, outerEnd: content.length })
+      break
+    }
+    const outerEnd = endIdx + endMarker.length
+    spans.push({ outerStart: beginIdx, bodyStart, bodyEnd: endIdx, outerEnd })
+    pos = outerEnd
+  }
+
+  if (spans.length === 0)
+    return content
+
+  let gapStart = 0
+  for (const span of spans) {
+    if (gapStart < span.outerStart && hasIsaStatementInRange(content, sectionName, gapStart, span.outerStart))
+      return content
+    gapStart = span.outerEnd
+  }
+  if (gapStart < content.length && hasIsaStatementInRange(content, sectionName, gapStart, content.length))
+    return content
+
+  if (spans.length === 1)
+    return content.slice(spans[0].bodyStart, spans[0].bodyEnd)
+  return spans.map(s => content.slice(s.bodyStart, s.bodyEnd)).join('\n')
 }
 
 /**
@@ -161,7 +218,71 @@ function isEscapedAt(text: string, index: number, minPos: number): boolean {
   return (slashes & 1) === 1
 }
 
-/** Walk backwards from `from` (bounded by `minPos`) to find the enclosing `{`. */
+/**
+ * Single-pass O(N) brace matcher from `start` to `text.length`, respecting
+ * double-quoted strings and `/* ... *\/` / `// ...` comments. Invoked lazily
+ * only when an unclosed `{` is encountered, keeping malformed inputs with
+ * repeated unclosed objects strictly O(N) instead of O(N^2).
+ */
+function buildBraceMatchMap(text: string, start: number): Map<number, number> {
+  const matches = new Map<number, number>()
+  const stack: number[] = []
+  let inDoubleQuote = false
+  let escaped = false
+  const len = text.length
+
+  for (let i = start; i < len; i++) {
+    const ch = text.charCodeAt(i)
+    if (inDoubleQuote) {
+      if (escaped) {
+        escaped = false
+      }
+      else if (ch === 92 /* '\\' */) {
+        escaped = true
+      }
+      else if (ch === 34 /* '"' */) {
+        inDoubleQuote = false
+      }
+      continue
+    }
+
+    if (ch === 47 /* '/' */ && i + 1 < len) {
+      const next = text.charCodeAt(i + 1)
+      if (next === 42 /* '*' */) {
+        const closeComment = text.indexOf('*/', i + 2)
+        if (closeComment === -1)
+          break
+        i = closeComment + 1
+        continue
+      }
+      if (next === 47 /* '/' */) {
+        const eol = text.indexOf('\n', i + 2)
+        if (eol === -1)
+          break
+        i = eol
+        continue
+      }
+    }
+
+    if (ch === 34 /* '"' */) {
+      inDoubleQuote = true
+    }
+    else if (ch === 123 /* '{' */) {
+      stack.push(i)
+    }
+    else if (ch === 125 /* '}' */) {
+      const open = stack.pop()
+      if (open !== undefined)
+        matches.set(open, i)
+    }
+  }
+
+  return matches
+}
+
+/** Walk backwards from `from` (bounded by `minPos`) to find the enclosing `{`.
+ * Returns `-2` on a clean miss (no unclosed `{` exists in `[minPos, from]`),
+ * or `-1` when aborted by an unmatched quote or comment boundary. */
 function findEnclosingOpenBrace(text: string, from: number, minPos: number): number {
   let depth = 0
   for (let i = from; i >= minPos; i--) {
@@ -196,7 +317,7 @@ function findEnclosingOpenBrace(text: string, from: number, minPos: number): num
       depth--
     }
   }
-  return -1
+  return -2
 }
 
 /** Read the object identifier immediately preceding `=` (and optional `/* ... *\/`) before `openBrace`. */
@@ -238,6 +359,8 @@ export function findPbxObjectsByIsa(text: string, isa: string): PbxObjectBlock[]
   const len = text.length
   let searchFrom = 0
   let lastEnd = 0
+  let braceMatches: Map<number, number> | null = null
+  let braceMatchesStart = 0
 
   while (searchFrom < len) {
     const idx = text.indexOf(isa, searchFrom)
@@ -284,7 +407,9 @@ export function findPbxObjectsByIsa(text: string, isa: string): PbxObjectBlock[]
     }
 
     const openBrace = findEnclosingOpenBrace(text, isaStart - 1, lastEnd)
-    if (openBrace === -1) {
+    if (openBrace < 0) {
+      if (openBrace === -2)
+        lastEnd = isaStart
       searchFrom = idx + isa.length
       continue
     }
@@ -295,7 +420,17 @@ export function findPbxObjectsByIsa(text: string, isa: string): PbxObjectBlock[]
       continue
     }
 
-    const closeBrace = findMatchingBrace(text, openBrace)
+    let closeBrace: number
+    if (braceMatches !== null && openBrace >= braceMatchesStart) {
+      closeBrace = braceMatches.get(openBrace) ?? -1
+    }
+    else {
+      closeBrace = findMatchingBrace(text, openBrace)
+      if (closeBrace === -1) {
+        braceMatchesStart = openBrace
+        braceMatches = buildBraceMatchMap(text, openBrace)
+      }
+    }
     if (closeBrace === -1) {
       searchFrom = idx + isa.length
       continue
@@ -352,22 +487,20 @@ function parseProjectConfigListId(section: string): string | null {
 }
 
 function parsePbxproj(content: string): ParsedPbxproj {
-  // Sections appear alphabetically in Xcode pbxproj files (PBXNativeTarget ->
-  // PBXProject -> XCBuildConfiguration -> XCConfigurationList), so threading
-  // the end offset as a forward search hint finds all four in one linear pass
-  // while falling back to a full search when order differs or markers are absent.
-  const targetSec = extractPbxSectionWithHint(content, 'PBXNativeTarget', 0)
-  const projectSec = extractPbxSectionWithHint(content, 'PBXProject', targetSec.endPos)
-  const buildConfigSec = extractPbxSectionWithHint(content, 'XCBuildConfiguration', projectSec.endPos)
-  const configListSec = extractPbxSectionWithHint(content, 'XCConfigurationList', buildConfigSec.endPos)
+  const targetSec = extractPbxSection(content, 'PBXNativeTarget')
+  const projectSec = extractPbxSection(content, 'PBXProject')
+  const buildConfigSec = extractPbxSection(content, 'XCBuildConfiguration')
+  const configListSec = extractPbxSection(content, 'XCConfigurationList')
 
   const configLists = new Map<string, string[]>()
-  for (const obj of findPbxObjectsByIsa(configListSec.text, 'XCConfigurationList'))
-    configLists.set(obj.id, parseConfigListBody(obj.body))
+  for (const obj of findPbxObjectsByIsa(configListSec, 'XCConfigurationList')) {
+    if (!configLists.has(obj.id))
+      configLists.set(obj.id, parseConfigListBody(obj.body))
+  }
 
   const buildConfigs: ParsedPbxConfig[] = []
   const buildConfigById = new Map<string, ParsedPbxConfig>()
-  for (const obj of findPbxObjectsByIsa(buildConfigSec.text, 'XCBuildConfiguration')) {
+  for (const obj of findPbxObjectsByIsa(buildConfigSec, 'XCBuildConfiguration')) {
     const span = extractBuildSettingsSpan(obj.body)
     const buildSettingsText = span ? obj.body.slice(span.openBrace + 1, span.closeBrace) : ''
     const outerBody = span
@@ -380,11 +513,12 @@ function parsePbxproj(content: string): ParsedPbxproj {
     const bundleId = bundleIdMatch ? bundleIdMatch[1] : ''
     const parsed: ParsedPbxConfig = { id: obj.id, name, body: obj.body, buildSettingsText, bundleId }
     buildConfigs.push(parsed)
-    buildConfigById.set(obj.id, parsed)
+    if (!buildConfigById.has(obj.id))
+      buildConfigById.set(obj.id, parsed)
   }
 
   const signableTargets: ParsedPbxTargetEntry[] = []
-  for (const obj of findPbxObjectsByIsa(targetSec.text, 'PBXNativeTarget')) {
+  for (const obj of findPbxObjectsByIsa(targetSec, 'PBXNativeTarget')) {
     const nameMatch = obj.body.match(/\bname\s*=\s*("[^"]*"|[^;\s]+)\s*;/)
     const productTypeMatch = obj.body.match(/\bproductType\s*=\s*"([^"]+)"/)
     const configListMatch = obj.body.match(/\bbuildConfigurationList\s*=\s*(\w+)/)
@@ -419,7 +553,7 @@ function parsePbxproj(content: string): ParsedPbxproj {
     signableTargets.push({ target: { name, bundleId, productType }, configListId })
   }
 
-  const projectConfigListId = parseProjectConfigListId(projectSec.text)
+  const projectConfigListId = parseProjectConfigListId(projectSec)
 
   return {
     signableTargets,

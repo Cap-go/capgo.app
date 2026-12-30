@@ -404,4 +404,120 @@ t('findSignableTargets handles quoted/nested braces in buildSettings and parenth
   assert.equal(targets[0].bundleId, 'com.example.release')
 })
 
+t('findSignableTargets concatenates duplicated sections and preserves targets outside section markers', () => {
+  const duplicatedSections = `// !$*UTF8*$!
+{
+  objects = {
+/* Begin PBXNativeTarget section */
+    AA01 /* App */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL01;
+      name = App;
+      productType = "com.apple.product-type.application";
+    };
+/* End PBXNativeTarget section */
+/* Begin PBXNativeTarget section */
+    AA02 /* ShareExt */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL02;
+      name = ShareExt;
+      productType = "com.apple.product-type.app-extension";
+    };
+/* End PBXNativeTarget section */
+/* Begin XCConfigurationList section */
+    LL01 = { isa = XCConfigurationList; buildConfigurations = ( CC01 ); };
+/* End XCConfigurationList section */
+/* Begin XCConfigurationList section */
+    LL02 = { isa = XCConfigurationList; buildConfigurations = ( CC02 ); };
+/* End XCConfigurationList section */
+/* Begin XCBuildConfiguration section */
+    CC01 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.app"; }; name = Release; };
+/* End XCBuildConfiguration section */
+/* Begin XCBuildConfiguration section */
+    CC02 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.app.share"; }; name = Release; };
+/* End XCBuildConfiguration section */
+  };
+}`
+  const dupTargets = findSignableTargets(duplicatedSections)
+  assert.deepEqual(dupTargets.map(x => [x.name, x.bundleId]), [
+    ['App', 'com.example.app'],
+    ['ShareExt', 'com.example.app.share'],
+  ])
+
+  const outsideSection = `// !$*UTF8*$!
+{
+  objects = {
+/* Begin PBXNativeTarget section */
+    AA01 /* App */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL01;
+      name = App;
+      productType = "com.apple.product-type.application";
+    };
+/* End PBXNativeTarget section */
+    AA02 /* TrailingExt */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL02;
+      name = TrailingExt;
+      productType = "com.apple.product-type.app-extension";
+    };
+/* Begin XCConfigurationList section */
+    LL01 = { isa = XCConfigurationList; buildConfigurations = ( CC01 ); };
+    LL02 = { isa = XCConfigurationList; buildConfigurations = ( CC02 ); };
+/* End XCConfigurationList section */
+/* Begin XCBuildConfiguration section */
+    CC01 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.app"; }; name = Release; };
+    CC02 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.app.trailing"; }; name = Release; };
+/* End XCBuildConfiguration section */
+  };
+}`
+  const outsideTargets = findSignableTargets(outsideSection)
+  assert.deepEqual(outsideTargets.map(x => [x.name, x.bundleId]), [
+    ['App', 'com.example.app'],
+    ['TrailingExt', 'com.example.app.trailing'],
+  ])
+})
+
+t('findSignableTargets uses first-wins when config or configuration-list IDs are duplicated', () => {
+  const dupIds = `// !$*UTF8*$!
+{
+  objects = {
+    AA01 /* App */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL01;
+      name = App;
+      productType = "com.apple.product-type.application";
+    };
+    LL01 = { isa = XCConfigurationList; buildConfigurations = ( CC01 ); };
+    LL01 = { isa = XCConfigurationList; buildConfigurations = ( CC02 ); };
+    CC01 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.first"; }; name = Release; };
+    CC01 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.second"; }; name = Release; };
+    CC02 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.otherlist"; }; name = Release; };
+  };
+}`
+  const targets = findSignableTargets(dupIds)
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0].bundleId, 'com.example.first')
+})
+
+t('findSignableTargets stays linear on repeated unclosed objects and still recovers later closed objects', () => {
+  const unclosed = Array.from({ length: 4000 }, (_, i) => `BAD${i} = { isa = XCBuildConfiguration; buildSettings = { A = 1; };`).join('\n')
+  const trailingValid = `
+    AA01 /* App */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = LL01;
+      name = App;
+      productType = "com.apple.product-type.application";
+    };
+    LL01 = { isa = XCConfigurationList; buildConfigurations = ( GOOD1 ); };
+    GOOD1 = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.recovered"; }; name = Release; };
+  `
+  const t0 = performance.now()
+  const targets = findSignableTargets(`${unclosed}\n${trailingValid}`)
+  const elapsedMs = performance.now() - t0
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0].bundleId, 'com.example.recovered')
+  assert.ok(elapsedMs < 500, `Expected linear scan (<500ms), got ${elapsedMs.toFixed(1)}ms`)
+})
+
 process.stdout.write('OK\n')

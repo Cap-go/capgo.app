@@ -38,16 +38,100 @@ interface ParsedPbxSettings {
 
 const parsedSettingsCache = new WeakMap<ParsedPbxproj, ParsedPbxSettings>()
 
-/**
- * Update brace/paren nesting depth for a single line while ignoring delimiters
- * inside double-quoted strings and `/* ... *\/` comments.
- */
-function updateNestingDepth(line: string, state: { braceDepth: number, parenDepth: number }): void {
+function isSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12
+}
+
+/** Strip leading whitespace and `/* ... *\/` or `// ...` comments from a setting entry. */
+function stripLeadingComments(raw: string): string {
+  let entry = raw.trim()
+  while (entry) {
+    if (entry.startsWith('/*')) {
+      const end = entry.indexOf('*/', 2)
+      if (end === -1)
+        return ''
+      entry = entry.slice(end + 2).trimStart()
+    }
+    else if (entry.startsWith('//')) {
+      const eol = entry.indexOf('\n', 2)
+      if (eol === -1)
+        return ''
+      entry = entry.slice(eol + 1).trimStart()
+    }
+    else {
+      break
+    }
+  }
+  return entry
+}
+
+/** Strip any trailing `/* ... *\/` or `// ...` comment outside double-quoted strings. */
+function stripTrailingComment(value: string): string {
+  if (!value.includes('/*') && !value.includes('//'))
+    return value
   let inQuote = false
   let escaped = false
-  const len = line.length
+  for (let i = 0; i < value.length; i++) {
+    const ch = value.charCodeAt(i)
+    if (inQuote) {
+      if (escaped)
+        escaped = false
+      else if (ch === 92 /* '\\' */)
+        escaped = true
+      else if (ch === 34 /* '"' */)
+        inQuote = false
+      continue
+    }
+    if (ch === 34 /* '"' */) {
+      inQuote = true
+    }
+    else if (ch === 47 /* '/' */ && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next === 42 /* '*' */ || (next === 47 /* '/' */ && (i === 0 || isSpace(value.charCodeAt(i - 1)))))
+        return value.slice(0, i).trimEnd()
+    }
+  }
+  return value
+}
+
+/**
+ * Parse top-level `KEY = "?VALUE"?;` scalar pairs from a `buildSettings` body
+ * (supporting both multi-line and single-line `{ A = 1; B = 2; }` forms);
+ * skip array/paren/nested-dict values.
+ */
+function parseScalarSettings(settingsText: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!settingsText)
+    return out
+
+  const len = settingsText.length
+  let braceDepth = 0
+  let parenDepth = 0
+  let inQuote = false
+  let escaped = false
+  let entryStart = 0
+
+  const recordEntry = (rawEntry: string): void => {
+    const entry = stripLeadingComments(rawEntry)
+    if (!entry)
+      return
+    const m = entry.match(/^([A-Z0-9_]+(?:\[[^\]]*\])?)\s*=\s*([\s\S]+)$/i)
+    if (!m)
+      return
+    const key = m[1]
+    let value = stripTrailingComment(m[2].trim())
+    // Skip array-valued (`( ... )`) and dict-valued (`{ ... }`) settings —
+    // never treat a collection as a scalar.
+    if (!value || value.startsWith('(') || value.startsWith('{'))
+      return
+    // Strip a single pair of surrounding double quotes.
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
+      value = value.slice(1, -1)
+    out[key] = value
+  }
+
   for (let i = 0; i < len; i++) {
-    const ch = line.charCodeAt(i)
+    const ch = settingsText.charCodeAt(i)
     if (inQuote) {
       if (escaped) {
         escaped = false
@@ -60,63 +144,48 @@ function updateNestingDepth(line: string, state: { braceDepth: number, parenDept
       }
       continue
     }
+
     if (ch === 47 /* '/' */ && i + 1 < len) {
-      const next = line.charCodeAt(i + 1)
+      const next = settingsText.charCodeAt(i + 1)
       if (next === 42 /* '*' */) {
-        const end = line.indexOf('*/', i + 2)
+        const end = settingsText.indexOf('*/', i + 2)
         if (end === -1)
-          return
+          break
         i = end + 1
         continue
       }
-      if (next === 47 /* '/' */)
-        return
+      if (next === 47 /* '/' */ && (i === 0 || isSpace(settingsText.charCodeAt(i - 1)) || settingsText.charCodeAt(i - 1) === 59 /* ';' */)) {
+        const eol = settingsText.indexOf('\n', i + 2)
+        if (eol === -1)
+          break
+        i = eol
+        continue
+      }
     }
+
     if (ch === 34 /* '"' */) {
       inQuote = true
     }
     else if (ch === 123 /* '{' */) {
-      state.braceDepth++
+      braceDepth++
     }
     else if (ch === 125 /* '}' */) {
-      if (state.braceDepth > 0)
-        state.braceDepth--
+      if (braceDepth > 0)
+        braceDepth--
     }
     else if (ch === 40 /* '(' */) {
-      state.parenDepth++
+      parenDepth++
     }
     else if (ch === 41 /* ')' */) {
-      if (state.parenDepth > 0)
-        state.parenDepth--
+      if (parenDepth > 0)
+        parenDepth--
+    }
+    else if (ch === 59 /* ';' */ && braceDepth === 0 && parenDepth === 0) {
+      recordEntry(settingsText.slice(entryStart, i))
+      entryStart = i + 1
     }
   }
-}
 
-/** Parse single-line `KEY = "?VALUE"?;` scalar pairs; skip array/paren/nested-dict values. */
-function parseScalarSettings(settingsText: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (!settingsText)
-    return out
-  const depth = { braceDepth: 0, parenDepth: 0 }
-  for (const line of settingsText.split('\n')) {
-    const wasTopLevel = depth.braceDepth === 0 && depth.parenDepth === 0
-    updateNestingDepth(line, depth)
-    if (!wasTopLevel)
-      continue
-    const m = line.match(/^\s*([A-Z0-9_]+(?:\[[^\]]*\])?)\s*=\s*(.+?);\s*$/i)
-    if (!m)
-      continue
-    const key = m[1]
-    let value = m[2].trim()
-    // Skip array-valued (`( ... )`) and dict-valued (`{ ... }`) settings —
-    // never treat a collection as a scalar.
-    if (value.startsWith('(') || value.startsWith('{'))
-      continue
-    // Strip a single pair of surrounding double quotes.
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
-      value = value.slice(1, -1)
-    out[key] = value
-  }
   return out
 }
 
@@ -142,7 +211,8 @@ function getParsedSettings(pbxContent: string): ParsedPbxSettings {
       settings,
       isProjectLevel: projectIds.has(cfg.id),
     })
-    settingsById.set(cfg.id, { name: cfg.name, settings })
+    if (!settingsById.has(cfg.id))
+      settingsById.set(cfg.id, { name: cfg.name, settings })
 
     const isRelease = cfg.name === 'Release'
     for (const [k, v] of Object.entries(settings)) {
