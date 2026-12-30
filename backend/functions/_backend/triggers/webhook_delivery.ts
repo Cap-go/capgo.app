@@ -344,8 +344,10 @@ app.post('/', middlewareAPISecret, async (c) => {
       deliveryData.payload,
       webhook.secret,
       deliveryVersion,
-      webhook.source === 'mcp' ? deliveryData.webhook_id : undefined,
-      prepared.leaseDeadline,
+      {
+        mcpSubscriptionId: webhook.source === 'mcp' ? deliveryData.webhook_id : undefined,
+        leaseDeadline: prepared.leaseDeadline,
+      },
     )
 
     const responseStatus = result.status || null

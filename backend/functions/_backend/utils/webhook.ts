@@ -481,6 +481,11 @@ async function readWebhookResponsePreview(response: Response, maxBytes: number):
   }
 }
 
+function insufficientLeaseTime(deadline: string): boolean {
+  const remainingMs = Date.parse(deadline) - Date.now()
+  return !Number.isFinite(remainingMs) || remainingMs < WEBHOOK_DELIVERY_TIMEOUT_MS + 5000
+}
+
 /**
  * Deliver a webhook to the user's endpoint
  */
@@ -491,9 +496,9 @@ export async function deliverWebhook(
   payload: WebhookDeliveryPayload,
   secret: string,
   deliveryVersion: WebhookDeliveryVersion = 'legacy',
-  mcpSubscriptionId?: string,
-  leaseDeadline?: string,
+  options: { mcpSubscriptionId?: string, leaseDeadline?: string } = {},
 ): Promise<{ success: boolean, status?: number, body?: string, duration?: number, retryAfter?: string | null, leaseSkipped?: true }> {
+  const { mcpSubscriptionId, leaseDeadline } = options
   const startTime = Date.now()
   const urlInfo = getWebhookLogUrlMetadata(url)
 
@@ -550,7 +555,7 @@ export async function deliverWebhook(
   try {
     // Commit, DNS and signing can consume the lease even after lock acquisition.
     // Leave five seconds for reconnecting and persisting the result.
-    if (leaseDeadline !== undefined && !(Date.parse(leaseDeadline) - Date.now() >= WEBHOOK_DELIVERY_TIMEOUT_MS + 5000))
+    if (leaseDeadline !== undefined && insufficientLeaseTime(leaseDeadline))
       return { success: false, leaseSkipped: true, body: 'Insufficient webhook lease time before dispatch', duration: Date.now() - startTime }
 
     const controller = new AbortController()
