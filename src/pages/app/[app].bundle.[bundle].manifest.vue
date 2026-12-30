@@ -770,9 +770,9 @@ onBeforeUnmount(() => {
                 {{ t('retry') }}
               </button>
             </div>
-            <p v-if="isPreview || compareStatusMessage" role="status" class="text-xs text-slate-500 dark:text-slate-400">
+            <output v-if="isPreview || compareStatusMessage" class="block text-xs text-slate-500 dark:text-slate-400">
               {{ isPreview ? t('loading') : compareStatusMessage }}
-            </p>
+            </output>
             <p v-if="selectedCompareVersion && !compareLoadError" class="text-xs text-slate-500 dark:text-slate-400">
               {{ t('manifest-download-estimate-note') }}
             </p>
