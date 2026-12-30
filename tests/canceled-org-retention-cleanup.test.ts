@@ -229,6 +229,25 @@ describe('canceled org retention cleanup', () => {
     }
   })
 
+  it('stops after 50 batches by default and continues on the next run', async () => {
+    const fixture = await createCanceledOrg(200, 300, '00000000')
+    // The nightly task passes no arguments; batches of one row keep the test small.
+    const nightlyRun = () => executeSQL('SELECT public.cleanup_audit_logs_for_long_canceled_orgs(batch_size => 1)')
+    try {
+      await deleteAuditLogs(fixture.orgId)
+      await insertAuditLogs(fixture.orgId, 52)
+
+      await nightlyRun()
+      expect(await remainingAuditLogs(fixture.orgId)).toEqual([51, 52])
+      await nightlyRun()
+      expect(await remainingAuditLogs(fixture.orgId)).toEqual([])
+    }
+    finally {
+      await deleteAuditLogs(fixture.orgId)
+      await cleanupFixture(fixture)
+    }
+  })
+
   it('keeps the audit logs of orgs that resubscribe while the cleanup runs', async () => {
     const current = await createCanceledOrg(200, 300, '00000000')
     const later = await createCanceledOrg(200, 300, '00000001')

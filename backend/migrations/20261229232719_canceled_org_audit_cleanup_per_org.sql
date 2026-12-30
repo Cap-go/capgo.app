@@ -3,7 +3,12 @@
 -- each batch of 1,000 rows, so the nightly task used its whole 60 s budget while
 -- holding the cron scheduler lock. List the orgs once, resume each batch after
 -- the previous one, and re-check only the orgs of the batch before deleting.
-CREATE OR REPLACE FUNCTION public.cleanup_audit_logs_for_long_canceled_orgs(max_batches integer DEFAULT 1000000, batch_size integer DEFAULT 1000, max_runtime_ms integer DEFAULT 60000) RETURNS bigint
+--
+-- The budget no longer limits how much one night deletes, so the default
+-- max_batches does: 50,000 rows a night. That is above the audit rows all orgs
+-- write in a day, and a larger backlog clears over several nights instead of
+-- in one burst of WAL.
+CREATE OR REPLACE FUNCTION public.cleanup_audit_logs_for_long_canceled_orgs(max_batches integer DEFAULT 50, batch_size integer DEFAULT 1000, max_runtime_ms integer DEFAULT 60000) RETURNS bigint
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
@@ -11,7 +16,7 @@ DECLARE
   batch_no integer := 0;
   deleted_batch integer;
   deleted_total bigint := 0;
-  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 1000000));
+  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 50));
   v_batch_size integer := GREATEST(1, COALESCE(batch_size, 1000));
   v_max_runtime_ms integer := GREATEST(1000, COALESCE(max_runtime_ms, 60000));
   started_at timestamptz := pg_catalog.clock_timestamp();
