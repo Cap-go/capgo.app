@@ -4,7 +4,7 @@
 -- and MFA semantics without exposing any new SECURITY DEFINER oracle.
 BEGIN;
 
-SELECT plan(17);
+SELECT plan(18);
 
 -- 1. Policy uses rbac_internal.is_app_version_in_readable_apps with statement-level app_versions_readable_app_ids() instead of readable_app_version_ids().
 SELECT is(
@@ -83,11 +83,12 @@ FROM vf_rls_fixtures AS f;
 
 GRANT SELECT ON vf_rls_fixtures TO anon, authenticated;
 
--- API keys: org-scoped, app-scoped (com.demo.app only), and expired.
-INSERT INTO public.apikeys (id, user_id, key, name, rbac_id) VALUES
-  (124001, '6aa76066-55ef-4238-ade6-0b32334a4097', 'vf-rls-org-key', 'vf org', '00000000-0000-4000-8000-000000012401'),
-  (124002, '6aa76066-55ef-4238-ade6-0b32334a4097', 'vf-rls-app-key', 'vf app', '00000000-0000-4000-8000-000000012402'),
-  (124003, '6aa76066-55ef-4238-ade6-0b32334a4097', 'vf-rls-exp-key', 'vf exp', '00000000-0000-4000-8000-000000012403');
+-- API keys: org-scoped, app-scoped (com.demo.app only), expired role binding, and expired API key.
+INSERT INTO public.apikeys (id, user_id, key, name, rbac_id, expires_at) VALUES
+  (124001, '6aa76066-55ef-4238-ade6-0b32334a4097', 'vf-rls-org-key', 'vf org', '00000000-0000-4000-8000-000000012401', NULL),
+  (124002, '6aa76066-55ef-4238-ade6-0b32334a4097', 'vf-rls-app-key', 'vf app', '00000000-0000-4000-8000-000000012402', NULL),
+  (124003, '6aa76066-55ef-4238-ade6-0b32334a4097', 'vf-rls-exp-key', 'vf exp binding', '00000000-0000-4000-8000-000000012403', NULL),
+  (124004, '6aa76066-55ef-4238-ade6-0b32334a4097', 'vf-rls-exp-apikey', 'vf exp key', '00000000-0000-4000-8000-000000012404', now() - interval '1 day');
 
 INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, expires_at)
 SELECT
@@ -102,7 +103,8 @@ SELECT
 FROM (VALUES
   ('00000000-0000-4000-8000-000000012401'::uuid, 'org_admin', 'org', NULL::timestamptz),
   ('00000000-0000-4000-8000-000000012402'::uuid, 'app_reader', 'app', NULL::timestamptz),
-  ('00000000-0000-4000-8000-000000012403'::uuid, 'org_admin', 'org', now() - interval '1 day')
+  ('00000000-0000-4000-8000-000000012403'::uuid, 'org_admin', 'org', now() - interval '1 day'),
+  ('00000000-0000-4000-8000-000000012404'::uuid, 'org_admin', 'org', NULL::timestamptz)
 ) AS b (principal_id, role_name, scope_type, expires_at);
 
 -- 3-5. Authenticated owner: active visible, deleted visible, other org hidden.
@@ -175,13 +177,21 @@ SELECT is(
   'app-scoped API key cannot read sibling app version_files row in same org'
 );
 
--- 12. Expired API key reads nothing.
+-- 12-13. Expired role binding and expired API key both read nothing.
 SELECT set_config('request.headers', '{"capgkey":"vf-rls-exp-key"}', true);
 
 SELECT is(
   (SELECT count(*) FROM public.version_files WHERE app_version_id = (SELECT version_id FROM vf_rls_fixtures WHERE label = 'vf-rls-active')),
   0::bigint,
-  'expired API key reads zero version_files rows'
+  'API key with expired role binding reads zero version_files rows'
+);
+
+SELECT set_config('request.headers', '{"capgkey":"vf-rls-exp-apikey"}', true);
+
+SELECT is(
+  (SELECT count(*) FROM public.version_files WHERE app_version_id = (SELECT version_id FROM vf_rls_fixtures WHERE label = 'vf-rls-active')),
+  0::bigint,
+  'expired API key (apikeys.expires_at in the past) reads zero version_files rows'
 );
 
 -- 13-15. Unfiltered / multi-row reads for an app-scoped API key return only its bound app rows.

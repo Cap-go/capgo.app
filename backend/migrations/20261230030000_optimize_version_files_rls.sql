@@ -1,8 +1,8 @@
 -- Optimize public.version_files SELECT RLS from O(N_versions) array materialization
 -- to an O(1) primary-key probe on public.app_versions while evaluating
--- public.app_versions_readable_app_ids() ONCE per statement (InitPlan) and
--- keeping all version_files queries strictly STABLE (preserving Reylo
--- readOnly: true / replica routing).
+-- public.app_versions_readable_app_ids() at statement level (via scalar
+-- InitPlans rather than per scanned row) and keeping all version_files queries
+-- strictly STABLE (preserving Reylo readOnly: true / replica routing).
 --
 -- Previously, "Allow select for auth, api keys (read+)" evaluated:
 --   app_version_id = ANY (COALESCE((SELECT public.readable_app_version_ids()), '{}'::bigint[]))
@@ -15,8 +15,9 @@
 --     app_version_id,
 --     (SELECT public.app_versions_readable_app_ids())
 --   )
---   1. Evaluates public.app_versions_readable_app_ids() ONCE per statement as a
---      scalar InitPlan, never per scanned row.
+--   1. Evaluates public.app_versions_readable_app_ids() at statement level via
+--      scalar InitPlans (leading cardinality guard + helper argument), never
+--      per scanned row.
 --   2. Plans an O(1) PK lookup on app_versions_pkey (id = p_app_version_id)
 --      against that precomputed app_id array regardless of org version count.
 --   3. Lives in rbac_internal (not exposed by PostgREST) so it cannot be called
