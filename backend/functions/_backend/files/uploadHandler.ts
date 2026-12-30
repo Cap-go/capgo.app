@@ -7,7 +7,7 @@ import type { UploadMetadata } from './parse.ts'
 import type {
   RetryMultipartUpload,
 } from './retry.ts'
-import type { Part } from './util.ts'
+import type { ErrorPart, FinalPart } from './util.ts'
 import { Buffer } from 'node:buffer'
 import { DurableObject } from 'cloudflare:workers'
 import { HTTPException } from 'hono/http-exception'
@@ -77,6 +77,48 @@ interface StoredUploadInfo {
   tusSessionId?: string
 }
 
+// Parts of one upload that may be on their way to R2 at once. With the buffer being filled from the
+// client that is at most 15 MB of buffers (the R2 binding holds its own copy of a part while it sends it).
+const MAX_PARTS_ON_THEIR_WAY = 3
+// Upload objects share a 128 MB isolate. Above this many parts on their way in the isolate, an upload
+// waits for its part before it reads on, which is one part at a time.
+const MAX_ISOLATE_PARTS_TO_READ_AHEAD = 4
+// An object that is reset never sees its parts settle, so its entries are dropped after this time.
+const ISOLATE_PART_EXPIRY_MS = 60_000
+// R2 calls have no timeout and cannot be cancelled. Give up on a part after this time, so a stuck call
+// does not keep the lock: the client gets a retryable 503 and resumes from the recorded parts.
+const PART_TIMEOUT_MS = 60_000
+// Once the client is gone, its resume waits for the lock, so wait less for the parts on their way.
+const DISCONNECTED_TIMEOUT_MS = 10_000
+const isolateParts = new Set<{ sentAt: number }>()
+
+export function countIsolateParts(): number {
+  for (const part of isolateParts) {
+    if (Date.now() - part.sentAt > ISOLATE_PART_EXPIRY_MS)
+      isolateParts.delete(part)
+  }
+  return isolateParts.size
+}
+
+// A part sent to R2 whose result is not recorded yet
+interface SentPart {
+  upload: Promise<R2UploadedPart>
+  state: 'sending' | 'stored' | 'failed'
+  bytes: Uint8Array
+  // upload offset once this part is recorded
+  offsetAfter: number
+}
+
+// The parts one request sends
+interface PartRun {
+  // oldest first
+  sent: SentPart[]
+  spareBuffers: ArrayBuffer[]
+  stored: number
+  r2Ms: number
+  waitMs: number
+}
+
 function isUploadKeyMismatch(uploadInfo: StoredUploadInfo | undefined, r2Key: string): boolean {
   return uploadInfo?.r2Key != null && uploadInfo.r2Key !== r2Key
 }
@@ -120,6 +162,8 @@ export class UploadHandler extends DurableObject {
   private cachedAlarmMs: number | null | undefined = undefined
   private hasTempObjectInMemory = false
   private persistedToStorage = false
+  // Includes parts of an earlier request whose client left before R2 answered.
+  private partsOnTheirWay = 0
 
   // only allow a single request to operate at a time
   requestGate: AsyncLock
@@ -473,6 +517,10 @@ export class UploadHandler extends DurableObject {
 
     this.persistedToStorage = hasExistingState
     this.hasTempObjectInMemory = false
+    // Parts of an abandoned upload to this key may still be on their way. A new upload can have other
+    // bytes, so it never shares their multipart upload.
+    this.multipart = undefined
+    this.parts = []
     if (!canDeferPersistence) {
       await this.ensureAlarm(expiration.getTime())
       await this.persistUploadState(uploadInfo, 0)
@@ -705,61 +753,115 @@ export class UploadHandler extends DurableObject {
     }
   }
 
-  async switchOnPartKind(c: Context, r2Key: string, uploadOffset: number, uploadInfo: StoredUploadInfo, part: Part, digester: Digester, checksum: Uint8Array | undefined): Promise<AppendBodyResult> {
-    let object: R2Object | null = null
-    switch (part.kind) {
-      case 'intermediate': {
-        this.multipart ??= await this.r2CreateMultipartUpload(r2Key, uploadInfo)
-        const uploadedPart = await this.r2UploadPart(c, r2Key, this.parts.length + 1, part.bytes)
-        this.parts.push({
-          part: uploadedPart,
-          length: part.bytes.byteLength,
-        })
-        uploadOffset += part.bytes.byteLength
-        const writePart = this.ctx.storage.put(this.parts.length.toString(), this.parts.at(-1))
-        const writeState = this.persistUploadState(uploadInfo, uploadOffset)
-        await Promise.all([writePart, writeState])
-        break
-      }
-      case 'final':
-      case 'error': {
-        const finished = uploadInfo.uploadLength != null && uploadOffset + part.bytes.byteLength === uploadInfo.uploadLength
-        if (!finished) {
-          // write the partial part to a temporary object so we can rehydrate it
-          // later, and then we're done
-          await this.ensureAlarm()
-          await this.r2Put(c, this.tempkey(), part.bytes)
-          this.hasTempObjectInMemory = true
-          uploadInfo.hasTempObject = true
-          uploadOffset += part.bytes.byteLength
-          await this.persistUploadState(uploadInfo, uploadOffset)
-        }
-        else if (!this.multipart) {
-          // all the bytes fit into a single in memory buffer, so we can just upload
-          // it directly without using multipart
-          object = await this.r2Put(c, r2Key, part.bytes, checksum, uploadInfo.contentType, uploadInfo.tusSessionId)
-          uploadOffset += part.bytes.byteLength
-          await this.cleanup(undefined, uploadInfo)
-        }
-        else {
-          // upload the last part (can be less than the 5mb min part size), then complete the upload
-          const uploadedPart = await this.r2UploadPart(c, r2Key, this.parts.length + 1, part.bytes)
-          this.parts.push({ part: uploadedPart, length: part.bytes.byteLength })
-          object = await this.r2CompleteMultipartUpload(c, r2Key, await digester.digest(), checksum)
-          uploadOffset += part.bytes.byteLength
-          await this.cleanup(undefined, uploadInfo)
-        }
-        break
-      }
+  // Start sending a part. The caller records it later, in order, with recordOldestPart.
+  private sendPart(r2Key: string, run: PartRun, bytes: Uint8Array, offsetAfter: number): SentPart {
+    if (this.multipart == null) {
+      throw new UnrecoverableError('cannot upload a part with no multipart upload', r2Key)
     }
-    return { uploadOffset, object }
+    const isolatePart = { sentAt: Date.now() }
+    isolateParts.add(isolatePart)
+    this.partsOnTheirWay++
+    const settle = (state: 'stored' | 'failed') => {
+      isolateParts.delete(isolatePart)
+      this.partsOnTheirWay--
+      part.state = state
+    }
+    const part: SentPart = {
+      state: 'sending',
+      bytes,
+      offsetAfter,
+      upload: this.multipart.uploadPart(this.parts.length + run.sent.length + 1, bytes).then((uploadedPart) => {
+        settle('stored')
+        run.stored++
+        run.r2Ms += Date.now() - isolatePart.sentAt
+        return uploadedPart
+      }, (error) => {
+        settle('failed')
+        throw error
+      }),
+    }
+    // Whoever waits for the part sees the error. Nobody does when the request ended before it.
+    part.upload.catch(() => {})
+    return part
+  }
+
+  // Wait for the oldest part and store it with the new offset. Only the request that holds the lock
+  // records parts, one by one and in order, so the offset never covers a part R2 has not confirmed.
+  private async recordOldestPart(c: Context, r2Key: string, uploadInfo: StoredUploadInfo, run: PartRun, disconnectedTimeoutMs?: number): Promise<void> {
+    const { bytes, offsetAfter } = run.sent[0]
+    const part = await this.waitForPart(c, r2Key, run, run.sent[0], disconnectedTimeoutMs)
+    run.sent.shift()
+    this.parts.push({ part, length: bytes.byteLength })
+    const writePart = this.ctx.storage.put(this.parts.length.toString(), this.parts.at(-1))
+    const writeState = this.persistUploadState(uploadInfo, offsetAfter)
+    await Promise.all([writePart, writeState])
+    run.spareBuffers.push(bytes.buffer as ArrayBuffer)
+  }
+
+  // The client is gone: keep the parts it already sent, so its resume starts after them. Returns false
+  // if R2 did not confirm them all in time.
+  private async recordPartsAfterDisconnect(c: Context, r2Key: string, uploadInfo: StoredUploadInfo, run: PartRun): Promise<boolean> {
+    const deadline = Date.now() + DISCONNECTED_TIMEOUT_MS
+    try {
+      while (run.sent.length > 0)
+        await this.recordOldestPart(c, r2Key, uploadInfo, run, Math.max(0, deadline - Date.now()))
+      return true
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'TUS parts not recorded after client disconnect', error, r2Key })
+      return false
+    }
+  }
+
+  private mayReadAhead(run: PartRun): boolean {
+    return run.sent.length < MAX_PARTS_ON_THEIR_WAY
+      && this.partsOnTheirWay < MAX_PARTS_ON_THEIR_WAY
+      && countIsolateParts() <= MAX_ISOLATE_PARTS_TO_READ_AHEAD
+  }
+
+  async finishBody(c: Context, r2Key: string, uploadOffset: number, uploadInfo: StoredUploadInfo, part: FinalPart | ErrorPart, run: PartRun, digester: Digester, checksum: Uint8Array | undefined): Promise<AppendBodyResult> {
+    let object: R2Object | null = null
+    const newLength = uploadOffset + part.bytes.byteLength
+    const finished = uploadInfo.uploadLength != null && newLength === uploadInfo.uploadLength
+    // the last part can be less than the 5mb min part size
+    const lastPart = finished && this.multipart ? this.sendPart(r2Key, run, part.bytes, newLength) : undefined
+    while (run.sent.length > 0)
+      await this.recordOldestPart(c, r2Key, uploadInfo, run)
+
+    if (!finished) {
+      // write the partial part to a temporary object so we can rehydrate it
+      // later, and then we're done
+      await this.ensureAlarm()
+      await this.r2Put(c, this.tempkey(), part.bytes)
+      this.hasTempObjectInMemory = true
+      uploadInfo.hasTempObject = true
+      await this.persistUploadState(uploadInfo, newLength)
+    }
+    else if (!lastPart) {
+      // all the bytes fit into a single in memory buffer, so we can just upload
+      // it directly without using multipart
+      object = await this.r2Put(c, r2Key, part.bytes, checksum, uploadInfo.contentType, uploadInfo.tusSessionId)
+      await this.cleanup(undefined, uploadInfo)
+    }
+    else {
+      const uploadedPart = await this.waitForPart(c, r2Key, run, lastPart)
+      this.parts.push({ part: uploadedPart, length: part.bytes.byteLength })
+      object = await this.r2CompleteMultipartUpload(c, r2Key, await digester.digest(), checksum)
+      await this.cleanup(undefined, uploadInfo)
+    }
+    return { uploadOffset: newLength, object }
   }
 
   // Append body and retain the metadata of a successfully completed R2 write.
   //
   // The body is streamed into a fixed length buffer. If the object fits into a single
   // buffer, it's uploaded directly. Otherwise, each full buffer is uploaded to a
-  // multipart transaction.
+  // multipart transaction, and the next buffer is filled meanwhile.
+  //
+  // Part N always holds the same bytes of the upload (all parts but the last are BUFFER_SIZE), and the
+  // ETag of an R2 part is the MD5 of its bytes. So a part that was not recorded (R2 stuck, object
+  // reset) is sent again under the same number, and a late write of the first attempt changes nothing.
+  // https://developers.cloudflare.com/r2/objects/upload-objects/
   //
   // If the stream ends but we have not hit uploadLength (either due to an error or a
   // partial upload), the remaining buffer is written to a temporary object. When
@@ -788,6 +890,7 @@ export class UploadHandler extends DurableObject {
       : BUFFER_SIZE
     const mem = new WritableStreamBuffer(new ArrayBuffer(bufferSize))
 
+    const requestedOffset = uploadOffset
     uploadOffset = await this.resumeUpload(r2Key, uploadOffset, uploadInfo, mem)
 
     const isSinglePart = uploadInfo.uploadLength != null && uploadInfo.uploadLength <= BUFFER_SIZE
@@ -795,23 +898,55 @@ export class UploadHandler extends DurableObject {
     // optimization: only bother calculating the stream's checksum if the client provided it, and we're not resuming
     const digester: Digester = checksum != null && uploadOffset === 0 && !isSinglePart ? sha256Digester() : noopDigester()
 
-    for await (const part of generateParts(c, body, mem)) {
-      const newLength = uploadOffset + part.bytes.byteLength
-      if (uploadInfo.uploadLength != null && newLength > uploadInfo.uploadLength) {
-        await this.cleanup(r2Key)
-        cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds Upload-Length' })
-        throw new HTTPException(413, { message: 'body exceeds Upload-Length' })
-      }
-      if (newLength > MAX_UPLOAD_LENGTH_BYTES) {
-        await this.cleanup(r2Key)
-        cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds maximum upload size' })
-        throw new HTTPException(413, { message: 'body exceeds maximum upload size' })
-      }
+    const startedAt = Date.now()
+    const run: PartRun = { sent: [], spareBuffers: [], stored: 0, r2Ms: 0, waitMs: 0 }
+    try {
+      for await (const part of generateParts(c, body, mem)) {
+        while (run.sent.length > 0 && run.sent[0].state !== 'sending')
+          await this.recordOldestPart(c, r2Key, uploadInfo, run)
 
-      await digester.update(part.bytes)
-      const result = await this.switchOnPartKind(c, r2Key, uploadOffset, uploadInfo, part, digester, checksum)
-      uploadOffset = result.uploadOffset
-      object = result.object ?? object
+        const newLength = uploadOffset + part.bytes.byteLength
+        if (uploadInfo.uploadLength != null && newLength > uploadInfo.uploadLength) {
+          await this.cleanup(r2Key)
+          cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds Upload-Length' })
+          throw new HTTPException(413, { message: 'body exceeds Upload-Length' })
+        }
+        if (newLength > MAX_UPLOAD_LENGTH_BYTES) {
+          await this.cleanup(r2Key)
+          cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds maximum upload size' })
+          throw new HTTPException(413, { message: 'body exceeds maximum upload size' })
+        }
+
+        if (part.kind === 'error' && !await this.recordPartsAfterDisconnect(c, r2Key, uploadInfo, run)) {
+          // R2 is stuck. The client resumes from the recorded parts.
+          return { uploadOffset: uploadInfo.uploadOffset ?? requestedOffset, object }
+        }
+
+        await digester.update(part.bytes)
+        if (part.kind !== 'intermediate') {
+          const result = await this.finishBody(c, r2Key, uploadOffset, uploadInfo, part, run, digester, checksum)
+          uploadOffset = result.uploadOffset
+          object = result.object ?? object
+          continue
+        }
+
+        this.multipart ??= await this.r2CreateMultipartUpload(r2Key, uploadInfo)
+        run.sent.push(this.sendPart(r2Key, run, part.bytes, newLength))
+        uploadOffset = newLength
+        while (run.sent.length > 0 && !this.mayReadAhead(run))
+          await this.recordOldestPart(c, r2Key, uploadInfo, run)
+        // The parts on their way keep their buffers, so read on into a free one.
+        mem.buf = run.spareBuffers.pop() ?? new ArrayBuffer(BUFFER_SIZE)
+      }
+    }
+    catch (error) {
+      if (error instanceof TusClientDisconnectedError)
+        await this.recordPartsAfterDisconnect(c, r2Key, uploadInfo, run)
+      throw error
+    }
+    finally {
+      if (run.stored > 0)
+        cloudlog({ requestId: c.get('requestId'), message: 'TUS part timing', parts: run.stored, r2Ms: run.r2Ms, waitMs: run.waitMs, totalMs: Date.now() - startedAt })
     }
     return { uploadOffset, object }
   }
@@ -948,25 +1083,20 @@ export class UploadHandler extends DurableObject {
     }
   }
 
-  async r2UploadPart(c: Context, r2Key: string, partIndex: number, bytes: Uint8Array): Promise<R2UploadedPart> {
-    if (this.multipart == null) {
-      throw new UnrecoverableError('cannot call complete multipart with no multipart upload', r2Key)
-    }
-    const signal = c.req.raw.signal
+  private async waitForPart(c: Context, r2Key: string, run: PartRun, part: SentPart, disconnectedTimeoutMs?: number): Promise<R2UploadedPart> {
+    const signal = disconnectedTimeoutMs == null ? c.req.raw.signal : null
+    const waitStartedAt = Date.now()
+    let stopWaiting = (_error: Error) => {}
+    const stopped = new Promise<never>((_, reject) => {
+      stopWaiting = reject
+    })
+    const onAbort = () => stopWaiting(new TusClientDisconnectedError())
+    const timer = setTimeout(() => stopWaiting(new Error('uploadPart: R2 did not answer in time, storage is temporarily unavailable')), disconnectedTimeoutMs ?? PART_TIMEOUT_MS)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted)
+      onAbort()
     try {
-      const uploadPromise = this.multipart.uploadPart(partIndex, bytes)
-      if (signal == null)
-        return await uploadPromise
-      const abortPromise = new Promise<never>((_, reject) => {
-        if (signal.aborted) {
-          reject(new TusClientDisconnectedError())
-          return
-        }
-        signal.addEventListener('abort', () => {
-          reject(new TusClientDisconnectedError())
-        }, { once: true })
-      })
-      return await Promise.race([uploadPromise, abortPromise])
+      return await Promise.race([part.upload, stopped])
     }
     catch (e) {
       if (isR2MultipartDoesNotExistError(e)) {
@@ -977,6 +1107,11 @@ export class UploadHandler extends DurableObject {
         throw new HTTPException(409, { message: 'multipart upload expired' })
       }
       throw e
+    }
+    finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      run.waitMs += Date.now() - waitStartedAt
     }
   }
 
