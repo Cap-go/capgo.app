@@ -135,7 +135,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       return Promise.resolve({ rows: [{ attempt_count: state.currentAttemptCount, lease_deadline: state.deliveryRow.next_retry_at }] })
     }
     return Promise.resolve({
-      rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount, lease_deadline: null }],
+      rows: state.incrementedAttemptCount === null ? [] : [{ attempt_count: state.incrementedAttemptCount, lease_deadline: new Date(Date.now() + 30_000).toISOString() }],
     })
   }
   if (text.includes("SET status = 'failed', completed_at = now()")) {
@@ -243,7 +243,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
       const expectedAttempt = typeof values?.[7] === 'number' ? values[7] : -1
       if (!row)
         return Promise.resolve({ rows: [] })
-      if (row.status !== 'pending' || state.currentAttemptCount !== expectedAttempt || row.completed_at !== null) {
+      if (row.status !== 'pending' || state.currentAttemptCount !== expectedAttempt || row.completed_at !== null || row.next_retry_at !== values?.[8]) {
         const alreadyCommitted = row.status === expectedStatus
           && state.currentAttemptCount === expectedAttempt
           && row.completed_at === expectedCompletedAt
@@ -562,8 +562,9 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[2]!.text).toContain(`status = 'pending'`)
     expect(state.queries[2]!.text).toContain('attempt_count = $8')
     expect(state.queries[2]!.text).toContain('AND completed_at IS NULL')
+    expect(state.queries[2]!.text).toContain('AND next_retry_at = $9::text::timestamptz')
     expect(state.queries[2]!.text).toContain('RETURNING id, next_retry_at')
-    expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID, 1])
+    expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID, 1, expect.any(String)])
   })
 
   it('uses exactly 2 PG connections on retry: single final UPDATE + pgmq.send in one Post-HTTP transaction', async () => {
@@ -1723,6 +1724,23 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.openConns.size).toBe(0)
   })
 
+  it.each([200, 410, 500])('rejects a stale %i finalizer after manual retry reuses the attempt number', async (status) => {
+    stubOutboundFetch(status, 'old response')
+    state.enforceStatefulAttemptClaim = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: 0 })
+    state.failFinalizeOnceError = new Error('Connection terminated unexpectedly')
+    const newDeadline = new Date(Date.now() + 90_000).toISOString()
+    state.onBeforeRetryFinalize = () => {
+      state.deliveryRow = { ...state.deliveryRow!, next_retry_at: newDeadline }
+    }
+
+    expect((await postDelivery()).status).toBe(200)
+    expect(state.finalizeCalls).toBe(2)
+    expect(state.deliveryRow).toMatchObject({ status: 'pending', attempt_count: 1, next_retry_at: newDeadline, completed_at: null })
+    expect(state.queries.some(q => q.text.includes('SET enabled = false') || q.text.includes('pgmq.send'))).toBe(false)
+    expect(state.mockSendNotifOrg).not.toHaveBeenCalled()
+  })
+
   it('still classifies a genuinely superseded terminal attempt as stale on DB-only retry without notifying or disabling', async () => {
     stubOutboundFetch(500, 'upstream down')
     state.enforceStatefulAttemptClaim = true
@@ -1854,7 +1872,7 @@ describe('webhook_delivery real pg.ts Hyperdrive DoRequestScope lease lifecycle'
         if (text.includes('FROM public.webhook_deliveries AS d') && text.includes('LEFT JOIN'))
           return Promise.resolve({ rows: [defaultContextRow()] })
         if (text.includes('SET attempt_count = attempt_count + 1') && text.includes('RETURNING attempt_count'))
-          return Promise.resolve({ rows: [{ attempt_count: 1, lease_deadline: null }] })
+          return Promise.resolve({ rows: [{ attempt_count: 1, lease_deadline: new Date(Date.now() + 30_000).toISOString() }] })
         if (text.includes('UPDATE public.webhook_deliveries') && text.includes('make_interval(secs => $6::int4)'))
           return Promise.resolve({ rows: [{ applied: true, already_committed: false, next_retry_at: null }] })
         return Promise.reject(new Error(`Unexpected SQL in real pg lifecycle test: ${text}`))

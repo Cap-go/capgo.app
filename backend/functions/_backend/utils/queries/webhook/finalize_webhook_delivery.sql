@@ -13,6 +13,7 @@ WITH updated AS (
     AND status = 'pending'
     AND attempt_count = :attemptCount
     AND completed_at IS NULL
+    AND next_retry_at = :leaseDeadline::text::timestamptz
   RETURNING id, next_retry_at
 )
 SELECT

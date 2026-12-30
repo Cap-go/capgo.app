@@ -355,6 +355,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       extraFields: Record<string, unknown>,
     ): Promise<boolean> => {
       const completion = await completeWebhookDelivery(c, {
+        leaseDeadline: prepared.leaseDeadline,
         deliveryId: deliveryData.delivery_id,
         attemptCount,
         responseStatus,

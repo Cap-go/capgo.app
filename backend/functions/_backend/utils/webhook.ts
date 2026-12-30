@@ -658,6 +658,7 @@ export type PreparedWebhookDeliveryAttempt
         }
         webhook: PreparedWebhookInfo
         attemptCount: number
+        leaseDeadline: string
       }
 
 /**
@@ -724,16 +725,21 @@ export async function prepareWebhookDeliveryAttempt(
         : { kind: 'not_claimable' }
     }
 
-    const readyAttempt = (attemptCount: number): PreparedWebhookDeliveryAttempt => ({
-      kind: 'ready',
-      delivery: {
-        status: row.status,
-        max_attempts: row.max_attempts,
-        delivery_version: row.delivery_delivery_version,
-      },
-      webhook,
-      attemptCount,
-    })
+    const readyAttempt = (claim: { attempt_count: number, lease_deadline: string | null }): PreparedWebhookDeliveryAttempt => {
+      if (!claim.lease_deadline)
+        throw new Error('Missing webhook claim deadline')
+      return {
+        kind: 'ready',
+        delivery: {
+          status: row.status,
+          max_attempts: row.max_attempts,
+          delivery_version: row.delivery_delivery_version,
+        },
+        webhook,
+        attemptCount: claim.attempt_count,
+        leaseDeadline: claim.lease_deadline,
+      }
+    }
 
     const claim = () => {
       // A completed attempt requires the exact next tag. An expired unfinished
@@ -775,7 +781,7 @@ export async function prepareWebhookDeliveryAttempt(
 
     const incremented = await claim()
     if (incremented)
-      return readyAttempt(incremented.attempt_count)
+      return readyAttempt(incremented)
 
     const effectiveMaxAttempts = getEffectiveWebhookMaxAttempts(row.max_attempts)
     const reconciliation = await reconcileStrandedWebhookDelivery.run(pg, {
@@ -794,7 +800,7 @@ export async function prepareWebhookDeliveryAttempt(
     if (reconciliation?.is_claimable_now) {
       const retried = await claim()
       if (retried)
-        return readyAttempt(retried.attempt_count)
+        return readyAttempt(retried)
       return { kind: 'in_flight' }
     }
     if (reconciliation?.in_flight)
@@ -831,6 +837,7 @@ export type CompleteWebhookDeliveryResult = 'applied' | 'stale'
 export interface CompleteWebhookDeliveryInput {
   deliveryId: string
   attemptCount: number
+  leaseDeadline: string
   responseStatus: number | null
   responseBody: string | null
   durationMs: number
@@ -903,6 +910,7 @@ function buildWebhookDeliveryQueueMessage(
 interface FinalizeDeliveryBaseParams {
   deliveryId: string
   attemptCount: number
+  leaseDeadline: string
   responseStatus: number | null
   responseBody: string | null
   completedAt: string
@@ -960,7 +968,7 @@ async function finalizeAndEnqueueRetry(
  * Post-HTTP step for webhook delivery (1 PG connection on happy path, plus 1
  * short DB-only retry on transient PG errors without re-sending outbound HTTP):
  * writes the final webhook_deliveries state in one guarded UPDATE
- * (`status = 'pending' AND attempt_count = :attemptCount AND completed_at IS NULL RETURNING id`)
+ * matching the pending, unfinished attempt and its exact lease deadline
  * and, on the same connection/transaction, either enqueues the pgmq retry message or
  * disables the webhook endpoint (410 Gone / max attempts reached) only when the
  * guarded UPDATE matched. On a DB-only retry after a lost COMMIT ACK, matches
@@ -975,6 +983,7 @@ export async function completeWebhookDelivery(
   const { deliveryId, attemptCount, responseStatus, durationMs, outcome } = input
   const responseBody = input.responseBody === null ? null : (sanitizePostgresText(input.responseBody) || null)
   const baseParams: FinalizeDeliveryBaseParams = {
+    leaseDeadline: input.leaseDeadline,
     deliveryId,
     attemptCount,
     responseStatus,
