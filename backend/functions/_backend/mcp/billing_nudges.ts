@@ -1,13 +1,13 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { McpToolContext, McpToolResult } from './tools.ts'
-import { getOnboardingBillingSummary } from '../private/queries.generated.ts'
+import { listOnboardingBillingSummaries } from '../private/queries.generated.ts'
 import { resolveCardTrialEligibility } from '../utils/direct_offer.ts'
 import { isDelayedTrialCandidate, isZeroLengthTrial } from '../utils/direct_offer_metadata.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermissionsBatch } from '../utils/rbac.ts'
-import { appByAppId } from '../utils/shared_queries/lookups.ts'
+import { appsByAppIds } from '../utils/shared_queries/lookups.ts'
 import { getEnv, isStripeConfigured } from '../utils/utils.ts'
 import { buildConsolePlansUrl, buildConsoleTrialBillingUrl, consoleOriginFromEnv } from './error_guidance.ts'
 import { MAX_RESULT_CHARS } from './tools.ts'
@@ -316,14 +316,21 @@ async function lookupBillingNotice(
   if (orgIds.length === 0 && appIds.length > 0) {
     if (signal.aborted)
       return null
+    const targetAppIds = appIds.slice(0, MAX_BILLING_ORGS)
     const resolved = await withRlsContext(c, principal, async (client) => {
+      if (signal.aborted)
+        return []
+      const apps = await appsByAppIds(targetAppIds).run(client)
+      const ownerOrgByAppId = new Map<string, string>()
+      for (const app of apps) {
+        if (app.app_id && app.owner_org)
+          ownerOrgByAppId.set(app.app_id, app.owner_org)
+      }
       const found: string[] = []
-      for (const appId of appIds.slice(0, MAX_BILLING_ORGS)) {
-        if (signal.aborted)
-          return found
-        const [app] = await appByAppId(appId).run(client)
-        if (app?.owner_org && !found.includes(app.owner_org)) {
-          found.push(app.owner_org)
+      for (const appId of targetAppIds) {
+        const ownerOrg = ownerOrgByAppId.get(appId)
+        if (ownerOrg && !found.includes(ownerOrg)) {
+          found.push(ownerOrg)
           if (found.length >= MAX_BILLING_ORGS)
             break
         }
@@ -352,11 +359,17 @@ async function lookupBillingNotice(
 
   // Read billing rows on the primary database under the caller's RLS context (zero live Stripe calls).
   const rows = await withRlsContext(c, principal, async (client) => {
-    const found: Array<{ orgId: string, data: NonNullable<getOnboardingBillingSummary.Row> }> = []
+    if (signal.aborted)
+      return []
+    const summaries = await listOnboardingBillingSummaries.run(client, { orgIds: allowedOrgIds })
+    const summaryByOrgId = new Map<string, listOnboardingBillingSummaries.Row>()
+    for (const summary of summaries) {
+      if (summary.stripe_info)
+        summaryByOrgId.set(summary.org_id, summary)
+    }
+    const found: Array<{ orgId: string, data: listOnboardingBillingSummaries.Row }> = []
     for (const orgId of allowedOrgIds) {
-      if (signal.aborted)
-        return found
-      const data = await getOnboardingBillingSummary.run(client, { orgId })
+      const data = summaryByOrgId.get(orgId)
       if (data?.stripe_info)
         found.push({ orgId, data })
     }
@@ -365,30 +378,55 @@ async function lookupBillingNotice(
   if (signal.aborted)
     return null
 
+  const eligibleRows = rows
+    .filter(({ data }) => {
+      const stripeInfo = data.stripe_info!
+      const isPaying = stripeInfo.status === 'succeeded'
+      const hasCredits = data.has_usage_credits ?? false
+      return !isPaying && !hasCredits
+    })
+    .slice(0, MAX_BILLING_NOTICES)
+
+  const resolvedNotices = await Promise.all(
+    eligibleRows.map(async ({ orgId, data }) => {
+      if (signal.aborted)
+        return null
+      const stripeInfo = data.stripe_info!
+      const row = { ...stripeInfo, created_at: data.created_at, created_by: data.created_by }
+      let requiresCardForTrial: boolean
+      try {
+        requiresCardForTrial = await resolveCardTrialEligibility(c, row)
+      }
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get?.('requestId'),
+          message: 'mcp billing nudge card trial eligibility lookup failed',
+          tool: toolName,
+          orgId,
+          error: serializeError(error),
+        })
+        return null
+      }
+      if (signal.aborted)
+        return null
+      return formatMcpBillingNotice({
+        orgId,
+        orgName: orgNames[orgId] ?? null,
+        orgCreatedAt: data.created_at,
+        trialEndsAt: stripeInfo.trial_at,
+        ...(requiresCardForTrial && isDelayedTrialCandidate(row) ? { trialProvisionedAt: stripeInfo.provisioned_at } : {}),
+        hasPaid: !!stripeInfo.paid_at,
+        requiresCardForTrial,
+        isPaying: false,
+        hasCredits: false,
+      }, { toolName, consoleUrl: getEnv(c, 'WEBAPP_URL') })
+    }),
+  )
+  if (signal.aborted)
+    return null
+
   const notices: string[] = []
-  for (const { orgId, data } of rows) {
-    if (signal.aborted)
-      return null
-    const stripeInfo = data.stripe_info!
-    const isPaying = stripeInfo.status === 'succeeded'
-    const hasCredits = data.has_usage_credits ?? false
-    if (isPaying || hasCredits)
-      continue
-    const row = { ...stripeInfo, created_at: data.created_at, created_by: data.created_by }
-    const requiresCardForTrial = await resolveCardTrialEligibility(c, row)
-    if (signal.aborted)
-      return null
-    const notice = formatMcpBillingNotice({
-      orgId,
-      orgName: orgNames[orgId] ?? null,
-      orgCreatedAt: data.created_at,
-      trialEndsAt: stripeInfo.trial_at,
-      ...(requiresCardForTrial && isDelayedTrialCandidate(row) ? { trialProvisionedAt: stripeInfo.provisioned_at } : {}),
-      hasPaid: !!stripeInfo.paid_at,
-      requiresCardForTrial,
-      isPaying,
-      hasCredits,
-    }, { toolName, consoleUrl: getEnv(c, 'WEBAPP_URL') })
+  for (const notice of resolvedNotices) {
     if (notice && !notices.includes(notice)) {
       notices.push(notice)
       if (notices.length >= MAX_BILLING_NOTICES)

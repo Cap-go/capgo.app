@@ -14,7 +14,7 @@ import * as identity from '../../private/identity_queries.ts'
 import * as builds from '../../public/build/build_request_lookups.ts'
 import { orgsBilling, orgsFull, orgsRef, plansFull, stripeInfoFull, stripeInfoRef } from './billing.generated.ts'
 import { groupMembersRef, groupsRef, roleBindingsRef, rolesFull, ssoProvidersRef, usersRef } from './identity.generated.ts'
-import { appByAppId, appVersionById, appVersionByName, channelByName, orgBillingById, planByName, stripeInfoByCustomerId, userByEmail, userById } from './lookups.ts'
+import { appByAppId, appsByAppIds, appVersionById, appVersionByName, channelByName, orgBillingById, planByName, stripeInfoByCustomerId, userByEmail, userById } from './lookups.ts'
 import { buildRequestsRef, webhooksFull, webhooksRef } from './ops.generated.ts'
 import { appsFull, appsOnboarding, appsRef, appVersionsRef, channelDevicesRef, channelsRef, devicesRef } from './tenancy.generated.ts'
 
@@ -116,8 +116,11 @@ export function sharedExtendProfiles(): ExtendProfile[] {
     'identity appByUuid': identity.appByUuid(ID),
     'identity appByPublicIdInOrg': identity.appByPublicIdInOrg(APP, ORG),
     'identity orgAppsInSet': identity.orgAppsInSet(ORG, [ID]),
+    'identity appsByUuids': identity.appsByUuids([ID]),
     'identity channelByLegacyIdInApp': identity.channelByLegacyIdInApp(1, APP, ORG),
+    'identity channelsByLegacyIds': identity.channelsByLegacyIds([1, 2]),
     'identity channelByRbacIdInApp': identity.channelByRbacIdInApp(ID, APP, ORG),
+    'identity channelsByRbacIds': identity.channelsByRbacIds([ID]),
     'identity orgById': identity.orgById(ORG),
     'identity userCountByEmail': identity.userCountByEmail('user@example.com'),
     'identity groupById': identity.groupById(ID),
@@ -155,6 +158,7 @@ export function sharedExtendProfiles(): ExtendProfile[] {
     'site appsRef user app': appsRef.extend(where`${appsRef.$user_id} = ${USER}`, where`${appsRef.$app_id} = ${APP}`, limit(1)),
     // lookups.ts factories
     'lookups appByAppId': appByAppId(APP),
+    'lookups appsByAppIds': appsByAppIds([APP]),
     'lookups appVersionByName': appVersionByName(APP, '1.0.0'),
     'lookups appVersionById': appVersionById(APP, 1),
     'lookups channelByName': channelByName(APP, 'production'),

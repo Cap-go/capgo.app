@@ -25,6 +25,7 @@ import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isTransientPgError } from './pg_errors.ts'
 import {
   checkCallerMissingRolePermission,
+  checkCallerMissingRolePermissionsBatch,
   checkCanCallerAssignOrgRole,
   checkPermissionDirect,
   checkPermissionInMemberOrgs as checkPermissionInMemberOrgsQuery,
@@ -813,6 +814,48 @@ export async function callerHoldsAllRolePermissions(
   })
 
   return result.missing_permission !== true
+}
+
+export interface RolePermissionBatchCheck {
+  roleId: string
+  scope: RolePermissionCheckScope
+}
+
+/**
+ * Batched variant of callerHoldsAllRolePermissions: evaluates every
+ * (roleId, orgId, publicAppId, channelId) tuple in a single Postgres statement
+ * using the exact same recursive role_hierarchy expansion, org_member baseline
+ * exemption, and public.rbac_check_permission_direct checks. Results are
+ * returned in input order and fail closed if a row is absent.
+ */
+export async function callerHoldsAllRolePermissionsBatch(
+  pgDb: ReturnType<typeof getPgExecutor>,
+  callerUserId: string,
+  checks: RolePermissionBatchCheck[],
+  callerApikey: string | null = null,
+): Promise<boolean[]> {
+  if (checks.length === 0)
+    return []
+
+  const payload = checks.map((check, idx) => ({
+    idx,
+    role_id: check.roleId,
+    org_id: check.scope.orgId,
+    public_app_id: check.scope.publicAppId ?? null,
+    channel_id: check.scope.channelId ?? null,
+  }))
+
+  const rows = await checkCallerMissingRolePermissionsBatch.run(pgDb, {
+    checks: payload,
+    callerUserId,
+    callerApikey,
+  })
+  const missingByIdx = new Map<number, boolean>()
+  for (const row of rows) {
+    if (row.idx !== null)
+      missingByIdx.set(Number(row.idx), row.missing_permission === true)
+  }
+  return checks.map((_check, idx) => missingByIdx.get(idx) === false)
 }
 
 /**
