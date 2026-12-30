@@ -14,6 +14,26 @@ const UPDATE_ENUMERATION_SLOT_MEMORY_TTL_MS = 10 * 60 * 1000
 const UPDATE_ENUMERATION_SLOT_MEMORY_MAX_ENTRIES = 20_000
 const DEFAULT_UPDATE_ENUMERATION_MISS_LIMIT = 5
 const UPDATE_ENUMERATION_SLOT_MULTIPLIER = 4
+export const UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES = 8
+export const UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES = 4_096
+
+const textEncoder = new TextEncoder()
+const HEX_BYTE_TABLE = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
+
+interface CachedHmacKeyEntry {
+  id: number
+  key: Promise<CryptoKey>
+}
+
+// Bounded per-isolate LRU of imported HMAC-SHA256 CryptoKeys keyed by secret.
+// Each distinct secret entry gets a monotonic id so hash cache keys stay compact,
+// collision-free across arbitrary secret strings, and avoid duplicating raw secrets.
+const hmacKeyCache = new Map<string, CachedHmacKeyEntry>()
+let nextHmacSecretId = 1
+
+// Bounded per-isolate LRU of deterministic app_id hashes keyed by
+// `<secretId>:<normalizedAppId>` (`0:` for the unkeyed SHA-256 fallback).
+const appIdHashCache = new Map<string, string>()
 
 // Bounded in-isolate LRU of `(cacheHost, ip, slot)` keys already written to
 // Cache API and confirmed non-limited. Repeat misses from a legitimate on-prem
@@ -47,6 +67,16 @@ function rememberSeenMissSlot(slotUrl: string, nowMs: number): void {
 
 export function resetUpdateEnumerationMemoryForTests(): void {
   seenMissSlots.clear()
+  hmacKeyCache.clear()
+  appIdHashCache.clear()
+  nextHmacSecretId = 1
+}
+
+export function getUpdateEnumerationHashCacheStatsForTests() {
+  return {
+    hmacKeyCacheSize: hmacKeyCache.size,
+    appIdHashCacheSize: appIdHashCache.size,
+  }
 }
 
 interface UpdateEnumerationSlotData {
@@ -78,34 +108,100 @@ function getUpdateEnumerationHashSecret(c: Context) {
     || getEnv(c, 'API_SECRET')
 }
 
-function bytesToHex(bytes: Uint8Array) {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = ''
+  for (let i = 0; i < bytes.length; i++)
+    hex += HEX_BYTE_TABLE[bytes[i]]
+  return hex
 }
 
-async function sha256Hex(value: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+function getCachedAppIdHash(cacheKey: string): string | undefined {
+  const cached = appIdHashCache.get(cacheKey)
+  if (cached === undefined)
+    return undefined
+  appIdHashCache.delete(cacheKey)
+  appIdHashCache.set(cacheKey, cached)
+  return cached
+}
+
+function setCachedAppIdHash(cacheKey: string, hash: string): void {
+  if (appIdHashCache.has(cacheKey))
+    appIdHashCache.delete(cacheKey)
+  appIdHashCache.set(cacheKey, hash)
+  if (appIdHashCache.size > UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES) {
+    const oldest = appIdHashCache.keys().next().value
+    if (oldest !== undefined)
+      appIdHashCache.delete(oldest)
+  }
+}
+
+function getOrImportHmacKey(secret: string): CachedHmacKeyEntry {
+  const existing = hmacKeyCache.get(secret)
+  if (existing) {
+    if (hmacKeyCache.size > 1) {
+      hmacKeyCache.delete(secret)
+      hmacKeyCache.set(secret, existing)
+    }
+    return existing
+  }
+
+  const entry: CachedHmacKeyEntry = {
+    id: nextHmacSecretId++,
+    key: crypto.subtle.importKey(
+      'raw',
+      textEncoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    ).catch((error) => {
+      if (hmacKeyCache.get(secret) === entry)
+        hmacKeyCache.delete(secret)
+      throw error
+    }),
+  }
+
+  hmacKeyCache.set(secret, entry)
+  if (hmacKeyCache.size > UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES) {
+    const oldest = hmacKeyCache.keys().next().value
+    if (oldest !== undefined)
+      hmacKeyCache.delete(oldest)
+  }
+  return entry
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value))
   return bytesToHex(new Uint8Array(digest))
 }
 
-async function hmacSha256Hex(value: string, secret: string) {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
-  const digest = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(value))
+async function hmacSha256Hex(value: string, key: CryptoKey): Promise<string> {
+  const digest = await crypto.subtle.sign('HMAC', key, textEncoder.encode(value))
   return bytesToHex(new Uint8Array(digest))
 }
 
-async function hashAppId(c: Context, appId: string) {
+export async function hashUpdateEnumerationAppId(c: Context, appId: string): Promise<string> {
   const normalized = appId.trim().toLowerCase()
   const secret = getUpdateEnumerationHashSecret(c)
-  if (secret)
-    return await hmacSha256Hex(normalized, secret)
+  if (secret) {
+    const keyEntry = getOrImportHmacKey(secret)
+    const cacheKey = `${keyEntry.id}:${normalized}`
+    const cached = getCachedAppIdHash(cacheKey)
+    if (cached !== undefined)
+      return cached
 
-  return await sha256Hex(normalized)
+    const hash = await hmacSha256Hex(normalized, await keyEntry.key)
+    setCachedAppIdHash(cacheKey, hash)
+    return hash
+  }
+
+  const cacheKey = `0:${normalized}`
+  const cached = getCachedAppIdHash(cacheKey)
+  if (cached !== undefined)
+    return cached
+
+  const hash = await sha256Hex(normalized)
+  setCachedAppIdHash(cacheKey, hash)
+  return hash
 }
 
 function getUpdateEnumerationSlotCount(limit: number) {
@@ -196,10 +292,10 @@ export async function recordUpdateEnumerationMiss(c: Context, appId: string): Pr
 
   const limit = getUpdateEnumerationMissLimit(c)
   const slotCount = getUpdateEnumerationSlotCount(limit)
-  const appIdHash = await hashAppId(c, appId)
-  const slot = getUpdateEnumerationSlot(appIdHash, slotCount)
   const resetAt = Date.now() + UPDATE_ENUMERATION_TTL_SECONDS * 1000
   let cacheEntry: ReturnType<typeof buildUpdateEnumerationCacheEntry>
+  let appIdHash: string
+  let slot: string
   let missState: UpdateEnumerationMissState
 
   try {
@@ -211,6 +307,9 @@ export async function recordUpdateEnumerationMiss(c: Context, appId: string): Pr
     const existingLimit = await cacheEntry.helper.matchJson<UpdateEnumerationLimitData>(limitRequest)
     if (existingLimit)
       return { limited: true, resetAt: existingLimit.resetAt }
+
+    appIdHash = await hashUpdateEnumerationAppId(c, appId)
+    slot = getUpdateEnumerationSlot(appIdHash, slotCount)
 
     // Slot markers are idempotent writes. Concurrent misses cannot overwrite a
     // shared counter, and the keyed hash prevents useful precomputed slot collisions.

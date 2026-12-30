@@ -1,6 +1,17 @@
+import { createHash, createHmac } from 'node:crypto'
+import type { Context } from 'hono'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from '../backend/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts'
+import {
+  getUpdateEnumerationHashCacheStatsForTests,
+  hashUpdateEnumerationAppId,
+  isUpdateEnumerationLimited,
+  recordUpdateEnumerationMiss,
+  resetUpdateEnumerationMemoryForTests,
+  UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES,
+  UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES,
+  updateEnumerationLimitedResponse,
+} from '../backend/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts'
 
 type CacheKey = Request | string
 
@@ -45,6 +56,7 @@ describe('update enumeration guard', () => {
   let cache: ReturnType<typeof createMemoryCache>
 
   beforeEach(() => {
+    resetUpdateEnumerationMemoryForTests()
     cache = createMemoryCache()
     vi.stubGlobal('caches', {
       open: vi.fn(async () => cache),
@@ -54,6 +66,8 @@ describe('update enumeration guard', () => {
   })
 
   afterEach(() => {
+    resetUpdateEnumerationMemoryForTests()
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     delete process.env.RATE_LIMIT_UPDATE_ENUMERATION_MISSES
     delete process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET
@@ -183,5 +197,165 @@ describe('update enumeration guard', () => {
       body: JSON.stringify({ app_id: 'com.other.missing' }),
     }))
     expect(nextMiss.status).toBe(200)
+  })
+
+  it('produces bit-identical HMAC-SHA256 and SHA-256 hashes and caches CryptoKey and digest', async () => {
+    const makeCtx = (secret?: string) => {
+      if (secret === undefined)
+        delete process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET
+      else
+        process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET = secret
+      return {
+        env: secret === undefined ? {} : { RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET: secret },
+      } as unknown as Context
+    }
+
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey')
+    const signSpy = vi.spyOn(crypto.subtle, 'sign')
+
+    const secret = 'parity-test-secret'
+    const expected = createHmac('sha256', secret).update('com.example.parity').digest('hex')
+
+    const first = await hashUpdateEnumerationAppId(makeCtx(secret), '  Com.Example.Parity  ')
+    const second = await hashUpdateEnumerationAppId(makeCtx(secret), 'com.example.parity')
+    expect(first).toBe(expected)
+    expect(second).toBe(expected)
+    expect(importSpy).toHaveBeenCalledTimes(1)
+    expect(signSpy).toHaveBeenCalledTimes(1)
+
+    // Another appId with the same secret reuses the cached CryptoKey.
+    const otherExpected = createHmac('sha256', secret).update('com.example.other').digest('hex')
+    const other = await hashUpdateEnumerationAppId(makeCtx(secret), 'com.example.other')
+    expect(other).toBe(otherExpected)
+    expect(importSpy).toHaveBeenCalledTimes(1)
+    expect(signSpy).toHaveBeenCalledTimes(2)
+
+    // Unkeyed SHA-256 fallback matches reference digest and does not collide with HMAC.
+    const unkeyedExpected = createHash('sha256').update('com.example.parity').digest('hex')
+    const unkeyedFirst = await hashUpdateEnumerationAppId(makeCtx(), 'com.example.parity')
+    const unkeyedSecond = await hashUpdateEnumerationAppId(makeCtx(), '  COM.EXAMPLE.PARITY ')
+    expect(unkeyedFirst).toBe(unkeyedExpected)
+    expect(unkeyedSecond).toBe(unkeyedExpected)
+    expect(unkeyedFirst).not.toBe(first)
+  })
+
+  it('isolates cached hashes across secret rotations and delimiter-boundary inputs', async () => {
+    const makeCtx = (secret: string) => {
+      process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET = secret
+      return {
+        env: { RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET: secret },
+      } as unknown as Context
+    }
+
+    const hashA = await hashUpdateEnumerationAppId(makeCtx('secret-alpha'), 'com.shared.app')
+    const hashB = await hashUpdateEnumerationAppId(makeCtx('secret-beta'), 'com.shared.app')
+    expect(hashA).toBe(createHmac('sha256', 'secret-alpha').update('com.shared.app').digest('hex'))
+    expect(hashB).toBe(createHmac('sha256', 'secret-beta').update('com.shared.app').digest('hex'))
+    expect(hashA).not.toBe(hashB)
+
+    // Returning to secret-alpha hits its isolated hash entry without colliding with secret-beta.
+    const signSpy = vi.spyOn(crypto.subtle, 'sign')
+    expect(await hashUpdateEnumerationAppId(makeCtx('secret-alpha'), 'com.shared.app')).toBe(hashA)
+    expect(signSpy).not.toHaveBeenCalled()
+
+    // Delimiter-boundary pairs must never collide.
+    const boundary1 = await hashUpdateEnumerationAppId(makeCtx('a:b'), 'c')
+    const boundary2 = await hashUpdateEnumerationAppId(makeCtx('a'), 'b:c')
+    expect(boundary1).toBe(createHmac('sha256', 'a:b').update('c').digest('hex'))
+    expect(boundary2).toBe(createHmac('sha256', 'a').update('b:c').digest('hex'))
+    expect(boundary1).not.toBe(boundary2)
+
+    // Rotating through more secrets than the key cache cap evicts oldest keys and still stays accurate.
+    const totalSecrets = UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES + 4
+    for (let i = 0; i < totalSecrets; i++) {
+      const secret = `rotated-secret-${i}`
+      const digest = await hashUpdateEnumerationAppId(makeCtx(secret), 'com.rotated.app')
+      expect(digest).toBe(createHmac('sha256', secret).update('com.rotated.app').digest('hex'))
+    }
+    expect(getUpdateEnumerationHashCacheStatsForTests().hmacKeyCacheSize).toBe(UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES)
+
+    // Re-using an evicted secret re-imports cleanly and yields the exact same HMAC.
+    const reimported = await hashUpdateEnumerationAppId(makeCtx('rotated-secret-0'), 'com.rotated.app')
+    expect(reimported).toBe(createHmac('sha256', 'rotated-secret-0').update('com.rotated.app').digest('hex'))
+    expect(getUpdateEnumerationHashCacheStatsForTests().hmacKeyCacheSize).toBe(UPDATE_ENUMERATION_HMAC_KEY_CACHE_MAX_ENTRIES)
+  })
+
+  it('enforces a strict LRU eviction cap on cached app_id hashes', async () => {
+    process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET = 'lru-secret'
+    const ctx = {
+      env: { RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET: 'lru-secret' },
+    } as unknown as Context
+
+    // Seed entry 0 and entry 1, then refresh entry 0 before overflowing the cap.
+    const firstHash = await hashUpdateEnumerationAppId(ctx, 'com.lru.app.0')
+    const secondHash = await hashUpdateEnumerationAppId(ctx, 'com.lru.app.1')
+
+    const total = UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES + 50
+    for (let i = 2; i < total; i++) {
+      if (i === UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES - 1) {
+        // Touch entry 0 so it becomes most-recently-used while entry 1 stays oldest.
+        await hashUpdateEnumerationAppId(ctx, 'com.lru.app.0')
+      }
+      await hashUpdateEnumerationAppId(ctx, `com.lru.app.${i}`)
+    }
+
+    expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES)
+
+    const signSpy = vi.spyOn(crypto.subtle, 'sign')
+    // Entry 0 was refreshed and must still be cached (0 sign calls).
+    expect(await hashUpdateEnumerationAppId(ctx, 'com.lru.app.0')).toBe(firstHash)
+    expect(signSpy).not.toHaveBeenCalled()
+
+    // Entry 1 was evicted and must recompute the exact same hash (1 sign call).
+    expect(await hashUpdateEnumerationAppId(ctx, 'com.lru.app.1')).toBe(secondHash)
+    expect(signSpy).toHaveBeenCalledTimes(1)
+    expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(UPDATE_ENUMERATION_APP_ID_HASH_CACHE_MAX_ENTRIES)
+  })
+
+  it('skips repeated WebCrypto work on warm on-prem misses and already-limited IPs', async () => {
+    process.env.RATE_LIMIT_UPDATE_ENUMERATION_MISSES = '2'
+    const app = createGuardApp()
+    const headers = {
+      'Content-Type': 'application/json',
+      'cf-connecting-ip': '203.0.113.55',
+    }
+
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey')
+    const signSpy = vi.spyOn(crypto.subtle, 'sign')
+
+    for (let i = 0; i < 10; i++) {
+      const res = await app.fetch(new Request('http://localhost/updates', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ app_id: 'com.onprem.repeat' }),
+      }))
+      expect(res.status).toBe(200)
+    }
+
+    expect(importSpy).toHaveBeenCalledTimes(1)
+    expect(signSpy).toHaveBeenCalledTimes(1)
+
+    // Trigger IP ban with a second distinct app_id.
+    const banned = await app.fetch(new Request('http://localhost/updates', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ app_id: 'com.onprem.second' }),
+    }))
+    expect(banned.status).toBe(429)
+    expect(importSpy).toHaveBeenCalledTimes(1)
+    expect(signSpy).toHaveBeenCalledTimes(2)
+
+    // Subsequent misses from the already-banned IP return 429 without hashing or polluting LRU.
+    const cacheSizeBeforeFlood = getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize
+    for (let i = 0; i < 5; i++) {
+      const res = await app.fetch(new Request('http://localhost/updates', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ app_id: `com.flood.probe.${i}` }),
+      }))
+      expect(res.status).toBe(429)
+    }
+    expect(signSpy).toHaveBeenCalledTimes(2)
+    expect(getUpdateEnumerationHashCacheStatsForTests().appIdHashCacheSize).toBe(cacheSizeBeforeFlood)
   })
 })
