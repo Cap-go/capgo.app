@@ -354,6 +354,7 @@ function createProxy(config = {}) {
   let probeStartedAt = 0
   let probeTokenSeq = 0
   let activeProbeToken = 0
+  let degradedRecoveryEpoch = 0
 
   function isDegraded() {
     return upstreamDegraded
@@ -366,6 +367,8 @@ function createProxy(config = {}) {
       upstreamDegraded = true
     }
     else {
+      if (upstreamDegraded)
+        degradedRecoveryEpoch += 1
       upstreamDegraded = false
       lastProbeAt = 0
     }
@@ -623,6 +626,7 @@ function createProxy(config = {}) {
     // then fall back to stale. Never depend on work after the response is sent.
     const waitMs = cached ? clientBudgetMs : fetchTimeoutMs
     const enforceTotalDeadline = isRecoveryProbe || !!cached
+    const startEpoch = degradedRecoveryEpoch
     try {
       const result = await fetchUpstream(options, bodyBuffer, waitMs, { enforceTotalDeadline })
 
@@ -642,8 +646,13 @@ function createProxy(config = {}) {
         ? `upstream status ${result.statusCode}`
         : result.error.message
       logger.error('[ERROR] Request failed:', failureReason, { timeout: !result.ok && result.timeout })
-      if (canTrackDegraded && (!isRecoveryProbe || activeProbeToken === myProbeToken))
+      if (
+        canTrackDegraded
+        && (!isRecoveryProbe || activeProbeToken === myProbeToken)
+        && degradedRecoveryEpoch === startEpoch
+      ) {
         setDegraded(true, { updateProbeTimestamp: isRecoveryProbe })
+      }
 
       if (cached) {
         logger.log('[DEBUG] Serving STALE within client budget')
@@ -683,6 +692,7 @@ function createProxy(config = {}) {
       lastProbeAt,
       probeInFlight,
       probeStartedAt,
+      degradedRecoveryEpoch,
       cacheSize: memoryCache.size,
       cacheBytes: memoryCacheBytes,
     }),

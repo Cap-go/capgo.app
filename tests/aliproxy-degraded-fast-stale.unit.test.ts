@@ -20,6 +20,7 @@ interface ProxyInstance {
     lastProbeAt: number
     probeInFlight: boolean
     probeStartedAt: number
+    degradedRecoveryEpoch: number
     cacheSize: number
     cacheBytes: number
   }
@@ -1064,5 +1065,149 @@ describe('aliproxy degraded fast-stale', () => {
     expect(hangRes.statusCode).toBe(502)
     expect(hangElapsedMs).toBeGreaterThanOrEqual(150)
     expect(hangElapsedMs).toBeLessThan(1000)
+  })
+
+  it('does not let a late failure from an uncached /updates request started before recovery re-trip upstreamDegraded', async () => {
+    interface DeferredCall {
+      req: EventEmitter & { write: () => void, end: () => void, destroy: () => void }
+      resolveResponse: (statusCode: number, body: string) => void
+      triggerTimeout: () => void
+      rejectError: (err: Error) => void
+    }
+
+    const deferredCalls: DeferredCall[] = []
+    const mockRequestFn = ((_options: unknown, cb: (res: unknown) => void) => {
+      const req = Object.assign(new EventEmitter(), {
+        write: () => {},
+        end: () => {},
+        destroy: () => {},
+      })
+      const call: DeferredCall = {
+        req,
+        resolveResponse: (statusCode: number, body: string) => {
+          const res = Object.assign(new EventEmitter(), {
+            statusCode,
+            headers: { 'content-type': 'application/json' },
+            complete: true,
+          })
+          cb(res)
+          res.emit('data', Buffer.from(body))
+          res.emit('end')
+        },
+        triggerTimeout: () => {
+          req.emit('timeout')
+        },
+        rejectError: (err: Error) => {
+          req.emit('error', err)
+        },
+      }
+      deferredCalls.push(call)
+      return req
+    }) as unknown as typeof http.request
+
+    let currentTime = 1_700_000_000_000
+    const proxy = aliproxy.createProxy({
+      protocol: 'http:',
+      targetHostname: '127.0.0.1',
+      targetPort: 80,
+      requestFn: mockRequestFn,
+      clientBudgetMs: 2500,
+      fetchTimeoutMs: 15_000,
+      probeIntervalMs: 5000,
+      now: () => currentTime,
+      logger: silentLogger,
+    })
+
+    const cachedUpdatesEvent = makeEvent('POST', '/updates', { app_id: 'com.example.cached' })
+    const uncachedOutageEvent = makeEvent('POST', '/updates', { app_id: 'com.example.uncached-outage' })
+    const uncachedPreOutageEvent = makeEvent('POST', '/updates', { app_id: 'com.example.uncached-pre-outage' })
+
+    // Prime cached /updates with v1
+    const pWarm = proxy.handleRequest(cachedUpdatesEvent)
+    deferredCalls[0].resolveResponse(200, JSON.stringify({ version: 1 }))
+    const warmRes = await pWarm
+    expect(warmRes.statusCode).toBe(200)
+    expect(warmRes.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(proxy.isDegraded()).toBe(false)
+    expect(proxy.getState().degradedRecoveryEpoch).toBe(0)
+
+    // Trip degraded with 503 on cached /updates
+    const pTrip = proxy.handleRequest(cachedUpdatesEvent)
+    deferredCalls[1].resolveResponse(503, 'service unavailable')
+    const tripRes = await pTrip
+    expect(tripRes.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.isDegraded()).toBe(true)
+
+    // Start an uncached /updates request during the outage; it stays in-flight (up to 15s)
+    const pUncachedDuringOutage = proxy.handleRequest(uncachedOutageEvent)
+    expect(deferredCalls).toHaveLength(3)
+
+    // After probeIntervalMs (5s), a cached /updates probe succeeds and recovers the proxy
+    currentTime += 5000
+    const pProbe = proxy.handleRequest(cachedUpdatesEvent)
+    expect(deferredCalls).toHaveLength(4)
+    deferredCalls[3].resolveResponse(200, JSON.stringify({ version: 2 }))
+    const probeRes = await pProbe
+    expect(probeRes.statusCode).toBe(200)
+    expect(probeRes.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(probeRes.body).version).toBe(2)
+    expect(proxy.isDegraded()).toBe(false)
+    expect(proxy.getState().degradedRecoveryEpoch).toBe(1)
+
+    // Now the older uncached /updates request from the outage finally times out
+    deferredCalls[2].triggerTimeout()
+    const staleUncachedRes = await pUncachedDuringOutage
+    expect(staleUncachedRes.statusCode).toBe(502)
+    expect(staleUncachedRes.headers['x-aliproxy-cache']).toBe('MISS')
+
+    // Proxy MUST NOT re-trip degraded state
+    expect(proxy.isDegraded()).toBe(false)
+    expect(proxy.getState().degradedRecoveryEpoch).toBe(1)
+
+    // Subsequent cached /updates read immediately hits upstream fresh (MISS, v3), NOT STALE
+    const pFreshAfterLateTimeout = proxy.handleRequest(cachedUpdatesEvent)
+    expect(deferredCalls).toHaveLength(5)
+    deferredCalls[4].resolveResponse(200, JSON.stringify({ version: 3 }))
+    const freshRes = await pFreshAfterLateTimeout
+    expect(freshRes.statusCode).toBe(200)
+    expect(freshRes.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(freshRes.body).version).toBe(3)
+    expect(proxy.isDegraded()).toBe(false)
+
+    // An uncached /updates started while healthy before a new outage + recovery also cannot re-trip after recovery
+    const pUncachedPreOutage = proxy.handleRequest(uncachedPreOutageEvent)
+    expect(deferredCalls).toHaveLength(6)
+
+    // New outage starts and trips degraded
+    const pTrip2 = proxy.handleRequest(cachedUpdatesEvent)
+    expect(deferredCalls).toHaveLength(7)
+    deferredCalls[6].resolveResponse(503, 'service unavailable')
+    const trip2Res = await pTrip2
+    expect(trip2Res.headers['x-aliproxy-cache']).toBe('STALE')
+    expect(proxy.isDegraded()).toBe(true)
+
+    // Recovery probe clears the new outage (epoch increments to 2)
+    currentTime += 5000
+    const pProbe2 = proxy.handleRequest(cachedUpdatesEvent)
+    expect(deferredCalls).toHaveLength(8)
+    deferredCalls[7].resolveResponse(200, JSON.stringify({ version: 4 }))
+    await pProbe2
+    expect(proxy.isDegraded()).toBe(false)
+    expect(proxy.getState().degradedRecoveryEpoch).toBe(2)
+
+    // Late failure of the pre-outage uncached request does NOT re-trip degraded
+    deferredCalls[5].rejectError(new Error('late pre-outage failure'))
+    const preOutageRes = await pUncachedPreOutage
+    expect(preOutageRes.statusCode).toBe(502)
+    expect(proxy.isDegraded()).toBe(false)
+
+    // Next cached read stays fresh (MISS, v5)
+    const pFreshAfterPreOutage = proxy.handleRequest(cachedUpdatesEvent)
+    expect(deferredCalls).toHaveLength(9)
+    deferredCalls[8].resolveResponse(200, JSON.stringify({ version: 5 }))
+    const freshAfterPreOutage = await pFreshAfterPreOutage
+    expect(freshAfterPreOutage.statusCode).toBe(200)
+    expect(freshAfterPreOutage.headers['x-aliproxy-cache']).toBe('MISS')
+    expect(JSON.parse(freshAfterPreOutage.body).version).toBe(5)
   })
 })
