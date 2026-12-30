@@ -36,7 +36,7 @@ describe('BuildLiveProgress status polling', () => {
   const finished = vi.fn()
 
   beforeEach(() => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') })
     container = document.createElement('div')
     app = createApp(BuildLiveProgress, {
       appId: 'com.example.app',
@@ -56,24 +56,65 @@ describe('BuildLiveProgress status polling', () => {
     vi.resetAllMocks()
   })
 
-  it('reads an already cancelled build without completed_at only once', async () => {
+  it('backs off after two quick follow-ups and releases the timer on navigation', async () => {
     read.mockResolvedValue(result('cancelled'))
     app.mount(container)
     await vi.advanceTimersByTimeAsync(63_000)
+    const at63s = read.mock.calls.length
+    await vi.advanceTimersByTimeAsync(237_000)
+    const at5min = read.mock.calls.length
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect([at63s, at5min, read.mock.calls.length]).toEqual([3, 7, 12])
     expect(container.querySelector('[data-test="build-live-failure"]')).not.toBeNull()
     expect(finished.mock.calls).toEqual([['failure']])
     expect(invoke).not.toHaveBeenCalled()
-    expect(read).toHaveBeenCalledTimes(1)
+    app.unmount()
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('stops a running poll after a delayed cancellation, even if a stream token arrives later', async () => {
+  it('picks up a final cancellation reason and duration on the next fast poll', async () => {
+    read.mockResolvedValueOnce(result('running')).mockResolvedValueOnce(result('cancelled'))
+      .mockResolvedValue(result('cancelled', '2026-01-01T00:01:00Z', 'Saved cancellation reason'))
+    invoke.mockResolvedValue({ data: null, error: { message: 'unavailable' } })
+    app.mount(container)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(finished.mock.calls).toEqual([['failure']])
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(container.textContent).toContain('Saved cancellation reason')
+    expect(container.textContent).toContain('1:00')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('recovers success and the saved output even minutes after cancellation', async () => {
+    read.mockResolvedValueOnce(result('running')).mockResolvedValue(result('cancelled'))
+    const url = 'https://example.com/output'
+    invoke.mockImplementation((path: string) => path.startsWith('build/logs_token/')
+      ? Promise.resolve({ data: null, error: { message: 'unavailable' } })
+      : Promise.resolve({ data: { outputs: { job1: { url } } } }))
+    app.mount(container)
+    await vi.advanceTimersByTimeAsync(310_000)
+    expect(finished.mock.calls).toEqual([['failure']])
+    const writtenAt = Date.now()
+    let delay: number | undefined
+    read.mockImplementation(() => {
+      delay = Date.now() - writtenAt
+      return Promise.resolve(result('succeeded', '2026-01-01T00:01:00Z'))
+    })
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(finished.mock.calls).toEqual([['failure'], ['success']])
+    expect(delay).toBe(59_000)
+    expect(container.querySelector('[data-test="build-live-download"]')?.getAttribute('href')).toBe(url)
+    expect(container.textContent).toContain('1:00')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('serializes slow reads and ignores a stream token arriving after cancellation', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof result>>()
     const token = Promise.withResolvers<unknown>()
     invoke.mockReturnValue(token.promise)
     const socket = vi.fn()
     vi.stubGlobal('WebSocket', socket)
-    read.mockResolvedValueOnce(result('running')).mockReturnValueOnce(pending.promise).mockResolvedValue(result('running'))
+    read.mockResolvedValueOnce(result('running')).mockReturnValueOnce(pending.promise).mockResolvedValue(result('cancelled'))
     app.mount(container)
     await vi.advanceTimersByTimeAsync(12_000)
     expect(read).toHaveBeenCalledTimes(2)
@@ -81,11 +122,11 @@ describe('BuildLiveProgress status polling', () => {
     await vi.advanceTimersByTimeAsync(0)
     token.resolve({ data: { logs_url: 'https://example.com', logs_token: 'demo' } })
     await vi.advanceTimersByTimeAsync(63_000)
-    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenCalledTimes(4)
     expect(finished.mock.calls).toEqual([['failure']])
     expect(invoke).toHaveBeenCalledTimes(1)
     expect(socket).not.toHaveBeenCalled()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(vi.getTimerCount()).toBe(1)
   })
 
   it('retries dropped, missing and errored reads until cancellation is confirmed', async () => {
@@ -98,7 +139,7 @@ describe('BuildLiveProgress status polling', () => {
     await vi.advanceTimersByTimeAsync(6_000)
     expect(container.querySelector('[data-test="build-live-stale"]')).not.toBeNull()
     await vi.advanceTimersByTimeAsync(63_000)
-    expect(read).toHaveBeenCalledTimes(4)
+    expect(read).toHaveBeenCalledTimes(6)
     expect(finished.mock.calls).toEqual([['failure']])
   })
 
@@ -112,17 +153,20 @@ describe('BuildLiveProgress status polling', () => {
     const url = 'https://example.com/stream-output'
     invoke.mockResolvedValueOnce({ data: { logs_url: 'https://example.com', logs_token: 'demo' } })
       .mockResolvedValue({ data: { outputs: { job1: { url } } } })
-    read.mockResolvedValueOnce(result('running')).mockResolvedValueOnce(result('running'))
-      .mockResolvedValue(status === 'cancelled'
-        ? result(status, null, 'Saved cancellation reason')
-        : result(status, '2026-01-01T00:01:00Z'))
+    read.mockResolvedValue(result('running'))
+    const finalResult = status === 'cancelled'
+      ? result(status, null, 'Saved cancellation reason')
+      : result(status, '2026-01-01T00:01:00Z')
     app.mount(container)
     await vi.advanceTimersByTimeAsync(0)
     socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'status', status }) }))
     await vi.advanceTimersByTimeAsync(0)
     expect(close).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(63_000)
-    expect(read).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(read).toHaveBeenCalledTimes(11)
+    read.mockResolvedValue(finalResult)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(read).toHaveBeenCalledTimes(12)
     if (status === 'cancelled') {
       expect(container.textContent).toContain('Saved cancellation reason')
       expect(finished.mock.calls).toEqual([['failure']])
@@ -145,6 +189,33 @@ describe('BuildLiveProgress status polling', () => {
     expect(finished.mock.calls).toEqual([['failure'], ['success']])
     expect(container.querySelector('[data-test="build-live-download"]')?.getAttribute('href')).toBe(url)
     expect(container.textContent).toContain('1:00')
+  })
+
+  it('returns to fast polling when a backed-off row changes status', async () => {
+    read.mockResolvedValue(result('cancelled'))
+    app.mount(container)
+    await vi.advanceTimersByTimeAsync(63_000)
+    read.mockResolvedValueOnce(result('failed')).mockResolvedValue(result('failed', '2026-01-01T00:01:00Z', 'Final reason'))
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(container.textContent).toContain('Final reason')
+    expect(read).toHaveBeenCalledTimes(5)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retries promptly after a slow, rejected poll during backoff', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    read.mockResolvedValue(result('cancelled'))
+    app.mount(container)
+    await vi.advanceTimersByTimeAsync(63_000)
+    const pending = Promise.withResolvers<never>()
+    read.mockReturnValueOnce(pending.promise).mockResolvedValue(result('cancelled', '2026-01-01T00:01:00Z'))
+    await vi.advanceTimersByTimeAsync(123_000)
+    expect(read).toHaveBeenCalledTimes(4)
+    pending.reject(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(read).toHaveBeenCalledTimes(5)
+    expect(container.textContent).toContain('1:00')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('ignores a read that settles after navigation', async () => {
