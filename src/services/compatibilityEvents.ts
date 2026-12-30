@@ -259,43 +259,48 @@ export function isSameOccurrence(a: string, b: string) {
  * occurrences identically.
  */
 export function groupCompatibilityEvents<T extends GroupableEvent>(events: readonly T[]): CompatibilityEventGroup<T>[] {
-  const byTransition = new Map<string, T[]>()
+  const byTransition = new Map<string, Array<{ event: T, occurredAtMs: number }>>()
   for (const event of events) {
     const key = transitionKey(event)
+    const entry = { event, occurredAtMs: Date.parse(event.change_occurred_at) }
     const members = byTransition.get(key)
     if (members)
-      members.push(event)
+      members.push(entry)
     else
-      byTransition.set(key, [event])
+      byTransition.set(key, [entry])
   }
 
-  const groups: CompatibilityEventGroup<T>[] = []
+  const sortableGroups: Array<{ group: CompatibilityEventGroup<T>, createdAtMs: number }> = []
   for (const members of byTransition.values()) {
     // Oldest-first so each occurrence is detected by its gap from the cluster start.
-    const byTime = [...members].sort((a, b) => Date.parse(a.change_occurred_at) - Date.parse(b.change_occurred_at))
+    if (members.length > 1)
+      members.sort((a, b) => a.occurredAtMs - b.occurredAtMs)
     let cluster: T[] = []
     let clusterStart = 0
-    for (const event of byTime) {
-      const at = Date.parse(event.change_occurred_at)
+    for (const { event, occurredAtMs } of members) {
       if (cluster.length === 0) {
         cluster = [event]
-        clusterStart = at
+        clusterStart = occurredAtMs
       }
-      else if (at - clusterStart <= OCCURRENCE_GAP_MS) {
+      else if (occurredAtMs - clusterStart <= OCCURRENCE_GAP_MS) {
         cluster.push(event)
       }
       else {
-        groups.push(buildEventGroup(cluster))
+        const group = buildEventGroup(cluster)
+        sortableGroups.push({ group, createdAtMs: Date.parse(group.representative.created_at) })
         cluster = [event]
-        clusterStart = at
+        clusterStart = occurredAtMs
       }
     }
-    if (cluster.length > 0)
-      groups.push(buildEventGroup(cluster))
+    if (cluster.length > 0) {
+      const group = buildEventGroup(cluster)
+      sortableGroups.push({ group, createdAtMs: Date.parse(group.representative.created_at) })
+    }
   }
 
   // Newest occurrence first (matches the Date column ordering).
-  return groups.sort((a, b) => Date.parse(b.representative.created_at) - Date.parse(a.representative.created_at))
+  sortableGroups.sort((a, b) => b.createdAtMs - a.createdAtMs)
+  return sortableGroups.map(entry => entry.group)
 }
 
 const pendingOccurrences = new WeakMap<ReturnType<typeof useConsole>, Map<string, ReturnType<typeof fetchProblemOccurrences>>>()
@@ -356,6 +361,29 @@ export interface OrgCompatibilityAlert {
 
 const ORG_COMPATIBILITY_PAGE_SIZE = 200
 const ORG_COMPATIBILITY_MAX_PAGES = 25
+const ORG_OCCURRENCES_TTL_MS = 60_000
+
+interface OrgOccurrencesCacheEntry {
+  promise?: Promise<OrgCompatibilityAlert[]>
+  data?: OrgCompatibilityAlert[]
+  expiresAt: number
+}
+
+export interface LoadOrgProblemOccurrencesOptions {
+  force?: boolean
+  authGeneration?: number
+}
+
+const orgOccurrencesCache = new WeakMap<ReturnType<typeof useConsole>, Map<string, OrgOccurrencesCacheEntry>>()
+
+/**
+ * Drop all cached and in-flight org compatibility alert lookups for `client`.
+ * Any already-running request whose cache slot was cleared will not repopulate
+ * the cache when it resolves.
+ */
+export function invalidateOrgProblemOccurrences(client: ReturnType<typeof useConsole>) {
+  orgOccurrencesCache.delete(client)
+}
 
 /**
  * Bounded org-wide lookup of unresolved compatibility problem counts grouped by
@@ -363,15 +391,60 @@ const ORG_COMPATIBILITY_MAX_PAGES = 25
  * strategy metadata across pages so expected (strategy-gated) events do not
  * truncate older genuine problems. Runs 1 query when no open events exist and
  * 3 queries total for the common case (< 200 open rows).
+ *
+ * Deduplicates concurrent calls and caches resolved results per client for 60s
+ * keyed by the sorted set of app ids (and optional `authGeneration`). Pass
+ * `{ force: true }` or call `invalidateOrgProblemOccurrences(client)` to bypass.
  */
 export async function loadOrgProblemOccurrences(
   client: ReturnType<typeof useConsole>,
   appIds: readonly string[],
+  options?: LoadOrgProblemOccurrencesOptions,
 ): Promise<OrgCompatibilityAlert[]> {
   const uniqueAppIds = [...new Set(appIds.filter(Boolean))]
   if (uniqueAppIds.length === 0)
     return []
 
+  const key = `${options?.authGeneration ?? 0}:${[...uniqueAppIds].sort().join('\0')}`
+  let cache = orgOccurrencesCache.get(client)
+  if (!cache) {
+    cache = new Map()
+    orgOccurrencesCache.set(client, cache)
+  }
+
+  const now = Date.now()
+  const existing = cache.get(key)
+  if (!options?.force && existing) {
+    if (existing.data !== undefined && existing.expiresAt > now)
+      return existing.data
+    if (existing.promise)
+      return existing.promise
+  }
+
+  const entry: OrgOccurrencesCacheEntry = { expiresAt: 0 }
+  const request = fetchOrgProblemOccurrences(client, uniqueAppIds)
+    .then((alerts) => {
+      if (orgOccurrencesCache.get(client)?.get(key) === entry) {
+        entry.data = alerts
+        entry.promise = undefined
+        entry.expiresAt = Date.now() + ORG_OCCURRENCES_TTL_MS
+      }
+      return alerts
+    })
+    .catch((error) => {
+      if (orgOccurrencesCache.get(client)?.get(key) === entry)
+        cache.delete(key)
+      throw error
+    })
+  entry.promise = request
+  cache.set(key, entry)
+  return request
+}
+
+async function fetchOrgProblemOccurrences(
+  client: ReturnType<typeof useConsole>,
+  uniqueAppIds: readonly string[],
+): Promise<OrgCompatibilityAlert[]> {
   const strategyByChannel = new Map<number, string | null>()
   const minUpdateVersionByBundle = new Map<number, string | null>()
   const loadedChannelIds = new Set<number>()
@@ -461,17 +534,22 @@ export async function loadOrgProblemOccurrences(
     cursorId = nextCursor
   }
 
-  const alerts: OrgCompatibilityAlert[] = []
+  const sortableAlerts: Array<{ alert: OrgCompatibilityAlert, latestAtMs: number }> = []
   for (const [appId, appEvents] of byApp.entries()) {
     const groups = groupCompatibilityEvents(appEvents)
     if (groups.length > 0) {
-      alerts.push({
-        appId,
-        count: groups.length,
-        latestAt: groups[0].representative.created_at,
-        occurrenceIds: groups.map(occurrenceId),
+      const latestAt = groups[0].representative.created_at
+      sortableAlerts.push({
+        alert: {
+          appId,
+          count: groups.length,
+          latestAt,
+          occurrenceIds: groups.map(occurrenceId),
+        },
+        latestAtMs: Date.parse(latestAt),
       })
     }
   }
-  return alerts.sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt))
+  sortableAlerts.sort((a, b) => b.latestAtMs - a.latestAtMs)
+  return sortableAlerts.map(entry => entry.alert)
 }

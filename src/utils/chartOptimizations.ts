@@ -61,24 +61,27 @@ export function resolveDashboardDailySeriesWindow(
  * Days are indexed from seriesStart (UTC midnight).
  */
 export function filterDailySeriesToBillingPeriod(fullData: number[], seriesStart: Date, billingStart: Date) {
-  const currentDate = normalizeToUtcStartOfDay()
-  const cycleStart = normalizeToUtcStartOfDay(billingStart)
-
-  if (Number.isNaN(cycleStart.getTime()) || cycleStart.getTime() > currentDate.getTime())
+  const cycleStartMs = billingStart.getTime()
+  if (Number.isNaN(cycleStartMs))
     return { data: [] as number[] }
 
-  const currentBillingDay = Math.floor((currentDate.getTime() - cycleStart.getTime()) / DAY_MS) + 1
-  const billingData = Array.from({ length: currentBillingDay }).fill(0) as number[]
-  const windowStart = normalizeToUtcStartOfDay(seriesStart)
+  const currentDay = Math.floor(Date.now() / DAY_MS)
+  const cycleStartDay = Math.floor(cycleStartMs / DAY_MS)
+  if (cycleStartDay > currentDay)
+    return { data: [] as number[] }
 
-  for (let i = 0; i < fullData.length; i++) {
-    const dataDate = addUtcDays(windowStart, i)
-    if (dataDate.getTime() < cycleStart.getTime() || dataDate.getTime() > currentDate.getTime())
-      continue
-    const billingIndex = Math.floor((dataDate.getTime() - cycleStart.getTime()) / DAY_MS)
-    if (billingIndex >= 0 && billingIndex < currentBillingDay)
-      billingData[billingIndex] = fullData[i] ?? 0
-  }
+  const currentBillingDay = currentDay - cycleStartDay + 1
+  const billingData = Array.from<number>({ length: currentBillingDay }).fill(0)
+  const seriesStartMs = seriesStart.getTime()
+  if (Number.isNaN(seriesStartMs))
+    return { data: billingData }
+
+  const offset = Math.floor(seriesStartMs / DAY_MS) - cycleStartDay
+  const startIdx = Math.max(0, -offset)
+  const endIdx = Math.min(fullData.length, currentBillingDay - offset)
+
+  for (let i = startIdx; i < endIdx; i++)
+    billingData[i + offset] = fullData[i] ?? 0
 
   return { data: billingData }
 }

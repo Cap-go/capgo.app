@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
-import { describe, expect, it, vi } from 'vitest'
-import { compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, invalidateOrgProblemOccurrences, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -346,5 +346,194 @@ describe('loadOrgProblemOccurrences', () => {
     expect(alerts).toEqual([
       { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z', occurrenceIds: [occurrenceId({ events: [genuineProblem] })] },
     ])
+  })
+
+  function makeOrgClient(
+    getRows: () => CompatibilityEventRow[],
+    options: { error?: () => Error | null, gate?: () => Promise<void> } = {},
+  ) {
+    let eventQueries = 0
+    const client = {
+      from(table: string) {
+        const query: any = {
+          select: () => query,
+          in: () => query,
+          is: () => query,
+          order: () => query,
+          lt: () => query,
+          limit: () => query,
+          then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
+            const run = async () => {
+              if (table === 'compatibility_events') {
+                eventQueries += 1
+                if (options.gate)
+                  await options.gate()
+                const err = options.error?.() ?? null
+                return { data: err ? null : getRows(), error: err }
+              }
+              if (table === 'channels')
+                return { data: [{ id: 10, disable_auto_update: 'none' }], error: null }
+              if (table === 'app_versions')
+                return { data: [{ id: 200, min_update_version: null }], error: null }
+              return { data: [], error: null }
+            }
+            return run().then(resolve, reject)
+          },
+        }
+        return query
+      },
+    } as any
+    return { client, getEventQueries: () => eventQueries }
+  }
+
+  describe('dedup, TTL caching, and invalidation', () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('deduplicates concurrent in-flight calls regardless of appIds order or duplicates', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const rowA = makeRow({ id: 10, app_id: 'com.demo.a', created_at: '2026-06-10T10:00:00.000Z' })
+      const rowB = makeRow({ id: 11, app_id: 'com.demo.b', created_at: '2026-06-10T12:00:00.000Z' })
+      const { client, getEventQueries } = makeOrgClient(() => [rowA, rowB], { gate: () => gate })
+
+      const first = loadOrgProblemOccurrences(client, ['com.demo.b', 'com.demo.a'])
+      const second = loadOrgProblemOccurrences(client, ['com.demo.a', 'com.demo.b', 'com.demo.a'])
+
+      release()
+      const [resA, resB] = await Promise.all([first, second])
+      expect(getEventQueries()).toBe(1)
+      expect(resA).toEqual(resB)
+      // Pre-parsed created_at descending order: rowB (12:00) before rowA (10:00).
+      expect(resA.map(alert => alert.appId)).toEqual(['com.demo.b', 'com.demo.a'])
+    })
+
+    it('serves cached results within the 60s TTL and refreshes after expiry or force', async () => {
+      let now = 1_000_000
+      vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+      let currentRows = [makeRow({ id: 1, app_id: 'com.demo.a', created_at: '2026-06-10T10:00:00.000Z' })]
+      const { client, getEventQueries } = makeOrgClient(() => currentRows)
+
+      const first = await loadOrgProblemOccurrences(client, ['com.demo.a'])
+      expect(first).toHaveLength(1)
+      expect(getEventQueries()).toBe(1)
+
+      // Within 60s TTL -> cached result, zero DB queries.
+      currentRows = []
+      now += 30_000
+      const cached = await loadOrgProblemOccurrences(client, ['com.demo.a'])
+      expect(cached).toHaveLength(1)
+      expect(getEventQueries()).toBe(1)
+
+      // Explicit force bypasses warm cache.
+      const forced = await loadOrgProblemOccurrences(client, ['com.demo.a'], { force: true })
+      expect(forced).toEqual([])
+      expect(getEventQueries()).toBe(2)
+
+      // Different authGeneration uses a separate cache key.
+      currentRows = [makeRow({ id: 2, app_id: 'com.demo.a', created_at: '2026-06-10T11:00:00.000Z' })]
+      const nextGen = await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 2 })
+      expect(nextGen).toHaveLength(1)
+      expect(getEventQueries()).toBe(3)
+
+      // Past 60s TTL -> refetches automatically.
+      currentRows = []
+      now += 61_000
+      const expired = await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 2 })
+      expect(expired).toEqual([])
+      expect(getEventQueries()).toBe(4)
+    })
+
+    it('invalidates cached and in-flight org lookups without letting stale completions repopulate', async () => {
+      let releaseStale!: () => void
+      const staleGate = new Promise<void>((resolve) => {
+        releaseStale = resolve
+      })
+      let callCount = 0
+      const staleRow = makeRow({ id: 1, app_id: 'com.demo.a', created_at: '2026-06-10T10:00:00.000Z' })
+      const freshRow = makeRow({ id: 2, app_id: 'com.demo.a', created_at: '2026-06-10T12:00:00.000Z' })
+      const { client, getEventQueries } = makeOrgClient(
+        () => (callCount === 1 ? [staleRow] : [freshRow]),
+        {
+          gate: () => {
+            callCount += 1
+            return callCount === 1 ? staleGate : Promise.resolve()
+          },
+        },
+      )
+
+      const stalePromise = loadOrgProblemOccurrences(client, ['com.demo.a'])
+      // Invalidate while the first request is still in-flight.
+      invalidateOrgProblemOccurrences(client)
+
+      // Complete the stale request; it must not repopulate the cache.
+      releaseStale()
+      const staleResult = await stalePromise
+      expect(staleResult[0]?.latestAt).toBe('2026-06-10T10:00:00.000Z')
+
+      const freshResult = await loadOrgProblemOccurrences(client, ['com.demo.a'])
+      expect(getEventQueries()).toBe(2)
+      expect(freshResult[0]?.latestAt).toBe('2026-06-10T12:00:00.000Z')
+
+      // Invalidating a warm cache forces a new DB query on next call.
+      invalidateOrgProblemOccurrences(client)
+      await loadOrgProblemOccurrences(client, ['com.demo.a'])
+      expect(getEventQueries()).toBe(3)
+    })
+
+    it('does not cache rejected org lookups and isolates independent clients', async () => {
+      let err: Error | null = new Error('transient outage')
+      const { client, getEventQueries } = makeOrgClient(() => [], { error: () => err })
+      const { client: otherClient } = makeOrgClient(() => [makeRow({ id: 9, app_id: 'com.demo.a' })])
+
+      await expect(loadOrgProblemOccurrences(client, ['com.demo.a'])).rejects.toThrow('transient outage')
+      expect(await loadOrgProblemOccurrences(otherClient, ['com.demo.a'])).toHaveLength(1)
+
+      err = null
+      expect(await loadOrgProblemOccurrences(client, ['com.demo.a'])).toEqual([])
+      expect(getEventQueries()).toBe(2)
+    })
+  })
+})
+
+describe('groupCompatibilityEvents ordering and clustering', () => {
+  it.concurrent('clusters rows within 5s, splits later occurrences, and sorts newest first', () => {
+    const oldIos = makeRow({
+      id: 1,
+      platform: 'ios',
+      change_occurred_at: '2026-06-01T10:00:00.000Z',
+      created_at: '2026-06-01T10:00:01.000Z',
+    })
+    const oldAndroid = makeRow({
+      id: 2,
+      platform: 'android',
+      change_occurred_at: '2026-06-01T10:00:04.000Z',
+      created_at: '2026-06-01T10:00:04.000Z',
+    })
+    const repeatIos = makeRow({
+      id: 3,
+      platform: 'ios',
+      change_occurred_at: '2026-06-01T10:00:10.000Z',
+      created_at: '2026-06-01T10:00:10.000Z',
+    })
+    const newestOtherChannel = makeRow({
+      id: 4,
+      channel_id: 11,
+      platform: 'ios',
+      change_occurred_at: '2026-06-02T08:00:00.000Z',
+      created_at: '2026-06-02T08:00:00.000Z',
+    })
+
+    // Pass events in scrambled order to verify both intra-cluster and group sorting.
+    const groups = groupCompatibilityEvents([repeatIos, oldAndroid, newestOtherChannel, oldIos])
+    expect(groups).toHaveLength(3)
+    expect(groups[0].representative.id).toBe(4)
+    expect(groups[1].representative.id).toBe(3)
+    expect(groups[2].platforms).toEqual(['android', 'ios'])
+    expect(groups[2].events.map(event => event.id)).toEqual([2, 1])
   })
 })
