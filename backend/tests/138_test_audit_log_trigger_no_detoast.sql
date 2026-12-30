@@ -2,7 +2,7 @@
 -- five audited tables (app_versions, apps, channels, orgs, org_users).
 BEGIN;
 
-SELECT plan(37);
+SELECT plan(51);
 
 -- =============================================================================
 -- 1. Function security, owner, search_path, and grants
@@ -240,6 +240,18 @@ SET
 FROM fx
 WHERE o.id = fx.org_id;
 
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.org_id::text
+            WHERE a.table_name = 'orgs' AND a.operation = 'UPDATE'
+        ),
+        0,
+        'orgs ignored-column update creates zero audit log rows'
+    );
+
 UPDATE public.orgs AS o
 SET name = o.name
 FROM fx
@@ -253,8 +265,22 @@ SELECT
             INNER JOIN fx ON a.record_id = fx.org_id::text
             WHERE a.table_name = 'orgs' AND a.operation = 'UPDATE'
         ),
-        0,
-        'orgs ignored-column and no-op updates create zero audit log rows'
+        1,
+        'orgs exact no-op update preserves main parity with one audit row'
+    );
+
+SELECT
+    is(
+        (
+            SELECT a.changed_fields
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.org_id::text
+            WHERE a.table_name = 'orgs' AND a.operation = 'UPDATE'
+            ORDER BY a.id DESC
+            LIMIT 1
+        ),
+        NULL::text[],
+        'orgs exact no-op update records NULL changed_fields'
     );
 
 UPDATE public.orgs AS o
@@ -308,15 +334,79 @@ SELECT
         'apps INSERT new_record matches to_jsonb(row) byte-for-byte'
     );
 
+-- Counters-only update (with updated_at bumped from NULL -> now()) is ignored
 UPDATE public.apps AS ap
 SET
     channel_device_count = ap.channel_device_count + 5,
-    manifest_bundle_count = ap.manifest_bundle_count + 2,
-    onboarding = '{"setup":{"outcome":"in_progress"}}'::jsonb,
-    updated_at = now()
+    manifest_bundle_count = ap.manifest_bundle_count + 2
 FROM fx
 WHERE ap.app_id = fx.app_id;
 
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.app_id
+            WHERE a.table_name = 'apps' AND a.operation = 'UPDATE'
+        ),
+        0,
+        'apps counters-only update creates zero audit rows'
+    );
+
+-- Onboarding-only update is ignored
+UPDATE public.apps AS ap
+SET onboarding = '{"setup":{"outcome":"in_progress"}}'::jsonb
+FROM fx
+WHERE ap.app_id = fx.app_id;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.app_id
+            WHERE a.table_name = 'apps' AND a.operation = 'UPDATE'
+        ),
+        0,
+        'apps onboarding-only update creates zero audit rows'
+    );
+
+-- Mixed counters + onboarding update still writes an audit row like main
+UPDATE public.apps AS ap
+SET
+    channel_device_count = ap.channel_device_count + 1,
+    onboarding = '{"setup":{"outcome":"completed"}}'::jsonb
+FROM fx
+WHERE ap.app_id = fx.app_id;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.app_id
+            WHERE a.table_name = 'apps' AND a.operation = 'UPDATE'
+        ),
+        1,
+        'apps mixed counter and onboarding update creates one audit row'
+    );
+
+SELECT
+    is(
+        (
+            SELECT a.changed_fields
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.app_id
+            WHERE a.table_name = 'apps' AND a.operation = 'UPDATE'
+            ORDER BY a.id DESC
+            LIMIT 1
+        ),
+        ARRAY['onboarding', 'channel_device_count']::text[],
+        'apps mixed counter and onboarding update records exact changed_fields'
+    );
+
+-- Exact no-op update in same transaction (updated_at already = now()) audits
 UPDATE public.apps AS ap
 SET name = ap.name
 FROM fx
@@ -330,8 +420,22 @@ SELECT
             INNER JOIN fx ON a.record_id = fx.app_id
             WHERE a.table_name = 'apps' AND a.operation = 'UPDATE'
         ),
-        0,
-        'apps ignored-column and no-op updates create zero audit rows'
+        2,
+        'apps exact no-op update preserves main parity with one audit row'
+    );
+
+SELECT
+    is(
+        (
+            SELECT a.changed_fields
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.app_id
+            WHERE a.table_name = 'apps' AND a.operation = 'UPDATE'
+            ORDER BY a.id DESC
+            LIMIT 1
+        ),
+        NULL::text[],
+        'apps exact no-op update records NULL changed_fields'
     );
 
 UPDATE fx
@@ -484,9 +588,14 @@ SELECT
         'app_versions INSERT strips manifest and native_packages completely'
     );
 
--- Ignored-column updates on app_versions (updated_at, manifest_count)
+-- Ignored-column and exact no-op updates on app_versions
 UPDATE public.app_versions AS v
 SET updated_at = now() + interval '5 seconds', manifest_count = 2
+FROM fx
+WHERE v.id = fx.version_id;
+
+UPDATE public.app_versions AS v
+SET comment = v.comment
 FROM fx
 WHERE v.id = fx.version_id;
 
@@ -499,7 +608,7 @@ SELECT
             WHERE a.table_name = 'app_versions' AND a.operation = 'UPDATE'
         ),
         0,
-        'app_versions ignored UPDATE creates zero audit rows'
+        'app_versions ignored and no-op updates create zero audit rows'
     );
 
 -- Audited UPDATE with untouched manifest (must not add manifest to changes)
@@ -667,6 +776,44 @@ SELECT
         'app_versions r2_path bookkeeping UPDATE creates zero audit rows'
     );
 
+-- NULL -> ARRAY[NULL::jsonb] is audited; ARRAY[NULL::jsonb] ->
+-- ARRAY['null'::jsonb] has identical to_jsonb() ([null]) and must be skipped.
+UPDATE public.app_versions AS v
+SET native_packages = ARRAY[NULL::jsonb]
+FROM fx
+WHERE v.id = fx.r2_direct_version_id;
+
+SELECT
+    is(
+        (
+            SELECT a.changed_fields
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.r2_direct_version_id::text
+            WHERE a.table_name = 'app_versions' AND a.operation = 'UPDATE'
+            ORDER BY a.id DESC
+            LIMIT 1
+        ),
+        ARRAY['native_packages']::text[],
+        'app_versions NULL to SQL-NULL jsonb array is audited'
+    );
+
+UPDATE public.app_versions AS v
+SET native_packages = ARRAY['null'::jsonb]
+FROM fx
+WHERE v.id = fx.r2_direct_version_id;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.r2_direct_version_id::text
+            WHERE a.table_name = 'app_versions' AND a.operation = 'UPDATE'
+        ),
+        1,
+        'app_versions SQL-NULL element to JSON null element adds no audit row'
+    );
+
 UPDATE public.app_versions AS v
 SET native_packages = ARRAY['{"name":"@capgo/updated"}'::jsonb]
 FROM fx
@@ -686,6 +833,24 @@ SELECT
         'app_versions native_packages-only UPDATE is audited properly'
     );
 
+-- Lower-bound-only array change produces identical to_jsonb() and must skip.
+UPDATE public.app_versions AS v
+SET native_packages = '[2:2]={"{\"name\":\"@capgo/updated\"}"}'::jsonb[]
+FROM fx
+WHERE v.id = fx.r2_direct_version_id;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.r2_direct_version_id::text
+            WHERE a.table_name = 'app_versions' AND a.operation = 'UPDATE'
+        ),
+        2,
+        'app_versions lower-bound-only native_packages change adds no audit row'
+    );
+
 UPDATE public.app_versions AS v
 SET storage_provider = 'r2', updated_at = now() + interval '2 seconds'
 FROM fx
@@ -699,7 +864,7 @@ SELECT
             INNER JOIN fx ON a.record_id = fx.r2_direct_version_id::text
             WHERE a.table_name = 'app_versions' AND a.operation = 'UPDATE'
         ),
-        1,
+        2,
         'app_versions storage_provider finalize adds no extra audit row'
     );
 
@@ -750,12 +915,14 @@ SELECT
 -- 6. channels: INSERT, ignored UPDATE, audited UPDATE, DELETE
 -- =============================================================================
 WITH ins AS (
-    INSERT INTO public.channels (name, app_id, owner_org, created_by)
+    INSERT INTO
+        public.channels (name, app_id, owner_org, created_by, updated_at)
     SELECT
         'staging' AS ch_name,
         fx.app_id,
         fx.org_id,
-        fx.user_id
+        fx.user_id,
+        now() - interval '1 minute' AS initial_updated_at
     FROM fx
     RETURNING id
 )
@@ -780,11 +947,7 @@ SELECT
         'channels INSERT new_record matches to_jsonb(row) byte-for-byte'
     );
 
-UPDATE public.channels AS ch
-SET updated_at = now() + interval '10 seconds'
-FROM fx
-WHERE ch.id = fx.channel_id;
-
+-- moddatetime advances updated_at from now() - 1 minute to now() -> ignored
 UPDATE public.channels AS ch
 SET name = ch.name
 FROM fx
@@ -799,7 +962,39 @@ SELECT
             WHERE a.table_name = 'channels' AND a.operation = 'UPDATE'
         ),
         0,
-        'channels updated_at-only and no-op updates create zero audit rows'
+        'channels updated_at-only update creates zero audit rows'
+    );
+
+-- Second no-op in same transaction leaves updated_at unchanged -> audited
+UPDATE public.channels AS ch
+SET name = ch.name
+FROM fx
+WHERE ch.id = fx.channel_id;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.channel_id::text
+            WHERE a.table_name = 'channels' AND a.operation = 'UPDATE'
+        ),
+        1,
+        'channels exact no-op update preserves main parity with one audit row'
+    );
+
+SELECT
+    is(
+        (
+            SELECT a.changed_fields
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.channel_id::text
+            WHERE a.table_name = 'channels' AND a.operation = 'UPDATE'
+            ORDER BY a.id DESC
+            LIMIT 1
+        ),
+        NULL::text[],
+        'channels exact no-op update records NULL changed_fields'
     );
 
 UPDATE public.channels AS ch
@@ -875,11 +1070,13 @@ ORDER BY r.id
 LIMIT 1;
 
 WITH ins AS (
-    INSERT INTO public.org_users (user_id, org_id, rbac_role_name)
+    INSERT INTO
+        public.org_users (user_id, org_id, rbac_role_name, updated_at)
     SELECT
         fx.user_id,
         fx.org_id,
-        'org_member' AS role_name
+        'org_member' AS role_name,
+        now() - interval '1 minute' AS initial_updated_at
     FROM fx
     RETURNING id
 )
@@ -904,11 +1101,7 @@ SELECT
         'org_users INSERT new_record matches to_jsonb(row) byte-for-byte'
     );
 
-UPDATE public.org_users AS ou
-SET updated_at = now() + interval '10 seconds'
-FROM fx
-WHERE ou.id = fx.org_user_id;
-
+-- moddatetime advances updated_at from now() - 1 minute to now() -> ignored
 UPDATE public.org_users AS ou
 SET rbac_role_name = ou.rbac_role_name
 FROM fx
@@ -923,7 +1116,39 @@ SELECT
             WHERE a.table_name = 'org_users' AND a.operation = 'UPDATE'
         ),
         0,
-        'org_users updated_at-only and no-op updates create zero audit rows'
+        'org_users updated_at-only update creates zero audit rows'
+    );
+
+-- Second no-op in same transaction leaves updated_at unchanged -> audited
+UPDATE public.org_users AS ou
+SET rbac_role_name = ou.rbac_role_name
+FROM fx
+WHERE ou.id = fx.org_user_id;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::int
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.org_user_id::text
+            WHERE a.table_name = 'org_users' AND a.operation = 'UPDATE'
+        ),
+        1,
+        'org_users exact no-op update preserves main parity with one audit row'
+    );
+
+SELECT
+    is(
+        (
+            SELECT a.changed_fields
+            FROM public.audit_logs AS a
+            INNER JOIN fx ON a.record_id = fx.org_user_id::text
+            WHERE a.table_name = 'org_users' AND a.operation = 'UPDATE'
+            ORDER BY a.id DESC
+            LIMIT 1
+        ),
+        NULL::text[],
+        'org_users exact no-op update records NULL changed_fields'
     );
 
 UPDATE public.org_users AS ou
