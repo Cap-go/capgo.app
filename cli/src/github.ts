@@ -269,7 +269,7 @@ function executeGhCommandAsync(args: string[], signal?: AbortSignal): Promise<Gh
         status: 1,
         stderr: '`gh` command is not available in PATH.',
         stdout: '',
-        notInstalled: err.code === 'ENOENT' || !err.code,
+        notInstalled: err.code === 'ENOENT' || err.code === 'EACCES' || !err.code,
       })
     })
 
@@ -304,7 +304,7 @@ function executeGhCommand(args: string[]): GhCommandResult {
         status: 1,
         stderr: '`gh` command is not available in PATH.',
         stdout: '',
-        notInstalled: err.code === 'ENOENT' || !err.code,
+        notInstalled: err.code === 'ENOENT' || err.code === 'EACCES' || !err.code,
       }
     }
 

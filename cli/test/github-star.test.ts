@@ -379,6 +379,27 @@ describe('github.ts star performance optimizations', () => {
     })
   })
 
+  test('getRepoStarStatus and starRepository report gh unavailable on EACCES (non-executable gh)', async () => {
+    const nonExecBinDir = makeTempDir('capgo-nonexec-gh-')
+    const ghPath = join(nonExecBinDir, 'gh')
+    writeFileSync(ghPath, '#!/bin/sh\nexit 0\n', 'utf8')
+    chmodSync(ghPath, 0o644)
+    process.env.PATH = nonExecBinDir
+
+    const status = await getRepoStarStatus('test-status/eacces-gh')
+    expect(status).toEqual({
+      repository: 'test-status/eacces-gh',
+      ghInstalled: false,
+      ghLoggedIn: false,
+      repositoryExists: false,
+      starred: false,
+    })
+
+    await expect(starRepository('test-status/eacces-gh')).rejects.toThrow(
+      'GitHub CLI (`gh`) is not installed. Install it from https://cli.github.com/',
+    )
+  })
+
   test('starRepository uses 2 gh calls total for unstarred repo and 1 for already starred', async () => {
     const fake = installFakeGh({ starredRepos: ['test-star-single/already'] })
 

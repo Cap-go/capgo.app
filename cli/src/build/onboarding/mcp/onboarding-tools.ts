@@ -299,11 +299,15 @@ function buildIosEffectDeps(cwd: string, getAppIdFn: () => Promise<string | unde
     },
     createCertificate: async ({ csr }) => createCertificate(await getFreshToken(), csr),
     createProfile: async ({ bundleId, certificateId }) => {
-      const token = await getFreshToken()
-      const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
-      const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
-      profileIndexCache.clear()
-      return { profileId: p.profileId, profileName: p.profileName, profileBase64: p.profileContent }
+      try {
+        const token = await getFreshToken()
+        const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
+        const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+        return { profileId: p.profileId, profileName: p.profileName, profileBase64: p.profileContent }
+      }
+      finally {
+        profileIndexCache.clear()
+      }
     },
     // Scoped to the DISTRIBUTION pool — same reasoning as the TUI's cert-limit
     // recovery: only same-type revocations free a slot.
@@ -313,8 +317,12 @@ function buildIosEffectDeps(cwd: string, getAppIdFn: () => Promise<string | unde
       await revokeCertificate(await getFreshToken(), certificateId)
     },
     deleteProfile: async (profileId) => {
-      await deleteProfile(await getFreshToken(), profileId)
-      profileIndexCache.clear()
+      try {
+        await deleteProfile(await getFreshToken(), profileId)
+      }
+      finally {
+        profileIndexCache.clear()
+      }
     },
 
     // ── verify-app (remote App Store verification, PR #2397) ──
@@ -383,6 +391,7 @@ function buildIosEffectDeps(cwd: string, getAppIdFn: () => Promise<string | unde
       }
     },
     listProfilesForCert: async certId => profileIndexCache.getForCert(certId),
+    clearProfileIndexCache: () => profileIndexCache.clear(),
     findCertIdBySha1: async sha1 => findCertIdBySha1(await getFreshToken(), sha1),
     // The engine reads the .mobileprovision bytes via deps.readFile then parses
     // them here — wire the BUFFER variant (the path-based parser re-reads the
