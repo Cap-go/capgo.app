@@ -3,7 +3,7 @@ INSERT INTO public.simulator_sessions (
 )
 VALUES (
   :orgId, :appId, :platform, :name::nullable(text), 'starting', :userId,
-  CASE WHEN :trialBuildRequestId::nullable(uuid) IS NULL THEN 40 ELSE 15 END,
+  :maxDurationMinutes::int,
   :trialBuildRequestId::nullable(uuid)
 )
 RETURNING id

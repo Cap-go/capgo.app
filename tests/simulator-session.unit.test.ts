@@ -37,6 +37,8 @@ describe('simulator sessions', () => {
       maxDurationMinutes: 40,
       maxIdleTimeMinutes: 5,
     })
+    // The free session of a trial build is stopped by the host at its own, shorter limit.
+    expect(emulatorSessionCreateBody({ appId: 'a', platform: 'ios', orgId: 'o', maxDurationMinutes: 15 }).maxDurationMinutes).toBe(15)
   })
 
   it('bills a device the host stopped for lack of input up to that stop', () => {

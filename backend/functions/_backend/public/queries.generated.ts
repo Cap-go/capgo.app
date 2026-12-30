@@ -1556,13 +1556,13 @@ export declare namespace insertPendingStripeInfo {
 }
 
 export const insertSimulatorSession = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes, trial_build_request_id\n)\nVALUES (\n  :orgId, :appId, :platform, :name::nullable(text), 'starting', :userId,\n  CASE WHEN :trialBuildRequestId::nullable(uuid) IS NULL THEN 40 ELSE 15 END,\n  :trialBuildRequestId::nullable(uuid)\n)\nRETURNING id\n",
-  params: ["orgId","appId","platform","name","userId","trialBuildRequestId"],
+  sql: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes, trial_build_request_id\n)\nVALUES (\n  :orgId, :appId, :platform, :name::nullable(text), 'starting', :userId,\n  :maxDurationMinutes::int,\n  :trialBuildRequestId::nullable(uuid)\n)\nRETURNING id\n",
+  params: ["orgId","appId","platform","name","userId","maxDurationMinutes","trialBuildRequestId"],
   cardinality: "one",
-  text: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes, trial_build_request_id\n)\nVALUES (\n  $1, $2, $3, $4::text, 'starting', $5,\n  CASE WHEN $6::uuid IS NULL THEN 40 ELSE 15 END,\n  $6::uuid\n)\nRETURNING id",
-  order: ["orgId","appId","platform","name","userId","trialBuildRequestId"],
-  marks: [[157,159],[161,163],[165,167],[169,171],[191,193],[207,209],[247,249]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"platform":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"ios"},{"value":"android"}]},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"trialBuildRequestId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
+  text: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes, trial_build_request_id\n)\nVALUES (\n  $1, $2, $3, $4::text, 'starting', $5,\n  $6::int,\n  $7::uuid\n)\nRETURNING id",
+  order: ["orgId","appId","platform","name","userId","maxDurationMinutes","trialBuildRequestId"],
+  marks: [[157,159],[161,163],[165,167],[169,171],[191,193],[197,199],[208,210]],
+  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"platform":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"ios"},{"value":"android"}]},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"maxDurationMinutes":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"trialBuildRequestId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   source: "backend/functions/_backend/public/queries/builds/insert_simulator_session.sql",
@@ -1578,6 +1578,7 @@ export declare namespace insertSimulatorSession {
     platform: "ios" | "android";
     name?: string | null;
     userId?: string | null;
+    maxDurationMinutes: number;
     /** Set when the session is the free one of a trial build: it is not billed. Set by the backend only. */
     trialBuildRequestId?: string | null;
   };

@@ -11,7 +11,7 @@ import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 import { expireSimulatorSessions, reserveSimulatorSlot } from './concurrency.ts'
 import { savedOutputsForJobs } from './outputs.ts'
 import { ensureBuildPermission, ensureBuildTimePlanAllowed, getBuildOwnerOrg } from './request.ts'
-import { deviceStopTime, postEmulator, rememberDeviceStop, SIMULATOR_HOST_TIMEOUT_MS, SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES, SimulatorHostError, simulatorConfig, withSimulatorRead, withSimulatorWrite } from './simulator_host.ts'
+import { deviceStopTime, postEmulator, rememberDeviceStop, SIMULATOR_HOST_TIMEOUT_MS, SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES, SIMULATOR_TRIAL_MAX_MINUTES, SimulatorHostError, simulatorConfig, withSimulatorRead, withSimulatorWrite } from './simulator_host.ts'
 
 export { SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES } from './simulator_host.ts'
 
@@ -142,7 +142,7 @@ export function ipaUploadStream(body: ReadableStream<Uint8Array>, maxBytes = SAV
   }))
 }
 
-export function emulatorSessionCreateBody(input: { id?: string, appId: string, platform: 'ios' | 'android', orgId: string, name?: string }) {
+export function emulatorSessionCreateBody(input: { id?: string, appId: string, platform: 'ios' | 'android', orgId: string, name?: string, maxDurationMinutes?: number }) {
   return {
     ...(input.id ? { id: input.id } : {}),
     appId: input.appId,
@@ -150,7 +150,7 @@ export function emulatorSessionCreateBody(input: { id?: string, appId: string, p
     orgId: input.orgId,
     name: input.name,
     type: 'agent-device',
-    maxDurationMinutes: SIMULATOR_MAX_MINUTES,
+    maxDurationMinutes: input.maxDurationMinutes ?? SIMULATOR_MAX_MINUTES,
     // The host stops the device after this long without input, so an
     // abandoned simulator does not run (and bill) up to its maximum duration.
     maxIdleTimeMinutes: SIMULATOR_IDLE_MINUTES,
@@ -413,7 +413,7 @@ export async function startSimulator(c: Context, body: SimulatorBody, userId: st
   let emulatorId = ''
   try {
     const { accessKey, origin } = simulatorConfig(c)
-    const created = await postEmulator(origin, accessKey, '/v2/device-run-sessions', 'POST', emulatorSessionCreateBody({ id: slot.id, appId, platform, orgId, name }))
+    const created = await postEmulator(origin, accessKey, '/v2/device-run-sessions', 'POST', emulatorSessionCreateBody({ id: slot.id, appId, platform, orgId, name, maxDurationMinutes: trialBuildRequestId ? SIMULATOR_TRIAL_MAX_MINUTES : undefined }))
     if (created.data?.id)
       emulatorId = created.data.id
     const device = openedSimulator(created.data)

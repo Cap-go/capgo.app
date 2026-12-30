@@ -14,7 +14,7 @@ import {
   lockOrgForUpdate,
   reserveNativeBuildSlot as reserveNativeBuildSlotQuery,
 } from '../queries.generated.ts'
-import { recordStoppedSimulatorDevices } from './simulator_host.ts'
+import { recordStoppedSimulatorDevices, SIMULATOR_MAX_MINUTES, SIMULATOR_TRIAL_MAX_MINUTES } from './simulator_host.ts'
 
 export const NATIVE_BUILD_TERMINAL_STATUSES = ['succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'] as const
 export const NATIVE_BUILD_CONCURRENCY_ERROR = 'native_build_concurrency_limit_exceeded'
@@ -404,6 +404,7 @@ export async function reserveSimulatorSlot(
       name: input.name ?? null,
       userId: input.userId,
       trialBuildRequestId: input.trialBuildRequestId ?? null,
+      maxDurationMinutes: input.trialBuildRequestId ? SIMULATOR_TRIAL_MAX_MINUTES : SIMULATOR_MAX_MINUTES,
     })
     const id = inserted.id
     if (!id)
