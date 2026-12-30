@@ -1803,12 +1803,13 @@ describe('native notification queue sender', () => {
     const seenApnsHeaders: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
-      if (url.includes('oauth2.googleapis.com/token')) {
+      const host = new URL(url).hostname
+      if (host === 'oauth2.googleapis.com') {
         oauthCalls += 1
         // 600s expires_in -> 600 - 120 = 480s (8 min) effective TTL
         return new Response(JSON.stringify({ access_token: `tok-${oauthCalls}`, expires_in: 600 }), { status: 200 })
       }
-      if (url.includes('push.apple.com')) {
+      if (host === 'api.push.apple.com' || host === 'api.sandbox.push.apple.com') {
         seenApnsHeaders.push(new Headers(init?.headers).get('Authorization') ?? '')
         return new Response('', { status: 200, headers: { 'apns-id': 'apns-ttl-ok' } })
       }
@@ -2086,11 +2087,12 @@ describe('native notification queue sender', () => {
     let apnsPosts = 0
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
-      if (url.includes('oauth2.googleapis.com/token')) {
+      const host = new URL(url).hostname
+      if (host === 'oauth2.googleapis.com') {
         oauthCalls += 1
         return new Response(JSON.stringify({ access_token: `persist-tok-${oauthCalls}`, expires_in: 3600 }), { status: 200 })
       }
-      if (url.includes('push.apple.com')) {
+      if (host === 'api.push.apple.com' || host === 'api.sandbox.push.apple.com') {
         apnsPosts += 1
         return new Response(JSON.stringify({ reason: 'ExpiredProviderToken' }), { status: 403 })
       }
@@ -2170,6 +2172,135 @@ describe('native notification queue sender', () => {
 
     expect(signSpy).toHaveBeenCalledTimes(2)
     expect(apnsConcurrentEvents.filter(point => point.blobs[0] === 'failed')).toHaveLength(10)
+  })
+
+  it('retries all concurrent generation-0 401s even when OAuth or APNs refresh returns the identical token string', async () => {
+    const makeRsaPem = async () => {
+      const keyPair = await crypto.subtle.generateKey(
+        { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+        true,
+        ['sign', 'verify'],
+      )
+      const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+      let binary = ''
+      for (const byte of pkcs8)
+        binary += String.fromCodePoint(byte)
+      return `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
+    }
+    const makeEcPem = async () => {
+      const keyPair = await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify'],
+      )
+      const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+      let binary = ''
+      for (const byte of pkcs8)
+        binary += String.fromCodePoint(byte)
+      return `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
+    }
+
+    const secret = 'same-token-refresh-secret'
+    const rsaPem = await makeRsaPem()
+    const ecPem = await makeEcPem()
+    const fcmCipher = await encryptToken(secret, JSON.stringify({
+      client_email: 'same-tok@demo.iam.gserviceaccount.com',
+      private_key: rsaPem,
+      project_id: 'demo-project',
+    }))
+    const apnsCipher = await encryptToken(secret, JSON.stringify({ private_key: ecPem }))
+    const fcmDevices = await Promise.all(Array.from({ length: 10 }, async (_, idx) => ({
+      ...fcmDevice(await encryptToken(secret, `push-token-same-fcm-${idx}`)),
+      device_key: `device-same-fcm-${idx}`,
+    })))
+    const apnsDevices = await Promise.all(Array.from({ length: 10 }, async (_, idx) => ({
+      ...fcmDevice(await encryptToken(secret, `push-token-same-apns-${idx}`)),
+      device_key: `device-same-apns-${idx}`,
+      provider: 'apns' as const,
+      platform: 'ios' as const,
+    })))
+
+    let oauthCalls = 0
+    let fcmPosts = 0
+    let apnsPosts = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const host = new URL(String(input)).hostname
+      if (host === 'oauth2.googleapis.com') {
+        oauthCalls += 1
+        return new Response(JSON.stringify({ access_token: 'identical-oauth-token', expires_in: 3600 }), { status: 200 })
+      }
+      if (host === 'api.push.apple.com' || host === 'api.sandbox.push.apple.com') {
+        apnsPosts += 1
+        if (apnsPosts <= 6)
+          return new Response(JSON.stringify({ reason: 'ExpiredProviderToken' }), { status: 403 })
+        return new Response('', { status: 200, headers: { 'apns-id': `apns-ok-${apnsPosts}` } })
+      }
+      fcmPosts += 1
+      if (fcmPosts <= 6)
+        return new Response(JSON.stringify({ error: { status: 'UNAUTHENTICATED', message: 'Transient rejection' } }), { status: 401 })
+      return new Response(JSON.stringify({ name: `projects/demo/messages/ok-${fcmPosts}` }), { status: 200 })
+    })
+
+    // 1. FCM: 10 devices at concurrency 6, first 6 posts return 401, OAuth returns the SAME token string on refresh.
+    const fcmEvents: any[] = []
+    const fcmResult = await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.sametok',
+      campaignId: 'camp-same-tok-fcm',
+      payload: { title: 'Same Token FCM' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretCiphertext: fcmCipher,
+        config: { projectId: 'demo-project', serviceAccountEmail: 'same-tok@demo.iam.gserviceaccount.com' },
+      }],
+      devices: fcmDevices,
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_SEND_CONCURRENCY: '6',
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => fcmEvents.push(point) },
+    })
+
+    expect(fcmResult.retryDevices).toHaveLength(0)
+    expect(oauthCalls).toBe(2)
+    expect(fcmPosts).toBe(16)
+    const sentFcmEvents = fcmEvents.filter(point => point.blobs[0] === 'sent')
+    const failedFcmEvents = fcmEvents.filter(point => point.blobs[0] === 'failed')
+    expect(sentFcmEvents).toHaveLength(10)
+    expect(failedFcmEvents).toHaveLength(0)
+    expect(sentFcmEvents.map(point => point.blobs[3]).sort()).toEqual(fcmDevices.map(device => device.device_key).sort())
+
+    // 2. APNs: 10 devices at concurrency 6, first 6 posts return ExpiredProviderToken, refresh produces identical JWT string.
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    const fixedSignature = new Uint8Array(64).fill(7).buffer
+    const signSpy = vi.spyOn(crypto.subtle, 'sign').mockResolvedValue(fixedSignature)
+    const apnsEvents: any[] = []
+    const apnsResult = await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.sametok',
+      campaignId: 'camp-same-tok-apns',
+      payload: { title: 'Same Token APNs' },
+      providerConfigs: [{
+        provider: 'apns',
+        status: 'configured',
+        secretCiphertext: apnsCipher,
+        config: { teamId: 'TEAM123456', keyId: 'KEY1234567', bundleId: 'com.demo.sametok' },
+      }],
+      devices: apnsDevices,
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_SEND_CONCURRENCY: '6',
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => apnsEvents.push(point) },
+    })
+
+    expect(apnsResult.retryDevices).toHaveLength(0)
+    expect(signSpy).toHaveBeenCalledTimes(2)
+    expect(apnsPosts).toBe(16)
+    const sentApnsEvents = apnsEvents.filter(point => point.blobs[0] === 'sent')
+    const failedApnsEvents = apnsEvents.filter(point => point.blobs[0] === 'failed')
+    expect(sentApnsEvents).toHaveLength(10)
+    expect(failedApnsEvents).toHaveLength(0)
+    expect(sentApnsEvents.map(point => point.blobs[3]).sort()).toEqual(apnsDevices.map(device => device.device_key).sort())
   })
 
   it('preserves exact mixed success, retry, tombstone, and error outcomes under concurrency', async () => {
