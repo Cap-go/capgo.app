@@ -199,7 +199,7 @@ async function learnFromEu(request: Request, env: NearEnv, response: Response) {
 }
 
 function answerHeaders(response: Response) {
-  return JSON.stringify([...response.headers].filter(([name]) => !UNCOMPARED_HEADERS.has(name) && !name.startsWith('cf-')).sort())
+  return JSON.stringify([...response.headers].filter(([name]) => !UNCOMPARED_HEADERS.has(name) && !name.startsWith('cf-')).sort(([a], [b]) => a.localeCompare(b)))
 }
 
 /** Stop answering for an app as soon as the EU worker says something else. */

@@ -169,7 +169,7 @@ export async function isUpdateEnumerationLimited(c: Context): Promise<RateLimitS
 export async function rememberUpdateEnumerationLimit(c: Context, resetAt: number): Promise<void> {
   const ttlSeconds = Math.min(Math.ceil((resetAt - Date.now()) / 1000), UPDATE_ENUMERATION_TTL_SECONDS)
   const cacheEntry = buildUpdateEnumerationCacheEntry(c)
-  if (!cacheEntry || !(ttlSeconds > 0))
+  if (!cacheEntry || ttlSeconds <= 0)
     return
   await cacheEntry.helper.putJson(buildUpdateEnumerationLimitRequest(cacheEntry.helper, cacheEntry.ip), { resetAt }, ttlSeconds, { timeoutMs: 200 })
 }
