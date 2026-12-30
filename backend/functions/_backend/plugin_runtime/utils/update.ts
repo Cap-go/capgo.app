@@ -405,6 +405,8 @@ export async function updateWithPG(
   // one serial replica RTT on the common path (CF chart != waitUntil).
   // Prefetch failures must never block owner — degrade to serial requestInfos.
   let prefetchedChannel: Awaited<ReturnType<typeof requestInfosChannelPostgres>> | null = null
+  let channelPrefetchSettled = false
+  let channelPrefetchValue: Awaited<ReturnType<typeof requestInfosChannelPostgres>> | null = null
   const startOwner = performance.now()
   const edgeCache = shouldUseUpdatesEdgeCache(c, app_id, device_id)
   const ownerPromise = edgeCache
@@ -456,8 +458,16 @@ export async function updateWithPG(
         catch {
           return null
         }
-      })()
-    : Promise.resolve(null)
+      })().then((value) => {
+        channelPrefetchSettled = true
+        channelPrefetchValue = value ?? null
+        return channelPrefetchValue
+      }, () => {
+        channelPrefetchSettled = true
+        channelPrefetchValue = null
+        return null
+      })
+    : null
   const appOwner = await ownerPromise
   if (pathTiming)
     pathTiming.ownerMs = Math.round(performance.now() - startOwner)
@@ -548,37 +558,50 @@ export async function updateWithPG(
 
   // Only query link/comment if plugin supports it (v5.35.0+, v6.35.0+, v7.35.0+, v8.35.0+) AND app has expose_metadata enabled
   const needsMetadata = appOwner.expose_metadata && !isDeprecatedPluginVersion(pluginVersion, '5.35.0', '6.35.0', '7.35.0', '8.35.0')
-
-  // Consume prefetch only after owner gates. Bound wait so a stalled second
-  // client cannot hold /updates; fail open to serial requestInfos.
-  try {
-    let settled = false
-    prefetchedChannel = await Promise.race([
-      channelPrefetchPromise.then((value) => {
-        settled = true
-        return value
-      }),
-      new Promise<null>((resolve) => {
-        setTimeout(() => resolve(null), CHANNEL_PREFETCH_WAIT_MS)
-      }),
-    ])
-    if (!settled)
-      prefetchedChannel = null
-  }
-  catch {
-    prefetchedChannel = null
-  }
-
-  const startRequestInfos = performance.now()
   const hasPausedRolloutVersions = Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.length > 0
   const isPausedRolloutVersion = hasPausedRolloutVersions && rolloutPausedVersionNames.includes(version_name)
   const shouldUseRolloutPath = (rolloutChannelCount ?? 0) > 0 || isPausedRolloutVersion
-  const canUseChannelPrefetch = Boolean(
-    prefetchedChannel
+  const canUseChannelPrefetchResult = Boolean(
+    channelPrefetchPromise
     && !needsMetadata
     && !shouldUseRolloutPath
     && !channelSelfOverride,
   )
+
+  // Consume prefetch only when it will actually be used after owner gates.
+  // Skip the bounded wait when rollout, metadata, or self-override will discard
+  // the prefetched row anyway, and always clear the timeout timer in finally.
+  if (canUseChannelPrefetchResult && channelPrefetchPromise) {
+    if (channelPrefetchSettled) {
+      prefetchedChannel = channelPrefetchValue
+    }
+    else {
+      let timerId: ReturnType<typeof setTimeout> | undefined
+      try {
+        prefetchedChannel = await Promise.race([
+          channelPrefetchPromise,
+          new Promise<null>((resolve) => {
+            timerId = setTimeout(() => resolve(null), CHANNEL_PREFETCH_WAIT_MS)
+          }),
+        ])
+        if (!channelPrefetchSettled)
+          prefetchedChannel = null
+      }
+      catch {
+        prefetchedChannel = null
+      }
+      finally {
+        if (timerId !== undefined)
+          clearTimeout(timerId)
+      }
+    }
+  }
+  else if (channelPrefetchPromise) {
+    void channelPrefetchPromise.catch(() => {})
+  }
+
+  const startRequestInfos = performance.now()
+  const canUseChannelPrefetch = Boolean(prefetchedChannel)
   let requestedInto: Awaited<ReturnType<typeof requestInfosPostgres>>
   if (canUseChannelPrefetch) {
     let channelOverride: Awaited<ReturnType<typeof requestInfosChannelDevicePostgres>> | null = null
