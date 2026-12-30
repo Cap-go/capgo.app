@@ -112,6 +112,7 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
         return Promise.resolve({ rows: [] })
       const status = typeof row.status === 'string' ? row.status : 'failed'
       const effectiveMax = typeof values?.[1] === 'number' ? values[1] : 5
+      const maxDelay = typeof values?.[2] === 'number' ? values[2] : 7200
       const nextRetryAtMs = typeof row.next_retry_at === 'string' ? Date.parse(row.next_retry_at) : null
       const leaseExpired = nextRetryAtMs === null || nextRetryAtMs <= Date.now()
       if (status === 'pending' && state.currentAttemptCount >= effectiveMax && leaseExpired) {
@@ -121,7 +122,15 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
           completed_at: new Date().toISOString(),
           next_retry_at: null,
         }
-        return Promise.resolve({ rows: [{ reconciled: true, in_flight: false, retry_scheduled: false }] })
+        return Promise.resolve({
+          rows: [{
+            reconciled: true,
+            in_flight: false,
+            retry_scheduled: false,
+            attempt_count: state.currentAttemptCount,
+            retry_delay_seconds: null,
+          }],
+        })
       }
       const completedAt = row.completed_at ?? null
       const inFlight = status === 'pending'
@@ -131,9 +140,28 @@ function runMockQuery(connId: number, inTransaction: boolean, text: string, valu
         && completedAt !== null
         && nextRetryAtMs !== null
         && nextRetryAtMs > Date.now()
-      return Promise.resolve({ rows: [{ reconciled: false, in_flight: inFlight, retry_scheduled: retryScheduled }] })
+      const retryDelaySeconds = nextRetryAtMs !== null && nextRetryAtMs > Date.now()
+        ? Math.min(maxDelay, Math.max(1, Math.ceil((nextRetryAtMs - Date.now()) / 1000)))
+        : null
+      return Promise.resolve({
+        rows: [{
+          reconciled: false,
+          in_flight: inFlight,
+          retry_scheduled: retryScheduled,
+          attempt_count: state.currentAttemptCount,
+          retry_delay_seconds: retryDelaySeconds,
+        }],
+      })
     }
-    return Promise.resolve({ rows: [{ reconciled: false, in_flight: false, retry_scheduled: false }] })
+    return Promise.resolve({
+      rows: [{
+        reconciled: false,
+        in_flight: false,
+        retry_scheduled: false,
+        attempt_count: 0,
+        retry_delay_seconds: null,
+      }],
+    })
   }
   if (text.includes('UPDATE public.webhook_deliveries') && text.includes('make_interval(secs => $6::int4)')) {
     if (state.failFinalizeOnceError) {
@@ -346,7 +374,7 @@ function stubOutboundFetch(status: number, body: BodyInit = 'ok') {
   return fetchMock
 }
 
-function postDelivery() {
+function postDelivery(overrides: { for_attempt?: number, rescheduled?: boolean } = {}) {
   return app.request(new Request('http://local/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -355,6 +383,7 @@ function postDelivery() {
       webhook_id: WEBHOOK_ID,
       url: WEBHOOK_URL,
       payload,
+      ...overrides,
     }),
   }))
 }
@@ -461,6 +490,8 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(Number(postQueries[0]!.values?.[5])).toBeGreaterThan(0)
     expect(postQueries[1]!.inTransaction).toBe(true)
     expect(postQueries[1]!.text).toContain('pgmq.send($1::text, $2::jsonb, $3::integer)')
+    const queuedRetryMsg = JSON.parse(String(postQueries[1]!.values?.[1])) as { payload: { for_attempt?: number } }
+    expect(queuedRetryMsg.payload.for_attempt).toBe(2)
   })
 
   it('falls back to immediate pgmq.send on the same Post-HTTP PG connection when delayed send fails', async () => {
@@ -479,7 +510,10 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
       { connId: 2, committed: true },
     ])
     const postQueries = state.queries.filter(q => q.connId === 2)
-    expect(postQueries.some(q => q.text.includes('pgmq.send($1, $2::jsonb)'))).toBe(true)
+    const immediateQuery = postQueries.find(q => q.text.includes('pgmq.send($1, $2::jsonb)'))
+    expect(immediateQuery).toBeDefined()
+    const fallbackRetryMsg = JSON.parse(String(immediateQuery!.values?.[1])) as { payload: { for_attempt?: number } }
+    expect(fallbackRetryMsg.payload.for_attempt).toBe(2)
   })
 
   it('uses exactly 2 PG connections on 410 Gone: single final UPDATE + disableWebhook in one Post-HTTP transaction', async () => {
@@ -1073,7 +1107,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(recoveryCalls).toHaveLength(1)
   })
 
-  it('drops early duplicate replays with HTTP 200 during a scheduled 429 backoff without claiming attempt 2, then claims attempt 2 when due', async () => {
+  it('respects scheduled 429 backoff on early untagged attempt-1 duplicate without claiming attempt 2, reschedules at most once, and claims attempt 2 when due', async () => {
     state.enforceStatefulAttemptClaim = true
     state.deliveryRow = defaultContextRow({ status: 'pending', max_attempts: 5 })
     state.currentAttemptCount = 0
@@ -1097,24 +1131,150 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.deliveryRow?.completed_at).toEqual(expect.any(String))
     expect(Date.parse(String(state.deliveryRow?.next_retry_at))).toBeGreaterThan(Date.now() + 180_000 - 5_000)
 
-    // Early replay of the original message arrives while backoff is still active -> returns 200, ZERO outbound HTTP, attempt_count stays 1
+    // Early replay of the untagged attempt-1 message arrives while backoff is still active ->
+    // returns 200, ZERO outbound HTTP, attempt_count stays 1, and reschedules ONCE for attempt 2.
     const earlyReplayRes = await postDelivery()
     expect(earlyReplayRes.status).toBe(200)
     expect(state.currentAttemptCount).toBe(1)
     const webhookCallsAfterEarlyReplay = fetch429Mock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
     expect(webhookCallsAfterEarlyReplay).toHaveLength(1)
-    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
-    expect(loggedMessages).toContain('Webhook delivery retry is already scheduled for later, skipping early duplicate')
+    const delayedSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)'))
+    expect(delayedSendQueries).toHaveLength(2)
+    const rescheduledMsg = JSON.parse(String(delayedSendQueries[1]!.values?.[1])) as {
+      payload: { for_attempt?: number, rescheduled?: boolean }
+    }
+    expect(rescheduledMsg.payload.for_attempt).toBe(2)
+    expect(rescheduledMsg.payload.rescheduled).toBe(true)
+    expect(Number(delayedSendQueries[1]!.values?.[2])).toBeGreaterThanOrEqual(175)
 
     // Once next_retry_at becomes due, the scheduled delayed pgmq message claims attempt 2 and succeeds
     state.deliveryRow = { ...state.deliveryRow!, next_retry_at: new Date(Date.now() - 1000).toISOString() }
     const fetch200Mock = stubOutboundFetch(200, 'ok')
-    const dueRetryRes = await postDelivery()
+    const dueRetryRes = await postDelivery({ for_attempt: 2 })
     expect(dueRetryRes.status).toBe(200)
     expect(state.currentAttemptCount).toBe(2)
     expect(state.deliveryRow?.status).toBe('success')
     const webhookCallsOnDueRetry = fetch200Mock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
     expect(webhookCallsOnDueRetry).toHaveLength(1)
+  })
+
+  it('preserves a legacy old-worker immediate fallback row during rollout by rescheduling ONCE for the remaining backoff, then succeeds when due', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 1
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 1,
+      max_attempts: 5,
+      completed_at: new Date(Date.now() - 5_000).toISOString(),
+      next_retry_at: new Date(Date.now() + 180_000).toISOString(),
+    })
+
+    // Untagged immediate fallback message from previous worker arrives before next_retry_at
+    const rolloutRes = await postDelivery()
+    expect(rolloutRes.status).toBe(200)
+    expect(state.currentAttemptCount).toBe(1)
+    expect(state.deliveryRow?.status).toBe('pending')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // Re-enqueued ONE delayed message with for_attempt: 2, rescheduled: true, and remaining delay (~180s)
+    const delayedSendQueries = state.queries.filter(q => q.text.includes('pgmq.send($1::text, $2::jsonb, $3::integer)'))
+    expect(delayedSendQueries).toHaveLength(1)
+    const queuedMsg = JSON.parse(String(delayedSendQueries[0]!.values?.[1])) as {
+      payload: { delivery_id: string, for_attempt?: number, rescheduled?: boolean }
+    }
+    expect(queuedMsg.payload.delivery_id).toBe(DELIVERY_ID)
+    expect(queuedMsg.payload.for_attempt).toBe(2)
+    expect(queuedMsg.payload.rescheduled).toBe(true)
+    const queuedDelay = Number(delayedSendQueries[0]!.values?.[2])
+    expect(queuedDelay).toBeGreaterThanOrEqual(175)
+    expect(queuedDelay).toBeLessThanOrEqual(180)
+    expect(state.openConns.size).toBe(0)
+
+    // When the rescheduled message arrives after next_retry_at, it claims attempt 2 and succeeds
+    state.deliveryRow = { ...state.deliveryRow!, next_retry_at: new Date(Date.now() - 1000).toISOString() }
+    const dueRes = await postDelivery({ for_attempt: 2, rescheduled: true })
+    expect(dueRes.status).toBe(200)
+    expect(state.currentAttemptCount).toBe(2)
+    expect(state.deliveryRow?.status).toBe('success')
+    const webhookCalls = fetchMock.mock.calls.filter(([input]) => new URL(String(input)).hostname !== 'cloudflare-dns.com')
+    expect(webhookCalls).toHaveLength(1)
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('returns HTTP 500 (never silently drops) if rescheduling a legacy immediate fallback fails', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 1
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 1,
+      max_attempts: 5,
+      completed_at: new Date(Date.now() - 5_000).toISOString(),
+      next_retry_at: new Date(Date.now() + 180_000).toISOString(),
+    })
+    state.failDelayedQueueSendAlways = true
+
+    const res = await postDelivery()
+    expect(res.status).toBe(500)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.queries.some(q => q.text.includes('pgmq.send($1, $2::jsonb)'))).toBe(false)
+    expect(state.openConns.size).toBe(0)
+  })
+
+  it('drops stale tagged duplicates (for_attempt <= attempt_count) immediately with HTTP 200 and zero re-enqueues', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 2
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 2,
+      max_attempts: 5,
+      completed_at: new Date(Date.now() - 5_000).toISOString(),
+      next_retry_at: new Date(Date.now() + 300_000).toISOString(),
+    })
+
+    const res = await postDelivery({ for_attempt: 2 })
+    expect(res.status).toBe(200)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.queries.some(q => q.text.includes('pgmq.send'))).toBe(false)
+    expect(state.getPgClientCalls).toHaveLength(1)
+    expect(state.openConns.size).toBe(0)
+    const loggedMessages = state.mockCloudlog.mock.calls.map(([entry]) => entry?.message)
+    expect(loggedMessages).toContain('Webhook delivery retry is already scheduled for later, skipping stale duplicate')
+  })
+
+  it('never re-enqueues an already-rescheduled message arriving early (prevents amplification loop)', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.currentAttemptCount = 1
+    state.deliveryRow = defaultContextRow({
+      status: 'pending',
+      attempt_count: 1,
+      max_attempts: 5,
+      completed_at: new Date(Date.now() - 5_000).toISOString(),
+      next_retry_at: new Date(Date.now() + 180_000).toISOString(),
+    })
+
+    // Already rescheduled for attempt 2, arriving before due time -> defer via 500 with ZERO pgmq.send
+    const earlyRescheduledRes = await postDelivery({ for_attempt: 2, rescheduled: true })
+    expect(earlyRescheduledRes.status).toBe(500)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state.queries.some(q => q.text.includes('pgmq.send'))).toBe(false)
+    expect(state.openConns.size).toBe(0)
+
+    // Already rescheduled without for_attempt -> drop cleanly with 200 and ZERO pgmq.send
+    const untaggedRescheduledRes = await postDelivery({ rescheduled: true })
+    expect(untaggedRescheduledRes.status).toBe(200)
+    expect(state.queries.some(q => q.text.includes('pgmq.send'))).toBe(false)
+    expect(state.openConns.size).toBe(0)
+
+    // Once attempt 2 has run and scheduled attempt 3, stale rescheduled for_attempt: 2 drops with 200 and ZERO pgmq.send
+    state.currentAttemptCount = 2
+    const staleRescheduledRes = await postDelivery({ for_attempt: 2, rescheduled: true })
+    expect(staleRescheduledRes.status).toBe(200)
+    expect(state.queries.some(q => q.text.includes('pgmq.send'))).toBe(false)
+    expect(state.openConns.size).toBe(0)
   })
 
   it('does NOT fall back to immediate pgmq.send on a broken-connection error during delayed send, and retries cleanly on a fresh PG connection', async () => {

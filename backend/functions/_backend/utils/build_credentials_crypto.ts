@@ -22,6 +22,7 @@ import type { Context } from 'hono'
 import type { BuildPlatform } from './build_credentials_validation.ts'
 import { Buffer } from 'node:buffer'
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
+import { getOrSetBoundedCache } from './bounded_cache.ts'
 import { quickError } from './hono.ts'
 import { getEnv } from './utils.ts'
 
@@ -68,19 +69,10 @@ function isUsableFallbackSecret(secret: string | undefined): secret is string {
 }
 
 function getDerivedEncryptionKey(secret: string): DerivedEncryptionKey {
-  const cached = encryptionKeyCache.get(secret)
-  if (cached)
-    return cached
-  const kid = `k_${createHash('sha256').update(`capgo-build-credentials-kid:v1:${secret}`, 'utf8').digest('hex').slice(0, 16)}`
-  const aesKey = Buffer.from(hkdfSync('sha256', Buffer.from(secret, 'utf8'), HKDF_SALT, HKDF_INFO, 32))
-  const entry: DerivedEncryptionKey = { aesKey, kid }
-  if (encryptionKeyCache.size >= KEY_CACHE_MAX) {
-    const oldest = encryptionKeyCache.keys().next().value
-    if (oldest !== undefined)
-      encryptionKeyCache.delete(oldest)
-  }
-  encryptionKeyCache.set(secret, entry)
-  return entry
+  return getOrSetBoundedCache(encryptionKeyCache, secret, KEY_CACHE_MAX, () => ({
+    kid: `k_${createHash('sha256').update(`capgo-build-credentials-kid:v1:${secret}`, 'utf8').digest('hex').slice(0, 16)}`,
+    aesKey: Buffer.from(hkdfSync('sha256', Buffer.from(secret, 'utf8'), HKDF_SALT, HKDF_INFO, 32)),
+  }))
 }
 
 export async function buildCredentialsKeyVersion(secret: string): Promise<string> {
@@ -219,17 +211,7 @@ export interface BuildCredentialsUploadClaims {
 const TOKEN_DOMAIN = 'capgo-build-credentials-upload:v1'
 
 function getUploadHmacKey(secret: string): Buffer {
-  const cached = uploadHmacKeyCache.get(secret)
-  if (cached)
-    return cached
-  const key = Buffer.from(secret, 'utf8')
-  if (uploadHmacKeyCache.size >= KEY_CACHE_MAX) {
-    const oldest = uploadHmacKeyCache.keys().next().value
-    if (oldest !== undefined)
-      uploadHmacKeyCache.delete(oldest)
-  }
-  uploadHmacKeyCache.set(secret, key)
-  return key
+  return getOrSetBoundedCache(uploadHmacKeyCache, secret, KEY_CACHE_MAX, () => Buffer.from(secret, 'utf8'))
 }
 
 function hmac(secret: string, value: string): Buffer {

@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { Buffer } from 'node:buffer'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { getOrSetBoundedCache } from './bounded_cache.ts'
 import { DELETE_OBJECTS_MAX_KEYS, initS3, s3 } from './s3.ts'
 import { getEnv } from './utils.ts'
 
@@ -243,19 +244,10 @@ function imageTokenKey(c: Context): Buffer | null {
   const secret = getEnv(c, 'S3_SECRET_ACCESS_KEY')
   if (!secret)
     return null
-  const cached = imageTokenKeyCache.get(secret)
-  if (cached)
-    return cached
-  const material = createHash('sha256')
-    .update(`capgo-image-token:${IMAGE_TOKEN_VERSION}:${secret}`, 'utf8')
-    .digest()
-  if (imageTokenKeyCache.size >= IMAGE_TOKEN_KEY_CACHE_MAX) {
-    const oldest = imageTokenKeyCache.keys().next().value
-    if (oldest !== undefined)
-      imageTokenKeyCache.delete(oldest)
-  }
-  imageTokenKeyCache.set(secret, material)
-  return material
+  return getOrSetBoundedCache(imageTokenKeyCache, secret, IMAGE_TOKEN_KEY_CACHE_MAX, () =>
+    createHash('sha256')
+      .update(`capgo-image-token:${IMAGE_TOKEN_VERSION}:${secret}`, 'utf8')
+      .digest())
 }
 
 function fromBase64Url(value: string): Buffer | null {

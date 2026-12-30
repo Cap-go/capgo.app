@@ -4,6 +4,7 @@ import type { PgClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
+import { getOrSetBoundedCache } from './bounded_cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, closeClientNow, getPgClient, withPgTransaction } from './pg.ts'
 import { isFreshPgClientRetryError, readPgErrorCode } from './pg_errors.ts'
@@ -324,21 +325,8 @@ const WEBHOOK_SECRET_CACHE_MAX = 16
 const legacyWebhookSecretCache = new Map<string, Buffer>()
 const standardWebhookSecretCache = new Map<string, Buffer>()
 
-function setBoundedSecretCache(cache: Map<string, Buffer>, secret: string, key: Buffer): Buffer {
-  if (cache.size >= WEBHOOK_SECRET_CACHE_MAX) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined)
-      cache.delete(oldest)
-  }
-  cache.set(secret, key)
-  return key
-}
-
 function getLegacyWebhookSecretKey(secret: string): Buffer {
-  const cached = legacyWebhookSecretCache.get(secret)
-  if (cached)
-    return cached
-  return setBoundedSecretCache(legacyWebhookSecretCache, secret, Buffer.from(secret, 'utf8'))
+  return getOrSetBoundedCache(legacyWebhookSecretCache, secret, WEBHOOK_SECRET_CACHE_MAX, () => Buffer.from(secret, 'utf8'))
 }
 
 /**
@@ -359,23 +347,21 @@ export async function generateWebhookSignature(
 }
 
 function decodeSerializedWebhookSecret(secret: string): Buffer {
-  const cached = standardWebhookSecretCache.get(secret)
-  if (cached)
-    return cached
-
-  if (secret.startsWith('whsec_')) {
-    const raw = secret.slice('whsec_'.length).replace(/[\t\n\f\r ]+/g, '')
-    if (raw.length % 4 !== 1 && /^[A-Za-z0-9+/]*={0,2}$/.test(raw) && (!raw.includes('=') || raw.length % 4 === 0)) {
-      const decoded = Buffer.from(raw, 'base64')
-      // Standard Webhooks symmetric keys are 24-64 random bytes. Existing Capgo
-      // whsec hex strings decode to 24 bytes, so they can verify through standard
-      // libraries without rotating customer secrets.
-      if (decoded.byteLength >= 24 && decoded.byteLength <= 64)
-        return setBoundedSecretCache(standardWebhookSecretCache, secret, decoded)
+  return getOrSetBoundedCache(standardWebhookSecretCache, secret, WEBHOOK_SECRET_CACHE_MAX, () => {
+    if (secret.startsWith('whsec_')) {
+      const raw = secret.slice('whsec_'.length).replace(/[\t\n\f\r ]+/g, '')
+      if (raw.length % 4 !== 1 && /^[A-Za-z0-9+/]*={0,2}$/.test(raw) && (!raw.includes('=') || raw.length % 4 === 0)) {
+        const decoded = Buffer.from(raw, 'base64')
+        // Standard Webhooks symmetric keys are 24-64 random bytes. Existing Capgo
+        // whsec hex strings decode to 24 bytes, so they can verify through standard
+        // libraries without rotating customer secrets.
+        if (decoded.byteLength >= 24 && decoded.byteLength <= 64)
+          return decoded
+      }
     }
-  }
 
-  return setBoundedSecretCache(standardWebhookSecretCache, secret, Buffer.from(secret, 'utf8'))
+    return Buffer.from(secret, 'utf8')
+  })
 }
 
 /**
@@ -647,7 +633,7 @@ export type PreparedWebhookDeliveryAttempt
     | { kind: 'already_succeeded' }
     | { kind: 'reconciled_stranded' }
     | { kind: 'in_flight' }
-    | { kind: 'retry_scheduled' }
+    | { kind: 'retry_scheduled', attemptCount: number, retryDelaySeconds: number }
     | { kind: 'not_claimable' }
     | { kind: 'webhook_not_found' }
     | {
@@ -705,13 +691,21 @@ export async function prepareWebhookDeliveryAttempt(
       const reconciliation = await reconcileStrandedWebhookDelivery.run(pg, {
         deliveryId,
         effectiveMaxAttempts,
+        maxRetryDelaySeconds: WEBHOOK_MAX_RETRY_AFTER_SECONDS,
       })
       if (reconciliation?.reconciled)
         return { kind: 'reconciled_stranded' }
       if (reconciliation?.in_flight)
         return { kind: 'in_flight' }
-      if (reconciliation?.retry_scheduled)
-        return { kind: 'retry_scheduled' }
+      if (reconciliation?.retry_scheduled) {
+        const rawDelay = reconciliation.retry_delay_seconds ?? 1
+        const retryDelaySeconds = Math.max(1, Math.min(WEBHOOK_MAX_RETRY_AFTER_SECONDS, Math.ceil(rawDelay)))
+        return {
+          kind: 'retry_scheduled',
+          attemptCount: reconciliation.attempt_count,
+          retryDelaySeconds,
+        }
+      }
       return { kind: 'not_claimable' }
     }
 
@@ -799,6 +793,83 @@ async function withPostHttpAdminPgRetry<T>(
   }
 }
 
+export interface WebhookDeliveryQueueMetadata {
+  for_attempt?: number
+  rescheduled?: boolean
+}
+
+function buildWebhookDeliveryQueueMessage(
+  deliveryId: string,
+  webhookId: string,
+  url: string,
+  payload: WebhookDeliveryPayload,
+  metadata?: WebhookDeliveryQueueMetadata,
+) {
+  return {
+    function_name: 'webhook_delivery',
+    function_type: 'cloudflare',
+    payload: {
+      delivery_id: deliveryId,
+      webhook_id: webhookId,
+      url,
+      payload,
+      ...(metadata?.for_attempt !== undefined ? { for_attempt: metadata.for_attempt } : {}),
+      ...(metadata?.rescheduled !== undefined ? { rescheduled: metadata.rescheduled } : {}),
+    },
+  }
+}
+
+interface FinalizeDeliveryBaseParams {
+  deliveryId: string
+  attemptCount: number
+  responseStatus: number | null
+  responseBody: string | null
+  completedAt: string
+  durationMs: number
+}
+
+type RetryFinalizeResult
+  = | { mode: 'stale' }
+    | { mode: 'delayed' | 'immediate', nextRetryAt: string | null }
+
+async function finalizeAndEnqueueRetry(
+  pg: PgClient,
+  baseParams: FinalizeDeliveryBaseParams,
+  message: JsonInput,
+  retryDelaySeconds: number,
+  useDelay: boolean,
+  hooks?: { onDelayedSendError?: () => void, onRollback?: () => void },
+): Promise<RetryFinalizeResult> {
+  return withPgTransaction(pg, async (tx) => {
+    const updated = await finalizeWebhookDelivery.run(tx, {
+      ...baseParams,
+      status: 'pending',
+      retryDelaySeconds: useDelay ? retryDelaySeconds : 0,
+    })
+    if (!updated)
+      return { mode: 'stale' as const }
+    if (useDelay) {
+      try {
+        await queueWebhookDeliveryWithDelayQuery.run(tx, {
+          queueName: 'webhook_delivery',
+          message,
+          delaySeconds: retryDelaySeconds,
+        })
+      }
+      catch (error) {
+        hooks?.onDelayedSendError?.()
+        throw error
+      }
+      return { mode: 'delayed' as const, nextRetryAt: updated.next_retry_at }
+    }
+    await queueWebhookDeliveryQuery.run(tx, {
+      queueName: 'webhook_delivery',
+      message,
+    })
+    return { mode: 'immediate' as const, nextRetryAt: updated.next_retry_at }
+  }, hooks?.onRollback ? { onRollback: hooks.onRollback } : undefined)
+}
+
 /**
  * Post-HTTP step for webhook delivery (1 PG connection on happy path, plus 1
  * short DB-only retry on transient PG errors without re-sending outbound HTTP):
@@ -815,17 +886,20 @@ export async function completeWebhookDelivery(
   const completedAt = new Date().toISOString()
   const { deliveryId, attemptCount, responseStatus, durationMs, outcome } = input
   const responseBody = input.responseBody === null ? null : (sanitizePostgresText(input.responseBody) || null)
+  const baseParams: FinalizeDeliveryBaseParams = {
+    deliveryId,
+    attemptCount,
+    responseStatus,
+    responseBody,
+    completedAt,
+    durationMs,
+  }
 
   if (outcome.kind === 'success') {
     try {
       const updated = await withPostHttpAdminPgRetry(c, pg => finalizeWebhookDelivery.run(pg, {
-        deliveryId,
-        attemptCount,
+        ...baseParams,
         status: 'success',
-        responseStatus,
-        responseBody,
-        completedAt,
-        durationMs,
         retryDelaySeconds: null,
       }))
       return updated ? 'applied' : 'stale'
@@ -840,13 +914,8 @@ export async function completeWebhookDelivery(
     try {
       const applied = await withPostHttpAdminPgRetry(c, pg => withPgTransaction(pg, async (tx) => {
         const updated = await finalizeWebhookDelivery.run(tx, {
-          deliveryId,
-          attemptCount,
+          ...baseParams,
           status: 'failed',
-          responseStatus,
-          responseBody,
-          completedAt,
-          durationMs,
           retryDelaySeconds: null,
         })
         if (!updated)
@@ -869,16 +938,13 @@ export async function completeWebhookDelivery(
     return 'applied'
   }
 
-  const message = {
-    function_name: 'webhook_delivery',
-    function_type: 'cloudflare',
-    payload: {
-      delivery_id: deliveryId,
-      webhook_id: outcome.webhookId,
-      url: outcome.url,
-      payload: outcome.payload,
-    },
-  }
+  const message = buildWebhookDeliveryQueueMessage(
+    deliveryId,
+    outcome.webhookId,
+    outcome.url,
+    outcome.payload,
+    { for_attempt: attemptCount + 1 },
+  ) as unknown as JsonInput
 
   try {
     const result = await withPostHttpAdminPgRetry(c, async (pg) => {
@@ -890,32 +956,10 @@ export async function completeWebhookDelivery(
         // next_retry_at from the same DB clock as pgmq.send's visibility
         // timestamp, and the delivery row never becomes pending without a
         // queued retry.
-        return await withPgTransaction(pg, async (tx) => {
-          const updated = await finalizeWebhookDelivery.run(tx, {
-            deliveryId,
-            attemptCount,
-            status: 'pending',
-            responseStatus,
-            responseBody,
-            completedAt,
-            durationMs,
-            retryDelaySeconds: outcome.retryDelaySeconds,
-          })
-          if (!updated)
-            return { mode: 'stale' as const }
-          try {
-            await queueWebhookDeliveryWithDelayQuery.run(tx, {
-              queueName: 'webhook_delivery',
-              message: message as unknown as JsonInput,
-              delaySeconds: outcome.retryDelaySeconds,
-            })
-          }
-          catch (error) {
+        return await finalizeAndEnqueueRetry(pg, baseParams, message, outcome.retryDelaySeconds, true, {
+          onDelayedSendError: () => {
             delayedSendFailed = true
-            throw error
-          }
-          return { mode: 'delayed' as const, nextRetryAt: updated.next_retry_at }
-        }, {
+          },
           onRollback: () => {
             rollbackConfirmed = true
           },
@@ -935,25 +979,7 @@ export async function completeWebhookDelivery(
           error: serializeError(error),
         })
         try {
-          return await withPgTransaction(pg, async (tx) => {
-            const updated = await finalizeWebhookDelivery.run(tx, {
-              deliveryId,
-              attemptCount,
-              status: 'pending',
-              responseStatus,
-              responseBody,
-              completedAt,
-              durationMs,
-              retryDelaySeconds: 0,
-            })
-            if (!updated)
-              return { mode: 'stale' as const }
-            await queueWebhookDeliveryQuery.run(tx, {
-              queueName: 'webhook_delivery',
-              message: message as unknown as JsonInput,
-            })
-            return { mode: 'immediate' as const, nextRetryAt: updated.next_retry_at }
-          })
+          return await finalizeAndEnqueueRetry(pg, baseParams, message, 0, false)
         }
         catch (fallbackError) {
           cloudlogErr({
@@ -1157,16 +1183,7 @@ export async function queueWebhookDelivery(
   url: string,
   payload: WebhookDeliveryPayload,
 ): Promise<boolean> {
-  const message = {
-    function_name: 'webhook_delivery',
-    function_type: 'cloudflare',
-    payload: {
-      delivery_id: deliveryId,
-      webhook_id: webhookId,
-      url,
-      payload,
-    },
-  }
+  const message = buildWebhookDeliveryQueueMessage(deliveryId, webhookId, url, payload)
 
   const db = await getPgClient(c)
   try {
@@ -1230,16 +1247,12 @@ export async function createAndQueueWebhookDeliveries(
       })
       if (inserted.length === 0)
         return inserted
-      const messages = inserted.map(delivery => ({
-        function_name: 'webhook_delivery',
-        function_type: 'cloudflare',
-        payload: {
-          delivery_id: delivery.id,
-          webhook_id: delivery.webhook_id,
-          url: urlByWebhook.get(delivery.webhook_id),
-          payload,
-        },
-      }))
+      const messages = inserted.map(delivery => buildWebhookDeliveryQueueMessage(
+        delivery.id,
+        delivery.webhook_id,
+        urlByWebhook.get(delivery.webhook_id) ?? '',
+        payload,
+      ))
       await queueWebhookDeliveriesBatch.run(client, {
         queueName: 'webhook_delivery',
         messages: messages as unknown as JsonInput,
@@ -1261,7 +1274,9 @@ export async function createAndQueueWebhookDeliveries(
 }
 
 /**
- * Queue a webhook delivery with delay (for retries) using direct SQL via pg client
+ * Queue a webhook delivery with delay (for retries or legacy rollout
+ * rescheduling) using direct SQL via pg client. Throws on failure so callers
+ * can fail the queue handler instead of silently dropping the delivery.
  */
 export async function queueWebhookDeliveryWithDelay(
   c: Context,
@@ -1270,49 +1285,20 @@ export async function queueWebhookDeliveryWithDelay(
   url: string,
   payload: WebhookDeliveryPayload,
   delaySeconds: number,
+  metadata?: WebhookDeliveryQueueMetadata,
 ): Promise<void> {
-  const message = {
-    function_name: 'webhook_delivery',
-    function_type: 'cloudflare',
-    payload: {
-      delivery_id: deliveryId,
-      webhook_id: webhookId,
-      url,
-      payload,
-    },
-  }
+  const message = buildWebhookDeliveryQueueMessage(deliveryId, webhookId, url, payload, metadata)
 
-  const db = await getPgClient(c)
-  try {
-    // pgmq.send with delay parameter, in a transaction so Hyperdrive never
-    // answers it from its query cache without queuing the message.
-    await withPgTransaction(db, tx => queueWebhookDeliveryWithDelayQuery.run(tx, {
-      queueName: 'webhook_delivery',
-      message: message as unknown as JsonInput,
-      delaySeconds,
-    }))
-    cloudlog({
-      requestId: c.get('requestId'),
-      message: 'Queued webhook delivery with delay',
-      deliveryId,
-      webhookId,
-      delaySeconds,
-    })
-  }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error queuing webhook delivery with delay, falling back to immediate', error: serializeError(error) })
-    // Fallback to regular queue without delay
-    try {
-      await withPgTransaction(db, tx => queueWebhookDeliveryQuery.run(tx, {
-        queueName: 'webhook_delivery',
-        message: message as unknown as JsonInput,
-      }))
-    }
-    catch (fallbackError) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Error in fallback queue', error: serializeError(fallbackError) })
-    }
-  }
-  finally {
-    closeClient(c, db)
-  }
+  await withAdminPg(c, pg => withPgTransaction(pg, tx => queueWebhookDeliveryWithDelayQuery.run(tx, {
+    queueName: 'webhook_delivery',
+    message: message as unknown as JsonInput,
+    delaySeconds,
+  })))
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'Queued webhook delivery with delay',
+    deliveryId,
+    webhookId,
+    delaySeconds,
+  })
 }

@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { Buffer } from 'node:buffer'
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { getOrSetBoundedCache } from './bounded_cache.ts'
 import { quickError } from './hono.ts'
 import { getEnv } from './utils.ts'
 
@@ -34,17 +35,7 @@ function fromBase64Url(value: string): Buffer {
 }
 
 function hmacKey(secret: string): Buffer {
-  const cached = hmacKeyCache.get(secret)
-  if (cached)
-    return cached
-  const key = Buffer.from(`capgo-bundle-upload:v1\n${secret}`, 'utf8')
-  if (hmacKeyCache.size >= HMAC_KEY_CACHE_MAX) {
-    const oldest = hmacKeyCache.keys().next().value
-    if (oldest !== undefined)
-      hmacKeyCache.delete(oldest)
-  }
-  hmacKeyCache.set(secret, key)
-  return key
+  return getOrSetBoundedCache(hmacKeyCache, secret, HMAC_KEY_CACHE_MAX, () => Buffer.from(`capgo-bundle-upload:v1\n${secret}`, 'utf8'))
 }
 
 export async function signBundleUploadToken<T extends object>(secret: string, payload: T, nowSeconds = Math.floor(Date.now() / 1000), ttlSeconds = BUNDLE_UPLOAD_TOKEN_TTL_SECONDS): Promise<{ token: string, expiresAt: number }> {

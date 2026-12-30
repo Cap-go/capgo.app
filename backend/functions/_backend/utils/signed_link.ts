@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { Buffer } from 'node:buffer'
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { getOrSetBoundedCache } from './bounded_cache.ts'
 import { fromBase64Url, getBuildCredentialsUploadSecret } from './build_credentials_crypto.ts'
 
 /**
@@ -18,17 +19,7 @@ const HMAC_KEY_CACHE_MAX = 16
 const hmacKeyCache = new Map<string, Buffer>()
 
 function hmacKey(secret: string): Buffer {
-  const cached = hmacKeyCache.get(secret)
-  if (cached)
-    return cached
-  const key = Buffer.from(secret, 'utf8')
-  if (hmacKeyCache.size >= HMAC_KEY_CACHE_MAX) {
-    const oldest = hmacKeyCache.keys().next().value
-    if (oldest !== undefined)
-      hmacKeyCache.delete(oldest)
-  }
-  hmacKeyCache.set(secret, key)
-  return key
+  return getOrSetBoundedCache(hmacKeyCache, secret, HMAC_KEY_CACHE_MAX, () => Buffer.from(secret, 'utf8'))
 }
 
 function sign(secret: string, purpose: SignedLinkPurpose, payload: string): Buffer {

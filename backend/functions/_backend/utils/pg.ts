@@ -782,6 +782,19 @@ export function closeClient(c: Context, db: PgClient) {
   }))
 }
 
+async function runClientEnd(c: Context, close: () => Promise<void> | void): Promise<void> {
+  try {
+    await close()
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'PG client end failed',
+      error: serializePostgresError(error),
+    })
+  }
+}
+
 /**
  * Close a DB client immediately and await socket teardown before long non-DB
  * I/O (such as outbound webhook HTTP fetches inside a Durable Object).
@@ -802,57 +815,21 @@ export async function closeClientNow(c: Context, db: PgClient): Promise<void> {
     if (lease) {
       lease.revoked = true
       removeIdleHyperdriveClient(lease.request, lease.key, lease.client)
-      try {
-        await endHyperdriveClientOnce(lease.client)
-      }
-      catch (error) {
-        cloudlogErr({
-          requestId: c.get('requestId'),
-          message: 'PG client end failed',
-          error: serializePostgresError(error),
-        })
-      }
+      await runClientEnd(c, () => endHyperdriveClientOnce(lease.client))
       if (lease.detached) {
-        try {
-          const detached = await lease.detached
-          await endHyperdriveClientOnce(detached)
-        }
-        catch (error) {
-          cloudlogErr({
-            requestId: c.get('requestId'),
-            message: 'PG client end failed',
-            error: serializePostgresError(error),
-          })
-        }
+        const detachedPromise = lease.detached
+        await runClientEnd(c, async () => endHyperdriveClientOnce(await detachedPromise))
       }
       return
     }
-    try {
-      await endHyperdriveClientOnce(db as Client)
-    }
-    catch (error) {
-      cloudlogErr({
-        requestId: c.get('requestId'),
-        message: 'PG client end failed',
-        error: serializePostgresError(error),
-      })
-    }
+    await runClientEnd(c, () => endHyperdriveClientOnce(db as Client))
     return
   }
 
   if (releaseSharedPool(db))
     return
 
-  try {
-    await Promise.resolve(db.end())
-  }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'PG client end failed',
-      error: serializePostgresError(error),
-    })
-  }
+  await runClientEnd(c, () => Promise.resolve(db.end()))
 }
 
 export function requestInfosChannelDevicePostgres(

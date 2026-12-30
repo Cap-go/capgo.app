@@ -3241,16 +3241,16 @@ export declare namespace reconcileAndUpsertChannelDevice {
 }
 
 export const reconcileStrandedWebhookDelivery = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      completed_at = now(),\n      next_retry_at = NULL\n  WHERE id = :deliveryId\n    AND status = 'pending'\n    AND attempt_count >= :effectiveMaxAttempts\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NULL\n      AND (\n        (d.next_retry_at IS NOT NULL AND d.next_retry_at > now())\n        OR d.attempt_count < :effectiveMaxAttempts\n      ),\n    false\n  ) AS in_flight,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NOT NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS retry_scheduled\nFROM public.webhook_deliveries AS d\nWHERE d.id = :deliveryId\nLIMIT 1\n",
-  params: ["deliveryId","effectiveMaxAttempts"],
+  sql: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      completed_at = now(),\n      next_retry_at = NULL\n  WHERE id = :deliveryId\n    AND status = 'pending'\n    AND attempt_count >= :effectiveMaxAttempts\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NULL\n      AND (\n        (d.next_retry_at IS NOT NULL AND d.next_retry_at > now())\n        OR d.attempt_count < :effectiveMaxAttempts\n      ),\n    false\n  ) AS in_flight,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NOT NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS retry_scheduled,\n  d.attempt_count,\n  CASE\n    WHEN d.next_retry_at IS NOT NULL AND d.next_retry_at > now()\n      THEN LEAST(\n        (:maxRetryDelaySeconds::integer)::numeric,\n        GREATEST(1::numeric, CEIL(EXTRACT(EPOCH FROM (d.next_retry_at - now()))))\n      )::integer\n    ELSE NULL\n  END AS retry_delay_seconds\nFROM public.webhook_deliveries AS d\nWHERE d.id = :deliveryId\nLIMIT 1\n",
+  params: ["deliveryId","effectiveMaxAttempts","maxRetryDelaySeconds"],
   cardinality: "maybeOne",
-  text: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      completed_at = now(),\n      next_retry_at = NULL\n  WHERE id = $1\n    AND status = 'pending'\n    AND attempt_count >= $2\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NULL\n      AND (\n        (d.next_retry_at IS NOT NULL AND d.next_retry_at > now())\n        OR d.attempt_count < $2\n      ),\n    false\n  ) AS in_flight,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NOT NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS retry_scheduled\nFROM public.webhook_deliveries AS d\nWHERE d.id = $1\nLIMIT 1",
-  order: ["deliveryId","effectiveMaxAttempts"],
-  marks: [[149,151],[204,206],[516,518],[785,787]],
-  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"effectiveMaxAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
-  columns: [["reconciled","bool"],["in_flight","bool"],["retry_scheduled","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "reconciled": v[0], "in_flight": v[1], "retry_scheduled": v[2] }),
+  text: "WITH reconciled AS (\n  UPDATE public.webhook_deliveries\n  SET status = 'failed',\n      completed_at = now(),\n      next_retry_at = NULL\n  WHERE id = $1\n    AND status = 'pending'\n    AND attempt_count >= $2\n    AND (next_retry_at IS NULL OR next_retry_at <= now())\n  RETURNING id\n)\nSELECT\n  EXISTS(SELECT 1 FROM reconciled) AS reconciled,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NULL\n      AND (\n        (d.next_retry_at IS NOT NULL AND d.next_retry_at > now())\n        OR d.attempt_count < $2\n      ),\n    false\n  ) AS in_flight,\n  COALESCE(\n    d.status = 'pending'\n      AND d.completed_at IS NOT NULL\n      AND d.next_retry_at IS NOT NULL\n      AND d.next_retry_at > now(),\n    false\n  ) AS retry_scheduled,\n  d.attempt_count,\n  CASE\n    WHEN d.next_retry_at IS NOT NULL AND d.next_retry_at > now()\n      THEN LEAST(\n        ($3::integer)::numeric,\n        GREATEST(1::numeric, CEIL(EXTRACT(EPOCH FROM (d.next_retry_at - now()))))\n      )::integer\n    ELSE NULL\n  END AS retry_delay_seconds\nFROM public.webhook_deliveries AS d\nWHERE d.id = $1\nLIMIT 1",
+  order: ["deliveryId","effectiveMaxAttempts","maxRetryDelaySeconds"],
+  marks: [[149,151],[204,206],[516,518],[855,857],[1069,1071]],
+  inputs: {"deliveryId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"effectiveMaxAttempts":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"maxRetryDelaySeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["reconciled","bool"],["in_flight","bool"],["retry_scheduled","bool"],["attempt_count","int"],["retry_delay_seconds","int"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber },
+  row: (v) => ({ "reconciled": v[0], "in_flight": v[1], "retry_scheduled": v[2], "attempt_count": v[3], "retry_delay_seconds": v[4] }),
   outer: {"limit":true,"writes":true},
   source: "backend/functions/_backend/utils/queries/webhook/reconcile_stranded_webhook_delivery.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -3259,10 +3259,10 @@ export const reconcileStrandedWebhookDelivery = /*#__PURE__*/ reylo.definePostgr
   readonly "~standard": reconcileStrandedWebhookDelivery.StandardQuery;
 };
 export declare namespace reconcileStrandedWebhookDelivery {
-  type Params = { deliveryId: string; effectiveMaxAttempts: number };
-  type Row = { reconciled: boolean; in_flight: boolean; retry_scheduled: boolean };
+  type Params = { deliveryId: string; effectiveMaxAttempts: number; maxRetryDelaySeconds: number };
+  type Row = { reconciled: boolean; in_flight: boolean; retry_scheduled: boolean; attempt_count: number; retry_delay_seconds: number | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "reconciled"; decode(value: string): boolean }, { readonly name: "in_flight"; decode(value: string): boolean }, { readonly name: "retry_scheduled"; decode(value: string): boolean }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "reconciled"; decode(value: string): boolean }, { readonly name: "in_flight"; decode(value: string): boolean }, { readonly name: "retry_scheduled"; decode(value: string): boolean }, { readonly name: "attempt_count"; decode(value: string): number }, { readonly name: "retry_delay_seconds"; decode(value: string): number }] } }
 }
 
 export const recordAppCicdDeploy = /*#__PURE__*/ reylo.definePostgresQuery({

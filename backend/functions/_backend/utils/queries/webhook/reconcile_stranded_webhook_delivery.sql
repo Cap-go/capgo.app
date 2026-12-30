@@ -26,7 +26,16 @@ SELECT
       AND d.next_retry_at IS NOT NULL
       AND d.next_retry_at > now(),
     false
-  ) AS retry_scheduled
+  ) AS retry_scheduled,
+  d.attempt_count,
+  CASE
+    WHEN d.next_retry_at IS NOT NULL AND d.next_retry_at > now()
+      THEN LEAST(
+        (:maxRetryDelaySeconds::integer)::numeric,
+        GREATEST(1::numeric, CEIL(EXTRACT(EPOCH FROM (d.next_retry_at - now()))))
+      )::integer
+    ELSE NULL
+  END AS retry_delay_seconds
 FROM public.webhook_deliveries AS d
 WHERE d.id = :deliveryId
 LIMIT 1

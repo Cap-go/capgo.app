@@ -1,5 +1,5 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { WebhookDeliveryPayload } from '../utils/webhook.ts'
+import type { WebhookDeliveryPayload, WebhookDeliveryPostHttpOutcome } from '../utils/webhook.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
@@ -17,6 +17,7 @@ import {
   getWebhookRetryDelaySeconds,
   normalizeWebhookDeliveryVersion,
   prepareWebhookDeliveryAttempt,
+  queueWebhookDeliveryWithDelay,
   sanitizePostgresText,
 } from '../utils/webhook.ts'
 
@@ -27,6 +28,8 @@ interface DeliveryMessage {
   webhook_id: string
   url: string
   payload: WebhookDeliveryPayload
+  for_attempt?: number
+  rescheduled?: boolean
 }
 
 /**
@@ -79,28 +82,26 @@ app.post('/', middlewareAPISecret, async (c) => {
 
     // Pre-HTTP (1 PG connection, closed before outbound HTTP fetch)
     const prepared = await prepareWebhookDeliveryAttempt(c, deliveryData.delivery_id, deliveryData.webhook_id)
-    if (prepared.kind === 'delivery_not_found') {
+    if (prepared.kind === 'delivery_not_found' || prepared.kind === 'webhook_not_found') {
       cloudlogErr({
         requestId: c.get('requestId'),
-        message: 'Delivery record not found',
-        deliveryId: deliveryData.delivery_id,
+        message: prepared.kind === 'delivery_not_found' ? 'Delivery record not found' : 'Webhook not found for delivery',
+        ...(prepared.kind === 'delivery_not_found'
+          ? { deliveryId: deliveryData.delivery_id }
+          : { webhookId: deliveryData.webhook_id }),
       })
       return c.json(BRES)
     }
 
-    if (prepared.kind === 'already_succeeded') {
+    if (prepared.kind === 'already_succeeded' || prepared.kind === 'reconciled_stranded' || prepared.kind === 'not_claimable') {
+      const skipMessages = {
+        already_succeeded: 'Delivery already successful, skipping',
+        reconciled_stranded: 'Reconciled stranded exhausted webhook delivery to failed, skipping outbound HTTP',
+        not_claimable: 'Delivery is not pending or has reached max attempts, skipping',
+      } as const
       cloudlog({
         requestId: c.get('requestId'),
-        message: 'Delivery already successful, skipping',
-        deliveryId: deliveryData.delivery_id,
-      })
-      return c.json(BRES)
-    }
-
-    if (prepared.kind === 'reconciled_stranded') {
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Reconciled stranded exhausted webhook delivery to failed, skipping outbound HTTP',
+        message: skipMessages[prepared.kind],
         deliveryId: deliveryData.delivery_id,
       })
       return c.json(BRES)
@@ -116,28 +117,66 @@ app.post('/', middlewareAPISecret, async (c) => {
     }
 
     if (prepared.kind === 'retry_scheduled') {
+      const forAttempt = typeof deliveryData.for_attempt === 'number' ? deliveryData.for_attempt : undefined
+
+      if (forAttempt !== undefined && forAttempt <= prepared.attemptCount) {
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Webhook delivery retry is already scheduled for later, skipping stale duplicate',
+          deliveryId: deliveryData.delivery_id,
+          attemptCount: prepared.attemptCount,
+          forAttempt,
+        })
+        return c.json(BRES)
+      }
+
+      if (deliveryData.rescheduled === true) {
+        if (forAttempt !== undefined && forAttempt > prepared.attemptCount) {
+          cloudlog({
+            requestId: c.get('requestId'),
+            message: 'Rescheduled webhook delivery arrived before retry due time, deferring via queue retry',
+            deliveryId: deliveryData.delivery_id,
+            attemptCount: prepared.attemptCount,
+            forAttempt,
+            retryDelaySeconds: prepared.retryDelaySeconds,
+          })
+          return quickError(500, 'webhook_delivery_retry_not_due', 'Rescheduled webhook delivery retry is not due yet')
+        }
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Rescheduled webhook delivery is no longer actionable, skipping',
+          deliveryId: deliveryData.delivery_id,
+          attemptCount: prepared.attemptCount,
+        })
+        return c.json(BRES)
+      }
+
+      // Untagged message (e.g. legacy old-worker immediate fallback during rollout
+      // or an early duplicate of the original attempt-1 message) or a non-rescheduled
+      // future-attempt message arriving before next_retry_at: re-enqueue ONCE as a
+      // delayed message for the next attempt so a legacy immediate fallback is never
+      // lost, while marking rescheduled: true to prevent any re-enqueue loop.
+      const nextAttempt = prepared.attemptCount + 1
+      await queueWebhookDeliveryWithDelay(
+        c,
+        deliveryData.delivery_id,
+        deliveryData.webhook_id,
+        deliveryData.url,
+        deliveryData.payload,
+        prepared.retryDelaySeconds,
+        {
+          for_attempt: nextAttempt,
+          rescheduled: true,
+        },
+      )
+
       cloudlog({
         requestId: c.get('requestId'),
-        message: 'Webhook delivery retry is already scheduled for later, skipping early duplicate',
+        message: 'Rescheduled early webhook delivery message for scheduled retry time',
         deliveryId: deliveryData.delivery_id,
-      })
-      return c.json(BRES)
-    }
-
-    if (prepared.kind === 'not_claimable') {
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Delivery is not pending or has reached max attempts, skipping',
-        deliveryId: deliveryData.delivery_id,
-      })
-      return c.json(BRES)
-    }
-
-    if (prepared.kind === 'webhook_not_found') {
-      cloudlogErr({
-        requestId: c.get('requestId'),
-        message: 'Webhook not found for delivery',
-        webhookId: deliveryData.webhook_id,
+        attemptCount: prepared.attemptCount,
+        nextAttempt,
+        retryDelaySeconds: prepared.retryDelaySeconds,
       })
       return c.json(BRES)
     }
@@ -161,64 +200,59 @@ app.post('/', middlewareAPISecret, async (c) => {
     const responseBody = sanitizedResponseBody || null
     const durationMs = result.duration || 0
 
-    if (result.success) {
+    const finalizeOutcome = async (
+      outcome: WebhookDeliveryPostHttpOutcome,
+      staleMessage: string,
+    ): Promise<boolean> => {
       const completion = await completeWebhookDelivery(c, {
         deliveryId: deliveryData.delivery_id,
         attemptCount,
         responseStatus,
         responseBody,
         durationMs,
-        outcome: { kind: 'success' },
+        outcome,
       })
-
       if (completion === 'stale') {
         cloudlog({
           requestId: c.get('requestId'),
-          message: 'Webhook delivery attempt superseded before finalization, skipping',
+          message: staleMessage,
           deliveryId: deliveryData.delivery_id,
           attemptCount,
         })
-        return c.json(BRES)
+        return false
       }
+      return true
+    }
 
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Webhook delivered successfully',
-        deliveryId: deliveryData.delivery_id,
-        status: result.status,
-        duration: result.duration,
-      })
+    if (result.success) {
+      if (await finalizeOutcome(
+        { kind: 'success' },
+        'Webhook delivery attempt superseded before finalization, skipping',
+      )) {
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Webhook delivered successfully',
+          deliveryId: deliveryData.delivery_id,
+          status: result.status,
+          duration: result.duration,
+        })
+      }
       return c.json(BRES)
     }
 
     // 410 Gone is an explicit opt-out: disable the endpoint and stop retrying.
     if (result.status === 410) {
-      const completion = await completeWebhookDelivery(c, {
-        deliveryId: deliveryData.delivery_id,
-        attemptCount,
-        responseStatus,
-        responseBody,
-        durationMs,
-        outcome: { kind: 'disable', webhookId: deliveryData.webhook_id },
-      })
-
-      if (completion === 'stale') {
+      if (await finalizeOutcome(
+        { kind: 'disable', webhookId: deliveryData.webhook_id },
+        'Webhook delivery attempt superseded before 410 disable, skipping',
+      )) {
         cloudlog({
           requestId: c.get('requestId'),
-          message: 'Webhook delivery attempt superseded before 410 disable, skipping',
+          message: 'Webhook endpoint disabled after 410 Gone response',
           deliveryId: deliveryData.delivery_id,
-          attemptCount,
+          webhookId: deliveryData.webhook_id,
         })
-        return c.json(BRES)
       }
-
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Webhook endpoint disabled after 410 Gone response',
-        deliveryId: deliveryData.delivery_id,
-        webhookId: deliveryData.webhook_id,
-      })
-
       return c.json(BRES)
     }
 
@@ -229,60 +263,30 @@ app.post('/', middlewareAPISecret, async (c) => {
     if (attemptCount < maxAttempts) {
       const retryDelaySeconds = getWebhookRetryDelaySeconds(attemptCount, result.retryAfter, result.status ?? null)
 
-      const completion = await completeWebhookDelivery(c, {
-        deliveryId: deliveryData.delivery_id,
-        attemptCount,
-        responseStatus,
-        responseBody,
-        durationMs,
-        outcome: {
-          kind: 'retry',
-          retryDelaySeconds,
-          webhookId: deliveryData.webhook_id,
-          url: deliveryData.url,
-          payload: deliveryData.payload,
-        },
-      })
-
-      if (completion === 'stale') {
+      if (await finalizeOutcome({
+        kind: 'retry',
+        retryDelaySeconds,
+        webhookId: deliveryData.webhook_id,
+        url: deliveryData.url,
+        payload: deliveryData.payload,
+      }, 'Webhook delivery attempt superseded before retry scheduling, skipping')) {
         cloudlog({
           requestId: c.get('requestId'),
-          message: 'Webhook delivery attempt superseded before retry scheduling, skipping',
+          message: 'Scheduling webhook retry',
           deliveryId: deliveryData.delivery_id,
           attemptCount,
+          maxAttempts,
+          retryDelaySeconds,
         })
-        return c.json(BRES)
       }
-
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Scheduling webhook retry',
-        deliveryId: deliveryData.delivery_id,
-        attemptCount,
-        maxAttempts,
-        retryDelaySeconds,
-      })
     }
     else {
       // Max retries reached, mark as permanently failed and disable webhook
-      const completion = await completeWebhookDelivery(c, {
-        deliveryId: deliveryData.delivery_id,
-        attemptCount,
-        responseStatus,
-        responseBody,
-        durationMs,
-        outcome: { kind: 'disable', webhookId: deliveryData.webhook_id },
-      })
-
-      if (completion === 'stale') {
-        cloudlog({
-          requestId: c.get('requestId'),
-          message: 'Webhook delivery attempt superseded before terminal failure, skipping',
-          deliveryId: deliveryData.delivery_id,
-          attemptCount,
-        })
+      if (!await finalizeOutcome(
+        { kind: 'disable', webhookId: deliveryData.webhook_id },
+        'Webhook delivery attempt superseded before terminal failure, skipping',
+      ))
         return c.json(BRES)
-      }
 
       cloudlog({
         requestId: c.get('requestId'),
