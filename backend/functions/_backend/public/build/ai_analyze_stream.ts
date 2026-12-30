@@ -202,9 +202,22 @@ export async function aiAnalyzeStreamBuild(
   const pump = (async () => {
     const reader = builderResp.body!.getReader()
     let result: 'success' | 'mid_stream_error' = 'success'
+    // A disconnected client rejects writer.closed even while we're waiting
+    // for the next builder byte. Normal completion resolves it instead.
+    let disconnected = false
+    void writer.closed.catch(() => {
+      disconnected = true
+      controller.abort()
+      void reader.cancel().catch(() => {})
+    })
     try {
       while (true) {
         const { done, value } = await reader.read()
+        // Cancelling a pending read can deliver EOF instead of throwing.
+        if (disconnected) {
+          result = 'mid_stream_error'
+          break
+        }
         if (done)
           break
         clearTimeout(watchdog)
@@ -215,6 +228,8 @@ export async function aiAnalyzeStreamBuild(
     catch (err) {
       // No refund here ever: the AI run was in progress. Slot stays consumed.
       result = 'mid_stream_error'
+      if (disconnected)
+        return
       const code = controller.signal.aborted ? 'idle_timeout' : 'ai_error'
       cloudlogErr({ requestId: c.get('requestId'), message: 'AI analyze stream interrupted', job_id: jobId, code, error: serializeError(err) })
       await writer.write(encoder.encode(`event: error\ndata: {"code":"${code}"}\n\n`)).catch(() => {})

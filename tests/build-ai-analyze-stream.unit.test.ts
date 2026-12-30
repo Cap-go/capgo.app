@@ -122,6 +122,8 @@ describe('aiAnalyzeStreamBuild', () => {
     const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
     expect(order).toEqual(['claim', 'fetch'])
     expect(res.status).toBe(200)
+    await readAll(res)
+    await Promise.all(waitUntilPromises)
   })
 
   it('returns 409 when the claim affects 0 rows, and never calls the builder', async () => {
@@ -144,6 +146,113 @@ describe('aiAnalyzeStreamBuild', () => {
     expect(body).toBe('event: chunk\ndata: {"text":"hello"}\n\nevent: done\ndata: {"durationMs":5}\n\n')
     await Promise.all(waitUntilPromises)
     expect(resultEvents()).toContain('success')
+  })
+
+  it.each(['before first byte', 'between chunks', 'during a blocked write'])('stops the builder on downstream cancellation %s', async (phase) => {
+    vi.useFakeTimers()
+    try {
+      const { updateCalls } = mockDb()
+      // This body ignores fetch abort and its cleanup fails. The locked reader
+      // must still be cancelled and its pending read must not count as EOF.
+      const cancel = vi.fn().mockRejectedValue(new Error('already disconnected'))
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (phase !== 'before first byte')
+            controller.enqueue(new TextEncoder().encode('data: hello\n\n'))
+        },
+        cancel,
+      })
+      vi.mocked(fetch).mockResolvedValue(new Response(body))
+      const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
+      const signal = vi.mocked(fetch).mock.calls[0][1]!.signal!
+      const client = res.body!.getReader()
+      if (phase === 'between chunks')
+        expect((await client.read()).done).toBe(false)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(signal.aborted).toBe(false)
+      expect(resultEvents()).toEqual([])
+      await client.cancel()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(signal.aborted).toBe(true)
+      expect(cancel).toHaveBeenCalledTimes(1)
+      await Promise.all(waitUntilPromises)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(updateCalls).toEqual([{ ai_analyzed: true }])
+      expect(resultEvents()).toEqual(['mid_stream_error'])
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports one interruption when cancellation races builder EOF after the last frame', async () => {
+    const { updateCalls } = mockDb()
+    let upstream!: ReadableStreamDefaultController<Uint8Array>
+    const frame = 'event: done\ndata: {}\n\n'
+    vi.mocked(fetch).mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        upstream = controller
+        controller.enqueue(new TextEncoder().encode(frame))
+      },
+    })))
+    const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
+    const client = res.body!.getReader()
+    expect(new TextDecoder().decode((await client.read()).value)).toBe(frame)
+    const cancelled = client.cancel()
+    upstream.close()
+    await cancelled
+    await Promise.all(waitUntilPromises)
+    expect(resultEvents()).toEqual(['mid_stream_error'])
+    expect(updateCalls).toEqual([{ ai_analyzed: true }])
+  })
+
+  it.each([false, true])('keeps the connected watchdog and in-band timeout (sent chunk: %s)', async (sentChunk) => {
+    vi.useFakeTimers()
+    try {
+      const { updateCalls } = mockDb()
+      const chunk = sentChunk ? 'data: hello\n\n' : ''
+      vi.mocked(fetch).mockImplementation(async (_, init) => new Response(new ReadableStream({
+        start(controller) {
+          if (sentChunk)
+            controller.enqueue(new TextEncoder().encode(chunk))
+          init!.signal!.addEventListener('abort', () => controller.error(new Error('timeout')))
+        },
+      })))
+      const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
+      const text = readAll(res)
+      const signal = vi.mocked(fetch).mock.calls[0][1]!.signal!
+      await vi.advanceTimersByTimeAsync((sentChunk ? 30_000 : 90_000) - 1)
+      expect(signal.aborted).toBe(false)
+      expect(resultEvents()).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signal.aborted).toBe(true)
+      expect(await text).toBe(`${chunk}event: error\ndata: {"code":"idle_timeout"}\n\n`)
+      await Promise.all(waitUntilPromises)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(updateCalls).toEqual([{ ai_analyzed: true }])
+      expect(resultEvents()).toEqual(['mid_stream_error'])
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a backpressured stream intact and ignores cancellation after EOF', async () => {
+    const { updateCalls } = mockDb()
+    const frames = Array.from({ length: 1024 }, (_, i) => `data: ${i}\n\n`)
+    vi.mocked(fetch).mockResolvedValue(new Response(sseBody(frames)))
+    const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
+    const client = res.body!.getReader()
+    const signal = vi.mocked(fetch).mock.calls[0][1]!.signal!
+    const decoder = new TextDecoder()
+    for (const frame of frames)
+      expect(decoder.decode((await client.read()).value)).toBe(frame)
+    expect((await client.read()).done).toBe(true)
+    await client.cancel()
+    await Promise.all(waitUntilPromises)
+    expect(signal.aborted).toBe(false)
+    expect(updateCalls).toEqual([{ ai_analyzed: true }])
+    expect(resultEvents()).toEqual(['success'])
   })
 
   it('refunds on connection failure (fetch throws non-abort) and reports 502', async () => {
