@@ -73,6 +73,52 @@ describe('async parallel zip compression', () => {
     }
   })
 
+  it('stores only large, incompressible videos when zipping web folders', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'capgo-zip-video-'))
+    try {
+      const mp4 = randomBytes(4 * 1024 * 1024)
+      mp4.write('ftypisom', 4)
+      const webm = randomBytes(mp4.length)
+      webm.writeUInt32BE(0x1A45DFA3)
+      // Even modest, distributed savings are worth keeping on slow links.
+      const lightlyCompressible = Buffer.from(mp4)
+      for (let offset = 8192; offset < mp4.length; offset += 8192)
+        lightlyCompressible.fill(0, offset, offset + 128)
+
+      const files = new Map<string, Buffer>([
+        ['intro.MP4', mp4],
+        ['movie.webm', webm],
+        ['small.mp4', mp4.subarray(0, -1)],
+        ['other.bin', mp4],
+        ['mislabeled.mp4', webm],
+        ['repetitive.mp4', Buffer.from(mp4).fill(0, 32)],
+        ['padding.webm', Buffer.from(webm).fill(0, webm.length - 6 * 1024)],
+        ['light.mp4', lightlyCompressible],
+        ['mixed.mp4', Buffer.from(mp4).fill(0, mp4.length / 4, mp4.length / 2)],
+      ])
+      for (const [name, data] of files)
+        await writeFile(join(root, name), data)
+
+      const parsed = new AdmZip(await zipFolderParallel(root))
+      for (const [name, data] of files) {
+        const entry = parsed.getEntry(name)!
+        expect(entry.header.method).toBe(name === 'intro.MP4' || name === 'movie.webm' ? 0 : 8)
+        expect(entry.header.crc).toBe(computeCrc32(data))
+        expect(entry.getData().equals(data)).toBe(true)
+      }
+
+      // The generic writer also handles native build archives.
+      const direct = new AdmZip(await buildZipBufferParallel([
+        { name: 'intro.MP4', localPath: join(root, 'intro.MP4') },
+        { name: 'movie.webm', data: webm, store: false },
+      ]))
+      expect(direct.getEntries().map(entry => entry.header.method)).toEqual([8, 8])
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('normalizes Windows separators and supports STORE mode and custom POSIX attributes', async () => {
     const payload = Buffer.from('pre-compressed-or-encrypted-bytes')
     const zipBuf = await buildZipBufferParallel([

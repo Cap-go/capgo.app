@@ -27,6 +27,7 @@ const ZIP64_LOCATOR_SIZE = 20
 
 const ZIP_METHOD_STORED = 0
 const ZIP_METHOD_DEFLATED = 8
+const MIN_VIDEO_PROBE_SIZE = 4 * 1024 * 1024
 const ZIP_FLAG_UTF8 = 0x0800
 const ZIP_VERSION_STORED = 10
 const ZIP_VERSION_DEFLATED = 20
@@ -105,8 +106,8 @@ export interface ParallelZipEntryInput {
   localPath?: string
   /** Whether this entry is a directory. */
   isDirectory?: boolean
-  /** Store uncompressed (method 0) instead of deflating. */
-  store?: boolean
+  /** Store uncompressed (method 0), or probe large videos in web bundles. */
+  store?: boolean | 'probe-video'
   /** Modification timestamp (defaults to current time). */
   mtime?: Date
   /** Explicit ZIP `version made by` (defaults to UNIX 2.0 on macOS/Linux, NTFS 2.0 on Windows). */
@@ -147,6 +148,36 @@ function computeExternalAttr(entry: ParallelZipEntryInput, isDirectory: boolean)
     : (isDirectory ? 0o755 : 0o644)
   const unixAttr = (fileType | perms) & 0xFFFF
   return (dosAttr | (unixAttr << 16)) >>> 0
+}
+
+// Only the web folder walker opts in. Native build archives and delta packs
+// keep their existing compression choices, even for the same file names.
+async function shouldStoreVideo(name: string, data: Buffer): Promise<boolean> {
+  if (data.length < MIN_VIDEO_PROBE_SIZE)
+    return false
+  const isMp4 = /\.mp4$/i.test(name) && data.toString('latin1', 4, 8) === 'ftyp'
+  const isWebm = /\.webm$/i.test(name) && data.readUInt32BE(0) === 0x1A45DFA3
+  if (!isMp4 && !isWebm)
+    return false
+
+  // Container metadata near either end often compresses well.
+  // Keep DEFLATE if those savings alone exceed 8 KiB or 0.1% of the file.
+  const edgeSize = 32 * 1024
+  const edges = Buffer.concat([data.subarray(0, edgeSize), data.subarray(-edgeSize)])
+  const edgeSavings = edges.length - (await deflateRawAsync(edges)).length
+  if (edgeSavings > Math.min(8192, data.length / 1000))
+    return false
+
+  // Require no net savings across the interior sample. Spread the probe
+  // across the file so a single high-entropy frame cannot decide the method.
+  const windowSize = 8 * 1024
+  const windowCount = 31
+  const windows = Array.from({ length: windowCount }, (_, i) => {
+    const start = Math.floor((data.length - windowSize) * (i + 1) / (windowCount + 1))
+    return data.subarray(start, start + windowSize)
+  })
+  const sample = Buffer.concat(windows)
+  return (await deflateRawAsync(sample)).length >= sample.length
 }
 
 /**
@@ -218,7 +249,7 @@ export async function buildZipBufferParallel(
     }
 
     const crc = computeCrc32(rawData)
-    if (entry.store) {
+    if (entry.store === true || (entry.store === 'probe-video' && await shouldStoreVideo(name, rawData))) {
       return {
         name,
         nameBuf,
@@ -450,6 +481,7 @@ export async function zipFolderParallel(
           name: relZipPath,
           localPath: fullPath,
           isDirectory: false,
+          store: stats.size >= MIN_VIDEO_PROBE_SIZE ? 'probe-video' : false,
           mtime: stats.mtime,
           unixMode: stats.mode,
         })
