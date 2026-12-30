@@ -57,6 +57,7 @@ const apiPluginRuntimeFiles = [
   'utils/geolocation.ts',
   'utils/hono.ts',
   'utils/hyperdriveFreshRead.ts',
+  'utils/legacy_channel_shutdown_contract.ts',
   'utils/logging.ts',
   'utils/on_error.ts',
   'utils/pg.ts',

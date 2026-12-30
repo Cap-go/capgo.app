@@ -1,19 +1,28 @@
 import type { Context } from 'hono'
 import type { getPgExecutor } from './pg.ts'
+import {
+  buildLegacyChannelShutdownQueueUniqId,
+  extractLegacyChannelShutdownOrgClaimUniqId,
+  LEGACY_CHANNEL_SHUTDOWN_MIN_DEVICE_SHARE_PCT,
+  LEGACY_CHANNEL_UPGRADE_EVENT,
+} from './legacy_channel_shutdown_contract.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
 import { pluginStateQueriesFor } from './pluginStateRegistry.ts'
 import { backgroundTask } from './utils.ts'
 
-export const LEGACY_CHANNEL_UPGRADE_EVENT = 'plugin:legacy_channel_upgrade'
+export {
+  buildLegacyChannelShutdownQueueUniqId,
+  extractLegacyChannelShutdownOrgClaimUniqId,
+  LEGACY_CHANNEL_SHUTDOWN_MIN_DEVICE_SHARE_PCT,
+  LEGACY_CHANNEL_UPGRADE_EVENT,
+}
 export const LEGACY_CHANNEL_SHUTDOWN_DATE = '2027-03-31'
 export const LEGACY_CHANNEL_SHUTDOWN_DATE_DISPLAY = 'March 31, 2027'
 export const LEGACY_CHANNEL_SHUTDOWN_AT_MS = Date.parse('2027-04-01T00:00:00Z')
 export const LEGACY_CHANNEL_UPGRADE_COMMAND = 'npx @capgo/cli@latest channel-self upgrade'
-export const LEGACY_CHANNEL_SHUTDOWN_MIN_DEVICE_SHARE_PCT = 70
 
 const DAY_MS = 86_400_000
 const LEGACY_CHANNEL_SHUTDOWN_CRON = '0 0 * * *'
-const LEGACY_CHANNEL_STAGE_UNIQ_ID_RE = /^(legacy-channel-shutdown:\d{4}-\d{2}-\d{2}:(?:90d|60d|30d|14d|7d|2d|past))(?::.+)?$/
 
 export type LegacyChannelShutdownStageId = '90d' | '60d' | '30d' | '14d' | '7d' | '2d' | 'past'
 
@@ -136,16 +145,6 @@ export function buildLegacyChannelShutdownEventData(
     upgrade_command: LEGACY_CHANNEL_UPGRADE_COMMAND,
     source: input.source,
   }
-}
-
-export function buildLegacyChannelShutdownQueueUniqId(stageUniqId: string, appId: string): string {
-  const trimmedAppId = appId.trim()
-  return trimmedAppId ? `${stageUniqId}:${trimmedAppId}` : stageUniqId
-}
-
-export function extractLegacyChannelShutdownOrgClaimUniqId(queueUniqId: string): string {
-  const match = LEGACY_CHANNEL_STAGE_UNIQ_ID_RE.exec(queueUniqId)
-  return match ? match[1]! : queueUniqId
 }
 
 export function notifyLegacyChannelShutdown(

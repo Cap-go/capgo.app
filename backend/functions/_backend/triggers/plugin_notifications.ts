@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PluginNotificationQueueItem } from '../utils/plugin_notification_queue.ts'
 import { Hono } from 'hono/tiny'
-import { extractLegacyChannelShutdownOrgClaimUniqId, LEGACY_CHANNEL_UPGRADE_EVENT } from '../plugin_runtime/utils/legacy_channel_shutdown.ts'
+import { extractLegacyChannelShutdownOrgClaimUniqId, LEGACY_CHANNEL_UPGRADE_EVENT } from '../plugin_runtime/utils/legacy_channel_shutdown_contract.ts'
 import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { checkLegacyChannelShutdownEligibility } from '../utils/legacy_channel_shutdown_gate.ts'
@@ -79,7 +79,8 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
   let eventData = item.eventData
   let claimUniqId = item.uniqId
 
-  if (item.eventName === LEGACY_CHANNEL_UPGRADE_EVENT) {
+  const isLegacyChannelShutdown = item.eventName === LEGACY_CHANNEL_UPGRADE_EVENT
+  if (isLegacyChannelShutdown) {
     claimUniqId = extractLegacyChannelShutdownOrgClaimUniqId(item.uniqId)
     const alreadyClaimed = await hasNotifOrgClaim(c, pgDb, item.eventName, item.orgId, claimUniqId)
     if (alreadyClaimed === null)
@@ -104,7 +105,12 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
     }
   }
 
-  const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, eventData, item.orgId, claimUniqId, pgDb, item.audience)
+  // Multiple eligible apps in the same org share one per-org stage claim and
+  // can deliver concurrently. Require recorded delivery markers so a racing
+  // second app never backfills the org claim if the first send fails.
+  const result = isLegacyChannelShutdown
+    ? await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, eventData, item.orgId, claimUniqId, pgDb, item.audience, { recordDelivery: true })
+    : await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, eventData, item.orgId, claimUniqId, pgDb, item.audience)
   if (result === 'sent')
     return true
   // Terminal outcomes (already claimed, no recipients, org gone) can never be

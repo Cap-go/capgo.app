@@ -366,6 +366,7 @@ describe('plugin notification trigger', () => {
       'legacy-channel-shutdown:2027-03-31:90d',
       expect.objectContaining({ pgClient: { id: 'pg-client' } }),
       'admins',
+      { recordDelivery: true },
     )
   })
 })

@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { toAnalyticsEngineIndex } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
-import { LEGACY_CHANNEL_SHUTDOWN_MIN_DEVICE_SHARE_PCT } from '../plugin_runtime/utils/legacy_channel_shutdown.ts'
+import { LEGACY_CHANNEL_SHUTDOWN_MIN_DEVICE_SHARE_PCT } from '../plugin_runtime/utils/legacy_channel_shutdown_contract.ts'
 import { isLegacyChannelSelfStorePluginVersion } from '../plugin_runtime/utils/plugin_compatibility.ts'
 import { escapeSqlString, formatDateCF, runQueryToCFA } from './cloudflare.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
