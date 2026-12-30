@@ -355,7 +355,7 @@ describe('public live update metrics', () => {
     expect(first.updated_at).toBe('2026-07-01T12:00:00.000Z')
 
     const cachedEntry = [...memCache.store.entries()][0]
-    expect(cachedEntry?.[0]).toContain('/.public-live-update-daily-metrics?day=2026-07-01')
+    expect(cachedEntry?.[0]).toContain('/.public-live-update-daily-metrics?v=1&day=2026-07-01')
     expect(cachedEntry?.[1].cacheControl).toBe('public, s-maxage=43200')
 
     // 5 minutes later: closed-day cache hits, only platformsHourly runs.
@@ -390,27 +390,27 @@ describe('public live update metrics', () => {
     const memCache = createMemoryCache()
     memCache.stub()
 
-    // 23:55 UTC on day 1 caches under day=2026-07-01.
+    // 23:55 UTC on day 1 caches under v=1&day=2026-07-01.
     const day1Run = createAnalyticsFetchMock()
     vi.stubGlobal('fetch', day1Run.fetchMock)
     await getPublicLiveUpdateMetricsCF(createContext(), new Date('2026-07-01T23:55:00.000Z'))
     expect(day1Run.queries).toHaveLength(15)
-    expect(memCache.store.has('http://localhost/.public-live-update-daily-metrics?day=2026-07-01')).toBe(true)
+    expect(memCache.store.has('http://localhost/.public-live-update-daily-metrics?v=1&day=2026-07-01')).toBe(true)
 
-    // 00:00:01 UTC on day 2 rolls over to day=2026-07-02 with 300s settling TTL.
+    // 00:00:01 UTC on day 2 rolls over to v=1&day=2026-07-02 with 300s settling TTL.
     const day2SettleRun = createAnalyticsFetchMock()
     vi.stubGlobal('fetch', day2SettleRun.fetchMock)
     await getPublicLiveUpdateMetricsCF(createContext(), new Date('2026-07-02T00:00:01.000Z'))
     expect(day2SettleRun.queries).toHaveLength(15)
-    expect(memCache.store.get('http://localhost/.public-live-update-daily-metrics?day=2026-07-02')?.cacheControl).toBe('public, s-maxage=300')
+    expect(memCache.store.get('http://localhost/.public-live-update-daily-metrics?v=1&day=2026-07-02')?.cacheControl).toBe('public, s-maxage=300')
 
-    // After settling TTL expires at 01:00 UTC, day=2026-07-02 locks in for the remaining 23h.
-    memCache.store.delete('http://localhost/.public-live-update-daily-metrics?day=2026-07-02')
+    // After settling TTL expires at 01:00 UTC, v=1&day=2026-07-02 locks in for the remaining 23h.
+    memCache.store.delete('http://localhost/.public-live-update-daily-metrics?v=1&day=2026-07-02')
     const day2LockedRun = createAnalyticsFetchMock()
     vi.stubGlobal('fetch', day2LockedRun.fetchMock)
     await getPublicLiveUpdateMetricsCF(createContext(), new Date('2026-07-02T01:00:00.000Z'))
     expect(day2LockedRun.queries).toHaveLength(15)
-    expect(memCache.store.get('http://localhost/.public-live-update-daily-metrics?day=2026-07-02')?.cacheControl).toBe('public, s-maxage=82800')
+    expect(memCache.store.get('http://localhost/.public-live-update-daily-metrics?v=1&day=2026-07-02')?.cacheControl).toBe('public, s-maxage=82800')
   })
 
   it('never caches failed or partial closed-day query results', async () => {
@@ -466,5 +466,83 @@ describe('public live update metrics', () => {
     await secondPromise
     expect(secondRun.queries).toHaveLength(1)
     expect(secondRun.queries[0]).toContain(`'%Y-%m-%d %H:00'`)
+  })
+
+  it('uses 300s TTL for all-empty or all-zero closed-day AE results at 02:00 UTC and remaining-day TTL for non-empty results', async () => {
+    vi.stubEnv('CF_ANALYTICS_TOKEN', 'analytics-token')
+    vi.stubEnv('CF_ACCOUNT_ANALYTICS_ID', 'analytics-account')
+
+    const referenceDate = new Date('2026-07-01T02:00:00.000Z')
+    const cacheKey = 'http://localhost/.public-live-update-daily-metrics?v=1&day=2026-07-01'
+
+    // 1. All-empty 200 OK Analytics Engine responses -> 300s TTL, not 22h (79200s).
+    const emptyCache = createMemoryCache()
+    emptyCache.stub()
+    vi.stubGlobal('fetch', vi.fn(async () => analyticsResponse([], [])))
+
+    const emptyMetrics = await getPublicLiveUpdateMetricsCF(createContext(), referenceDate)
+    expect(emptyMetrics.success_rate).toBe(0)
+    expect(emptyMetrics.daily).toEqual([])
+    expect(emptyCache.store.get(cacheKey)?.cacheControl).toBe('public, s-maxage=300')
+
+    // 2. All-zero aggregate rows -> still 300s TTL, not 22h (79200s).
+    const zeroCache = createMemoryCache()
+    zeroCache.stub()
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const query = String(init?.body ?? '')
+      if (query.includes('SELECT date, sum(succeeded) AS successes')) {
+        return analyticsResponse(
+          [
+            { name: 'date', type: 'String' },
+            { name: 'successes', type: 'UInt64' },
+            { name: 'failures', type: 'UInt64' },
+            { name: 'first_tries', type: 'UInt64' },
+          ],
+          [{ date: '2026-06-30', successes: '0', failures: '0', first_tries: '0' }],
+        )
+      }
+      if (query.includes('has_reset')) {
+        return analyticsResponse(
+          [
+            { name: 'rollbacks', type: 'UInt64' },
+            { name: 'outcomes', type: 'UInt64' },
+          ],
+          [{ rollbacks: '0', outcomes: '0' }],
+        )
+      }
+      if (query.includes('zip_successes')) {
+        return analyticsResponse(
+          [
+            { name: 'zip_successes', type: 'UInt64' },
+            { name: 'zip_failures', type: 'UInt64' },
+            { name: 'delta_successes', type: 'UInt64' },
+            { name: 'delta_failures', type: 'UInt64' },
+          ],
+          [{ zip_successes: '0', zip_failures: '0', delta_successes: '0', delta_failures: '0' }],
+        )
+      }
+      if (query.includes('SELECT action, count() AS devices') && !query.includes('AS key')) {
+        return analyticsResponse(
+          [
+            { name: 'action', type: 'String' },
+            { name: 'devices', type: 'UInt64' },
+          ],
+          [{ action: 'download_fail', devices: '0' }],
+        )
+      }
+      return analyticsResponse([], [])
+    }))
+
+    await getPublicLiveUpdateMetricsCF(createContext(), referenceDate)
+    expect(zeroCache.store.get(cacheKey)?.cacheControl).toBe('public, s-maxage=300')
+
+    // 3. Non-empty closed-day response at 02:00 UTC -> remaining UTC day TTL (22h = 79200s).
+    const populatedCache = createMemoryCache()
+    populatedCache.stub()
+    const populatedRun = createAnalyticsFetchMock()
+    vi.stubGlobal('fetch', populatedRun.fetchMock)
+
+    await getPublicLiveUpdateMetricsCF(createContext(), referenceDate)
+    expect(populatedCache.store.get(cacheKey)?.cacheControl).toBe('public, s-maxage=79200')
   })
 })
