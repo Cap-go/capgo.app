@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { SubscriptionSyncOutcome } from './stripe.ts'
-import type { PlanUsage } from './supabase.ts'
+import type { AdminPgExecutor, PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
 import { atCyclePace, cycleUsagePaceFactor } from '../../shared/plan-usage-pace.ts'
 import {
@@ -20,7 +20,8 @@ import {
 import { plansNamed } from './billing_rows.ts'
 import { checkExpiringPaymentMethodForOrg } from './card_expiry_dunning.ts'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
-import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from './pg.ts'
+import { isFreshPgClientRetryError } from './pg_errors.ts'
 import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { sendNotifToOrgMembers, sendNotifToOrgMembersOnce } from './org_email_notifications.ts'
@@ -334,7 +335,7 @@ async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInf
   // A credit-only org has no allowance, except in the cycle its trial ended in.
   const trialCycle = creditOnlyMode && trialEndsInCycle(org.stripe_info, billingCycle)
   const noAllowance = creditOnlyMode && !trialCycle
-  const currentPlan = noAllowance ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId), pgDb)
+  const currentPlan = noAllowance ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId, pgDb), pgDb)
   if (!noAllowance && !currentPlan) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'applyTerminalTimeOverage skipped: plan unavailable', orgId })
     return null
@@ -352,6 +353,10 @@ async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInf
 // only ever use the SQL cycle (get_cycle_info_org). Never substitute a guessed
 // range here: a different key re-debits credits for the same period.
 type PgSession = ReturnType<typeof getPgExecutor>
+
+function isPgSession(pg: AdminPgExecutor): pg is PgSession {
+  return 'transaction' in pg && typeof pg.transaction === 'function'
+}
 
 const SINGLE_ROW_ERROR = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
 
@@ -480,24 +485,31 @@ interface FindBestPlanArgs {
 }
 
 /** Smallest plan that fits MAU, storage and build time. Bandwidth is unlimited, so it never counts. */
-export async function findBestPlan(c: Context, stats: FindBestPlanArgs): Promise<string> {
+export async function findBestPlan(c: Context, stats: FindBestPlanArgs, pgClient?: AdminPgExecutor): Promise<string> {
   const buildTimeSeconds = 'build_time_unit' in stats ? stats.build_time_unit : 0
+  const params = {
+    mau: stats.mau ?? 0,
+    bandwidth: 0,
+    storage: stats.storage,
+    buildTimeUnit: buildTimeSeconds ?? 0,
+  }
 
   let data: string | null
   try {
-    data = await withRlsContext(c, servicePrincipal, async (client) => {
-      const row = await findBestPlanQuery.run(client, {
-        mau: stats.mau ?? 0,
-        bandwidth: 0,
-        storage: stats.storage,
-        buildTimeUnit: buildTimeSeconds ?? 0,
+    if (pgClient) {
+      const row = await findBestPlanQuery.run(pgClient, params)
+      data = row.plan ?? null
+    }
+    else {
+      data = await withRlsContext(c, servicePrincipal, async (client) => {
+        const row = await findBestPlanQuery.run(client, params)
+        return row.plan ?? null
       })
-      return row.plan ?? null
-    })
+    }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'findBestPlan', error })
-    throw new Error(error instanceof Error ? error.message : String(error))
+    throw new Error(error instanceof Error ? error.message : String(error), { cause: error })
   }
 
   return data ?? 'Team'
@@ -517,12 +529,12 @@ async function userAbovePlan(c: Context, org: {
   const creditOnlyMode = forceCreditMode || isCreditOnlyBillingOrg(org)
   cloudlog({ requestId: c.get('requestId'), message: 'userAbovePlan', orgId, is_good_plan, creditOnlyMode })
   const hasActivePlan = hasActivePlanEntitlement(org)
-  const totalStats = await getTotalStats(c, orgId)
+  const totalStats = await getTotalStats(c, orgId, pgDb)
   if (!totalStats) {
     return { exceededFlags: null, needsUpgrade: false }
   }
 
-  const currentPlanName = await getCurrentPlanNameOrg(c, orgId)
+  const currentPlanName = await getCurrentPlanNameOrg(c, orgId, pgDb)
   const currentPlan = await loadPlanByName(c, currentPlanName, pgDb)
 
   const billingCycle = await getBillingCycleRange(c, orgId, pgDb)
@@ -530,7 +542,7 @@ async function userAbovePlan(c: Context, org: {
   // A credit-only org has no allowance, except in the cycle its trial ended in.
   const trialCycle = creditOnlyMode && trialEndsInCycle(org.stripe_info, billingCycle)
   const noAllowance = creditOnlyMode && !trialCycle
-  const extraMau = noAllowance ? 0 : await getOrgExtraMau(c, orgId)
+  const extraMau = noAllowance ? 0 : await getOrgExtraMau(c, orgId, pgDb)
   // Terminal usage is only known with the cycle, and its allowance only with the plan (a
   // credit-only org has none). Otherwise skip the metric and keep the stored flag.
   const terminalTimeKnown = billingCycle !== null && (noAllowance || currentPlan !== null)
@@ -608,7 +620,7 @@ async function userAbovePlan(c: Context, org: {
     mau: atCyclePace(Number(totalStats.mau ?? 0), paceFactor, planLimit('mau')),
     storage: totalStats.storage,
     build_time_unit: atCyclePace(Number(totalStats.build_time_unit ?? 0), paceFactor, planLimit('build_time')),
-  })
+  }, pgDb)
 
   // If the calculated best plan ranks lower than the current one, the org is over-provisioned, so skip upgrade nudges.
   if (currentPlanName && planToInt(bestPlan) < planToInt(currentPlanName)) {
@@ -684,10 +696,17 @@ async function userIsAtPlanUsage(c: Context, org: Pick<OrgWithCustomerInfo, 'str
 }
 
 // Get org data with customer info
-export async function getOrgWithCustomerInfo(c: Context, orgId: string) {
+export async function getOrgWithCustomerInfo(c: Context, orgId: string, pgClient?: AdminPgExecutor) {
   let org: OrgWithCustomerInfo & { name: string, website: string | null, onboarding: Database['public']['Tables']['orgs']['Row']['onboarding'] } | null
   try {
-    const row = await withRlsContext(c, servicePrincipal, client => getOrgWithCustomerInfoQuery.run(client, { orgId }))
+    // Keep this read transactional when reusing an admin connection: callers reload
+    // right after Stripe writes (syncOrgSubscriptionData, stripe_event) and must not
+    // receive an earlier Hyperdrive-cached stripe_info row.
+    const row = pgClient
+      ? await (isPgSession(pgClient)
+          ? pgClient.transaction(tx => getOrgWithCustomerInfoQuery.run(tx, { orgId }))
+          : withPgTransaction(pgClient, tx => getOrgWithCustomerInfoQuery.run(tx, { orgId })))
+      : await withRlsContext(c, servicePrincipal, client => getOrgWithCustomerInfoQuery.run(client, { orgId }))
     org = row
       ? {
           customer_id: row.customer_id,
@@ -700,7 +719,9 @@ export async function getOrgWithCustomerInfo(c: Context, orgId: string) {
       : null
   }
   catch (userError) {
-    return quickError(500, 'cannot_get_org', 'Cannot get org', { orgId, userError })
+    if (pgClient && isFreshPgClientRetryError(userError))
+      throw userError
+    return quickError(500, 'cannot_get_org', 'Cannot get org', { orgId, userError }, userError)
   }
   if (!org)
     return quickError(404, 'org_not_found', 'Org not found', { orgId })
@@ -715,17 +736,17 @@ export async function syncOrgSubscriptionData(c: Context, org: any): Promise<Sub
   return { ok: false }
 }
 
-export async function calculatePlanStatusFresh(c: Context, orgId: string) {
+export async function calculatePlanStatusFresh(c: Context, orgId: string, pgClient?: AdminPgExecutor) {
   try {
-    const planUsage = await getPlanUsageAndFitUncached(c, orgId)
+    const planUsage = await getPlanUsageAndFitUncached(c, orgId, pgClient)
     const { is_good_plan, total_percent, mau_percent, bandwidth_percent, storage_percent, build_time_percent } = planUsage
     const percentUsage = normalizePlanUsage({ total_percent, mau_percent, bandwidth_percent, storage_percent, build_time_percent })
     return { is_good_plan, percentUsage }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'calculatePlanStatusFresh fallback', orgId, error })
-    const percentUsage = normalizePlanUsage(await getPlanUsagePercent(c, orgId))
-    const is_good_plan = await isGoodPlanOrg(c, orgId)
+    const percentUsage = normalizePlanUsage(await getPlanUsagePercent(c, orgId, pgClient))
+    const is_good_plan = await isGoodPlanOrg(c, orgId, pgClient)
     return { is_good_plan, percentUsage }
   }
 }
@@ -750,8 +771,8 @@ async function notifyOnboardingNeeded(c: Context, org: any, orgId: string, pgDb:
 }
 
 export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgId: string, is_good_plan: boolean, percentUsage: PlanUsage, pgDb: ReturnType<typeof getPgExecutor>): Promise<PlanNotificationResult> {
-  const is_onboarded = await isOnboardedOrg(c, orgId)
-  const is_onboarding_needed = await isOnboardingNeeded(c, orgId)
+  const is_onboarded = await isOnboardedOrg(c, orgId, pgDb)
+  const is_onboarding_needed = is_onboarded ? false : await isOnboardingNeeded(c, orgId, pgDb)
   // Paying orgs that only use native builds never upload a bundle, so they are never
   // "onboarded"; they still need over-plan detection, upgrade emails and the console banner.
   const checksPlanUsage = is_onboarded || hasActivePlanEntitlement(org)
@@ -854,7 +875,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, pgDb: Retur
   // This cron task updates plan usage + exceeded flags based on DB state.
   // It must run even when Stripe is not configured (e.g. local tests / on-prem),
   // as it does not require Stripe API calls.
-  const org = await getOrgWithCustomerInfo(c, orgId)
+  const org = await getOrgWithCustomerInfo(c, orgId, pgDb)
   const billingGuard: PlanBillingGuard = {
     productId: org.stripe_info?.product_id,
     priceId: org.stripe_info?.price_id,
@@ -865,7 +886,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, pgDb: Retur
     // Calculate plan status and usage
     let planStatus: { is_good_plan: boolean, percentUsage: PlanUsage } | undefined
     try {
-      planStatus = await calculatePlanStatusFresh(c, orgId)
+      planStatus = await calculatePlanStatusFresh(c, orgId, pgDb)
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'calculatePlanStatus failed', orgId, error })
@@ -922,13 +943,14 @@ export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: strin
   try {
     const pgClient = await getPgClient(c, false)
     try {
-      await checkPlanStatusOnly(c, orgId, getPgExecutor(pgClient))
+      const pgDb = getPgExecutor(pgClient)
+      await checkPlanStatusOnly(c, orgId, pgDb)
+      const row = await pgDb.transaction(tx => getOrgIsGoodPlan.run(tx, { orgId }))
+      stillBlocked = row?.is_good_plan !== true
     }
     finally {
       closeClient(c, pgClient)
     }
-    const row = await withRlsContext(c, servicePrincipal, client => getOrgIsGoodPlan.run(client, { orgId }))
-    stillBlocked = row?.is_good_plan !== true
     cloudlog({ requestId: c.get('requestId'), message: 'plan status refreshed after credit grant', orgId, stillBlocked })
   }
   catch (error) {
@@ -942,15 +964,15 @@ export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: strin
 export async function syncSubscriptionAndEvents(c: Context, orgId: string, pgDb: ReturnType<typeof getPgExecutor>): Promise<void> {
   if (!isStripeConfigured(c))
     return
-  const staleOrg = await getOrgWithCustomerInfo(c, orgId)
+  const staleOrg = await getOrgWithCustomerInfo(c, orgId, pgDb)
 
   // Sync subscription data with Stripe
   const syncResult = await syncOrgSubscriptionData(c, staleOrg)
   // Reload so trial and plan-entitlement checks see the freshly synced stripe_info.
-  const org = await getOrgWithCustomerInfo(c, orgId)
+  const org = await getOrgWithCustomerInfo(c, orgId, pgDb)
 
   // Fresh calculation (same as cron_stat_org) because this path persists is_good_plan.
-  const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)
+  const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId, pgDb)
 
   // Handle notifications and events
   const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, pgDb)
