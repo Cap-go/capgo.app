@@ -234,4 +234,88 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(upstreamCalls).toHaveLength(1)
     expect(upstreamCalls[0].url).toBe('https://plugin.na.capgo.app/stats')
   })
+
+  it('shares cache entries across China hosts (updater.capgo.com.cn, api.capgo.com.cn) and plugin.capgo.app in workerd', async () => {
+    upstreamCalls = []
+    upstreamHandler = () => new MiniflareResponse(JSON.stringify({
+      isOnprem: true,
+      message: 'On-premise app detected',
+    }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=300',
+        'Retry-After': '300',
+      },
+    })
+
+    const body = JSON.stringify({
+      app_id: 'com.workerd.cn.shared',
+      action: 'install',
+      device_id: '77777777-7777-4777-8777-777777777777',
+      platform: 'ios',
+    })
+
+    const first = await mf.dispatchFetch('https://updater.capgo.com.cn/stats', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      cf: { colo: 'HKG', asn: 64512 },
+    })
+    expect(first.status).toBe(200)
+    expect(first.headers.get('X-Onprem-Cached')).toBe('false')
+
+    for (const host of ['api.capgo.com.cn', 'plugin.capgo.app']) {
+      const hit = await mf.dispatchFetch(`https://${host}/stats`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        cf: { colo: 'HKG', asn: 64512 },
+      })
+      expect(hit.status).toBe(200)
+      expect(hit.headers.get('X-Onprem-Cached')).toBe('true')
+    }
+    expect(upstreamCalls).toHaveLength(1)
+    expect(upstreamCalls[0].url).toBe('https://updater.capgo.com.cn/stats')
+  })
+
+  it('streams a 10,000-file (~2 MB) /updates/manifest_size payload through workerd without corruption', async () => {
+    upstreamCalls = []
+    let receivedLength = 0
+    const manifest = Array.from({ length: 10_000 }, (_, i) => ({
+      file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
+      file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
+      download_url: `https://plugin.eu.capgo.app/files/read/attachments/orgs/org-1/apps/com.workerd.manifest/delta/file-${i}.js?key=42`,
+    }))
+    const payload = JSON.stringify({
+      app_id: 'com.workerd.manifest',
+      device_id: '88888888-8888-4888-8888-888888888888',
+      platform: 'ios',
+      version_name: '1.0.0',
+      version_build: '1.0.0',
+      plugin_version: '7.40.0',
+      is_emulator: false,
+      is_prod: true,
+      manifest,
+    })
+    upstreamHandler = (_url, _method, bodyText) => {
+      receivedLength = bodyText.length
+      return new MiniflareResponse(JSON.stringify({ totalSize: 999, knownFiles: 10_000, unknownFiles: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    const res = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      cf: { colo: 'CDG', asn: 64512 },
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ totalSize: 999, knownFiles: 10_000, unknownFiles: 0 })
+    expect(upstreamCalls).toHaveLength(1)
+    expect(upstreamCalls[0].forwardHeader).toBe('1')
+    expect(receivedLength).toBe(payload.length)
+  })
 })

@@ -92,6 +92,8 @@ const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats', '/channel_self'])
 // repeat, while plugin.capgo.app cached it on the first).
 const CACHE_HOSTS = {
   'api.capgo.app': 'plugin.capgo.app',
+  'api.capgo.com.cn': 'plugin.capgo.app',
+  'updater.capgo.com.cn': 'plugin.capgo.app',
   'plugin.eu.capgo.app': 'plugin.capgo.app',
   'plugin.na.capgo.app': 'plugin.capgo.app',
   'plugin.sa.capgo.app': 'plugin.capgo.app',
@@ -142,6 +144,10 @@ const CC = 'Cache-Control'
 const RA = 'Retry-After'
 const RLR = 'X-RateLimit-Reset'
 const CTAG = 'Cache-Tag'
+const TEXT_DECODER = new TextDecoder()
+const TEXT_ENCODER = new TextEncoder()
+const MANIFEST_SIZE_PREFIX_BYTES = 4096
+const MANIFEST_SIZE_FIELDS = new Set(['app_id', 'platform', 'defaultChannel'])
 const isStr = value => typeof value === 'string'
 const isNum = value => typeof value === 'number'
 const isBool = value => typeof value === 'boolean'
@@ -587,15 +593,147 @@ function buildRateLimitResponse(headerPrefix, appId, responseBody, status, respo
   return new Response(JSON.stringify(responseBody), { status, headers: newHeaders })
 }
 
-function parseJsonBody(requestBody) {
-  if (!requestBody)
+function parseJsonBody(rawBody) {
+  if (!rawBody)
     return undefined
   try {
-    return JSON.parse(new TextDecoder().decode(requestBody))
+    return JSON.parse(rawBody)
   }
   catch {
     return undefined
   }
+}
+
+async function readRequestPrefix(request, maxBytes) {
+  const stream = request.clone().body
+  if (!stream)
+    return ''
+  const reader = stream.getReader()
+  const chunks = []
+  let total = 0
+  let finished = false
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read()
+      if (done || !value) {
+        finished = true
+        break
+      }
+      const remaining = maxBytes - total
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value
+      chunks.push(slice)
+      total += slice.byteLength
+    }
+  }
+  finally {
+    // Never await cancel() on a tee'd Request.clone() branch: per WHATWG Streams,
+    // cancel2 waits for the other branch (the original request) to close/cancel.
+    if (!finished)
+      void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+  if (chunks.length === 0)
+    return ''
+  if (chunks.length === 1)
+    return TEXT_DECODER.decode(chunks[0])
+  const combined = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    combined.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return TEXT_DECODER.decode(combined)
+}
+
+/**
+ * Extracts top-level string fields from a bounded JSON object prefix without
+ * buffering or parsing a multi-MB manifest payload.
+ */
+function parseManifestSizePrefix(prefix) {
+  let i = 0
+  const len = prefix.length
+  const skipWs = () => {
+    while (i < len && (prefix[i] === ' ' || prefix[i] === '\t' || prefix[i] === '\n' || prefix[i] === '\r'))
+      i++
+  }
+  const readString = () => {
+    if (prefix[i] !== '"')
+      return null
+    const start = i++
+    let hasEscape = false
+    while (i < len) {
+      const ch = prefix[i++]
+      if (ch === '\\') {
+        hasEscape = true
+        if (i >= len)
+          return null
+        i++
+      }
+      else if (ch === '"') {
+        if (!hasEscape)
+          return prefix.slice(start + 1, i - 1)
+        try {
+          return JSON.parse(prefix.slice(start, i))
+        }
+        catch {
+          return null
+        }
+      }
+    }
+    return null
+  }
+
+  skipWs()
+  if (prefix[i] !== '{')
+    return undefined
+  i++
+  const result = {}
+  let depth = 1
+  while (i < len && depth > 0) {
+    skipWs()
+    if (i >= len)
+      break
+    const ch = prefix[i]
+    if (depth === 1 && ch === '"') {
+      const key = readString()
+      if (key === null)
+        break
+      skipWs()
+      if (prefix[i] !== ':')
+        break
+      i++
+      skipWs()
+      if (i >= len)
+        break
+      if (prefix[i] === '"') {
+        const value = readString()
+        if (value === null)
+          break
+        if (MANIFEST_SIZE_FIELDS.has(key))
+          result[key] = value
+      }
+      else if (prefix[i] === '{' || prefix[i] === '[') {
+        depth++
+        i++
+      }
+      else {
+        while (i < len && prefix[i] !== ',' && prefix[i] !== '}')
+          i++
+      }
+      continue
+    }
+    if (ch === '"') {
+      if (readString() === null)
+        break
+      continue
+    }
+    if (ch === '{' || ch === '[')
+      depth++
+    else if (ch === '}' || ch === ']')
+      depth--
+    i++
+  }
+  return result.app_id ? result : undefined
 }
 
 function extractAppIdFromBody(body) {
@@ -927,7 +1065,7 @@ function isLiveEdgeFill(fill, appId, deviceId) {
 }
 
 function base64UrlEncode(text) {
-  const bytes = new TextEncoder().encode(text)
+  const bytes = TEXT_ENCODER.encode(text)
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000)
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
@@ -1264,7 +1402,10 @@ export default {
     forwardedHeaders.delete('x-capgo-serving-ingress')
     forwardedHeaders.set(SNIPPET_FORWARD_HEADER, '1')
 
-    const isCacheable = isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)
+    const isManifestSize = matchesEndpoint(url.pathname.replace(/^\/plugin(?=\/)/, ''), '/updates/manifest_size')
+    const isCacheable = isManifestSize
+      ? Boolean(typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch)
+      : isCacheableEndpoint(url.pathname)
     if (!isCacheable)
       return stripEdgeHintHeaders(await fetch(new Request(request, { headers: forwardedHeaders })))
 
@@ -1274,13 +1415,22 @@ export default {
 
     // Clone before reading so the pass-through Request preserves Cloudflare's
     // original routing metadata (including SSL-for-SaaS custom hostnames).
-    const requestBody = method === 'POST' || method === 'PUT'
-      ? await request.clone().arrayBuffer()
-      : undefined
+    // On /updates/manifest_size (enforcing builds only), read at most a 4 KB
+    // prefix so multi-MB manifests are never buffered or JSON.parse-d in the
+    // 5 ms CPU / 2 MB RAM Snippet.
+    let rawBody = ''
+    let body
+    if (isManifestSize && (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch)) {
+      if (method === 'POST' || method === 'PUT')
+        body = parseManifestSizePrefix(await readRequestPrefix(request, MANIFEST_SIZE_PREFIX_BYTES))
+    }
+    else if (method === 'POST' || method === 'PUT') {
+      rawBody = TEXT_DECODER.decode(await request.clone().arrayBuffer())
+      body = parseJsonBody(rawBody)
+    }
 
     let appId = null
     let endpoint = null
-    let body
     // Regions a stored restricted policy allows (enforcing builds), else null.
     let servingRegions = null
     let storedPolicy = null
@@ -1295,14 +1445,13 @@ export default {
     let offerBodyMissed = false
 
     endpoint = getEndpointName(url.pathname)
-    body = parseJsonBody(requestBody)
     appId = extractAppIdFromRequest(request, url, body)
-    invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
+    invalidVariant = !isManifestSize && endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
     try {
       const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
       edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
       // v7 answers (auto-update strategy blocks): their own entry per native version.
-      blockedKey = edgeKey && !invalidVariant && endpoint === 'updates' && method === 'POST' && EDGE_ANSWERS_ENABLED && !request.headers.has('Origin') ? blockedEdgeCacheKey(edgeKey, body) : null
+      blockedKey = !isManifestSize && edgeKey && !invalidVariant && endpoint === 'updates' && method === 'POST' && EDGE_ANSWERS_ENABLED && !request.headers.has('Origin') ? blockedEdgeCacheKey(edgeKey, body) : null
     }
     catch {
       // A lone surrogate in a keyed field cannot be encoded: no edge entry.
@@ -1352,7 +1501,6 @@ export default {
       }
       // A restricted app is only answered by the worker (its document holds no fill).
       if (edgeDoc && (method === 'POST' || (method === 'PUT' && endpoint === 'channel_self')) && !servingRegions) {
-        const rawBody = new TextDecoder().decode(requestBody)
         const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
         offerBodyMissed = edgeDoc.offerBodyMissed === true
         if (answer)
@@ -1373,7 +1521,7 @@ export default {
       // Nothing learned for this app here yet: answer /stats anyway, except
       // the share left to the worker to learn from.
       else if (entry.miss && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
-        const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, new TextDecoder().decode(requestBody), {})
+        const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, {})
         if (answer)
           return answer
       }

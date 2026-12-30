@@ -1442,10 +1442,44 @@ describe('cloudflare snippet on-prem fallback', () => {
     const body = { app_id: 'com.external.app', platform: 'android' }
     expect((await snippet.fetch(onPremRequest(body))).status).toBe(429)
     expect(edgeCachePuts(cache)).toEqual([`https://plugin.capgo.app/__internal__/edge-v4/com.external.app/updates/POST/android/`])
-    // Both hosts reach the same workers: the stored answer serves either one.
-    for (const host of ['api.capgo.app', 'plugin.capgo.app', 'plugin.eu.capgo.app'])
+    // All hosts reach the same workers: the stored answer serves any of them.
+    for (const host of ['api.capgo.app', 'plugin.capgo.app', 'plugin.eu.capgo.app', 'updater.capgo.com.cn', 'api.capgo.com.cn'])
       expect((await snippet.fetch(buildRequest('/updates', body, {}, { host, colo: 'SFO' }))).headers.get('X-Onprem-Cached')).toBe('true')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('stores China host (updater.capgo.com.cn / api.capgo.com.cn) entries under plugin.capgo.app and shares edge answers + IP limits', async () => {
+    const fetchMock = vi.fn(async () => noNewWithFill())
+    installFetch(fetchMock)
+
+    const first = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { host: 'updater.capgo.com.cn', colo: 'HKG' }))
+    expect(first.status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(edgeCachePuts(cache)).toEqual([
+      `https://plugin.capgo.app/__internal__/edge-v4/${encodeURIComponent(APP_ID)}/updates/POST/ios/production`,
+    ])
+
+    for (const host of ['updater.capgo.com.cn', 'api.capgo.com.cn', 'plugin.capgo.app', 'api.capgo.app']) {
+      const hit = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID }), {}, { host, colo: 'HKG' }))
+      expect(hit.status).toBe(200)
+      expect(hit.headers.get('X-Capgo-Edge')).toBe('answer')
+      expect(await hit.json()).toEqual(NO_NEW_BODY)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // IP limit learned on api.capgo.com.cn is shared with plugin.capgo.app and updater.capgo.com.cn.
+    const resetAt = Math.floor(Date.now() / 1000) + 600
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'on_premise_app' }), {
+      status: 429,
+      headers: { 'Cache-Control': 'private, no-store', 'X-Capgo-Edge-Ip-Limit': String(resetAt) },
+    }))
+    await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '0.0.1' }), {}, { host: 'api.capgo.com.cn', colo: 'HKG' }))
+    expect([...cache.store.keys()].some(key => key === 'https://plugin.capgo.app/__internal__/edge-ip-limit-v1/203.0.113.7')).toBe(true)
+
+    const limitedOnCn = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID }), {}, { host: 'updater.capgo.com.cn', colo: 'HKG' }))
+    expect(limitedOnCn.status).toBe(429)
+    expect(limitedOnCn.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('learns an on-prem app from its batch /stats and answers both shapes from the edge', async () => {
@@ -2126,5 +2160,140 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     expect(errorRes.headers.get('X-Capgo-Edge-Fill')).toBeNull()
     expect(errorRes.headers.get('X-Capgo-Edge-Ip-Limit')).toBeNull()
     expect(errorRes.headers.get('X-Capgo-Edge-Invalid')).toBeNull()
+  })
+
+  it('passes 10,000-file (~2 MB) /updates/manifest_size and /plugin/updates/manifest_size straight through without cloning or JSON.parse', async () => {
+    const manifest = Array.from({ length: 10_000 }, (_, i) => ({
+      file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
+      file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
+      download_url: `https://plugin.eu.capgo.app/files/read/attachments/orgs/org-1/apps/com.edge.app/delta/file-${i}.js?key=42`,
+    }))
+    const payload = JSON.stringify({
+      ...updatesBody(),
+      manifest,
+    })
+    expect(Buffer.byteLength(payload, 'utf8')).toBeGreaterThan(2 * 1024 * 1024)
+
+    for (const path of ['/updates/manifest_size', '/plugin/updates/manifest_size']) {
+      let receivedText = ''
+      let receivedForwardHeader: string | null = null
+      let receivedIngressHeader: string | null = null
+      const upstream = vi.fn(async (input: Request) => {
+        receivedForwardHeader = input.headers.get('x-capgo-snippet-forward')
+        receivedIngressHeader = input.headers.get('x-capgo-serving-ingress')
+        receivedText = await input.text()
+        return new Response(JSON.stringify({ totalSize: 42, knownFiles: 10_000, unknownFiles: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': updatesFill },
+        })
+      })
+      installFetch(upstream)
+
+      const req = new Request(`https://plugin.capgo.app${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'cf-connecting-ip': '203.0.113.7',
+          'x-capgo-serving-ingress': 'spoofed',
+        },
+        body: payload,
+      })
+      Object.defineProperty(req, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+      const cloneSpy = vi.spyOn(req, 'clone')
+      const parseSpy = vi.spyOn(JSON, 'parse')
+      cache.match.mockClear()
+
+      const res = await snippet.fetch(req)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+      expect(cloneSpy).not.toHaveBeenCalled()
+      expect(parseSpy).not.toHaveBeenCalled()
+      expect(cache.match).not.toHaveBeenCalled()
+      expect(upstream).toHaveBeenCalledTimes(1)
+      expect(receivedForwardHeader).toBe('1')
+      expect(receivedIngressHeader).toBeNull()
+      expect(receivedText).toBe(payload)
+      parseSpy.mockRestore()
+    }
+  })
+
+  it('decodes request body once per edge-answered /updates, /stats, and PUT /channel_self with identical output and headers', async () => {
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode')
+    const decodedCountFor = (expectedText: string) =>
+      decodeSpy.mock.results.filter(r => r.type === 'return' && r.value === expectedText).length
+
+    // 1) /updates
+    const updatesFetch = vi.fn(async () => noNewWithFill())
+    installFetch(updatesFetch)
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
+    decodeSpy.mockClear()
+    const updatesPayload = updatesBody({ device_id: OTHER_DEVICE_ID })
+    const updatesPayloadJson = JSON.stringify(updatesPayload)
+    const updatesRes = await snippet.fetch(buildRequest('/updates', updatesPayload))
+    expect(updatesRes.status).toBe(200)
+    expect(updatesRes.headers.get('Content-Type')).toBe('application/json')
+    expect(updatesRes.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(decodedCountFor(updatesPayloadJson)).toBe(1)
+    expect(await updatesRes.json()).toEqual(NO_NEW_BODY)
+    expect(decodeSnippetEdgeStat(updatesRes.headers.get('X-Capgo-Edge-Stat')!)).toEqual({
+      e: 'updates',
+      b: updatesPayloadJson,
+      n: '1.2.3',
+    })
+
+    // 2) /stats (cache-miss fill-free edge answer)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(ANSWER_TIME)
+    try {
+      const statsPayload = statsEvent({ app_id: 'com.single.decode.stats', action: 'app_launch_ready' })
+      const statsPayloadJson = JSON.stringify(statsPayload)
+      decodeSpy.mockClear()
+      const statsRes = await snippet.fetch(buildRequest('/stats', statsPayload))
+      expect(statsRes.status).toBe(200)
+      expect(statsRes.headers.get('Content-Type')).toBe('application/json')
+      expect(statsRes.headers.get('X-Capgo-Edge')).toBe('answer')
+      expect(decodedCountFor(statsPayloadJson)).toBe(1)
+      expect(decodeSpy).toHaveBeenCalledTimes(1)
+      expect(await statsRes.json()).toEqual({ status: 'ok' })
+      expect(decodeSnippetEdgeStat(statsRes.headers.get('X-Capgo-Edge-Stat')!)).toEqual({
+        e: 'stats',
+        b: statsPayloadJson,
+      })
+    }
+    finally {
+      vi.useRealTimers()
+    }
+
+    // 3) PUT /channel_self
+    const channelSelfFill = fillHeader({ v: 8, e: 'channel_self', ks: 0 })
+    const csFetch = vi.fn(async () => new Response(JSON.stringify({ channel: 'production', status: 'default' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': channelSelfFill },
+    }))
+    installFetch(csFetch)
+    const makePut = (payload: Record<string, unknown>) => {
+      const req = new Request('https://plugin.capgo.app/channel_self', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+        body: JSON.stringify(payload),
+      })
+      Object.defineProperty(req, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+      return req
+    }
+    const csPayload = { ...updatesBody(), version_os: '17.0' }
+    await snippet.fetch(makePut(csPayload))
+    decodeSpy.mockClear()
+    const csHitPayload = { ...csPayload, device_id: OTHER_DEVICE_ID }
+    const csHitPayloadJson = JSON.stringify(csHitPayload)
+    const csRes = await snippet.fetch(makePut(csHitPayload))
+    expect(csRes.status).toBe(200)
+    expect(csRes.headers.get('Content-Type')).toBe('application/json')
+    expect(csRes.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(decodedCountFor(csHitPayloadJson)).toBe(1)
+    expect(await csRes.json()).toEqual({ channel: 'production', status: 'default' })
+    expect(decodeSnippetEdgeStat(csRes.headers.get('X-Capgo-Edge-Stat')!)).toEqual({
+      e: 'channel_self',
+      b: csHitPayloadJson,
+    })
   })
 })

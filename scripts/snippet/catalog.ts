@@ -39,7 +39,7 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
       expression: [
         '(http.request.method eq "GET"',
         'and (starts_with(http.request.uri.path, "/files/read/attachments/") or starts_with(http.request.uri.path, "/private/files/read/attachments/"))',
-        'and http.host in {"files.capgo.app" "api.capgo.app" "plugin.eu.capgo.app" "plugin.na.capgo.app" "plugin.sa.capgo.app" "plugin.af.capgo.app" "plugin.as.capgo.app" "plugin.oc.capgo.app" "plugin.hk.capgo.app" "plugin.jp.capgo.app" "plugin.me.capgo.app"})',
+        'and http.host in {"files.capgo.app" "api.capgo.app" "api.capgo.com.cn" "plugin.eu.capgo.app" "plugin.na.capgo.app" "plugin.sa.capgo.app" "plugin.af.capgo.app" "plugin.as.capgo.app" "plugin.oc.capgo.app" "plugin.hk.capgo.app" "plugin.jp.capgo.app" "plugin.me.capgo.app"})',
       ].join(' '),
     },
   },

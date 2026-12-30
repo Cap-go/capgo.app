@@ -306,6 +306,8 @@ describe('catalog routing rules', () => {
   it.concurrent('sets the legacy CLI rule from the catalog: every request on sb.capgo.app', () => {
     const legacy = SNIPPETS.find(snippet => snippet.name === 'legacy_cli_manifest_warning')
     expect(legacy?.rule?.expression).toBe('(http.host eq "sb.capgo.app")')
+    const filesCache = SNIPPETS.find(snippet => snippet.name === 'files_edge_cache')
+    expect(filesCache?.rule?.expression).toContain('"api.capgo.com.cn"')
     expect(SNIPPETS.filter(snippet => snippet.rule).map(snippet => snippet.name)).toEqual(['legacy_cli_manifest_warning', 'files_edge_cache'])
   })
 })

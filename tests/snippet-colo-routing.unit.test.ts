@@ -204,6 +204,84 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
       const failRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
       expect(failRes.status).toBe(502)
       expect(failingFetcher).toHaveBeenCalledTimes(1)
+
+      // 5. Large (~2 MB) /updates/manifest_size extracts app_id from bounded 4 KB prefix
+      // without full JSON.parse, enforces stored serving policy at edge, and streams full body for allowed colos.
+      const largeManifest = Array.from({ length: 10_000 }, (_, i) => ({
+        file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
+        file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
+        download_url: `https://plugin.eu.capgo.app/files/read/attachments/orgs/org-1/apps/com.colo.restricted.eu/delta/file-${i}.js?key=42`,
+      }))
+      const largePayload = JSON.stringify({
+        app_id: 'com.colo.restricted.eu',
+        device_id: '00000000-0000-4000-8000-000000000001',
+        platform: 'ios',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        plugin_version: '7.40.0',
+        is_emulator: false,
+        is_prod: true,
+        manifest: largeManifest,
+      })
+      expect(Buffer.byteLength(largePayload, 'utf8')).toBeGreaterThan(2 * 1024 * 1024)
+
+      const makeLargeManifestReq = (path: string, colo: string, bodyText: string) => {
+        const req = new Request(`https://plugin.capgo.app${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+          body: bodyText,
+        })
+        Object.defineProperty(req, 'cf', { value: { colo } })
+        return req
+      }
+
+      const manifestBlockedFetcher = vi.fn(async () => Response.json({ ok: true }))
+      vi.stubGlobal('fetch', manifestBlockedFetcher)
+      const parseSpy = vi.spyOn(JSON, 'parse')
+      const deniedManifest = await builtEpochSnippet.fetch(makeLargeManifestReq('/updates/manifest_size', 'JFK', largePayload))
+      expect(deniedManifest.status).toBe(403)
+      expect(manifestBlockedFetcher).not.toHaveBeenCalled()
+      expect(parseSpy.mock.calls.some(([arg]) => arg === largePayload || String(arg).length > 500_000)).toBe(false)
+
+      const deniedPluginAliasManifest = await builtEpochSnippet.fetch(makeLargeManifestReq('/plugin/updates/manifest_size', 'JFK', largePayload))
+      expect(deniedPluginAliasManifest.status).toBe(403)
+      expect(manifestBlockedFetcher).not.toHaveBeenCalled()
+
+      // Allowed CDG request streams the full 2 MB body through to the worker untouched.
+      let receivedManifestBody = ''
+      const manifestAllowedFetcher = vi.fn(async (input: Request) => {
+        receivedManifestBody = await input.text()
+        return Response.json({ totalSize: 123, knownFiles: 10_000, unknownFiles: 0 })
+      })
+      vi.stubGlobal('fetch', manifestAllowedFetcher)
+      parseSpy.mockClear()
+      const allowedManifest = await builtEpochSnippet.fetch(makeLargeManifestReq('/updates/manifest_size', 'CDG', largePayload))
+      expect(allowedManifest.status).toBe(200)
+      expect(manifestAllowedFetcher).toHaveBeenCalledTimes(1)
+      expect(receivedManifestBody).toBe(largePayload)
+      expect(parseSpy.mock.calls.some(([arg]) => arg === largePayload || String(arg).length > 500_000)).toBe(false)
+
+      // When manifest precedes app_id (so app_id is past the 4 KB prefix), even a decoy
+      // `"app_id"` inside a nested file name is ignored and the request passes safely to the worker.
+      const manifestFirstPayload = JSON.stringify({
+        manifest: [
+          { file_name: '"app_id":"com.colo.restricted.eu"', file_hash: 'h0', download_url: 'https://plugin.eu.capgo.app/f/0' },
+          ...largeManifest,
+        ],
+        app_id: 'com.colo.restricted.eu',
+        platform: 'ios',
+      })
+      let receivedManifestFirst = ''
+      const workerFallbackFetcher = vi.fn(async (input: Request) => {
+        receivedManifestFirst = await input.text()
+        return Response.json({ error: 'serving_region_blocked' }, { status: 403 })
+      })
+      vi.stubGlobal('fetch', workerFallbackFetcher)
+      const fallbackRes = await builtEpochSnippet.fetch(makeLargeManifestReq('/updates/manifest_size', 'JFK', manifestFirstPayload))
+      expect(fallbackRes.status).toBe(403)
+      expect(workerFallbackFetcher).toHaveBeenCalledTimes(1)
+      expect(receivedManifestFirst).toBe(manifestFirstPayload)
+      parseSpy.mockRestore()
     }
     finally {
       rmSync(tempDir, { recursive: true, force: true })
