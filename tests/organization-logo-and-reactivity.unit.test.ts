@@ -589,4 +589,32 @@ describe('organization logo token refresh and large-account reactivity', () => {
     await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(true)
     expect(store.organizations.find(o => o.gid === makeOrg(0).gid)?.logo).toContain('t=tok-2')
   })
+
+  it('distinguishes permanent 404 from transient failure on legacy-only organization lists', async () => {
+    mockCreateSignedUrl
+      .mockResolvedValueOnce({ data: null, error: { status: 404, message: 'Object not found' } })
+      .mockResolvedValueOnce({ data: null, error: { status: 404, message: 'Object not found' } })
+      .mockRejectedValueOnce(new Error('network down'))
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        {
+          ...makeOrg(0),
+          logo: 'https://legacy.supabase.co/storage/v1/object/sign/images/org/0/logo/deleted.png?token=old',
+        },
+      ],
+      error: null,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(pinia)
+    await store.fetchOrganizations()
+
+    // Permanent 404 on legacy-only list -> returns true so throttle/force flags do not stay stuck open.
+    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(true)
+    // Transient network drop on legacy-only list -> returns false so recovery retries when back online.
+    await expect(store.refreshOrganizationLogos({ forceRefresh: true })).resolves.toBe(false)
+  })
 })

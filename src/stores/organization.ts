@@ -290,10 +290,12 @@ export const useOrganizationStore = defineStore('organization', () => {
 
   const signImagePathsBatch = async (
     paths: readonly (string | null | undefined)[],
-    options: { forceRefresh?: boolean, onPartial?: (results: string[]) => void } = {},
+    options: { forceRefresh?: boolean, onPartial?: (results: string[]) => void, onStatus?: (status: { hasTransientFailure: boolean }) => void } = {},
   ): Promise<string[]> => {
-    if (paths.length === 0)
+    if (paths.length === 0) {
+      options.onStatus?.({ hasTransientFailure: false })
       return []
+    }
     let batchSigner: typeof storageService.createSignedImageUrls | undefined
     try {
       batchSigner = storageService.createSignedImageUrls
@@ -307,7 +309,9 @@ export const useOrganizationStore = defineStore('organization', () => {
     const settled = await Promise.allSettled(
       paths.map(path => createSignedImageUrl(path, options)),
     )
-    return settled.map(result => result.status === 'fulfilled' ? result.value : '')
+    const values = settled.map(result => result.status === 'fulfilled' ? result.value : '')
+    options.onStatus?.({ hasTransientFailure: settled.some(result => result.status === 'rejected') || values.every(value => !value) })
+    return values
   }
 
   const commitOrganizationLogoPatches = (patches: Map<string, Partial<Organization>>, run: number) => {
@@ -1152,19 +1156,18 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     const invalidationVersion = organizationInvalidationVersion
     const appliedFetchRun = lastAppliedOrganizationListFetchRun
-    const candidates: Array<{ orgId: string, logoStoragePath: string, signInput: string, isRelative: boolean }> = []
+    const candidates: Array<{ orgId: string, logoStoragePath: string, signInput: string }> = []
 
     for (const [orgId, org] of _organizations.value.entries()) {
       const logoSource = org.logo_storage_path ?? org.logo
       if (!logoSource)
         continue
 
-      const { normalized: logoStoragePath, shouldSign } = resolveImagePath(logoSource)
+      const logoStoragePath = resolveImagePath(logoSource).normalized
       candidates.push({
         orgId,
         logoStoragePath,
         signInput: logoStoragePath || org.logo || '',
-        isRelative: shouldSign && !logoStoragePath.includes('://'),
       })
     }
 
@@ -1172,10 +1175,16 @@ export const useOrganizationStore = defineStore('organization', () => {
       return true
 
     let signedUrls: string[]
+    let hasTransientFailure = false
     try {
       signedUrls = await signImagePathsBatch(
         candidates.map(candidate => candidate.signInput),
-        { forceRefresh: options.forceRefresh ?? false },
+        {
+          forceRefresh: options.forceRefresh ?? false,
+          onStatus: (status) => {
+            hasTransientFailure = status.hasTransientFailure
+          },
+        },
       )
     }
     catch (error) {
@@ -1186,12 +1195,9 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
       return false
 
-    // Separate shared-token refresh health from individual missing legacy URLs (404 -> ''):
-    // a single deleted legacy object must not hold global force-refresh or throttling open.
-    const hasRelativeCandidates = candidates.some(candidate => candidate.isRelative)
-    const tokenRefreshed = hasRelativeCandidates
-      ? candidates.every((candidate, index) => !candidate.isRelative || Boolean(signedUrls[index]))
-      : signedUrls.some(Boolean)
+    // Permanent missing-object 404s do not mark a transient failure, so they never
+    // hold global force-refresh or throttling open (even on legacy-only org lists).
+    const refreshSucceeded = !hasTransientFailure
     let nextOrganizations: Map<string, Organization> | null = null
     for (let index = 0; index < candidates.length; index++) {
       const { orgId, logoStoragePath } = candidates[index]!
@@ -1214,7 +1220,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     if (!nextOrganizations)
-      return tokenRefreshed
+      return refreshSucceeded
 
     _organizations.value = nextOrganizations
     if (currentOrganization.value) {
@@ -1225,7 +1231,7 @@ export const useOrganizationStore = defineStore('organization', () => {
         currentOrganization.value.logo_is_loading = refreshedCurrentOrganization.logo_is_loading
       }
     }
-    return tokenRefreshed
+    return refreshSucceeded
   }
 
   const dedupFetchOrganizations = async (options: OrganizationFetchOptions = {}) => {

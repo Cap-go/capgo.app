@@ -152,9 +152,24 @@ function buildImageReadUrl(path: string, token: string) {
   return url.href
 }
 
+interface LegacySignResult {
+  url: string
+  transientFailure: boolean
+}
+
+function isPermanentMissingStorageError(error: unknown): boolean {
+  if (!error || typeof error !== 'object')
+    return false
+  const record = error as { status?: unknown, statusCode?: unknown, message?: unknown }
+  const status = Number(record.status ?? record.statusCode)
+  if (status === 400 || status === 403 || status === 404)
+    return true
+  return typeof record.message === 'string' && /\b(?:404|not\s+found)\b/i.test(record.message)
+}
+
 // Legacy values stored as full storage URLs need the API to verify their origin
 // and extract the object path, so they still go through the sign endpoint.
-async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
+async function signLegacyStorageUrlWithStatus(normalized: string, forceRefresh: boolean): Promise<LegacySignResult> {
   const cacheKey = `images:${normalized}`
   if (forceRefresh) {
     signedUrlCache.delete(cacheKey)
@@ -162,7 +177,7 @@ async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
   else {
     const cached = signedUrlCache.get(cacheKey)
     if (cached && cached.expiresAt > Date.now())
-      return cached.url
+      return { url: cached.url, transientFailure: false }
     if (cached)
       signedUrlCache.delete(cacheKey)
   }
@@ -173,8 +188,12 @@ async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
       .from('images')
       .createSignedUrl(normalized, SIGNED_URL_TTL_SECONDS)
 
-    if (error || !data?.signedUrl)
-      return ''
+    if (error || !data?.signedUrl) {
+      return {
+        url: '',
+        transientFailure: error ? !isPermanentMissingStorageError(error) : true,
+      }
+    }
 
     signedUrlCache.set(cacheKey, {
       url: data.signedUrl,
@@ -185,11 +204,15 @@ async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
       if (oldestKey)
         signedUrlCache.delete(oldestKey)
     }
-    return data.signedUrl
+    return { url: data.signedUrl, transientFailure: false }
   }
   catch {
-    return ''
+    return { url: '', transientFailure: true }
   }
+}
+
+async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
+  return (await signLegacyStorageUrlWithStatus(normalized, forceRefresh)).url
 }
 
 export async function createSignedImageUrl(path?: string | null, options: { forceRefresh?: boolean } = {}) {
@@ -214,15 +237,18 @@ export async function createSignedImageUrl(path?: string | null, options: { forc
  */
 export async function createSignedImageUrls(
   paths: readonly (string | null | undefined)[],
-  options: { forceRefresh?: boolean, onPartial?: (results: string[]) => void } = {},
+  options: { forceRefresh?: boolean, onPartial?: (results: string[]) => void, onStatus?: (status: { hasTransientFailure: boolean }) => void } = {},
 ): Promise<string[]> {
-  if (paths.length === 0)
+  if (paths.length === 0) {
+    options.onStatus?.({ hasTransientFailure: false })
     return []
+  }
 
   const forceRefresh = options.forceRefresh ?? false
   const results = Array.from<string>({ length: paths.length }).fill('')
   const relativeEntries: Array<{ index: number, normalized: string }> = []
   const legacyEntries: Array<{ index: number, normalized: string }> = []
+  let hasTransientFailure = false
 
   for (let index = 0; index < paths.length; index++) {
     const { normalized, shouldSign } = resolveImagePath(paths[index])
@@ -243,8 +269,10 @@ export async function createSignedImageUrls(
   if (relativeEntries.length > 0) {
     tasks.push((async () => {
       const token = await getImageToken(forceRefresh)
-      if (!token)
+      if (!token) {
+        hasTransientFailure = true
         return
+      }
       for (const entry of relativeEntries)
         results[entry.index] = buildImageReadUrl(entry.normalized, token)
       if (legacyEntries.length > 0)
@@ -260,10 +288,14 @@ export async function createSignedImageUrls(
         while (cursor < legacyEntries.length) {
           const entry = legacyEntries[cursor++]!
           try {
-            results[entry.index] = await signLegacyStorageUrl(entry.normalized, forceRefresh)
+            const signed = await signLegacyStorageUrlWithStatus(entry.normalized, forceRefresh)
+            results[entry.index] = signed.url
+            if (signed.transientFailure)
+              hasTransientFailure = true
           }
           catch {
             results[entry.index] = ''
+            hasTransientFailure = true
           }
         }
       })())
@@ -273,6 +305,7 @@ export async function createSignedImageUrls(
   if (tasks.length > 0)
     await Promise.allSettled(tasks)
 
+  options.onStatus?.({ hasTransientFailure })
   return results
 }
 
