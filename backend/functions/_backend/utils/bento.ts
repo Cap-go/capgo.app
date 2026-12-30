@@ -154,6 +154,8 @@ export function parseBentoSubscriberEmail(result: unknown): string | null {
   return normalized.includes('@') ? normalized : null
 }
 
+const BENTO_SUBSCRIBER_LOOKUP_TIMEOUT_MS = 10_000
+
 /**
  * Resolve a Bento visitor UUID to an email.
  * `undefined` means Bento is off or the lookup failed; `null` means no subscriber.
@@ -170,10 +172,14 @@ export async function getBentoSubscriberEmailByUuid(
   if (candidates.length === 0)
     return null
 
+  const controller = signal ? undefined : new AbortController()
+  const timeoutId = controller ? setTimeout(() => controller.abort(), BENTO_SUBSCRIBER_LOOKUP_TIMEOUT_MS) : undefined
+  const lookupSignal = signal ?? controller!.signal
+
   try {
     const siteUuid = getEnv(c, 'BENTO_SITE_UUID')
     for (const candidate of candidates) {
-      const result = await bentoGet(c, 'fetch/subscribers', siteUuid, { uuid: candidate }, signal)
+      const result = await bentoGet(c, 'fetch/subscribers', siteUuid, { uuid: candidate }, lookupSignal)
       if (result == null)
         continue
       const email = parseBentoSubscriberEmail(result)
@@ -189,6 +195,10 @@ export async function getBentoSubscriberEmailByUuid(
       error: serializeError(error),
     })
     return undefined
+  }
+  finally {
+    if (timeoutId !== undefined)
+      clearTimeout(timeoutId)
   }
 }
 

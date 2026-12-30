@@ -478,6 +478,7 @@ describe('public email preferences endpoint', () => {
 
   it.each([
     [`?uuid=${VISITOR_UUID}`, VISITOR_UUID],
+    [`?uuid=${VISITOR_UUID}&bento_uuid=22222222-2222-4222-8222-222222222222`, VISITOR_UUID],
     [`?bento_uuid=${VISITOR_UUID}`, VISITOR_UUID],
     [`?email=${VISITOR_UUID}`, VISITOR_UUID],
     [`?email=${VISITOR_UUID}&bento_uuid=${VISITOR_UUID}`, VISITOR_UUID],
@@ -525,8 +526,13 @@ describe('public email preferences endpoint', () => {
   it.each([
     { email: VISITOR_UUID, unsubscribe_all: true },
     { bento_uuid: VISITOR_UUID, unsubscribe_all: true },
+    { id: VISITOR_UUID, unsubscribe_all: true },
     { email: VISITOR_UUID, bento_uuid: VISITOR_UUID, unsubscribe_all: true },
-  ])('accepts POST %o when visitor uuid is sent in email or bento_uuid fields', async (payload) => {
+    { uuid: VISITOR_UUID, email: '22222222-2222-4222-8222-222222222222', unsubscribe_all: true },
+    { uuid: VISITOR_UUID, bento_uuid: '22222222-2222-4222-8222-222222222222', unsubscribe_all: true },
+    { uuid: 'not-a-uuid', bento_uuid: VISITOR_UUID, unsubscribe_all: true },
+    { email: '  ', bento_uuid: VISITOR_UUID, unsubscribe_all: true },
+  ])('accepts POST %o when visitor uuid is sent in email, id, uuid, or bento_uuid fields', async (payload) => {
     getBentoSubscriberEmailByUuidMock.mockResolvedValue('user@example.com')
 
     const response = await postPreferences(payload)
@@ -534,6 +540,18 @@ describe('public email preferences endpoint', () => {
     expect(response.status).toBe(200)
     expect(getBentoSubscriberEmailByUuidMock).toHaveBeenCalledWith(expect.anything(), VISITOR_UUID)
     expect(unsubscribeBentoMock).toHaveBeenCalledWith(expect.anything(), 'user@example.com')
+  })
+
+  it('rejects POST when email is nonempty and malformed even if uuid is valid', async () => {
+    const response = await postPreferences({
+      email: 'not-an-email',
+      uuid: VISITOR_UUID,
+      unsubscribe_all: true,
+    })
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ error: 'invalid_payload' })
+    expect(getBentoSubscriberEmailByUuidMock).not.toHaveBeenCalled()
   })
 
   it('returns a retryable error on GET when Bento lookup fails', async () => {

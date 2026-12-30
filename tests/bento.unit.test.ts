@@ -494,6 +494,73 @@ describe('bento response acceptance and configuration', () => {
       expect(fetchMock).toHaveBeenCalledOnce()
     })
 
+    it('stops immediately and returns undefined on a 429 error without trying the fallback', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '5' } }))
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledOnce()
+    })
+
+    it('returns undefined when the first lookup misses and the fallback returns 500', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }))
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      { data: null },
+      { data: { attributes: { email: '   ' } } },
+    ])('falls back when a 200 payload has no usable email (%o)', async (emptyPayload) => {
+      queueAcknowledgement(emptyPayload)
+      queueAcknowledgement({
+        data: {
+          attributes: { email: 'User@Example.com', uuid: visitorUuidHex },
+          id: '1',
+          type: 'visitors',
+        },
+      })
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBe('user@example.com')
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(String(fetchMock.mock.calls[0]![0])).toContain(`uuid=${visitorUuid}`)
+      expect(String(fetchMock.mock.calls[1]![0])).toContain(`uuid=${visitorUuidHex}`)
+    })
+
+    it('passes one shared AbortSignal across both sequential fallback lookups by default', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      queueAcknowledgement({
+        data: {
+          attributes: { email: 'User@Example.com', uuid: visitorUuidHex },
+          id: '1',
+          type: 'visitors',
+        },
+      })
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid)).resolves.toBe('user@example.com')
+      const firstSignal = fetchMock.mock.calls[0]![1]?.signal
+      const secondSignal = fetchMock.mock.calls[1]![1]?.signal
+      expect(firstSignal).toBeInstanceOf(AbortSignal)
+      expect(secondSignal).toBe(firstSignal)
+    })
+
+    it('forwards an explicit AbortSignal across both sequential fallback lookups', async () => {
+      const controller = new AbortController()
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      queueAcknowledgement({
+        data: {
+          attributes: { email: 'User@Example.com', uuid: visitorUuidHex },
+          id: '1',
+          type: 'visitors',
+        },
+      })
+
+      await expect(getBentoSubscriberEmailByUuid(createContext(), visitorUuid, controller.signal)).resolves.toBe('user@example.com')
+      expect(fetchMock.mock.calls[0]![1]?.signal).toBe(controller.signal)
+      expect(fetchMock.mock.calls[1]![1]?.signal).toBe(controller.signal)
+    })
+
     it('returns null without fetching for an invalid uuid', async () => {
       await expect(getBentoSubscriberEmailByUuid(createContext(), 'not-a-uuid')).resolves.toBeNull()
       expect(fetchMock).not.toHaveBeenCalled()

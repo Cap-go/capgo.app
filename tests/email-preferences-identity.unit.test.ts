@@ -17,6 +17,8 @@ describe('emailPreferencesIdentity', () => {
     ['32-hex visitor id in uuid param', { uuid: VISITOR_UUID_HEX }, VISITOR_UUID_HEX],
     ['32-hex visitor id in legacy email param', { email: VISITOR_UUID_HEX }, VISITOR_UUID_HEX],
     ['first value of a repeated query key', { email: [VISITOR_UUID, OTHER_UUID] }, VISITOR_UUID],
+    ['first valid uuid in repeated uuid param', { uuid: ['invalid', VISITOR_UUID] }, VISITOR_UUID],
+    ['first valid uuid in repeated bento_uuid param', { bento_uuid: ['invalid', VISITOR_UUID] }, VISITOR_UUID],
   ])('reads %s without putting it in the email field', (_label, query, visitorUuid) => {
     expect(parseEmailPreferencesQuery(query)).toEqual({ email: '', visitorUuid })
   })

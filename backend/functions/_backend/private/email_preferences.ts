@@ -85,9 +85,9 @@ export function escapeIlikeExact(value: string) {
   return value.replace(/\\/g, String.raw`\\`).replace(/%/g, String.raw`\%`).replace(/_/g, String.raw`\_`)
 }
 
-/** Accept `uuid`, `bento_uuid`, or a visitor id mistakenly sent as legacy `email` / `id` query params. */
+/** Accept `uuid`, `bento_uuid`, `id`, or a visitor id mistakenly sent as legacy `email` query param. */
 export function resolveVisitorUuidFromRequestQuery(getQuery: (key: string) => string | undefined): string | null {
-  for (const key of ['uuid', 'bento_uuid', 'email', 'id'] as const) {
+  for (const key of ['uuid', 'bento_uuid', 'id', 'email'] as const) {
     const value = getQuery(key)?.trim() ?? ''
     const normalized = normalizeBentoVisitorId(value)
     if (normalized)
@@ -99,19 +99,26 @@ export function resolveVisitorUuidFromRequestQuery(getQuery: (key: string) => st
 /** Bento footers sometimes still use `email={{ visitor.uuid }}` or append `bento_uuid`; treat those as uuid, not an address. */
 export function normalizeEmailPreferencesBody(raw: Record<string, unknown>): Record<string, unknown> {
   const out = { ...raw }
-  const email = typeof out.email === 'string' ? out.email.trim() : ''
-  const uuid = typeof out.uuid === 'string' ? out.uuid.trim() : ''
-  const bentoUuid = typeof out.bento_uuid === 'string' ? out.bento_uuid.trim() : ''
-  const normalizedBentoUuid = bentoUuid ? normalizeBentoVisitorId(bentoUuid) : null
-  const normalizedEmailAsUuid = email ? normalizeBentoVisitorId(email) : null
-  if (!uuid && normalizedBentoUuid)
-    out.uuid = normalizedBentoUuid
-  if (normalizedEmailAsUuid) {
-    const currentUuid = typeof out.uuid === 'string' ? out.uuid.trim() : ''
-    if (!currentUuid)
-      out.uuid = normalizedEmailAsUuid
+  if (typeof out.email === 'string' && out.email.trim() === '')
     delete out.email
+  if (typeof out.uuid === 'string' && out.uuid.trim() === '')
+    delete out.uuid
+
+  let resolvedUuid: string | null = null
+  for (const key of ['uuid', 'bento_uuid', 'id', 'email'] as const) {
+    const value = typeof out[key] === 'string' ? out[key].trim() : ''
+    const normalized = value ? normalizeBentoVisitorId(value) : null
+    if (normalized) {
+      resolvedUuid = normalized
+      break
+    }
   }
+  if (resolvedUuid)
+    out.uuid = resolvedUuid
+
+  const email = typeof out.email === 'string' ? out.email.trim() : ''
+  if (email && normalizeBentoVisitorId(email))
+    delete out.email
   return out
 }
 
