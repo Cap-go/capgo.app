@@ -345,6 +345,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       webhook.secret,
       deliveryVersion,
       webhook.source === 'mcp' ? deliveryData.webhook_id : undefined,
+      prepared.leaseDeadline,
     )
 
     const responseStatus = result.status || null

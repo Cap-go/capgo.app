@@ -492,6 +492,7 @@ export async function deliverWebhook(
   secret: string,
   deliveryVersion: WebhookDeliveryVersion = 'legacy',
   mcpSubscriptionId?: string,
+  leaseDeadline?: string,
 ): Promise<{ success: boolean, status?: number, body?: string, duration?: number, retryAfter?: string | null }> {
   const startTime = Date.now()
   const urlInfo = getWebhookLogUrlMetadata(url)
@@ -547,6 +548,11 @@ export async function deliverWebhook(
     headers['X-MCP-Subscription-Id'] = mcpSubscriptionId
 
   try {
+    // Commit, DNS and signing can consume the lease even after lock acquisition.
+    // Leave five seconds for reconnecting and persisting the result.
+    if (leaseDeadline !== undefined && !(Date.parse(leaseDeadline) - Date.now() >= WEBHOOK_DELIVERY_TIMEOUT_MS + 5000))
+      return { success: false, body: 'Insufficient webhook lease time before dispatch', duration: Date.now() - startTime }
+
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), WEBHOOK_DELIVERY_TIMEOUT_MS)
 

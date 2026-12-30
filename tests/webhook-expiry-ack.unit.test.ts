@@ -41,6 +41,24 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
 
   afterAll(async () => db.close())
 
+  it('starts the lease at claim time even in a delayed final-read transaction', async () => {
+    await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
+    await db.query("INSERT INTO public.webhook_deliveries (id, webhook_id, status, attempt_count) VALUES ($1, $2, 'pending', 0)", [deliveryId, webhookId])
+    await db.exec('BEGIN')
+    try {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      await db.exec('CREATE TEMP TABLE before_claim AS SELECT clock_timestamp() AS started')
+      const claim = await db.query(claimSql, [deliveryId, null, null])
+      expect(claim.rows).toMatchObject([{ attempt_count: 1 }])
+      const result = await db.query(`SELECT next_retry_at >= started + interval '30 seconds' AS full_lease
+        FROM public.webhook_deliveries CROSS JOIN before_claim`)
+      expect(result.rows).toEqual([{ full_lease: true }])
+    }
+    finally {
+      await db.exec('ROLLBACK')
+    }
+  })
+
   it('only closes the matching expired lease when a legacy worker deletes the message', async () => {
     await db.exec('TRUNCATE public.webhook_deliveries')
     await db.query(`INSERT INTO public.webhook_deliveries

@@ -558,7 +558,7 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[1]!.connId).toBe(1)
     expect(state.queries[1]!.text).toContain('SET attempt_count = attempt_count + 1')
     expect(state.queries[1]!.text).toContain('completed_at = NULL')
-    expect(state.queries[1]!.text).toContain('next_retry_at = now() + make_interval')
+    expect(state.queries[1]!.text).toContain('next_retry_at = clock_timestamp() + make_interval')
     expect(state.queries[1]!.text).toContain(`status = 'pending'`)
     expect(state.queries[1]!.text).toContain('attempt_count < LEAST(COALESCE(NULLIF(max_attempts, 0), 5), 5)')
     expect(state.queries[1]!.text).toContain('AND (next_retry_at IS NULL OR next_retry_at <= now())')
@@ -570,6 +570,21 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.queries[2]!.text).toContain('AND next_retry_at = $9::text::timestamptz')
     expect(state.queries[2]!.text).toContain('RETURNING id, next_retry_at')
     expect(state.queries[2]!.values).toMatchObject(['success', 200, 'accepted', expect.any(String), expect.any(Number), null, DELIVERY_ID, 1, expect.any(String)])
+  })
+
+  it('skips outbound HTTP when a delayed commit leaves too little lease time', async () => {
+    const fetchMock = stubOutboundFetch(200)
+    const start = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => state.closeClientNowCalls.length ? start + 12_000 : start)
+    try {
+      const response = await postDelivery()
+      expect(response.status).toBe(200)
+      expect(fetchMock.mock.calls.filter(([input]) => String(input) === WEBHOOK_URL)).toHaveLength(0)
+      expect(state.queries.some(q => q.text.includes('pgmq.send('))).toBe(true)
+    }
+    finally {
+      clock.mockRestore()
+    }
   })
 
   it('uses exactly 2 PG connections on retry: single final UPDATE + pgmq.send in one Post-HTTP transaction', async () => {

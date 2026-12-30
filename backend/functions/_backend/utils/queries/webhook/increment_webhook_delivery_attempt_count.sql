@@ -3,7 +3,7 @@ WITH claimed AS (
   SET attempt_count = attempt_count + 1,
       status = 'pending',
       completed_at = NULL,
-      next_retry_at = now() + make_interval(secs => :claimLeaseSeconds::integer)
+      next_retry_at = clock_timestamp() + make_interval(secs => :claimLeaseSeconds::integer)
   WHERE id = :deliveryId
     AND (
       status = 'pending'
@@ -28,6 +28,18 @@ WITH claimed AS (
       :forAttempt::nullable(int4) IS NULL
       OR :forAttempt::nullable(int4) = attempt_count + 1
       OR (completed_at IS NULL AND attempt_count > 0 AND :forAttempt::nullable(int4) <= attempt_count)
+    )
+    -- UPDATE can evaluate its target list before waiting on a row lock.
+    -- Lock the source and delivery before starting the outbound lease.
+    AND id = (
+      SELECT d.id FROM public.webhook_deliveries AS d
+      WHERE d.id = :deliveryId
+        AND (:messageId::nullable(text) IS NULL OR EXISTS (
+          SELECT 1 FROM pgmq.q_webhook_delivery AS source
+          WHERE source.msg_id = :messageId::nullable(text)::bigint
+          FOR UPDATE
+        ))
+      FOR UPDATE OF d
     )
   RETURNING attempt_count, next_retry_at::text AS lease_deadline
 ), owner AS (
