@@ -11,7 +11,7 @@ import type { BuildOptionsPayload } from '../schemas/build'
 import type { ParallelZipEntryInput } from '../shared/parallel-zip'
 import { Buffer } from 'node:buffer'
 import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
-import { readFile as readFileAsync, writeFile } from 'node:fs/promises'
+import { open, readFile as readFileAsync, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, resolve, sep } from 'node:path'
 import { buildZipBufferParallel } from '../shared/parallel-zip'
 import { defaultCpuConcurrency, runWorkerPool } from '../shared/worker-pool'
@@ -453,7 +453,7 @@ function addDirectoryToZip(
   platform: 'ios' | 'android',
   nativeDeps: NativeDependencies,
   platformDir: string,
-  allPackages: readonly string[] = [...nativeDeps.packages, ...nativeDeps.cordovaPackages],
+  nativePackages: readonly string[] = [...nativeDeps.packages],
 ) {
   const items = readdirSync(dirPath, { withFileTypes: true })
   const normalizedPlatformDir = platformDir.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -505,21 +505,16 @@ function addDirectoryToZip(
 
       const normalizedItemPath = itemZipPath.replace(/\\/g, '/')
 
-      // Skip node_modules outside platformDir/resources: project-root node_modules is
-      // populated directly by addNativePackagesFromNodeModules for exact native packages,
-      // and nested node_modules inside packages are excluded by shouldIncludeFile.
-      if (item === 'node_modules') {
-        if (
-          !normalizedItemPath.startsWith(`${normalizedPlatformDir}/`)
-          && !normalizedItemPath.startsWith('resources/')
-        ) {
-          continue
-        }
-      }
+      // Skip project-root node_modules: addNativePackagesFromNodeModules adds the exact
+      // resolved native packages directly without scanning unrelated dependencies.
+      // Nested node_modules inside platformDir, resources, or an included native package
+      // still flow through shouldRecurse / shouldIncludeFile identically to main.
+      if (normalizedItemPath === 'node_modules')
+        continue
 
       // For resources folder, always recurse
       if (item === 'resources') {
-        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir, allPackages)
+        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir, nativePackages)
         continue
       }
 
@@ -533,14 +528,17 @@ function addDirectoryToZip(
         || normalizedPlatformDir.startsWith(`${normalizedItemPath}/`)
         || (
           normalizedItemPath.startsWith('node_modules/')
-          && allPackages.some((pkg) => {
-            const depPath = `node_modules/${pkg}/`
-            return depPath.startsWith(`${normalizedItemPath}/`) || normalizedItemPath.startsWith(`node_modules/${pkg}`)
+          && nativePackages.some((pkg) => {
+            const pkgRoot = `node_modules/${pkg}`
+            const depPath = `${pkgRoot}/`
+            return depPath.startsWith(`${normalizedItemPath}/`)
+              || normalizedItemPath === pkgRoot
+              || normalizedItemPath.startsWith(depPath)
           })
         )
 
       if (shouldRecurse) {
-        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir, allPackages)
+        addDirectoryToZip(entries, itemPath, itemZipPath, platform, nativeDeps, platformDir, nativePackages)
       }
     }
     else if (isFile) {
@@ -691,21 +689,7 @@ const REWRITE_TEXT_EXTENSIONS = new Set([
   '.yaml',
   '.yml',
 ])
-const REWRITE_EXTENSIONLESS_TEXT_FILES = new Set([
-  'Podfile',
-  'Gemfile',
-  'Fastfile',
-  'Appfile',
-  'Matchfile',
-  'Gymfile',
-  'Deliverfile',
-  'Scanfile',
-  'Pluginfile',
-  'Brewfile',
-  'Rakefile',
-  'Makefile',
-  'gradlew',
-])
+const BINARY_SNIFF_BYTES = 8192
 const PNPM_PATH_PATTERN = /node_modules\/\.pnpm\/[^/\n\r]+(?:\/[^/\n\r]+)*\/node_modules\//g
 const BUN_PATH_PATTERN = /node_modules\/\.bun\/[^/\n\r]+(?:\/[^/\n\r]+)*\/node_modules\//g
 
@@ -724,7 +708,48 @@ function isRewriteCandidatePath(entryName: string, platform: 'ios' | 'android', 
   const ext = posix.extname(basename).toLowerCase()
   if (ext)
     return REWRITE_TEXT_EXTENSIONS.has(ext)
-  return REWRITE_EXTENSIONLESS_TEXT_FILES.has(basename)
+  // Extensionless files (Podfile, Fastfile, Snapfile, Dangerfile, gradlew, build-phase
+  // scripts, etc.) are sniffed for NUL bytes before decoding so binaries are skipped fast.
+  return true
+}
+
+/**
+ * Read an extensionless file as text only if it contains no NUL bytes.
+ * Sniffs the first 8 KiB before reading larger files so Mach-O/ELF binaries and
+ * model weights are skipped in O(1) without reading the full payload or decoding UTF-8.
+ */
+async function readExtensionlessTextFile(filePath: string): Promise<Buffer | undefined> {
+  let needsFullRead = false
+  const handle = await open(filePath, 'r')
+  try {
+    const probe = Buffer.allocUnsafe(BINARY_SNIFF_BYTES + 1)
+    let totalRead = 0
+    while (totalRead < probe.length) {
+      const { bytesRead } = await handle.read(probe, totalRead, probe.length - totalRead, totalRead)
+      if (bytesRead === 0)
+        break
+      totalRead += bytesRead
+    }
+    if (totalRead === 0)
+      return undefined
+    const sniffLen = Math.min(totalRead, BINARY_SNIFF_BYTES)
+    if (probe.subarray(0, sniffLen).includes(0))
+      return undefined
+    if (totalRead <= BINARY_SNIFF_BYTES)
+      return probe.subarray(0, totalRead)
+    needsFullRead = true
+  }
+  finally {
+    await handle.close()
+  }
+
+  if (!needsFullRead)
+    return undefined
+
+  const full = await readFileAsync(filePath)
+  if (full.subarray(BINARY_SNIFF_BYTES).includes(0))
+    return undefined
+  return full
 }
 
 function mayNeedPathRewrite(raw: Buffer, platform: 'ios' | 'android'): boolean {
@@ -780,7 +805,11 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
   await runWorkerPool(rewriteCandidates.length, defaultCpuConcurrency(), async (index) => {
     const entry = rewriteCandidates[index]!
     const ext = posix.extname(posix.basename(entry.name)).toLowerCase()
-    const raw = await readFileAsync(entry.localPath!)
+    const raw = ext
+      ? await readFileAsync(entry.localPath!)
+      : await readExtensionlessTextFile(entry.localPath!)
+    if (!raw)
+      return
     // Skip binary property lists so UTF-8 decoding cannot corrupt them.
     if (ext === '.plist' && raw.subarray(0, 8).toString('ascii') === 'bplist00')
       return

@@ -72,6 +72,10 @@ function isPrecompressedZipExtension(entryName: string): boolean {
   return ext.length > 0 && PRECOMPRESSED_EXTENSIONS.has(ext)
 }
 
+function isProbedWebVideo(entryName: string): boolean {
+  return /\.(?:mp4|webm)$/i.test(entryName)
+}
+
 const nativeCrc32: ((data: Uint8Array) => number) | undefined = (
   zlib as typeof zlib & { crc32?: (data: Uint8Array) => number }
 ).crc32
@@ -341,7 +345,7 @@ export async function buildZipBufferParallel(
     const crc = computeCrc32(rawData)
     const shouldStore = entry.store === true
       || (entry.store === 'probe-video' && await shouldStoreVideo(name, rawData))
-      || (entry.store === undefined && isPrecompressedZipExtension(name))
+      || (entry.store === undefined && isPrecompressedZipExtension(name) && !isProbedWebVideo(name))
     if (shouldStore) {
       return {
         name,
@@ -606,6 +610,9 @@ export async function zipFolderParallel(
             name: relZipPath,
             localPath: fullPath,
             isDirectory: false,
+            store: isProbedWebVideo(relZipPath)
+              ? (stats.size >= MIN_VIDEO_PROBE_SIZE ? 'probe-video' : false)
+              : undefined,
             mtime: stats.mtime,
             unixMode: stats.mode,
           })
@@ -636,7 +643,9 @@ export async function zipFolderParallel(
           name: relZipPath,
           localPath: fullPath,
           isDirectory: false,
-          store: stats.size >= MIN_VIDEO_PROBE_SIZE ? 'probe-video' : false,
+          store: isProbedWebVideo(relZipPath)
+            ? (stats.size >= MIN_VIDEO_PROBE_SIZE ? 'probe-video' : false)
+            : undefined,
           mtime: stats.mtime,
           unixMode: stats.mode,
         })

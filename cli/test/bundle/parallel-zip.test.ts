@@ -276,9 +276,7 @@ describe('async parallel zip compression', () => {
       '.gif',
       '.avif',
       '.woff2',
-      '.mp4',
       '.mov',
-      '.webm',
       '.mp3',
       '.aac',
       '.ogg',
@@ -342,6 +340,16 @@ describe('async parallel zip compression', () => {
       expect(entry!.header.size).toBe(expected.length)
       expect(entry!.header.crc >>> 0).toBe(computeCrc32(expected))
       expect(entry!.getData()).toEqual(expected)
+    }
+
+    // Native/generic writer keeps main's later video compression: mp4/webm stay
+    // DEFLATE unless the web-folder walker opts into probe-video.
+    for (const name of ['clip.mp4', 'clip.webm'] as const) {
+      const data = randomBytes(4096)
+      const zip = await buildZipBufferParallel([{ name, data }])
+      const entry = new AdmZip(zip).getEntry(name)!
+      expect(entry.header.method).toBe(8)
+      expect(entry.getData()).toEqual(data)
     }
 
     // Verify with system `unzip -t` when available.
