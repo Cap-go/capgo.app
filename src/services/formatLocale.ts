@@ -1,6 +1,7 @@
 import { getActivePinia } from 'pinia'
 import { i18n } from '~/modules/i18n'
 import { useMainStore } from '~/stores/main'
+import { BoundedFormatterCache } from '../../backend/functions/shared/bounded-formatter-cache.ts'
 
 export const DEFAULT_FORMAT_LOCALE = 'en-GB'
 
@@ -106,44 +107,6 @@ const NUMBER_FORMATTER_CACHE_LIMIT = 128
 const DATE_TIME_FORMATTER_CACHE_LIMIT = 128
 const DISPLAY_NAMES_CACHE_LIMIT = 64
 
-class BoundedFormatterCache<V> {
-  private readonly map = new Map<string, V>()
-  private lastKey: string | undefined
-  private lastValue: V | undefined
-
-  constructor(private readonly maxSize: number) {}
-
-  getOrCreate(key: string, create: () => V): V {
-    if (this.lastKey === key && this.lastValue !== undefined)
-      return this.lastValue
-
-    const existing = this.map.get(key)
-    if (existing !== undefined) {
-      this.map.delete(key)
-      this.map.set(key, existing)
-      this.lastKey = key
-      this.lastValue = existing
-      return existing
-    }
-
-    const created = create()
-    if (this.map.size >= this.maxSize) {
-      const oldestKey = this.map.keys().next().value
-      if (oldestKey !== undefined) {
-        this.map.delete(oldestKey)
-        if (this.lastKey === oldestKey) {
-          this.lastKey = undefined
-          this.lastValue = undefined
-        }
-      }
-    }
-    this.map.set(key, created)
-    this.lastKey = key
-    this.lastValue = created
-    return created
-  }
-}
-
 const numberFormatterCache = new BoundedFormatterCache<Intl.NumberFormat>(NUMBER_FORMATTER_CACHE_LIMIT)
 const dateTimeFormatterCache = new BoundedFormatterCache<Intl.DateTimeFormat>(DATE_TIME_FORMATTER_CACHE_LIMIT)
 const displayNamesCache = new BoundedFormatterCache<Intl.DisplayNames>(DISPLAY_NAMES_CACHE_LIMIT)
@@ -152,42 +115,39 @@ function formatOptionEntry(key: string, value: unknown): string {
   return `${key}=${typeof value}:${String(value)}`
 }
 
+function formatPairCacheKey(locale: string, record: Record<string, unknown>, k0: string, k1: string): string {
+  const v0 = record[k0]
+  const v1 = record[k1]
+  if (v0 === undefined && v1 === undefined)
+    return locale
+  if (v0 === undefined)
+    return `${locale}\0${formatOptionEntry(k1, v1)}`
+  if (v1 === undefined)
+    return `${locale}\0${formatOptionEntry(k0, v0)}`
+  return k0.localeCompare(k1, 'en') <= 0
+    ? `${locale}\0${formatOptionEntry(k0, v0)}\0${formatOptionEntry(k1, v1)}`
+    : `${locale}\0${formatOptionEntry(k1, v1)}\0${formatOptionEntry(k0, v0)}`
+}
+
 function buildIntlCacheKey(locale: string, options?: object): string {
   if (!options)
     return locale
   const record = options as Record<string, unknown>
   const keys = Object.keys(record)
-  const len = keys.length
-  if (len === 0)
+  if (keys.length === 0)
     return locale
-  if (len === 1) {
-    const k0 = keys[0]
-    const v0 = record[k0]
-    return v0 === undefined ? locale : `${locale}\0${formatOptionEntry(k0, v0)}`
+  if (keys.length === 1) {
+    const value = record[keys[0]]
+    return value === undefined ? locale : `${locale}\0${formatOptionEntry(keys[0], value)}`
   }
-  if (len === 2) {
-    const k0 = keys[0]
-    const k1 = keys[1]
-    const v0 = record[k0]
-    const v1 = record[k1]
-    if (v0 === undefined && v1 === undefined)
-      return locale
-    if (v0 === undefined)
-      return `${locale}\0${formatOptionEntry(k1, v1)}`
-    if (v1 === undefined)
-      return `${locale}\0${formatOptionEntry(k0, v0)}`
-    return k0 < k1
-      ? `${locale}\0${formatOptionEntry(k0, v0)}\0${formatOptionEntry(k1, v1)}`
-      : `${locale}\0${formatOptionEntry(k1, v1)}\0${formatOptionEntry(k0, v0)}`
-  }
-  keys.sort()
+  if (keys.length === 2)
+    return formatPairCacheKey(locale, record, keys[0], keys[1])
+  keys.sort((left, right) => left.localeCompare(right, 'en'))
   let serialized = ''
-  for (let i = 0; i < len; i++) {
-    const key = keys[i]
+  for (const key of keys) {
     const value = record[key]
-    if (value === undefined)
-      continue
-    serialized += `\0${formatOptionEntry(key, value)}`
+    if (value !== undefined)
+      serialized += `\0${formatOptionEntry(key, value)}`
   }
   return serialized ? `${locale}${serialized}` : locale
 }

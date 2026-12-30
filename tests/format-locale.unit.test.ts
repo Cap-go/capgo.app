@@ -153,8 +153,10 @@ describe('Intl formatter memoization and cache bounds', () => {
     const a = getNumberFormatter('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
     const b = getNumberFormatter('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 0 })
     const c = getNumberFormatter('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 0, currency: undefined })
+    const d = getNumberFormatter('en-US', { currency: undefined, minimumFractionDigits: 0, maximumFractionDigits: 2 })
     expect(a).toBe(b)
     expect(a).toBe(c)
+    expect(a).toBe(d)
 
     const emptyOpts = getNumberFormatter('en-US', {})
     const noOpts = getNumberFormatter('en-US')
