@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(39);
+SELECT plan(40);
 
 -- 1. SQL hash helpers: parity and parallel safety.
 SELECT is(
@@ -129,6 +129,20 @@ SELECT ok(
     WHERE n.nspname = 'public' AND c.relname = 'idx_channel_devices_app_normalized_device_id'
   ),
   'all five optimization indexes exist and are valid on fresh/small DBs (old channel_devices index dropped)'
+);
+
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM pg_catalog.pg_index i
+    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_version_meta_app_id_recorded_at')
+      AND i.indrelid = 'public.version_meta'::regclass
+      AND i.indisvalid AND i.indpred IS NULL
+      AND i.indnkeyatts = 2 AND i.indnatts = 3
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false) = 'app_id'
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 2, false) = 'recorded_at'
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 3, false) = '"timestamp"'
+  ),
+  'hourly storage freshness can seek recorded events by app and read the event timestamp from the index'
 );
 
 -- 6. delta_gc_unreferenced_paths and batched delta_gc_claim_unsettled behavior.
