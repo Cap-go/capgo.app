@@ -105,9 +105,9 @@ let renderCount = 0
 let rafNextId = 1
 let rafQueue: Map<number, FrameRequestCallback>
 let rafSpy: ReturnType<typeof vi.fn>
-let cafSpy: ReturnType<typeof vi.fn>
+let cancelFrameSpy: ReturnType<typeof vi.fn>
 let origRAF: typeof window.requestAnimationFrame
-let origCAF: typeof window.cancelAnimationFrame
+let origCancelFrame: typeof window.cancelAnimationFrame
 let origResizeObserver: typeof globalThis.ResizeObserver
 
 function flushRaf() {
@@ -182,7 +182,7 @@ beforeEach(() => {
   FakeResizeObserver.instances = []
 
   origRAF = window.requestAnimationFrame
-  origCAF = window.cancelAnimationFrame
+  origCancelFrame = window.cancelAnimationFrame
   origResizeObserver = globalThis.ResizeObserver
 
   rafSpy = vi.fn((cb: FrameRequestCallback) => {
@@ -190,11 +190,11 @@ beforeEach(() => {
     rafQueue.set(id, cb)
     return id
   })
-  cafSpy = vi.fn((id: number) => {
+  cancelFrameSpy = vi.fn((id: number) => {
     rafQueue.delete(id)
   })
   window.requestAnimationFrame = rafSpy as unknown as typeof window.requestAnimationFrame
-  window.cancelAnimationFrame = cafSpy as unknown as typeof window.cancelAnimationFrame
+  window.cancelAnimationFrame = cancelFrameSpy as unknown as typeof window.cancelAnimationFrame
   globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
 
   scrollHost = document.createElement('div')
@@ -208,7 +208,7 @@ afterEach(() => {
   mounted = undefined
   scrollHost.remove()
   window.requestAnimationFrame = origRAF
-  window.cancelAnimationFrame = origCAF
+  window.cancelAnimationFrame = origCancelFrame
   globalThis.ResizeObserver = origResizeObserver
   vi.restoreAllMocks()
 })
@@ -417,7 +417,7 @@ describe('trial banner mousemove performance and lifecycle', () => {
     mounted!.unmount()
     mounted = undefined
 
-    expect(cafSpy).toHaveBeenCalledWith(pendingId)
+    expect(cancelFrameSpy).toHaveBeenCalledWith(pendingId)
     expect(rafQueue.size).toBe(0)
     expect(FakeResizeObserver.instances[0]!.disconnected).toBe(true)
     expect(removeSpy).toHaveBeenCalledWith('mousemove', expect.any(Function))
