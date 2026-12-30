@@ -703,9 +703,7 @@ export async function getOrgWithCustomerInfo(c: Context, orgId: string, pgClient
     // right after Stripe writes (syncOrgSubscriptionData, stripe_event) and must not
     // receive an earlier Hyperdrive-cached stripe_info row.
     const row = pgClient
-      ? await (isPgSession(pgClient)
-          ? pgClient.transaction(tx => getOrgWithCustomerInfoQuery.run(tx, { orgId }))
-          : withPgTransaction(pgClient, tx => getOrgWithCustomerInfoQuery.run(tx, { orgId })))
+      ? await withPgTransaction(isPgSession(pgClient) ? pgClient.$client : pgClient, tx => getOrgWithCustomerInfoQuery.run(tx, { orgId }))
       : await withRlsContext(c, servicePrincipal, client => getOrgWithCustomerInfoQuery.run(client, { orgId }))
     org = row
       ? {

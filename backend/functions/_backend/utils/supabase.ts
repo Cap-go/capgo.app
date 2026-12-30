@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
-import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
+import type { PgExecutor } from '../plugin_runtime/utils/pg_executor.ts'
 import type { BillingPlanBentoState } from './billing_bento_tags.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
@@ -100,13 +100,11 @@ function isPgExecutor(pg: AdminPgExecutor): pg is PgExecutor {
   return 'transaction' in pg && typeof pg.transaction === 'function'
 }
 
-function withAdminPgTransaction<T>(
+export function withAdminPgTransaction<T>(
   pg: AdminPgExecutor,
-  run: (tx: PgQueryClient | PgTransaction) => Promise<T>,
+  run: (tx: PgQueryClient) => Promise<T>,
 ): Promise<T> {
-  return isPgExecutor(pg)
-    ? pg.transaction(run)
-    : withPgTransaction(pg, run)
+  return withPgTransaction(isPgExecutor(pg) ? pg.$client : pg, run)
 }
 
 /** Runs `run` on a service-role (RLS-bypassing) connection, reusing `existingPg` when provided. */

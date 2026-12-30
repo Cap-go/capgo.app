@@ -71,7 +71,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgExecutor: vi.fn(() => replayPgSession),
   getPgClient: getPgClientMock,
-  withPgTransaction: vi.fn(async (_client: unknown, run: (tx: unknown) => Promise<unknown>) => await run(replayPgSession.$client)),
+  withPgTransaction: vi.fn(async (client: unknown, run: (tx: unknown) => Promise<unknown>) => await run(client ?? replayPgSession.$client)),
 }))
 
 vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
