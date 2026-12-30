@@ -6,6 +6,7 @@ import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
 import { getAppByIdWithPlan } from '../plugin_runtime/queries.generated.ts'
+import { utcTodayDateString } from '../plugin_runtime/utils/plan_sql.ts'
 import { getUserIdFromApikey as getUserIdFromApikeyQuery } from './queries.generated.ts'
 
 /**
@@ -96,6 +97,7 @@ export async function getAppPlanStatePg(
 
   try {
     const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getAppByIdWithPlan.run(getPgExecutor(client), {
+      todayDate: utcTodayDateString(),
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,

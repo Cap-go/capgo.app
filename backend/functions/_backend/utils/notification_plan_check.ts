@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { getPgExecutor } from './pg.ts'
 import { getAppByIdWithPlan } from '../plugin_runtime/queries.generated.ts'
+import { utcTodayDateString } from '../plugin_runtime/utils/plan_sql.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 
 /** Payment notices that are stale once the org has a valid plan again. */
@@ -24,7 +25,7 @@ export async function isOrgPlanStillValid(
   appId: string,
 ): Promise<boolean> {
   try {
-    const app = await getAppByIdWithPlan.run(pgDb, { checkMau: true, checkStorage: true, appId })
+    const app = await getAppByIdWithPlan.run(pgDb, { todayDate: utcTodayDateString(), checkMau: true, checkStorage: true, appId })
     // The app may have moved to another org since the notice was queued: that org's plan says nothing here.
     return app?.owner_org === orgId && app.plan_valid === true
   }
