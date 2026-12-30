@@ -798,6 +798,73 @@ test.concurrent('neither telemetry nor onboarding redirects can forward worker c
   }
 }, 20_000)
 
+test('workspace import scanning ignores comments/strings/Vue markup and supports dynamic, extension-substituted, main, and #imports', () => {
+  // Helper to build a workspace with a shared package calling notifyAppReady().
+  const makeWorkspace = (appFile, appContent, extraSetup) => {
+    const root = fixture()
+    write(join(root, 'package.json'), { name: 'ws', private: true, workspaces: ['apps/*', 'packages/*'] })
+    write(join(root, 'packages/shared/package.json'), { name: '@x/shared', version: '1.0.0', main: 'src/index.ts' })
+    write(join(root, 'packages/shared/src/index.ts'), call)
+    const project = app(root, 'apps/mobile')
+    mkdirSync(join(root, 'node_modules/@x'), { recursive: true })
+    symlinkSync(join(root, 'packages/shared'), join(root, 'node_modules/@x/shared'), 'dir')
+    extraSetup?.(root, project)
+    write(join(project.dir, 'src', appFile), appContent)
+    return scanNotifyAppReadySource(project)
+  }
+
+  // Must NOT follow commented-out, quoted, or Vue template/HTML-commented imports.
+  assert.equal(makeWorkspace('main.ts', `// import '@x/shared'\nexport const ok = 1`), 'not_found')
+  assert.equal(makeWorkspace('main.ts', `/* import '@x/shared' */\nexport const ok = 1`), 'not_found')
+  assert.equal(makeWorkspace('main.ts', `const s = "import '@x/shared'"\nexport { s }`), 'not_found')
+  assert.equal(makeWorkspace('App.vue', `<template><!-- import '@x/shared' --><div>import '@x/shared'</div></template><script setup>const x = 1</script>`), 'not_found')
+
+  // Must follow valid dynamic/commented/trailing-comma/template-literal imports.
+  assert.equal(makeWorkspace('main.ts', `void import(/* webpackChunkName: "s" */ '@x/shared')`), 'found')
+  assert.equal(makeWorkspace('main.ts', `void import('@x/shared',)`), 'found')
+  assert.equal(makeWorkspace('main.ts', 'void import(`@x/shared`)'), 'found')
+  assert.equal(makeWorkspace('main.ts', `import * as x from /* c */ '@x/shared'\nvoid x`), 'found')
+
+  // Relative .js -> .ts extension substitution under NodeNext without tsconfig aliases (direct & barrel).
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: 'shared', type: 'module' })
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    write(join(root, 'packages/shared/src/index.ts'), `export * from './ready.js'`)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared/src/index.js'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Relative package directory resolved via package.json "main" without tsconfig aliases.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: 'shared', main: 'src/entry.ts' })
+    write(join(root, 'packages/shared/src/entry.ts'), call)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Package subpath "#ready" resolved via package.json "imports" without tsconfig aliases.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), {
+      name: 'shared',
+      type: 'module',
+      imports: { '#ready': './src/ready.ts' },
+    })
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    write(join(root, 'packages/shared/src/index.ts'), `import '#ready'`)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared/src/index.js'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+})
+
 afterAll(() => {
   for (const root of fixtures)
     rmSync(root, { recursive: true, force: true })

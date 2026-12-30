@@ -11,7 +11,7 @@ const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|vue)$/
 const EXCLUDED_DIRECTORY = /^(?:\..*|node_modules|dist|build|www|coverage|android|ios|test|tests|__tests__|__mocks__|fixtures|__fixtures__|e2e|cypress|playwright|scripts)$/
 const EXCLUDED_FILE = /\.(?:test|spec|d)\.[cm]?[jt]sx?$|^capacitor\.config\./
 const REQUIRE_DECLARATION = /\b(?:function|const|let|var|class)\s+require\b/
-const IMPORT_SPECIFIER = /\b(?:from|import)\s*['"]([^'"\r\n]+)['"]|\b(?:import|require)\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g
+const IMPORT_PREFILTER = /\b(?:import|export|require)\b/
 const RELATIVE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue']
 
 let cachedTs: typeof tsTypes | undefined
@@ -47,16 +47,15 @@ function vueScripts(content: string): string {
   }).join('\n')
 }
 
-function extractImportSpecifiers(content: string): string[] {
-  const specs: string[] = []
-  IMPORT_SPECIFIER.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = IMPORT_SPECIFIER.exec(content)) !== null) {
-    const spec = match[1] ?? match[2]
-    if (spec && spec !== UPDATER_PACKAGE && !spec.startsWith('node:'))
-      specs.push(spec)
-  }
-  return specs
+function extractImportSpecifiers(ts: typeof tsTypes, filePath: string, content: string): string[] {
+  if (!IMPORT_PREFILTER.test(content))
+    return []
+  const script = extname(filePath) === '.vue' ? vueScripts(content) : content
+  if (!IMPORT_PREFILTER.test(script))
+    return []
+  return ts.preProcessFile(script, true, true).importedFiles
+    .map(file => file.fileName)
+    .filter(spec => spec && spec !== UPDATER_PACKAGE && !spec.startsWith('node:'))
 }
 
 function packageNameFromSpecifier(spec: string): string | undefined {
@@ -291,8 +290,8 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
         requireShadowCandidates.set(canonical, content)
       }
 
-      if (needsImportFollowing) {
-        const specs = extractImportSpecifiers(content)
+      if (needsImportFollowing && IMPORT_PREFILTER.test(content)) {
+        const specs = extractImportSpecifiers(loadTypeScript(), canonical, content)
         if (specs.length > 0)
           importQueue.push({ original: canonical, specs })
       }
@@ -330,7 +329,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
               continue
             }
             let resolved = resolveFastRelative(baseDir, name)
-            if (!resolved && mayUseTsAliases) {
+            if (!resolved) {
               const { ts, options } = getOptions()
               resolved = ts.resolveModuleName(name, original, options, ts.sys).resolvedModule?.resolvedFileName
             }
@@ -347,7 +346,8 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
             continue
           }
 
-          const pkgName = packageNameFromSpecifier(name)
+          const isSubpathImport = name.startsWith('#')
+          const pkgName = isSubpathImport ? undefined : packageNameFromSpecifier(name)
           let isWorkspacePkg = false
           if (pkgName) {
             const pkgKey = `${fromProjectDir ? canonicalProjectDir : baseDir}\0${pkgName}`
@@ -360,7 +360,7 @@ export function scanNotifyAppReadySource(project: OnboardingScanProject): 'found
             }
           }
 
-          if (!mayUseTsAliases && !isWorkspacePkg) {
+          if (!mayUseTsAliases && !isWorkspacePkg && !isSubpathImport) {
             bareCache.set(cacheKey, null)
             continue
           }
