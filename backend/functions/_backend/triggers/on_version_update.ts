@@ -408,9 +408,6 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
   if (record.app_id)
     await withPgTransaction(pg, tx => notifyUpdatesEdgeCachePurge.run(tx, { appIds: [record.app_id], scope: 'files' }))
 
-  // Release only manifest database references before ACK; delta objects stay in R2.
-  await deleteManifest(c, record, pg)
-
   let data: { size: number } | null
   try {
     const row = await getAppVersionMetaSizeById.run(pg, { versionId: record.id })
@@ -449,47 +446,56 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
   }
 }
 
+async function trashDeletedVersionZip(c: Context, record: Database['public']['Tables']['app_versions']['Row']) {
+  if (!record.r2_path) {
+    cloudlog({ requestId: c.get('requestId'), message: 'No r2 path for deleted version', id: record.id })
+    return
+  }
+
+  if (!isCanonicalAppVersionR2Path(record)) {
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'Skipping bundle trash for non-canonical r2_path',
+      id: record.id,
+      app_id: record.app_id,
+      owner_org: record.owner_org,
+      name: record.name,
+      r2_path: record.r2_path,
+    })
+    return
+  }
+
+  let moved = false
+  try {
+    moved = await s3.moveObjectToTrash(c, record.r2_path)
+  }
+  catch (error) {
+    cloudlog({ requestId: c.get('requestId'), message: 'Cannot move s3 to trash (v2)', error })
+    throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path }, error)
+  }
+
+  if (!moved) {
+    throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path })
+  }
+}
+
 export async function deleteIt(c: Context, record: Database['public']['Tables']['app_versions']['Row']) {
   cloudlog({ requestId: c.get('requestId'), message: 'Delete', r2_path: record.r2_path })
 
   const pg = await getPgClient(c, false)
   try {
     await deleteVersionDatabaseState(c, pg, record)
+
+    // Bundle zip: move to lifecycle trash before finalizing manifest_count = 0 so
+    // sweep_deleted_version_manifests still requeues the version if all queue retries fail.
+    await trashDeletedVersionZip(c, record)
+
+    // Finalize manifest database counters only after ZIP trash succeeds;
+    // delta objects stay in R2 for the 7-day restore window.
+    await deleteManifest(c, record, pg)
   }
   finally {
     await closeClient(c, pg)
-  }
-
-  // Bundle zip: move to lifecycle trash. Retry via queue if this fails; manifests already cleared.
-  if (record.r2_path) {
-    if (!isCanonicalAppVersionR2Path(record)) {
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Skipping bundle trash for non-canonical r2_path',
-        id: record.id,
-        app_id: record.app_id,
-        owner_org: record.owner_org,
-        name: record.name,
-        r2_path: record.r2_path,
-      })
-    }
-    else {
-      let moved = false
-      try {
-        moved = await s3.moveObjectToTrash(c, record.r2_path)
-      }
-      catch (error) {
-        cloudlog({ requestId: c.get('requestId'), message: 'Cannot move s3 to trash (v2)', error })
-        throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path }, error)
-      }
-
-      if (!moved) {
-        throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path })
-      }
-    }
-  }
-  else {
-    cloudlog({ requestId: c.get('requestId'), message: 'No r2 path for deleted version', id: record.id })
   }
 
   return respondWithUpdatesPurge(c, record.app_id)

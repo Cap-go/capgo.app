@@ -3,9 +3,9 @@
 -- NEW/OLD into jsonb and skip redundant pgmq.send + Durable Object + R2 work.
 -- Preserves every transition on_version_update.ts handles, plus sweeper and
 -- reclaim retries of deleted versions with pending manifest cleanup.
-DROP TRIGGER IF EXISTS on_version_update ON public.app_versions;
+SET LOCAL lock_timeout = '5s';
 
-CREATE TRIGGER on_version_update
+CREATE OR REPLACE TRIGGER on_version_update
 AFTER UPDATE ON public.app_versions
 FOR EACH ROW
 WHEN (
