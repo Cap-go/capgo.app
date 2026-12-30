@@ -17,6 +17,7 @@ import IconScanQrCode from '~/icons/qr-code.svg?component'
 import IconDevice from '~/icons/smartphone.svg?component'
 import IconRollback from '~/icons/undo.svg?component'
 import IconTeam from '~/icons/users.svg?component'
+import { withSignInReads } from '~/modules/auth'
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
@@ -351,13 +352,13 @@ async function login(form: { email: string, password: string }) {
     return
   }
 
-  let { error } = await signInWithPasswordOnce(form)
+  let { data: { session }, error } = await signInWithPasswordOnce(form)
   if (error?.code === 'captcha_failed' && !captchaLoginRetried.value) {
     captchaLoginRetried.value = true
     resetCaptchaWidget()
     try {
       await waitForTurnstileToken(() => turnstileToken.value)
-      ;({ error } = await signInWithPasswordOnce(form))
+      ;({ data: { session }, error } = await signInWithPasswordOnce(form))
     }
     catch {
       isLoading.value = false
@@ -393,7 +394,7 @@ async function login(form: { email: string, password: string }) {
     await checkReviewAccount(form)
   }
 
-  await checkMfa()
+  await withSignInReads(session, checkMfa)
 }
 
 async function checkDomain(email: string): Promise<{ has_sso: boolean, enforce_sso?: boolean, provider_id?: string, org_id?: string }> {
