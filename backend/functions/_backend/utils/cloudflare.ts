@@ -742,7 +742,9 @@ function isDeliverySiblingCancellation(error: unknown, signal?: AbortSignal) {
     && error.message === signal.reason.message
 }
 
-function throwCfaQueryError(e: unknown, requestId: string | undefined): never {
+function throwCfaQueryError(e: unknown, requestId: string | undefined, signal?: AbortSignal): never {
+  if (isDeliverySiblingCancellation(e, signal))
+    throw e
   cloudlogErr({ requestId, message: 'runQueryToCFA error', error: serializeError(e) })
   if (e instanceof CloudflareAnalyticsHttpError || (e instanceof Error && e.message.startsWith('runQueryToCFA HTTP ')))
     throw e
@@ -815,9 +817,7 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
     throw new Error('runQueryToCFA exhausted retry loop unexpectedly')
   }
   catch (e) {
-    if (isDeliverySiblingCancellation(e, signal))
-      throw e
-    throwCfaQueryError(e, requestId)
+    throwCfaQueryError(e, requestId, signal)
   }
 }
 export interface DeviceUsageCF {
