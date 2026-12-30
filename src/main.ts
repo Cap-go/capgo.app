@@ -11,7 +11,6 @@ import { i18n } from '~/modules/i18n'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
 import { createChunkErrorRecovery, createToasterMountWaiter, isToasterMountedInDocument } from '~/services/chunkErrorRecovery'
 import { getLocalConfig } from '~/services/console'
-import { installDeepLinkHandler } from '~/services/deepLinks'
 import { isDocumentNavigationPending, replaceDocument } from '~/services/documentNavigation'
 import { getNativeExternalPurchaseRedirect, isNativeAppStoreContext, isNativeExternalPurchaseRestrictedPath } from '~/services/nativeCompliance'
 import { posthogLoader } from '~/services/posthog'
@@ -356,7 +355,11 @@ const moduleSetup = Promise.allSettled(Object.values(import.meta.glob<{ install:
   .map(i => i.install?.({ app, router })))
 
 app.use(router)
-void installDeepLinkHandler(router)
+if (Capacitor.isNativePlatform()) {
+  void import('~/services/deepLinks')
+    .then(({ installDeepLinkHandler }) => installDeepLinkHandler(router))
+    .catch(error => console.error('Cannot install deep link handler', error))
+}
 
 void Promise.all([router.isReady(), moduleSetup]).then(() => {
   if (isDocumentNavigationPending())

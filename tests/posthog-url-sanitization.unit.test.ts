@@ -267,4 +267,86 @@ describe('postHog URL sanitization', () => {
     expect(sanitized.properties.$snapshot_data[1].data.src).toBe(blobSrc)
     expect(sanitized.properties.$snapshot_data[2].data.href).toBe(dataSrc)
   })
+
+  it.concurrent('preserves object and array references on clean rrweb snapshots and CSS hex colors (copy-on-write)', () => {
+    const cleanSnapshot = {
+      event: '$snapshot',
+      properties: {
+        $current_url: 'https://console.capgo.app/apps/abc/channels?tab=deploy',
+        $pathname: '/apps/abc/channels',
+        $snapshot_data: [
+          { type: 4, data: { href: 'https://console.capgo.app/apps/abc/channels?tab=deploy', width: 1280, height: 720 } },
+          {
+            type: 2,
+            data: {
+              node: {
+                type: 0,
+                id: 1,
+                childNodes: [
+                  {
+                    type: 2,
+                    tagName: 'div',
+                    attributes: {
+                      class: 'bg-slate-900 text-white',
+                      style: 'color: #0f172a; background-color: #f8fafc; width: 100%; border: 1px solid #e2e8f0;',
+                      href: '/apps/abc/channels',
+                    },
+                    childNodes: [
+                      { type: 3, textContent: 'Deploy #42 — Q&A status? 100% healthy' },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    }
+
+    const sanitized = sanitizePostHogInvitationEvent(cleanSnapshot)
+    expect(sanitized).toBe(cleanSnapshot)
+    expect((sanitized as typeof cleanSnapshot).properties).toBe(cleanSnapshot.properties)
+    expect((sanitized as typeof cleanSnapshot).properties.$snapshot_data).toBe(cleanSnapshot.properties.$snapshot_data)
+  })
+
+  it.concurrent('copy-on-write clones only the dirty branch and leaves untouched siblings by reference', () => {
+    const cleanNode = {
+      type: 2,
+      data: {
+        style: 'color: #0f172a; width: 100%;',
+        text: 'Release #7 & verified?',
+      },
+    }
+    const dirtyMeta = {
+      type: 4,
+      data: {
+        href: 'https://console.capgo.app/login?access_token=cow-secret&tab=1',
+        width: 1280,
+      },
+    }
+    const event = {
+      event: '$snapshot',
+      properties: {
+        $snapshot_data: [dirtyMeta, cleanNode],
+      },
+    }
+
+    const sanitized = sanitizePostHogInvitationEvent(event) as typeof event
+    expect(sanitized).not.toBe(event)
+    expect(sanitized.properties.$snapshot_data[0].data.href).toBe('https://console.capgo.app/login?tab=1')
+    expect(sanitized.properties.$snapshot_data[1]).toBe(cleanNode)
+    // Original input is never mutated.
+    expect(dirtyMeta.data.href).toContain('cow-secret')
+  })
+
+  it.concurrent('still redacts percent-encoded, uppercase, and mixed-with-hex-color sensitive params', () => {
+    expect(scrubSensitiveParamsEmbeddedInString('style="color:#0f172a" ?%63ode=enc-secret&ok=1'))
+      .toBe('style="color:#0f172a" &ok=1')
+    expect(scrubSensitiveParamsEmbeddedInString('alert #0f172a &ACCESS_TOKEN=upper-secret'))
+      .toBe('alert #0f172a ')
+    expect(sanitizePostHogUrl('https://console.capgo.app/reset?type=%72ecovery&tab=1'))
+      .toBe('https://console.capgo.app/reset?tab=1')
+    expect(sanitizePostHogUrl('https://console.capgo.app/invitation?invite_magic%5Fstring=enc-invite&step=2'))
+      .toBe('https://console.capgo.app/invitation?step=2')
+  })
 })
