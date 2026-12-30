@@ -12,7 +12,7 @@ import { APP_TOO_LARGE_EVENT, buildAppTooLargeBentoEvent } from '../utils/app_to
 import { markBuilderChecklistFromAnalytics } from '../utils/builder_onboarding_checklist.ts'
 import { buildBuilderOnboardingBentoEvent, BUILDER_RECOVERY_MILESTONES } from '../utils/builder_onboarding_recovery.ts'
 import { buildBundleCompatibilityBentoEvent, BUNDLE_INCOMPATIBLE_EVENT, bundleIncompatibleEmailOutcome, isBreakingChangeGatedByChannelStrategy, isBundleIncompatibleAlertForChannel, isCliTrueTag } from '../utils/bundle_compatibility_recovery.ts'
-import { buildPlanCheckoutStartedBentoEvent, PLAN_CHECKOUT_STARTED_EVENT } from '../utils/checkout_tracking.ts'
+import { buildPlanCheckoutStartedBentoEvent, PLAN_CHECKOUT_STARTED_EVENT, PRICING_ADDON_ENABLE_REQUESTED_EVENT } from '../utils/checkout_tracking.ts'
 import { acceptEventIdentity, isValidClientEventId } from '../utils/event_identity.ts'
 import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
@@ -715,6 +715,12 @@ async function acceptTrackEventWithDb(c: Context<MiddlewareKeyVariables>, db: Ca
   if (trackedBody.event === PLAN_CHECKOUT_STARTED_EVENT) {
     if (!verifiedOrgId || !(await checkPermission(c, 'org.update_billing', { orgId: verifiedOrgId }))) {
       throw quickError(403, 'no_permission', 'You cannot send checkout events for this organization')
+    }
+  }
+
+  if (trackedBody.event === PRICING_ADDON_ENABLE_REQUESTED_EVENT) {
+    if (!verifiedOrgId || !(await checkPermission(c, 'org.update_billing', { orgId: verifiedOrgId }))) {
+      throw quickError(403, 'no_permission', 'You cannot request paid add-ons for this organization')
     }
   }
 

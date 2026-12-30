@@ -58,7 +58,19 @@ type SignedMemberImageCallback = (signedImages: Map<string, string>) => void
 type OrgPermissionFloor = 'org_member' | 'org_billing_admin' | 'org_admin' | 'org_super_admin' | 'owner'
 interface OrganizationFetchOptions {
   loadImages?: boolean
+  /** Reads the auth guard already sent for this user; sent here when absent. */
+  startedRequests?: {
+    organizations?: ReturnType<typeof readOrganizations>
+    platformAdmin?: Promise<boolean>
+  }
 }
+
+/** We have RLS that ensure that we only select rows where we are member or owner. */
+export async function readOrganizations() {
+  // Using get_orgs_v7 which includes 2FA and password policy fields
+  return await useConsole().rpc('get_orgs_v7')
+}
+
 interface AppOnboardingRefreshOptions {
   appIds: readonly string[]
 }
@@ -904,7 +916,7 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     main.invalidatePlatformAdminStatus()
     // Independent of the organization list: request it alongside get_orgs_v7, not after it.
-    main.resolvePlatformAdminStatus()
+    main.resolvePlatformAdminStatus(options.startedRequests?.platformAdmin)
       .catch((error) => {
         console.error('Failed to resolve platform admin status:', error)
       })
@@ -914,10 +926,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     const fetchRun = ++organizationListFetchRun
     const invalidationVersion = organizationInvalidationVersion
 
-    // We have RLS that ensure that we only select rows where we are member or owner
-    // Using get_orgs_v7 which includes 2FA and password policy fields
-    const { data, error } = await capgo
-      .rpc('get_orgs_v7')
+    const { data, error } = await (options.startedRequests?.organizations ?? readOrganizations())
 
     if (error) {
       console.error('Cannot get orgs!', error)

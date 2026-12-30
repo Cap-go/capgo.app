@@ -370,11 +370,17 @@ onUnmounted(() => {
     0 0 0 4px #112244;
 }
 
-/* Shimmer overlay — always active for sparkle effect */
+/* Shimmer overlay — always active for sparkle effect.
+   A strip 3.25 buttons wide slides across the button, which clips it. Moving it
+   with transform keeps this endless loop off the main thread; animating
+   background-position repaints the button on every frame. */
 .cta-button::before {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: -225%;
+  width: 325%;
   background: linear-gradient(
     105deg,
     transparent 30%,
@@ -383,20 +389,16 @@ onUnmounted(() => {
     rgba(255, 255, 255, 0.35) 55%,
     transparent 70%
   );
-  background-size: 250% 100%;
+  background-size: calc(100% * 2.5 / 3.25) 100%;
   background-position: 100% 0;
-  border-radius: inherit;
   opacity: 0;
   transition: opacity 0.3s ease;
   pointer-events: none;
 }
 
 @keyframes shimmer {
-  from {
-    background-position: 100% 0;
-  }
   to {
-    background-position: -50% 0;
+    transform: translateX(calc(100% * 2.25 / 3.25));
   }
 }
 

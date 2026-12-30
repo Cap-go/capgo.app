@@ -1,5 +1,5 @@
 import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router'
-import type { ConsoleClient } from '~/services/consoleClient'
+import type { ConsoleClient, User } from '~/services/consoleClient'
 import type { UserModule } from '~/types'
 import { ADMIN_DASHBOARD_URL } from '~/constants/adminDashboard'
 import { sendAffonsoSignup } from '~/services/affonso'
@@ -15,7 +15,7 @@ import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { sendEvent } from '~/services/tracking'
 import { clearWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
 import { useMainStore } from '~/stores/main'
-import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { isPendingOrganizationInvite, readOrganizations, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboarding'
 import { isCurrentBrowserPhone, needsInitialOnboardingName } from '~/utils/onboardingProfile'
@@ -23,20 +23,40 @@ import { canExploreOnboardingDashboard, getOnboardingResumeRedirect, isNewOnboar
 import { AI_ONBOARDING_PATH, shouldRedirectToAiOnboarding } from '~/utils/onboardingSetupMode'
 import { hasPendingInviteSkip } from '~/utils/pendingInviteSkip'
 import { validateRedirectPath } from '~/utils/safeRedirect'
-import { getPlans } from './../services/console'
+import { getPlans, isPlatformAdmin } from './../services/console'
+
+async function readProfile(capgo: ConsoleClient, userId: string) {
+  return await capgo.from('users').select().eq('id', userId).maybeSingle()
+}
+
+/**
+ * Sends the startup reads next to the /user check of a full page load. They only return
+ * raw answers: the guard applies them once the token is confirmed, or drops them.
+ */
+function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainStore>, user: User) {
+  const platformAdmin = isPlatformAdmin()
+  // Dropped with the rest when the token is refused; a used answer still reports its error.
+  platformAdmin.catch(() => {})
+  return {
+    userId: user.id,
+    disabled: fetchDisabledAccount(capgo, user.id),
+    profile: main.user ? undefined : readProfile(capgo, user.id),
+    plans: main.plans.length > 0 ? undefined : getPlans(),
+    // SSO users must be provisioned into their organization before it is listed.
+    organizations: isSsoUser(user) ? undefined : readOrganizations(),
+    platformAdmin,
+  }
+}
 
 async function updateUser(
   main: ReturnType<typeof useMainStore>,
   capgo: ConsoleClient,
+  startedProfile?: ReturnType<typeof readProfile>,
 ) {
   const config = getLocalConfig()
   // console.log('set auth', auth)
   try {
-    const { data, error } = await capgo
-      .from('users')
-      .select()
-      .eq('id', main.auth?.id ?? '')
-      .maybeSingle()
+    const { data, error } = await (startedProfile ?? readProfile(capgo, main.auth?.id ?? ''))
 
     let userRecord = data ?? null
 
@@ -159,14 +179,14 @@ async function maybeProvisionSsoMembership(
 const ACTIVE_ACCOUNT_CHECK_TTL_MS = 60_000
 let activeAccountCheck: { userId: string, checkedAt: number } | null = null
 
-async function isDisabledAccount(capgo: ConsoleClient, userId: string | null | undefined, { fresh = false } = {}) {
+async function isDisabledAccount(capgo: ConsoleClient, userId: string | null | undefined, { fresh = false, startedCheck }: { fresh?: boolean, startedCheck?: Promise<boolean | null> } = {}) {
   if (!userId)
     return false
 
   if (!fresh && activeAccountCheck?.userId === userId && Date.now() - activeAccountCheck.checkedAt < ACTIVE_ACCOUNT_CHECK_TTL_MS)
     return false
 
-  const disabled = await fetchDisabledAccount(capgo, userId)
+  const disabled = await (startedCheck ?? fetchDisabledAccount(capgo, userId))
   // Only an explicit "active" answer is reused; a failed check (null) asks again next time.
   activeAccountCheck = disabled === false ? { userId, checkedAt: Date.now() } : null
   return disabled === true
@@ -213,7 +233,13 @@ async function guard(
   const capgo = useConsole()
   const main = useMainStore()
   const organizationStore = useOrganizationStore()
-  const { data: claimsData } = await capgo.auth.getClaims()
+  let earlyReads: ReturnType<typeof startEarlyReads> | undefined
+  const { data: claimsData } = await capgo.auth.getClaims({
+    onVerify: (session) => {
+      if (!main.auth)
+        earlyReads = startEarlyReads(capgo, main, session.user)
+    },
+  })
   const { data: sessionData } = await capgo.auth.getSession()
   const sessionUser = sessionData?.session?.user ?? null
   const hasAuth = !!claimsData?.claims?.sub && !!sessionUser
@@ -235,11 +261,11 @@ async function guard(
     }
   }
 
-  async function loadPlansIfNeeded() {
+  async function loadPlansIfNeeded(startedPlans?: ReturnType<typeof getPlans>) {
     if (main.plans.length > 0)
       return
 
-    main.plans = await getPlans()
+    main.plans = await (startedPlans ?? getPlans())
   }
 
   async function resolvePlatformAdminStatus() {
@@ -398,12 +424,14 @@ async function guard(
     // Start the reads that do not depend on each other at once: on a slow network each
     // sequential request adds a full round trip before the first screen renders.
     // SSO users must be provisioned into their organization before it is listed.
-    const disabledRequest = isDisabledAccount(capgo, sessionUser.id, { fresh: true })
-    const userRequest = main.user ? Promise.resolve() : updateUser(main, capgo)
-    const plansRequest = loadPlansIfNeeded()
+    const started = earlyReads?.userId === sessionUser.id ? earlyReads : undefined
+    const fetchOrganizations = () => organizationStore.fetchOrganizations({ ...organizationFetchOptions, startedRequests: started })
+    const disabledRequest = isDisabledAccount(capgo, sessionUser.id, { fresh: true, startedCheck: started?.disabled })
+    const userRequest = main.user ? Promise.resolve() : updateUser(main, capgo, started?.profile)
+    const plansRequest = loadPlansIfNeeded(started?.plans)
     const organizationsRequest = isSsoUser(sessionUser)
       ? null
-      : tryLoadOrganizations(() => organizationStore.fetchOrganizations(organizationFetchOptions))
+      : tryLoadOrganizations(fetchOrganizations)
     const isDisabled = await disabledRequest
     if (to.path === '/accountDisabled') {
       hideLoader()
@@ -434,7 +462,7 @@ async function guard(
 
     await plansRequest
 
-    const organizationsLoaded = await (organizationsRequest ?? tryLoadOrganizations(() => organizationStore.fetchOrganizations(organizationFetchOptions)))
+    const organizationsLoaded = await (organizationsRequest ?? tryLoadOrganizations(fetchOrganizations))
     const nameRedirect = requiredNameRedirect(organizationsLoaded)
     if (nameRedirect) {
       await hideLoader()

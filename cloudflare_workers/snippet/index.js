@@ -14,15 +14,12 @@ import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugi
 // or (http.request.full_uri wildcard "*api.capgo.app/stats")
 // or (http.request.full_uri wildcard "*api.capgo.app/channel_self")
 // or (http.host eq "plugin.eu.capgo.app" and http.request.uri.path in {"/updates" "/stats" "/channel_self" "/updates/manifest_size" "/plugin/updates" "/plugin/stats" "/plugin/channel_self" "/plugin/updates/manifest_size"} and not any(http.request.headers.names[*] == "x-capgo-snippet-forward"))
-// Circuit breaker configuration
-const TIMEOUT_MS = 3000 // 3 seconds - matches plugin timeout
-const CIRCUIT_RESET_MS = 5 * 60 * 1000 // 5 minutes before retrying unhealthy worker
-
-// Enterprise snippets get 5 subrequests, and Cache API calls count: a single
-// extra confirm fetch on the on-prem path turned it into 1101 errors (#3575).
+// Business snippets get 3 subrequests (5 on Enterprise), and Cache API calls
+// count: exceeding the limit turns requests into 1101 errors (#3575).
 // Every fetch and cache call goes through the budget below; optional cache
-// writes are skipped instead of failing the request.
-const MAX_SUBREQUESTS = 5
+// writes and secondary lookups are skipped instead of failing the request.
+const MAX_SUBREQUESTS = 3
+const TIMEOUT_MS = 3000
 
 // Regional serving policy (enforcing builds only, servingRegionRollout.js).
 // No policy request: a worker answer for a restricted app carries its allowed
@@ -88,13 +85,23 @@ const EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 // /channel_self: PUT (get channel) only, and only with a v8 fill, which the
 // worker teaches once SNIPPET_EDGE_CHANNEL_SELF is on (after Logpush ships it).
 const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats', '/channel_self'])
-// Hosts that reach the same workers keep their Cache API entries (edge
-// answers, on-prem, IP limits, circuit breakers) under plugin.capgo.app: keys
-// on another hostname of the zone work in snippets (snippet-edge-probe), and
-// entries keyed on api.capgo.app never persist (measured 2026-12-02: every
-// on-prem 429 on api.capgo.app/updates reached the worker, X-Onprem-Cached
-// false on each repeat, while plugin.capgo.app cached it on the first).
-const CACHE_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.eu.capgo.app': 'plugin.capgo.app' }
+// Hosts that reach the single EU plugin worker keep their Cache API entries
+// (edge answers, on-prem, IP limits) under plugin.capgo.app: entries keyed on
+// api.capgo.app never persist (measured 2026-12-02: every on-prem 429 on
+// api.capgo.app/updates reached the worker, X-Onprem-Cached false on each
+// repeat, while plugin.capgo.app cached it on the first).
+const CACHE_HOSTS = {
+  'api.capgo.app': 'plugin.capgo.app',
+  'plugin.eu.capgo.app': 'plugin.capgo.app',
+  'plugin.na.capgo.app': 'plugin.capgo.app',
+  'plugin.sa.capgo.app': 'plugin.capgo.app',
+  'plugin.oc.capgo.app': 'plugin.capgo.app',
+  'plugin.as.capgo.app': 'plugin.capgo.app',
+  'plugin.jp.capgo.app': 'plugin.capgo.app',
+  'plugin.hk.capgo.app': 'plugin.capgo.app',
+  'plugin.af.capgo.app': 'plugin.capgo.app',
+  'plugin.me.capgo.app': 'plugin.capgo.app',
+}
 // Set on every request this snippet sends. The rule for direct calls to a
 // regional worker host (plugin.eu.capgo.app) skips requests carrying it, so a
 // forward to that host never runs this snippet again.
@@ -139,55 +146,6 @@ const isStr = value => typeof value === 'string'
 const isNum = value => typeof value === 'number'
 const isBool = value => typeof value === 'boolean'
 
-// Nearest-hub routing fallback for unknown/new Cloudflare colos (unrestricted
-// routing only — serving_regions enforcement still fails closed via
-// trustedIngressRegion). Uses free request.cf coordinates (0 subrequests).
-// Hub coordinates match the 9 GCP placement regions in cloudflare_workers/plugin/cloudflare.config.ts.
-const WORKER_HUBS = [
-  'eu', 45.46, 9.19, // gcp:europe-west8 (Milan)
-  'na', 39.96, -83, // gcp:us-east5 (Columbus)
-  'sa', -23.55, -46.63, // gcp:southamerica-east1 (Sao Paulo)
-  'oc', -33.87, 151.21, // gcp:australia-southeast1 (Sydney)
-  'as', 19.08, 72.88, // gcp:asia-south1 (Mumbai)
-  'jp', 35.68, 139.65, // gcp:asia-northeast1 (Tokyo)
-  'hk', 22.32, 114.17, // gcp:asia-east2 (Hong Kong)
-  'af', -26.2, 28.05, // gcp:africa-south1 (Johannesburg)
-  'me', 25.29, 51.53, // gcp:me-central1 (Doha)
-]
-// Key order matches the historical WORKER_URL fallback priority for restricted apps.
-const REGION_TO_CODE = { AS_INDIA: 'as', EU: 'eu', NA: 'na', SA: 'sa', OC: 'oc', AF: 'af', ME: 'me', HK: 'hk', AS_JAPAN: 'jp' }
-const FALLBACK_CODES = { hk: 'hkjpas', jp: 'jphkas', as: 'ashkeu', af: 'afaseu', me: 'measeu', eu: 'euna', na: 'naeu', sa: 'sanaeu', oc: 'ochkas' }
-const CONTINENT_CODES = { EU: 'eu', NA: 'na', SA: 'sa', OC: 'oc', AF: 'af', AS: 'as' }
-const workerUrlFor = code => `https://plugin.${code}.capgo.app`
-
-function parseCfCoord(value, maxAbs) {
-  if (!isNum(value) && !(isStr(value) && value.trim() !== ''))
-    return null
-  const num = Number(value)
-  return Number.isFinite(num) && Math.abs(num) <= maxAbs ? num : null
-}
-
-function fallbackRoutingCode(cf) {
-  const lat = parseCfCoord(cf?.latitude, 90)
-  const lon = parseCfCoord(cf?.longitude, 180)
-  if (lat !== null && lon !== null && (lat || lon)) {
-    const rad = Math.PI / 180
-    const sLat = Math.sin(lat * rad)
-    const cLat = Math.cos(lat * rad)
-    let best = 'eu'
-    let bestCos = -2
-    for (let i = 0; i < WORKER_HUBS.length; i += 3) {
-      const cos = sLat * Math.sin(WORKER_HUBS[i + 1] * rad) + cLat * Math.cos(WORKER_HUBS[i + 1] * rad) * Math.cos((lon - WORKER_HUBS[i + 2]) * rad)
-      if (cos > bestCos) {
-        bestCos = cos
-        best = WORKER_HUBS[i]
-      }
-    }
-    return best
-  }
-  return (isStr(cf?.continent) && CONTINENT_CODES[cf.continent.toUpperCase()]) || 'eu'
-}
-
 // v7 fills: the worker's auto-update strategy blocks (SNIPPET_EDGE_BLOCKED_ACTIONS).
 const BLOCKED_ACTIONS = new Set(['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata', 'disableAutoUpdateUnderNative'])
 
@@ -224,21 +182,6 @@ async function cachePut(budget, key, response) {
     console.log(`Cache put failed: ${e.message}`)
     return false
   }
-}
-
-async function cacheDelete(budget, key) {
-  budget.used++
-  try {
-    await caches.default.delete(key)
-  }
-  catch {
-    // Ignore errors - the entry expires anyway
-  }
-}
-
-// Helper to build cache keys using actual hostname to avoid DNS lookups on fake .internal domains
-function getCircuitBreakerCacheKey(hostname, colo, workerUrl) {
-  return `https://${hostname}/__internal__/circuit-breaker/${colo}/${encodeURIComponent(workerUrl)}`
 }
 
 // One entry per app, endpoint, method and (for /updates) platform + default
@@ -308,30 +251,54 @@ function onPremBatchAnswer(cached, events) {
 // Endpoints that should be checked for on-prem caching
 const ONPREM_CACHEABLE_ENDPOINTS = ['/updates', '/stats', '/channel_self']
 
-async function markUnhealthy(budget, hostname, colo, workerUrl) {
-  const response = new Response(JSON.stringify({ unhealthyAt: Date.now() }), {
-    headers: {
-      [CT]: JSON_CT,
-      [CC]: `max-age=${Math.floor(CIRCUIT_RESET_MS / 1000)}`,
-    },
-  })
-  if (await cachePut(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl), response))
-    console.log(`Circuit OPEN for ${colo} → ${workerUrl}`)
+// Bounded in-isolate IP-limit state (0 subrequests) keyed per Cache instance so
+// Cloudflare isolates share it across requests while each test's fresh Cache stays isolated.
+const MAX_LOCAL_IP_LIMITS = 512
+const localStates = new WeakMap()
+let fallbackLocalState = null
+
+function getLocalState() {
+  const cacheObj = typeof caches === 'undefined' ? null : caches?.default
+  if (cacheObj && (typeof cacheObj === 'object' || typeof cacheObj === 'function')) {
+    let state = localStates.get(cacheObj)
+    if (!state) {
+      state = { ipLimits: new Map() }
+      localStates.set(cacheObj, state)
+    }
+    return state
+  }
+  if (!fallbackLocalState)
+    fallbackLocalState = { ipLimits: new Map() }
+  return fallbackLocalState
 }
 
-/** Reads the breaker once; `hasEntry` lets a success clear it without another lookup. */
-async function readCircuit(budget, hostname, colo, workerUrl) {
-  const cached = await cacheMatch(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl))
-  if (!cached)
-    return { healthy: true, hasEntry: false } // No cache entry = healthy
-  try {
-    const data = await cached.json()
-    // Circuit resets after CIRCUIT_RESET_MS (handled by Cache-Control, but double-check)
-    return { healthy: Date.now() - data.unhealthyAt >= CIRCUIT_RESET_MS, hasEntry: true }
+function setBounded(map, key, value, maxSize) {
+  if (map.has(key))
+    map.delete(key)
+  else if (map.size >= maxSize)
+    map.delete(map.keys().next().value)
+  map.set(key, value)
+}
+
+function localIpLimitKey(hostname, ip) {
+  return `${cacheHost(hostname)}|${ip}`
+}
+
+function rememberLocalIpLimit(hostname, ip, resetAtMs) {
+  setBounded(getLocalState().ipLimits, localIpLimitKey(hostname, ip), resetAtMs, MAX_LOCAL_IP_LIMITS)
+}
+
+function isLocalIpLimited(hostname, ip) {
+  const { ipLimits } = getLocalState()
+  const key = localIpLimitKey(hostname, ip)
+  const resetAtMs = ipLimits.get(key)
+  if (resetAtMs === undefined)
+    return false
+  if (Date.now() >= resetAtMs) {
+    ipLimits.delete(key)
+    return false
   }
-  catch {
-    return { healthy: true, hasEntry: true } // On error, assume healthy
-  }
+  return true
 }
 
 // On-prem caching helper functions
@@ -1005,12 +972,14 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     if (!isLiveEdgeFill(fill, appId, body?.device_id))
       return null
     const ip = request.headers.get('cf-connecting-ip')
+    if (!ip || isLocalIpLimited(url.hostname, ip))
+      return null
     if (fill.v === 9) {
       if (!isOfferRule(fill.of, fill.n, fill.k))
         return null
       if (isAnswerableUpdatesBody(body, appId, fill)) {
         const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.n })
-        if (!ip || !statHeader || !canSpend(budget, 1, 2))
+        if (!statHeader || !canSpend(budget, 1, 1))
           return null
         if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
           return null
@@ -1019,7 +988,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
       if (!doc.edgeKey || !isAnswerableOfferBody(body, appId, fill))
         return null
       const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.of.ver, k: 'offer', ci: fill.of.chId, cn: fill.of.chName })
-      if (!ip || !statHeader || !canSpend(budget, 2, 2))
+      if (!statHeader || !canSpend(budget, 2, 1))
         return null
       if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
         return null
@@ -1033,7 +1002,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     if (!isStr(fill.r) || !isAnswerableUpdatesBody(body, appId, fill))
       return null
     const statHeader = edgeStatHeader(fill.bl !== undefined ? { e: 'updates', b: rawBody, n: fill.n, a: fill.bl.a } : { e: 'updates', b: rawBody, n: fill.n })
-    if (!ip || !statHeader || !canSpend(budget, 1, doc.kvRead ? 1 : 2))
+    if (!statHeader || !canSpend(budget, 1, 1))
       return null
     if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
       return null
@@ -1131,6 +1100,9 @@ async function storeIpLimit(budget, hostname, ip, resetAtSec) {
   const ttl = Math.min(3600, resetAtSec - Math.floor(Date.now() / 1000))
   if (!ip || !Number.isFinite(ttl) || ttl <= 0)
     return
+  rememberLocalIpLimit(hostname, ip, Date.now() + ttl * 1000)
+  if (!canSpend(budget))
+    return
   await cachePut(budget, getIpLimitCacheKey(hostname, ip), new Response('1', {
     headers: { [CC]: `public, max-age=${ttl}` },
   }))
@@ -1192,16 +1164,23 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
     return null
   const fill = parseEdgeFill(fillHeader, ctx.endpoint)
   // v7 answers live under the device values they were taught for, never at edgeKey.
-  const fillKey = fill?.v === 7
-    ? (ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null)
-    : ctx.edgeKey
+  // They require a 4-subrequest ceiling (app entry, blocked entry, IP limit, worker reserve).
+  let fillKey = ctx.edgeKey
+  if (fill?.v === 7)
+    fillKey = MAX_SUBREQUESTS >= 4 && ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null
   // A KV canary answer may only fill the cohort's own slot, and only it may.
   if (!fill || !fillKey || (fill.kv === true) !== ctx.kvCanary)
     return null
+  // Partial-KV fills (v4) are never read under the 3-subrequest Business budget;
+  // skip storing them while still stripping X-Capgo-Edge-Fill cleanly.
+  if (fill.v === 4 && MAX_SUBREQUESTS < 4)
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
   const matchedExisting = fill.v === 7 ? ctx.blocked?.existingFill : ctx.existingFill
   const metaRedundant = isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint)
   if (fill.v === 9) {
-    if (metaRedundant && !ctx.offerBodyMissed)
+    // v9 offer reads need 4 subrequests (app entry, IP limit, offer body, worker reserve);
+    // skip caching (and single-put offer self-heals) when MAX_SUBREQUESTS < 4.
+    if (MAX_SUBREQUESTS < 4 || (metaRedundant && !ctx.offerBodyMissed))
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
     if (!canSpend(budget, metaRedundant ? 1 : 2))
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
@@ -1252,7 +1231,7 @@ async function handleEdgeHints(budget, response, request, ctx) {
   headers.delete(EDGE_IP_LIMIT_HEADER)
   headers.delete(EDGE_INVALID_HEADER)
 
-  if (ipLimitHeader && canSpend(budget))
+  if (ipLimitHeader)
     await storeIpLimit(budget, ctx.hostname, request.headers.get('cf-connecting-ip'), Number.parseInt(ipLimitHeader, 10))
 
   const invalidResponse = await maybeStoreInvalidHint(budget, response, headers, invalidHeader, ctx)
@@ -1266,30 +1245,45 @@ async function handleEdgeHints(budget, response, request, ctx) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
+function stripEdgeHintHeaders(response) {
+  if (!response.headers.has(EDGE_FILL_HEADER) && !response.headers.has(EDGE_IP_LIMIT_HEADER) && !response.headers.has(EDGE_INVALID_HEADER))
+    return response
+  const headers = new Headers(response.headers)
+  headers.delete(EDGE_FILL_HEADER)
+  headers.delete(EDGE_IP_LIMIT_HEADER)
+  headers.delete(EDGE_INVALID_HEADER)
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url)
     const method = request.method
-    // Cache API entries of hosts that reach the same workers are shared.
+    const forwardedHeaders = new Headers(request.headers)
+    // Plain headers never carry ingress authority; workers use request.cf.colo.
+    forwardedHeaders.delete('x-capgo-serving-ingress')
+    forwardedHeaders.set(SNIPPET_FORWARD_HEADER, '1')
+
+    const isCacheable = isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)
+    if (!isCacheable)
+      return stripEdgeHintHeaders(await fetch(new Request(request, { headers: forwardedHeaders })))
+
+    // Cache API entries of hosts that reach the single EU plugin worker are shared.
     const hostname = cacheHost(url.hostname)
     const budget = createBudget()
 
-    // Buffer POST/PUT body once — reused for app_id parse and regional fallbacks.
+    // Clone before reading so the pass-through Request preserves Cloudflare's
+    // original routing metadata (including SSL-for-SaaS custom hostnames).
     const requestBody = method === 'POST' || method === 'PUT'
-      ? await request.arrayBuffer()
+      ? await request.clone().arrayBuffer()
       : undefined
 
-    // Check the edge cache for cacheable endpoints BEFORE routing to workers
     let appId = null
     let endpoint = null
     let body
     // Regions a stored restricted policy allows (enforcing builds), else null.
     let servingRegions = null
     let storedPolicy = null
-    const forwardedHeaders = new Headers(request.headers)
-    // Plain headers never carry ingress authority; workers use request.cf.colo.
-    forwardedHeaders.delete('x-capgo-serving-ingress')
-    forwardedHeaders.set(SNIPPET_FORWARD_HEADER, '1')
     let edgeKey = null
     // The edge key is the native version's own: only the worker's 400 is learned there.
     let invalidVariant = null
@@ -1299,264 +1293,189 @@ export default {
     let existingKvFill = null
     let existingBlockedFill = null
     let offerBodyMissed = false
-    if (isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)) {
-      endpoint = getEndpointName(url.pathname)
-      body = parseJsonBody(requestBody)
-      appId = extractAppIdFromRequest(request, url, body)
-      invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
-      try {
-        const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
-        edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
-        // v7 answers (auto-update strategy blocks): their own entry per native version.
-        blockedKey = edgeKey && !invalidVariant && endpoint === 'updates' && method === 'POST' && EDGE_ANSWERS_ENABLED && !request.headers.has('Origin') ? blockedEdgeCacheKey(edgeKey, body) : null
-      }
-      catch {
-        // A lone surrogate in a keyed field cannot be encoded: no edge entry.
-        edgeKey = null
-        blockedKey = null
-      }
 
-      if (edgeKey) {
-        // null: the lookup failed, which must not read as nothing learned.
-        const entry = await readEdgeCache(budget, edgeKey)
-        if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
-          storedPolicy = storedServingPolicy(entry.document)
-          servingRegions = storedPolicy?.regions ?? null
-          if (servingRegions) {
-            // Restricted app: deny a deselected or unattested ingress here, and
-            // never answer it from the edge (the worker answers allowed ones).
-            const ingress = trustedIngressRegion(request.cf?.colo)
-            if (!ingress || !servingRegions.includes(ingress))
-              return Response.json({ error: 'serving_region_blocked', message: 'Requests from this region are blocked' }, { status: 403 })
-          }
+    endpoint = getEndpointName(url.pathname)
+    body = parseJsonBody(requestBody)
+    appId = extractAppIdFromRequest(request, url, body)
+    invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
+    try {
+      const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
+      edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
+      // v7 answers (auto-update strategy blocks): their own entry per native version.
+      blockedKey = edgeKey && !invalidVariant && endpoint === 'updates' && method === 'POST' && EDGE_ANSWERS_ENABLED && !request.headers.has('Origin') ? blockedEdgeCacheKey(edgeKey, body) : null
+    }
+    catch {
+      // A lone surrogate in a keyed field cannot be encoded: no edge entry.
+      edgeKey = null
+      blockedKey = null
+    }
+
+    if (edgeKey) {
+      // null: the lookup failed, which must not read as nothing learned.
+      const entry = await readEdgeCache(budget, edgeKey)
+      if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
+        storedPolicy = storedServingPolicy(entry.document)
+        servingRegions = storedPolicy?.regions ?? null
+        if (servingRegions) {
+          // Restricted app: deny a deselected or unattested ingress here, and
+          // never answer it from the edge (the worker answers allowed ones).
+          const ingress = trustedIngressRegion(request.cf?.colo)
+          if (!ingress || !servingRegions.includes(ingress))
+            return Response.json({ error: 'serving_region_blocked', message: 'Requests from this region are blocked' }, { status: 403 })
         }
-        // The KV cohort's answer only for its devices, as the database
-        // answer's share (ks) says: other devices spend no subrequest. Without
-        // a database answer here, the KV cohort reaches the worker (at 100%
-        // KV, PLUGIN_STATE_KV_AUTHORITATIVE shares the answers instead).
-        const answerPath = method === 'POST' && EDGE_ANSWERS_ENABLED && EDGE_ANSWER_PATHS.has(url.pathname)
-        const mainFill = isPlainObject(entry.document) ? entry.document.fill : null
-        const deviceId = Array.isArray(body) ? body[0]?.device_id : body?.device_id
-        const kvRead = answerPath && isPlainObject(mainFill) && isKvCohort(mainFill, appId, deviceId)
-        const kvEntry = kvRead ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey)) : {}
-        const kvDoc = isPlainObject(kvEntry.document) ? kvEntry.document : null
-        existingMainFill = mainFill
-        existingKvFill = kvDoc?.fill ?? null
-        const edgeDoc = isPlainObject(entry.document) || kvDoc
-          ? { fill: entry.document?.fill, kvFill: kvDoc?.fill, kvRead, edgeKey }
-          : null
-        if (entry.response) {
-          console.log(`Edge cache HIT (${entry.kind}) for ${appId}/${endpoint}/${method}`)
-          if (entry.kind === 'onprem' && endpoint === 'stats' && Array.isArray(body))
-            return onPremBatchAnswer(entry.response, body)
-          return entry.response
+      }
+      // The KV cohort's answer only for its devices, as the database
+      // answer's share (ks) says: other devices spend no subrequest. Without
+      // a database answer here, the KV cohort reaches the worker (at 100%
+      // KV, PLUGIN_STATE_KV_AUTHORITATIVE shares the answers instead).
+      const answerPath = method === 'POST' && EDGE_ANSWERS_ENABLED && EDGE_ANSWER_PATHS.has(url.pathname)
+      const mainFill = isPlainObject(entry.document) ? entry.document.fill : null
+      const deviceId = Array.isArray(body) ? body[0]?.device_id : body?.device_id
+      const kvRead = answerPath && isPlainObject(mainFill) && isKvCohort(mainFill, appId, deviceId)
+      // Partial-KV /updates needs 4 subrequests (app entry, KV entry, IP limit, worker reserve)
+      // and /stats answers without reading fill; skip the 2nd lookup on both.
+      const kvReadReserve = endpoint === 'updates' ? 2 : 1
+      const kvEntry = kvRead && endpoint !== 'stats' && canSpend(budget, 1, kvReadReserve)
+        ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey))
+        : {}
+      const kvDoc = isPlainObject(kvEntry.document) ? kvEntry.document : null
+      existingMainFill = mainFill
+      existingKvFill = kvDoc?.fill ?? null
+      const edgeDoc = isPlainObject(entry.document) || kvDoc
+        ? { fill: entry.document?.fill, kvFill: kvDoc?.fill, kvRead, edgeKey }
+        : null
+      if (entry.response) {
+        console.log(`Edge cache HIT (${entry.kind}) for ${appId}/${endpoint}/${method}`)
+        if (entry.kind === 'onprem' && endpoint === 'stats' && Array.isArray(body))
+          return onPremBatchAnswer(entry.response, body)
+        return entry.response
+      }
+      // A restricted app is only answered by the worker (its document holds no fill).
+      if (edgeDoc && (method === 'POST' || (method === 'PUT' && endpoint === 'channel_self')) && !servingRegions) {
+        const rawBody = new TextDecoder().decode(requestBody)
+        const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
+        offerBodyMissed = edgeDoc.offerBodyMissed === true
+        if (answer)
+          return answer
+        // Off the channel's bundle: the worker may have taught this native
+        // version's block. Leaves the worker fetch and the fill store.
+        if (blockedKey && answerPath && !kvRead && isBlockedLookup(request, appId, mainFill, body) && canSpend(budget, 1, 2)) {
+          const blockedEntry = await readEdgeCache(budget, blockedKey)
+          const blockedFill = isPlainObject(blockedEntry.document) ? blockedEntry.document.fill : null
+          existingBlockedFill = blockedFill
+          const blockedAnswer = isPlainObject(blockedFill) && blockedFill.bl !== undefined
+            ? await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, { fill: blockedFill })
+            : null
+          if (blockedAnswer)
+            return blockedAnswer
         }
-        // A restricted app is only answered by the worker (its document holds no fill).
-        if (edgeDoc && (method === 'POST' || (method === 'PUT' && endpoint === 'channel_self')) && !servingRegions) {
-          const rawBody = new TextDecoder().decode(requestBody)
-          const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
-          offerBodyMissed = edgeDoc.offerBodyMissed === true
-          if (answer)
-            return answer
-          // Off the channel's bundle: the worker may have taught this native
-          // version's block. Leaves the worker fetch and the fill store.
-          if (blockedKey && answerPath && !kvRead && isBlockedLookup(request, appId, mainFill, body) && canSpend(budget, 1, 2)) {
-            const blockedEntry = await readEdgeCache(budget, blockedKey)
-            const blockedFill = isPlainObject(blockedEntry.document) ? blockedEntry.document.fill : null
-            existingBlockedFill = blockedFill
-            const blockedAnswer = isPlainObject(blockedFill) && blockedFill.bl !== undefined
-              ? await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, { fill: blockedFill })
-              : null
-            if (blockedAnswer)
-              return blockedAnswer
-          }
-        }
-        // Nothing learned for this app here yet: answer /stats anyway, except
-        // the share left to the worker to learn from.
-        else if (entry.miss && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
-          const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, new TextDecoder().decode(requestBody), {})
-          if (answer)
-            return answer
-        }
+      }
+      // Nothing learned for this app here yet: answer /stats anyway, except
+      // the share left to the worker to learn from.
+      else if (entry.miss && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
+        const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, new TextDecoder().decode(requestBody), {})
+        if (answer)
+          return answer
       }
     }
 
-    const colo = request.cf?.colo
-    const code = REGION_TO_CODE[trustedIngressRegion(colo)] ?? fallbackRoutingCode(request.cf)
-    const pathWithQuery = url.pathname + url.search
+    // All plugin hostnames route to the single EU-placed Worker (capgo_plugin-eu-prod).
+    // One pass-through fetch leaves slot #3 guaranteed for IP-limit, policy, or fill writes.
+    budget.used++
+    const abortController = new AbortController()
+    const timeoutId = setTimeout(() => abortController.abort(), TIMEOUT_MS)
+    try {
+      const response = await fetch(new Request(request, {
+        headers: forwardedHeaders,
+        redirect: 'manual',
+        signal: abortController.signal,
+      }))
 
-    const allCodes = Object.values(REGION_TO_CODE)
-    const zoneCodes = (FALLBACK_CODES[code] || 'euna').match(/../g)
-    const ownCode = allCodes.find(c => `plugin.${c}.capgo.app` === url.hostname)
-    const preferredCodes = ownCode ? [ownCode, ...zoneCodes.filter(c => c !== ownCode)].slice(0, 3) : zoneCodes
-    const targetCodes = (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) && servingRegions
-      ? [...new Set([...preferredCodes, ...allCodes])].filter(c => servingRegions.some(r => REGION_TO_CODE[r] === c)).slice(0, 3)
-      : preferredCodes
-    const fallbackUrls = targetCodes.map(workerUrlFor)
-    // Set once a worker is skipped or fails; an on-prem answer seen after that is served but not cached.
-    let fallbackFailure = false
-    // Budget order: a fetch for every worker left, then the /updates IP limit
-    // write (it keeps edge answers away from a limited IP), then the breaker.
-    const hintReserve = endpoint === 'updates' ? 1 : 0
-    // Its unfiltered original-origin fallback is forbidden too.
-    const fallbackReserve = servingRegions ? 0 : 1
-
-    for (let index = 0; index < fallbackUrls.length; index++) {
-      const workerUrl = fallbackUrls[index]
-      const fetchesLeft = fallbackUrls.length - index
-      const circuit = canSpend(budget, 1, fetchesLeft + (index > 0 ? hintReserve : 0) + fallbackReserve)
-        ? await readCircuit(budget, hostname, colo, workerUrl)
-        : { healthy: true, hasEntry: false }
-      // Skip unhealthy workers (circuit is open)
-      if (!circuit.healthy) {
-        fallbackFailure = true
-        console.log(`Skipping ${workerUrl} (circuit open for ${colo})`)
-        continue
+      if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
+        if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
+          return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
+        // Learn a restricted app's policy once per entry, so this data center
+        // denies its deselected devices without a worker request.
+        const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
+        const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
+        const policyReserve = response.headers.has(EDGE_IP_LIMIT_HEADER) ? 1 : 0
+        if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
+          && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, policyReserve))
+          await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
       }
-      if (!canSpend(budget, 1, fallbackReserve))
-        break
 
-      let timeoutId
-      const abortController = new AbortController()
-      try {
-        timeoutId = setTimeout(() => abortController.abort(), TIMEOUT_MS)
+      if (response.status >= 500)
+        return stripEdgeHintHeaders(response)
 
-        budget.used++
-        const response = await fetch(`${workerUrl}${pathWithQuery}`, {
-          method: request.method,
-          headers: forwardedHeaders,
-          redirect: 'manual',
-          body: requestBody ? requestBody.slice(0) : undefined,
-          signal: abortController.signal,
+      // A KV canary response must not seed any cache shared with DB/control
+      // devices. Keep rate-limit hints, but never learn its app-wide answers.
+      // X-Plugin-State-Shared: KV is authoritative (every device reads it).
+      const kvCanary = !!response.headers.get('X-Plugin-State')?.startsWith('kv') && response.headers.get('X-Plugin-State-Shared') !== '1'
+      // A restricted answer never seeds an app-wide edge answer.
+      const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER) && !kvCanary
+
+      // Check if this is an on-prem or plan-upgrade response that should be cached.
+      // Only 429 responses and HTTP 200 /stats responses (legacy { isOnprem: true } or
+      // batch on_premise_app) can trigger rate-limit caching. Skipping clone().json()
+      // on HTTP 200 /updates and /channel_self avoids buffering and parsing multi-MB
+      // manifest responses inside the 5 ms CPU / 2 MB RAM Snippet limit.
+      if (appId && endpoint) {
+        if (response.status === 429 || (endpoint === 'stats' && response.status === 200)) {
+          try {
+            const responseBody = await response.clone().json()
+
+            if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
+              if (edgeKey && canCacheWorkerAnswer)
+                await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
+              return stripEdgeHintHeaders(buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers))
+            }
+
+            // Batch /stats of an on-prem app: stored as the single event 429.
+            if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && edgeKey && canCacheWorkerAnswer) {
+              const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
+              const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
+              await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
+              return stripEdgeHintHeaders(new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers }))
+            }
+
+            if (isPlanUpgradeResponse(response.status, responseBody)) {
+              if (edgeKey && canCacheWorkerAnswer)
+                await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
+              return stripEdgeHintHeaders(buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers))
+            }
+          }
+          catch (error) {
+            if (!(error instanceof SyntaxError) && error?.name !== 'SyntaxError')
+              throw error
+            // Response is not JSON or parsing failed - skip on-prem cache check and return original response
+          }
+        }
+        return await handleEdgeHints(budget, response, request, {
+          hostname,
+          edgeKey,
+          appId,
+          endpoint,
+          canCache: !response.headers.has(SERVING_REGIONS_HEADER),
+          kvCanary,
+          invalidKey: invalidVariant !== null,
+          blocked: blockedKey ? { key: blockedKey, body, existingFill: existingBlockedFill } : null,
+          existingFill: kvCanary ? existingKvFill : existingMainFill,
+          offerBodyMissed,
         })
-
-        clearTimeout(timeoutId)
-
-        if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
-          // The worker could not read its policy store: an outage of that one
-          // store, not of this worker. Answer it without opening the circuit.
-          if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
-            return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
-          // Learn a restricted app's policy once per entry, so this data center
-          // denies its deselected devices without a worker request.
-          const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
-          const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
-          if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
-            && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, hintReserve))
-            await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
-        }
-
-        // Check for server errors (5xx) - infrastructure problem
-        if (response.status >= 500) {
-          fallbackFailure = true
-          console.log(`${workerUrl} returned ${response.status}, marking unhealthy`)
-          if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
-            await markUnhealthy(budget, hostname, colo, workerUrl)
-          continue // try fallback
-        }
-
-        // Success (2xx, 3xx, 4xx) - worker is healthy
-        if (circuit.hasEntry && canSpend(budget, 1, hintReserve + fallbackReserve))
-          await cacheDelete(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl))
-        console.log(`Request served by ${workerUrl}`)
-        // A KV canary response must not seed any cache shared with DB/control
-        // devices. Keep rate-limit hints, but never learn its app-wide answers.
-        // X-Plugin-State-Shared: KV is authoritative (every device reads it).
-        const kvCanary = !!response.headers.get('X-Plugin-State')?.startsWith('kv') && response.headers.get('X-Plugin-State-Shared') !== '1'
-        // A restricted answer never seeds an app-wide edge answer.
-        const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER) && !kvCanary
-
-        // Check if this is an on-prem or plan-upgrade response that should be cached.
-        // Only 429 responses and HTTP 200 /stats responses (legacy { isOnprem: true } or
-        // batch on_premise_app) can trigger rate-limit caching. Skipping clone().json()
-        // on HTTP 200 /updates and /channel_self avoids buffering and parsing multi-MB
-        // manifest responses inside the 5 ms CPU / 2 MB RAM Snippet limit.
-        if (appId && endpoint) {
-          if (response.status === 429 || (endpoint === 'stats' && response.status === 200)) {
-            try {
-              const responseBody = await response.clone().json()
-
-              // Return on the first on-prem answer. Confirming with another worker costs
-              // extra subrequests and blows the Enterprise snippet limit (5), which turns
-              // every on-prem request into a 1101. Stale on-prem entries from replica lag
-              // are purged by tag on app/version create. During a partial outage the answer is
-              // served but not cached.
-              if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
-                console.log(`On-prem detected by ${workerUrl} for ${appId}${fallbackFailure ? ' (after fallback failure, not caching)' : ''}`)
-                if (!fallbackFailure && edgeKey && canCacheWorkerAnswer)
-                  await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-                return buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers)
-              }
-
-              // Batch /stats of an on-prem app: stored as the single event 429.
-              if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && !fallbackFailure && edgeKey && canCacheWorkerAnswer) {
-                const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
-                const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
-                await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
-                return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
-              }
-
-              if (isPlanUpgradeResponse(response.status, responseBody)) {
-                if (edgeKey && canCacheWorkerAnswer)
-                  await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-                return buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers)
-              }
-            }
-            catch {
-              // Response is not JSON or parsing failed - skip on-prem cache check and return original response
-            }
-          }
-          return await handleEdgeHints(budget, response, request, {
-            hostname,
-            edgeKey,
-            appId,
-            endpoint,
-            canCache: !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER),
-            kvCanary,
-            invalidKey: invalidVariant !== null,
-            blocked: blockedKey ? { key: blockedKey, body, existingFill: existingBlockedFill } : null,
-            existingFill: kvCanary ? existingKvFill : existingMainFill,
-            offerBodyMissed,
-          })
-        }
-
-        return response
       }
-      catch (error) {
-        abortController.abort()
-        clearTimeout(timeoutId)
-        // Network failure or timeout - mark unhealthy
-        fallbackFailure = true
-        console.log(`${workerUrl} failed: ${error.message}, marking unhealthy`)
-        if (canSpend(budget, 1, fetchesLeft - 1 + hintReserve + fallbackReserve))
-          await markUnhealthy(budget, hostname, colo, workerUrl)
-        // continue to next fallback
-      }
-      finally {
-        clearTimeout(timeoutId)
-      }
+
+      return stripEdgeHintHeaders(response)
     }
-
-    if (servingRegions || !canSpend(budget, 1, 0)) {
-      console.log('Subrequest budget exhausted, no worker answered')
+    catch (error) {
+      abortController.abort()
+      console.log(`Upstream request failed: ${error?.message ?? error}`)
       return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
         status: 503,
         headers: { [CT]: JSON_CT, [RA]: '30' },
       })
     }
-
-    console.log('All workers failed, falling back to original request')
-
-    // All workers failed or are unhealthy - try the original request as last resort.
-    // Body was consumed into requestBody — rebuild Request when needed.
-    // With the forward header: a regional worker host must not run this snippet again.
-    if (requestBody) {
-      return fetch(new Request(request.url, {
-        method: request.method,
-        headers: forwardedHeaders,
-        body: requestBody.slice(0),
-      }))
+    finally {
+      clearTimeout(timeoutId)
     }
-    return fetch(new Request(request, { headers: forwardedHeaders }))
   },
 }
