@@ -545,21 +545,28 @@ BEGIN
       CONTINUE;
     END IF;
 
-    SELECT
-      GREATEST(
-        CASE
-          WHEN c.reltuples >= 0 THEN c.reltuples::bigint
-          ELSE 0::bigint
-        END,
-        COALESCE(s.n_live_tup, 0)::bigint
-      ),
-      pg_catalog.pg_relation_size(c.oid)
-    INTO v_rows, v_bytes
-    FROM pg_catalog.pg_class AS c
-    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-    LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
-    WHERE n.nspname = 'public'
-      AND c.relname = v_item.table_name;
+    BEGIN
+      SELECT
+        GREATEST(
+          CASE
+            WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+            ELSE 0::bigint
+          END,
+          COALESCE(s.n_live_tup, 0)::bigint
+        ),
+        pg_catalog.pg_relation_size(c.oid)
+      INTO v_rows, v_bytes
+      FROM pg_catalog.pg_class AS c
+      JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
+      WHERE n.nspname = 'public'
+        AND c.relname = v_item.table_name;
+    EXCEPTION
+      WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
+        RAISE NOTICE 'Skipping inline size check and build of %.% (%): build concurrently via scripts/ops/overage_and_deleted_apps_concurrent_indexes.sql',
+          v_item.table_name, v_item.index_name, SQLERRM;
+        CONTINUE;
+    END;
 
     IF COALESCE(v_rows, 0) > v_item.max_inline_rows
        OR COALESCE(v_bytes, 0) >= v_item.max_inline_bytes THEN
