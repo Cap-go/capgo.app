@@ -4,7 +4,6 @@ import {
   assertNativeBuildConcurrencyAvailable,
   buildNativeBuildConcurrencyErrorMessage,
   getPlansUpgradeUrl,
-  INACTIVE_SIMULATOR_STATUSES,
   NON_ACTIVE_NATIVE_BUILD_STATUSES,
   occupiedBuilderSlotsSql,
   reserveNativeBuildSlot,
@@ -205,12 +204,12 @@ describe('native build concurrency limits', () => {
     expect(occupiedBuilderSlotsSql()).toContain('public.simulator_sessions')
   })
 
-  it('emits static status NOT IN predicates matching the partial slot indexes for both tables', () => {
+  it('emits static status predicates matching the partial slot indexes for both tables', () => {
     const sqlWithoutExclude = occupiedBuilderSlotsSql()
     const sqlWithExclude = occupiedBuilderSlotsSql(input.buildRequestId)
 
     const expectedBuildPredicate = `status NOT IN (${NON_ACTIVE_NATIVE_BUILD_STATUSES.map(s => `'${s}'`).join(', ')})`
-    const expectedSimPredicate = `status NOT IN (${INACTIVE_SIMULATOR_STATUSES.map(s => `'${s}'`).join(', ')})`
+    const expectedSimPredicate = `status IN (${ACTIVE_SIMULATOR_STATUSES.map(s => `'${s}'`).join(', ')})`
 
     expect(sqlWithoutExclude).toContain(`owner_org = $1 AND ${expectedBuildPredicate}`)
     expect(sqlWithoutExclude).not.toContain('id <> $2::uuid')
@@ -221,11 +220,8 @@ describe('native build concurrency limits', () => {
 
     expect(sqlWithoutExclude).toContain(`owner_org = $1 AND ${expectedSimPredicate}`)
     expect(sqlWithExclude).toContain(`owner_org = $1 AND ${expectedSimPredicate}`)
-
-    // Simulator active + inactive statuses partition the check constraint without overlap.
-    const allSimulatorStatuses = [...ACTIVE_SIMULATOR_STATUSES, ...INACTIVE_SIMULATOR_STATUSES]
-    expect(new Set(allSimulatorStatuses).size).toBe(allSimulatorStatuses.length)
-    expect(allSimulatorStatuses.toSorted()).toEqual(['errored', 'in-progress', 'new', 'queued', 'starting', 'stopped'])
+    expect(sqlWithoutExclude).not.toContain(`status NOT IN ('stopped', 'errored')`)
+    expect(sqlWithExclude).not.toContain(`status NOT IN ('stopped', 'errored')`)
   })
 
   it('reserves a simulator slot when one slot is still free', async () => {
@@ -313,7 +309,7 @@ function mockPgClient(options: {
         expect(query).toContain('max_duration_minutes')
         expect(query).toContain('public.build_requests')
         expect(query).toContain(`status NOT IN ('pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled')`)
-        expect(query).toContain(`status NOT IN ('stopped', 'errored')`)
+        expect(query).toContain(`status IN ('new', 'queued', 'starting', 'in-progress')`)
         if (mode === 'assert') {
           expect(params).toEqual(['91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57'])
         }

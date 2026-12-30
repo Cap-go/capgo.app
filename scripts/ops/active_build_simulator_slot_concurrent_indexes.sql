@@ -63,7 +63,9 @@ FROM (
             'CREATE INDEX CONCURRENTLY IF NOT EXISTS '
             || 'idx_simulator_sessions_owner_org_active_slot '
             || 'ON public.simulator_sessions USING btree (owner_org, id) '
-            || 'WHERE (status NOT IN (''stopped'', ''errored''));'
+            || 'INCLUDE (started_at, created_at, max_duration_minutes) '
+            || 'WHERE (status IN ('
+            || '''new'', ''queued'', ''starting'', ''in-progress''));'
         )
 ) AS items (ord, index_name, sql_stmt)
 WHERE

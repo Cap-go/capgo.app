@@ -6,13 +6,15 @@
 --
 -- On small/local/CI databases (<= 50,000 rows AND < 4 MiB), these indexes build
 -- inline under a 500ms lock_timeout (always restored). On larger or locked
--- tables, the migration emits a NOTICE and skips so deploys never stall writes.
+-- tables, or if an INVALID index with the target name already exists, the
+-- migration emits a NOTICE and skips without taking an AccessExclusiveLock so
+-- deploys never stall writes.
 
 DO $$
 DECLARE
   v_prev_lock_timeout text;
   v_item record;
-  v_valid boolean;
+  v_indisvalid boolean;
   v_rows bigint;
   v_bytes bigint;
 BEGIN
@@ -36,43 +38,28 @@ BEGIN
             'idx_simulator_sessions_owner_org_active_slot',
             'CREATE INDEX IF NOT EXISTS idx_simulator_sessions_owner_org_active_slot '
             || 'ON public.simulator_sessions USING btree (owner_org, id) '
-            || 'WHERE (status NOT IN (''stopped'', ''errored''))'
+            || 'INCLUDE (started_at, created_at, max_duration_minutes) '
+            || 'WHERE (status IN (''new'', ''queued'', ''starting'', ''in-progress''))'
           )
       ) AS t (table_name, index_name, create_sql)
     LOOP
-      SELECT EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_class AS idx
-        INNER JOIN pg_catalog.pg_namespace AS ns ON idx.relnamespace = ns.oid
-        INNER JOIN pg_catalog.pg_index AS i ON idx.oid = i.indexrelid
-        WHERE ns.nspname = 'public'
-          AND idx.relname = v_item.index_name
-          AND i.indisvalid
-      ) INTO v_valid;
+      -- Never drop an existing index (valid or invalid) inline: DROP INDEX
+      -- acquires AccessExclusiveLock on the table until transaction commit.
+      SELECT i.indisvalid
+      INTO v_indisvalid
+      FROM pg_catalog.pg_class AS idx
+      INNER JOIN pg_catalog.pg_namespace AS ns ON idx.relnamespace = ns.oid
+      INNER JOIN pg_catalog.pg_index AS i ON idx.oid = i.indexrelid
+      WHERE ns.nspname = 'public'
+        AND idx.relname = v_item.index_name;
 
-      IF v_valid THEN
+      IF FOUND THEN
+        IF NOT v_indisvalid THEN
+          RAISE NOTICE
+            'Skipping inline build of %.% because an INVALID index already exists. Drop and rebuild concurrently via scripts/ops/active_build_simulator_slot_concurrent_indexes.sql',
+            v_item.table_name, v_item.index_name;
+        END IF;
         CONTINUE;
-      END IF;
-
-      -- Clean up any INVALID leftover from an interrupted concurrent build.
-      IF EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_class AS idx
-        INNER JOIN pg_catalog.pg_namespace AS ns ON idx.relnamespace = ns.oid
-        INNER JOIN pg_catalog.pg_index AS i ON idx.oid = i.indexrelid
-        WHERE ns.nspname = 'public'
-          AND idx.relname = v_item.index_name
-          AND NOT i.indisvalid
-      ) THEN
-        BEGIN
-          EXECUTE pg_catalog.format('DROP INDEX public.%I', v_item.index_name);
-        EXCEPTION
-          WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
-            RAISE NOTICE
-              'Skipping inline drop of invalid index %.% (%). Handle via scripts/ops/active_build_simulator_slot_concurrent_indexes.sql',
-              v_item.table_name, v_item.index_name, SQLSTATE;
-            CONTINUE;
-        END;
       END IF;
 
       v_rows := NULL;

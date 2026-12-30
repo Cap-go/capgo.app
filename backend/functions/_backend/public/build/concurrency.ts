@@ -19,7 +19,6 @@ import { recordStoppedSimulatorDevices, SIMULATOR_MAX_MINUTES, SIMULATOR_TRIAL_M
 export const NATIVE_BUILD_TERMINAL_STATUSES = ['succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'] as const
 export const NATIVE_BUILD_CONCURRENCY_ERROR = 'native_build_concurrency_limit_exceeded'
 export const NON_ACTIVE_NATIVE_BUILD_STATUSES = ['pending', ...NATIVE_BUILD_TERMINAL_STATUSES] as const
-export const INACTIVE_SIMULATOR_STATUSES = ['stopped', 'errored'] as const
 
 interface ReserveNativeBuildSlotInput {
   buildRequestId: string
@@ -167,9 +166,11 @@ async function readPlanConcurrencyLimit(client: PgQueryClient, orgId: string): P
 export const ACTIVE_SIMULATOR_STATUSES = ['new', 'queued', 'starting', 'in-progress'] as const
 
 // One number for the plan limit: a native build and a running simulator each take a builder slot.
-// Both subqueries use static status NOT IN (...) predicates matching
-// idx_build_requests_owner_org_active_slot and idx_simulator_sessions_owner_org_active_slot so
-// both custom and generic Postgres plans hit the tiny partial indexes instead of scanning history.
+// build_requests uses a static status NOT IN (...) predicate matching
+// idx_build_requests_owner_org_active_slot; simulator_sessions keeps the positive
+// status IN (...) predicate so both the existing simulator_sessions_owner_active_idx
+// (during rollout before the concurrent ops script runs) and the covering
+// idx_simulator_sessions_owner_org_active_slot serve custom and generic Postgres plans.
 export function occupiedBuilderSlotsSql(excludeBuildRequestId?: string): string {
   const buildWhere = excludeBuildRequestId
     ? `owner_org = $1 AND id <> $2::uuid AND status NOT IN ('pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled')`
@@ -177,7 +178,7 @@ export function occupiedBuilderSlotsSql(excludeBuildRequestId?: string): string 
   return `
     SELECT (
       (SELECT COUNT(*) FROM public.build_requests WHERE ${buildWhere})
-      + (SELECT COUNT(*) FROM public.simulator_sessions WHERE owner_org = $1 AND status NOT IN ('stopped', 'errored') AND COALESCE(started_at, created_at) > now() - make_interval(mins => max_duration_minutes))
+      + (SELECT COUNT(*) FROM public.simulator_sessions WHERE owner_org = $1 AND status IN ('new', 'queued', 'starting', 'in-progress') AND COALESCE(started_at, created_at) > now() - make_interval(mins => max_duration_minutes))
     )::text AS active_count
   `
 }
@@ -216,7 +217,8 @@ export async function expireSimulatorSessions(c: Context, orgId: string): Promis
 }
 
 async function countActiveNativeBuilds(client: PgQueryClient, orgId: string, excludeBuildRequestId?: string): Promise<number> {
-  // Bounded by idx_build_requests_owner_org_active_slot and idx_simulator_sessions_owner_org_active_slot.
+  // Bounded by idx_build_requests_owner_org_active_slot and
+  // idx_simulator_sessions_owner_org_active_slot (or simulator_sessions_owner_active_idx during rollout).
   const activeBuildsResult = await client.query<{ active_count: string }>(
     occupiedBuilderSlotsSql(excludeBuildRequestId),
     excludeBuildRequestId
