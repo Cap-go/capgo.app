@@ -99,6 +99,13 @@ export type PermissionCheckStatus = 'allowed' | 'denied' | 'error'
 export const MAX_PERMISSION_CHECKS_PER_RPC = 200
 
 /**
+ * Maximum number of chunked rbac_check_permissions RPCs kept in flight at once.
+ * Matches the browser per-origin connection budget without flooding the API on
+ * large accounts with hundreds or thousands of apps/channels.
+ */
+export const MAX_CONCURRENT_PERMISSION_RPCS = 6
+
+/**
  * How long a resolved permission stays cached. Org switches, role changes and
  * sign-out clear the cache explicitly (invalidatePermissionCache); the TTL only
  * bounds staleness for changes made outside this tab.
@@ -218,38 +225,63 @@ async function runPermissionChecks(checks: PendingCheck[]): Promise<Array<boolea
   }
 }
 
+type PendingEntry = [string, PendingCheck]
+
+async function flushPermissionChunk(chunk: PendingEntry[]) {
+  try {
+    const results = await runPermissionChecks(chunk.map(([, pending]) => pending))
+    chunk.forEach(([key, pending], idx) => {
+      const allowed = results[idx]
+      // Errors stay unresolved as null and are not cached so callers can distinguish
+      // transient failures from confirmed denials and retry later.
+      if (allowed === null) {
+        if (permissionCache.get(key)?.promise === pending.promise)
+          permissionCache.delete(key)
+        pending.resolve(null)
+        return
+      }
+      pending.resolve(allowed === true)
+    })
+  }
+  catch (err) {
+    console.error('[checkPermissions] unexpected error:', err)
+    // Errors stay unresolved as null and are not cached.
+    for (const [key, pending] of chunk) {
+      if (permissionCache.get(key)?.promise === pending.promise)
+        permissionCache.delete(key)
+      pending.resolve(null)
+    }
+  }
+}
+
 async function flushPendingChecks() {
   flushScheduled = false
   const batch = [...pendingChecks.entries()]
   pendingChecks = new Map()
 
-  for (let start = 0; start < batch.length; start += MAX_PERMISSION_CHECKS_PER_RPC) {
-    const chunk = batch.slice(start, start + MAX_PERMISSION_CHECKS_PER_RPC)
-    try {
-      const results = await runPermissionChecks(chunk.map(([, pending]) => pending))
-      chunk.forEach(([key, pending], idx) => {
-        const allowed = results[idx]
-        // Errors stay unresolved as null and are not cached so callers can distinguish
-        // transient failures from confirmed denials and retry later.
-        if (allowed === null) {
-          if (permissionCache.get(key)?.promise === pending.promise)
-            permissionCache.delete(key)
-          pending.resolve(null)
-          return
-        }
-        pending.resolve(allowed === true)
-      })
-    }
-    catch (err) {
-      console.error('[checkPermissions] unexpected error:', err)
-      // Errors stay unresolved as null and are not cached.
-      for (const [key, pending] of chunk) {
-        if (permissionCache.get(key)?.promise === pending.promise)
-          permissionCache.delete(key)
-        pending.resolve(null)
-      }
-    }
+  if (batch.length === 0)
+    return
+
+  const chunks: PendingEntry[][] = []
+  for (let start = 0; start < batch.length; start += MAX_PERMISSION_CHECKS_PER_RPC)
+    chunks.push(batch.slice(start, start + MAX_PERMISSION_CHECKS_PER_RPC))
+
+  if (chunks.length === 1) {
+    await flushPermissionChunk(chunks[0])
+    return
   }
+
+  let nextChunkIndex = 0
+  const workerCount = Math.min(MAX_CONCURRENT_PERMISSION_RPCS, chunks.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextChunkIndex < chunks.length) {
+      const chunkIndex = nextChunkIndex
+      nextChunkIndex += 1
+      await flushPermissionChunk(chunks[chunkIndex])
+    }
+  })
+
+  await Promise.all(workers)
 }
 
 /**
