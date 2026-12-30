@@ -3,7 +3,7 @@
 -- chosen by the query planner for their target queries.
 BEGIN;
 
-SELECT plan(14);
+SELECT plan(17);
 
 -- 1. All five new composite indexes exist, are valid, and match expected definitions.
 SELECT ok(
@@ -149,7 +149,7 @@ SELECT
   true,
   ARRAY['channels'],
   'a1350000-0000-4000-8000-000000000001'::uuid
-FROM pg_catalog.generate_series(1, 20) AS g;
+FROM pg_catalog.generate_series(1, 21) AS g;
 
 INSERT INTO public.webhook_deliveries (
   webhook_id, org_id, event_type, status, request_payload, attempt_count, max_attempts, created_at
@@ -162,8 +162,32 @@ SELECT
   '{"event":"channels.update"}'::jsonb,
   1,
   5,
-  now() - (g * interval '10 seconds')
+  now() - (g * interval '1 minute')
 FROM pg_catalog.generate_series(1, 20000) AS g;
+
+-- Busy webhook (>1,000 deliveries in 24h, 10% failed spread evenly across time)
+-- to guard get_webhook_delivery_stats_24h against status-ordered sampling skew.
+-- Insert in status order so an unordered LIMIT 1000 would deterministically
+-- over-count failures even inside a single transaction without VACUUM.
+INSERT INTO public.webhook_deliveries (
+  webhook_id, org_id, event_type, status, request_payload, attempt_count, max_attempts, created_at
+)
+SELECT
+  'c1350000-0000-4000-8000-000000000021'::uuid,
+  'b1350000-0000-4000-8000-000000000001'::uuid,
+  'channels.update',
+  s.status,
+  '{"event":"channels.update"}'::jsonb,
+  1,
+  5,
+  s.created_at
+FROM (
+  SELECT
+    CASE WHEN g % 10 = 0 THEN 'failed' ELSE 'success' END AS status,
+    now() - (g * interval '1 minute') AS created_at
+  FROM pg_catalog.generate_series(1, 1200) AS g
+) AS s
+ORDER BY s.status ASC, s.created_at DESC;
 
 INSERT INTO public.apps (app_id, owner_org, name, icon_url)
 SELECT
@@ -282,6 +306,61 @@ SELECT ok(
       AND status = 'failed'
   $q$) LIKE '%idx_webhook_deliveries_webhook_status_created_at%',
   'count_webhook_deliveries_by_status chooses idx_webhook_deliveries_webhook_status_created_at'
+);
+
+SELECT ok(
+  pg_temp.plan_text($q$
+    SELECT
+      count(*) FILTER (WHERE status = 'success')::int AS success,
+      count(*) FILTER (WHERE status = 'failed')::int AS failed,
+      count(*) FILTER (WHERE status = 'pending')::int AS pending
+    FROM (
+      SELECT status
+      FROM public.webhook_deliveries
+      WHERE webhook_id = 'c1350000-0000-4000-8000-000000000021'::uuid
+        AND created_at >= now() - interval '24 hours'
+      ORDER BY created_at DESC
+      LIMIT 1000
+    ) recent
+  $q$) LIKE '%idx_webhook_deliveries_webhook_created_at%',
+  'get_webhook_delivery_stats_24h chooses idx_webhook_deliveries_webhook_created_at'
+);
+
+SELECT ok(
+  pg_temp.plan_text($q$
+    SELECT
+      count(*) FILTER (WHERE status = 'success')::int AS success,
+      count(*) FILTER (WHERE status = 'failed')::int AS failed,
+      count(*) FILTER (WHERE status = 'pending')::int AS pending
+    FROM (
+      SELECT status
+      FROM public.webhook_deliveries
+      WHERE webhook_id = 'c1350000-0000-4000-8000-000000000021'::uuid
+        AND created_at >= now() - interval '24 hours'
+      ORDER BY created_at DESC
+      LIMIT 1000
+    ) recent
+  $q$) NOT LIKE '%idx_webhook_deliveries_webhook_status_created_at%',
+  'get_webhook_delivery_stats_24h does not scan idx_webhook_deliveries_webhook_status_created_at'
+);
+
+SELECT results_eq(
+  $q$
+    SELECT
+      count(*) FILTER (WHERE status = 'success')::int AS success,
+      count(*) FILTER (WHERE status = 'failed')::int AS failed,
+      count(*) FILTER (WHERE status = 'pending')::int AS pending
+    FROM (
+      SELECT status
+      FROM public.webhook_deliveries
+      WHERE webhook_id = 'c1350000-0000-4000-8000-000000000021'::uuid
+        AND created_at >= now() - interval '24 hours'
+      ORDER BY created_at DESC
+      LIMIT 1000
+    ) recent
+  $q$,
+  $$VALUES (900::int, 100::int, 0::int)$$,
+  'get_webhook_delivery_stats_24h samples the newest 1000 deliveries without status skew'
 );
 
 SELECT ok(
