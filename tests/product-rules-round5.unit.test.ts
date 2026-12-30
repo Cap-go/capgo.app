@@ -108,7 +108,10 @@ function mountWithI18n(component: any, props: Record<string, unknown> = {}, stub
   const i18n = createI18n({
     legacy: false,
     locale: 'en',
-    messages: { en: messages },
+    messages: {
+      en: messages,
+      fr: { ...messages, 'role-app-admin': 'Zulu', group: 'Z', user: 'A' },
+    },
   })
   const app = createApp(component, props)
   app.use(createPinia())
@@ -760,7 +763,6 @@ describe('AccessTable sorting & error handling', () => {
     expect(ids()).toEqual([1, 2, 3, 4])
     expect(translated.filter(key => key === 'role-app-admin')).toHaveLength(1)
 
-    i18n.global.setLocaleMessage('fr', { ...messages, 'role-app-admin': 'Zulu', group: 'Z', user: 'A' })
     i18n.global.locale.value = 'fr'
     await nextTick()
     expect(ids()).toEqual([3, 4, 1, 2])
