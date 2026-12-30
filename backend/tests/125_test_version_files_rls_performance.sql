@@ -194,7 +194,7 @@ SELECT is(
   'expired API key (apikeys.expires_at in the past) reads zero version_files rows'
 );
 
--- 13-15. Unfiltered / multi-row reads for an app-scoped API key return only its bound app rows.
+-- 14-16. Unfiltered / multi-row reads for an app-scoped API key return only its bound app rows.
 SELECT set_config('request.headers', '{"capgkey":"vf-rls-app-key"}', true);
 
 SELECT is(
@@ -219,7 +219,7 @@ SELECT is(
 
 RESET ROLE;
 
--- 16-17. MFA enforcement via restrictive "Prevent non 2FA access" policy on version_files (aal1 blocked, aal2 allowed).
+-- 17-18. MFA enforcement via restrictive "Prevent non 2FA access" policy on version_files (aal1 blocked, aal2 allowed).
 SELECT tests.mark_email_otp_verified('test_user');
 
 INSERT INTO auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at)
