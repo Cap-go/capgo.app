@@ -353,7 +353,7 @@ describe('presignImageUrl and cached storage allowed origins', () => {
 
   it('memoizes allowed origins across repeated calls, protects against caller mutation, and refreshes when env changes', async () => {
     const envA = {
-      SUPABASE_URL: 'https://a.supabase.co/rest/v1',
+      SUPABASE_URL: 'https://a.supabase.co/storage/v1',
       SUPABASE_REPLICATE_URL: 'https://replica-a.supabase.co',
     }
     const envB = {
