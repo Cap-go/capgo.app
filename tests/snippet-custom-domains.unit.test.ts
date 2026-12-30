@@ -306,6 +306,15 @@ describe('stable custom-domain snippet routing', () => {
     expect(logs.join('\n')).not.toContain(baseline)
   })
 
+  it.concurrent('routes China hosts (updater.capgo.com.cn and api.capgo.com.cn) on plugin paths without catching non-plugin API paths on api.capgo.com.cn', () => {
+    for (const path of paths) {
+      expect(matches(PLUGIN_ROUTING_EXPRESSION, new Request(`https://updater.capgo.com.cn${path}`, { method: 'POST' }))).toBe(true)
+      expect(matches(PLUGIN_ROUTING_EXPRESSION, new Request(`https://api.capgo.com.cn${path}`, { method: 'POST' }))).toBe(true)
+    }
+    for (const path of ['/private/console/query', '/files/read/attachments/x', '/bundle', '/ok', '/'])
+      expect(matches(PLUGIN_ROUTING_EXPRESSION, new Request(`https://api.capgo.com.cn${path}`))).toBe(false)
+  })
+
   it.concurrent('release entrypoint has no production database inventory dependency', () => {
     const source = readFileSync('scripts/snippet/run-deployment.ts', 'utf8')
     expect(source).not.toMatch(/SUPABASE|customDomains|loadProductionCustomDomains/)
