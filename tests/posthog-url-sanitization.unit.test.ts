@@ -324,7 +324,12 @@ describe('postHog URL sanitization', () => {
         width: 1280,
       },
     }
-    const event = {
+    const event: {
+      event: string
+      properties: {
+        $snapshot_data: [typeof dirtyMeta, typeof cleanNode]
+      }
+    } = {
       event: '$snapshot',
       properties: {
         $snapshot_data: [dirtyMeta, cleanNode],
