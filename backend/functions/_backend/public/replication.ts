@@ -29,10 +29,14 @@ import {
 const DEFAULT_THRESHOLD_SECONDS = 180
 const DEFAULT_THRESHOLD_BYTES = 16 * 1024 * 1024
 const DATA_CANARY_TABLE = 'app_versions'
-const DATA_CANARY_TTL_SECONDS = 300
-const DATA_CANARY_TTL_MS = DATA_CANARY_TTL_SECONDS * 1000
+export const DATA_CANARY_OK_TTL_SECONDS = 3600
+export const DATA_CANARY_KO_TTL_SECONDS = 300
 const DATA_CANARY_THRESHOLD_PERCENT = 0.01
 const DATA_CANARY_CACHE_TIMEOUT_MS = 250
+
+export function dataCanaryTtlSeconds(status: CheckStatus): number {
+  return status === 'ok' ? DATA_CANARY_OK_TTL_SECONDS : DATA_CANARY_KO_TTL_SECONDS
+}
 
 type SlotStatus = 'ok' | 'ko'
 type ReplicationQueryMode = 'wal_stats' | 'slots_only'
@@ -468,13 +472,15 @@ async function queryDataCanary(
   primaryPgSession: ReturnType<typeof getPgExecutor>,
   replicaPgSession: ReturnType<typeof getPgExecutor>,
 ): Promise<Omit<DataCanaryResult, 'cached' | 'expires_at'> & { expiresAt: number }> {
-  const checkedAt = new Date().toISOString()
-  const expiresAt = Date.now() + DATA_CANARY_TTL_MS
   const [primaryCount, replicaCount] = await Promise.all([
     countAppVersions(primaryPgSession),
     countAppVersions(replicaPgSession),
   ])
   const evaluation = evaluateAppVersionsCanary(primaryCount, replicaCount)
+  const now = Date.now()
+  const checkedAt = new Date(now).toISOString()
+  const ttlSeconds = dataCanaryTtlSeconds(evaluation.status)
+  const expiresAt = now + ttlSeconds * 1000
 
   return {
     status: evaluation.status,
@@ -490,7 +496,7 @@ async function queryDataCanary(
   }
 }
 
-async function getCachedDataCanary(
+export async function getCachedDataCanary(
   c: Context,
   primaryPgSession: ReturnType<typeof getPgExecutor>,
   replicaPgSession: ReturnType<typeof getPgExecutor>,
@@ -523,6 +529,7 @@ async function getCachedDataCanary(
 
   const query = queryDataCanary(primaryPgSession, replicaPgSession)
     .then(async (result) => {
+      const ttlSeconds = dataCanaryTtlSeconds(result.status)
       const cacheEntry: DataCanaryCacheEntry = {
         status: result.status,
         table: result.table,
@@ -537,7 +544,7 @@ async function getCachedDataCanary(
         reasons: result.reasons,
       }
       setDataCanaryMemoryEntry(cacheKey, cacheEntry)
-      await cacheHelper.putJson(cacheRequest, cacheEntry, DATA_CANARY_TTL_SECONDS, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
+      await cacheHelper.putJson(cacheRequest, cacheEntry, ttlSeconds, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
       const { expiresAt: _expiresAt, ...payload } = cacheEntry
       return { ...payload, cached: false }
     })
