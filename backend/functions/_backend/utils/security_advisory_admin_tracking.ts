@@ -294,20 +294,13 @@ export async function buildAdminSecurityUpdatesTracking(
 ): Promise<AdminSecurityUpdatesTrackingResponse> {
   const feed = await loadSecurityAdvisoryFeed(c)
 
-  const [dbResult, emailResult] = await Promise.allSettled([
+  const [{ perAppPackages, optIn }, emailByGhsa] = await Promise.all([
     loadDbTrackingData(c),
     loadSecurityAdvisoryBentoEmailStatsBatch(
       c,
       feed.advisories.map(advisory => advisory.ghsa_id),
     ),
   ])
-  if (dbResult.status === 'rejected')
-    throw dbResult.reason
-  if (emailResult.status === 'rejected')
-    throw emailResult.reason
-
-  const { perAppPackages, optIn } = dbResult.value
-  const emailByGhsa = emailResult.value
 
   const adoptionScope: AdoptionScope = {
     method: 'bundle_reported_packages',

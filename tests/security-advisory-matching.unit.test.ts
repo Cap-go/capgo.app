@@ -58,6 +58,41 @@ describe('satisfiesGhsaAffectedRange', () => {
     expect(() => satisfiesGhsaAffectedRange(parse('5.0.0'), partialInvalidAnd)).toThrow()
   })
 
+  it('evaluates uncached long ranges lazily without parsing trailing branches or clauses', () => {
+    const longOrInvalid = `* || ${Array.from({ length: 1000 }, () => 'invalid-clause').join(',')}`
+    const parsed = parseGhsaAffectedRange(longOrInvalid)
+    expect(parsed.kind).toBe('lazy')
+
+    const start = performance.now()
+    for (let i = 0; i < 50; i++)
+      expect(resolveAdvisoryStatus('6.1.0', { affected_range: longOrInvalid, patched_version: null })).toBe('affected')
+    const elapsedMs = performance.now() - start
+    expect(elapsedMs).toBeLessThan(100)
+
+    expect(satisfiesParsedGhsaAffectedRange(parse('6.1.0'), parsed)).toBe(true)
+    if (parsed.kind === 'lazy') {
+      expect(parsed.intervals).toHaveLength(1)
+      expect(parsed.done).toBe(false)
+    }
+
+    // Long AND short-circuit stops before parsing trailing invalid clauses
+    const longAndInvalid = `< 6.0.0, ${Array.from({ length: 1000 }, () => 'invalid-clause').join(',')}`
+    expect(resolveAdvisoryStatus('7.0.0', { affected_range: longAndInvalid, patched_version: '6.0.0' })).toBe('patched')
+    expect(resolveAdvisoryStatus('5.0.0', { affected_range: longAndInvalid, patched_version: '6.0.0' })).toBe('unknown')
+
+    // Long separator-only range still throws empty error
+    const longEmpty = '   ||   '.repeat(50)
+    expect(() => satisfiesGhsaAffectedRange(parse('6.1.0'), longEmpty)).toThrow('Empty advisory affected range')
+    expect(resolveAdvisoryStatus('6.1.0', { affected_range: longEmpty, patched_version: null })).toBe('unknown')
+
+    // Long valid range matching a later branch still resolves accurately
+    const longValid = `${Array.from({ length: 20 }, (_, i) => `>= ${i}.0.0, < ${i}.1.0`).join(' || ')} || >= 99.0.0, < 99.2.0`
+    expect(longValid.length).toBeGreaterThan(256)
+    const parsedLongValid = parseGhsaAffectedRange(longValid)
+    expect(satisfiesParsedGhsaAffectedRange(parse('99.1.0'), parsedLongValid)).toBe(true)
+    expect(satisfiesParsedGhsaAffectedRange(parse('99.3.0'), parsedLongValid)).toBe(false)
+  })
+
   it('handles prerelease semver versions identically to @std/semver', () => {
     expect(satisfiesGhsaAffectedRange(parse('6.1.0-beta.1'), '>= 6.0.0, < 6.2.0')).toBe(false)
     // Comma-separated clauses evaluate independently in @std/semver, so `< 6.2.0` rejects 6.1.0-beta.2

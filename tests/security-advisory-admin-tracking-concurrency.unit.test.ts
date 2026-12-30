@@ -194,6 +194,33 @@ describe('buildAdminSecurityUpdatesTracking concurrency and PG client reuse', ()
     expect(closeClient).toHaveBeenCalledWith(ctx, mockPgClient)
   })
 
+  it('rejects immediately when DB work fails without waiting for an in-flight Bento scan', async () => {
+    const appsDeferred = deferred<Map<string, Map<string, string>>>()
+    const bentoDeferred = deferred<Map<string, { sent: number, delivered: number, opened: number, opt_outs: number, bento_configured: boolean, partial: boolean }>>()
+
+    loadAllAppsReportedPackages.mockReturnValue(appsDeferred.promise)
+    loadSecurityAdvisoryBentoEmailStatsBatch.mockReturnValue(bentoDeferred.promise)
+
+    const ctx = {} as never
+    const pending = buildAdminSecurityUpdatesTracking(ctx)
+
+    await vi.waitFor(() => {
+      expect(loadAllAppsReportedPackages).toHaveBeenCalledTimes(1)
+      expect(loadSecurityAdvisoryBentoEmailStatsBatch).toHaveBeenCalledTimes(1)
+    })
+
+    appsDeferred.reject(new Error('db unavailable'))
+
+    // Rejects immediately while bentoDeferred is still unsettled
+    await expect(pending).rejects.toThrow('db unavailable')
+    expect(getSecurityUpdatesOptInSummaryRun).not.toHaveBeenCalled()
+    expect(closeClient).toHaveBeenCalledTimes(1)
+    expect(closeClient).toHaveBeenCalledWith(ctx, mockPgClient)
+
+    // Settle Bento after the fast failure to verify no unhandled errors occur
+    bentoDeferred.resolve(new Map())
+  })
+
   it('closes the PG client when the second DB query rejects', async () => {
     loadAllAppsReportedPackages.mockResolvedValue(new Map())
     getSecurityUpdatesOptInSummaryRun.mockRejectedValue(new Error('opt-in query failed'))
