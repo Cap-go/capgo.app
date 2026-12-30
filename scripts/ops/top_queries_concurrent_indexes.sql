@@ -1,7 +1,8 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
--- 20261229171500_fix_channel_devices_normalized_index.sql and
--- 20261231001000_delta_unfinished_upload_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230074000_index_webhook_deliveries_and_deploy_history.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -42,7 +43,12 @@ WHERE n.nspname = 'public'
     'idx_daily_version_app_id_date_installed',
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_webhook_deliveries_webhook_created_at',
+    'idx_webhook_deliveries_webhook_status_created_at',
+    'idx_deploy_history_channel_deployed_at_id',
+    'idx_deploy_history_app_deployed_at_id',
+    'idx_deploy_history_channel_app_created_at_id'
   )
 ORDER BY c.relname
 \gexec
@@ -71,7 +77,19 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- Webhook deliveries pagination and status-filtered listing/count queries.
+    (6, 'idx_webhook_deliveries_webhook_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_deliveries_webhook_created_at ON public.webhook_deliveries USING btree (webhook_id, created_at DESC);'),
+    (7, 'idx_webhook_deliveries_webhook_status_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_deliveries_webhook_status_created_at ON public.webhook_deliveries USING btree (webhook_id, status, created_at DESC);'),
+    -- Deploy history channel/app timeline pagination and previous-deploy lookups.
+    (8, 'idx_deploy_history_channel_deployed_at_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_deployed_at_id ON public.deploy_history USING btree (channel_id, deployed_at DESC, id DESC);'),
+    (9, 'idx_deploy_history_app_deployed_at_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_app_deployed_at_id ON public.deploy_history USING btree (app_id, deployed_at DESC, id DESC);'),
+    (10, 'idx_deploy_history_channel_app_created_at_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_app_created_at_id ON public.deploy_history USING btree (channel_id, app_id, created_at DESC, id DESC);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
