@@ -289,7 +289,7 @@ describe('bundle page load', () => {
     take('channels').answer([channelRow(10, 1, 'production')])
     await settle()
 
-    const page = mounted!.app._instance!.setupState as { unlinkChannelBundle: (channel: unknown) => Promise<void> }
+    const page = Reflect.get(mounted!.app._instance!, 'setupState') as { unlinkChannelBundle: (channel: unknown) => Promise<void> }
     const edit = page.unlinkChannelBundle(channelRow(10, 1, 'production'))
     await settle()
     expect(reads.map(read => [read.table, read.filters])).toEqual([['channels', { app_id: APP_ID }]])
