@@ -6,18 +6,18 @@ BEGIN;
 
 SELECT plan(14);
 
--- 1. Policy uses EXISTS on app_versions instead of readable_app_version_ids().
+-- 1. Policy uses STABLE is_readable_app_version_id(app_version_id) instead of readable_app_version_ids().
 SELECT is(
   (
     SELECT qual NOT ILIKE '%readable_app_version_ids%'
-      AND qual ILIKE '%app_versions%'
+      AND qual ILIKE '%is_readable_app_version_id%'
     FROM pg_policies
     WHERE schemaname = 'public'
       AND tablename = 'version_files'
       AND policyname = 'Allow select for auth, api keys (read+)'
   ),
   true,
-  'version_files SELECT policy delegates to app_versions instead of readable_app_version_ids()'
+  'version_files SELECT policy uses is_readable_app_version_id instead of readable_app_version_ids()'
 );
 
 -- 2. readable_app_version_ids() stays intact and STABLE for compatibility.

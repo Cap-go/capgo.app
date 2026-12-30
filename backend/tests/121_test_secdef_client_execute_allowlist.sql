@@ -110,6 +110,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.is_paying_and_good_plan_org_action(uuid, public.action_type[], character varying)', false),
   ('public.is_paying_org(uuid)', true),
   ('public.is_platform_admin()', false),
+  ('public.is_readable_app_version_id(bigint)', true),
   ('public.is_trial_org(uuid)', true),
   ('public.mark_onboarding_feature_started(character varying, text)', false),
   ('public.org_member_readable_org_ids()', true),
