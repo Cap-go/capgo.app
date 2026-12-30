@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import { bentoVisitorIdLookupCandidates } from './bento_visitor_id.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { getEnv } from './utils.ts'
 
@@ -72,7 +73,11 @@ function parseRetryAfterSeconds(header: string | null): number | null {
   return deltaSeconds > 0 ? deltaSeconds : 0
 }
 
-async function readBentoJson(response: Response) {
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')
+}
+
+async function readBentoJson(response: Response, signal?: AbortSignal) {
   if (!response.ok) {
     try {
       await response.body?.cancel()
@@ -89,7 +94,9 @@ async function readBentoJson(response: Response) {
   try {
     return await response.json()
   }
-  catch {
+  catch (error) {
+    if (signal?.aborted || isAbortError(error))
+      throw error
     throw new Error(`Bento API returned invalid JSON: ${response.status}`)
   }
 }
@@ -106,7 +113,7 @@ async function bentoFetch(c: Context, path: string, siteUuid: string, body: any,
     signal,
   })
 
-  return await readBentoJson(response)
+  return await readBentoJson(response, signal)
 }
 
 export async function bentoGet(c: Context, path: string, siteUuid: string, query: Record<string, string>, signal?: AbortSignal) {
@@ -120,7 +127,7 @@ export async function bentoGet(c: Context, path: string, siteUuid: string, query
     signal,
   })
 
-  if (response.status === 404) {
+  if (response.status === 404 || response.status === 204) {
     try {
       await response.body?.cancel()
     }
@@ -130,7 +137,7 @@ export async function bentoGet(c: Context, path: string, siteUuid: string, query
     return null
   }
 
-  return await readBentoJson(response)
+  return await readBentoJson(response, signal)
 }
 
 export function parseBentoSubscriberEmail(result: unknown): string | null {
@@ -153,6 +160,8 @@ export function parseBentoSubscriberEmail(result: unknown): string | null {
   return normalized.includes('@') ? normalized : null
 }
 
+const BENTO_SUBSCRIBER_LOOKUP_TIMEOUT_MS = 10_000
+
 /**
  * Resolve a Bento visitor UUID to an email.
  * `undefined` means Bento is off or the lookup failed; `null` means no subscriber.
@@ -165,12 +174,25 @@ export async function getBentoSubscriberEmailByUuid(
   if (!isBentoConfigured(c))
     return undefined
 
+  const candidates = bentoVisitorIdLookupCandidates(uuid)
+  if (candidates.length === 0)
+    return null
+
+  const controller = signal ? undefined : new AbortController()
+  const timeoutId = controller ? setTimeout(() => controller.abort(), BENTO_SUBSCRIBER_LOOKUP_TIMEOUT_MS) : undefined
+  const lookupSignal = signal ?? controller!.signal
+
   try {
     const siteUuid = getEnv(c, 'BENTO_SITE_UUID')
-    const result = await bentoGet(c, 'fetch/subscribers', siteUuid, { uuid }, signal)
-    if (result == null)
-      return null
-    return parseBentoSubscriberEmail(result)
+    for (const candidate of candidates) {
+      const result = await bentoGet(c, 'fetch/subscribers', siteUuid, { uuid: candidate }, lookupSignal)
+      if (result == null)
+        continue
+      const email = parseBentoSubscriberEmail(result)
+      if (email)
+        return email
+    }
+    return null
   }
   catch (error) {
     cloudlogErr({
@@ -179,6 +201,10 @@ export async function getBentoSubscriberEmailByUuid(
       error: serializeError(error),
     })
     return undefined
+  }
+  finally {
+    if (timeoutId !== undefined)
+      clearTimeout(timeoutId)
   }
 }
 
