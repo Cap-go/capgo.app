@@ -156,6 +156,26 @@ function computeExternalAttr(entry: ParallelZipEntryInput, isDirectory: boolean)
   return (dosAttr | (unixAttr << 16)) >>> 0
 }
 
+// Padding can have occasional markers that defeat exact block comparisons.
+// Check 64 bytes per interior KiB, stopping at the fifth distinct byte.
+function hasSparsePadding(data: Buffer, edgeSize: number): boolean {
+  const seen = new Uint32Array(256)
+  for (let start = edgeSize; start + 64 <= data.length - edgeSize; start += 1024) {
+    let distinct = 0
+    for (let i = start; i < start + 64; i++) {
+      const byte = data[i]!
+      if (seen[byte] === start)
+        continue
+      seen[byte] = start
+      if (++distinct > 4)
+        break
+    }
+    if (distinct <= 4)
+      return true
+  }
+  return false
+}
+
 // Only the web folder walker opts in. Native build archives and delta packs
 // keep their existing compression choices, even for the same file names.
 async function shouldStoreVideo(name: string, data: Buffer): Promise<boolean> {
@@ -177,26 +197,31 @@ async function shouldStoreVideo(name: string, data: Buffer): Promise<boolean> {
       return false
   }
 
+  const edgeSize = 32 * 1024
+  if (hasSparsePadding(data, edgeSize))
+    return false
+
   // Container metadata near either end often compresses well.
   // Keep DEFLATE if those savings alone exceed 8 KiB or 0.1% of the file.
-  const edgeSize = 32 * 1024
   const edges = Buffer.concat([data.subarray(0, edgeSize), data.subarray(-edgeSize)])
   const edgeSavings = edges.length - (await deflateRawAsync(edges)).length
   if (edgeSavings > Math.min(8192, data.length / 1000))
     return false
 
-  // Wide windows catch local repetition. Also sample 256 bytes after every
-  // 32 KiB gap so long runs of padding cannot hide between distant windows.
+  // Wide windows catch local repetition. Vary the narrow slice position
+  // deterministically to avoid always sampling the same periodic metadata.
   const windowSize = 8 * 1024
   const windowCount = 15
-  const windows = Array.from({ length: windowCount }, (_, i) => {
-    const start = Math.floor((data.length - windowSize) * (i + 1) / (windowCount + 1))
-    return data.subarray(start, start + windowSize)
-  })
+  const starts = Array.from({ length: windowCount }, (_, i) => Math.floor((data.length - windowSize) * (i + 1) / (windowCount + 1)))
+  const windows = starts.map(start => data.subarray(start, start + windowSize))
   const sliceSize = 256
   const stride = 32 * 1024 + sliceSize
-  for (let start = edgeSize; start < data.length - edgeSize; start += stride)
-    windows.push(data.subarray(start, start + sliceSize))
+  for (let start = edgeSize; start + stride <= data.length - edgeSize; start += stride) {
+    const offset = start + data.readUInt16LE(start) % (stride - sliceSize)
+    // Overlapping samples would introduce artificial repetition.
+    if (!starts.some(wide => offset < wide + windowSize && offset + sliceSize > wide))
+      windows.push(data.subarray(offset, offset + sliceSize))
+  }
 
   const sample = Buffer.concat(windows)
   return (await deflateRawAsync(sample)).length >= sample.length

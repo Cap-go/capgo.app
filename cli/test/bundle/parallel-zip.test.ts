@@ -85,6 +85,21 @@ describe('async parallel zip compression', () => {
       for (let offset = 8192; offset < mp4.length; offset += 8192)
         lightlyCompressible.fill(0, offset, offset + 128)
 
+      // Interrupt the padding so the halves of each 2 KiB block differ.
+      const interrupted = Buffer.from(mp4)
+      interrupted.fill(0, 40 * 1024, 64 * 1024)
+      for (let offset = 40 * 1024; offset < 64 * 1024; offset += 2048)
+        interrupted[offset] = 1
+
+      // Repeated binary records with unique 256-byte headers. Each payload
+      // has plenty of distinct bytes, but identical copies compress well.
+      const records = Buffer.from(webm)
+      const record = randomBytes(413)
+      for (let start = 32 * 1024; start < 220 * 1024; start += 32 * 1024 + 256) {
+        records.writeUInt16LE(4096, start)
+        records.fill(record, start + 256, start + 256 + 32 * 1024)
+      }
+
       const files = new Map<string, Buffer>([
         ['intro.MP4', mp4],
         ['movie.webm', webm],
@@ -100,6 +115,9 @@ describe('async parallel zip compression', () => {
         // Unaligned padding entirely between the narrow interior slices.
         ['free.mp4', Buffer.from(mp4).fill(0, 40001, 40001 + 4096)],
         ['fill.webm', Buffer.from(webm).fill(0xFF, 48001, 48001 + 4096)],
+        ['interrupted.mp4', interrupted],
+        ['pattern.webm', Buffer.from(webm).fill('abc', 40001, 41801)],
+        ['records.webm', records],
       ])
       for (const [name, data] of files)
         await writeFile(join(root, name), data)
