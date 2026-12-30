@@ -7,6 +7,7 @@ SECURITY INVOKER
 SET search_path = ''
 AS $$
 DECLARE
+  owned record;
   payload jsonb := OLD.message -> 'payload';
 BEGIN
   -- Malformed queue messages must still be removable.
@@ -14,10 +15,71 @@ BEGIN
      AND pg_catalog.pg_input_is_valid(payload ->> 'webhook_id', 'uuid')
   THEN
     -- Serialize concurrent archives before taking a fresh snapshot of siblings.
-    IF OLD.read_ct > 5 AND NOT COALESCE(OLD.headers @> '{"webhook_expiry":true}'::jsonb, false) THEN
-      PERFORM 1 FROM public.webhook_deliveries
-      WHERE id = (payload ->> 'delivery_id')::uuid AND status = 'pending'
+    IF NOT COALESCE(OLD.headers @> '{"webhook_expiry":true}'::jsonb, false) THEN
+      IF OLD.read_ct <= 5 OR OLD.message ->> 'function_name' IS DISTINCT FROM 'webhook_delivery'
+         OR payload ->> 'url' IS NULL THEN
+        RETURN OLD;
+      END IF;
+      SELECT attempt_count, max_attempts, completed_at, next_retry_at INTO owned
+      FROM public.webhook_deliveries
+      WHERE id = (payload ->> 'delivery_id')::uuid
+        AND webhook_id = (payload ->> 'webhook_id')::uuid AND status = 'pending'
       FOR UPDATE;
+      IF NOT FOUND THEN
+        RETURN OLD;
+      END IF;
+
+      -- Apply the same claim rule to the removed source and its siblings.
+      -- bool_and is true only when the removed source is the sole eligible
+      -- one. No eligible source yields NULL, leaving unrelated work alone.
+      IF (
+        SELECT pg_catalog.bool_and(source.archived)
+        FROM (
+          SELECT true AS archived, payload ->> 'for_attempt' AS tag
+          UNION ALL
+          SELECT false, sibling.message #>> '{payload,for_attempt}'
+          FROM pgmq.q_webhook_delivery AS sibling
+          WHERE sibling.message #>> '{payload,delivery_id}' = payload ->> 'delivery_id'
+            AND sibling.message #>> '{payload,webhook_id}' = payload ->> 'webhook_id'
+            AND sibling.message ->> 'function_name' = 'webhook_delivery'
+            AND sibling.message #>> '{payload,url}' IS NOT NULL
+            AND sibling.read_ct <= 5
+            AND owned.attempt_count < LEAST(COALESCE(NULLIF(owned.max_attempts, 0), 5), 5)
+        ) AS source
+        -- Match increment_webhook_delivery_attempt_count.sql, including
+        -- recovery of an unfinished lease by redelivery of an older tag.
+        WHERE CASE
+          WHEN source.tag IS NULL THEN true
+          WHEN pg_catalog.pg_input_is_valid(source.tag, 'integer') THEN
+            source.tag::integer = owned.attempt_count + 1
+            OR (owned.completed_at IS NULL AND owned.attempt_count > 0
+                AND source.tag::integer <= owned.attempt_count)
+          ELSE false
+        END
+      ) IS NOT TRUE THEN
+        RETURN OLD;
+      END IF;
+
+      -- A non-final owner may still be sending when its source is archived.
+      -- Keep the delete atomic with recovery: a send failure retains the source.
+      IF owned.completed_at IS NULL AND owned.next_retry_at > pg_catalog.now() THEN
+        PERFORM pgmq.send('webhook_delivery'::text, pg_catalog.jsonb_build_object(
+          'function_name', 'webhook_delivery',
+          'function_type', 'cloudflare',
+          'payload', pg_catalog.jsonb_build_object(
+            'delivery_id', payload ->> 'delivery_id',
+            'webhook_id', payload ->> 'webhook_id',
+            'expire_attempt', owned.attempt_count,
+            'lease_deadline', owned.next_retry_at::text,
+            'payload', pg_catalog.jsonb_build_object(
+              'event', payload #> '{payload,event}',
+              'event_id', payload #> '{payload,event_id}'
+            )
+          )
+        ), '{"webhook_expiry":true}'::jsonb,
+        pg_catalog.ceil(EXTRACT(EPOCH FROM owned.next_retry_at - pg_catalog.now()))::integer + 1);
+        RETURN OLD;
+      END IF;
     END IF;
 
     UPDATE public.webhook_deliveries AS delivery
@@ -64,39 +126,7 @@ BEGIN
           AND CASE WHEN pg_catalog.pg_input_is_valid(payload ->> 'lease_deadline', 'timestamptz')
                    THEN next_retry_at = (payload ->> 'lease_deadline')::timestamptz
                    ELSE false END
-        ELSE
-          -- A failed final-read enqueue rolls back the claim. The next read
-          -- archives the source without dispatch, even for an early fallback.
-          OLD.read_ct > 5 AND OLD.message ->> 'function_name' = 'webhook_delivery'
-          AND payload ->> 'url' IS NOT NULL
-          -- Apply the same claim rule to the removed source and its siblings.
-          -- bool_and is true only when the removed source is the sole eligible
-          -- one. No eligible source yields NULL, leaving unrelated work alone.
-          AND (
-            SELECT pg_catalog.bool_and(source.archived)
-            FROM (
-              SELECT true AS archived, payload ->> 'for_attempt' AS tag
-              UNION ALL
-              SELECT false, sibling.message #>> '{payload,for_attempt}'
-              FROM pgmq.q_webhook_delivery AS sibling
-              WHERE sibling.message #>> '{payload,delivery_id}' = payload ->> 'delivery_id'
-                AND sibling.message #>> '{payload,webhook_id}' = payload ->> 'webhook_id'
-                AND sibling.message ->> 'function_name' = 'webhook_delivery'
-                AND sibling.message #>> '{payload,url}' IS NOT NULL
-                AND sibling.read_ct <= 5
-                AND delivery.attempt_count < LEAST(COALESCE(NULLIF(delivery.max_attempts, 0), 5), 5)
-            ) AS source
-            -- Match increment_webhook_delivery_attempt_count.sql, including
-            -- recovery of an unfinished lease by redelivery of an older tag.
-            WHERE CASE
-              WHEN source.tag IS NULL THEN true
-              WHEN pg_catalog.pg_input_is_valid(source.tag, 'integer') THEN
-                source.tag::integer = delivery.attempt_count + 1
-                OR (delivery.completed_at IS NULL AND delivery.attempt_count > 0
-                    AND source.tag::integer <= delivery.attempt_count)
-              ELSE false
-            END
-          )
+        ELSE true
         END
       );
   END IF;

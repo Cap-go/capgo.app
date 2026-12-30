@@ -35,6 +35,11 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
       CREATE SCHEMA private;
       CREATE SCHEMA pgmq;
       CREATE TABLE pgmq.q_webhook_delivery (msg_id bigint GENERATED ALWAYS AS IDENTITY, message jsonb, headers jsonb, read_ct integer DEFAULT 1, vt timestamptz DEFAULT now(), enqueued_at timestamptz DEFAULT now());
+      CREATE FUNCTION pgmq.send(text, jsonb, jsonb, integer) RETURNS bigint
+      LANGUAGE sql SET search_path = '' AS $$
+        INSERT INTO pgmq.q_webhook_delivery (message, headers, vt, read_ct)
+        VALUES ($2, $3, now() + make_interval(secs => $4), 0) RETURNING msg_id
+      $$;
       CREATE TABLE public.webhooks (id uuid PRIMARY KEY, enabled boolean);
       CREATE TABLE public.webhook_deliveries (
         max_attempts integer DEFAULT 5, event_type text,
@@ -227,13 +232,15 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
   it.each([
     { live: false, sibling: false, expected: 'failed' },
     { live: false, sibling: true, expected: 'pending' },
+    { live: true, sibling: true, expected: 'pending' },
     { live: true, sibling: false, expected: 'pending' },
   ])('archives an early fallback with live=$live and sibling=$sibling', async ({ live, sibling, expected }) => {
     await db.exec('TRUNCATE public.webhook_deliveries, pgmq.q_webhook_delivery')
     await db.query(`INSERT INTO public.webhook_deliveries
       (id, webhook_id, status, attempt_count, completed_at, next_retry_at)
       VALUES ($1, $2, 'pending', 1, CASE WHEN $3 THEN NULL ELSE now() END, now() + interval '2 hours')`, [deliveryId, webhookId, live])
-    const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com' }
+    const event = { event: 'app_versions.INSERT', event_id: 'event-1' }
+    const payload = { delivery_id: deliveryId, webhook_id: webhookId, url: 'https://example.com', payload: { ...event, data: 'omitted' } }
     const message = JSON.stringify({ function_name: 'webhook_delivery', payload })
     await db.query('INSERT INTO pgmq.q_webhook_delivery (message, read_ct) VALUES ($1, 5)', [message])
     if (sibling) {
@@ -243,9 +250,31 @@ describe('webhook expiry acknowledgement during worker rollback', () => {
     }
     // A replacement failure rolls back the source deletion on the final read.
     await db.exec('BEGIN; DELETE FROM pgmq.q_webhook_delivery WHERE read_ct = 5; ROLLBACK')
+    if (live && !sibling) {
+      await db.exec("BEGIN; ALTER TABLE pgmq.q_webhook_delivery ADD CONSTRAINT reject_expiry CHECK (NOT (headers ? 'webhook_expiry'))")
+      await expect(db.exec('UPDATE pgmq.q_webhook_delivery SET read_ct = 6; DELETE FROM pgmq.q_webhook_delivery')).rejects.toThrow(/reject_expiry/)
+      await db.exec('ROLLBACK')
+      expect((await db.query('SELECT read_ct FROM pgmq.q_webhook_delivery')).rows).toEqual([{ read_ct: 5 }])
+    }
     await db.exec('UPDATE pgmq.q_webhook_delivery SET read_ct = 6 WHERE read_ct = 5; DELETE FROM pgmq.q_webhook_delivery WHERE read_ct = 6')
     const result = await db.query('SELECT status, next_retry_at IS NULL AS cleared FROM public.webhook_deliveries')
     expect(result.rows).toEqual([{ status: expected, cleared: expected === 'failed' }])
+    const expiry = await db.query<{ deadline: string }>(`SELECT message, vt > next_retry_at AS delayed, next_retry_at::text AS deadline
+      FROM pgmq.q_webhook_delivery CROSS JOIN public.webhook_deliveries WHERE headers @> '{"webhook_expiry":true}'`)
+    if (live && !sibling) {
+      expect(expiry.rows).toEqual([{
+        delayed: true,
+        deadline: expect.any(String),
+        message: {
+          function_name: 'webhook_delivery',
+          function_type: 'cloudflare',
+          payload: { delivery_id: deliveryId, webhook_id: webhookId, expire_attempt: 1, lease_deadline: expiry.rows[0]?.deadline, payload: event },
+        },
+      }])
+    }
+    else {
+      expect(expiry.rows).toHaveLength(0)
+    }
     await db.exec('DELETE FROM pgmq.q_webhook_delivery')
   })
 
