@@ -427,12 +427,28 @@ describe('organization logo token refresh and large-account reactivity', () => {
       })
       expect(store.currentOrganization?.logo).toContain('t=tok-initial')
 
-      // Once back online, the next routine focus/interval check forces a refresh and recovers the logo.
+      // Rapid focus inside the 10s backoff window does not spam retries.
+      window.dispatchEvent(new Event('focus'))
+      expect(mockInvoke).toHaveBeenCalledTimes(2)
+
+      // Once backoff elapses and connection returns, the next focus forces a refresh and recovers the logo.
+      await vi.advanceTimersByTimeAsync(10_000)
       window.dispatchEvent(new Event('focus'))
       await vi.waitFor(() => {
         expect(store.currentOrganization?.logo).toContain('t=tok-online-again')
       })
       expect(mockInvoke).toHaveBeenCalledTimes(3)
+
+      // A second @error on the same logo schedules a forced refresh on the next 10-min interval (without spamming immediately).
+      mockInvoke.mockResolvedValueOnce(issuedToken('tok-second-recovery', baseSeconds + 7 * 24 * 3600))
+      triggerLogo.dispatchEvent(new Event('error'))
+      expect(mockInvoke).toHaveBeenCalledTimes(3)
+
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      await vi.waitFor(() => {
+        expect(store.currentOrganization?.logo).toContain('t=tok-second-recovery')
+      })
+      expect(mockInvoke).toHaveBeenCalledTimes(4)
     }
     finally {
       mountedApp?.unmount()
