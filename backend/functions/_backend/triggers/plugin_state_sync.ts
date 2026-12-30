@@ -936,8 +936,11 @@ async function cleanDeletedPrefixPage(options: CleanPrefixPageOptions): Promise<
 }
 
 async function cleanExistingPrefixPage(options: CleanPrefixPageOptions): Promise<{ advanced: boolean, nextCursor: FullSyncCursor }> {
-  const { phase, nextPhase, cursor, prefix, store, pageBudgetLimit, readKnown } = options
-  const listLimit = pluginStateCleanupListLimit(true, Math.min(store.remaining, pageBudgetLimit()))
+  const { phase, nextPhase, cursor, prefix, store, progressed, pageBudgetLimit, readKnown } = options
+  const initialAvailable = Math.min(store.remaining, pageBudgetLimit())
+  if (progressed && initialAvailable < CLEANUP_MIN_RESERVATION)
+    return { advanced: false, nextCursor: { p: phase, cursor } }
+  const listLimit = pluginStateCleanupListLimit(true, initialAvailable)
   if (listLimit <= 0)
     return { advanced: false, nextCursor: { p: phase, cursor } }
   const listReservation = store.reserveOperations(1)
