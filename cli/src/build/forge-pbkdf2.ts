@@ -39,6 +39,14 @@ function getNativeDigestAlgorithm(md: unknown): string | null {
   return null
 }
 
+function isLatin1String(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0xFF)
+      return false
+  }
+  return true
+}
+
 function createNativeAwarePbkdf2(original: ForgePbkdf2Fn): ForgePbkdf2Fn {
   const forgeRuntime = forge as unknown as ForgeWithPbkdf2
   return function nativeAwarePbkdf2(
@@ -52,13 +60,17 @@ function createNativeAwarePbkdf2(original: ForgePbkdf2Fn): ForgePbkdf2Fn {
     // `node-forge/lib/pbe.js` passes a MessageDigest object to `forge.pkcs5.pbkdf2`,
     // which triggers `typeof md !== 'object'` in `node-forge/lib/pbkdf2.js` and
     // silently bypasses `crypto.pbkdf2Sync` for a pure-JS loop. Delegate standard
-    // synchronous digests directly to Node's native implementation.
+    // synchronous digests directly to Node's native implementation for byte-safe
+    // Latin-1 strings (matching `node-forge`'s `binary` encoding; non-Latin-1
+    // strings above U+00FF fall back to `original` to preserve UTF-8 parity).
     if (
       !forgeRuntime.options?.usePureJavaScript
       && typeof callback === 'undefined'
       && typeof md !== 'function'
       && typeof password === 'string'
       && typeof salt === 'string'
+      && isLatin1String(password)
+      && isLatin1String(salt)
       && typeof iterations === 'number'
       && Number.isInteger(iterations)
       && iterations > 0

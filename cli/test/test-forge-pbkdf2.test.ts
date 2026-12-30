@@ -167,6 +167,9 @@ describe('withNativeForgePbkdf2', () => {
       { password: '', salt: 'salt-bytes', iterations: 32, dkLen: 48, md: () => forge.md.sha256.create() },
       { password: 'p\u00e9ss\u00ffword', salt: '\x00\xff\x80\x7f', iterations: 32, dkLen: 64, md: () => forge.md.sha384.create() },
       { password: 'long-key', salt: 's', iterations: 16, dkLen: 96, md: () => forge.md.sha512.create() },
+      { password: '密码', salt: 'salt-bytes', iterations: 32, dkLen: 32, md: () => forge.md.sha256.create() },
+      { password: 'пароль', salt: '\x01\x02\x03\x04', iterations: 32, dkLen: 32, md: () => forge.md.sha1.create() },
+      { password: 'ascii-pw', salt: 'salt-密码', iterations: 32, dkLen: 32, md: () => forge.md.sha256.create() },
     ]
 
     for (const tc of cases) {
@@ -176,6 +179,52 @@ describe('withNativeForgePbkdf2', () => {
       )
       expect(actual).toBe(expected)
     }
+  })
+
+  it('opens AES-256 P12s encrypted by unpatched node-forge with non-Latin-1 passwords (> U+00FF)', () => {
+    const password = '密码-пароль'
+    const privateKeyInfo = forge.pki.wrapRsaPrivateKey(forge.pki.privateKeyToAsn1(sharedKeys.privateKey))
+    // Encrypt with unpatched node-forge directly (no wrapper)
+    const epki = forge.pki.encryptPrivateKeyInfo(privateKeyInfo, password, {
+      algorithm: 'aes256',
+      count: 512,
+      prfAlgorithm: 'sha256',
+    })
+    const keyBag = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer(forge.pki.oids.pkcs8ShroudedKeyBag).getBytes()),
+      forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 0, true, [epki]),
+    ])
+    const certBag = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer(forge.pki.oids.certBag).getBytes()),
+      forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 0, true, [
+        forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+          forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer(forge.pki.oids.x509Certificate).getBytes()),
+          forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 0, true, [
+            forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OCTETSTRING, false, forge.asn1.toDer(forge.pki.certificateToAsn1(sharedCert)).getBytes()),
+          ]),
+        ]),
+      ]),
+    ])
+    const safeContents = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [keyBag, certBag])
+    const contentInfo = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer(forge.pki.oids.data).getBytes()),
+      forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 0, true, [
+        forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OCTETSTRING, false, forge.asn1.toDer(safeContents).getBytes()),
+      ]),
+    ])
+    const authSafe = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [contentInfo])
+    const pfx = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.INTEGER, false, String.fromCharCode(3)),
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+        forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer(forge.pki.oids.data).getBytes()),
+        forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 0, true, [
+          forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OCTETSTRING, false, forge.asn1.toDer(authSafe).getBytes()),
+        ]),
+      ]),
+    ])
+    const der = forge.asn1.toDer(pfx).getBytes()
+    const opened = openP12(forge.util.encode64(der), password)
+    expect(forge.pki.certificateToPem(opened.cert)).toBe(forge.pki.certificateToPem(sharedCert))
   })
 
   it('falls back to original node-forge for unsupported digests (MD5, SHA-224), async callbacks, and usePureJavaScript', async () => {
