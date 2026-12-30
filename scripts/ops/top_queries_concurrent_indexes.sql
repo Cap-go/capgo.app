@@ -1,7 +1,8 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
--- 20261229171500_fix_channel_devices_normalized_index.sql and
--- 20261231001000_delta_unfinished_upload_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230075000_index_channel_devices_and_app_versions.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -42,7 +43,10 @@ WHERE n.nspname = 'public'
     'idx_daily_version_app_id_date_installed',
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_channel_devices_app_updated_at_cover',
+    'idx_channel_devices_self_set_expiry',
+    'idx_app_versions_app_created_at_desc'
   )
 ORDER BY c.relname
 \gexec
@@ -71,7 +75,16 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- Covering index for list_channel_device_overrides_for_counts.sql (Index-Only Scan, no top-N sort).
+    (6, 'idx_channel_devices_app_updated_at_cover',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_app_updated_at_cover ON public.channel_devices USING btree (app_id, updated_at DESC) INCLUDE (device_id, channel_id);'),
+    -- Partial index for cleanup_old_channel_devices() 90-day self-set expiry deletes.
+    (7, 'idx_channel_devices_self_set_expiry',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_self_set_expiry ON public.channel_devices USING btree (updated_at) WHERE (is_self_set = true);'),
+    -- Composite index for get_latest_cli_bundle.sql (direct per-app latest bundle seek).
+    (8, 'idx_app_versions_app_created_at_desc',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_app_created_at_desc ON public.app_versions USING btree (app_id, created_at DESC);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
