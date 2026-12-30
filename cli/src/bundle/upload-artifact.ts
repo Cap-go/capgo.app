@@ -69,9 +69,9 @@ export async function resolveUpdaterForUpload(options: Pick<OptionsUpload, 'mode
 
 
 /**
- * Zip the web assets, compute the checksum and apply v2 encryption exactly as
- * `bundle upload` does (sha256/crc32 selection, .capgo_key_v2 default,
- * --key-v2/--key-data-v2/--no-key, V3 hex vs V2 base64 checksum signature).
+ * Both commands use the same checksum selection and v2 encryption rules.
+ * A custom upload limit can change video compression before checksumming,
+ * so ZIP bytes and checksums can differ even without encryption.
  */
 export async function prepareBundleArtifact(path: string, options: BundleArtifactOptions, publicKeyFromConfig?: string, hooks: BundleArtifactHooks = {}) {
   let ivSessionKey
