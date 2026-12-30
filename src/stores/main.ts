@@ -2,7 +2,7 @@ import type { AppUsageByApp, AppUsageGlobal, Plan } from './../services/console'
 import type { User } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import {
   clearSpoof,
   findBestPlan,
@@ -76,7 +76,8 @@ export const useMainStore = defineStore('main', () => {
   const dashboard = ref<AppUsageGlobal[]>([])
   const dashboardOrgId = ref<string | null>(null)
   const dashboardPlanOrgId = ref<string | null>(null)
-  const dashboardByapp = ref<AppUsageByApp[]>([])
+  // Replace the whole snapshot on refresh so the app table doesn't track each daily row.
+  const dashboardByapp = shallowRef<readonly Readonly<AppUsageByApp>[]>([])
   const totalDevices = ref<number>(0)
   const dashboardFetched = ref<boolean>(false)
   const initialLoad = createResettableDeferred<boolean>()
