@@ -13,7 +13,14 @@ BEGIN
   IF pg_catalog.pg_input_is_valid(payload ->> 'delivery_id', 'uuid')
      AND pg_catalog.pg_input_is_valid(payload ->> 'webhook_id', 'uuid')
   THEN
-    UPDATE public.webhook_deliveries
+    -- Serialize concurrent archives before taking a fresh snapshot of siblings.
+    IF OLD.read_ct > 5 AND NOT COALESCE(OLD.headers @> '{"webhook_expiry":true}'::jsonb, false) THEN
+      PERFORM 1 FROM public.webhook_deliveries
+      WHERE id = (payload ->> 'delivery_id')::uuid AND status = 'pending'
+      FOR UPDATE;
+    END IF;
+
+    UPDATE public.webhook_deliveries AS delivery
     SET status = 'failed', completed_at = pg_catalog.now(), next_retry_at = NULL,
         duration_ms = NULL, response_status = NULL, response_body = NULL, response_headers = NULL
     WHERE id = (payload ->> 'delivery_id')::uuid
@@ -32,6 +39,21 @@ BEGIN
           -- archives the source without dispatch, so settle only its due work.
           OLD.read_ct > 5 AND OLD.message ->> 'function_name' = 'webhook_delivery'
           AND payload ? 'url'
+          -- Early rescheduling can leave two sources for the same attempt.
+          -- A hidden message may already be executing its fifth read.
+          AND NOT EXISTS (
+            SELECT 1 FROM pgmq.q_webhook_delivery AS sibling
+            WHERE sibling.message #>> '{payload,delivery_id}' = payload ->> 'delivery_id'
+              AND sibling.message #>> '{payload,webhook_id}' = payload ->> 'webhook_id'
+              AND sibling.message ->> 'function_name' = 'webhook_delivery'
+              AND sibling.message #>> '{payload,url}' IS NOT NULL
+              AND sibling.read_ct <= 5
+              AND (
+                sibling.message #>> '{payload,for_attempt}' = (delivery.attempt_count + 1)::text
+                OR (sibling.message #>> '{payload,for_attempt}' IS NULL
+                    AND (delivery.completed_at IS NULL OR sibling.enqueued_at >= delivery.completed_at))
+              )
+          )
           AND (
             (attempt_count = 0 AND COALESCE(payload ->> 'for_attempt', '1') = '1')
             OR (completed_at IS NOT NULL AND payload ->> 'for_attempt' = (attempt_count + 1)::text)
@@ -57,6 +79,11 @@ REVOKE ALL ON FUNCTION private.expire_webhook_claim_on_ack() FROM PUBLIC;
 DO $install$
 BEGIN
   IF pg_catalog.to_regclass('pgmq.q_webhook_delivery') IS NOT NULL THEN
+    -- Bound sibling checks to this delivery even when the queue is backed up.
+    CREATE INDEX q_webhook_delivery_source_idx ON pgmq.q_webhook_delivery
+      USING hash ((message #>> '{payload,delivery_id}'))
+      WHERE message #>> '{payload,url}' IS NOT NULL;
+
     CREATE TRIGGER expire_webhook_claim_on_ack
     AFTER DELETE ON pgmq.q_webhook_delivery
     FOR EACH ROW
