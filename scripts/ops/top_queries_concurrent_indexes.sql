@@ -1,7 +1,8 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
--- 20261229171500_fix_channel_devices_normalized_index.sql and
--- 20261231001000_delta_unfinished_upload_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230092000_cron_and_usage_indexes.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -42,7 +43,11 @@ WHERE n.nspname = 'public'
     'idx_daily_version_app_id_date_installed',
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_daily_build_time_date_app_id_cover',
+    'idx_daily_mau_date_positive_cover',
+    'idx_daily_version_date_app_id_cover',
+    'idx_device_usage_timestamp_app_id_cover'
   )
 ORDER BY c.relname
 \gexec
@@ -71,7 +76,16 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- Daily cron and usage aggregation covering indexes (process_cron_stats_jobs & process_daily_fail_ratio_email).
+    (6, 'idx_daily_build_time_date_app_id_cover',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_build_time_date_app_id_cover ON public.daily_build_time USING btree (date) INCLUDE (app_id);'),
+    (7, 'idx_daily_mau_date_positive_cover',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_mau_date_positive_cover ON public.daily_mau USING btree (date) INCLUDE (app_id) WHERE (mau > 0);'),
+    (8, 'idx_daily_version_date_app_id_cover',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_version_date_app_id_cover ON public.daily_version USING btree (date, app_id) INCLUDE (install, fail);'),
+    (9, 'idx_device_usage_timestamp_app_id_cover',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_usage_timestamp_app_id_cover ON public.device_usage USING btree ("timestamp") INCLUDE (app_id);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
