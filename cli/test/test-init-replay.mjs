@@ -243,18 +243,56 @@ assert.deepEqual(
   'unicode wrapping matches active xterm Unicode6 cell widths',
 )
 
+async function getDecodedSvgRows(frame) {
+  const snapshot = await createTerminalSnapshot(frame)
+  const svgBase64 = snapshot.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.src.replace('data:image/svg+xml;base64,', '')
+  const svg = Buffer.from(svgBase64, 'base64').toString('utf8')
+  return [...svg.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1])
+}
+
 const emojiViewportFrame = await renderRedactedTerminalFrame('123456789🚀\nnext\nthird', 10, 3)
-const emojiViewportSnapshot = await createTerminalSnapshot(emojiViewportFrame)
-const emojiViewportSvgBase64 = emojiViewportSnapshot.node.childNodes[0].childNodes[1].childNodes[0].childNodes[0].attributes.src.replace('data:image/svg+xml;base64,', '')
-const emojiViewportSvg = Buffer.from(emojiViewportSvgBase64, 'base64').toString('utf8')
 assert.deepEqual(
-  [...emojiViewportSvg.matchAll(/<div><span>([^<]*)<\/span><\/div>/g)].map(match => match[1]),
+  await getDecodedSvgRows(emojiViewportFrame),
   [
     '123456789🚀',
     'next      ',
     'third     ',
   ],
   'decoded SVG keeps all nine digits and emoji on row 1 of a full 10x3 viewport',
+)
+
+const zwjViewportFrame = await renderRedactedTerminalFrame('111111111👩‍💻222222222\nline 0', 10, 3)
+assert.deepEqual(
+  await getDecodedSvgRows(zwjViewportFrame),
+  [
+    '111111111👩‍',
+    '💻222222222',
+    'line 0    ',
+  ],
+  'decoded SVG wraps ZWJ emoji per code point to match xterm Unicode6 rows at 10x3',
+)
+
+const flagViewportFrame = await renderRedactedTerminalFrame(`${'x'.repeat(79)}🇺🇸abc\nline2`, 80, 24)
+assert.deepEqual(
+  await getDecodedSvgRows(flagViewportFrame),
+  [
+    `${'x'.repeat(79)}🇺`,
+    `🇸abc${' '.repeat(76)}`,
+    `line2${' '.repeat(75)}`,
+    ...Array.from({ length: 21 }, () => ' '.repeat(80)),
+  ],
+  'decoded SVG wraps flag emoji across column 80 to match xterm Unicode6 rows at 80x24',
+)
+
+const cjkMarginFrame = await renderRedactedTerminalFrame('123456789漢字abc\nline2', 10, 3)
+assert.deepEqual(
+  await getDecodedSvgRows(cjkMarginFrame),
+  [
+    '123456789 ',
+    '漢字abc   ',
+    'line2     ',
+  ],
+  'decoded SVG wraps double-width CJK characters crossing the right margin at 10x3',
 )
 
 const fractionalColsFrame = await renderRedactedTerminalFrame('abcdef', 0.5, 3)

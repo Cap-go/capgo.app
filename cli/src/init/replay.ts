@@ -211,13 +211,7 @@ const UNICODE6_NON_BMP_COMBINING_RANGES: ReadonlyArray<readonly [number, number]
   [917760, 917999],
 ]
 
-let cachedGraphemeSegmenter: Intl.Segmenter | undefined
 let cachedUnicode6WidthTable: Uint8Array | undefined
-
-function getGraphemeSegmenter() {
-  cachedGraphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-  return cachedGraphemeSegmenter
-}
 
 // Mirrors @xterm/headless default UnicodeV6 cell widths so replay wrapping
 // matches the active headless terminal (e.g. U+1F680 🚀 is 1 cell, CJK is 2).
@@ -273,19 +267,6 @@ function xtermUnicode6Wcwidth(codePoint: number) {
   if (isUnicode6NonBmpCombining(codePoint))
     return 0
   return (codePoint >= 0x20000 && codePoint <= 0x2FFFD) || (codePoint >= 0x30000 && codePoint <= 0x3FFFD) ? 2 : 1
-}
-
-function measureTerminalSegmentWidth(segment: string) {
-  let width = 0
-  for (let i = 0; i < segment.length; i++) {
-    const codePoint = segment.codePointAt(i)
-    if (codePoint === undefined)
-      continue
-    if (codePoint > 0xFFFF)
-      i++
-    width += xtermUnicode6Wcwidth(codePoint)
-  }
-  return width
 }
 
 function normalizeTerminalCols(cols: number | undefined, fallback = DEFAULT_COLS) {
@@ -530,20 +511,21 @@ function pushWrappedLine(target: VisualRow[], line: string, cols: number) {
 
   let currentText = ''
   let currentWidth = 0
-  for (const { segment } of getGraphemeSegmenter().segment(line)) {
-    const chunk = segment === '\t' ? ' ' : segment
-    const code = chunk.charCodeAt(0)
-    const segmentWidth = chunk.length === 1 && code >= 0x20 && code <= 0x7E
-      ? 1
-      : measureTerminalSegmentWidth(chunk)
-    if (currentWidth > 0 && currentWidth + segmentWidth > cols) {
-      target.push({ text: currentText, width: currentWidth })
-      currentText = chunk
-      currentWidth = segmentWidth
+  for (const ch of line) {
+    const normalized = ch === '\t' ? ' ' : ch
+    const width = xtermUnicode6Wcwidth(normalized.codePointAt(0)!)
+    if (width === 0) {
+      currentText += normalized
       continue
     }
-    currentText += chunk
-    currentWidth += segmentWidth
+    if (currentWidth > 0 && currentWidth + width > cols) {
+      target.push({ text: currentText, width: currentWidth })
+      currentText = normalized
+      currentWidth = width
+      continue
+    }
+    currentText += normalized
+    currentWidth += width
   }
 
   target.push({ text: currentText, width: currentWidth })
