@@ -131,7 +131,7 @@ afterEach(() => {
 })
 
 describe('assistant provisional replies', () => {
-  it.each(['complete', 'clear', 'navigate', 'disconnect', 'unmount'])('keeps the preview inert and discards stale updates on %s', async (action) => {
+  async function startReply() {
     mocks.loadCredentials.mockReturnValue(savedCredentials)
     mocks.loadKey.mockReturnValue('existing-assistant-key')
     let finish!: (value: unknown) => void
@@ -144,6 +144,41 @@ describe('assistant provisional replies', () => {
     input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledOnce())
     const { onPreview, messages } = mocks.runAssistant.mock.calls[0][0]
+    return { onPreview, messages, finish }
+  }
+
+  it.each([false, true])('follows growing replies only while at the bottom (return to bottom: %s)', async (resume) => {
+    const { onPreview, finish } = await startReply()
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    Object.defineProperties(panel, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => panel.querySelector('[data-test="assistant-preview"]') ? 1100 : 1000 },
+    })
+    panel.scrollTop = 600
+    const scroll = vi.spyOn(panel, 'scrollTo')
+    onPreview('First line')
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledWith({ top: 1100, behavior: 'instant' })
+
+    scroll.mockClear()
+    panel.scrollTop = 200
+    onPreview('First line and more')
+    await flushUpdates()
+    expect(scroll).not.toHaveBeenCalled()
+    if (resume)
+      panel.scrollTop = 700
+    onPreview('First line and more text')
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledTimes(resume ? 1 : 0)
+    onPreview('')
+    await flushUpdates()
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledTimes(resume ? 2 : 0)
+  })
+
+  it.each(['complete', 'clear', 'navigate', 'disconnect', 'unmount'])('keeps the preview inert and discards stale updates on %s', async (action) => {
+    const { onPreview, messages, finish } = await startReply()
     const text = '<button>Confirm</button> ![image](/image) [link](/apps)'
     onPreview(text)
     await flushUpdates()

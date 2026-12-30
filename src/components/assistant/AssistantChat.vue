@@ -125,9 +125,9 @@ watch(pageContext, () => {
 }, { flush: 'sync' })
 onUnmounted(invalidateTurn)
 
-async function scrollToBottom() {
+async function scrollToBottom(behavior: ScrollBehavior = 'smooth') {
   await nextTick()
-  scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior: 'smooth' })
+  scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior })
 }
 
 function toggle() {
@@ -305,13 +305,20 @@ function cancelPaste() {
 async function run(confirm?: { tool: string, arguments: Record<string, unknown> }) {
   const id = ++turnId
   const context = pageContext.value
+  let followReply = true
   function onPreview(text: string) {
-    if (id === turnId && context === pageContext.value)
-      preview.value = text
+    if (id !== turnId || context !== pageContext.value)
+      return
+    // Measure before the bubble grows or disappears. Keep the reader's place if they scrolled up.
+    const panel = scroller.value
+    followReply = !panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
+    preview.value = text
+    if (text && followReply)
+      void scrollToBottom('instant')
   }
   const finishTurn = assistantAnalytics.start('Turn', confirm ? 'confirmation' : 'message')
   loading.value = true
-  await scrollToBottom()
+  await scrollToBottom('instant')
   try {
     const accessToken = await getChatGptAccessToken(userId.value)
     if (id !== turnId)
@@ -360,7 +367,8 @@ async function run(confirm?: { tool: string, arguments: Record<string, unknown> 
   finally {
     preview.value = ''
     loading.value = false
-    await scrollToBottom()
+    if (followReply)
+      await scrollToBottom()
     inputEl.value?.focus()
   }
 }
