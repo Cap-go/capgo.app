@@ -38,10 +38,10 @@ vi.mock('~/services/console', () => ({
 }))
 
 let app: ReturnType<typeof createApp> | undefined
-async function openPlan(screen: 'ai' | 'invite' = 'ai', newOrganization = false) {
+async function openPlan() {
   const { default: component } = await import('../src/components/dashboard/OnboardingSetupModeChoice.vue')
   const container = document.createElement('div')
-  app = createApp(component as typeof OnboardingSetupModeChoice, { initialScreen: screen, newOrganization })
+  app = createApp(component as typeof OnboardingSetupModeChoice, { initialScreen: 'ai' })
   app.mount(container)
   await nextTick()
   return {
@@ -52,11 +52,6 @@ async function openPlan(screen: 'ai' | 'invite' = 'ai', newOrganization = false)
       await nextTick()
     },
     create: async () => {
-      if (newOrganization) {
-        const name = container.querySelector<HTMLInputElement>('[data-test="onboarding-ai-org-name"]')!
-        name.value = 'Second Company'
-        name.dispatchEvent(new Event('input'))
-      }
       const plan = container.querySelector<HTMLInputElement>('[data-test="onboarding-ai-plan-options"] input')!
       plan.checked = true
       plan.dispatchEvent(new Event('change'))
@@ -94,44 +89,15 @@ afterEach(() => {
 })
 
 describe('create organization', () => {
-  it('does not save the picked goal twice', async () => {
+  it('saves the goal before the organization, then scopes it beside the reload', async () => {
     const page = await openPlan()
     await page.pick('ota')
     await page.create()
     await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalledWith('/onboarding/ai?org=org-1'))
-    expect(mocks.calls.slice(0, 2)).toEqual(['write:intent', 'create'])
-    expect(mocks.calls.slice(2).sort()).toEqual(['reload', 'write:ai_setup_org_id'])
+    const created = mocks.calls.indexOf('create')
+    expect(mocks.calls.slice(created - 1, created + 1)).toEqual(['write:', 'create'])
+    expect(mocks.calls.slice(created + 1).sort()).toEqual(['reload', 'write:ai_setup_org_id'])
     expect(mocks.saved).toEqual({ org_name: 'Example Company', setup_mode: 'ai', intent: 'ota', ai_setup_org_id: 'org-1' })
-  })
-
-  it('saves the goal before creating the organization when picking it failed, and stops if it still fails', async () => {
-    mocks.write.mockResolvedValue({ data: null, error: new Error('offline') })
-    const page = await openPlan()
-    await page.pick('builder')
-    await page.create()
-    await vi.waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('account-error'))
-    expect(mocks.write).toHaveBeenCalledTimes(2)
-    expect(mocks.createOrganization).not.toHaveBeenCalled()
-  })
-
-  it.each(['ai', 'invite'] as const)('keeps the goal of this page when another tab changed it (%s)', async (screen) => {
-    const page = await openPlan(screen)
-    await page.pick('ota')
-    await vi.waitFor(() => expect(mocks.saved.intent).toBe('ota'))
-    mocks.saved = { ...mocks.saved, intent: 'builder', other_tab: true }
-    await page.create()
-    await vi.waitFor(() => expect(mocks.saved).toMatchObject({ intent: 'ota', other_tab: true, [screen === 'ai' ? 'ai_setup_org_id' : 'invite_setup_org_id']: 'org-1' }))
-  })
-
-  it('always writes first for another organization, whose page may not know the latest agent markers', async () => {
-    mocks.saved = { intent: 'ota' }
-    main.user = { ...main.user, onboarding: mocks.saved as Onboarding }
-    const page = await openPlan('ai', true)
-    mocks.saved = { intent: 'ota', ai_agent_connected_at: 'earlier' }
-    await page.create()
-    await vi.waitFor(() => expect(mocks.createOrganization).toHaveBeenCalled())
-    expect(mocks.write).toHaveBeenCalled()
-    expect(mocks.saved).not.toHaveProperty('ai_agent_connected_at')
   })
 
   it('opens the next page only once the last write is done, and reports it when it fails', async () => {
@@ -140,7 +106,8 @@ describe('create organization', () => {
     await page.pick('ota')
     await vi.waitFor(() => expect(mocks.saved.intent).toBe('ota'))
     let failWrite!: () => void
-    mocks.write.mockImplementationOnce(() => new Promise((resolve) => {
+    const write = mocks.write.getMockImplementation()!
+    mocks.write.mockImplementationOnce(write).mockImplementationOnce(() => new Promise((resolve) => {
       failWrite = () => resolve({ data: null, error: new Error('offline') })
     }))
     await page.create()

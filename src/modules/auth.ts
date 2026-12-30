@@ -225,10 +225,11 @@ function getPostRestorePath(to: RouteLocationNormalized) {
   return validateRedirectPath(target, '/dashboard', { blockedPrefixes: ['/accountDisabled'] })
 }
 
-// The navigation whose guard just found that the user has no organization. A redirect runs the
-// guard again for that same navigation: the list was read an instant ago, so it is not read twice.
-// Any other navigation reads it again, so a new organization or invitation still shows at once.
-let navigationWithoutOrganizations: RouteLocationNormalized | undefined
+// Set when a guard run just read an empty organization list. When that run redirects, the guard
+// runs again for the same navigation and must not read the list twice. Only the very next run can
+// use it, for the same navigation and session: anything else reads the list again, so a new
+// organization or invitation still shows at once.
+let emptyOrganizationsRead: { navigation: RouteLocationNormalized, authGeneration: number } | undefined
 
 async function guard(
   next: NavigationGuardNext,
@@ -256,12 +257,15 @@ async function guard(
   const organizationFetchOptions = { loadImages: !isCliLoginRoute }
   // vue-router keeps the first location of a redirect chain here.
   const navigation = to.redirectedFrom ?? to
+  const previousEmptyRead = emptyOrganizationsRead
+  emptyOrganizationsRead = undefined
 
   async function tryLoadOrganizations(fetcher: () => Promise<void>) {
+    const authGeneration = main.authGeneration
     try {
       await fetcher()
       if (organizationStore.organizations.length === 0)
-        navigationWithoutOrganizations = navigation
+        emptyOrganizationsRead = { navigation, authGeneration }
       return true
     }
     catch (error) {
@@ -532,7 +536,8 @@ async function guard(
       await updateUser(main, capgo)
     await loadPlansIfNeeded()
 
-    let organizationsLoaded = navigationWithoutOrganizations === navigation
+    const justReadEmpty = previousEmptyRead?.navigation === navigation && previousEmptyRead.authGeneration === main.authGeneration
+    let organizationsLoaded = justReadEmpty
       || await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
     if (shouldRedirectToPendingInviteOnboarding(organizationsLoaded)) {
       return next({

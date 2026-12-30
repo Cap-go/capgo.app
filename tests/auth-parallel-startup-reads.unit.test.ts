@@ -332,7 +332,7 @@ describe('auth guard startup reads on a full page load', () => {
       const { createMemoryHistory, createRouter } = await import('vue-router')
       const router = createRouter({
         history: createMemoryHistory(),
-        routes: ['/dashboard', '/apps', '/onboarding/name', '/onboarding/app', '/onboarding/invitation'].map(path => ({ path, component: {}, meta: { middleware: 'auth' } })),
+        routes: ['/dashboard', '/apps', '/onboarding/name', '/onboarding/app', '/onboarding/invitation', '/app/:app/getting-started'].map(path => ({ path, component: {}, meta: { middleware: 'auth' } })).concat({ path: '/login', component: {}, meta: {} as never }),
       })
       storage.setItem(SESSION_KEY, JSON.stringify(session))
       const { createPinia, setActivePinia } = await import('pinia')
@@ -385,6 +385,97 @@ describe('auth guard startup reads on a full page load', () => {
       answers.get_orgs_v7 = row([PENDING_INVITE])
       await router.push('/apps')
       expect(router.currentRoute.value.path).toBe('/onboarding/invitation')
+    })
+
+    it('shares the empty read with one redirect only', async () => {
+      const { router } = await openRouter()
+      // A second navigation of the same kind right behind the first one.
+      const first = router.push('/dashboard')
+      await first
+      requests = []
+      await router.push('/dashboard?again=1')
+      expect(router.currentRoute.value.path).toBe('/onboarding/name')
+      expect(sent('get_orgs_v7')).toHaveLength(1)
+    })
+
+    it('ignores the empty read after a sign-out during the redirect', async () => {
+      answers.users = row(NAMED_USER)
+      const release = hold('is_platform_admin')
+      const { main, router } = await openRouter()
+      const navigation = router.push('/dashboard')
+      await settle()
+      expect(sent('get_orgs_v7')).toHaveLength(1)
+      await main.logout()
+      release()
+      await navigation
+      expect(router.currentRoute.value.path).toBe('/login')
+      expect(sent('get_orgs_v7')).toHaveLength(1)
+    })
+
+    it('reads the list of the new user when the user changes during the redirect', async () => {
+      const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/dashboard') })
+      vi.stubGlobal('window', tab)
+      answers.users = row(NAMED_USER)
+      const release = hold('is_platform_admin')
+      const { main, router } = await openRouter()
+      const navigation = router.push('/dashboard')
+      await settle()
+      const other = storedSession('user-2')
+      answers.user = () => json({ id: 'user-2' })
+      storage.setItem(SESSION_KEY, JSON.stringify(other))
+      tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+      release()
+      await navigation
+      expect(main.auth?.id).toBe('user-2')
+      expect(requests.filter(request => request.name === 'get_orgs_v7').map(request => request.token)).toEqual([expect.any(String), other.access_token])
+    })
+
+    it.each([['/onboarding/name', () => row(NEW_USER)], ['/dashboard', () => row(NAMED_USER)]])('keeps an admin without organization on %s', async (path, user) => {
+      answers.users = user()
+      answers.is_platform_admin = row(true)
+      const { main, router } = await openRouter()
+      await router.push('/dashboard')
+      expect(router.currentRoute.value.path).toBe(path)
+      expect(main.isAdmin).toBe(true)
+    })
+
+    it('asks for the admin status again after the redirect when it failed', async () => {
+      answers.is_platform_admin = () => {
+        answers.is_platform_admin = row(true)
+        return refused()
+      }
+      const { main, router } = await openRouter()
+      await router.push('/dashboard')
+      expect(router.currentRoute.value.path).toBe('/onboarding/name')
+      expect(main.isAdmin).toBe(true)
+    })
+
+    it('always reads the list on a forced reload', async () => {
+      const { router } = await openRouter()
+      await router.push('/dashboard')
+      answers.get_orgs_v7 = row([PENDING_INVITE])
+      const { useOrganizationStore } = await import('../src/stores/organization.ts')
+      await useOrganizationStore().fetchOrganizations()
+      expect(useOrganizationStore().organizations).toHaveLength(1)
+      await router.push('/apps')
+      expect(router.currentRoute.value.path).toBe('/onboarding/name')
+      expect(router.currentRoute.value.query.to).toBe('/onboarding/invitation?to=/apps')
+    })
+
+    it.each([
+      ['an organization', { gid: 'org-1', name: 'Example org', role: 'org_super_admin', app_count: 1, paying: true, logo: null }, '/app/com.example.app/getting-started'],
+      ['an invitation only', PENDING_INVITE, '/onboarding/invitation'],
+    ])('never applies to a user with %s who is redirected', async (_name, organization, target) => {
+      answers.users = row(NAMED_USER)
+      answers.get_orgs_v7 = row([organization])
+      answers.apps = row([{ app_id: 'com.example.app', need_onboarding: true, onboarding: null }])
+      const { router } = await openRouter(storedSession('user-1', { user: { created_at: new Date().toISOString() } }))
+      await router.push('/dashboard')
+      expect(router.currentRoute.value.path).toBe(target)
+      expect(sent('get_orgs_v7')).toHaveLength(1)
+      requests = []
+      await router.push('/apps')
+      expect(sent('get_orgs_v7')).toHaveLength(0)
     })
 
     it('still provisions an SSO user again after the redirect and lists their organization', async () => {
