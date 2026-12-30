@@ -1,7 +1,8 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
--- 20261229171500_fix_channel_devices_normalized_index.sql and
--- 20261231001000_delta_unfinished_upload_index.sql.
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230105100_pgmq_cleanup_and_bounded_waker.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -47,6 +48,17 @@ WHERE n.nspname = 'public'
 ORDER BY c.relname
 \gexec
 
+SELECT pg_catalog.format('DROP INDEX CONCURRENTLY pgmq.%I;', c.relname)
+FROM pg_catalog.pg_index AS i
+JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+WHERE n.nspname = 'pgmq'
+  AND NOT i.indisvalid
+  AND c.relname LIKE 'q\_%\_stuck\_read\_ct\_idx' ESCAPE '\'
+  AND pg_catalog.pg_has_role(CURRENT_USER, c.relowner, 'MEMBER')
+ORDER BY c.relname
+\gexec
+
 -- Guarded creation: emit CREATE INDEX CONCURRENTLY only when the target index does not yet
 -- exist with indisvalid = true, avoiding table locks on steady-state deploys.
 -- Each row executes as its own standalone statement via \gexec.
@@ -83,6 +95,45 @@ WHERE NOT EXISTS (
     AND i.indisvalid
 )
 ORDER BY items.ord
+\gexec
+
+-- Partial stuck-message indexes for cleanup_queue_messages (20261230105100_pgmq_cleanup_and_bounded_waker.sql).
+-- Dynamic over existing pgmq.q_* tables so large/busy production queues build concurrently with zero write lock.
+SELECT pg_catalog.format(
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON pgmq.%I (msg_id) WHERE (read_ct > 5);',
+  pg_catalog.left(t.relname || '_stuck_read_ct_idx', 63),
+  t.relname
+)
+FROM pg_catalog.pg_class AS t
+JOIN pg_catalog.pg_namespace AS ns ON ns.oid = t.relnamespace
+WHERE ns.nspname = 'pgmq'
+  AND t.relkind = 'r'
+  AND t.relname LIKE 'q\_%' ESCAPE '\'
+  AND pg_catalog.pg_has_role(CURRENT_USER, t.relowner, 'MEMBER')
+  AND EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute AS a
+    WHERE a.attrelid = t.oid
+      AND a.attname = 'read_ct'
+      AND NOT a.attisdropped
+  )
+  AND EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute AS a
+    WHERE a.attrelid = t.oid
+      AND a.attname = 'msg_id'
+      AND NOT a.attisdropped
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_index AS i
+    JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace AS idx_ns ON idx_ns.oid = idx.relnamespace
+    WHERE idx_ns.nspname = 'pgmq'
+      AND idx.relname = pg_catalog.left(t.relname || '_stuck_read_ct_idx', 63)
+      AND i.indisvalid
+  )
+ORDER BY t.relname
 \gexec
 
 -- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
