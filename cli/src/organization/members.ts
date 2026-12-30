@@ -75,10 +75,10 @@ function displayMembers(data: MemberInfo[], options: DisplayOptions, silent: boo
 }
 
 export async function listMembersInternal(orgId: string, options: OptionsBase, silent = false) {
-  if (!silent)
+  if (!silent) {
     intro('List organization members')
-
-  await checkAlerts()
+    await checkAlerts()
+  }
 
   const enrichedOptions: OptionsBase = {
     ...options,

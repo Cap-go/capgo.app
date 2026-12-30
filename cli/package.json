@@ -135,7 +135,7 @@
     "test:app-created-source": "bun test/test-app-created-source.mjs",
     "test:app-add-exists": "bun test/test-app-add-exists.mjs",
     "test:app-add-getting-started": "bun test/test-app-add-getting-started.mjs",
-    "test:app-list": "bun test/test-app-list.mjs",
+    "test:app-list": "bun test/test-app-list.mjs && bun test/test-silent-list.mjs",
     "test:app-todo": "bun test/test-app-todo.mjs && bun test/test-builder-only-checklist.mjs && bun test/test-builder-only-setup.mjs && bun test/test-app-todo-lists.mjs && bun test/test-app-todo-tabs.mjs && bun test/test-app-todo-command.mjs && node test/test-app-todo-interactive.mjs",
     "test:doctor-analytics": "bun test/test-doctor-analytics.mjs",
     "test:posthog-exception": "bun test/test-posthog-exception.mjs",
