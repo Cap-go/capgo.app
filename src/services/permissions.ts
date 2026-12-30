@@ -135,6 +135,24 @@ export const permissionCacheVersion = ref(0)
 let cacheOwnerId: string | null = null
 let pendingChecks = new Map<string, PendingCheck>()
 let flushScheduled = false
+let activeFallbackSingleRpcs = 0
+const fallbackSingleRpcWaiters: Array<() => void> = []
+
+async function withFallbackSingleRpcSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeFallbackSingleRpcs >= MAX_CONCURRENT_PERMISSION_RPCS) {
+    await new Promise<void>(resolve => fallbackSingleRpcWaiters.push(resolve))
+  }
+  activeFallbackSingleRpcs += 1
+  try {
+    return await task()
+  }
+  finally {
+    activeFallbackSingleRpcs -= 1
+    const next = fallbackSingleRpcWaiters.shift()
+    if (next)
+      next()
+  }
+}
 
 function atomicCheckKey(check: AtomicCheck) {
   return [
@@ -221,7 +239,7 @@ async function runPermissionChecks(checks: PendingCheck[]): Promise<Array<boolea
   }
   catch (err) {
     console.error('[checkPermissions] batch RPC error, falling back to single checks:', err)
-    return Promise.all(checks.map(({ check }) => runSinglePermissionCheck(check)))
+    return Promise.all(checks.map(({ check }) => withFallbackSingleRpcSlot(() => runSinglePermissionCheck(check))))
   }
 }
 

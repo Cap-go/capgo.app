@@ -424,6 +424,43 @@ describe('console permission batching', () => {
       errorSpy.mockRestore()
     }
   })
+
+  it('bounds single-check fallback concurrency across concurrent failed chunks', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      let inFlightSingles = 0
+      let maxInFlightSingles = 0
+
+      mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'rbac_check_permissions')
+          return { data: null, error: { message: 'batch rpc down' } }
+        if (name === 'rbac_check_permission') {
+          inFlightSingles += 1
+          maxInFlightSingles = Math.max(maxInFlightSingles, inFlightSingles)
+          await new Promise(resolve => setTimeout(resolve, 2))
+          inFlightSingles -= 1
+          const channelId = Number(args.p_channel_id ?? 0)
+          return { data: channelId % 2 === 0, error: null }
+        }
+        throw new Error(`unexpected rpc ${name}`)
+      })
+
+      // 3 chunks (420 checks) all fail batch RPC concurrently and fall back to single checks.
+      const total = MAX_PERMISSION_CHECKS_PER_RPC * 2 + 20
+      const results = await checkPermissionsBatch(Array.from({ length: total }, (_, channelId) => ({
+        permissions: 'channel.read' as const,
+        scope: { channelId },
+      })))
+
+      expect(batchCalls()).toHaveLength(3)
+      expect(maxInFlightSingles).toBe(MAX_CONCURRENT_PERMISSION_RPCS)
+      expect(results).toHaveLength(total)
+      expect(results.every((allowed, idx) => allowed === (idx % 2 === 0))).toBe(true)
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
+  })
 })
 
 describe('other-member permission batching', () => {
