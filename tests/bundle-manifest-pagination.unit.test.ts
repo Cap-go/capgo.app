@@ -222,8 +222,17 @@ describe('bundle manifest viewer client-side pagination', () => {
     expect(getRowFileNames()).toEqual(['assets/file-10001.js'])
   })
 
-  it('waits for the full list before restoring a bookmarked sort and page', async () => {
-    window.history.replaceState({}, '', '/app/com.example.app/bundle/10/manifest?page=2&sort_file_size=desc')
+  it.each([
+    { query: '?page=1', preview: true, page: 1, first: '0001' },
+    { query: '?source=bundles', preview: true, page: 1, first: '0001' },
+    { query: '?page=1&search=&sort_file_name=', preview: true, page: 1, first: '0001' },
+    { query: '?page=1&search=%20&sort_unrelated=desc', preview: true, page: 1, first: '0001' },
+    { query: '?search=file-1499', preview: false, page: 1, first: '1499' },
+    { query: '?page=2', preview: false, page: 2, first: '0101' },
+    { query: '?sort_file_size=desc', preview: false, page: 1, first: '1500' },
+    { query: '?page=2&sort_file_size=desc', preview: false, page: 2, first: '1400' },
+  ])('restores $query on refresh with preview=$preview', async ({ query, preview, page, first }) => {
+    window.history.replaceState({}, '', route.path + query)
     const rows = makeManifest(1500, 10)
     const tail = Promise.withResolvers<void>()
     mocks.from.mockImplementation((table: string) => createQueryChain(async (_, range) => {
@@ -236,11 +245,39 @@ describe('bundle manifest viewer client-side pagination', () => {
     }))
     mountManifestPage()
     await settle()
+    expect(getRowFileNames()).toEqual(preview ? rows.slice(0, 100).map(row => row.file_name) : [])
+    expect(window.location.search).toBe(query)
+    tail.resolve()
+    await settle()
+    expect(getCurrentPageNumber()).toBe(page)
+    expect(getRowFileNames()[0]).toBe(`assets/file-${first}.js`)
+  })
+
+  it.each([
+    { query: '?search=file-1499', first: '1499' },
+    { query: '?sort_file_size=desc', first: '1500' },
+  ])('keeps the in-memory view from $query when switching to a bundle without query parameters', async ({ query, first }) => {
+    window.history.replaceState({}, '', route.path + query)
+    const tail = Promise.withResolvers<void>()
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
+      if (table === 'app_versions')
+        return { data: { id: filters.id, name: '2.4.0' }, error: null }
+      const [from, to] = range!
+      const versionId = Number(filters.app_version_id)
+      if (versionId === 11 && from)
+        await tail.promise
+      return { data: makeManifest(1500, versionId).slice(from, to + 1), error: null }
+    }))
+    mountManifestPage()
+    await settle()
+    expect(getRowFileNames()[0]).toBe(`assets/file-${first}.js`)
+    window.history.replaceState({}, '', '/app/com.example.app/bundle/11/manifest')
+    route.params = { app: 'com.example.app', bundle: '11' }
+    await settle()
     expect(getRowFileNames()).toEqual([])
     tail.resolve()
     await settle()
-    expect(getCurrentPageNumber()).toBe(2)
-    expect(getRowFileNames()[0]).toBe('assets/file-1400.js')
+    expect(getRowFileNames()[0]).toBe(`assets/file-${first}.js`)
   })
 
   it('discards a preview on a failed later batch and retries from the beginning', async () => {

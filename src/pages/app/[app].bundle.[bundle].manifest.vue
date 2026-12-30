@@ -427,6 +427,21 @@ async function getVersion(requestId: number) {
 const isLoadingManifest = ref(false)
 const manifestRequestId = ref(0)
 
+function canPreviewFirstPage() {
+  if (currentPage.value !== 1 || searchLower.value || activeSort.value)
+    return false
+
+  // DataTable writes page=1 even for the default view. Only wait for bookmarks
+  // that change which rows belong on the first page when it hydrates.
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('search')?.trim() || Number.parseInt(params.get('page') || '1', 10) !== 1)
+    return false
+  return !columns.value.some((column) => {
+    const sort = params.get(`sort_${column.key}`)
+    return column.sortable && (sort === 'asc' || sort === 'desc')
+  })
+}
+
 async function loadManifest(requestId = pageLoadRequestId.value) {
   const targetVersionId = id.value
   if (!targetVersionId)
@@ -437,9 +452,7 @@ async function loadManifest(requestId = pageLoadRequestId.value) {
   isLoadingManifest.value = true
   try {
     const entries = await fetchManifestEntries(targetVersionId, isCurrent, (page) => {
-      // DataTable restores bookmarks from the URL on mount. Never hydrate it
-      // against a partial list or sort/filter a prefix as if it were complete.
-      if (loading.value && !window.location.search && !searchLower.value && !activeSort.value)
+      if (loading.value && canPreviewFirstPage())
         previewRows.value = page
     })
     if (entries && isCurrent())
