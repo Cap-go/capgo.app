@@ -646,7 +646,8 @@ export type PreparedWebhookDeliveryAttempt
   = | { kind: 'delivery_not_found' }
     | { kind: 'already_succeeded' }
     | { kind: 'reconciled_stranded' }
-    | { kind: 'in_flight_exhausted' }
+    | { kind: 'in_flight' }
+    | { kind: 'retry_scheduled' }
     | { kind: 'not_claimable' }
     | { kind: 'webhook_not_found' }
     | {
@@ -672,12 +673,14 @@ export type PreparedWebhookDeliveryAttempt
 /**
  * Pre-HTTP step for webhook delivery (1 PG connection, closed and ended before
  * outbound HTTP): loads delivery + webhook + org management_email, skips
- * already-succeeded deliveries, and atomically claims a pending delivery below
- * the effective attempt cap (`attempt_count < LEAST(COALESCE(max_attempts, 5), 5)`),
- * clearing `completed_at` and setting a claim lease on `next_retry_at`.
+ * already-succeeded deliveries, and atomically claims a pending, due delivery
+ * below the effective attempt cap (`attempt_count < LEAST(COALESCE(max_attempts, 5), 5)`
+ * and `next_retry_at IS NULL OR next_retry_at <= now()`), clearing
+ * `completed_at` and setting a claim lease on `next_retry_at`.
  * If the claim matches 0 rows, reconciles an exhausted pending delivery to
- * `status = 'failed'` only once its claim lease has expired, or reports
- * `in_flight_exhausted` while the final attempt's lease is still live.
+ * `status = 'failed'` only once its claim lease has expired, reports `in_flight`
+ * when any live claim is still uncompleted, or reports `retry_scheduled` when a
+ * delayed retry is already queued for a future `next_retry_at`.
  */
 export async function prepareWebhookDeliveryAttempt(
   c: Context,
@@ -705,8 +708,10 @@ export async function prepareWebhookDeliveryAttempt(
       })
       if (reconciliation?.reconciled)
         return { kind: 'reconciled_stranded' }
-      if (reconciliation?.in_flight_exhausted)
-        return { kind: 'in_flight_exhausted' }
+      if (reconciliation?.in_flight)
+        return { kind: 'in_flight' }
+      if (reconciliation?.retry_scheduled)
+        return { kind: 'retry_scheduled' }
       return { kind: 'not_claimable' }
     }
 
@@ -737,7 +742,6 @@ export type WebhookDeliveryPostHttpOutcome
     | {
         kind: 'retry'
         retryDelaySeconds: number
-        nextRetryAt: string
         webhookId: string
         url: string
         payload: WebhookDeliveryPayload
@@ -822,7 +826,7 @@ export async function completeWebhookDelivery(
         responseBody,
         completedAt,
         durationMs,
-        nextRetryAt: null,
+        retryDelaySeconds: null,
       }))
       return updated ? 'applied' : 'stale'
     }
@@ -843,7 +847,7 @@ export async function completeWebhookDelivery(
           responseBody,
           completedAt,
           durationMs,
-          nextRetryAt: null,
+          retryDelaySeconds: null,
         })
         if (!updated)
           return false
@@ -882,9 +886,11 @@ export async function completeWebhookDelivery(
       let rollbackConfirmed = false
       try {
         // Single UPDATE + pgmq.send with delay in one transaction so Hyperdrive
-        // never answers pgmq.send from its query cache and the delivery row never
-        // becomes pending without a queued retry.
-        const applied = await withPgTransaction(pg, async (tx) => {
+        // never answers pgmq.send from its query cache, Postgres computes
+        // next_retry_at from the same DB clock as pgmq.send's visibility
+        // timestamp, and the delivery row never becomes pending without a
+        // queued retry.
+        return await withPgTransaction(pg, async (tx) => {
           const updated = await finalizeWebhookDelivery.run(tx, {
             deliveryId,
             attemptCount,
@@ -893,10 +899,10 @@ export async function completeWebhookDelivery(
             responseBody,
             completedAt,
             durationMs,
-            nextRetryAt: outcome.nextRetryAt,
+            retryDelaySeconds: outcome.retryDelaySeconds,
           })
           if (!updated)
-            return false
+            return { mode: 'stale' as const }
           try {
             await queueWebhookDeliveryWithDelayQuery.run(tx, {
               queueName: 'webhook_delivery',
@@ -908,13 +914,12 @@ export async function completeWebhookDelivery(
             delayedSendFailed = true
             throw error
           }
-          return true
+          return { mode: 'delayed' as const, nextRetryAt: updated.next_retry_at }
         }, {
           onRollback: () => {
             rollbackConfirmed = true
           },
         })
-        return applied ? 'delayed' as const : 'stale' as const
       }
       catch (error) {
         // Only fall back to immediate send when delayed pgmq.send itself failed
@@ -930,7 +935,7 @@ export async function completeWebhookDelivery(
           error: serializeError(error),
         })
         try {
-          const applied = await withPgTransaction(pg, async (tx) => {
+          return await withPgTransaction(pg, async (tx) => {
             const updated = await finalizeWebhookDelivery.run(tx, {
               deliveryId,
               attemptCount,
@@ -939,17 +944,16 @@ export async function completeWebhookDelivery(
               responseBody,
               completedAt,
               durationMs,
-              nextRetryAt: outcome.nextRetryAt,
+              retryDelaySeconds: 0,
             })
             if (!updated)
-              return false
+              return { mode: 'stale' as const }
             await queueWebhookDeliveryQuery.run(tx, {
               queueName: 'webhook_delivery',
               message: message as unknown as JsonInput,
             })
-            return true
+            return { mode: 'immediate' as const, nextRetryAt: updated.next_retry_at }
           })
-          return applied ? 'immediate' as const : 'stale' as const
         }
         catch (fallbackError) {
           cloudlogErr({
@@ -962,7 +966,7 @@ export async function completeWebhookDelivery(
       }
     })
 
-    if (result === 'stale')
+    if (result.mode === 'stale')
       return 'stale'
 
     cloudlog({
@@ -970,11 +974,11 @@ export async function completeWebhookDelivery(
       message: 'Scheduled webhook retry',
       deliveryId,
       attemptCount,
-      nextRetryAt: outcome.nextRetryAt,
-      retryDelaySeconds: result === 'delayed' ? outcome.retryDelaySeconds : 0,
+      nextRetryAt: result.nextRetryAt,
+      retryDelaySeconds: result.mode === 'delayed' ? outcome.retryDelaySeconds : 0,
       responseStatus,
     })
-    if (result === 'delayed') {
+    if (result.mode === 'delayed') {
       cloudlog({
         requestId: c.get('requestId'),
         message: 'Queued webhook delivery with delay',
