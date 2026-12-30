@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+const closeClientMock = vi.fn(() => Promise.resolve())
 const getPgClientMock = vi.fn(() => ({ client: 'pg' }))
 const getPgExecutorMock = vi.fn(() => ({}))
 const deleteChannelDevicePgMock = vi.fn(() => Promise.resolve(true))
@@ -43,7 +44,7 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notificati
 }))
 
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
-  closeClient: vi.fn(() => Promise.resolve()),
+  closeClient: closeClientMock,
   deleteChannelDevicePg: deleteChannelDevicePgMock,
   getAppByIdPg: getAppByIdPgMock,
   getAppOwnerPostgres: getAppOwnerPostgresMock,
@@ -326,8 +327,10 @@ describe('channel_self PUT database routing', () => {
       updated_at: '2026-01-01T00:00:00.000Z',
     }))
 
+    const flushBackground = () => new Promise(resolve => setTimeout(resolve, 0))
     const putRes = await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })
     expect(putRes.status).toBe(200)
+    await flushBackground()
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
       expect.anything(),
       'plugin:legacy_channel_upgrade',
@@ -410,12 +413,14 @@ describe('channel_self PUT database routing', () => {
       updated_at: '2026-01-01T00:00:00.000Z',
     }))
 
+    const flushBackground = () => new Promise(resolve => setTimeout(resolve, 0))
     getChannelDeviceOverridePgMock.mockResolvedValueOnce({
       app_id: 'com.test.app',
       device_id: '11111111-1111-4111-8111-111111111111',
       channel_id: { id: 12, allow_device_self_set: true, name: 'beta-current' },
     })
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
 
@@ -427,6 +432,7 @@ describe('channel_self PUT database routing', () => {
       channel_id: { id: 99, allow_device_self_set: true, name: 'other' },
     })
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
 
@@ -445,6 +451,7 @@ describe('channel_self PUT database routing', () => {
       channel_id: { id: 12, allow_device_self_set: true, name: 'beta-current' },
     })
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
 
@@ -458,6 +465,7 @@ describe('channel_self PUT database routing', () => {
       plan_valid: true,
     })
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
 
@@ -465,6 +473,7 @@ describe('channel_self PUT database routing', () => {
     sendNotifToOrgMembersCachedMock.mockClear()
     getChannelDeviceOverridePgMock.mockRejectedValueOnce(new Error('replica down'))
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledWith(
       expect.anything(),
       'com.test.app',
@@ -484,7 +493,36 @@ describe('channel_self PUT database routing', () => {
       updated_at: '2026-01-01T00:00:00.000Z',
     }))
     expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+
+    // A slow/stalled replica lookup must not block PUT /channel_self, and
+    // must close its dedicated read-only client once it settles.
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    closeClientMock.mockClear()
+    getPgClientMock.mockClear()
+    const requestClient = { client: 'request-pg' }
+    const lookupClient = { client: 'lookup-pg' }
+    getPgClientMock.mockReturnValueOnce(requestClient as any).mockReturnValueOnce(lookupClient as any)
+    kv.values.set(channelSelfStoreKey(), JSON.stringify({
+      app_id: 'com.test.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      channel_id: 12,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    }))
+    let resolveLookup!: (value: null) => void
+    getChannelDeviceOverridePgMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveLookup = resolve
+    }))
+    expect((await fetchPut('7.33.0', { CHANNEL_SELF_STORE: kv })).status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+    expect(closeClientMock).not.toHaveBeenCalledWith(expect.anything(), lookupClient)
+    resolveLookup(null)
+    await flushBackground()
+    expect(getPgClientMock).toHaveBeenNthCalledWith(2, expect.anything(), true)
+    expect(closeClientMock).toHaveBeenCalledWith(expect.anything(), lookupClient)
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
   })
 })

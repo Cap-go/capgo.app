@@ -165,3 +165,47 @@ export function notifyLegacyChannelShutdown(
     pgDb,
   ))
 }
+
+export function notifyLegacyChannelShutdownForPassiveOverride(
+  c: Context,
+  pgDb: ReturnType<typeof getPgExecutor>,
+  input: LegacyChannelShutdownInput,
+  overrideCheck: Omit<LegacyChannelShutdownOverrideCheckInput, 'pgDb' | 'appId'>,
+  nowMs?: number,
+) {
+  if (overrideCheck.isDeviceSelfSet === false)
+    return
+  if (overrideCheck.isDeviceSelfSet === true) {
+    notifyLegacyChannelShutdown(c, pgDb, input, nowMs)
+    return
+  }
+
+  // Keep unmarked pre-deploy override origin checks off the plugin response
+  // path: run them in the background using PLUGIN_STATE when bound, or a
+  // caller-provided lookup that opens and closes its own read-only client.
+  const stage = resolveLegacyChannelShutdownStage(nowMs)
+  backgroundTask(c, (async () => {
+    try {
+      const shouldSkip = await shouldSkipLegacyChannelShutdownForOverride({
+        pgDb,
+        appId: input.appId,
+        ...overrideCheck,
+      })
+      if (shouldSkip)
+        return
+      await sendNotifToOrgMembersCached(
+        c,
+        LEGACY_CHANNEL_UPGRADE_EVENT,
+        'channel_self_rejected',
+        buildLegacyChannelShutdownEventData(input, stage),
+        input.orgId,
+        buildLegacyChannelShutdownQueueUniqId(stage.uniqId, input.appId),
+        LEGACY_CHANNEL_SHUTDOWN_CRON,
+        pgDb,
+      )
+    }
+    catch {
+      // Never reject background reminder tasks.
+    }
+  })())
+}

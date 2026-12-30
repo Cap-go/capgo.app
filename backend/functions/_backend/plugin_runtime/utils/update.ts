@@ -18,7 +18,7 @@ import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
 import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
 import { BRES, simpleError200 } from './hono.ts'
-import { notifyLegacyChannelShutdown, shouldSkipLegacyChannelShutdownForOverride } from './legacy_channel_shutdown.ts'
+import { notifyLegacyChannelShutdownForPassiveOverride } from './legacy_channel_shutdown.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
@@ -652,25 +652,39 @@ export async function updateWithPG(
     && channelSelfOverride.is_device_self_set !== false
     && channelOverride?.channels.id === channelSelfOverride.channel_id.id
     && channelOverride.channels.allow_device_self_set
-    && !(await shouldSkipLegacyChannelShutdownForOverride({
-      pgDb,
-      appId: app_id,
-      deviceId: device_id,
-      channelId: channelSelfOverride.channel_id.id,
-      isDeviceSelfSet: channelSelfOverride.is_device_self_set,
-      lookupChannelDeviceOverride: async () => {
-        const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb, { rethrowErrors: true })
-        return override ? { channelId: override.channel_id.id } : null
-      },
-    }))
   ) {
-    notifyLegacyChannelShutdown(c, pgDb, {
-      orgId: appOwner.owner_org,
-      appId: app_id,
-      channel: channelOverride.channels.name,
-      pluginVersion: plugin_version,
-      source: 'updates_override',
-    })
+    notifyLegacyChannelShutdownForPassiveOverride(
+      c,
+      pgDb,
+      {
+        orgId: appOwner.owner_org,
+        appId: app_id,
+        channel: channelOverride.channels.name,
+        pluginVersion: plugin_version,
+        source: 'updates_override',
+      },
+      {
+        deviceId: device_id,
+        channelId: channelSelfOverride.channel_id.id,
+        isDeviceSelfSet: channelSelfOverride.is_device_self_set,
+        lookupChannelDeviceOverride: async () => {
+          const lookupClient = await getPgClient(c, true)
+          try {
+            const override = await getChannelDeviceOverridePg(
+              c,
+              app_id,
+              device_id,
+              getPgExecutor(lookupClient, { logger: false }),
+              { rethrowErrors: true },
+            )
+            return override ? { channelId: override.channel_id.id } : null
+          }
+          finally {
+            await closeClient(c, lookupClient)
+          }
+        },
+      },
+    )
   }
 
   // Paused channel: send nothing, every device keeps the bundle it runs.

@@ -26,6 +26,7 @@ import {
   LEGACY_CHANNEL_UPGRADE_COMMAND,
   LEGACY_CHANNEL_UPGRADE_EVENT,
   notifyLegacyChannelShutdown,
+  notifyLegacyChannelShutdownForPassiveOverride,
   resolveLegacyChannelShutdownStage,
   shouldSkipLegacyChannelShutdownForOverride,
 } from '../backend/functions/_backend/plugin_runtime/utils/legacy_channel_shutdown.ts'
@@ -264,6 +265,60 @@ describe('shouldSkipLegacyChannelShutdownForOverride', () => {
       channelId: 42,
       lookupChannelDeviceOverride: () => Promise.reject(new Error('replica down')),
     })).toBe(true)
+  })
+
+  it('runs notifyLegacyChannelShutdownForPassiveOverride synchronously for explicit flags and off-path for unmarked entries', async () => {
+    const pending: Promise<unknown>[] = []
+    const c = {
+      executionCtx: { waitUntil: (promise: Promise<unknown>) => pending.push(promise) },
+      env: {},
+    } as any
+    const pgDb = {} as any
+    const input = {
+      orgId: 'org-1',
+      appId: 'com.example.app',
+      channel: 'beta',
+      pluginVersion: '7.33.0',
+      source: 'updates_override' as const,
+    }
+    const lookup = vi.fn(() => Promise.resolve(null))
+
+    notifyLegacyChannelShutdownForPassiveOverride(c, pgDb, input, {
+      deviceId: 'device-1',
+      channelId: 42,
+      isDeviceSelfSet: false,
+      lookupChannelDeviceOverride: lookup,
+    })
+    expect(lookup).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+
+    notifyLegacyChannelShutdownForPassiveOverride(c, pgDb, input, {
+      deviceId: 'device-1',
+      channelId: 42,
+      isDeviceSelfSet: true,
+      lookupChannelDeviceOverride: lookup,
+    })
+    await Promise.all(pending)
+    expect(lookup).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+
+    pending.length = 0
+    sendNotifToOrgMembersCachedMock.mockClear()
+    let resolveLookup!: (value: null) => void
+    const deferredLookup = vi.fn(() => new Promise<null>((resolve) => {
+      resolveLookup = resolve
+    }))
+    notifyLegacyChannelShutdownForPassiveOverride(c, pgDb, input, {
+      deviceId: 'device-1',
+      channelId: 42,
+      lookupChannelDeviceOverride: deferredLookup,
+    })
+    expect(deferredLookup).toHaveBeenCalledOnce()
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+    resolveLookup(null)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await Promise.all(pending)
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
   })
 })
 

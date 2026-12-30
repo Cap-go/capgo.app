@@ -2,6 +2,8 @@ import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { bindPluginStateQueries, PluginStateMiss } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
 
+const closeClientMock = vi.fn(() => Promise.resolve())
+const getPgClientMock = vi.fn(() => Promise.resolve({ client: 'pg' }))
 const getAppOwnerPostgresMock = vi.fn()
 const getChannelDeviceOverridePgMock = vi.fn()
 const requestInfosPostgresMock = vi.fn()
@@ -39,11 +41,11 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notificati
 }))
 
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
-  closeClient: vi.fn(() => Promise.resolve()),
+  closeClient: closeClientMock,
   getAppOwnerPostgres: getAppOwnerPostgresMock,
   getChannelDeviceOverridePg: getChannelDeviceOverridePgMock,
   getPgExecutor: vi.fn(() => ({})),
-  getPgClient: vi.fn(() => Promise.resolve({ client: 'pg' })),
+  getPgClient: getPgClientMock,
   requestInfosChannelDevicePostgres: requestInfosChannelDevicePostgresMock,
   requestInfosChannelPostgres: requestInfosChannelPostgresMock,
   requestInfosPostgres: requestInfosPostgresMock,
@@ -276,6 +278,7 @@ describe('updates channel_self store override routing', () => {
 
     const legacyRes = await run('7.33.0')
     expect(legacyRes.status).toBe(200)
+    await new Promise(resolve => setTimeout(resolve, 0))
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledWith(
       expect.anything(),
       'plugin:legacy_channel_upgrade',
@@ -374,6 +377,7 @@ describe('updates channel_self store override routing', () => {
     const app = new Hono()
     app.get('/', c => updateWithPG(c, body, currentPgDb as any))
     const run = () => app.fetch(new Request('http://localhost/'), { CHANNEL_SELF_STORE: {} }, { waitUntil: () => { } } as any)
+    const flushBackground = () => new Promise(resolve => setTimeout(resolve, 0))
 
     getChannelDeviceOverridePgMock.mockResolvedValueOnce({
       app_id: 'com.test.app',
@@ -381,6 +385,7 @@ describe('updates channel_self store override routing', () => {
       channel_id: { id: 42, allow_device_self_set: true, name: 'beta' },
     })
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
 
@@ -392,6 +397,7 @@ describe('updates channel_self store override routing', () => {
       channel_id: { id: 99, allow_device_self_set: true, name: 'other' },
     })
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
 
@@ -412,6 +418,7 @@ describe('updates channel_self store override routing', () => {
       channel_id: { id: 42, allow_device_self_set: true, name: 'beta' },
     })
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
 
@@ -427,6 +434,7 @@ describe('updates channel_self store override routing', () => {
       plan_valid: true,
     })
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledOnce()
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
 
@@ -443,6 +451,7 @@ describe('updates channel_self store override routing', () => {
       channelDeviceOverride,
     } as any)
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(channelDeviceOverride).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111')
     expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
@@ -451,6 +460,7 @@ describe('updates channel_self store override routing', () => {
     sendNotifToOrgMembersCachedMock.mockClear()
     channelDeviceOverride.mockRejectedValueOnce(new PluginStateMiss('device override not synced'))
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
     expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
 
@@ -459,6 +469,7 @@ describe('updates channel_self store override routing', () => {
     sendNotifToOrgMembersCachedMock.mockClear()
     getChannelDeviceOverridePgMock.mockRejectedValueOnce(new Error('replica down'))
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).toHaveBeenCalledWith(
       expect.anything(),
       'com.test.app',
@@ -477,7 +488,29 @@ describe('updates channel_self store override routing', () => {
       is_device_self_set: true,
     })
     expect((await run()).status).toBe(200)
+    await flushBackground()
     expect(getChannelDeviceOverridePgMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
+
+    // A slow/stalled replica lookup must not block the update response, and
+    // must close its dedicated read-only client once it settles.
+    getChannelDeviceOverridePgMock.mockClear()
+    sendNotifToOrgMembersCachedMock.mockClear()
+    closeClientMock.mockClear()
+    getPgClientMock.mockClear()
+    const lookupClient = { client: 'lookup-pg' }
+    getPgClientMock.mockResolvedValueOnce(lookupClient)
+    let resolveLookup!: (value: null) => void
+    getChannelDeviceOverridePgMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveLookup = resolve
+    }))
+    expect((await run()).status).toBe(200)
+    expect(sendNotifToOrgMembersCachedMock).not.toHaveBeenCalled()
+    expect(closeClientMock).not.toHaveBeenCalled()
+    resolveLookup(null)
+    await flushBackground()
+    expect(getPgClientMock).toHaveBeenCalledWith(expect.anything(), true)
+    expect(closeClientMock).toHaveBeenCalledWith(expect.anything(), lookupClient)
     expect(sendNotifToOrgMembersCachedMock).toHaveBeenCalledOnce()
   })
 

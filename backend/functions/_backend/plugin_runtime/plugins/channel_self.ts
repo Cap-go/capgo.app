@@ -13,7 +13,7 @@ import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSel
 import { deleteChannelSelfOverride, getChannelSelfOverride, isChannelSelfStoreEnabled, setChannelSelfOverride } from '../utils/channelSelfStore.ts'
 import { parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
 import { BRES, parseBody, simpleError200, simpleRateLimit } from '../utils/hono.ts'
-import { notifyLegacyChannelShutdown, shouldSkipLegacyChannelShutdownForOverride } from '../utils/legacy_channel_shutdown.ts'
+import { notifyLegacyChannelShutdown, notifyLegacyChannelShutdownForPassiveOverride } from '../utils/legacy_channel_shutdown.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersCached } from '../utils/org_email_notifications.ts'
@@ -478,29 +478,40 @@ async function put(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Dev
 
   const dataChannelOverride = await getChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
   if (dataChannelOverride?.channel_id) {
-    const shouldSkipReminder = dataChannelOverride.is_device_self_set === false || (
-      isChannelSelfStoreEnabled(c)
-      && dataChannelOverride.channel_id.allow_device_self_set
-      && await shouldSkipLegacyChannelShutdownForOverride({
-        pgDb,
-        appId: app_id,
-        deviceId: device_id,
-        channelId: dataChannelOverride.channel_id.id,
-        isDeviceSelfSet: dataChannelOverride.is_device_self_set,
-        lookupChannelDeviceOverride: async () => {
-          const override = await getChannelDeviceOverridePg(c, app_id, device_id, pgDb, { rethrowErrors: true })
-          return override ? { channelId: override.channel_id.id } : null
-        },
-      })
-    )
-    if (!shouldSkipReminder && dataChannelOverride.channel_id.allow_device_self_set) {
-      notifyLegacyChannelShutdown(c, pgDb, {
+    if (dataChannelOverride.is_device_self_set !== false && dataChannelOverride.channel_id.allow_device_self_set) {
+      const reminderInput = {
         orgId: appOwner.owner_org,
         appId: app_id,
         channel: dataChannelOverride.channel_id.name,
         pluginVersion: body.plugin_version,
-        source: 'channel_self_get',
-      })
+        source: 'channel_self_get' as const,
+      }
+      if (isChannelSelfStoreEnabled(c)) {
+        notifyLegacyChannelShutdownForPassiveOverride(c, pgDb, reminderInput, {
+          deviceId: device_id,
+          channelId: dataChannelOverride.channel_id.id,
+          isDeviceSelfSet: dataChannelOverride.is_device_self_set,
+          lookupChannelDeviceOverride: async () => {
+            const lookupClient = await getPgClient(c, true)
+            try {
+              const override = await getChannelDeviceOverridePg(
+                c,
+                app_id,
+                device_id,
+                getPgExecutor(lookupClient, { logger: false }),
+                { rethrowErrors: true },
+              )
+              return override ? { channelId: override.channel_id.id } : null
+            }
+            finally {
+              await closeClient(c, lookupClient)
+            }
+          },
+        })
+      }
+      else {
+        notifyLegacyChannelShutdown(c, pgDb, reminderInput)
+      }
     }
     await sendStatsAndDevice(c, device, [{ action: 'getChannel' }])
     return c.json({
