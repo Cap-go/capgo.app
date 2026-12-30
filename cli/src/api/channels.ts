@@ -333,22 +333,27 @@ export interface ChannelCompatibilityContext {
   } | null
 }
 
+export interface CurrentBundleResponse {
+  bundle_name?: string | null
+  bundle_id?: number | null
+  checksum?: string | null
+  min_update_version?: string | null
+  native_packages?: NativePackage[]
+  disable_auto_update?: string
+}
+
+/** `known` is a `channel/current-bundle` answer the caller already holds; without it the channel is read now. */
 export async function fetchChannelCompatibilityContext(
   options: CapgoHttpOptions,
   appId: string,
   channel: string,
+  known?: CurrentBundleResponse,
 ): Promise<ChannelCompatibilityContext | null> {
   const params = new URLSearchParams({
     app_id: appId,
     channel,
   })
-  const { data, error } = await invokeCapgoCliApi<{
-    bundle_name?: string
-    bundle_id?: number
-    min_update_version?: string | null
-    native_packages?: NativePackage[]
-    disable_auto_update?: string
-  }>(`channel/current-bundle?${params.toString()}`, {
+  const { data, error } = known ? { data: known, error: null } : await invokeCapgoCliApi<CurrentBundleResponse>(`channel/current-bundle?${params.toString()}`, {
     apikey: options.apikey,
     method: 'GET',
     body: undefined,
