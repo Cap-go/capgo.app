@@ -23,8 +23,8 @@ export function isCliOutdated(current: string, latest: string): boolean {
   return canParse(current) && canParse(latest) && lessThan(parse(current), parse(latest))
 }
 
-export async function checkVersionStatus(): Promise<VersionCheckResult> {
-  const latest = await getLatestVersion('@capgo/cli') ?? ''
+export async function checkVersionStatus(signal?: AbortSignal): Promise<VersionCheckResult> {
+  const latest = await getLatestVersion('@capgo/cli', signal) ?? ''
   const major = latest?.split('.')[0] ?? ''
   return {
     currentVersion: pack.version,
@@ -47,4 +47,33 @@ export async function checkAlerts(reporter: AlertsReporter = { warn: message => 
   const { isOutdated, currentVersion, latestVersion } = await checkVersionStatus()
   if (isOutdated)
     reporter.warn(formatCliUpdateMessage(currentVersion, latestVersion, getPMAndCommand().installCommand))
+}
+
+/**
+ * Same notice as `checkAlerts`, for commands that must not wait for npm.
+ * `report` prints it once, if npm has answered; `stop` drops a check still running
+ * so it cannot keep the process open.
+ */
+export function startUpdateCheck(reporter: AlertsReporter, timeoutMs = 5000): { report: () => void, stop: () => void } {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  timer.unref()
+  let notice: string | undefined
+  checkVersionStatus(controller.signal)
+    .then(({ isOutdated, currentVersion, latestVersion }) => {
+      if (isOutdated)
+        notice = formatCliUpdateMessage(currentVersion, latestVersion, getPMAndCommand().installCommand)
+    })
+    .catch(() => {})
+    .finally(() => clearTimeout(timer))
+
+  return {
+    report: () => {
+      if (!notice)
+        return
+      reporter.warn(notice)
+      notice = undefined
+    },
+    stop: () => controller.abort(),
+  }
 }
