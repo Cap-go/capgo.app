@@ -364,7 +364,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     return session
   }
 
-  async function verifyAccessToken(token: string, claims: Record<string, any>): Promise<Result<ClaimsPayload | null>> {
+  async function verifyAccessToken(token: string, claims: Record<string, any>, onVerify?: () => void): Promise<Result<ClaimsPayload | null>> {
     const payload: ClaimsPayload = { claims, header: decodeJwtHeader(token) ?? {}, signature: token.split('.')[2] ?? '' }
     if (verifiedToken === token)
       return { data: payload, error: null }
@@ -392,6 +392,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       }
     })
     verifying = pending
+    onVerify?.()
     return pending
   }
 
@@ -539,11 +540,16 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   return {
     getSession,
     getUser,
-    async getClaims() {
+    /**
+     * `onVerify` runs when this call sends the /user check of a stored token, so the caller
+     * can send reads next to it. Their answers must wait for the claims returned here.
+     */
+    async getClaims(options: { onVerify?: (session: Session) => void } = {}) {
       const { data, error } = await getSession()
       if (error)
         return { data: null, error }
-      const token = data.session?.access_token
+      const session = data.session
+      const token = session?.access_token
       if (!token)
         return { data: null, error: null }
       const claims = decodeJwtPayload(token)
@@ -553,7 +559,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       if (typeof claims.exp === 'number' && claims.exp <= Date.now() / 1000)
         return { data: null, error: new ConsoleAuthError('JWT has expired', 401, 'bad_jwt', 'AuthInvalidJwtError') }
       // Adopted or restored tokens are confirmed once; provider-issued ones are already marked.
-      return verifyAccessToken(token, claims)
+      return verifyAccessToken(token, claims, () => options.onVerify?.(session))
     },
     onAuthStateChange(callback: Listener) {
       listeners.add(callback)
