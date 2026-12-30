@@ -156,22 +156,28 @@ function computeExternalAttr(entry: ParallelZipEntryInput, isDirectory: boolean)
   return (dosAttr | (unixAttr << 16)) >>> 0
 }
 
-// Padding can have occasional markers that defeat exact block comparisons.
-// Check 64 bytes per interior KiB, stopping at the fifth distinct byte.
-function hasSparsePadding(data: Buffer, edgeSize: number): boolean {
-  const seen = new Uint32Array(256)
-  for (let start = edgeSize; start + 64 <= data.length - edgeSize; start += 1024) {
-    let distinct = 0
-    for (let i = start; i < start + 64; i++) {
-      const byte = data[i]!
-      if (seen[byte] === start)
-        continue
-      seen[byte] = start
-      if (++distinct > 4)
-        break
+// Check the whole interior for repetition between DEFLATE samples. Keep
+// one three-byte pattern per slot (32 KiB total). Ignore the low bit of each
+// byte so small changes such as incrementing counters don't hide repetition.
+function hasRepeatedVideoData(data: Buffer, edgeSize: number): boolean {
+  const view = new DataView(data.buffer, data.byteOffset, data.length)
+  const slotBits = 13
+  const seen = new Uint32Array(1 << slotBits).fill(0xFFFFFFFF)
+  const blockSize = 3 * 32 * 1024
+  const end = data.length - edgeSize
+  for (let start = edgeSize; start < end; start += blockSize) {
+    const limit = Math.min(start + blockSize, end)
+    let repeats = 0
+    for (let i = start; i + 3 <= limit; i += 3) {
+      // The trailing edge leaves room for the unused fourth byte.
+      const triple = view.getUint32(i, true) & 0xFEFEFE
+      // Multiplicative hashing spreads triples with common prefixes.
+      const slot = Math.imul(triple, 0x9E3779B1) >>> (32 - slotBits)
+      // Random data averages 128 matches per full block (32K × 2^13 / 2^21).
+      if (seen[slot] === triple && ++repeats >= 384)
+        return true
+      seen[slot] = triple
     }
-    if (distinct <= 4)
-      return true
   }
   return false
 }
@@ -198,7 +204,7 @@ async function shouldStoreVideo(name: string, data: Buffer): Promise<boolean> {
   }
 
   const edgeSize = 32 * 1024
-  if (hasSparsePadding(data, edgeSize))
+  if (hasRepeatedVideoData(data, edgeSize))
     return false
 
   // Container metadata near either end often compresses well.

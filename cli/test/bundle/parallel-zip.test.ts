@@ -91,6 +91,20 @@ describe('async parallel zip compression', () => {
       for (let offset = 40 * 1024; offset < 64 * 1024; offset += 2048)
         interrupted[offset] = 1
 
+      // Unique headers hide compressible payloads from prefix probes and
+      // prevent adjacent 1 KiB blocks from matching. Keep the narrow sample
+      // before the records so it cannot detect the payload on its own.
+      const padded = Buffer.from(mp4)
+      const counters = Buffer.from(webm)
+      padded.writeUInt16LE(0, 32 * 1024)
+      counters.writeUInt16LE(0, 32 * 1024)
+      let counter = 0
+      for (let offset = 40 * 1024; offset < 64 * 1024; offset += 1024) {
+        padded.fill(0, offset + 64, offset + 1024)
+        for (let i = offset + 64; i < offset + 1024; i += 3)
+          counters.writeUIntLE(counter++, i, 3)
+      }
+
       // Repeated binary records with unique 256-byte headers. Each payload
       // has plenty of distinct bytes, but identical copies compress well.
       const records = Buffer.from(webm)
@@ -116,6 +130,8 @@ describe('async parallel zip compression', () => {
         ['free.mp4', Buffer.from(mp4).fill(0, 40001, 40001 + 4096)],
         ['fill.webm', Buffer.from(webm).fill(0xFF, 48001, 48001 + 4096)],
         ['interrupted.mp4', interrupted],
+        ['padded.mp4', padded],
+        ['counters.webm', counters],
         ['pattern.webm', Buffer.from(webm).fill('abc', 40001, 41801)],
         ['records.webm', records],
       ])
