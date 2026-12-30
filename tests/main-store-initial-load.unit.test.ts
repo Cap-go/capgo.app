@@ -145,12 +145,13 @@ describe('main store initial load lifecycle', () => {
     await expect(store.awaitInitialLoad()).resolves.toBe(true)
   })
 
-  it('clears cached org problem occurrences on auth switch and logout', async () => {
+  it('clears in-flight org problem occurrences on auth switch and logout', async () => {
     const { useMainStore } = await import('../src/stores/main.ts')
     const { loadOrgProblemOccurrences } = await import('../src/services/compatibilityEvents.ts')
     const store = useMainStore()
 
     let queries = 0
+    const releases: Array<() => void> = []
     const client = {
       from(table: string) {
         const query: any = {
@@ -161,8 +162,14 @@ describe('main store initial load lifecycle', () => {
           lt: () => query,
           limit: () => query,
           then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
-            if (table === 'compatibility_events')
+            if (table === 'compatibility_events') {
               queries += 1
+              return new Promise<void>((release) => {
+                releases.push(release)
+              })
+                .then(() => ({ data: [], error: null }))
+                .then(resolve, reject)
+            }
             return Promise.resolve({ data: [], error: null }).then(resolve, reject)
           },
         }
@@ -171,17 +178,28 @@ describe('main store initial load lifecycle', () => {
     } as any
 
     store.auth = { id: 'user-1' } as any
-    await loadOrgProblemOccurrences(client, ['com.example.app'], { authGeneration: 0 })
+    const req1 = loadOrgProblemOccurrences(client, ['com.example.app'])
+    const req1Dup = loadOrgProblemOccurrences(client, ['com.example.app'])
+    expect(req1Dup).toBe(req1)
+    await Promise.resolve()
     expect(queries).toBe(1)
 
-    // Account switch clears cache even if a caller uses the same generation.
+    // Account switch synchronously clears in-flight dedup so a new sign-in never shares user-1's pending request.
     store.auth = { id: 'user-2' } as any
-    await loadOrgProblemOccurrences(client, ['com.example.app'], { authGeneration: 0 })
+    const req2 = loadOrgProblemOccurrences(client, ['com.example.app'])
+    expect(req2).not.toBe(req1)
+    await Promise.resolve()
     expect(queries).toBe(2)
 
-    // Logout clears cache as well.
+    // Logout clears in-flight dedup as well.
     await store.logout()
-    await loadOrgProblemOccurrences(client, ['com.example.app'], { authGeneration: 0 })
+    const req3 = loadOrgProblemOccurrences(client, ['com.example.app'])
+    expect(req3).not.toBe(req2)
+    await Promise.resolve()
     expect(queries).toBe(3)
+
+    for (const release of releases)
+      release()
+    await Promise.all([req1, req2, req3])
   })
 })

@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { acknowledgeCompatibilityEvents, clearOrgProblemOccurrencesCache, compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, invalidateOrgProblemOccurrences, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { clearOrgProblemOccurrencesCache, compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -349,8 +349,8 @@ describe('loadOrgProblemOccurrences', () => {
   })
 
   function makeOrgClient(
-    getRows: () => CompatibilityEventRow[],
-    options: { error?: () => Error | null, gate?: () => Promise<void> } = {},
+    getRows: (call: number) => CompatibilityEventRow[],
+    options: { error?: () => Error | null, gate?: (call: number) => Promise<void> } = {},
   ) {
     let eventQueries = 0
     const client = {
@@ -365,11 +365,11 @@ describe('loadOrgProblemOccurrences', () => {
           then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
             const run = async () => {
               if (table === 'compatibility_events') {
-                eventQueries += 1
+                const call = ++eventQueries
                 if (options.gate)
-                  await options.gate()
+                  await options.gate(call)
                 const err = options.error?.() ?? null
-                return { data: err ? null : getRows(), error: err }
+                return { data: err ? null : getRows(call), error: err }
               }
               if (table === 'channels')
                 return { data: [{ id: 10, disable_auto_update: 'none' }], error: null }
@@ -386,8 +386,9 @@ describe('loadOrgProblemOccurrences', () => {
     return { client, getEventQueries: () => eventQueries }
   }
 
-  describe('dedup, TTL caching, and invalidation', () => {
+  describe('in-flight deduplication and cache clearing', () => {
     afterEach(() => {
+      clearOrgProblemOccurrencesCache()
       vi.restoreAllMocks()
     })
 
@@ -402,6 +403,7 @@ describe('loadOrgProblemOccurrences', () => {
 
       const first = loadOrgProblemOccurrences(client, ['com.demo.b', 'com.demo.a'])
       const second = loadOrgProblemOccurrences(client, ['com.demo.a', 'com.demo.b', 'com.demo.a'])
+      expect(first).toBe(second)
 
       release()
       const [resA, resB] = await Promise.all([first, second])
@@ -411,10 +413,7 @@ describe('loadOrgProblemOccurrences', () => {
       expect(resA.map(alert => alert.appId)).toEqual(['com.demo.b', 'com.demo.a'])
     })
 
-    it('serves cached results within the 60s TTL and refreshes after expiry or force', async () => {
-      let now = 1_000_000
-      vi.spyOn(Date, 'now').mockImplementation(() => now)
-
+    it('fetches fresh data on subsequent calls after a lookup completes (no post-completion TTL)', async () => {
       let currentRows = [makeRow({ id: 1, app_id: 'com.demo.a', created_at: '2026-06-10T10:00:00.000Z' })]
       const { client, getEventQueries } = makeOrgClient(() => currentRows)
 
@@ -422,70 +421,14 @@ describe('loadOrgProblemOccurrences', () => {
       expect(first).toHaveLength(1)
       expect(getEventQueries()).toBe(1)
 
-      // Within 60s TTL -> cached result, zero DB queries.
+      // Immediate follow-up after completion must observe newly resolved events.
       currentRows = []
-      now += 30_000
-      const cached = await loadOrgProblemOccurrences(client, ['com.demo.a'])
-      expect(cached).toHaveLength(1)
-      expect(getEventQueries()).toBe(1)
-
-      // Explicit force bypasses warm cache.
-      const forced = await loadOrgProblemOccurrences(client, ['com.demo.a'], { force: true })
-      expect(forced).toEqual([])
+      const second = await loadOrgProblemOccurrences(client, ['com.demo.a'])
+      expect(second).toEqual([])
       expect(getEventQueries()).toBe(2)
-
-      // Different authGeneration uses a separate cache key.
-      currentRows = [makeRow({ id: 2, app_id: 'com.demo.a', created_at: '2026-06-10T11:00:00.000Z' })]
-      const nextGen = await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 2 })
-      expect(nextGen).toHaveLength(1)
-      expect(getEventQueries()).toBe(3)
-
-      // Past 60s TTL -> refetches automatically.
-      currentRows = []
-      now += 61_000
-      const expired = await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 2 })
-      expect(expired).toEqual([])
-      expect(getEventQueries()).toBe(4)
     })
 
-    it('invalidates cached and in-flight org lookups without letting stale completions repopulate', async () => {
-      let releaseStale!: () => void
-      const staleGate = new Promise<void>((resolve) => {
-        releaseStale = resolve
-      })
-      let callCount = 0
-      const staleRow = makeRow({ id: 1, app_id: 'com.demo.a', created_at: '2026-06-10T10:00:00.000Z' })
-      const freshRow = makeRow({ id: 2, app_id: 'com.demo.a', created_at: '2026-06-10T12:00:00.000Z' })
-      const { client, getEventQueries } = makeOrgClient(
-        () => (callCount === 1 ? [staleRow] : [freshRow]),
-        {
-          gate: () => {
-            callCount += 1
-            return callCount === 1 ? staleGate : Promise.resolve()
-          },
-        },
-      )
-
-      const stalePromise = loadOrgProblemOccurrences(client, ['com.demo.a'])
-      // Invalidate while the first request is still in-flight.
-      invalidateOrgProblemOccurrences(client)
-
-      // Complete the stale request; it must not repopulate the cache.
-      releaseStale()
-      const staleResult = await stalePromise
-      expect(staleResult[0]?.latestAt).toBe('2026-06-10T10:00:00.000Z')
-
-      const freshResult = await loadOrgProblemOccurrences(client, ['com.demo.a'])
-      expect(getEventQueries()).toBe(2)
-      expect(freshResult[0]?.latestAt).toBe('2026-06-10T12:00:00.000Z')
-
-      // Invalidating a warm cache forces a new DB query on next call.
-      invalidateOrgProblemOccurrences(client)
-      await loadOrgProblemOccurrences(client, ['com.demo.a'])
-      expect(getEventQueries()).toBe(3)
-    })
-
-    it('does not cache rejected org lookups and isolates independent clients', async () => {
+    it('does not retain rejected org lookups and isolates independent clients', async () => {
       let err: Error | null = new Error('transient outage')
       const { client, getEventQueries } = makeOrgClient(() => [], { error: () => err })
       const { client: otherClient } = makeOrgClient(() => [makeRow({ id: 9, app_id: 'com.demo.a' })])
@@ -498,137 +441,58 @@ describe('loadOrgProblemOccurrences', () => {
       expect(getEventQueries()).toBe(2)
     })
 
-    it('never reuses in-flight or cached lookups across authGeneration changes on the same client and appIds', async () => {
-      let now = 2_000_000
-      vi.spyOn(Date, 'now').mockImplementation(() => now)
-
-      let releaseGen1!: () => void
-      const gen1Gate = new Promise<void>((resolve) => {
-        releaseGen1 = resolve
+    it('clearOrgProblemOccurrencesCache drops in-flight lookups across clients (logout / account switch)', async () => {
+      let releaseStale1!: () => void
+      const staleGate1 = new Promise<void>((resolve) => {
+        releaseStale1 = resolve
       })
-      const gen1Row = makeRow({ id: 1, app_id: 'com.demo.a', created_at: '2026-06-10T10:00:00.000Z' })
-      const gen2Row = makeRow({ id: 2, app_id: 'com.demo.a', created_at: '2026-06-10T11:00:00.000Z' })
-      let eventQueries = 0
-      const client = {
-        from(table: string) {
-          const query: any = {
-            select: () => query,
-            in: () => query,
-            is: () => query,
-            order: () => query,
-            lt: () => query,
-            limit: () => query,
-            then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
-              const run = async () => {
-                if (table === 'compatibility_events') {
-                  const call = ++eventQueries
-                  if (call === 1)
-                    await gen1Gate
-                  return { data: call === 1 ? [gen1Row] : call === 2 ? [gen2Row] : [], error: null }
-                }
-                if (table === 'channels')
-                  return { data: [{ id: 10, disable_auto_update: 'none' }], error: null }
-                if (table === 'app_versions')
-                  return { data: [{ id: 200, min_update_version: null }], error: null }
-                return { data: [], error: null }
-              }
-              return run().then(resolve, reject)
-            },
-          }
-          return query
-        },
-      } as any
-
-      // Start gen-1 request and keep it in-flight.
-      const gen1Promise = loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 1 })
-      // Same singleton client + same appIds, new authGeneration: must not share gen-1's pending promise.
-      const gen2Result = await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 2 })
-      expect(eventQueries).toBe(2)
-      expect(gen2Result[0]?.latestAt).toBe('2026-06-10T11:00:00.000Z')
-
-      // Finish gen-1 after gen-2 resolved.
-      releaseGen1()
-      const gen1Result = await gen1Promise
-      expect(gen1Result[0]?.latestAt).toBe('2026-06-10T10:00:00.000Z')
-
-      // Same singleton client + same appIds, yet another authGeneration within TTL: must not reuse cached gen-2.
-      now += 10_000
-      const gen3Result = await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 3 })
-      expect(eventQueries).toBe(3)
-      expect(gen3Result).toEqual([])
-    })
-
-    it('clearOrgProblemOccurrencesCache drops warm and in-flight entries across clients (logout / account switch)', async () => {
-      let releaseStale!: () => void
-      const staleGate = new Promise<void>((resolve) => {
-        releaseStale = resolve
+      let releaseFresh1!: () => void
+      const freshGate1 = new Promise<void>((resolve) => {
+        releaseFresh1 = resolve
       })
-      let call1 = 0
+      let releaseStale2!: () => void
+      const staleGate2 = new Promise<void>((resolve) => {
+        releaseStale2 = resolve
+      })
       const { client: client1, getEventQueries: getQueries1 } = makeOrgClient(
-        () => (call1 === 1 ? [makeRow({ id: 1, app_id: 'com.demo.a' })] : []),
-        {
-          gate: () => {
-            call1 += 1
-            return call1 === 1 ? staleGate : Promise.resolve()
-          },
-        },
+        call => (call === 1 ? [makeRow({ id: 1, app_id: 'com.demo.a' })] : []),
+        { gate: call => (call === 1 ? staleGate1 : freshGate1) },
       )
-      const { client: client2, getEventQueries: getQueries2 } = makeOrgClient(() => [makeRow({ id: 2, app_id: 'com.demo.b' })])
+      const { client: client2, getEventQueries: getQueries2 } = makeOrgClient(
+        call => (call === 1 ? [makeRow({ id: 2, app_id: 'com.demo.b' })] : []),
+        { gate: call => (call === 1 ? staleGate2 : Promise.resolve()) },
+      )
 
-      // client1 has an in-flight lookup; client2 has a warm cached lookup.
-      const stalePromise = loadOrgProblemOccurrences(client1, ['com.demo.a'], { authGeneration: 1 })
-      await loadOrgProblemOccurrences(client2, ['com.demo.b'], { authGeneration: 1 })
+      const stale1 = loadOrgProblemOccurrences(client1, ['com.demo.a'])
+      const stale2 = loadOrgProblemOccurrences(client2, ['com.demo.b'])
+      await Promise.resolve()
+      expect(getQueries1()).toBe(1)
       expect(getQueries2()).toBe(1)
 
+      // Logout / account switch clears all in-flight entries immediately.
       clearOrgProblemOccurrencesCache()
 
-      // Resolving the pre-clear in-flight lookup must not repopulate the cache.
-      releaseStale()
-      expect(await stalePromise).toHaveLength(1)
-
-      expect(await loadOrgProblemOccurrences(client1, ['com.demo.a'], { authGeneration: 1 })).toEqual([])
+      const fresh1 = loadOrgProblemOccurrences(client1, ['com.demo.a'])
+      expect(fresh1).not.toBe(stale1)
+      await Promise.resolve()
       expect(getQueries1()).toBe(2)
 
-      await loadOrgProblemOccurrences(client2, ['com.demo.b'], { authGeneration: 1 })
+      // Completing the pre-clear request must not evict the new in-flight entry.
+      releaseStale1()
+      expect(await stale1).toHaveLength(1)
+      const fresh1Dup = loadOrgProblemOccurrences(client1, ['com.demo.a'])
+      expect(fresh1Dup).toBe(fresh1)
+      expect(getQueries1()).toBe(2)
+
+      releaseFresh1()
+      expect(await fresh1).toEqual([])
+
+      const fresh2 = await loadOrgProblemOccurrences(client2, ['com.demo.b'])
+      expect(fresh2).toEqual([])
       expect(getQueries2()).toBe(2)
-    })
 
-    it('acknowledgeCompatibilityEvents invalidates cached org alerts after single, batch, and erroring RPCs', async () => {
-      let currentRows = [makeRow({ id: 1, app_id: 'com.demo.a', created_at: '2026-06-10T10:00:00.000Z' })]
-      const { client, getEventQueries } = makeOrgClient(() => currentRows)
-      const rpc = vi.fn().mockResolvedValue({ data: null, error: null })
-      client.rpc = rpc
-
-      // Warm cache with 1 open event.
-      expect(await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 1 })).toHaveLength(1)
-      expect(getEventQueries()).toBe(1)
-
-      // Single-event acknowledge clears the cache so the next passive load immediately sees 0.
-      currentRows = []
-      await acknowledgeCompatibilityEvents(client, [1], 'Native 2.0 released')
-      expect(rpc).toHaveBeenCalledWith('acknowledge_compatibility_event', { event_id: 1, note: 'Native 2.0 released' })
-      expect(await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 1 })).toEqual([])
-      expect(getEventQueries()).toBe(2)
-
-      // Batch acknowledge clears the cache as well.
-      currentRows = [
-        makeRow({ id: 2, app_id: 'com.demo.a', created_at: '2026-06-10T11:00:00.000Z' }),
-        makeRow({ id: 3, app_id: 'com.demo.a', created_at: '2026-06-10T12:00:00.000Z' }),
-      ]
-      expect(await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 1, force: true })).toHaveLength(1)
-      expect(getEventQueries()).toBe(3)
-      currentRows = []
-      await acknowledgeCompatibilityEvents(client, [2, 3], 'Batch accept')
-      expect(rpc).toHaveBeenCalledWith('acknowledge_compatibility_events', { event_ids: [2, 3], note: 'Batch accept' })
-      expect(await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 1 })).toEqual([])
-      expect(getEventQueries()).toBe(4)
-
-      // Even when the RPC returns an error (partial acceptance), cache is still invalidated.
-      rpc.mockResolvedValueOnce({ data: null, error: new Error('partial failure') })
-      const failed = await acknowledgeCompatibilityEvents(client, [4], 'Retry')
-      expect(failed.error).toBeInstanceOf(Error)
-      await loadOrgProblemOccurrences(client, ['com.demo.a'], { authGeneration: 1 })
-      expect(getEventQueries()).toBe(5)
+      releaseStale2()
+      expect(await stale2).toHaveLength(1)
     })
   })
 })

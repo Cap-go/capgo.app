@@ -16,7 +16,6 @@ import { loadOrgProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc } from '~/services/imageCache'
 import { useDismissedAlertsStore } from '~/stores/dismissedAlerts'
-import { useMainStore } from '~/stores/main'
 
 interface OrgAlertApp {
   app_id: string
@@ -58,7 +57,6 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const route = useRoute()
 const capgo = useConsole()
-const main = useMainStore()
 const dismissedAlerts = useDismissedAlertsStore()
 const open = ref(false)
 const appAlertCount = ref(0)
@@ -125,9 +123,8 @@ const toggleAriaLabel = computed(() => {
     : `${t('notifications')}${countSuffix}`
 })
 
-async function loadOrgAlerts(options?: { force?: boolean }) {
+async function refreshOrgAlerts() {
   const seq = ++orgLoadSequence
-  const authGeneration = main.authGeneration
   if (isAppScope.value) {
     orgAlerts.value = []
     orgLoading.value = false
@@ -144,28 +141,21 @@ async function loadOrgAlerts(options?: { force?: boolean }) {
   orgLoading.value = true
   orgLoadError.value = false
   try {
-    const nextAlerts = await loadOrgProblemOccurrences(capgo, appIds, {
-      authGeneration,
-      force: options?.force ?? false,
-    })
-    if (seq === orgLoadSequence && authGeneration === main.authGeneration && !isAppScope.value) {
+    const nextAlerts = await loadOrgProblemOccurrences(capgo, appIds)
+    if (seq === orgLoadSequence && !isAppScope.value) {
       orgAlerts.value = nextAlerts
       orgLoadError.value = false
     }
   }
   catch (error) {
     console.error('[AlertsMenu] Error loading organization alerts:', error)
-    if (seq === orgLoadSequence && authGeneration === main.authGeneration && !isAppScope.value)
+    if (seq === orgLoadSequence && !isAppScope.value)
       orgLoadError.value = true
   }
   finally {
-    if (seq === orgLoadSequence && authGeneration === main.authGeneration)
+    if (seq === orgLoadSequence)
       orgLoading.value = false
   }
-}
-
-function refreshOrgAlerts() {
-  void loadOrgAlerts({ force: true })
 }
 
 // Hides what is shown now; each alert comes back when something newer happens.
@@ -182,13 +172,13 @@ function clearAll() {
   }
 }
 
-function refreshBanners(options?: { force?: boolean }) {
+function refreshBanners() {
   if (isAppScope.value) {
     void compatibilityBanner.value?.refresh()
     void deploymentBanner.value?.refresh()
   }
   else {
-    void loadOrgAlerts(options)
+    void refreshOrgAlerts()
   }
 }
 
@@ -205,7 +195,7 @@ const { style: panelStyle, update: updatePanelPosition } = useAnchorPlacement({
 async function toggleOpen() {
   open.value = !open.value
   if (open.value) {
-    refreshBanners({ force: true })
+    refreshBanners()
     updatePanelPosition()
     await nextTick()
     if (open.value)
@@ -243,18 +233,20 @@ watch(() => [route.path, props.appId] as const, ([nextPath, nextAppId], [prevPat
     refreshBanners()
 })
 
-watch([isAppScope, orgAppIdsKey, () => main.authGeneration], async () => {
-  orgLoadSequence++
-  orgAlerts.value = []
-  orgLoading.value = false
-  orgLoadError.value = false
+watch([isAppScope, orgAppIdsKey], async () => {
   if (isAppScope.value) {
+    orgLoadSequence++
+    orgAlerts.value = []
+    orgLoading.value = false
+    orgLoadError.value = false
     await nextTick()
     countAppAlerts()
   }
   else {
     appAlertCount.value = 0
-    void loadOrgAlerts()
+    orgAlerts.value = []
+    orgLoadError.value = false
+    void refreshOrgAlerts()
   }
 }, { immediate: true })
 

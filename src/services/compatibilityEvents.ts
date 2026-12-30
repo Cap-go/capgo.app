@@ -1,10 +1,9 @@
-// Frontend helpers for the `compatibility_events` history surface.
+// Read-only frontend helpers for the `compatibility_events` history surface.
 //
 // The backend (`on_channel_update`) is the single site that computes and writes
 // these rows.
-// The frontend never computes a compatibility verdict — it renders the
-// snapshotted rows and invokes the manual-accept RPC (clearing cached org-wide
-// counts when it does).
+// The frontend never computes a compatibility verdict and never writes here — it
+// only renders the snapshotted rows and offers the manual-accept RPC elsewhere.
 // It does decide, from each channel's current update strategy, whether an open
 // event is expected (the strategy keeps the bundle off the older store builds)
 // rather than a problem: that answer follows the live channel settings.
@@ -362,59 +361,16 @@ export interface OrgCompatibilityAlert {
 
 const ORG_COMPATIBILITY_PAGE_SIZE = 200
 const ORG_COMPATIBILITY_MAX_PAGES = 25
-const ORG_OCCURRENCES_TTL_MS = 60_000
 
-interface OrgOccurrencesCacheEntry {
-  promise?: Promise<OrgCompatibilityAlert[]>
-  data?: OrgCompatibilityAlert[]
-  expiresAt: number
-}
-
-export interface LoadOrgProblemOccurrencesOptions {
-  force?: boolean
-  authGeneration?: number
-}
-
-let orgOccurrencesCache = new WeakMap<ReturnType<typeof useConsole>, Map<string, OrgOccurrencesCacheEntry>>()
+let pendingOrgOccurrences = new WeakMap<ReturnType<typeof useConsole>, Map<string, Promise<OrgCompatibilityAlert[]>>>()
 
 /**
- * Drop all cached and in-flight org compatibility alert lookups for `client`.
- * Any already-running request whose cache slot was cleared will not repopulate
- * the cache when it resolves.
- */
-export function invalidateOrgProblemOccurrences(client: ReturnType<typeof useConsole>) {
-  orgOccurrencesCache.delete(client)
-}
-
-/**
- * Drop all cached and in-flight org compatibility alert lookups across all
- * clients (for example on logout or account switch). Any already-running
- * request will not repopulate the cache when it resolves.
+ * Drop all in-flight org compatibility alert lookups across all clients (for
+ * example on logout or account switch) so a new sign-in never shares a pending
+ * request started under the previous session.
  */
 export function clearOrgProblemOccurrencesCache() {
-  orgOccurrencesCache = new WeakMap()
-}
-
-/**
- * Acknowledge one or more compatibility events and clear cached org-wide
- * compatibility alert counts for `client` so subsequent views reflect the
- * resolution immediately (including partial multi-event completions).
- */
-export async function acknowledgeCompatibilityEvents(
-  client: ReturnType<typeof useConsole>,
-  eventIds: readonly number[],
-  note: string,
-) {
-  if (eventIds.length === 0)
-    return { data: null, error: null }
-  try {
-    return eventIds.length === 1
-      ? await client.rpc('acknowledge_compatibility_event', { event_id: eventIds[0]!, note })
-      : await client.rpc('acknowledge_compatibility_events', { event_ids: [...eventIds], note })
-  }
-  finally {
-    invalidateOrgProblemOccurrences(client)
-  }
+  pendingOrgOccurrences = new WeakMap()
 }
 
 /**
@@ -424,52 +380,33 @@ export async function acknowledgeCompatibilityEvents(
  * truncate older genuine problems. Runs 1 query when no open events exist and
  * 3 queries total for the common case (< 200 open rows).
  *
- * Deduplicates concurrent calls and caches resolved results per client for 60s
- * keyed by the sorted set of app ids (and optional `authGeneration`). Pass
- * `{ force: true }` or call `invalidateOrgProblemOccurrences(client)` to bypass.
+ * Only overlaps concurrent in-flight lookups for the same client and set of app
+ * ids (order- and duplicate-insensitive). A later refresh always fetches fresh
+ * data so newly resolved events or rollbacks are observed immediately.
  */
-export async function loadOrgProblemOccurrences(
+export function loadOrgProblemOccurrences(
   client: ReturnType<typeof useConsole>,
   appIds: readonly string[],
-  options?: LoadOrgProblemOccurrencesOptions,
 ): Promise<OrgCompatibilityAlert[]> {
   const uniqueAppIds = [...new Set(appIds.filter(Boolean))]
   if (uniqueAppIds.length === 0)
-    return []
+    return Promise.resolve([])
 
-  const key = `${options?.authGeneration ?? 0}:${[...uniqueAppIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('\0')}`
-  let cache = orgOccurrencesCache.get(client)
-  if (!cache) {
-    cache = new Map()
-    orgOccurrencesCache.set(client, cache)
+  let pending = pendingOrgOccurrences.get(client)
+  if (!pending) {
+    pending = new Map()
+    pendingOrgOccurrences.set(client, pending)
   }
+  const key = [...uniqueAppIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('\0')
+  const existing = pending.get(key)
+  if (existing)
+    return existing
 
-  const now = Date.now()
-  const existing = cache.get(key)
-  if (!options?.force && existing) {
-    if (existing.data !== undefined && existing.expiresAt > now)
-      return existing.data
-    if (existing.promise)
-      return existing.promise
-  }
-
-  const entry: OrgOccurrencesCacheEntry = { expiresAt: 0 }
-  const request = fetchOrgProblemOccurrences(client, uniqueAppIds)
-    .then((alerts) => {
-      if (orgOccurrencesCache.get(client)?.get(key) === entry) {
-        entry.data = alerts
-        entry.promise = undefined
-        entry.expiresAt = Date.now() + ORG_OCCURRENCES_TTL_MS
-      }
-      return alerts
-    })
-    .catch((error) => {
-      if (orgOccurrencesCache.get(client)?.get(key) === entry)
-        cache.delete(key)
-      throw error
-    })
-  entry.promise = request
-  cache.set(key, entry)
+  const request = fetchOrgProblemOccurrences(client, uniqueAppIds).finally(() => {
+    if (pending.get(key) === request)
+      pending.delete(key)
+  })
+  pending.set(key, request)
   return request
 }
 

@@ -18,7 +18,7 @@ import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconChevronRight from '~/icons/chevron-right.svg?component'
 import IconExternalLink from '~/icons/external-link.svg?component'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
-import { acknowledgeCompatibilityEvents, compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, invalidateOrgProblemOccurrences, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
+import { compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
 import { executeCompatibilityRollbacks, getPermittedRollbackChannelIds } from '~/services/compatibilityRollback'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { formatLocalDateTime } from '~/services/date'
@@ -223,8 +223,6 @@ async function rollbackChannels(targets: readonly CompatibilityRollbackTarget[])
       .update({ version: target.versionId })
       .eq('id', target.channelId),
   )
-  if (rolledBackChannels.length > 0)
-    invalidateOrgProblemOccurrences(capgo)
   if (failedChannels.length === 0)
     toast.success(t('compat-fix-rollback-done'))
   else if (rolledBackChannels.length === 0)
@@ -546,7 +544,9 @@ async function acknowledgeEvents(eventIds: number[], note: string) {
   try {
     // One request for the whole selection (the RPC accepts each id with the
     // same permission check as the single-event RPC).
-    const { error } = await acknowledgeCompatibilityEvents(capgo, eventIds, note)
+    const { error } = eventIds.length === 1
+      ? await capgo.rpc('acknowledge_compatibility_event', { event_id: eventIds[0]!, note })
+      : await capgo.rpc('acknowledge_compatibility_events', { event_ids: eventIds, note })
     accepted = !error
     if (error)
       console.error('[Compatibility] Error accepting event:', error)
