@@ -7,23 +7,27 @@ SET LOCAL session_replication_role = replica;
 CREATE FUNCTION pg_temp.id(label text) RETURNS uuid
 LANGUAGE sql IMMUTABLE SET search_path = '' AS $$ SELECT md5('app-list-' || label)::uuid $$;
 
-INSERT INTO public.orgs (id, created_by, name, management_email)
-SELECT pg_temp.id(label), pg_temp.id('actor'), label, label || '@example.test'
+-- Policy failures redact details in v7 but keep the organization ID.
+INSERT INTO public.orgs (id, created_by, name, management_email, enforcing_2fa, password_policy_config)
+SELECT pg_temp.id(label), pg_temp.id('actor'), label, label || '@example.test',
+    label = 'direct', CASE WHEN label = 'app' THEN '{"enabled":true}'::jsonb END
 FROM unnest(ARRAY[
     'direct', 'invited', 'metadata', 'hidden', 'group', 'group-hidden', 'expired', 'expired-group',
-    'actor-only', 'key-only', 'expired-key-role', 'old-owner', 'app', 'channel', 'group-app', 'group-channel'
+    'actor-only', 'key-only', 'expired-key-role', 'old-owner', 'overlap',
+    'app', 'channel-app', 'channel', 'group-app', 'group-channel-app', 'group-channel'
 ]) AS label;
 
+-- An org invite can overlap an existing app grant. The org must still appear once.
 INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
-SELECT pg_temp.id('actor'), pg_temp.id(label), 'org_member', label = 'invited'
-FROM unnest(ARRAY['invited', 'metadata']) AS label;
+SELECT pg_temp.id('actor'), pg_temp.id(label), 'org_member', label IN ('invited', 'overlap')
+FROM unnest(ARRAY['invited', 'metadata', 'overlap']) AS label;
 
 INSERT INTO public.groups (id, org_id, name) VALUES (pg_temp.id('team'), pg_temp.id('group'), 'team');
 INSERT INTO public.group_members (group_id, user_id) VALUES (pg_temp.id('team'), pg_temp.id('actor'));
 
 INSERT INTO public.apps (id, app_id, icon_url, user_id, name, owner_org)
 SELECT pg_temp.id('app-' || label), 'test.list.' || replace(label, '-', ''), '', pg_temp.id('actor'), label, pg_temp.id(label)
-FROM unnest(ARRAY['app', 'channel', 'group-app', 'group-channel']) AS label;
+FROM unnest(ARRAY['overlap', 'app', 'channel-app', 'channel', 'group-app', 'group-channel-app', 'group-channel']) AS label;
 INSERT INTO public.channels (rbac_id, name, app_id, version, owner_org, created_by)
 SELECT pg_temp.id('ch-' || name), 'test', app_id, 1, owner_org, user_id
 FROM public.apps WHERE id IN (pg_temp.id('app-channel'), pg_temp.id('app-group-channel'));
@@ -59,12 +63,15 @@ FROM (VALUES
     ('user', 'org_admin', 'expired', NULL, NULL),
     ('user', 'org_billing_reader', 'hidden', NULL, NULL),
     ('user', 'org_admin', 'missing', NULL, NULL),
+    ('user', 'app_reader', 'overlap', 'overlap', NULL),
     ('group', 'org_billing_reader', 'group-hidden', NULL, NULL),
     ('group', 'org_admin', 'expired-group', NULL, NULL),
     ('user', 'app_reader', 'old-owner', 'app', NULL),
-    ('user', 'channel_reader', 'old-owner', 'app', 'channel'),
+    -- Give each channel binding a distinct recorded app owner so an app_reader
+    -- grant cannot hide a missing owner when a channel has moved.
+    ('user', 'channel_reader', 'old-owner', 'channel-app', 'channel'),
     ('group', 'app_reader', 'group', 'group-app', NULL),
-    ('group', 'channel_reader', 'group', 'group-app', 'group-channel')
+    ('group', 'channel_reader', 'group', 'group-channel-app', 'group-channel')
 ) AS b (kind, role_name, org, app, channel)
 JOIN public.roles r ON r.name = b.role_name;
 SET LOCAL session_replication_role = origin;
@@ -78,8 +85,9 @@ SELECT results_eq(
 );
 SELECT set_eq(
     'SELECT gid FROM public.get_app_list_org_ids()',
-    ARRAY[pg_temp.id('direct'), pg_temp.id('invited'), pg_temp.id('group'), pg_temp.id('group-hidden'), pg_temp.id('app'),
-          pg_temp.id('channel'), pg_temp.id('group-app'), pg_temp.id('group-channel')],
+    ARRAY[pg_temp.id('direct'), pg_temp.id('invited'), pg_temp.id('group'), pg_temp.id('group-hidden'),
+          pg_temp.id('overlap'), pg_temp.id('app'), pg_temp.id('channel-app'), pg_temp.id('channel'),
+          pg_temp.id('group-app'), pg_temp.id('group-channel-app'), pg_temp.id('group-channel')],
     'includes invites and current owners, excludes metadata, hidden direct roles, expired and one-sided grants'
 );
 
