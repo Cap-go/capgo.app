@@ -13,6 +13,7 @@ const {
   checkPermissionsBatch,
   checkPermissionsWithStatus,
   invalidatePermissionCache,
+  MAX_CONCURRENT_FALLBACK_SINGLE_RPCS,
   MAX_CONCURRENT_PERMISSION_RPCS,
   MAX_PERMISSION_CHECKS_PER_RPC,
   userHasPermission,
@@ -445,17 +446,24 @@ describe('console permission batching', () => {
         throw new Error(`unexpected rpc ${name}`)
       })
 
-      // 3 chunks (420 checks) all fail batch RPC concurrently and fall back to single checks.
+      // 3 chunks (420 checks) + an overlapping flush all fail batch RPC concurrently.
       const total = MAX_PERMISSION_CHECKS_PER_RPC * 2 + 20
-      const results = await checkPermissionsBatch(Array.from({ length: total }, (_, channelId) => ({
+      const batchPromise = checkPermissionsBatch(Array.from({ length: total }, (_, channelId) => ({
         permissions: 'channel.read' as const,
         scope: { channelId },
       })))
+      await new Promise(resolve => setTimeout(resolve, 1))
+      const overlappingPromise = checkPermissionsBatch(Array.from({ length: 30 }, (_, idx) => ({
+        permissions: 'channel.read' as const,
+        scope: { channelId: total + idx },
+      })))
+      const [results, overlappingResults] = await Promise.all([batchPromise, overlappingPromise])
 
-      expect(batchCalls()).toHaveLength(3)
-      expect(maxInFlightSingles).toBe(MAX_CONCURRENT_PERMISSION_RPCS)
+      expect(batchCalls()).toHaveLength(4)
+      expect(maxInFlightSingles).toBe(MAX_CONCURRENT_FALLBACK_SINGLE_RPCS)
       expect(results).toHaveLength(total)
       expect(results.every((allowed, idx) => allowed === (idx % 2 === 0))).toBe(true)
+      expect(overlappingResults.every((allowed, idx) => allowed === ((total + idx) % 2 === 0))).toBe(true)
     }
     finally {
       errorSpy.mockRestore()

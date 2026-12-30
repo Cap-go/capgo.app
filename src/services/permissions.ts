@@ -106,6 +106,14 @@ export const MAX_PERMISSION_CHECKS_PER_RPC = 200
 export const MAX_CONCURRENT_PERMISSION_RPCS = 6
 
 /**
+ * Maximum number of fallback single-check RPCs kept in flight across all
+ * failing batch chunks. Prevents multi-chunk fallback bursts (6 * 200 = 1,200)
+ * while remaining fast enough that single-chunk fallback is not throttled down
+ * to the batch-RPC cap.
+ */
+export const MAX_CONCURRENT_FALLBACK_SINGLE_RPCS = 50
+
+/**
  * How long a resolved permission stays cached. Org switches, role changes and
  * sign-out clear the cache explicitly (invalidatePermissionCache); the TTL only
  * bounds staleness for changes made outside this tab.
@@ -139,18 +147,22 @@ let activeFallbackSingleRpcs = 0
 const fallbackSingleRpcWaiters: Array<() => void> = []
 
 async function withFallbackSingleRpcSlot<T>(task: () => Promise<T>): Promise<T> {
-  if (activeFallbackSingleRpcs >= MAX_CONCURRENT_PERMISSION_RPCS) {
+  if (activeFallbackSingleRpcs >= MAX_CONCURRENT_FALLBACK_SINGLE_RPCS) {
+    // Wait until a finishing task hands its slot directly to us (count stays reserved).
     await new Promise<void>(resolve => fallbackSingleRpcWaiters.push(resolve))
   }
-  activeFallbackSingleRpcs += 1
+  else {
+    activeFallbackSingleRpcs += 1
+  }
   try {
     return await task()
   }
   finally {
-    activeFallbackSingleRpcs -= 1
     const next = fallbackSingleRpcWaiters.shift()
     if (next)
       next()
+    else
+      activeFallbackSingleRpcs -= 1
   }
 }
 
