@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildCompleteManifestVersionSizes, buildManifestVersionSizesQuery, buildManifestSizeLookupQuery as buildPluginManifestSizeLookupQuery, getManifestDownloadSize as getPluginManifestDownloadSize, MAX_MANIFEST_SIZE_FILES, MAX_MANIFEST_SIZE_VERSIONS } from '../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts'
+import { buildCompleteManifestVersionSizes, buildManifestVersionSizesQuery, buildManifestSizeLookupQuery as buildPluginManifestSizeLookupQuery, getManifestDownloadSize as getPluginManifestDownloadSize, MAX_MANIFEST_SIZE_FILES, MAX_MANIFEST_SIZE_VERSIONS, normalizeManifestSizeFiles as normalizePluginManifestSizeFiles, parseManifestSizeVersionId as parsePluginManifestSizeVersionId, versionIdFromDownloadUrl } from '../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts'
 import { MAX_MANIFEST_ENTRIES } from '../backend/functions/_backend/utils/manifest_limits.ts'
 import { buildManifestDownloadSizeResult, buildManifestSizeLookupQuery, normalizeManifestSizeFiles, parseManifestSizeVersionId } from '../backend/functions/_backend/utils/manifest_size.ts'
 
@@ -253,6 +253,83 @@ describe('manifest download size helpers', () => {
     expect(Object.keys(sizes)).toEqual(['hash-a', '__proto__'])
     expect(JSON.parse(JSON.stringify(sizes))).toEqual(JSON.parse('{"hash-a":100,"__proto__":7}'))
   })
+
+  it.concurrent('matches reference URL parsing byte-for-byte in versionIdFromDownloadUrl', () => {
+    const reference = (downloadUrl: string | null | undefined): number | null => {
+      if (!downloadUrl)
+        return null
+      try {
+        return parsePluginManifestSizeVersionId(new URL(downloadUrl).searchParams.get('key')) ?? null
+      }
+      catch {
+        return null
+      }
+    }
+
+    const cases: Array<string | null | undefined> = [
+      null,
+      undefined,
+      '',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=42&device_id=dev-1',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=42&g=1.1700000000.sig',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?foo=1&key=42&bar=2',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=42#section',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?foo=1&key=42#key=99',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js#frag?key=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=42&key=99',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=abc&key=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key&key=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=&key=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?mykey=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key2=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?%6bey=99&key=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=%34%32',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=%2042%20',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?foo=%20&key=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=+42+',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=4+2',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key= 42 ',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?k\tey=42',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=4\t2',
+      ' https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=42 ',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=0',
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=0042',
+      `https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=${Number.MAX_SAFE_INTEGER}`,
+      `https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=${Number.MAX_SAFE_INTEGER + 1}`,
+      'https://files.capgo.app/files/read/attachments/orgs/o/apps/a/delta/f.js?key=42\u00A0',
+      'http://127.0.0.1:8787/files/read/attachments/a?key=42',
+      'http://localhost:8787/files/read/attachments/a?key=42',
+      'http://[::1]:8787/files/read/attachments/a?key=42',
+      'HTTPS://EXAMPLE.COM/files/read/attachments/a?key=42',
+      'https://example.com?key=42',
+      'https://example.com/no-query',
+      'not a url?key=42',
+      '/files/read/attachments/a?key=42',
+      'https://bad host/a?key=42',
+      'https://foo.999/a?key=42',
+      'https://example.com:99999/a?key=42',
+      'https://example.com:/a?key=42',
+      'https://xn--/a?key=42',
+      'https:///a?key=42',
+      'https://example.com\\a?key=42',
+    ]
+
+    for (const url of cases) {
+      expect(versionIdFromDownloadUrl(url), `url=${JSON.stringify(url)}`).toBe(reference(url))
+    }
+
+    // Verify normalizePluginManifestSizeFiles origin-prefix fast path matches across mixed batches.
+    const normalized = normalizePluginManifestSizeFiles(cases.map((url, idx) => ({
+      file_name: `file-${idx}.js`,
+      file_hash: `hash-${idx}`,
+      download_url: url,
+    })))
+    expect(normalized).toHaveLength(cases.length)
+    for (let i = 0; i < cases.length; i++) {
+      expect(normalized[i].version_id, `batch[${i}]=${JSON.stringify(cases[i])}`).toBe(reference(cases[i]))
+    }
+  })
 })
 
 describe('manifest download size cache', () => {
@@ -286,6 +363,45 @@ describe('manifest download size cache', () => {
     expect(result.totalSize).toBe(125)
     expect(result.knownFiles).toBe(2)
     expect(result.unknownFiles).toBe(1)
+  })
+
+  it('matches buildManifestDownloadSizeResult parity on cache hit including prototype-named hashes and unscoped files', async () => {
+    const cachedPayload = '{"hash-a":100,"hash-b":25,"__proto__":7}'
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async () => new Response(cachedPayload, { headers: { 'Content-Type': 'application/json' } }),
+      }),
+    })
+
+    const inputFiles = [
+      { file_name: 'index.html', file_hash: 'hash-a', download_url: 'https://plugin.capgo.test/files/read/attachments/a?key=42' },
+      { file_name: 'proto.js', file_hash: '__proto__', download_url: 'https://plugin.capgo.test/files/read/attachments/p?key=42' },
+      { file_name: 'tostring.js', file_hash: 'toString', download_url: 'https://plugin.capgo.test/files/read/attachments/t?key=42' },
+      { file_name: 'ctor.js', file_hash: 'constructor', download_url: 'https://plugin.capgo.test/files/read/attachments/c?key=42' },
+      { file_name: 'unscoped-known.js', file_hash: 'hash-b' },
+      { file_name: 'unscoped-unknown.js', file_hash: 'hash-missing' },
+    ]
+
+    const cacheHitResult = await getPluginManifestDownloadSize({
+      req: { url: 'https://plugin.capgo.test/updates/manifest_size' },
+      get(key: string) {
+        throw new Error(`postgres context was read: ${key}`)
+      },
+    } as never, 'com.example.app', undefined, undefined, inputFiles)
+
+    const expectedDbResult = buildManifestDownloadSizeResult(
+      normalizePluginManifestSizeFiles(inputFiles),
+      [
+        { file_hash: 'hash-a', version_id: 42, file_size: 100 },
+        { file_hash: 'hash-b', version_id: 42, file_size: 25 },
+        { file_hash: '__proto__', version_id: 42, file_size: 7 },
+      ],
+    )
+
+    expect(cacheHitResult).toEqual(expectedDbResult)
+    expect(cacheHitResult.totalSize).toBe(132)
+    expect(cacheHitResult.knownFiles).toBe(3)
+    expect(cacheHitResult.unknownFiles).toBe(3)
   })
 })
 

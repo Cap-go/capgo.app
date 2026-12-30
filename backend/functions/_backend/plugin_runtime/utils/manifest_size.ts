@@ -73,10 +73,7 @@ export interface ManifestDownloadSizeResult {
   files: ManifestSizeResultFile[]
 }
 
-function versionIdFromDownloadUrl(downloadUrl: string | null | undefined): number | null {
-  if (!downloadUrl)
-    return null
-
+function versionIdFromDownloadUrlSlow(downloadUrl: string): number | null {
   try {
     const parsed = new URL(downloadUrl)
     return parseManifestSizeVersionId(parsed.searchParams.get('key')) ?? null
@@ -84,6 +81,179 @@ function versionIdFromDownloadUrl(downloadUrl: string | null | undefined): numbe
   catch {
     return null
   }
+}
+
+function findValidatedOriginPrefixEnd(url: string, schemeEnd: number, queryIdx: number): number {
+  let hostEnd = queryIdx
+  let portStart = -1
+  let portEnd = queryIdx
+  let prevDash = false
+  let hasDoubleDash = false
+  let hasAlphaEnd = false
+  let prefixEnd = queryIdx
+
+  for (let i = schemeEnd; i < queryIdx; i++) {
+    const code = url.charCodeAt(i)
+    if (code === 47 /* / */) {
+      if (portStart === -1)
+        hostEnd = i
+      else
+        portEnd = i
+      prefixEnd = i + 1
+      break
+    }
+    if (portStart !== -1) {
+      if (code < 48 || code > 57)
+        return -1
+      continue
+    }
+    if (code === 58 /* : */) {
+      hostEnd = i
+      portStart = i + 1
+      continue
+    }
+    const isAlpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    const isDigit = code >= 48 && code <= 57
+    if (!isAlpha && !isDigit && code !== 45 /* - */ && code !== 46 /* . */)
+      return -1
+    if (code === 45 /* - */) {
+      if (prevDash)
+        hasDoubleDash = true
+      prevDash = true
+    }
+    else {
+      prevDash = false
+    }
+    hasAlphaEnd = isAlpha
+  }
+
+  if (hostEnd <= schemeEnd)
+    return -1
+
+  if (portStart !== -1) {
+    const portLen = portEnd - portStart
+    if (portLen === 0 || portLen > 5)
+      return -1
+    let port = 0
+    for (let i = portStart; i < portEnd; i++)
+      port = port * 10 + (url.charCodeAt(i) - 48)
+    if (port > 65535)
+      return -1
+  }
+
+  if (!hasAlphaEnd) {
+    if (hostEnd - schemeEnd !== 9 || !url.startsWith('127.0.0.1', schemeEnd))
+      return -1
+  }
+  else if (hasDoubleDash) {
+    return -1
+  }
+
+  return prefixEnd
+}
+
+function extractVersionIdFromValidatedUrl(downloadUrl: string, queryIdx: number, hashIdx: number): number | null {
+  const queryEnd = hashIdx === -1 ? downloadUrl.length : hashIdx
+
+  // Fast path: `?key=<digits>` as the first query parameter (true for all Capgo download URLs).
+  if (
+    queryIdx + 5 < queryEnd
+    && downloadUrl.charCodeAt(queryIdx + 1) === 107 /* k */
+    && downloadUrl.charCodeAt(queryIdx + 2) === 101 /* e */
+    && downloadUrl.charCodeAt(queryIdx + 3) === 121 /* y */
+    && downloadUrl.charCodeAt(queryIdx + 4) === 61 /* = */
+  ) {
+    let value = 0
+    let i = queryIdx + 5
+    let clean = true
+    for (; i < queryEnd; i++) {
+      const code = downloadUrl.charCodeAt(i)
+      if (code === 38 /* & */)
+        break
+      if (code < 48 || code > 57) {
+        clean = false
+        break
+      }
+      value = value * 10 + (code - 48)
+      if (value > Number.MAX_SAFE_INTEGER)
+        return null
+    }
+    if (clean && i > queryIdx + 5)
+      return value > 0 ? value : null
+  }
+
+  let pos = queryIdx + 1
+  while (pos < queryEnd) {
+    const ampIdx = downloadUrl.indexOf('&', pos)
+    const segEnd = ampIdx === -1 || ampIdx > queryEnd ? queryEnd : ampIdx
+    for (let i = pos; i < segEnd; i++) {
+      const code = downloadUrl.charCodeAt(i)
+      if (code === 37 /* % */ || code === 43 /* + */ || code < 32)
+        return versionIdFromDownloadUrlSlow(downloadUrl)
+    }
+
+    const segLen = segEnd - pos
+    if (
+      segLen >= 3
+      && downloadUrl.charCodeAt(pos) === 107 /* k */
+      && downloadUrl.charCodeAt(pos + 1) === 101 /* e */
+      && downloadUrl.charCodeAt(pos + 2) === 121 /* y */
+    ) {
+      if (segLen === 3)
+        return null
+      if (downloadUrl.charCodeAt(pos + 3) === 61 /* = */) {
+        let start = pos + 4
+        let end = segEnd
+        while (start < end && downloadUrl.charCodeAt(start) === 32)
+          start++
+        while (end > start && downloadUrl.charCodeAt(end - 1) === 32)
+          end--
+        if (start >= end)
+          return null
+        let value = 0
+        for (let i = start; i < end; i++) {
+          const code = downloadUrl.charCodeAt(i)
+          if (code < 48 || code > 57) {
+            if (code > 127)
+              return parseManifestSizeVersionId(downloadUrl.slice(pos + 4, segEnd)) ?? null
+            return null
+          }
+          value = value * 10 + (code - 48)
+          if (value > Number.MAX_SAFE_INTEGER)
+            return null
+        }
+        return value > 0 ? value : null
+      }
+    }
+
+    pos = segEnd + 1
+  }
+
+  return null
+}
+
+export function versionIdFromDownloadUrl(downloadUrl: string | null | undefined): number | null {
+  if (!downloadUrl)
+    return null
+
+  const queryIdx = downloadUrl.indexOf('?')
+  if (queryIdx === -1)
+    return null
+
+  const hashIdx = downloadUrl.indexOf('#')
+  if (hashIdx !== -1 && hashIdx < queryIdx)
+    return null
+
+  let schemeEnd = 0
+  if (downloadUrl.startsWith('https://'))
+    schemeEnd = 8
+  else if (downloadUrl.startsWith('http://'))
+    schemeEnd = 7
+
+  if (schemeEnd === 0 || findValidatedOriginPrefixEnd(downloadUrl, schemeEnd, queryIdx) === -1)
+    return versionIdFromDownloadUrlSlow(downloadUrl)
+
+  return extractVersionIdFromValidatedUrl(downloadUrl, queryIdx, hashIdx)
 }
 
 export function parseManifestSizeVersionId(value: unknown): number | undefined {
@@ -106,7 +276,9 @@ export function normalizeManifestSizeFiles(files: unknown): NormalizedManifestSi
 
   const normalized: NormalizedManifestSizeFile[] = []
   const seen = new Set<string>()
-  for (const file of files) {
+  let lastValidOriginPrefix = ''
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]
     if (!file || typeof file !== 'object')
       continue
 
@@ -121,11 +293,35 @@ export function normalizeManifestSizeFiles(files: unknown): NormalizedManifestSi
       continue
 
     seen.add(key)
+    let versionId: number | null = null
+    if (downloadUrl) {
+      const queryIdx = downloadUrl.indexOf('?')
+      if (queryIdx !== -1) {
+        const hashIdx = downloadUrl.indexOf('#')
+        if (hashIdx === -1 || hashIdx > queryIdx) {
+          if (lastValidOriginPrefix && downloadUrl.startsWith(lastValidOriginPrefix)) {
+            versionId = extractVersionIdFromValidatedUrl(downloadUrl, queryIdx, hashIdx)
+          }
+          else {
+            const schemeEnd = downloadUrl.startsWith('https://') ? 8 : (downloadUrl.startsWith('http://') ? 7 : 0)
+            const prefixEnd = schemeEnd > 0 ? findValidatedOriginPrefixEnd(downloadUrl, schemeEnd, queryIdx) : -1
+            if (prefixEnd !== -1) {
+              if (prefixEnd <= queryIdx && downloadUrl.charCodeAt(prefixEnd - 1) === 47 /* / */)
+                lastValidOriginPrefix = downloadUrl.slice(0, prefixEnd)
+              versionId = extractVersionIdFromValidatedUrl(downloadUrl, queryIdx, hashIdx)
+            }
+            else {
+              versionId = versionIdFromDownloadUrlSlow(downloadUrl)
+            }
+          }
+        }
+      }
+    }
     normalized.push({
       file_name: fileName,
       file_hash: entry.file_hash,
       download_url: downloadUrl,
-      version_id: versionIdFromDownloadUrl(downloadUrl),
+      version_id: versionId,
     })
   }
   return normalized
@@ -489,6 +685,58 @@ interface ManifestSizeCacheOptions {
   tags?: string[]
 }
 
+function buildManifestDownloadSizeResultFromCachedMap(
+  files: NormalizedManifestSizeFile[],
+  sizes: Record<string, number>,
+): ManifestDownloadSizeResult {
+  let totalSize = 0
+  let knownFiles = 0
+  let unknownFiles = 0
+  const resultFiles = new Array<ManifestSizeResultFile>(files.length)
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]
+    const size = Object.hasOwn(sizes, file.file_hash) ? sizes[file.file_hash] : undefined
+    if (typeof size === 'number' && size > 0) {
+      totalSize += size
+      knownFiles += 1
+      resultFiles[i] = {
+        file_name: file.file_name,
+        file_hash: file.file_hash,
+        download_url: file.download_url,
+        size,
+      }
+    }
+    else {
+      unknownFiles += 1
+      resultFiles[i] = {
+        file_name: file.file_name,
+        file_hash: file.file_hash,
+        download_url: file.download_url,
+        error: 'size_unknown',
+      }
+    }
+  }
+
+  return {
+    totalSize,
+    knownFiles,
+    unknownFiles,
+    files: resultFiles,
+  }
+}
+
+function materializeCachedSizeRows(cachedMaps: Map<number, Record<string, number>>): ManifestSizeRow[] {
+  const rows: ManifestSizeRow[] = []
+  for (const [id, sizes] of cachedMaps) {
+    for (const fileHash in sizes) {
+      if (Object.hasOwn(sizes, fileHash))
+        rows.push({ file_hash: fileHash, version_id: id, file_size: sizes[fileHash] })
+    }
+  }
+  return rows
+}
+
 async function computeManifestDownloadSize(
   c: Context,
   appId: string,
@@ -508,7 +756,16 @@ async function computeManifestDownloadSize(
     }
   }
 
-  const scopedVersionIds = [...new Set(files.flatMap(file => file.version_id == null ? [] : [file.version_id]))]
+  const scopedVersionSet = new Set<number>()
+  let hasUnscopedFiles = false
+  for (let i = 0; i < files.length; i++) {
+    const fileVersionId = files[i].version_id
+    if (fileVersionId == null)
+      hasUnscopedFiles = true
+    else
+      scopedVersionSet.add(fileVersionId)
+  }
+  const scopedVersionIds = [...scopedVersionSet]
   if (scopedVersionIds.length > MAX_MANIFEST_SIZE_VERSIONS)
     throw simpleError('too_many_versions', `Manifest size requests support files of up to ${MAX_MANIFEST_SIZE_VERSIONS} bundles`, { max: MAX_MANIFEST_SIZE_VERSIONS, count: scopedVersionIds.length })
   if (scopedVersionIds.length === 0 || scopedVersionIds.length > MANIFEST_SIZES_MAX_CACHED_VERSIONS) {
@@ -525,27 +782,36 @@ async function computeManifestDownloadSize(
   const cacheKeys = new Map(scopedVersionIds.map(id => [id, helper.buildRequest(cacheOptions.path, { app_id: appId, version_id: String(id) })]))
   const cachedSizes = await Promise.all(scopedVersionIds.map(id => helper.matchJson<unknown>(cacheKeys.get(id)!)))
 
-  const rows: ManifestSizeRow[] = []
+  const cachedMaps = new Map<number, Record<string, number>>()
   const missingVersionIds: number[] = []
-  scopedVersionIds.forEach((id, index) => {
-    const sizes = cachedSizes[index]
+  for (let i = 0; i < scopedVersionIds.length; i++) {
+    const id = scopedVersionIds[i]
+    const sizes = cachedSizes[i]
     if (!isCompleteCachedSizeMap(sizes)) {
       missingVersionIds.push(id)
-      return
+      continue
     }
-    for (const [fileHash, fileSize] of Object.entries(sizes))
-      rows.push({ file_hash: fileHash, version_id: id, file_size: fileSize })
-  })
+    cachedMaps.set(id, sizes)
+  }
 
   const queries: ManifestSizeQuery[] = []
   if (missingVersionIds.length > 0)
     queries.push({ ...buildManifestVersionSizesQuery(appId, missingVersionIds), versionSizes: { appId, versionIds: missingVersionIds } })
-  const unscopedLookup = lookupQuery(appId, versionName, versionId, files.filter(file => file.version_id == null))
+  const unscopedLookup = hasUnscopedFiles
+    ? lookupQuery(appId, versionName, versionId, files.filter(file => file.version_id == null))
+    : null
   if (unscopedLookup)
     queries.push(unscopedLookup)
-  if (queries.length === 0)
-    return buildManifestDownloadSizeResult(files, rows)
+  if (queries.length === 0) {
+    if (scopedVersionIds.length === 1) {
+      const sizes = cachedMaps.get(scopedVersionIds[0])
+      if (sizes)
+        return buildManifestDownloadSizeResultFromCachedMap(files, sizes)
+    }
+    return buildManifestDownloadSizeResult(files, materializeCachedSizeRows(cachedMaps))
+  }
 
+  const rows = materializeCachedSizeRows(cachedMaps)
   const results = await rowsSource(queries)
   if (missingVersionIds.length > 0) {
     const versionRows = results[0]
@@ -561,6 +827,15 @@ async function computeManifestDownloadSize(
 }
 
 function isCompleteCachedSizeMap(value: unknown): value is Record<string, number> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    && Object.values(value).every(size => typeof size === 'number' && Number.isFinite(size) && size > 0)
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return false
+  const record = value as Record<string, unknown>
+  for (const key in record) {
+    if (!Object.hasOwn(record, key))
+      continue
+    const size = record[key]
+    if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0)
+      return false
+  }
+  return true
 }

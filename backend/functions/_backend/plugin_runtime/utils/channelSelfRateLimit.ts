@@ -40,51 +40,35 @@ type OperationRateLimitCache = RateLimitCounter | RateLimitEntry
 export interface ChannelSelfRateLimitStatus {
   limited: boolean
   resetAt?: number
+  prefetchedOpCounter?: OperationRateLimitCache | null
 }
 
 export interface ChannelSelfIPRateLimitStatus extends ChannelSelfRateLimitStatus {
   ip?: string
+  prefetchedIpCounter?: RateLimitCounter | null
 }
 
-function buildOperationRateRequest(c: Context, appId: string, deviceId: string, operation: ChannelSelfOperation) {
-  const helper = new CacheHelper(c)
-  // Note: We don't check helper.available here because it's set asynchronously.
-  // The matchJson/putJson methods internally await cache initialization via ensureCache().
-  return {
-    helper,
-    request: helper.buildRequest(CHANNEL_SELF_OP_RATE_PATH, {
-      app_id: appId,
-      device_id: deviceId,
-      op: operation,
-    }),
-  }
+function buildOperationRateRequest(helper: CacheHelper, appId: string, deviceId: string, operation: ChannelSelfOperation) {
+  return helper.buildRequest(CHANNEL_SELF_OP_RATE_PATH, {
+    app_id: appId,
+    device_id: deviceId,
+    op: operation,
+  })
 }
 
-function buildSameSetRequest(c: Context, appId: string, deviceId: string, channel: string) {
-  const helper = new CacheHelper(c)
-  // Note: We don't check helper.available here because it's set asynchronously.
-  // The matchJson/putJson methods internally await cache initialization via ensureCache().
-  return {
-    helper,
-    request: helper.buildRequest(CHANNEL_SELF_SAME_SET_PATH, {
-      app_id: appId,
-      device_id: deviceId,
-      channel,
-    }),
-  }
+function buildSameSetRequest(helper: CacheHelper, appId: string, deviceId: string, channel: string) {
+  return helper.buildRequest(CHANNEL_SELF_SAME_SET_PATH, {
+    app_id: appId,
+    device_id: deviceId,
+    channel,
+  })
 }
 
-function buildIpRateRequest(c: Context, appId: string, ip: string) {
-  const helper = new CacheHelper(c)
-  // Note: We don't check helper.available here because it's set asynchronously.
-  // The matchJson/putJson methods internally await cache initialization via ensureCache().
-  return {
-    helper,
-    request: helper.buildRequest(CHANNEL_SELF_IP_RATE_PATH, {
-      app_id: appId,
-      ip,
-    }),
-  }
+function buildIpRateRequest(helper: CacheHelper, appId: string, ip: string) {
+  return helper.buildRequest(CHANNEL_SELF_IP_RATE_PATH, {
+    app_id: appId,
+    ip,
+  })
 }
 
 function getRateLimitWindowSeconds(resetAt: number, now: number): number {
@@ -122,9 +106,22 @@ export async function isChannelSelfRateLimited(
   operation: ChannelSelfOperation,
   channel?: string,
 ): Promise<ChannelSelfRateLimitStatus> {
-  // Check operation-level rate limit (10 requests per second per device+app+operation)
-  const opRateEntry = buildOperationRateRequest(c, appId, deviceId, operation)
-  const cached = await opRateEntry.helper.matchJson<OperationRateLimitCache>(opRateEntry.request)
+  // Note: We don't check helper.available here because it's set asynchronously.
+  // The matchJson/putJson methods internally await cache initialization via ensureCache().
+  const helper = new CacheHelper(c)
+  const opRateRequest = buildOperationRateRequest(helper, appId, deviceId, operation)
+  const sameSetRequest = operation === 'set' && channel
+    ? buildSameSetRequest(helper, appId, deviceId, channel)
+    : null
+
+  const [cached, cachedSet] = sameSetRequest
+    ? await Promise.all([
+        helper.matchJson<OperationRateLimitCache>(opRateRequest),
+        helper.matchJson<RateLimitEntry>(sameSetRequest),
+      ])
+    : [await helper.matchJson<OperationRateLimitCache>(opRateRequest), null]
+
+  let prefetchedOpCounter: OperationRateLimitCache | null = cached
   if (cached) {
     const now = Date.now()
     const isCounter = 'count' in cached
@@ -132,12 +129,13 @@ export async function isChannelSelfRateLimited(
     const count = isCounter ? cached.count : 1
     if (typeof resetAt === 'number' && resetAt > now) {
       if (count >= OP_RATE_LIMIT_PER_SECOND)
-        return { limited: true, resetAt }
+        return { limited: true, resetAt, prefetchedOpCounter }
       if (!isCounter) {
         const ttlSeconds = getRateLimitWindowSeconds(resetAt, now)
         const migratedEntry: RateLimitCounter = { count, resetAt }
+        prefetchedOpCounter = migratedEntry
         try {
-          await opRateEntry.helper.putJson(opRateEntry.request, migratedEntry, ttlSeconds)
+          await helper.putJson(opRateRequest, migratedEntry, ttlSeconds)
         }
         catch (error) {
           cloudlog({
@@ -154,16 +152,16 @@ export async function isChannelSelfRateLimited(
   }
 
   // For 'set' operation: also check same-set rate limit (same device+app+channel within 1 second)
-  if (operation === 'set' && channel) {
-    const sameSetEntry = buildSameSetRequest(c, appId, deviceId, channel)
-    const cachedSet = await sameSetEntry.helper.matchJson<RateLimitEntry>(sameSetEntry.request)
-    if (cachedSet) {
-      // Same exact set was done within the last 1 second - rate limit
-      return { limited: true, resetAt: cachedSet.timestamp + SAME_SET_RATE_TTL_SECONDS * 1000 }
+  if (cachedSet) {
+    // Same exact set was done within the last 1 second - rate limit
+    return {
+      limited: true,
+      resetAt: cachedSet.timestamp + SAME_SET_RATE_TTL_SECONDS * 1000,
+      prefetchedOpCounter,
     }
   }
 
-  return { limited: false }
+  return { limited: false, prefetchedOpCounter }
 }
 
 /**
@@ -184,15 +182,16 @@ export async function isChannelSelfIPRateLimited(
     return { limited: false }
   }
 
-  const ipRateEntry = buildIpRateRequest(c, appId, ip)
-  const cached = await ipRateEntry.helper.matchJson<RateLimitCounter>(ipRateEntry.request)
+  const helper = new CacheHelper(c)
+  const ipRateRequest = buildIpRateRequest(helper, appId, ip)
+  const cached = await helper.matchJson<RateLimitCounter>(ipRateRequest)
   if (!cached) {
-    return { limited: false, ip }
+    return { limited: false, ip, prefetchedIpCounter: null }
   }
 
   const limit = getChannelSelfIpRateLimit(c)
   const limited = cached.count >= limit
-  return { limited, resetAt: cached.resetAt, ip }
+  return { limited, resetAt: cached.resetAt, ip, prefetchedIpCounter: cached }
 }
 
 /**
@@ -228,13 +227,17 @@ export async function recordChannelSelfRequest(
   deviceId: string,
   operation: ChannelSelfOperation,
   channel?: string,
+  prefetchedOpCounter?: OperationRateLimitCache | null,
 ): Promise<void> {
   const timestamp = Date.now()
   const entry: RateLimitEntry = { timestamp }
 
   // Record operation-level rate limit (allows up to 10 operations per second)
-  const opRateEntry = buildOperationRateRequest(c, appId, deviceId, operation)
-  const existing = await opRateEntry.helper.matchJson<OperationRateLimitCache>(opRateEntry.request)
+  const helper = new CacheHelper(c)
+  const opRateRequest = buildOperationRateRequest(helper, appId, deviceId, operation)
+  const existing = prefetchedOpCounter !== undefined
+    ? prefetchedOpCounter
+    : await helper.matchJson<OperationRateLimitCache>(opRateRequest)
   const now = Date.now()
   let resetAt = now + OP_RATE_TTL_SECONDS * 1000
   let count = 1
@@ -256,13 +259,18 @@ export async function recordChannelSelfRequest(
 
   const ttlSeconds = getRateLimitWindowSeconds(resetAt, now)
   const opCounter: RateLimitCounter = { count, resetAt }
-  await opRateEntry.helper.putJson(opRateEntry.request, opCounter, ttlSeconds)
 
-  // For 'set' operation: also record same-set rate limit (1 second TTL)
+  // For 'set' operation: also record same-set rate limit (1 second TTL) in parallel
   if (operation === 'set' && channel) {
-    const sameSetEntry = buildSameSetRequest(c, appId, deviceId, channel)
-    await sameSetEntry.helper.putJson(sameSetEntry.request, entry, SAME_SET_RATE_TTL_SECONDS)
+    const sameSetRequest = buildSameSetRequest(helper, appId, deviceId, channel)
+    await Promise.all([
+      helper.putJson(opRateRequest, opCounter, ttlSeconds),
+      helper.putJson(sameSetRequest, entry, SAME_SET_RATE_TTL_SECONDS),
+    ])
+    return
   }
+
+  await helper.putJson(opRateRequest, opCounter, ttlSeconds)
 }
 
 /**
@@ -271,13 +279,17 @@ export async function recordChannelSelfRequest(
 export async function recordChannelSelfIPRequest(
   c: Context,
   appId: string,
+  prefetched?: { ip?: string, existing?: RateLimitCounter | null },
 ): Promise<void> {
-  const ip = getClientIP(c)
+  const ip = prefetched?.ip ?? getClientIP(c)
   if (ip === 'unknown')
     return
 
-  const ipRateEntry = buildIpRateRequest(c, appId, ip)
-  const existing = await ipRateEntry.helper.matchJson<RateLimitCounter>(ipRateEntry.request)
+  const helper = new CacheHelper(c)
+  const ipRateRequest = buildIpRateRequest(helper, appId, ip)
+  const existing = prefetched && prefetched.existing !== undefined
+    ? prefetched.existing
+    : await helper.matchJson<RateLimitCounter>(ipRateRequest)
   const now = Date.now()
   const inWindow = typeof existing?.resetAt === 'number' && existing.resetAt > now
   const resetAt = inWindow ? (existing.resetAt as number) : now + IP_RATE_TTL_SECONDS * 1000
@@ -287,5 +299,5 @@ export async function recordChannelSelfIPRequest(
   }
   const ttlSeconds = getRateLimitWindowSeconds(resetAt, now)
 
-  await ipRateEntry.helper.putJson(ipRateEntry.request, newData, ttlSeconds)
+  await helper.putJson(ipRateRequest, newData, ttlSeconds)
 }

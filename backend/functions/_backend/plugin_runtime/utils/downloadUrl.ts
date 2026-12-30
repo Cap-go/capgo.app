@@ -24,14 +24,70 @@ function enforcingDownloadBase(c: Context): URL {
   }
 }
 
-function gatedDownloadUrl(c: Context, key: string, query: Record<string, string>, grant: string | null, base = enforcingDownloadBase(c)) {
-  const url = new URL(base.href)
-  url.pathname += key.split('/').map(encodeURIComponent).join('/')
+function hasDotPathSegment(key: string): boolean {
+  return key === '.'
+    || key === '..'
+    || key.startsWith('./')
+    || key.startsWith('../')
+    || key.endsWith('/.')
+    || key.endsWith('/..')
+    || key.includes('/./')
+    || key.includes('/../')
+}
+
+function isAlreadyUrlPathSafe(key: string): boolean {
+  for (let i = 0; i < key.length; i++) {
+    const code = key.charCodeAt(i)
+    // Characters left unencoded by encodeURIComponent plus '/' segment separator:
+    // A-Z, a-z, 0-9, -, ., /, _, !, ', (, ), *, ~
+    if (
+      (code >= 97 && code <= 122)
+      || (code >= 48 && code <= 57)
+      || (code >= 65 && code <= 90)
+      || code === 47
+      || code === 45
+      || code === 46
+      || code === 95
+      || code === 33
+      || code === 126
+      || (code >= 39 && code <= 42)
+    ) {
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function encodeGatedPathSegments(key: string): string {
+  if (isAlreadyUrlPathSafe(key))
+    return key
+  return key.split('/').map(encodeURIComponent).join('/')
+}
+
+function buildGatedQuerySuffix(query: Record<string, string>, grant: string | null): string {
+  const params = new URLSearchParams()
   for (const [name, value] of Object.entries(query))
-    url.searchParams.set(name, value)
+    params.set(name, value)
   if (grant)
-    url.searchParams.set(SERVING_GRANT_QUERY_PARAM, grant)
-  return url.href
+    params.set(SERVING_GRANT_QUERY_PARAM, grant)
+  const serialized = params.toString()
+  return serialized ? `?${serialized}` : ''
+}
+
+function formatGatedDownloadUrl(baseHref: string, key: string, querySuffix: string): string {
+  const encodedPath = encodeGatedPathSegments(key)
+  if (hasDotPathSegment(key)) {
+    const url = new URL(baseHref)
+    url.pathname += encodedPath
+    url.search = querySuffix
+    return url.href
+  }
+  return `${baseHref}${encodedPath}${querySuffix}`
+}
+
+function gatedDownloadUrl(c: Context, key: string, query: Record<string, string>, grant: string | null, base = enforcingDownloadBase(c)) {
+  return formatGatedDownloadUrl(base.href, key, buildGatedQuerySuffix(query, grant))
 }
 
 const grants = new WeakMap<Request, Promise<string | null>>()
@@ -101,28 +157,46 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
   const gatedBase = servingRegionReaderEpoch ? enforcingDownloadBase(c) : null
   const includeDeviceId = !usesZoneBandwidth(c)
   try {
-    const url = new URL(c.req.url)
-    const finalPath = BASE_PATH
     const signKey = versionId
-    const gatedQuery: Record<string, string> = includeDeviceId
-      ? { key: String(signKey), device_id: deviceId }
-      : { key: String(signKey) }
-    const querySuffix = includeDeviceId
-      ? `?key=${signKey}&device_id=${deviceId}`
-      : `?key=${signKey}`
+    let gatedBaseHref = ''
+    let gatedQuerySuffix = ''
+    let standardPrefix = ''
+    let standardQuerySuffix = ''
 
-    return manifest.map((entry) => {
-      if (!entry.s3_path)
-        return null
+    if (gatedBase) {
+      gatedBaseHref = gatedBase.href
+      const params = new URLSearchParams()
+      params.set('key', String(signKey))
+      if (includeDeviceId)
+        params.set('device_id', deviceId)
+      if (grant)
+        params.set(SERVING_GRANT_QUERY_PARAM, grant)
+      gatedQuerySuffix = `?${params.toString()}`
+    }
+    else {
+      const url = new URL(c.req.url)
+      standardPrefix = `${url.protocol}//${url.host}/${BASE_PATH}/`
+      standardQuerySuffix = includeDeviceId
+        ? `?key=${signKey}&device_id=${deviceId}`
+        : `?key=${signKey}`
+    }
 
-      return {
-        file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path),
-        file_hash: entry.file_hash,
+    const entries: ManifestEntry[] = []
+    for (let i = 0; i < manifest.length; i++) {
+      const entry = manifest[i]
+      const s3Path = entry.s3_path
+      if (!s3Path)
+        continue
+
+      entries.push({
+        file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, s3Path),
+        file_hash: entry.file_hash as string | null,
         download_url: gatedBase
-          ? gatedDownloadUrl(c, entry.s3_path, gatedQuery, grant, gatedBase)
-          : `${url.protocol}//${url.host}/${finalPath}/${entry.s3_path}${querySuffix}`,
-      }
-    }).filter(entry => entry !== null) as ManifestEntry[]
+          ? formatGatedDownloadUrl(gatedBaseHref, s3Path, gatedQuerySuffix)
+          : `${standardPrefix}${s3Path}${standardQuerySuffix}`,
+      })
+    }
+    return entries
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getManifestUrl', error, manifest })

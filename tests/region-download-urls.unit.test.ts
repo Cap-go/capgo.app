@@ -115,4 +115,57 @@ describe('enforcing download URLs', () => {
       manifest: [{ file_name: 'index.html', file_hash: 'fake-hash', download_url: `https://updates.example.com/files/read/attachments/${key}?key=123&device_id=device-a` }],
     })
   })
+
+  it('produces byte-for-byte identical gated manifest URLs across special characters, dot segments, grants, and device ids', async () => {
+    const baseHref = 'https://files.example.com/files/read/attachments/'
+    const referenceUrl = (s3Path: string, versionId: number, includeDeviceId: boolean, deviceId: string, grant: string | null) => {
+      const url = new URL(baseHref)
+      url.pathname += s3Path.split('/').map(encodeURIComponent).join('/')
+      url.searchParams.set('key', String(versionId))
+      if (includeDeviceId)
+        url.searchParams.set('device_id', deviceId)
+      if (grant)
+        url.searchParams.set(SERVING_GRANT_QUERY_PARAM, grant)
+      return url.href
+    }
+
+    const s3Paths = [
+      'orgs/org-1/apps/com.example/delta/abc_assets/index.html',
+      'orgs/org-1/apps/com.example/delta/abc_assets/file with spaces.js',
+      'orgs/org-1/apps/com.example/delta/abc_assets/icon@2x.png',
+      'orgs/org-1/apps/com.example/delta/abc_assets/icon%402x.png',
+      'orgs/org-1/apps/com.example/delta/abc_assets/a+b?c=1#d&e=2.js',
+      'orgs/org-1/apps/com.example/delta/abc_assets/unencoded-_.!~\'()*.js',
+      'orgs/org-1/apps/com.example/delta/abc_assets/café-日本語.woff2',
+      'orgs/org-1/apps/com.example/delta/abc_assets/.htaccess',
+      'orgs/org-1/apps/com.example/delta/./sub/../file.js',
+      'orgs/org-1/apps/com.example/delta/..',
+      '.',
+      '/leading-slash.js',
+    ]
+
+    const manifestInput = [
+      ...s3Paths.map((s3_path, i) => ({ s3_path, file_name: `file-${i}`, file_hash: `hash-${i}` })),
+      { s3_path: null, file_name: 'skipped-null', file_hash: 'skip-1' },
+      { s3_path: '', file_name: 'skipped-empty', file_hash: 'skip-2' },
+    ]
+
+    for (const { zoneTags, deviceId, grant } of [
+      { zoneTags: '', deviceId: 'dev with space&id=1', grant: null },
+      { zoneTags: '', deviceId: 'fake-device', grant: '1.1700000000.sig_abc-123' },
+      { zoneTags: '0123456789abcdef0123456789abcdef', deviceId: 'fake-device', grant: '1.1700000000.sig_abc-123' },
+      { zoneTags: '0123456789abcdef0123456789abcdef', deviceId: 'fake-device', grant: null },
+    ]) {
+      vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', zoneTags)
+      const tester = new Hono().get('/', c => c.json(getManifestUrl(c, 456, manifestInput, deviceId, grant)))
+      const res = await tester.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: baseHref })
+      expect(res.status).toBe(200)
+      const entries = await res.json() as { download_url: string }[]
+      expect(entries).toHaveLength(s3Paths.length)
+      for (let i = 0; i < s3Paths.length; i++) {
+        expect(entries[i].download_url, `path=${s3Paths[i]} zone=${zoneTags} grant=${grant}`)
+          .toBe(referenceUrl(s3Paths[i], 456, !zoneTags, deviceId, grant))
+      }
+    }
+  })
 })
