@@ -72,35 +72,8 @@ function makeRect(left: number, top: number, width: number, height: number): DOM
   } as DOMRect
 }
 
-class FakeResizeObserver {
-  static instances: FakeResizeObserver[] = []
-  callback: ResizeObserverCallback
-  observed: Element[] = []
-  disconnected = false
-
-  constructor(callback: ResizeObserverCallback) {
-    this.callback = callback
-    FakeResizeObserver.instances.push(this)
-  }
-
-  observe(target: Element) {
-    this.observed.push(target)
-  }
-
-  unobserve() {}
-
-  disconnect() {
-    this.disconnected = true
-  }
-
-  trigger() {
-    this.callback([], this as unknown as ResizeObserver)
-  }
-}
-
 let mounted: App | undefined
 let container: HTMLDivElement
-let scrollHost: HTMLDivElement
 let renderCount = 0
 let rafNextId = 1
 let rafQueue: Map<number, FrameRequestCallback>
@@ -108,7 +81,6 @@ let rafSpy: ReturnType<typeof vi.fn>
 let cancelFrameSpy: ReturnType<typeof vi.fn>
 let origRAF: typeof window.requestAnimationFrame
 let origCancelFrame: typeof window.cancelAnimationFrame
-let origResizeObserver: typeof globalThis.ResizeObserver
 
 function flushRaf() {
   const callbacks = [...rafQueue.entries()]
@@ -149,15 +121,27 @@ function mountBanner() {
   mounted.mount(container)
 }
 
-function stubGeometry(geometry: { leftEye: DOMRect, rightEye: DOMRect, cta: DOMRect }) {
+function stubGeometry(
+  geometry: { leftEye: DOMRect, rightEye: DOMRect, cta: DOMRect },
+  onRead?: (target: 'leftEye' | 'rightEye' | 'cta') => void,
+) {
   const eyes = container.querySelectorAll<HTMLElement>('.eye')
   const cta = container.querySelector<HTMLElement>('.cta-button')
   expect(eyes.length).toBe(2)
   expect(cta).not.toBeNull()
 
-  const leftSpy = vi.spyOn(eyes[0]!, 'getBoundingClientRect').mockImplementation(() => geometry.leftEye)
-  const rightSpy = vi.spyOn(eyes[1]!, 'getBoundingClientRect').mockImplementation(() => geometry.rightEye)
-  const ctaSpy = vi.spyOn(cta!, 'getBoundingClientRect').mockImplementation(() => geometry.cta)
+  const leftSpy = vi.spyOn(eyes[0]!, 'getBoundingClientRect').mockImplementation(() => {
+    onRead?.('leftEye')
+    return geometry.leftEye
+  })
+  const rightSpy = vi.spyOn(eyes[1]!, 'getBoundingClientRect').mockImplementation(() => {
+    onRead?.('rightEye')
+    return geometry.rightEye
+  })
+  const ctaSpy = vi.spyOn(cta!, 'getBoundingClientRect').mockImplementation(() => {
+    onRead?.('cta')
+    return geometry.cta
+  })
 
   return {
     leftEye: eyes[0]!,
@@ -179,11 +163,9 @@ beforeEach(() => {
   renderCount = 0
   rafNextId = 1
   rafQueue = new Map()
-  FakeResizeObserver.instances = []
 
   origRAF = window.requestAnimationFrame
   origCancelFrame = window.cancelAnimationFrame
-  origResizeObserver = globalThis.ResizeObserver
 
   rafSpy = vi.fn((cb: FrameRequestCallback) => {
     const id = rafNextId++
@@ -195,26 +177,22 @@ beforeEach(() => {
   })
   window.requestAnimationFrame = rafSpy as unknown as typeof window.requestAnimationFrame
   window.cancelAnimationFrame = cancelFrameSpy as unknown as typeof window.cancelAnimationFrame
-  globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
 
-  scrollHost = document.createElement('div')
   container = document.createElement('div')
-  scrollHost.appendChild(container)
-  document.body.appendChild(scrollHost)
+  document.body.appendChild(container)
 })
 
 afterEach(() => {
   mounted?.unmount()
   mounted = undefined
-  scrollHost.remove()
+  container.remove()
   window.requestAnimationFrame = origRAF
   window.cancelAnimationFrame = origCancelFrame
-  globalThis.ResizeObserver = origResizeObserver
   vi.restoreAllMocks()
 })
 
 describe('trial banner mousemove performance and lifecycle', () => {
-  it('reads bounding rects once (3 calls) across 600 mousemoves and updates pupils directly without Vue re-renders', async () => {
+  it('coalesces 600 mousemoves into 60 rAF frames (180 rect reads vs 1,800) and updates pupils directly without Vue re-renders', async () => {
     mountBanner()
     await nextTick()
 
@@ -237,11 +215,11 @@ describe('trial banner mousemove performance and lifecycle', () => {
     }
     await nextTick()
 
-    // Cached lazily on first frame (3 reads total, not 1,800)
-    expect(spies.totalCalls()).toBe(3)
-    expect(spies.leftSpy).toHaveBeenCalledTimes(1)
-    expect(spies.rightSpy).toHaveBeenCalledTimes(1)
-    expect(spies.ctaSpy).toHaveBeenCalledTimes(1)
+    // One batch of 3 rect reads per active animation frame (180 total, not 1,800)
+    expect(spies.totalCalls()).toBe(180)
+    expect(spies.leftSpy).toHaveBeenCalledTimes(60)
+    expect(spies.rightSpy).toHaveBeenCalledTimes(60)
+    expect(spies.ctaSpy).toHaveBeenCalledTimes(60)
 
     // Coalesced 600 mousemoves into 60 rAF frames
     expect(rafSpy).toHaveBeenCalledTimes(60)
@@ -252,7 +230,7 @@ describe('trial banner mousemove performance and lifecycle', () => {
     expect(renderCount).toBe(0)
   })
 
-  it('coalesces bursty mousemove events into a single rAF using the latest pointer coordinates', async () => {
+  it('coalesces bursty mousemove events into a single rAF with zero reads before the frame and uses the latest coordinates', async () => {
     mountBanner()
     await nextTick()
 
@@ -261,7 +239,7 @@ describe('trial banner mousemove performance and lifecycle', () => {
       rightEye: makeRect(130, 100, 20, 20), // center (140, 110)
       cta: makeRect(900, 100, 100, 40),
     }
-    stubGeometry(geometry)
+    const spies = stubGeometry(geometry)
     const pupils = container.querySelectorAll<HTMLElement>('.pupil')
 
     for (let i = 0; i < 24; i++)
@@ -269,13 +247,54 @@ describe('trial banner mousemove performance and lifecycle', () => {
     // Final event straight right of both eyes -> expected (+4, 0)
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, clientY: 110 }))
 
-    // Only one frame scheduled and no DOM writes before rAF fires
+    // Only one frame scheduled, zero rect reads and no DOM writes before rAF fires
     expect(rafSpy).toHaveBeenCalledTimes(1)
+    expect(spies.totalCalls()).toBe(0)
     expect(pupils[0]!.style.transform).toBe('')
 
     flushRaf()
+    expect(spies.totalCalls()).toBe(3)
     expect(pupils[0]!.style.transform).toBe('translate3d(calc(-50% + 4px), calc(-50% + 0px), 0)')
     expect(pupils[1]!.style.transform).toBe('translate3d(calc(-50% + 4px), calc(-50% + 0px), 0)')
+  })
+
+  it('batches all rect reads before writing any pupil transforms within a frame', async () => {
+    mountBanner()
+    await nextTick()
+
+    const ops: string[] = []
+    stubGeometry({
+      leftEye: makeRect(100, 100, 20, 20),
+      rightEye: makeRect(130, 100, 20, 20),
+      cta: makeRect(900, 100, 100, 40),
+    }, target => ops.push(`read:${target}`))
+
+    const pupils = container.querySelectorAll<HTMLElement>('.pupil')
+    for (const [index, pupil] of pupils.entries()) {
+      const origStyle = pupil.style
+      const styleProxy = new Proxy(origStyle, {
+        set(target, prop, value, receiver) {
+          if (prop === 'transform')
+            ops.push(`write:pupil-${index}`)
+          return Reflect.set(target, prop, value, receiver)
+        },
+      })
+      Object.defineProperty(pupil, 'style', {
+        configurable: true,
+        get: () => styleProxy,
+      })
+    }
+
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 400, clientY: 200 }))
+    flushRaf()
+
+    expect(ops).toEqual([
+      'read:leftEye',
+      'read:rightEye',
+      'read:cta',
+      'write:pupil-0',
+      'write:pupil-1',
+    ])
   })
 
   it('only triggers a Vue re-render when the excited proximity state actually flips', async () => {
@@ -326,71 +345,52 @@ describe('trial banner mousemove performance and lifecycle', () => {
     expect(renderCount).toBe(2)
   })
 
-  it('invalidates cached rects lazily on capture scroll, window resize, ResizeObserver, and banner animationend', async () => {
+  it('tracks fresh eye and CTA positions when the banner moves without firing resize or scroll events', async () => {
     mountBanner()
     await nextTick()
 
+    // Initial wide-viewport position (e.g. 1920px centered max-w-9xl shell with expanded sidebar)
     const geometry = {
-      leftEye: makeRect(50, 100, 20, 20), // center (60, 110)
-      rightEye: makeRect(80, 100, 20, 20), // center (90, 110)
-      cta: makeRect(1000, 100, 100, 40),
+      leftEye: makeRect(370, 48, 20, 25),
+      rightEye: makeRect(393, 48, 20, 25),
+      cta: makeRect(1660, 40, 120, 40),
     }
-    const spies = stubGeometry(geometry)
+    stubGeometry(geometry)
+    const eyesContainer = container.querySelector<HTMLElement>('.eyes-container')!
     const pupils = container.querySelectorAll<HTMLElement>('.pupil')
 
-    // Initial cache fill
-    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 210 }))
+    // Cursor at x=1562 is 98px left of CTA (outside 80px excite threshold)
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 1562, clientY: 60 }))
     flushRaf()
-    expect(spies.totalCalls()).toBe(3)
-    expect(pupils[0]!.style.transform).toBe('translate3d(calc(-50% + 0px), calc(-50% + 4px), 0)')
-
-    // 1. Nested non-bubbling scroll invalidates lazily (0 calls during scroll)
-    spies.resetCalls()
-    geometry.leftEye = makeRect(50, 300, 20, 20) // center moved to (60, 310), now below cursor y=210
-    geometry.rightEye = makeRect(80, 300, 20, 20)
-    scrollHost.dispatchEvent(new Event('scroll', { bubbles: false }))
-    expect(spies.totalCalls()).toBe(0)
-
-    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 210 }))
-    flushRaf()
-    expect(spies.totalCalls()).toBe(3)
-    expect(pupils[0]!.style.transform).toBe('translate3d(calc(-50% + 0px), calc(-50% + -4px), 0)')
-
-    // 2. Window resize invalidates lazily
-    spies.resetCalls()
-    geometry.cta = makeRect(200, 180, 100, 40) // CTA moved right under cursor (220, 200)
-    window.dispatchEvent(new Event('resize'))
-    expect(spies.totalCalls()).toBe(0)
-
-    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 200 }))
-    flushRaf()
-    expect(spies.totalCalls()).toBe(3)
-    expect(pupils[0]!.style.transform).toContain('scale(1.4)')
-
-    // 3. ResizeObserver on banner invalidates lazily
-    spies.resetCalls()
-    expect(FakeResizeObserver.instances.length).toBe(1)
-    geometry.cta = makeRect(1000, 100, 100, 40)
-    FakeResizeObserver.instances[0]!.trigger()
-    expect(spies.totalCalls()).toBe(0)
-
-    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 200 }))
-    flushRaf()
-    expect(spies.totalCalls()).toBe(3)
+    await nextTick()
+    expect(eyesContainer.classList.contains('eyes-excited')).toBe(false)
     expect(pupils[0]!.style.transform).not.toContain('scale(1.4)')
 
-    // 4. Banner fade-in animationend invalidates lazily
-    spies.resetCalls()
-    const bannerEl = container.firstElementChild as HTMLElement
-    bannerEl.dispatchEvent(new Event('animationend'))
-    expect(spies.totalCalls()).toBe(0)
+    // Collapsing the sidebar shifts the centered banner 98px left (identical size, no resize/scroll events)
+    geometry.leftEye = makeRect(272, 36, 20, 25)
+    geometry.rightEye = makeRect(295, 36, 20, 25)
+    geometry.cta = makeRect(1562, 28, 120, 40)
 
-    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 200 }))
+    // Pointer over the shifted CTA must immediately trigger excited state
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 1580, clientY: 48 }))
     flushRaf()
-    expect(spies.totalCalls()).toBe(3)
+    await nextTick()
+    expect(eyesContainer.classList.contains('eyes-excited')).toBe(true)
+    expect(pupils[0]!.style.transform).toContain('scale(1.4)')
+
+    // Shifting eyes below the cursor without any scroll/resize event flips vertical gaze immediately
+    geometry.leftEye = makeRect(272, 400, 20, 20) // center (282, 410)
+    geometry.rightEye = makeRect(295, 400, 20, 20)
+    geometry.cta = makeRect(1562, 400, 120, 40)
+
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 282, clientY: 210 }))
+    flushRaf()
+    await nextTick()
+    expect(eyesContainer.classList.contains('eyes-excited')).toBe(false)
+    expect(pupils[0]!.style.transform).toBe('translate3d(calc(-50% + 0px), calc(-50% + -4px), 0)')
   })
 
-  it('registers passive listeners and cleans up listeners, ResizeObserver, and pending rAF on unmount and hide', async () => {
+  it('registers a passive mousemove listener and cleans up listeners and pending rAF on unmount', async () => {
     const addSpy = vi.spyOn(window, 'addEventListener')
     const removeSpy = vi.spyOn(window, 'removeEventListener')
 
@@ -398,10 +398,6 @@ describe('trial banner mousemove performance and lifecycle', () => {
     await nextTick()
 
     expect(addSpy).toHaveBeenCalledWith('mousemove', expect.any(Function), { passive: true })
-    expect(addSpy).toHaveBeenCalledWith('resize', expect.any(Function), { passive: true })
-    expect(addSpy).toHaveBeenCalledWith('scroll', expect.any(Function), { capture: true, passive: true })
-    expect(FakeResizeObserver.instances.length).toBe(1)
-    expect(FakeResizeObserver.instances[0]!.observed).toHaveLength(1)
 
     const spies = stubGeometry({
       leftEye: makeRect(50, 100, 20, 25),
@@ -419,30 +415,22 @@ describe('trial banner mousemove performance and lifecycle', () => {
 
     expect(cancelFrameSpy).toHaveBeenCalledWith(pendingId)
     expect(rafQueue.size).toBe(0)
-    expect(FakeResizeObserver.instances[0]!.disconnected).toBe(true)
     expect(removeSpy).toHaveBeenCalledWith('mousemove', expect.any(Function))
-    expect(removeSpy).toHaveBeenCalledWith('resize', expect.any(Function))
-    expect(removeSpy).toHaveBeenCalledWith('scroll', expect.any(Function), { capture: true })
 
     // Subsequent events after unmount do zero work
     spies.resetCalls()
     rafSpy.mockClear()
     for (let i = 0; i < 50; i++)
       window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 + i, clientY: 200 }))
-    window.dispatchEvent(new Event('resize'))
-    scrollHost.dispatchEvent(new Event('scroll', { bubbles: false }))
     flushRaf()
 
     expect(spies.totalCalls()).toBe(0)
     expect(rafSpy).not.toHaveBeenCalled()
   })
 
-  it('detaches tracking and disconnects ResizeObserver when showBanner hides', async () => {
+  it('detaches tracking on hide and cleanly re-attaches when showBanner turns true again', async () => {
     mountBanner()
     await nextTick()
-
-    const observer = FakeResizeObserver.instances[0]!
-    expect(observer.disconnected).toBe(false)
 
     // Queue a pending frame and flip excited
     stubGeometry({
@@ -463,10 +451,25 @@ describe('trial banner mousemove performance and lifecycle', () => {
     await nextTick()
 
     expect(rafQueue.size).toBe(0)
-    expect(observer.disconnected).toBe(true)
 
     rafSpy.mockClear()
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 400, clientY: 400 }))
     expect(rafSpy).not.toHaveBeenCalled()
+
+    // Show banner again -> re-attaches and writes fresh pupil transforms
+    orgStore.currentOrganization = makeTrialOrg({ paying: false })
+    await nextTick()
+
+    stubGeometry({
+      leftEye: makeRect(50, 100, 20, 25),
+      rightEye: makeRect(73, 100, 20, 25),
+      cta: makeRect(200, 100, 120, 40),
+    })
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 250, clientY: 120 }))
+    expect(rafSpy).toHaveBeenCalledTimes(1)
+    flushRaf()
+    await nextTick()
+    expect(container.querySelector('.eyes-excited')).not.toBeNull()
+    expect(container.querySelector<HTMLElement>('.pupil')!.style.transform).toContain('scale(1.4)')
   })
 })

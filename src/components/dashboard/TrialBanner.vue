@@ -25,7 +25,6 @@ import { shouldShowBuilderPromo } from '~/utils/builderPromoVisibility'
 const { t } = useI18n()
 const organizationStore = useOrganizationStore()
 
-const bannerRef = ref<HTMLElement | null>(null)
 const leftEye = ref<HTMLElement | null>(null)
 const rightEye = ref<HTMLElement | null>(null)
 const leftPupilEl = ref<HTMLElement | null>(null)
@@ -130,22 +129,12 @@ const needsTick = computed(() => {
 const maxTravel = 4 // How far the pupil can move from center (px)
 const exciteDistance = 80 // px from CTA edge to trigger excitement
 
-interface CachedBannerGeometry {
-  leftCx: number
-  leftCy: number
-  rightCx: number
-  rightCy: number
-  ctaRect: DOMRect | null
-}
-
-let cachedGeometry: CachedBannerGeometry | null = null
 let rafId: number | null = null
 let pendingClientX = 0
 let pendingClientY = 0
 let lastLeftTransform = ''
 let lastRightTransform = ''
 let listenersAttached = false
-let bannerResizeObserver: ResizeObserver | null = null
 
 function resolveCtaElement(): HTMLElement | null {
   const raw = ctaRef.value
@@ -155,38 +144,6 @@ function resolveCtaElement(): HTMLElement | null {
   return el && typeof (el as HTMLElement).getBoundingClientRect === 'function'
     ? (el as HTMLElement)
     : null
-}
-
-function invalidateRects() {
-  cachedGeometry = null
-}
-
-function handleBannerAnimationEnd(e: AnimationEvent) {
-  if (e.target === bannerRef.value)
-    invalidateRects()
-}
-
-function getCachedGeometry(): CachedBannerGeometry | null {
-  if (cachedGeometry)
-    return cachedGeometry
-
-  const leftEl = leftEye.value
-  const rightEl = rightEye.value
-  if (!leftEl || !rightEl)
-    return null
-
-  const leftRect = leftEl.getBoundingClientRect()
-  const rightRect = rightEl.getBoundingClientRect()
-  const ctaEl = resolveCtaElement()
-
-  cachedGeometry = {
-    leftCx: leftRect.left + leftRect.width / 2,
-    leftCy: leftRect.top + leftRect.height / 2,
-    rightCx: rightRect.left + rightRect.width / 2,
-    rightCy: rightRect.top + rightRect.height / 2,
-    ctaRect: ctaEl ? ctaEl.getBoundingClientRect() : null,
-  }
-  return cachedGeometry
 }
 
 function calcOffset(cx: number, cy: number, clientX: number, clientY: number) {
@@ -221,19 +178,33 @@ function flushPointerUpdate() {
   if (!showBanner.value)
     return
 
-  const geometry = getCachedGeometry()
-  if (!geometry)
+  const leftEl = leftEye.value
+  const rightEl = rightEye.value
+  if (!leftEl || !rightEl)
     return
 
-  const nextExcited = geometry.ctaRect !== null
-    ? distToRect(pendingClientX, pendingClientY, geometry.ctaRect) < exciteDistance
+  // Batch all geometry reads before any style/state writes to prevent layout
+  // thrashing while staying accurate when the banner shifts without resizing
+  // (e.g. toggling the sidebar on wide viewports).
+  const leftRect = leftEl.getBoundingClientRect()
+  const rightRect = rightEl.getBoundingClientRect()
+  const ctaEl = resolveCtaElement()
+  const ctaRect = ctaEl ? ctaEl.getBoundingClientRect() : null
+
+  const leftCx = leftRect.left + leftRect.width / 2
+  const leftCy = leftRect.top + leftRect.height / 2
+  const rightCx = rightRect.left + rightRect.width / 2
+  const rightCy = rightRect.top + rightRect.height / 2
+
+  const nextExcited = ctaRect !== null
+    ? distToRect(pendingClientX, pendingClientY, ctaRect) < exciteDistance
     : excited.value
+
+  const leftOffset = calcOffset(leftCx, leftCy, pendingClientX, pendingClientY)
+  const rightOffset = calcOffset(rightCx, rightCy, pendingClientX, pendingClientY)
 
   if (excited.value !== nextExcited)
     excited.value = nextExcited
-
-  const leftOffset = calcOffset(geometry.leftCx, geometry.leftCy, pendingClientX, pendingClientY)
-  const rightOffset = calcOffset(geometry.rightCx, geometry.rightCy, pendingClientX, pendingClientY)
 
   const leftTransform = formatPupilTransform(leftOffset.x, leftOffset.y, nextExcited)
   if (leftPupilEl.value && leftTransform !== lastLeftTransform) {
@@ -265,25 +236,15 @@ function cancelPendingFrame() {
   }
 }
 
-function disconnectBannerObserver() {
-  if (bannerResizeObserver) {
-    bannerResizeObserver.disconnect()
-    bannerResizeObserver = null
-  }
-}
-
 function attachTrackingListeners() {
   if (listenersAttached)
     return
   window.addEventListener('mousemove', handleMouseMove, { passive: true })
-  window.addEventListener('resize', invalidateRects, { passive: true })
-  window.addEventListener('scroll', invalidateRects, { capture: true, passive: true })
   listenersAttached = true
 }
 
 function detachTrackingListeners() {
   cancelPendingFrame()
-  invalidateRects()
   lastLeftTransform = ''
   lastRightTransform = ''
   if (excited.value)
@@ -291,8 +252,6 @@ function detachTrackingListeners() {
   if (!listenersAttached)
     return
   window.removeEventListener('mousemove', handleMouseMove)
-  window.removeEventListener('resize', invalidateRects)
-  window.removeEventListener('scroll', invalidateRects, { capture: true })
   listenersAttached = false
 }
 
@@ -311,16 +270,7 @@ watch(needsTick, (needed) => {
   }
 }, { immediate: true })
 
-watch(bannerRef, (el) => {
-  disconnectBannerObserver()
-  invalidateRects()
-  if (el && typeof ResizeObserver !== 'undefined') {
-    bannerResizeObserver = new ResizeObserver(invalidateRects)
-    bannerResizeObserver.observe(el)
-  }
-})
-
-// Only attach the mousemove/invalidation listeners when the banner is visible.
+// Only attach the mousemove listener when the banner is visible.
 watch(showBanner, (visible) => {
   if (visible) {
     trackBannerEvent('trial_banner_shown')
@@ -333,7 +283,6 @@ watch(showBanner, (visible) => {
 
 onUnmounted(() => {
   detachTrackingListeners()
-  disconnectBannerObserver()
   if (tickInterval)
     clearInterval(tickInterval)
 })
@@ -342,9 +291,7 @@ onUnmounted(() => {
 <template>
   <div
     v-if="showBanner"
-    ref="bannerRef"
     class="mb-4 flex items-center gap-4 rounded-xl border border-blue-300/60 bg-gradient-to-r from-blue-50 via-blue-100/80 to-blue-50 px-5 py-3.5 shadow-sm animate-fade-in dark:border-blue-600/40 dark:from-[#0d1d3a] dark:via-[#112244] dark:to-[#0d1d3a]"
-    @animationend="handleBannerAnimationEnd"
   >
     <!-- CSS Eyes that follow the cursor natively -->
     <div class="eyes-container" :class="{ 'eyes-excited': excited }" aria-hidden="true">
