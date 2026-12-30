@@ -1626,6 +1626,23 @@ describe('webhook_delivery DO PG connection consolidation & socket hygiene', () 
     expect(state.openConns.size).toBe(0)
   })
 
+  it('rolls back the fifth claim without sending HTTP if expiry enqueue fails', async () => {
+    const fetchMock = stubOutboundFetch(200, 'ok')
+    state.enforceStatefulAttemptClaim = true
+    state.failDelayedQueueSendAlways = true
+    state.deliveryRow = defaultContextRow({ status: 'pending', attempt_count: 0, next_retry_at: null })
+    const response = await postDelivery({}, {
+      'x-capgo-queue-name': 'webhook_delivery',
+      'x-capgo-queue-msg-id': '41',
+      'x-capgo-queue-read-count': '5',
+      'x-capgo-queue-max-reads': '5',
+    })
+    expect(response.status).toBe(500)
+    expect(state.events).toContain('tx:rollback:1')
+    expect(state.deliveryRow).toMatchObject({ status: 'pending', attempt_count: 0, next_retry_at: null })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('preserves a different message’s remaining reads after a duplicate exhausts its budget', async () => {
     const fetchMock = stubOutboundFetch(200, 'ok')
     state.enforceStatefulAttemptClaim = true

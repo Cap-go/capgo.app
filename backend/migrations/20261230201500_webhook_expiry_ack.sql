@@ -12,18 +12,35 @@ BEGIN
   -- Malformed queue messages must still be removable.
   IF pg_catalog.pg_input_is_valid(payload ->> 'delivery_id', 'uuid')
      AND pg_catalog.pg_input_is_valid(payload ->> 'webhook_id', 'uuid')
-     AND pg_catalog.pg_input_is_valid(payload ->> 'expire_attempt', 'integer')
-     AND pg_catalog.pg_input_is_valid(payload ->> 'lease_deadline', 'timestamptz') THEN
+  THEN
     UPDATE public.webhook_deliveries
     SET status = 'failed', completed_at = pg_catalog.now(), next_retry_at = NULL,
         duration_ms = NULL, response_status = NULL, response_body = NULL, response_headers = NULL
     WHERE id = (payload ->> 'delivery_id')::uuid
       AND webhook_id = (payload ->> 'webhook_id')::uuid
       AND status = 'pending'
-      AND attempt_count = (payload ->> 'expire_attempt')::integer
-      AND completed_at IS NULL
-      AND next_retry_at = (payload ->> 'lease_deadline')::timestamptz
-      AND next_retry_at <= pg_catalog.now();
+      AND (next_retry_at IS NULL OR next_retry_at <= pg_catalog.now())
+      AND (
+        CASE WHEN OLD.headers @> '{"webhook_expiry":true}'::jsonb THEN
+          completed_at IS NULL
+          AND attempt_count::text = payload ->> 'expire_attempt'
+          AND CASE WHEN pg_catalog.pg_input_is_valid(payload ->> 'lease_deadline', 'timestamptz')
+                   THEN next_retry_at = (payload ->> 'lease_deadline')::timestamptz
+                   ELSE false END
+        ELSE
+          -- A failed final-read enqueue rolls back the claim. The next read
+          -- archives the source without dispatch, so settle only its due work.
+          OLD.read_ct > 5 AND OLD.message ->> 'function_name' = 'webhook_delivery'
+          AND payload ? 'url'
+          AND (
+            (attempt_count = 0 AND COALESCE(payload ->> 'for_attempt', '1') = '1')
+            OR (completed_at IS NOT NULL AND payload ->> 'for_attempt' = (attempt_count + 1)::text)
+            OR (completed_at IS NULL
+                AND OLD.headers ->> 'webhook_claim_attempt' = attempt_count::text
+                AND OLD.headers ->> 'webhook_claim_deadline' = next_retry_at::text)
+          )
+        END
+      );
   END IF;
   RETURN OLD;
 END;
@@ -39,7 +56,7 @@ BEGIN
     AFTER DELETE ON pgmq.q_webhook_delivery
     FOR EACH ROW
     -- Check the small header only, avoiding detoasting ordinary webhook bodies.
-    WHEN (OLD.headers @> '{"webhook_expiry":true}'::jsonb)
+    WHEN (OLD.read_ct > 5 OR OLD.headers @> '{"webhook_expiry":true}'::jsonb)
     EXECUTE FUNCTION private.expire_webhook_claim_on_ack();
   END IF;
 END;
