@@ -30,6 +30,11 @@ export type OrgBillingState = 'canceled' | 'payment_failed' | 'trial_card_requir
 
 export type OrgBillingTarget = { orgId: string } | { appId: string }
 
+export interface OrgBillingAppTarget {
+  appId: string
+  orgId: string
+}
+
 export interface OrgBillingRow {
   org_id: string
   org_created_at: string | null
@@ -70,6 +75,15 @@ export interface OrgBillingGateOptions {
    * no organizations are denied with `402` instead of passing.
    */
   requireAtLeastOneOrg?: boolean
+}
+
+export interface RequireOrgsBillingActiveOptions extends OrgBillingGateOptions {
+  /**
+   * App-scoped targets whose owning orgs are already resolved (e.g. from `listAppsByUuids`).
+   * Checked before `orgIds` using the same batched billing lookup while preserving app- and
+   * channel-scoped read checks so app-only admins still hit 402 without leaking billing state.
+   */
+  appTargets?: readonly OrgBillingAppTarget[]
 }
 
 const DEFAULT_CONSOLE_URL = 'https://console.capgo.app'
@@ -214,6 +228,20 @@ async function readTargetRow(c: Context, target: OrgBillingTarget): Promise<OrgB
       return await getOrgBillingGate.run(pg, { orgId: target.orgId }) ?? null
     return await getAppOrgBillingGate.run(pg, { appId: target.appId }) ?? null
   })
+}
+
+async function readOrgBillingRows(c: Context, validOrgIds: readonly string[]): Promise<Map<string, OrgBillingRow>> {
+  if (validOrgIds.length === 0)
+    return new Map()
+  // Sort canonical UUIDs so equivalent org sets share Hyperdrive cache entries and chunk boundaries.
+  const sortedIds = [...new Set(validOrgIds)].sort()
+  const rows = await withServicePg(c, async (pg) => {
+    const found: OrgBillingRow[] = []
+    for (let i = 0; i < sortedIds.length; i += ORG_BILLING_BATCH_SIZE)
+      found.push(...await listOrgsBillingGate.run(pg, { orgIds: sortedIds.slice(i, i + ORG_BILLING_BATCH_SIZE) }))
+    return found
+  })
+  return new Map(rows.map(row => [row.org_id.toLowerCase(), row]))
 }
 
 const PG_UUID_BODY = /^[\da-f]{4}(?:-?[\da-f]{4}){7}$/i
@@ -402,20 +430,76 @@ export async function requireOrgBillingActive(c: Context, target: OrgBillingTarg
 }
 
 /**
- * `requireOrgBillingActive` for each distinct org (an API key bound to several orgs). Without any
- * org it falls back to `requireUserHasActiveBillingOrg` for `userId`.
+ * Batched `requireOrgBillingActive` for distinct orgs (and optional pre-resolved app targets, such
+ * as an API key bound to several orgs/apps). Reads all billing rows via `listOrgsBillingGate`
+ * (chunked at 500) while preserving input-order, non-oracle error semantics. Without any org it
+ * falls back to `requireUserHasActiveBillingOrg` for `userId`.
  */
-export async function requireOrgsBillingActive(c: Context, orgIds: readonly string[], userId: string | null | undefined, options: OrgBillingGateOptions = {}): Promise<void> {
+export async function requireOrgsBillingActive(
+  c: Context,
+  orgIds: readonly string[],
+  userId: string | null | undefined,
+  options: RequireOrgsBillingActiveOptions = {},
+): Promise<void> {
   if (!isStripeConfigured(c))
     return
-  const unique = [...new Set(orgIds.map(id => normalizePgUuid(id) ?? id.trim()).filter(Boolean))]
-  if (unique.length === 0) {
+  const uniqueOrgIds = [...new Set(orgIds.map(id => (typeof id === 'string' ? (normalizePgUuid(id) ?? id.trim()) : '')).filter(Boolean))]
+  const validOrgIds = uniqueOrgIds.filter(id => normalizePgUuid(id) !== null)
+
+  const normalizedAppTargets: OrgBillingAppTarget[] = []
+  const seenAppTargets = new Set<string>()
+  for (const target of options.appTargets ?? []) {
+    const appId = typeof target.appId === 'string' ? target.appId.trim() : ''
+    const orgId = normalizePgUuid(target.orgId)
+    if (!appId || !orgId)
+      continue
+    const key = `${appId}\0${orgId}`
+    if (seenAppTargets.has(key))
+      continue
+    seenAppTargets.add(key)
+    normalizedAppTargets.push({ appId, orgId })
+  }
+
+  if (uniqueOrgIds.length === 0 && normalizedAppTargets.length === 0) {
     if (userId)
       await requireUserHasActiveBillingOrg(c, userId, options)
     return
   }
-  for (const orgId of unique)
-    await requireOrgBillingActive(c, { orgId }, options)
+
+  const lookupOrgIds = [...new Set([
+    ...normalizedAppTargets.map(target => target.orgId),
+    ...validOrgIds,
+  ])]
+  const byOrg = await readOrgBillingRows(c, lookupOrgIds)
+  const now = new Date()
+
+  for (const target of normalizedAppTargets) {
+    const row = byOrg.get(target.orgId)
+    if (!row)
+      continue
+    if (evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed)
+      continue
+    if (!options.callerAuthorized && !(await callerCanReadTarget(c, { appId: target.appId }, row)))
+      continue
+    await throwOrgBillingRequired(c, row, options)
+  }
+
+  if (uniqueOrgIds.length === 0) {
+    if (userId)
+      await requireUserHasActiveBillingOrg(c, userId, options)
+    return
+  }
+
+  for (const orgId of validOrgIds) {
+    const row = byOrg.get(orgId)
+    if (!row)
+      continue
+    if (evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed)
+      continue
+    if (!options.callerAuthorized && !(await callerCanReadTarget(c, { orgId }, row)))
+      continue
+    await throwOrgBillingRequired(c, row, options)
+  }
 }
 
 /** Billing rows of every org the user belongs to (live direct or group role bindings). */
@@ -465,16 +549,8 @@ export async function partitionOrgIdsByBilling(c: Context, orgIds: readonly stri
   if (!isStripeConfigured(c) || orgIds.length === 0)
     return { active: [...orgIds], denied: [] }
   const valid = [...new Set(orgIds.map(normalizePgUuid).filter((id): id is string => id !== null))]
-  const rows = valid.length
-    ? await withServicePg(c, async (pg) => {
-        const found: OrgBillingRow[] = []
-        for (let i = 0; i < valid.length; i += ORG_BILLING_BATCH_SIZE)
-          found.push(...await listOrgsBillingGate.run(pg, { orgIds: valid.slice(i, i + ORG_BILLING_BATCH_SIZE) }))
-        return found
-      })
-    : []
+  const byOrg = await readOrgBillingRows(c, valid)
   const now = new Date()
-  const byOrg = new Map(rows.map(row => [row.org_id.toLowerCase(), row]))
   const active: string[] = []
   const denied: OrgBillingRow[] = []
   for (const orgId of orgIds) {

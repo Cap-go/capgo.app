@@ -618,7 +618,7 @@ describe('api key update authorization recheck', () => {
       }
       return { rows: [] }
     }))
-    requireOrgBillingActiveMock.mockRejectedValueOnce(new HTTPException(402, {
+    requireOrgsBillingActiveMock.mockRejectedValueOnce(new HTTPException(402, {
       message: 'Payment required',
       cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID } },
     }))
@@ -629,8 +629,14 @@ describe('api key update authorization recheck', () => {
       body: JSON.stringify({ id: 41, name: 'Renamed' }),
     }))
     expect(denied.status).toBe(402)
-    expect(requireOrgBillingActiveMock).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
-    expect(requireOrgsBillingActiveMock).not.toHaveBeenCalled()
+    expect(requireOrgBillingActiveMock).not.toHaveBeenCalled()
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledTimes(1)
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      [ORG_ID],
+      USER_ID,
+      { appTargets: [{ appId: APP_ID, orgId: ORG_ID }] },
+    )
 
     requireOrgBillingActiveMock.mockReset()
     requireOrgBillingActiveMock.mockResolvedValue(undefined)
@@ -650,8 +656,125 @@ describe('api key update authorization recheck', () => {
       }),
     }))
     expect(forbidden.status).toBe(403)
-    expect(requireOrgBillingActiveMock).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
-    expect(requireOrgBillingActiveMock).toHaveBeenCalledWith(expect.anything(), { appId: ADDED_APP_ID })
-    expect(requireOrgsBillingActiveMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID, ADDED_ORG_ID], USER_ID)
+    expect(requireOrgBillingActiveMock).not.toHaveBeenCalled()
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledTimes(1)
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      [ORG_ID, ADDED_ORG_ID],
+      USER_ID,
+      {
+        appTargets: [
+          { appId: APP_ID, orgId: ORG_ID },
+          { appId: ADDED_APP_ID, orgId: ADDED_ORG_ID },
+        ],
+      },
+    )
+  })
+
+  it('batches 100 app-scoped bindings into one requireOrgsBillingActive call and skips missing or ownerless apps', async () => {
+    stripeConfiguredMock.mockReturnValue(true)
+    parseApiKeyGlobalPermissionsMock.mockReturnValue(undefined)
+    const MISSING_APP_UUID = '00000000-0000-4000-8000-000000009991'
+    const OWNERLESS_APP_UUID = '00000000-0000-4000-8000-000000009992'
+    const MISMATCHED_APP_UUID = '00000000-0000-4000-8000-000000009993'
+    const OTHER_ORG_ID = '00000000-0000-4000-8000-000000009999'
+
+    const appRows: Array<{ id: string, owner_org: string | null, app_id: string }> = []
+    const roleBindingRows: Record<string, unknown>[] = []
+    const orgIds: string[] = []
+    const expectedAppTargets: Array<{ appId: string, orgId: string }> = []
+
+    for (let i = 1; i <= 100; i++) {
+      const orgId = `00000000-0000-4000-8001-${String(i).padStart(12, '0')}`
+      const appUuid = `00000000-0000-4000-8002-${String(i).padStart(12, '0')}`
+      const appId = `com.example.batch-${i}`
+      orgIds.push(orgId)
+      appRows.push({ id: appUuid, owner_org: orgId, app_id: appId })
+      expectedAppTargets.push({ appId, orgId })
+      roleBindingRows.push({
+        id: `00000000-0000-4000-8003-${String(i).padStart(12, '0')}`,
+        principal_type: 'apikey',
+        principal_id: APIKEY_RBAC_ID,
+        role_id: '00000000-0000-4000-8000-000000000777',
+        scope_type: 'app',
+        org_id: orgId,
+        app_id: appUuid,
+        bundle_id: null,
+        channel_id: null,
+        granted_by: USER_ID,
+        granted_at: '2026-01-01T00:00:00.000Z',
+        expires_at: null,
+        reason: null,
+        is_direct: true,
+        parent_binding_id: null,
+      })
+    }
+
+    // Add bindings pointing to an unknown app, an app without owner_org, and a cross-org mismatched app.
+    for (const badAppUuid of [MISSING_APP_UUID, OWNERLESS_APP_UUID, MISMATCHED_APP_UUID]) {
+      roleBindingRows.push({
+        id: badAppUuid,
+        principal_type: 'apikey',
+        principal_id: APIKEY_RBAC_ID,
+        role_id: '00000000-0000-4000-8000-000000000777',
+        scope_type: 'app',
+        org_id: ORG_ID,
+        app_id: badAppUuid,
+        bundle_id: null,
+        channel_id: null,
+        granted_by: USER_ID,
+        granted_at: '2026-01-01T00:00:00.000Z',
+        expires_at: null,
+        reason: null,
+        is_direct: true,
+        parent_binding_id: null,
+      })
+    }
+    appRows.push(
+      { id: OWNERLESS_APP_UUID, owner_org: null, app_id: 'com.example.ownerless' },
+      { id: MISMATCHED_APP_UUID, owner_org: OTHER_ORG_ID, app_id: 'com.example.mismatched' },
+    )
+
+    getApiKeyBindingOrgIdsMock.mockResolvedValue([...orgIds, ORG_ID])
+    getPgClientMock.mockReturnValue(mockPgClient(async (sql) => {
+      if (sql.includes('FROM public.role_bindings'))
+        return { rows: roleBindingRows }
+      if (sql.includes('FROM public.apps'))
+        return { rows: appRows }
+      if (sql.includes('UPDATE public.apikeys')) {
+        return {
+          rows: [{
+            row: {
+              created_at: '2026-01-01T00:00:00.000Z',
+              expires_at: null,
+              id: 41,
+              key_hash: null,
+              name: 'Batch Key',
+              rbac_id: APIKEY_RBAC_ID,
+              updated_at: '2026-01-02T00:00:00.000Z',
+              user_id: USER_ID,
+            },
+          }],
+        }
+      }
+      return { rows: [] }
+    }))
+
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 41, name: 'Batch Key' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(requireOrgBillingActiveMock).not.toHaveBeenCalled()
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledTimes(1)
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      [...orgIds, ORG_ID],
+      USER_ID,
+      { appTargets: expectedAppTargets },
+    )
   })
 })
