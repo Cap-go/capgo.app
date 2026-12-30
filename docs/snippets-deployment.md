@@ -182,11 +182,12 @@ must never pass anything to Supabase again.
 ## Files edge cache
 
 `files_edge_cache` answers device bundle file reads (`GET
-/files/read/attachments/...` and `/private/files/read/attachments/...` on
-`files.capgo.app`, `api.capgo.app`, `api.capgo.com.cn` and the regional
-`plugin.<region>.capgo.app` hosts) from the data center's cache, so a repeated
-read skips the files worker invocation. Each file is stored once per data center,
-keyed by path and checksum `key` without `device_id` or `sg`.
+/files/read/attachments/...` on `files.capgo.app`, `api.capgo.app`,
+`api.capgo.com.cn` and the regional `plugin.<region>.capgo.app` hosts, and
+`GET /private/files/read/attachments/...` on `files.capgo.app`) from the data
+center's cache, so a repeated read skips the files worker invocation. Each file
+is stored once per data center, keyed by path and checksum `key` without
+`device_id` or `sg`.
 
 - Only the files worker decides what is shared, and it writes the copy
   itself into the zone cache the snippet reads. On a miss the snippet passes

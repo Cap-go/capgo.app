@@ -148,8 +148,7 @@ const RLR = 'X-RateLimit-Reset'
 const CTAG = 'Cache-Tag'
 const TEXT_DECODER = new TextDecoder()
 const TEXT_ENCODER = new TextEncoder()
-const MANIFEST_SIZE_PREFIX_BYTES = 4096
-const MANIFEST_SIZE_FIELDS = new Set(['app_id', 'platform', 'defaultChannel'])
+const MANIFEST_SIZE_MAX_INSPECT_BYTES = 4096
 const isStr = value => typeof value === 'string'
 const isNum = value => typeof value === 'number'
 const isBool = value => typeof value === 'boolean'
@@ -606,35 +605,37 @@ function parseJsonBody(rawBody) {
   }
 }
 
-async function readRequestPrefix(request, maxBytes) {
+async function readSmallRequestBody(request, maxBytes) {
   const stream = request.clone().body
   if (!stream)
     return ''
   const reader = stream.getReader()
   const chunks = []
   let total = 0
-  let finished = false
+  let exceeded = false
   try {
-    while (total < maxBytes) {
+    while (true) {
       const { done, value } = await reader.read()
-      if (done || !value) {
-        finished = true
+      if (done)
+        break
+      if (!value)
+        continue
+      if (total + value.byteLength > maxBytes) {
+        exceeded = true
         break
       }
-      const remaining = maxBytes - total
-      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value
-      chunks.push(slice)
-      total += slice.byteLength
+      chunks.push(value)
+      total += value.byteLength
     }
   }
   finally {
     // Never await cancel() on a tee'd Request.clone() branch: per WHATWG Streams,
     // cancel2 waits for the other branch (the original request) to close/cancel.
-    if (!finished)
+    if (exceeded)
       void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
-  if (chunks.length === 0)
+  if (exceeded || chunks.length === 0)
     return ''
   if (chunks.length === 1)
     return TEXT_DECODER.decode(chunks[0])
@@ -645,97 +646,6 @@ async function readRequestPrefix(request, maxBytes) {
     offset += chunk.byteLength
   }
   return TEXT_DECODER.decode(combined)
-}
-
-/**
- * Extracts top-level string fields from a bounded JSON object prefix without
- * buffering or parsing a multi-MB manifest payload.
- */
-function parseManifestSizePrefix(prefix) {
-  let i = 0
-  const len = prefix.length
-  const skipWs = () => {
-    while (i < len && (prefix[i] === ' ' || prefix[i] === '\t' || prefix[i] === '\n' || prefix[i] === '\r'))
-      i++
-  }
-  const readString = () => {
-    if (prefix[i] !== '"')
-      return null
-    const start = i++
-    let hasEscape = false
-    while (i < len) {
-      const ch = prefix[i++]
-      if (ch === '\\') {
-        hasEscape = true
-        if (i >= len)
-          return null
-        i++
-      }
-      else if (ch === '"') {
-        if (!hasEscape)
-          return prefix.slice(start + 1, i - 1)
-        try {
-          return JSON.parse(prefix.slice(start, i))
-        }
-        catch {
-          return null
-        }
-      }
-    }
-    return null
-  }
-
-  skipWs()
-  if (prefix[i] !== '{')
-    return undefined
-  i++
-  const result = {}
-  let depth = 1
-  while (i < len && depth > 0) {
-    skipWs()
-    if (i >= len)
-      break
-    const ch = prefix[i]
-    if (depth === 1 && ch === '"') {
-      const key = readString()
-      if (key === null)
-        break
-      skipWs()
-      if (prefix[i] !== ':')
-        break
-      i++
-      skipWs()
-      if (i >= len)
-        break
-      if (prefix[i] === '"') {
-        const value = readString()
-        if (value === null)
-          break
-        if (MANIFEST_SIZE_FIELDS.has(key))
-          result[key] = value
-      }
-      else if (prefix[i] === '{' || prefix[i] === '[') {
-        depth++
-        i++
-      }
-      else {
-        while (i < len && prefix[i] !== ',' && prefix[i] !== '}')
-          i++
-      }
-      continue
-    }
-    if (ch === '"') {
-      if (readString() === null)
-        break
-      continue
-    }
-    if (ch === '{' || ch === '[')
-      depth++
-    else if (ch === '}' || ch === ']')
-      depth--
-    i++
-  }
-  return result.app_id ? result : undefined
 }
 
 function extractAppIdFromBody(body) {
@@ -1417,14 +1327,16 @@ export default {
     // On /updates/manifest_size, never buffer or JSON.parse the multi-MB body:
     // ordinary builds stream straight through with the JSON 503 error fallback
     // (no cloning, Cache API lookups, or 15 s abort timer while uploading), while
-    // enforcing builds read at most a 4 KB prefix for serving-region checks only
-    // (never learning/writing cache).
+    // enforcing builds parse the full body only when it is <= 4 KiB (never
+    // rejecting from a truncated prefix, and forwarding larger payloads directly
+    // to the worker for authoritative serving-policy enforcement).
     let rawBody = ''
     let body
     if (isManifestSize) {
       if ((typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch)
         && (method === 'POST' || method === 'PUT')) {
-        body = parseManifestSizePrefix(await readRequestPrefix(request, MANIFEST_SIZE_PREFIX_BYTES))
+        rawBody = await readSmallRequestBody(request, MANIFEST_SIZE_MAX_INSPECT_BYTES)
+        body = parseJsonBody(rawBody)
       }
     }
     else if (method === 'POST' || method === 'PUT') {
@@ -1548,8 +1460,7 @@ export default {
           return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
         // Learn a restricted app's policy once per entry, so this data center
         // denies its deselected devices without a worker request.
-        // Never learn from /updates/manifest_size: its app_id comes from a 4 KB
-        // prefix, while JSON.parse on the worker keeps the last duplicate key.
+        // Never learn from /updates/manifest_size (large bodies bypass parsing).
         const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
         const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
         const policyReserve = response.headers.has(EDGE_IP_LIMIT_HEADER) ? 1 : 0

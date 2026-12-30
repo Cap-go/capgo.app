@@ -511,9 +511,10 @@ describe('cloudflare snippet enforcing-epoch bundle in real workerd (Miniflare)'
     expect(upstreamCalls).toHaveLength(2)
   })
 
-  it('enforces a learned serving policy from the 4 KB prefix on 2 MB /updates/manifest_size and streams full body for allowed colos', async () => {
+  it('enforces a learned serving policy on <= 4 KiB /updates/manifest_size and forwards > 4 KiB bodies untouched without false prefix rejections', async () => {
     upstreamCalls = []
     const restrictedAppId = 'com.workerd.enforced.eu'
+    const unrestrictedAppId = 'com.workerd.enforced.global'
     let receivedLength = 0
 
     upstreamHandler = (url, _method, bodyText) => {
@@ -553,6 +554,48 @@ describe('cloudflare snippet enforcing-epoch bundle in real workerd (Miniflare)'
     expect(learnRes.status).toBe(200)
     expect(upstreamCalls).toHaveLength(1)
 
+    // 2. Small (<= 4 KiB) /updates/manifest_size from disallowed colo (JFK) is blocked at edge with zero upstream call.
+    const smallPayload = JSON.stringify({
+      app_id: restrictedAppId,
+      device_id: '88888888-8888-4888-8888-888888888888',
+      platform: 'ios',
+      version_name: '1.0.0',
+      version_build: '1.0.0',
+      plugin_version: '7.40.0',
+      is_emulator: false,
+      is_prod: true,
+      manifest: [{ file_name: 'index.html', file_hash: 'a'.repeat(64) }],
+    })
+    expect(Buffer.byteLength(smallPayload, 'utf8')).toBeLessThanOrEqual(4096)
+
+    const blockedSmallRes = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: smallPayload,
+      cf: { colo: 'JFK', asn: 64512 },
+    })
+    expect(blockedSmallRes.status).toBe(403)
+    expect(await blockedSmallRes.json()).toMatchObject({ error: 'serving_region_blocked' })
+    expect(upstreamCalls).toHaveLength(1)
+
+    // 3. > 4 KiB duplicate app_id (restricted app in prefix, unrestricted app at tail) from JFK forwards to worker and returns 200.
+    const paddingEntries = Array.from({ length: 80 }, (_, i) =>
+      `{"file_name":"assets/chunk-${String(i).padStart(4, '0')}.js","file_hash":"${'a'.repeat(64)}"}`,
+    ).join(',')
+    const duplicateBody = `{"app_id":"${restrictedAppId}","platform":"ios","manifest":[${paddingEntries}],"app_id":"${unrestrictedAppId}"}`
+    expect(Buffer.byteLength(duplicateBody, 'utf8')).toBeGreaterThan(4096)
+
+    const duplicateRes = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: duplicateBody,
+      cf: { colo: 'JFK', asn: 64512 },
+    })
+    expect(duplicateRes.status).toBe(200)
+    expect(upstreamCalls).toHaveLength(2)
+    expect(receivedLength).toBe(duplicateBody.length)
+
+    // 4. Full > 2 MB /updates/manifest_size streams through untouched for allowed colos.
     const manifest = Array.from({ length: 10_000 }, (_, i) => ({
       file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
       file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
@@ -571,18 +614,6 @@ describe('cloudflare snippet enforcing-epoch bundle in real workerd (Miniflare)'
     })
     expect(Buffer.byteLength(payload, 'utf8')).toBeGreaterThan(2 * 1024 * 1024)
 
-    // 2. Disallowed colo (JFK) is blocked at edge from the 4 KB prefix with zero upstream call.
-    const blockedRes = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
-      body: payload,
-      cf: { colo: 'JFK', asn: 64512 },
-    })
-    expect(blockedRes.status).toBe(403)
-    expect(await blockedRes.json()).toMatchObject({ error: 'serving_region_blocked' })
-    expect(upstreamCalls).toHaveLength(1)
-
-    // 3. Allowed colo (CDG) streams the full >2 MB body through untouched.
     const allowedRes = await mf.dispatchFetch('https://plugin.capgo.app/updates/manifest_size', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
@@ -591,7 +622,7 @@ describe('cloudflare snippet enforcing-epoch bundle in real workerd (Miniflare)'
     })
     expect(allowedRes.status).toBe(200)
     expect(await allowedRes.json()).toEqual({ totalSize: 456, knownFiles: 10_000, unknownFiles: 0 })
-    expect(upstreamCalls).toHaveLength(2)
+    expect(upstreamCalls).toHaveLength(3)
     expect(receivedLength).toBe(payload.length)
   })
 })
