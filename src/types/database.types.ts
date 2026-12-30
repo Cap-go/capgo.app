@@ -4267,6 +4267,7 @@ export type Database = {
           requested_by: string | null
           started_at: string | null
           status: string
+          trial_build_request_id: string | null
           updated_at: string
           url: string | null
         }
@@ -4285,6 +4286,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }
@@ -4302,6 +4304,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }

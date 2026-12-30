@@ -1,9 +1,19 @@
 import { HTTPException } from 'hono/http-exception'
 import { describe, expect, it } from 'vitest'
-import { canFinishSimulatorStop, emulatorSessionCreateBody, isSimulatorSessionId, ipaUploadStream, readCappedBytes, SAVED_IPA_MAX_BYTES, savedIpaContentLength, SIMULATOR_STOPPED_MESSAGE, simulatorArtifactUrl, simulatorBillableSeconds, simulatorBillingInstant, simulatorCommandRpc, simulatorCreateWasInterrupted, simulatorDeviceUrl, simulatorHostStopIsFinal, simulatorListItem, simulatorRequestFields, simulatorUsageEnd, startupFailureKeepsSlot } from '../backend/functions/_backend/public/build/simulator.ts'
+import { canFinishSimulatorStop, emulatorSessionCreateBody, isSimulatorSessionId, isSucceededTrialBuild, ipaUploadStream, readCappedBytes, SAVED_IPA_MAX_BYTES, savedIpaContentLength, SIMULATOR_STOPPED_MESSAGE, simulatorArtifactUrl, simulatorBillableSeconds, simulatorBillingInstant, simulatorCommandRpc, simulatorCreateWasInterrupted, simulatorDeviceUrl, simulatorHostStopIsFinal, simulatorListItem, simulatorRequestFields, simulatorUsageEnd, startupFailureKeepsSlot } from '../backend/functions/_backend/public/build/simulator.ts'
 import { deviceStopTime } from '../backend/functions/_backend/public/build/simulator_host.ts'
 
 describe('simulator sessions', () => {
+  it('opens a free session only for a trial build of the same platform that succeeded', () => {
+    const build = { is_trial: true, platform: 'ios', status: 'succeeded' }
+    expect(isSucceededTrialBuild(build, 'ios')).toBe(true)
+    expect(isSucceededTrialBuild({ ...build, status: 'released' }, 'ios')).toBe(true)
+    expect(isSucceededTrialBuild(build, 'android')).toBe(false)
+    expect(isSucceededTrialBuild({ ...build, is_trial: false }, 'ios')).toBe(false)
+    expect(isSucceededTrialBuild({ ...build, status: 'running' }, 'ios')).toBe(false)
+    expect(isSucceededTrialBuild({ ...build, status: 'failed' }, 'ios')).toBe(false)
+  })
+
   it('downloads saved IPA tokens from the builder origin and preserves other artifact URLs', () => {
     const builder = 'https://builder.example.com'
     expect(simulatorArtifactUrl('https://api.example.com/builder_download_direct_artefact/test-token', builder))
@@ -27,6 +37,8 @@ describe('simulator sessions', () => {
       maxDurationMinutes: 40,
       maxIdleTimeMinutes: 5,
     })
+    // The free session of a trial build is stopped by the host at its own, shorter limit.
+    expect(emulatorSessionCreateBody({ appId: 'a', platform: 'ios', orgId: 'o', maxDurationMinutes: 15 }).maxDurationMinutes).toBe(15)
   })
 
   it('bills a device the host stopped for lack of input up to that stop', () => {
