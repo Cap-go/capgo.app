@@ -8,7 +8,7 @@ const manifestStringCollator = new Intl.Collator()
 import type { TableColumn } from '~/components/comp_def'
 import type { BundleSummaryRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
-import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import EmptyState from '~/components/EmptyState.vue'
@@ -20,7 +20,7 @@ import { formatBytes } from '~/services/conversion'
 import { useDisplayStore } from '~/stores/display'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
-type ManifestViewRow = Database['public']['Views']['version_manifest']['Row']
+type ManifestViewRow = Pick<Database['public']['Views']['version_manifest']['Row'], 'file_name' | 'file_hash' | 'file_size'>
 // View columns are typed nullable; every row the view returns is complete.
 type ManifestEntry = { [K in keyof ManifestViewRow]: K extends 'file_size' ? ManifestViewRow[K] : NonNullable<ManifestViewRow[K]> }
 
@@ -52,6 +52,9 @@ const version = ref<BundleSummaryRow>()
 // Loaded manifests are snapshots. Replace the array on refresh instead of
 // tracking every file property read during search, sorting and comparison.
 const manifestEntries = shallowRef<ManifestEntry[]>([])
+// Only the default, server-ordered first page can be shown before the snapshot is complete.
+const previewRows = shallowRef<ManifestEntry[]>([])
+const isPreview = computed(() => loading.value && !!version.value && previewRows.value.length > 0)
 const manifestLoadError = ref<string | null>(null)
 const selectedCompareVersion = ref<VersionRow | null>(null)
 const compareManifestEntries = shallowRef<ManifestEntry[]>([])
@@ -310,28 +313,35 @@ const compareStatusMessage = computed(() => {
   })
 })
 
-async function fetchManifestEntries(versionId: number) {
+async function fetchManifestEntries(versionId: number, isCurrent: () => boolean, onFirstPage?: (page: ManifestEntry[]) => void) {
   const allEntries: ManifestEntry[] = []
   let offset = 0
   while (true) {
     const { data, error } = await capgo
       .from('version_manifest')
-      .select('id, file_name, file_hash, file_size, s3_path, app_version_id')
+      .select('file_name, file_hash, file_size')
       .eq('app_version_id', versionId)
       .order('file_name', { ascending: true })
+      .order('id', { ascending: true })
       .range(offset, offset + MANIFEST_PAGE_SIZE - 1)
 
+    if (!isCurrent())
+      return null
     if (error) {
       console.error('Failed to load manifest', error)
       throw error
     }
 
-    const batch = (data ?? []) as ManifestEntry[]
+    if (!Array.isArray(data))
+      throw new TypeError('Expected a manifest page')
+    const batch = data as ManifestEntry[]
     allEntries.push(...batch)
 
     if (batch.length < MANIFEST_PAGE_SIZE)
       break
 
+    if (offset === 0)
+      onFirstPage?.(batch.slice(0, MANIFEST_TABLE_PAGE_SIZE))
     offset += MANIFEST_PAGE_SIZE
   }
 
@@ -384,7 +394,7 @@ async function fetchManifestDownloadSize(entries: ManifestEntry[]): Promise<Mani
   return isManifestDownloadSizeResult(result) ? result : null
 }
 
-async function getVersion() {
+async function getVersion(requestId: number) {
   if (!id.value)
     return
 
@@ -401,6 +411,8 @@ async function getVersion() {
       return
     }
 
+    if (requestId !== pageLoadRequestId.value)
+      return
     version.value = data as BundleSummaryRow
 
     if (version.value.name)
@@ -420,22 +432,27 @@ async function loadManifest(requestId = pageLoadRequestId.value) {
   if (!targetVersionId)
     return
   const loadId = ++manifestRequestId.value
+  const isCurrent = () => loadId === manifestRequestId.value && requestId === pageLoadRequestId.value && id.value === targetVersionId
   manifestLoadError.value = null
   isLoadingManifest.value = true
   try {
-    const entries = await fetchManifestEntries(targetVersionId)
-    if (loadId !== manifestRequestId.value || requestId !== pageLoadRequestId.value || id.value !== targetVersionId)
-      return
-    manifestEntries.value = entries
+    const entries = await fetchManifestEntries(targetVersionId, isCurrent, (page) => {
+      // DataTable restores bookmarks from the URL on mount. Never hydrate it
+      // against a partial list or sort/filter a prefix as if it were complete.
+      if (loading.value && !window.location.search && !searchLower.value && !activeSort.value)
+        previewRows.value = page
+    })
+    if (entries && isCurrent())
+      manifestEntries.value = entries
   }
   catch {
-    if (loadId !== manifestRequestId.value || requestId !== pageLoadRequestId.value || id.value !== targetVersionId)
+    if (!isCurrent())
       return
     manifestEntries.value = []
     manifestLoadError.value = t('error-loading-data')
   }
   finally {
-    if (loadId === manifestRequestId.value && requestId === pageLoadRequestId.value && id.value === targetVersionId)
+    if (isCurrent())
       isLoadingManifest.value = false
   }
 }
@@ -459,8 +476,8 @@ async function loadCompareManifest(versionId: number, options: { bypassCache?: b
   compareManifestEntries.value = []
   tableLoading.value = true
   try {
-    const entries = await fetchManifestEntries(versionId)
-    if (requestId !== compareRequestId.value)
+    const entries = await fetchManifestEntries(versionId, () => requestId === compareRequestId.value)
+    if (!entries || requestId !== compareRequestId.value)
       return
     compareManifestCache.set(versionId, entries)
     compareManifestEntries.value = entries
@@ -574,6 +591,7 @@ watch(
     packageId.value = getRouteParam(appParam)
     id.value = Number(getRouteParam(bundleParam))
     version.value = undefined
+    previewRows.value = []
     manifestEntries.value = []
     manifestLoadError.value = null
     isLoadingManifest.value = false
@@ -581,20 +599,26 @@ watch(
     pendingComparePageReset = false
     compareManifestCache.clear()
     resetCompareSelection()
-    await Promise.all([getVersion(), loadManifest(requestId)])
+    await Promise.all([getVersion(requestId), loadManifest(requestId)])
     if (requestId !== pageLoadRequestId.value)
       return
     loading.value = false
+    previewRows.value = []
     // getVersion already sets NavTitle from the summary row (or 'bundle' on miss).
     displayStore.defaultBack = `/app/${packageId.value}/bundles`
   },
   { immediate: true },
 )
+
+onBeforeUnmount(() => {
+  pageLoadRequestId.value += 1
+  compareRequestId.value += 1
+})
 </script>
 
 <template>
   <div>
-    <PageLoader v-if="loading" />
+    <PageLoader v-if="loading && !isPreview" />
     <div v-else-if="version">
       <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <PageHeader
@@ -603,7 +627,7 @@ watch(
           :help-label="t('section-intro-question-manifest')"
           docs-url="https://capgo.app/docs/webapp/bundles/"
         >
-          <template v-if="!manifestLoadError && manifestEntries.length > 0" #actions>
+          <template v-if="!manifestLoadError && (isPreview || manifestEntries.length > 0)" #actions>
             <BundleCompareSelect
               v-model="selectedCompareVersion"
               :app-id="packageId"
@@ -615,6 +639,7 @@ watch(
               :search-placeholder="t('search-by-name-or-bundle-id')"
               :no-results-label="t('no-versions-found')"
               :disabled="loading"
+              :inert="isPreview"
               :show-spinner="tableLoading"
             />
           </template>
@@ -637,11 +662,11 @@ watch(
           </button>
         </div>
 
-        <div v-else-if="isLoadingManifest && manifestEntries.length === 0" data-test="manifest-loading" class="flex items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+        <div v-else-if="!isPreview && isLoadingManifest && manifestEntries.length === 0" data-test="manifest-loading" class="flex items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <Spinner />
         </div>
 
-        <div v-else-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+        <div v-else-if="!isPreview && manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <IconAlertCircle class="w-16 h-16 mb-4 text-amber-500" />
           <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
             {{ t('no-manifest-bundle') }}
@@ -680,7 +705,7 @@ watch(
                   {{ t('manifest-summary-files') }}
                 </div>
                 <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
-                  {{ manifestEntries.length }}
+                  {{ isPreview ? '—' : manifestEntries.length }}
                 </div>
               </div>
               <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
@@ -688,7 +713,7 @@ watch(
                   {{ t('size') }}
                 </div>
                 <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
-                  {{ totalBundleSizeLabel }}
+                  {{ isPreview ? '—' : totalBundleSizeLabel }}
                 </div>
               </div>
             </div>
@@ -745,8 +770,8 @@ watch(
                 {{ t('retry') }}
               </button>
             </div>
-            <p v-if="compareStatusMessage" class="text-xs text-slate-500 dark:text-slate-400">
-              {{ compareStatusMessage }}
+            <p v-if="isPreview || compareStatusMessage" role="status" class="text-xs text-slate-500 dark:text-slate-400">
+              {{ isPreview ? t('loading') : compareStatusMessage }}
             </p>
             <p v-if="selectedCompareVersion && !compareLoadError" class="text-xs text-slate-500 dark:text-slate-400">
               {{ t('manifest-download-estimate-note') }}
@@ -756,7 +781,8 @@ watch(
           <div v-if="!compareLoadError" class="relative overflow-hidden bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <DataTable
               v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
-              :total="total" :offset="MANIFEST_TABLE_PAGE_SIZE" :element-list="paginatedEntries"
+              :total="total" :offset="MANIFEST_TABLE_PAGE_SIZE" :element-list="isPreview ? previewRows : paginatedEntries"
+              :preview="isPreview"
               :is-loading="tableLoading"
               :auto-reload="false"
               :search-placeholder="t('search-by-name')"

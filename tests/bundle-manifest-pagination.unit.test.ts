@@ -6,6 +6,7 @@ import { createApp, defineComponent, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
 import DataTable from '../src/components/DataTable.vue'
+import { formatBytes } from '../src/services/conversion'
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
@@ -168,6 +169,133 @@ describe('bundle manifest viewer client-side pagination', () => {
     document.body.innerHTML = ''
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('shows only the first page until the last batch, then enables global controls without remounting', async () => {
+    vi.useFakeTimers()
+    const rows = makeManifest(10001, 10)
+    const tail = Promise.withResolvers<void>()
+    const offsets: number[] = []
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
+      if (table === 'app_versions')
+        return { data: { id: 10, name: '2.4.0', manifest_count: 7 }, error: null }
+      const [from, to] = range!
+      offsets.push(from)
+      expect(to - from).toBe(999)
+      expect(filters.select).toBe('file_name, file_hash, file_size')
+      if (from === 1000)
+        await tail.promise
+      return { data: rows.slice(from, to + 1), error: null }
+    }))
+
+    mountManifestPage()
+    await settle()
+    expect(offsets).toEqual([0, 1000])
+    expect(getRowFileNames()).toEqual(rows.slice(0, 100).map(row => row.file_name))
+    const first = document.querySelector('#custom_table tbody tr')
+    expect(document.querySelector('nav')).toBeNull()
+    expect(document.body.textContent).not.toContain(messages['manifest-status-full'])
+    expect(document.querySelector('[inert] [data-test="pick-compare-20"]')).not.toBeNull()
+    const input = document.querySelector<HTMLInputElement>('input[type="text"], input:not([type])')!
+    expect(input.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="Reload"]')!.disabled).toBe(true)
+    document.querySelector<HTMLElement>('#custom_table thead th')!.click()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(window.location.search).toBe('')
+
+    tail.resolve()
+    await settle()
+    expect(offsets).toEqual(Array.from({ length: 11 }, (_, i) => i * 1000))
+    expect(document.querySelector('#custom_table tbody tr')).toBe(first)
+    expect(document.querySelector('nav')?.textContent).toContain('10001')
+    expect(document.body.textContent).toContain(messages['manifest-status-full'])
+    expect(document.body.textContent).toContain(formatBytes(rows.reduce((sum, row) => sum + row.file_size, 0)))
+    expect(input.disabled).toBe(false)
+    getNavButtons().fastForward.click()
+    await settle()
+    expect(getRowFileNames()).toEqual(['assets/file-10001.js'])
+    input.value = 'SAME-10001'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(1100)
+    await settle()
+    expect(getCurrentPageNumber()).toBe(1)
+    expect(getRowFileNames()).toEqual(['assets/file-10001.js'])
+  })
+
+  it('waits for the full list before restoring a bookmarked sort and page', async () => {
+    window.history.replaceState({}, '', '/app/com.example.app/bundle/10/manifest?page=2&sort_file_size=desc')
+    const rows = makeManifest(1500, 10)
+    const tail = Promise.withResolvers<void>()
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (_, range) => {
+      if (table === 'app_versions')
+        return { data: { id: 10, name: '2.4.0' }, error: null }
+      const [from, to] = range!
+      if (from)
+        await tail.promise
+      return { data: rows.slice(from, to + 1), error: null }
+    }))
+    mountManifestPage()
+    await settle()
+    expect(getRowFileNames()).toEqual([])
+    tail.resolve()
+    await settle()
+    expect(getCurrentPageNumber()).toBe(2)
+    expect(getRowFileNames()[0]).toBe('assets/file-1400.js')
+  })
+
+  it('discards a preview on a failed later batch and retries from the beginning', async () => {
+    const rows = makeManifest(1001, 10)
+    const tail = Promise.withResolvers<void>()
+    const offsets: number[] = []
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (_, range) => {
+      if (table === 'app_versions')
+        return { data: { id: 10, name: '2.4.0' }, error: null }
+      const [from, to] = range!
+      offsets.push(from)
+      if (offsets.length === 2) {
+        await tail.promise
+        return { data: null, error: new Error('dropped connection') }
+      }
+      return { data: rows.slice(from, to + 1), error: null }
+    }))
+    mountManifestPage()
+    await settle()
+    expect(getRowFileNames()).toHaveLength(100)
+    tail.resolve()
+    await settle()
+    expect(getRowFileNames()).toEqual([])
+    document.querySelector<HTMLButtonElement>('[data-test="manifest-load-retry"]')!.click()
+    await settle()
+    expect(offsets).toEqual([0, 1000, 0, 1000])
+    expect(document.querySelector('nav')?.textContent).toContain('1001')
+  })
+
+  it('stops stale batches and ignores a delayed summary after switching bundles', async () => {
+    const stale = Promise.withResolvers<void>()
+    const offsets: number[] = []
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
+      if (table === 'app_versions') {
+        if (filters.id === 10)
+          await stale.promise
+        return { data: { id: filters.id, name: '2.4.0' }, error: null }
+      }
+      if (filters.app_version_id === 11)
+        return { data: makeManifest(1, 11, { prefix: 'other' }), error: null }
+      offsets.push(range![0])
+      if (range![0])
+        await stale.promise
+      return { data: range![0] < 2000 ? makeManifest(1000, 10) : [], error: null }
+    }))
+    mountManifestPage()
+    await settle()
+    expect(getRowFileNames()).toEqual([])
+    route.params = { app: 'com.example.app', bundle: '11' }
+    await settle()
+    stale.resolve()
+    await settle()
+    expect(offsets).toEqual([0, 1000])
+    expect(mocks.setBundleName.mock.calls).toEqual([['11', '2.4.0']])
+    expect(getRowFileNames()).toEqual(['other-0001.js'])
   })
 
   it('renders only 100 rows on page 1 for a 5,000-file manifest and navigates across pages', async () => {
