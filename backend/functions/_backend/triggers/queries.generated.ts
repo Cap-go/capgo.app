@@ -151,24 +151,24 @@ export declare namespace archivePgmqQueueMessages {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "archive"; decode(value: string): bigint }] } }
 }
 
-export const autoResolveCompatibilityEvent = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.compatibility_events\nSET resolved_at = :resolvedAt, resolved_by = NULL, resolution_kind = 'auto_compatible', resolution_note = :resolutionNote\nWHERE id = :eventId AND resolved_at IS NULL\n",
-  params: ["resolvedAt","resolutionNote","eventId"],
+export const autoResolveCompatibilityEventsBatch = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.compatibility_events AS ce\nSET\n  resolved_at = COALESCE(ce.resolved_at, :resolvedAt::timestamptz),\n  resolved_by = NULL,\n  resolution_kind = 'auto_compatible',\n  resolution_note = v.note\nFROM unnest(:eventIds::bigint[], :notes::text[]) AS v(id, note)\nWHERE ce.id = v.id AND ce.resolved_at IS NULL\n",
+  params: ["resolvedAt","eventIds","notes"],
   cardinality: "none",
-  text: "UPDATE public.compatibility_events\nSET resolved_at = $1, resolved_by = NULL, resolution_kind = 'auto_compatible', resolution_note = $2\nWHERE id = $3 AND resolved_at IS NULL",
-  order: ["resolvedAt","resolutionNote","eventId"],
-  marks: [[53,55],[132,134],[146,148]],
-  inputs: {"resolvedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"resolutionNote":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"eventId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  text: "UPDATE public.compatibility_events AS ce\nSET\n  resolved_at = COALESCE(ce.resolved_at, $1::timestamptz),\n  resolved_by = NULL,\n  resolution_kind = 'auto_compatible',\n  resolution_note = v.note\nFROM unnest($2::bigint[], $3::text[]) AS v(id, note)\nWHERE ce.id = v.id AND ce.resolved_at IS NULL",
+  order: ["resolvedAt","eventIds","notes"],
+  marks: [[86,88],[204,206],[218,220]],
+  inputs: {"resolvedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"eventIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"notes":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
-  source: "backend/functions/_backend/triggers/queries/on_channel_update/auto_resolve_compatibility_event.sql",
+  source: "backend/functions/_backend/triggers/queries/on_channel_update/auto_resolve_compatibility_events_batch.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<autoResolveCompatibilityEvent.Params, autoResolveCompatibilityEvent.Row, "none", "postgres", autoResolveCompatibilityEvent.QueryError> & QueryColumns<autoResolveCompatibilityEvent.Row> & {
+}) as Query<autoResolveCompatibilityEventsBatch.Params, autoResolveCompatibilityEventsBatch.Row, "none", "postgres", autoResolveCompatibilityEventsBatch.QueryError> & QueryColumns<autoResolveCompatibilityEventsBatch.Row> & {
   readonly source: string;
-  readonly "~standard": autoResolveCompatibilityEvent.StandardQuery;
+  readonly "~standard": autoResolveCompatibilityEventsBatch.StandardQuery;
 };
-export declare namespace autoResolveCompatibilityEvent {
-  type Params = { resolvedAt?: string | null; resolutionNote?: string | null; eventId: number | bigint | string };
+export declare namespace autoResolveCompatibilityEventsBatch {
+  type Params = { resolvedAt: string; eventIds: (number | bigint | string)[]; notes: string[] };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
@@ -1049,6 +1049,28 @@ export declare namespace deltaGcUnreferencedPaths {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "paths"; decode(value: string): (string | null)[] }] } }
 }
 
+export const demoteCompetingPublicChannels = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.channels\nSET public = false\nWHERE app_id = :appId\n  AND id <> :channelId\n  AND public = true\n  AND (\n    (:demoteIos::boolean AND ios = true)\n    OR (:demoteAndroid::boolean AND android = true)\n    OR (:demoteElectron::boolean AND electron = true)\n  )\n",
+  params: ["appId","channelId","demoteIos","demoteAndroid","demoteElectron"],
+  cardinality: "none",
+  text: "UPDATE public.channels\nSET public = false\nWHERE app_id = $1\n  AND id <> $2\n  AND public = true\n  AND (\n    ($3::boolean AND ios = true)\n    OR ($4::boolean AND android = true)\n    OR ($5::boolean AND electron = true)\n  )",
+  order: ["appId","channelId","demoteIos","demoteAndroid","demoteElectron"],
+  marks: [[57,59],[72,74],[108,110],[144,146],[184,186]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"demoteIos":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"demoteAndroid":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"demoteElectron":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/triggers/queries/on_channel_update/demote_competing_public_channels.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<demoteCompetingPublicChannels.Params, demoteCompetingPublicChannels.Row, "none", "postgres", demoteCompetingPublicChannels.QueryError> & QueryColumns<demoteCompetingPublicChannels.Row> & {
+  readonly source: string;
+  readonly "~standard": demoteCompetingPublicChannels.StandardQuery;
+};
+export declare namespace demoteCompetingPublicChannels {
+  type Params = { appId: string; channelId: number | bigint | string; demoteIos: boolean; demoteAndroid: boolean; demoteElectron: boolean };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
 export const enqueuePluginStateFullSync = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.enqueue_plugin_state_full_sync(:appIds::text[])\n",
   params: ["appIds"],
@@ -1209,27 +1231,28 @@ export declare namespace getAppVersionMetaSizeById {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "size"; decode(value: string): bigint }] } }
 }
 
-export const getCompatibilityBundleById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = :versionId\n",
-  params: ["versionId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = $1",
-  order: ["versionId"],
-  marks: [[69,71]],
-  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+export const getCompatibilityBundlesByIds = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = ANY(:versionIds::bigint[])\n",
+  params: ["versionIds"],
+  cardinality: "many",
+  text: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = ANY($1::bigint[])",
+  order: ["versionIds"],
+  marks: [[73,75]],
+  inputs: {"versionIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false}},
   columns: [["id","int8"],["name","text"],["native_packages","json[]"]],
   readers: { int8: reylo.readInt8, json: reylo.readJson },
   row: (v) => ({ "id": v[0], "name": v[1], "native_packages": v[2] }),
   dimensions: reylo.arrayDimensions,
+  key: ["id"],
   outer: {},
-  source: "backend/functions/_backend/triggers/queries/on_channel_update/get_compatibility_bundle_by_id.sql",
+  source: "backend/functions/_backend/triggers/queries/on_channel_update/get_compatibility_bundles_by_ids.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getCompatibilityBundleById.Params, getCompatibilityBundleById.Row, "maybeOne", "postgres", getCompatibilityBundleById.QueryError> & QueryColumns<getCompatibilityBundleById.Row> & {
+}) as Query<getCompatibilityBundlesByIds.Params, getCompatibilityBundlesByIds.Row, "many", "postgres", getCompatibilityBundlesByIds.QueryError> & QueryColumns<getCompatibilityBundlesByIds.Row> & {
   readonly source: string;
-  readonly "~standard": getCompatibilityBundleById.StandardQuery;
+  readonly "~standard": getCompatibilityBundlesByIds.StandardQuery;
 };
-export declare namespace getCompatibilityBundleById {
-  type Params = { versionId: number | bigint | string };
+export declare namespace getCompatibilityBundlesByIds {
+  type Params = { versionIds: (number | bigint | string)[] };
   type Row = { id: bigint; name: string; native_packages: Json[] | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "native_packages"; decode(value: string): Json[] }] } }
@@ -1580,6 +1603,34 @@ export declare namespace insertProcessedStripeEvent {
     "23514": { table: "processed_stripe_events" };
   }>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ok"; decode(value: string): 1 }] } }
+}
+
+export const listAppPublicAndTargetChannels = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, app_id, public, ios, android, electron, version, updated_at, created_at\nFROM public.channels\nWHERE app_id = :appId AND (public = true OR id = :channelId)\nORDER BY updated_at DESC, created_at DESC, id DESC\n",
+  params: ["appId","channelId"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT id, app_id, public, ios, android, electron, version, updated_at, created_at\nFROM public.channels\nWHERE app_id = $1 AND (public = true OR id = $2)\nORDER BY updated_at DESC, created_at DESC, id DESC",
+  order: ["appId","channelId"],
+  marks: [[119,121],[149,151]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["app_id","text"],["public","bool"],["ios","bool"],["android","bool"],["electron","bool"],["version","int8"],["updated_at","timestamptz"],["created_at","timestamptz"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "app_id": v[1], "public": v[2], "ios": v[3], "android": v[4], "electron": v[5], "version": v[6], "updated_at": v[7], "created_at": v[8] }),
+  key: ["id"],
+  ordered: true,
+  outer: {"order":true},
+  source: "backend/functions/_backend/triggers/queries/on_channel_update/list_app_public_and_target_channels.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listAppPublicAndTargetChannels.Params, listAppPublicAndTargetChannels.Row, "many", "postgres", listAppPublicAndTargetChannels.QueryError> & QueryColumns<listAppPublicAndTargetChannels.Row> & {
+  readonly source: string;
+  readonly "~standard": listAppPublicAndTargetChannels.StandardQuery;
+};
+export declare namespace listAppPublicAndTargetChannels {
+  type Params = { appId: string; channelId: number | bigint | string };
+  type Row = { id: bigint; app_id: string; public: boolean; ios: boolean; android: boolean; electron: boolean; version: bigint | null; updated_at: string; created_at: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "public"; decode(value: string): boolean }, { readonly name: "ios"; decode(value: string): boolean }, { readonly name: "android"; decode(value: string): boolean }, { readonly name: "electron"; decode(value: string): boolean }, { readonly name: "version"; decode(value: string): bigint }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }]; readonly ordered: true } }
 }
 
 export const listAutoPauseChannels = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3157,25 +3208,24 @@ export declare namespace upsertAppVersionsMetaPreservePositive {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
-export const upsertCompatibilityEvent = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.compatibility_events (\n  org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,\n  previous_version_id, previous_version_name, offenders, change_occurred_at\n)\nVALUES (\n  :orgId, :appId, :source, :platform, :channelId, :channelName, :currentVersionId, :currentVersionName,\n  :previousVersionId, :previousVersionName, :offenders::jsonb, :changeOccurredAt\n)\nON CONFLICT (app_id, channel_id, platform, current_version_id, previous_version_id, change_occurred_at) DO UPDATE SET\n  org_id = EXCLUDED.org_id,\n  source = EXCLUDED.source,\n  channel_name = EXCLUDED.channel_name,\n  current_version_name = EXCLUDED.current_version_name,\n  previous_version_name = EXCLUDED.previous_version_name,\n  offenders = EXCLUDED.offenders\n",
-  params: ["orgId","appId","source","platform","channelId","channelName","currentVersionId","currentVersionName","previousVersionId","previousVersionName","offenders","changeOccurredAt"],
+export const upsertCompatibilityEventsBatch = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.compatibility_events (\n  org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,\n  previous_version_id, previous_version_name, offenders, change_occurred_at\n)\nSELECT\n  :orgId::uuid,\n  :appId::text,\n  v.source,\n  v.platform,\n  :channelId::bigint,\n  :channelName::text,\n  :currentVersionId::bigint,\n  :currentVersionName::text,\n  v.previous_version_id,\n  v.previous_version_name,\n  v.offenders::jsonb,\n  :changeOccurredAt::timestamptz\nFROM unnest(\n  :sources::text[],\n  :platforms::text[],\n  :previousVersionIds::bigint[],\n  :previousVersionNames::text[],\n  :offendersList::text[]\n) AS v(source, platform, previous_version_id, previous_version_name, offenders)\nON CONFLICT (app_id, channel_id, platform, current_version_id, previous_version_id, change_occurred_at) DO UPDATE SET\n  org_id = EXCLUDED.org_id,\n  source = EXCLUDED.source,\n  channel_name = EXCLUDED.channel_name,\n  current_version_name = EXCLUDED.current_version_name,\n  previous_version_name = EXCLUDED.previous_version_name,\n  offenders = EXCLUDED.offenders\n",
+  params: ["orgId","appId","channelId","channelName","currentVersionId","currentVersionName","changeOccurredAt","sources","platforms","previousVersionIds","previousVersionNames","offendersList"],
   cardinality: "none",
-  text: "INSERT INTO public.compatibility_events (\n  org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,\n  previous_version_id, previous_version_name, offenders, change_occurred_at\n)\nVALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8,\n  $9, $10, $11::jsonb, $12\n)\nON CONFLICT (app_id, channel_id, platform, current_version_id, previous_version_id, change_occurred_at) DO UPDATE SET\n  org_id = EXCLUDED.org_id,\n  source = EXCLUDED.source,\n  channel_name = EXCLUDED.channel_name,\n  current_version_name = EXCLUDED.current_version_name,\n  previous_version_name = EXCLUDED.previous_version_name,\n  offenders = EXCLUDED.offenders",
-  order: ["orgId","appId","source","platform","channelId","channelName","currentVersionId","currentVersionName","previousVersionId","previousVersionName","offenders","changeOccurredAt"],
-  marks: [[235,237],[239,241],[243,245],[247,249],[251,253],[255,257],[259,261],[263,265],[269,271],[273,276],[278,281],[290,293]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"source":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"platform":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"channelName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"currentVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"currentVersionName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"previousVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"previousVersionName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"offenders":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"changeOccurredAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
+  text: "INSERT INTO public.compatibility_events (\n  org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,\n  previous_version_id, previous_version_name, offenders, change_occurred_at\n)\nSELECT\n  $1::uuid,\n  $2::text,\n  v.source,\n  v.platform,\n  $3::bigint,\n  $4::text,\n  $5::bigint,\n  $6::text,\n  v.previous_version_id,\n  v.previous_version_name,\n  v.offenders::jsonb,\n  $7::timestamptz\nFROM unnest(\n  $8::text[],\n  $9::text[],\n  $10::bigint[],\n  $11::text[],\n  $12::text[]\n) AS v(source, platform, previous_version_id, previous_version_name, offenders)\nON CONFLICT (app_id, channel_id, platform, current_version_id, previous_version_id, change_occurred_at) DO UPDATE SET\n  org_id = EXCLUDED.org_id,\n  source = EXCLUDED.source,\n  channel_name = EXCLUDED.channel_name,\n  current_version_name = EXCLUDED.current_version_name,\n  previous_version_name = EXCLUDED.previous_version_name,\n  offenders = EXCLUDED.offenders",
+  order: ["orgId","appId","channelId","channelName","currentVersionId","currentVersionName","changeOccurredAt","sources","platforms","previousVersionIds","previousVersionNames","offendersList"],
+  marks: [[233,235],[245,247],[283,285],[297,299],[309,311],[323,325],[409,411],[440,442],[454,456],[468,471],[485,488],[500,503]],
+  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"channelName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"currentVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"currentVersionName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"changeOccurredAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"sources":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"platforms":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"previousVersionIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"previousVersionNames":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"offendersList":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [],
-  jsonWriter: reylo.jsonWriter,
   valueChecks: { time: reylo.timeCheck },
-  source: "backend/functions/_backend/triggers/queries/on_channel_update/upsert_compatibility_event.sql",
+  source: "backend/functions/_backend/triggers/queries/on_channel_update/upsert_compatibility_events_batch.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<upsertCompatibilityEvent.Params, upsertCompatibilityEvent.Row, "none", "postgres", upsertCompatibilityEvent.QueryError> & QueryColumns<upsertCompatibilityEvent.Row> & {
+}) as Query<upsertCompatibilityEventsBatch.Params, upsertCompatibilityEventsBatch.Row, "none", "postgres", upsertCompatibilityEventsBatch.QueryError> & QueryColumns<upsertCompatibilityEventsBatch.Row> & {
   readonly source: string;
-  readonly "~standard": upsertCompatibilityEvent.StandardQuery;
+  readonly "~standard": upsertCompatibilityEventsBatch.StandardQuery;
 };
-export declare namespace upsertCompatibilityEvent {
-  type Params = { orgId: string; appId: string; source: string; platform: string; channelId?: number | bigint | string | null; channelName: string; currentVersionId?: number | bigint | string | null; currentVersionName: string; previousVersionId?: number | bigint | string | null; previousVersionName: string; offenders: JsonInput; changeOccurredAt: string };
+export declare namespace upsertCompatibilityEventsBatch {
+  type Params = { orgId: string; appId: string; channelId: number | bigint | string; channelName: string; currentVersionId: number | bigint | string; currentVersionName: string; changeOccurredAt: string; sources: string[]; platforms: string[]; previousVersionIds: (number | bigint | string)[]; previousVersionNames: string[]; offendersList: string[] };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
