@@ -26,6 +26,18 @@ afterEach(() => {
 
 const scopedFile = { file_name: 'a.js', file_hash: 'shared', download_url: 'https://example.com/read?key=42' }
 
+it('skips cache and replica reads when no files survive normalization', async () => {
+  const open = vi.fn()
+  vi.stubGlobal('caches', { open })
+  const app = new Hono()
+  app.get('/', async c => c.json(await getManifestDownloadSize(c, 'com.example.app', '1.0', 42, [null, { file_hash: '' }])))
+
+  const response = await app.request('/')
+  expect(await response.json()).toEqual({ totalSize: 0, knownFiles: 0, unknownFiles: 0, files: [] })
+  expect(open).not.toHaveBeenCalled()
+  expect(database.query).not.toHaveBeenCalled()
+})
+
 it('preserves order, distinct names and unknown hashes on a scoped cache hit', async () => {
   const match = vi.fn(async () => new Response('{"__proto__":7,"constructor":9,"shared":3}'))
   vi.stubGlobal('caches', { open: async () => ({ match }) })
