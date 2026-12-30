@@ -102,7 +102,6 @@ export async function readAssistantPreview(body: ReadableStream<Uint8Array>, pub
       // Keep the bubble until Vue swaps it for the parsed answer. EOF can arrive many
       // frames later, and removing it now would clamp a reader's scroll position.
       completed = true
-      clearTimeout(timer)
       return
     }
     if (type === 'response.output_item.added') {
@@ -152,6 +151,7 @@ export async function readAssistantPreview(body: ReadableStream<Uint8Array>, pub
     throw error
   }
   finally {
+    clearTimeout(timer)
     reader.releaseLock()
     if (!completed)
       clear()

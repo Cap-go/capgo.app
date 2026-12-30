@@ -131,24 +131,27 @@ onUnmounted(invalidateTurn)
 
 let observedSize: { width: number, height: number } | undefined
 let followOnResize = true
+let lastScrollTop = 0
 
 function atBottom() {
   const panel = scroller.value
-  if (!panel)
+  if (!panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2)
     return true
-  // Layout can move the bottom before ResizeObserver runs, even on the last frame.
-  if (observedSize && (panel.clientWidth !== observedSize.width || panel.clientHeight !== observedSize.height))
-    return followOnResize
-  return panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2
+  // A resize can move the bottom before either notification. Don't follow if
+  // the reader also moved up, even if the reply finishes in this frame.
+  return followOnResize && panel.scrollTop >= lastScrollTop && !!observedSize
+    && (panel.clientWidth !== observedSize.width || panel.clientHeight !== observedSize.height)
 }
 
 useEventListener(scroller, 'scroll', () => {
   followOnResize = atBottom()
+  lastScrollTop = scroller.value?.scrollTop ?? 0
 })
 useResizeObserver(scroller, () => {
   const panel = scroller.value
   if (!panel)
     return
+  followOnResize = atBottom()
   observedSize = { width: panel.clientWidth, height: panel.clientHeight }
   if (loading.value && followOnResize)
     void scrollToBottom('instant')
@@ -158,6 +161,7 @@ async function scrollToBottom(behavior: ScrollBehavior = 'smooth') {
   await nextTick()
   followOnResize = true
   scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior })
+  lastScrollTop = scroller.value?.scrollTop ?? 0
 }
 
 function toggle() {

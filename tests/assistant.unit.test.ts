@@ -355,6 +355,23 @@ describe('assistant stream previews', () => {
     expect(onPreview).toHaveBeenCalledTimes(2)
   })
 
+  it.each([0, 200])('keeps a pending preview only until EOF when completion arrives early (EOF delay %i ms)', async (delay) => {
+    const { write, onPreview, stream, result } = startStream()
+    write(sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(20)
+    write(completed({ text: 'Final' }))
+    if (delay) {
+      await vi.advanceTimersByTimeAsync(79)
+      expect(onPreview).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(delay - 79)
+      expect(onPreview.mock.calls).toEqual([[delta.delta]])
+    }
+    stream.close()
+    expect((await result).reply).toBe('Final')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(onPreview).toHaveBeenCalledTimes(delay ? 1 : 0)
+  })
+
   it.each([1024, 16384])('previews after a catalog-sized echo in %i byte chunks and holds through delayed EOF', async (size) => {
     const { stream, onPreview, result } = startStream()
     const tools = responsesTools(Array.from({ length: 101 }, (_, i) => ({ ...MCP_TOOLS[0], name: `tool_${i}`, description: 'hidden'.repeat(250) })))

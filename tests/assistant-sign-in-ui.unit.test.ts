@@ -288,6 +288,10 @@ describe('assistant provisional replies', () => {
     ['following', false],
     ['finishes before resize notification', false],
     ['reading before resize', true],
+    ['reading during resize', true],
+    ['returned during resize', true],
+    ['reading at finish', false],
+    ['returned at finish', false],
     ['reading after resize', false],
     ['returned to bottom', true],
   ] as const)('respects the reader when the panel shrinks (%s, preview: %s)', async (scenario, streaming) => {
@@ -314,15 +318,22 @@ describe('assistant provisional replies', () => {
       panel.dispatchEvent(new Event('scroll'))
     }
     const scrollTo = vi.spyOn(panel, 'scrollTo').mockImplementation(() => scroll(1000 - height))
-    const reading = scenario === 'reading before resize' || scenario === 'returned to bottom'
-    scroll(reading ? 200 : 526)
+    const startedAbove = scenario === 'reading before resize' || scenario.startsWith('returned')
+    scroll(startedAbove ? 200 : 526)
     observers.get(panel)?.()
     await flushUpdates()
     if (streaming)
       onPreview('First')
     await flushUpdates()
     height = 202
-    if (scenario !== 'finishes before resize notification') {
+    if (scenario.endsWith('during resize'))
+      scroll(scenario.startsWith('reading') ? 200 : 798)
+    if (scenario.endsWith('at finish')) {
+      // The reply can finish before either the scroll or resize notification.
+      panel.scrollTop = scenario.startsWith('reading') ? 200 : 798
+    }
+    else if (scenario !== 'finishes before resize notification') {
+      const reading = scenario === 'reading during resize' || (startedAbove && scenario !== 'returned during resize')
       observers.get(panel)?.()
       await flushUpdates()
       expect(panel.scrollTop).toBe(reading ? 200 : 798)
