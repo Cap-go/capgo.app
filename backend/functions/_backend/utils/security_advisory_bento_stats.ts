@@ -192,7 +192,7 @@ async function scanEventTypeForAdvisories(
   }
 }
 
-/** One Bento export pass per event type, run concurrently across event types and split counts per advisory in O(1). */
+/** One sequential Bento export pass per event type (site concurrency safe), splitting counts per advisory in O(1). */
 export async function loadSecurityAdvisoryBentoEmailStatsBatch(
   c: Context,
   ghsaIds: readonly string[],
@@ -220,18 +220,16 @@ export async function loadSecurityAdvisoryBentoEmailStatsBatch(
   for (const id of normalizedIds)
     buckets.set(id, newEmailBucket())
 
-  const scanResults = await Promise.allSettled(
-    EVENT_TYPE_FIELDS.map(({ field, eventType }) =>
-      scanEventTypeForAdvisories(c, eventType, field, buckets),
-    ),
-  )
-
-  for (const settled of scanResults) {
-    if (settled.status === 'rejected') {
+  for (const { field, eventType } of EVENT_TYPE_FIELDS) {
+    try {
+      await scanEventTypeForAdvisories(c, eventType, field, buckets)
+    }
+    catch (error) {
       cloudlogErr({
         requestId: c.get('requestId'),
         message: 'loadSecurityAdvisoryBentoEmailStatsBatch failed',
-        error: serializeError(settled.reason),
+        eventType,
+        error: serializeError(error),
       })
       for (const bucket of buckets.values())
         bucket.partial = true

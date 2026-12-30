@@ -174,29 +174,46 @@ describe('loadSecurityAdvisoryBentoEmailStatsBatch', () => {
     vi.useRealTimers()
   })
 
-  it('fetches all 4 event types concurrently', async () => {
-    const resolvers = new Map<string, (value: unknown) => void>()
+  it('scans all 4 event types sequentially with at most 1 export in flight', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const callOrder: string[] = []
+    const pendingResolvers: Array<{ eventType: string, resolve: (value: unknown) => void }> = []
+
     bentoGet.mockImplementation((_c, _path, _site, query) => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      const eventType = String(query?.type)
+      callOrder.push(eventType)
       return new Promise((resolve) => {
-        resolvers.set(query?.type, resolve)
+        pendingResolvers.push({
+          eventType,
+          resolve: (value) => {
+            inFlight--
+            resolve(value)
+          },
+        })
       })
     })
 
     const pending = loadSecurityAdvisoryBentoEmailStatsBatch(context(), ['GHSA-0000-0000-0001'])
 
-    // All 4 event types must be in flight simultaneously before any resolves
-    await vi.waitFor(() => {
-      expect(resolvers.size).toBe(4)
-    })
-    expect([...resolvers.keys()]).toEqual([
+    const expectedOrder = [
       SECURITY_ADVISORY_EMAIL_SENT_EVENT,
       SECURITY_ADVISORY_EMAIL_DELIVERED_EVENT,
       SECURITY_ADVISORY_EMAIL_OPENED_EVENT,
       SECURITY_ADVISORY_EMAIL_OPT_OUT_EVENT,
-    ])
+    ]
 
-    for (const [eventType, resolve] of resolvers) {
-      resolve({
+    for (let i = 0; i < expectedOrder.length; i++) {
+      await vi.waitFor(() => {
+        expect(pendingResolvers).toHaveLength(i + 1)
+      })
+      // Strictly one export request in flight to stay under Bento's 2-export site limit
+      expect(inFlight).toBe(1)
+      expect(pendingResolvers[i]!.eventType).toBe(expectedOrder[i])
+
+      pendingResolvers[i]!.resolve({
         data: [
           {
             attributes: {
@@ -205,11 +222,13 @@ describe('loadSecurityAdvisoryBentoEmailStatsBatch', () => {
             },
           },
         ],
-        meta: { next_cursor: null, truncated: eventType === SECURITY_ADVISORY_EMAIL_OPENED_EVENT },
+        meta: { next_cursor: null, truncated: expectedOrder[i] === SECURITY_ADVISORY_EMAIL_OPENED_EVENT },
       })
     }
 
     const batch = await pending
+    expect(maxInFlight).toBe(1)
+    expect(callOrder).toEqual(expectedOrder)
     expect(batch.get('GHSA-0000-0000-0001')).toEqual({
       sent: 1,
       delivered: 1,

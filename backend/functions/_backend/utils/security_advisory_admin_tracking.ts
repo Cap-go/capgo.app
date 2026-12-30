@@ -83,18 +83,10 @@ async function loadDbTrackingData(c: Context): Promise<{
 }> {
   const pg = await getPgClient(c)
   try {
-    const [perAppResult, optInResult] = await Promise.allSettled([
-      loadAllAppsReportedPackages(pg),
-      getSecurityUpdatesOptInSummary.run(pg),
-    ])
-    if (perAppResult.status === 'rejected')
-      throw perAppResult.reason
-    if (optInResult.status === 'rejected')
-      throw optInResult.reason
-
-    const row = optInResult.value
+    const perAppPackages = await loadAllAppsReportedPackages(pg)
+    const row = await getSecurityUpdatesOptInSummary.run(pg)
     return {
-      perAppPackages: perAppResult.value,
+      perAppPackages,
       optIn: {
         users_opted_in: row.users_opted_in ?? 0,
         orgs_opted_in: row.orgs_opted_in ?? 0,

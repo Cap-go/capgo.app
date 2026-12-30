@@ -82,7 +82,7 @@ describe('buildAdminSecurityUpdatesTracking concurrency and PG client reuse', ()
     loadSecurityAdvisoryFeed.mockResolvedValue(sampleFeed)
   })
 
-  it('reuses a single PG client and overlaps DB queries with Bento batch stats', async () => {
+  it('runs DB queries sequentially on a single PG client while overlapping DB work with Bento batch stats', async () => {
     const appsDeferred = deferred<Map<string, Map<string, string>>>()
     const optInDeferred = deferred<{ users_opted_in: number | null, orgs_opted_in: number | null, apps_in_opted_in_orgs: number | null }>()
     const bentoDeferred = deferred<Map<string, { sent: number, delivered: number, opened: number, opt_outs: number, bento_configured: boolean, partial: boolean }>>()
@@ -94,28 +94,41 @@ describe('buildAdminSecurityUpdatesTracking concurrency and PG client reuse', ()
     const ctx = {} as never
     const pending = buildAdminSecurityUpdatesTracking(ctx)
 
-    // Allow microtasks after feed + getPgClient to schedule all three I/O operations concurrently
+    // First DB query overlaps with independent Bento HTTP fetch, while second DB query waits
     await vi.waitFor(() => {
       expect(loadAllAppsReportedPackages).toHaveBeenCalledTimes(1)
-      expect(getSecurityUpdatesOptInSummaryRun).toHaveBeenCalledTimes(1)
       expect(loadSecurityAdvisoryBentoEmailStatsBatch).toHaveBeenCalledTimes(1)
     })
 
-    // Single PG client shared by both DB calls, not yet closed while queries are in flight
     expect(getPgClient).toHaveBeenCalledTimes(1)
     expect(loadAllAppsReportedPackages).toHaveBeenCalledWith(mockPgClient)
-    expect(getSecurityUpdatesOptInSummaryRun).toHaveBeenCalledWith(mockPgClient)
+    expect(getSecurityUpdatesOptInSummaryRun).not.toHaveBeenCalled()
     expect(closeClient).not.toHaveBeenCalled()
 
     appsDeferred.resolve(new Map([
       ['com.example.one', new Map([['@capacitor/core', '6.1.0'], ['@capgo/cli', '2.0.0']])],
       ['com.example.two', new Map([['@capacitor/core', '6.2.0'], ['@capgo/cli', '2.0.0']])],
     ]))
+
+    // Second DB query starts on the same PG client only after the first completes, still overlapping Bento
+    await vi.waitFor(() => {
+      expect(getSecurityUpdatesOptInSummaryRun).toHaveBeenCalledTimes(1)
+    })
+    expect(getSecurityUpdatesOptInSummaryRun).toHaveBeenCalledWith(mockPgClient)
+    expect(closeClient).not.toHaveBeenCalled()
+
     optInDeferred.resolve({
       users_opted_in: 12,
       orgs_opted_in: 4,
       apps_in_opted_in_orgs: null,
     })
+
+    // PG client closes as soon as the sequential DB work finishes, even while Bento is still pending
+    await vi.waitFor(() => {
+      expect(closeClient).toHaveBeenCalledTimes(1)
+    })
+    expect(closeClient).toHaveBeenCalledWith(ctx, mockPgClient)
+
     bentoDeferred.resolve(new Map([
       ['GHSA-0000-0000-0001', { sent: 5, delivered: 4, opened: 3, opt_outs: 1, bento_configured: true, partial: false }],
     ]))
@@ -123,7 +136,6 @@ describe('buildAdminSecurityUpdatesTracking concurrency and PG client reuse', ()
     const response = await pending
 
     expect(closeClient).toHaveBeenCalledTimes(1)
-    expect(closeClient).toHaveBeenCalledWith(ctx, mockPgClient)
     expect(response.opt_in).toEqual({
       users_opted_in: 12,
       orgs_opted_in: 4,
@@ -161,12 +173,10 @@ describe('buildAdminSecurityUpdatesTracking concurrency and PG client reuse', ()
     })
   })
 
-  it('waits for both DB queries to settle before closing the PG client when one rejects', async () => {
+  it('closes the PG client without starting the second query when the first DB query rejects', async () => {
     const appsDeferred = deferred<Map<string, Map<string, string>>>()
-    const optInDeferred = deferred<{ users_opted_in: number, orgs_opted_in: number, apps_in_opted_in_orgs: number }>()
 
     loadAllAppsReportedPackages.mockReturnValue(appsDeferred.promise)
-    getSecurityUpdatesOptInSummaryRun.mockReturnValue(optInDeferred.promise)
     loadSecurityAdvisoryBentoEmailStatsBatch.mockResolvedValue(new Map())
 
     const ctx = {} as never
@@ -174,16 +184,23 @@ describe('buildAdminSecurityUpdatesTracking concurrency and PG client reuse', ()
 
     await vi.waitFor(() => {
       expect(loadAllAppsReportedPackages).toHaveBeenCalledTimes(1)
-      expect(getSecurityUpdatesOptInSummaryRun).toHaveBeenCalledTimes(1)
     })
 
     appsDeferred.reject(new Error('apps query failed'))
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(closeClient).not.toHaveBeenCalled()
 
-    optInDeferred.resolve({ users_opted_in: 1, orgs_opted_in: 1, apps_in_opted_in_orgs: 1 })
     await expect(pending).rejects.toThrow('apps query failed')
+    expect(getSecurityUpdatesOptInSummaryRun).not.toHaveBeenCalled()
+    expect(closeClient).toHaveBeenCalledTimes(1)
+    expect(closeClient).toHaveBeenCalledWith(ctx, mockPgClient)
+  })
+
+  it('closes the PG client when the second DB query rejects', async () => {
+    loadAllAppsReportedPackages.mockResolvedValue(new Map())
+    getSecurityUpdatesOptInSummaryRun.mockRejectedValue(new Error('opt-in query failed'))
+    loadSecurityAdvisoryBentoEmailStatsBatch.mockResolvedValue(new Map())
+
+    const ctx = {} as never
+    await expect(buildAdminSecurityUpdatesTracking(ctx)).rejects.toThrow('opt-in query failed')
     expect(closeClient).toHaveBeenCalledTimes(1)
     expect(closeClient).toHaveBeenCalledWith(ctx, mockPgClient)
   })
