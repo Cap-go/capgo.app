@@ -25,7 +25,7 @@ ENV BRANCH=selfhost \
     PLUGIN_REGION_TARGETS='[{"name":"selfhost","envName":"selfhost","url":"https://capgo.invalid/ok"}]'
 RUN bun run build \
   && rm -f dist/_headers dist/_redirects \
-  && bun selfhost/capgo-proxy/precompress-assets.ts dist/assets
+  && bun selfhost/capgo-proxy/precompress-assets.ts
 
 FROM caddy:2.11.9-alpine
 

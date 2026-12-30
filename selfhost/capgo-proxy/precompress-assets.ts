@@ -2,8 +2,9 @@
 // Runs in the Dockerfile builder stage so Caddy serves static .zst and .gz sidecars directly via
 // `file_server { precompressed zstd gzip }` without re-compressing immutable /assets/* on every request.
 //
-// Usage: bun selfhost/capgo-proxy/precompress-assets.ts <assets-dir>
+// Usage: bun selfhost/capgo-proxy/precompress-assets.ts
 
+import type { Dirent } from 'node:fs'
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -52,6 +53,48 @@ function writeSidecarIfSmaller(filePath: string, suffix: '.gz' | '.zst', rawLeng
   return false
 }
 
+function compressAssetFile(fullPath: string, minBytes: number, summary: PrecompressSummary): void {
+  const size = statSync(fullPath).size
+  if (size < minBytes)
+    return
+
+  const raw = readFileSync(fullPath)
+  summary.eligible += 1
+  summary.rawBytes += raw.byteLength
+
+  const gz = zlib.gzipSync(raw, { level: GZIP_LEVEL })
+  if (writeSidecarIfSmaller(fullPath, '.gz', raw.byteLength, gz)) {
+    summary.gzWritten += 1
+    summary.gzBytes += gz.byteLength
+  }
+
+  const zst = zlib.zstdCompressSync(raw, {
+    params: {
+      [zlib.constants.ZSTD_c_compressionLevel]: ZSTD_LEVEL,
+    },
+  })
+  if (writeSidecarIfSmaller(fullPath, '.zst', raw.byteLength, zst)) {
+    summary.zstWritten += 1
+    summary.zstBytes += zst.byteLength
+  }
+}
+
+function processDirEntry(currentDir: string, entry: Dirent, minBytes: number, stack: string[], summary: PrecompressSummary): void {
+  if (entry.isSymbolicLink())
+    return
+  const fullPath = path.join(currentDir, entry.name)
+  if (entry.isDirectory()) {
+    stack.push(fullPath)
+    return
+  }
+  if (!entry.isFile())
+    return
+
+  summary.scanned += 1
+  if (isCompressibleAsset(entry.name))
+    compressAssetFile(fullPath, minBytes, summary)
+}
+
 export function precompressAssetsDir(rootDir: string, options: { minBytes?: number } = {}): PrecompressSummary {
   const minBytes = options.minBytes ?? MIN_COMPRESS_BYTES
   const rootStat = statSync(rootDir, { throwIfNoEntry: false })
@@ -71,45 +114,8 @@ export function precompressAssetsDir(rootDir: string, options: { minBytes?: numb
   const stack = [rootDir]
   while (stack.length > 0) {
     const currentDir = stack.pop()!
-    for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
-      if (entry.isSymbolicLink())
-        continue
-      const fullPath = path.join(currentDir, entry.name)
-      if (entry.isDirectory()) {
-        stack.push(fullPath)
-        continue
-      }
-      if (!entry.isFile())
-        continue
-
-      summary.scanned += 1
-      if (!isCompressibleAsset(entry.name))
-        continue
-
-      const size = statSync(fullPath).size
-      if (size < minBytes)
-        continue
-
-      const raw = readFileSync(fullPath)
-      summary.eligible += 1
-      summary.rawBytes += raw.byteLength
-
-      const gz = zlib.gzipSync(raw, { level: GZIP_LEVEL })
-      if (writeSidecarIfSmaller(fullPath, '.gz', raw.byteLength, gz)) {
-        summary.gzWritten += 1
-        summary.gzBytes += gz.byteLength
-      }
-
-      const zst = zlib.zstdCompressSync(raw, {
-        params: {
-          [zlib.constants.ZSTD_c_compressionLevel]: ZSTD_LEVEL,
-        },
-      })
-      if (writeSidecarIfSmaller(fullPath, '.zst', raw.byteLength, zst)) {
-        summary.zstWritten += 1
-        summary.zstBytes += zst.byteLength
-      }
-    }
+    for (const entry of readdirSync(currentDir, { withFileTypes: true }))
+      processDirEntry(currentDir, entry, minBytes, stack, summary)
   }
 
   return summary
@@ -120,11 +126,7 @@ const isDirectExecution = process.argv[1]
   : false
 
 if (isDirectExecution) {
-  const targetDir = process.argv[2]
-  if (!targetDir) {
-    console.error('usage: bun selfhost/capgo-proxy/precompress-assets.ts <assets-dir>')
-    process.exit(2)
-  }
+  const targetDir = path.resolve(process.cwd(), 'dist', 'assets')
   const summary = precompressAssetsDir(targetDir)
   console.log(
     `precompressed ${summary.eligible}/${summary.scanned} assets in ${targetDir}: `
