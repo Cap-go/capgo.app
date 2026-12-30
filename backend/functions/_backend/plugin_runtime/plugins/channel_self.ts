@@ -9,7 +9,6 @@ import type { Database } from '../utils/supabase.types.ts'
 import { parse } from '@std/semver'
 import { Hono } from 'hono/tiny'
 import { defaultAppStatusMiss, getAppStatus, setAppStatus } from '../utils/appStatus.ts'
-import type { ChannelSelfIPRateLimitStatus, ChannelSelfRateLimitStatus } from '../utils/channelSelfRateLimit.ts'
 import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSelfIPRequest, recordChannelSelfRequest } from '../utils/channelSelfRateLimit.ts'
 import { deleteChannelSelfOverride, getChannelSelfOverride, isChannelSelfStoreEnabled, setChannelSelfOverride } from '../utils/channelSelfStore.ts'
 import { parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
@@ -48,21 +47,9 @@ async function assertChannelSelfIPRateLimit(c: Context, appId: string) {
   }
 }
 
-async function recordChannelSelfIPRateLimitSafely(
-  c: Context,
-  appId: string,
-  ipRateLimitStatus?: ChannelSelfIPRateLimitStatus,
-) {
+async function recordChannelSelfIPRateLimitSafely(c: Context, appId: string) {
   try {
-    if (ipRateLimitStatus && (ipRateLimitStatus.ip !== undefined || ipRateLimitStatus.prefetchedIpCounter !== undefined)) {
-      await recordChannelSelfIPRequest(c, appId, {
-        ip: ipRateLimitStatus.ip,
-        existing: ipRateLimitStatus.prefetchedIpCounter,
-      })
-    }
-    else {
-      await recordChannelSelfIPRequest(c, appId)
-    }
+    await recordChannelSelfIPRequest(c, appId)
   }
   catch (error) {
     cloudlog({
@@ -80,17 +67,13 @@ async function recordChannelSelfRequestSafely(
   deviceId: string,
   operation: 'set' | 'get' | 'delete' | 'list',
   channel?: string,
-  prefetchedOpCounter?: ChannelSelfRateLimitStatus['prefetchedOpCounter'],
 ) {
   // Intentionally awaited: in Cloudflare Workers local testing we disable
   // background tasks (`CAPGO_PREVENT_BACKGROUND_FUNCTIONS=true`) and
   // `waitUntil` is not guaranteed in all runtimes. Awaiting ensures the
   // Cache-based limiter is updated before a rapid follow-up request.
   try {
-    if (prefetchedOpCounter !== undefined)
-      await recordChannelSelfRequest(c, appId, deviceId, operation, channel, prefetchedOpCounter)
-    else
-      await recordChannelSelfRequest(c, appId, deviceId, operation, channel)
+    await recordChannelSelfRequest(c, appId, deviceId, operation, channel)
   }
   catch (error) {
     cloudlog({
@@ -885,8 +868,8 @@ async function runChannelSelfDeviceOperation(
 
   const record = async () => {
     await Promise.all([
-      recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel, rateLimitStatus.prefetchedOpCounter),
-      recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id, ipRateLimitStatus),
+      recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel),
+      recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id),
     ])
   }
 
@@ -1020,12 +1003,12 @@ app.get('/', async (c) => {
     // Record the request for rate limiting (all requests to prevent abuse, if device_id is provided)
     if (bodyRaw.device_id) {
       await Promise.all([
-        recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyRaw.device_id, 'list', undefined, rateLimitStatus?.prefetchedOpCounter),
-        recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id, ipRateLimitStatus),
+        recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyRaw.device_id, 'list'),
+        recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id),
       ])
     }
     else {
-      await recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id, ipRateLimitStatus)
+      await recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id)
     }
   }
 

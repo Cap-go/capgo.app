@@ -40,12 +40,10 @@ type OperationRateLimitCache = RateLimitCounter | RateLimitEntry
 export interface ChannelSelfRateLimitStatus {
   limited: boolean
   resetAt?: number
-  prefetchedOpCounter?: OperationRateLimitCache | null
 }
 
 export interface ChannelSelfIPRateLimitStatus extends ChannelSelfRateLimitStatus {
   ip?: string
-  prefetchedIpCounter?: RateLimitCounter | null
 }
 
 function buildOperationRateRequest(helper: CacheHelper, appId: string, deviceId: string, operation: ChannelSelfOperation) {
@@ -121,7 +119,6 @@ export async function isChannelSelfRateLimited(
       ])
     : [await helper.matchJson<OperationRateLimitCache>(opRateRequest), null]
 
-  let prefetchedOpCounter: OperationRateLimitCache | null = cached
   if (cached) {
     const now = Date.now()
     const isCounter = 'count' in cached
@@ -129,11 +126,10 @@ export async function isChannelSelfRateLimited(
     const count = isCounter ? cached.count : 1
     if (typeof resetAt === 'number' && resetAt > now) {
       if (count >= OP_RATE_LIMIT_PER_SECOND)
-        return { limited: true, resetAt, prefetchedOpCounter }
+        return { limited: true, resetAt }
       if (!isCounter) {
         const ttlSeconds = getRateLimitWindowSeconds(resetAt, now)
         const migratedEntry: RateLimitCounter = { count, resetAt }
-        prefetchedOpCounter = migratedEntry
         try {
           await helper.putJson(opRateRequest, migratedEntry, ttlSeconds)
         }
@@ -157,11 +153,10 @@ export async function isChannelSelfRateLimited(
     return {
       limited: true,
       resetAt: cachedSet.timestamp + SAME_SET_RATE_TTL_SECONDS * 1000,
-      prefetchedOpCounter,
     }
   }
 
-  return { limited: false, prefetchedOpCounter }
+  return { limited: false }
 }
 
 /**
@@ -186,12 +181,12 @@ export async function isChannelSelfIPRateLimited(
   const ipRateRequest = buildIpRateRequest(helper, appId, ip)
   const cached = await helper.matchJson<RateLimitCounter>(ipRateRequest)
   if (!cached) {
-    return { limited: false, ip, prefetchedIpCounter: null }
+    return { limited: false, ip }
   }
 
   const limit = getChannelSelfIpRateLimit(c)
   const limited = cached.count >= limit
-  return { limited, resetAt: cached.resetAt, ip, prefetchedIpCounter: cached }
+  return { limited, resetAt: cached.resetAt, ip }
 }
 
 /**
@@ -227,7 +222,6 @@ export async function recordChannelSelfRequest(
   deviceId: string,
   operation: ChannelSelfOperation,
   channel?: string,
-  prefetchedOpCounter?: OperationRateLimitCache | null,
 ): Promise<void> {
   const timestamp = Date.now()
   const entry: RateLimitEntry = { timestamp }
@@ -235,9 +229,7 @@ export async function recordChannelSelfRequest(
   // Record operation-level rate limit (allows up to 10 operations per second)
   const helper = new CacheHelper(c)
   const opRateRequest = buildOperationRateRequest(helper, appId, deviceId, operation)
-  const existing = prefetchedOpCounter !== undefined
-    ? prefetchedOpCounter
-    : await helper.matchJson<OperationRateLimitCache>(opRateRequest)
+  const existing = await helper.matchJson<OperationRateLimitCache>(opRateRequest)
   const now = Date.now()
   let resetAt = now + OP_RATE_TTL_SECONDS * 1000
   let count = 1
@@ -279,17 +271,14 @@ export async function recordChannelSelfRequest(
 export async function recordChannelSelfIPRequest(
   c: Context,
   appId: string,
-  prefetched?: { ip?: string, existing?: RateLimitCounter | null },
 ): Promise<void> {
-  const ip = prefetched?.ip ?? getClientIP(c)
+  const ip = getClientIP(c)
   if (ip === 'unknown')
     return
 
   const helper = new CacheHelper(c)
   const ipRateRequest = buildIpRateRequest(helper, appId, ip)
-  const existing = prefetched && prefetched.existing !== undefined
-    ? prefetched.existing
-    : await helper.matchJson<RateLimitCounter>(ipRateRequest)
+  const existing = await helper.matchJson<RateLimitCounter>(ipRateRequest)
   const now = Date.now()
   const inWindow = typeof existing?.resetAt === 'number' && existing.resetAt > now
   const resetAt = inWindow ? (existing.resetAt as number) : now + IP_RATE_TTL_SECONDS * 1000

@@ -195,14 +195,21 @@ function makeRequest(method: 'POST' | 'PUT' | 'DELETE' | 'GET', bodyOverrides: R
   })
 }
 
+const allBackgroundPromises: Promise<unknown>[] = []
+
 async function runChannelSelf(request: Request, env: Record<string, unknown>) {
-  const backgroundPromises: Promise<unknown>[] = []
-  ;(globalThis as any).EdgeRuntime = { waitUntil: (promise: Promise<unknown>) => backgroundPromises.push(promise) }
-  const response = await channelSelfApp.fetch(request, env as any, { waitUntil: (p: Promise<unknown>) => backgroundPromises.push(p) } as any)
+  const pushBackground = (promise: Promise<unknown>) => {
+    allBackgroundPromises.push(promise)
+  }
+  ;(globalThis as any).EdgeRuntime = { waitUntil: pushBackground }
+  const response = await channelSelfApp.fetch(request, env as any, { waitUntil: pushBackground } as any)
   return {
     response,
     async flushBackground() {
-      await Promise.all(backgroundPromises)
+      while (allBackgroundPromises.length > 0) {
+        const batch = allBackgroundPromises.splice(0, allBackgroundPromises.length)
+        await Promise.all(batch)
+      }
     },
   }
 }
@@ -210,6 +217,7 @@ async function runChannelSelf(request: Request, env: Record<string, unknown>) {
 describe('/channel_self fast path & rate-limit parallelization', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    allBackgroundPromises.length = 0
     resetPluginStateMemory()
     pgMocks.getAppOwnerPostgres.mockReset()
     pgMocks.queryAppOwnerPostgres.mockReset()
@@ -224,7 +232,7 @@ describe('/channel_self fast path & rate-limit parallelization', () => {
     vi.unstubAllEnvs()
   })
 
-  it.each(['POST', 'PUT', 'DELETE', 'GET'] as const)('%s skips getAppStatus on KV hits, parallelizes critical reads, and avoids redundant waitUntil matchJson reads', async (method) => {
+  it.each(['POST', 'PUT', 'DELETE', 'GET'] as const)('%s skips getAppStatus on KV hits, parallelizes critical reads, and re-reads counters in waitUntil before parallel writes', async (method) => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     vi.stubEnv('PLUGIN_STATE_KV_STRICT', 'true')
     const cache = makeCacheMock({ delayMs: 5 })
@@ -252,14 +260,12 @@ describe('/channel_self fast path & rate-limit parallelization', () => {
     expect(pgMocks.getPgClient).not.toHaveBeenCalled()
 
     // Critical path must never read /.app-status-v3 and must issue rate-limit + KV reads concurrently.
-    const criticalMatches = [...cache.matchUrls]
-    expect(criticalMatches.some(url => url.includes('/.app-status-v3'))).toBe(false)
+    expect(cache.matchUrls.some(url => url.includes('/.app-status-v3'))).toBe(false)
     expect(cache.maxConcurrentMatches).toBeGreaterThanOrEqual(method === 'POST' ? 4 : 3)
 
-    // Flush waitUntil: recording must reuse prefetched counters (0 extra matchJson reads) and parallelize writes.
-    const matchesBeforeBg = cache.matchUrls.length
+    // Flush waitUntil: recording re-reads live op + IP counters at record time and writes in parallel.
     await flushBackground()
-    expect(cache.matchUrls.length).toBe(matchesBeforeBg)
+    expect(cache.matchUrls.filter(url => url.includes('/.channel-self-'))).toHaveLength(method === 'POST' ? 5 : 4)
     expect(cache.putUrls.length).toBe(method === 'POST' ? 3 : 2)
     expect(cache.maxConcurrentPuts).toBeGreaterThanOrEqual(method === 'POST' ? 3 : 2)
   })
@@ -399,7 +405,86 @@ describe('/channel_self fast path & rate-limit parallelization', () => {
     await cancelled.flushBackground()
   })
 
-  it('keeps standalone recordChannelSelfRequest and recordChannelSelfIPRequest working without prefetched state', async () => {
+  it('does not clobber op or IP rate-limit counters when an earlier overlapping request finishes last', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('PLUGIN_STATE_KV_STRICT', 'true')
+    const cache = makeCacheMock()
+    const appKey = await pluginStateAppKey(APP_ID)
+    const appDoc = makeAppDoc()
+    const env = {
+      PLUGIN_STATE_KV: 'on',
+      PLUGIN_STATE_KV_STRICT: 'true',
+      PLUGIN_STATE: { get: async (k: string) => k === appKey ? appDoc : null },
+    }
+
+    const deviceId = '11111111-1111-4111-8111-000000000999'
+    const ip = '198.51.100.99'
+
+    let signalRequestAInHandler!: () => void
+    let releaseRequestA!: () => void
+    const requestAInHandler = new Promise<void>((resolve) => { signalRequestAInHandler = resolve })
+    const requestAGate = new Promise<void>((resolve) => { releaseRequestA = resolve })
+
+    const actualPg = await vi.importActual<typeof import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')>('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
+    let ownerCalls = 0
+    pgMocks.getAppOwnerPostgres.mockImplementation(async (...args: Parameters<typeof actualPg.getAppOwnerPostgres>) => {
+      ownerCalls++
+      if (ownerCalls === 1) {
+        signalRequestAInHandler()
+        await requestAGate
+      }
+      return actualPg.getAppOwnerPostgres(...args)
+    })
+
+    async function readCounter(pathFragment: string): Promise<{ count: number, resetAt?: number } | null> {
+      for (const [url, res] of cache.entries.entries()) {
+        if (url.includes(pathFragment))
+          return await res.clone().json() as { count: number, resetAt?: number }
+      }
+      return null
+    }
+
+    // Request A starts when both op and IP counters are at 0, then pauses mid-handler.
+    const requestAPromise = runChannelSelf(makeRequest('PUT', { device_id: deviceId }, ip), env)
+    await requestAInHandler
+
+    // Requests B..F run to completion and flush their rate-limit writes while A is still in flight.
+    for (let i = 0; i < 5; i++) {
+      const res = await runChannelSelf(makeRequest('PUT', { device_id: deviceId }, ip), env)
+      expect(res.response.status, `overlapping PUT #${i + 2}`).toBe(200)
+      await res.flushBackground()
+    }
+
+    expect((await readCounter('/.channel-self-op-rate'))?.count).toBe(5)
+    expect((await readCounter('/.channel-self-ip-rate'))?.count).toBe(5)
+
+    // Request A finishes and records: it must re-read live counters (5 -> 6), NOT overwrite them back to 1.
+    releaseRequestA()
+    const requestA = await requestAPromise
+    expect(requestA.response.status).toBe(200)
+    await requestA.flushBackground()
+
+    expect((await readCounter('/.channel-self-op-rate'))?.count).toBe(6)
+    expect((await readCounter('/.channel-self-ip-rate'))?.count).toBe(6)
+
+    // Verify the live IP limiter sees count 6 (limit 6 blocks the 7th request).
+    vi.stubEnv('RATE_LIMIT_CHANNEL_SELF_IP', '6')
+    const ipBlocked = await runChannelSelf(makeRequest('PUT', { device_id: deviceId }, ip), env)
+    expect(ipBlocked.response.status).toBe(429)
+
+    // Raise IP limit and verify the per-op limiter (10/s) also preserved all 6 counts (4 more succeed, 11th blocks).
+    vi.stubEnv('RATE_LIMIT_CHANNEL_SELF_IP', '100')
+    for (let i = 0; i < 4; i++) {
+      const res = await runChannelSelf(makeRequest('PUT', { device_id: deviceId }, ip), env)
+      expect(res.response.status, `follow-up PUT #${i + 7}`).toBe(200)
+      await res.flushBackground()
+    }
+    const opBlocked = await runChannelSelf(makeRequest('PUT', { device_id: deviceId }, ip), env)
+    expect(opBlocked.response.status).toBe(429)
+  })
+
+  it('keeps standalone recordChannelSelfRequest and recordChannelSelfIPRequest working', async () => {
+    vi.stubEnv('RATE_LIMIT_CHANNEL_SELF_IP', '1')
     const cache = makeCacheMock()
     const app = new Hono()
     app.get('/', async (c) => {
@@ -413,7 +498,7 @@ describe('/channel_self fast path & rate-limit parallelization', () => {
       expect(ipBefore.limited).toBe(false)
       await recordChannelSelfIPRequest(c, APP_ID)
       const ipAfter = await checkChannelSelfIPRateLimit(c, APP_ID, 'ip limited')
-      expect(ipAfter.prefetchedIpCounter?.count).toBe(1)
+      expect(ipAfter.limited).toBe(true)
       return c.json({ ok: true })
     })
 
