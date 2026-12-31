@@ -64,22 +64,31 @@ function normalizeGhsaId(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed.toUpperCase() : null
 }
 
-function eventMatchesAdvisory(row: BentoExportEventRow, ghsaId: string): boolean {
+function incrementMatchingBuckets(
+  row: BentoExportEventRow,
+  field: EmailCountField,
+  buckets: Map<string, MutableEmailBucket>,
+): void {
   const details = row.attributes?.data?.details
   if (!details || typeof details !== 'object')
-    return false
+    return
   const record = details as Record<string, unknown>
   const fromDetails = normalizeGhsaId(record.ghsa_id ?? record.ghsaId ?? record.advisory_id)
-  if (fromDetails === ghsaId)
-    return true
+  if (fromDetails !== null) {
+    const bucket = buckets.get(fromDetails)
+    if (bucket)
+      bucket[field]++
+  }
   const fromNested = record.advisory
   if (fromNested && typeof fromNested === 'object') {
     const nested = fromNested as Record<string, unknown>
     const nestedId = normalizeGhsaId(nested.ghsa_id ?? nested.id)
-    if (nestedId === ghsaId)
-      return true
+    if (nestedId !== null && nestedId !== fromDetails) {
+      const bucket = buckets.get(nestedId)
+      if (bucket)
+        bucket[field]++
+    }
   }
-  return false
 }
 
 function emptyEmailStats(bentoConfigured: boolean): SecurityAdvisoryBentoEmailStats {
@@ -150,7 +159,6 @@ async function scanEventTypeForAdvisories(
   c: Context,
   eventType: string,
   field: EmailCountField,
-  ghsaIds: readonly string[],
   buckets: Map<string, MutableEmailBucket>,
 ) {
   let cursor: string | undefined
@@ -166,12 +174,8 @@ async function scanEventTypeForAdvisories(
     }
 
     const rows = payload.data ?? []
-    for (const row of rows) {
-      for (const ghsaId of ghsaIds) {
-        if (eventMatchesAdvisory(row, ghsaId))
-          buckets.get(ghsaId)![field]++
-      }
-    }
+    for (let i = 0; i < rows.length; i++)
+      incrementMatchingBuckets(rows[i]!, field, buckets)
 
     const truncated = payload.meta?.truncated === true
     const nextCursor = payload.meta?.next_cursor ?? null
@@ -183,12 +187,12 @@ async function scanEventTypeForAdvisories(
   }
 
   if (typePartial) {
-    for (const ghsaId of ghsaIds)
-      buckets.get(ghsaId)!.partial = true
+    for (const bucket of buckets.values())
+      bucket.partial = true
   }
 }
 
-/** One Bento export pass per event type, split counts per advisory (site concurrency safe). */
+/** One sequential Bento export pass per event type (site concurrency safe), splitting counts per advisory in O(1). */
 export async function loadSecurityAdvisoryBentoEmailStatsBatch(
   c: Context,
   ghsaIds: readonly string[],
@@ -216,18 +220,20 @@ export async function loadSecurityAdvisoryBentoEmailStatsBatch(
   for (const id of normalizedIds)
     buckets.set(id, newEmailBucket())
 
-  try {
-    for (const { field, eventType } of EVENT_TYPE_FIELDS)
-      await scanEventTypeForAdvisories(c, eventType, field, normalizedIds, buckets)
-  }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'loadSecurityAdvisoryBentoEmailStatsBatch failed',
-      error: serializeError(error),
-    })
-    for (const id of normalizedIds)
-      buckets.get(id)!.partial = true
+  for (const { field, eventType } of EVENT_TYPE_FIELDS) {
+    try {
+      await scanEventTypeForAdvisories(c, eventType, field, buckets)
+    }
+    catch (error) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'loadSecurityAdvisoryBentoEmailStatsBatch failed',
+        eventType,
+        error: serializeError(error),
+      })
+      for (const bucket of buckets.values())
+        bucket.partial = true
+    }
   }
 
   for (const id of normalizedIds) {
