@@ -211,8 +211,17 @@ function probeLiveStream() {
     return
   const ws = socket
   const jobId = streamJobId
-  if (!ws || !jobId)
+  if (!jobId)
     return
+  // After the retry budget is spent, socket stays null. A later online or
+  // foreground event should start a fresh bounded reconnect, not stay frozen.
+  if (!ws) {
+    if (!connectingStream && !reconnectTimer && reconnects >= MAX_RECONNECTS) {
+      reconnects = 0
+      void connectStream(jobId)
+    }
+    return
+  }
   if (ws.readyState === WebSocket.OPEN) {
     sendKeepalive?.()
     return
@@ -259,7 +268,10 @@ function scheduleReconnect(jobId: string) {
   if (stopped || outcome.value || reconnects >= MAX_RECONNECTS)
     return
   reconnects += 1
-  reconnectTimer = setTimeout(() => void connectStream(jobId), HEARTBEAT_MS * reconnects)
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined
+    void connectStream(jobId)
+  }, HEARTBEAT_MS * reconnects)
 }
 
 // Read-only follower of the builder log stream (same protocol as the CLI). It
