@@ -88,6 +88,8 @@ Mint `identityProof` from your backend with `POST /notifications/recipients/proo
 
 The plugin keeps up to 512 queued events and replays up to 50 per pass. Events tracked with an app ID before configuration wait for `configure()` or `register()` to select the server. On upgrade, select the original server first. Legacy storage has no server identifier, so the first selected origin for each app keeps those records. If the origin marker cannot be read, new events stay in memory until the same app and server are configured or registered again with readable storage.
 
+If a queue read throws, the plugin keeps up to 512 new IDs in memory for that queue. A later successful read merges them as space becomes available, preserving stored retry counts. Early events stay assigned to the first selected server during recovery. Restarting before recovery can lose buffered events and unsaved assignments.
+
 For early delivery events, pass the recipient and device keys from the notification along with its event proof. The plugin fills missing keys from a compatible cached registration on the selected server. Without any identity fields it cannot distinguish accounts from the proof alone.
 
 Delivery stops after **five failed attempts per event**, including transport failures. The previous limit was twelve. The plugin preserves the attempt count on upgrade and retires entries already at five or more without sending them again. HTTP 4xx responses retire the event immediately.
@@ -98,10 +100,12 @@ Automatic retries normally wait 30 seconds for a later trigger. There is no back
 
 Pass `serverUrl` explicitly when switching servers. If omitted on `register()`, a previously selected app keeps its server and a new app inherits the currently configured server. Switching alone leaves the old server registration active.
 
+On one app and server, the registry uses the latest write for the installation across accounts. Switching accounts waits for earlier registration requests from other accounts and for sign-out to finish. Refreshes for the same account can still overlap. A stalled request can delay the switch. Another app or server can register independently.
+
 Before leaving a server where you no longer want pushes, use the current plugin while online and with storage available.
 
 1. Select the exact app and server with `await CapgoNotifications.configure({ appId, serverUrl })`. Pause new registration calls for that account.
-2. Run `await CapgoNotifications.unregister()` on that server. Leave `dropToken` off when another registration needs the shared native token. Sign-out waits for outstanding registration requests for that app, origin and account. A stalled request can delay it.
+2. Run `await CapgoNotifications.unregister()` on that server. Leave `dropToken` off when another registration needs the shared native token. Sign-out waits for dispatched registration requests for that app and origin. An explicit token removal still runs after reconfiguration or repeated sign-out unless a new registration has started.
 3. Verify that the server accepted `POST /notifications/register` with `active: false` and `consent: false` for the intended account and installation. A resolved call alone cannot confirm deactivation if cached credentials were missing. If the request failed or was skipped, stay on this version, restore that account's registration on the same origin with a valid identity proof, then repeat and verify sign-out. Local credentials are cleared even on failure.
 
 **Before downgrading**, repeat this procedure for every active alternate origin on each affected device. Return to the original server and configure it explicitly before installing the older version. Older versions only read the original app keys. They cannot manage alternate registrations or replay their queues. Do not copy credentials between origins or downgrade with unverified alternate registrations.

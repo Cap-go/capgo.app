@@ -89,6 +89,14 @@ interface ProvisionalQueue {
   resolved?: NotificationTarget
 }
 
+type EventIdentity = Pick<StoredNotificationRegistration, 'externalId' | 'recipientKey' | 'deviceKey'>
+
+interface UnreadQueue {
+  events: Map<string, QueuedNotificationEvent>
+  claim?: { origin: string, registration?: EventIdentity }
+  replacements?: Map<string, QueuedNotificationEvent | null>
+}
+
 interface ReplayOptions {
   startup?: boolean
   probe?: 'before' | 'after'
@@ -125,13 +133,16 @@ interface RuntimeState {
   savedRegistrationVersion: number
   registrationSyncPending: boolean
   pendingRegistrations: Map<BadgeReports, number>
-  registrationWrites: Map<Promise<unknown>, string>
+  tokenClaims: number
+  registrationWrites: Map<Promise<unknown>, { scoped: string, externalId: string }>
   deactivations: Map<string, Promise<void>>
   unsavedRegistrations: Map<string, StoredNotificationRegistration | null>
   recipientVersion: number
   targets: Map<string, NotificationTarget>
   legacyOrigins: Map<string, string>
   provisionalQueues: Map<string, ProvisionalQueue>
+  pendingBackups: Map<string, Set<string>>
+  unreadQueues: Map<string, UnreadQueue>
   unsavedQueues: Map<string, QueuedNotificationEvent[]>
   externalId?: string
   identityProof?: string
@@ -169,6 +180,7 @@ const state: RuntimeState = {
   savedRegistrationVersion: 0,
   registrationSyncPending: false,
   pendingRegistrations: new Map(),
+  tokenClaims: 0,
   registrationWrites: new Map(),
   deactivations: new Map(),
   unsavedRegistrations: new Map(),
@@ -184,6 +196,8 @@ const state: RuntimeState = {
   targets: new Map(),
   legacyOrigins: new Map(),
   provisionalQueues: new Map(),
+  pendingBackups: new Map(),
+  unreadQueues: new Map(),
   unsavedQueues: new Map(),
   updateNotificationChecks: new Map(),
   handledUpdateNotifications: new Set(),
@@ -282,7 +296,7 @@ function rememberRegistration(registration: StoredNotificationRegistration) {
   state.lastRegistration = registration
 }
 
-function mismatchedDeviceOrRecipient(event: CapgoNotificationEvent, registration: StoredNotificationRegistration) {
+function mismatchedDeviceOrRecipient(event: CapgoNotificationEvent, registration: EventIdentity) {
   return (event.recipientKey && event.recipientKey !== registration.recipientKey)
     || (event.deviceKey && event.deviceKey !== registration.deviceKey)
 }
@@ -492,23 +506,69 @@ function hydrateStoredBadgeState(target: NotificationTarget) {
   state.badgeRevision = storedBadge.badgeRevision
 }
 
-function readQueuedEvents(appId: string): QueuedNotificationEvent[] {
-  const provisional = state.provisionalQueues.get(appId)
+function unreadQueue(key: string) {
+  let queue = state.unreadQueues.get(key)
+  if (!queue) {
+    queue = { events: new Map() }
+    state.unreadQueues.set(key, queue)
+  }
+  return queue
+}
+
+function queueIdentity(event: Pick<QueuedNotificationEvent, 'eventId' | 'pendingOrigin' | 'needsDeviceId'>) {
+  return JSON.stringify([event.pendingOrigin, Boolean(event.needsDeviceId), event.eventId])
+}
+
+// New IDs wait for the saved retry budget to become readable. Never evict
+// saved IDs to make room for the buffered ones. Admit them as replay drains.
+function recoverUnreadQueue(key: string, saved: QueuedNotificationEvent[], unread: UnreadQueue) {
+  state.unreadQueues.delete(key)
+  if (unread.claim)
+    assignPendingOrigin([...saved, ...unread.events.values()], unread.claim.origin, unread.claim.registration)
+  const events = new Map<string, QueuedNotificationEvent>()
+  for (const event of saved) {
+    const id = queueIdentity(event)
+    const replacement = unread.replacements?.get(id)
+    if (replacement !== null)
+      events.set(id, replacement ?? event)
+  }
+  for (const event of unread.events.values()) {
+    const id = queueIdentity(event)
+    if (events.has(id))
+      continue
+    if (events.size < MAX_EVENT_QUEUE_SIZE)
+      events.set(id, event)
+    else
+      unreadQueue(key).events.set(id, event)
+  }
+  const merged = [...events.values()]
+  writeQueuedEvents(key, merged)
+  return merged
+}
+
+function readQueuedEvents(key: string): QueuedNotificationEvent[] | undefined {
+  const provisional = state.provisionalQueues.get(key)
   if (provisional)
     return provisional.events.slice()
-  const unsaved = state.unsavedQueues.get(appId)
-  if (unsaved) {
-    writeQueuedEvents(appId, unsaved)
-    return unsaved.slice()
-  }
-  return readStoredEvents(appId) ?? []
+  const unsaved = state.unsavedQueues.get(key)
+  const events = unsaved?.slice() ?? readStoredEvents(key)
+  if (!events)
+    return undefined
+  const unread = state.unreadQueues.get(key)
+  if (unread)
+    return recoverUnreadQueue(key, events, unread)
+  if (unsaved)
+    writeQueuedEvents(key, events)
+  return events
 }
 
 function readStoredEvents(appId: string) {
-  const storage = getLocalStorage()
-  if (!storage)
-    return undefined
   try {
+    // Accessing the property itself can throw. Only a genuinely absent
+    // storage API should use the in-memory-only path.
+    const storage = globalThis.localStorage
+    if (!storage)
+      return []
     const parsed = JSON.parse(storage.getItem(eventQueueStorageKey(appId)) || '[]') as Partial<QueuedNotificationEvent>[]
     if (!Array.isArray(parsed))
       return []
@@ -791,6 +851,9 @@ async function hydrateNativeBadge(target: NotificationTarget) {
 }
 
 async function registerToken(options: CapgoNotificationRegisterOptions, token?: CapgoNotificationToken) {
+  // Configuring a server or restoring cached credentials does not claim
+  // the shared native token. Starting a new registration does.
+  state.tokenClaims++
   // A later attempt only supersedes these credentials once it succeeds.
   const version = state.registrationVersion
   const reports: BadgeReports = new Set()
@@ -830,22 +893,30 @@ function syncSavedRegistration() {
   return syncBadgeWithServer(true).catch(() => undefined)
 }
 
-function registrationKey(target: NotificationTarget, externalId: string) {
-  return JSON.stringify([target.scoped, externalId])
+// The registry selects the latest row per installation across accounts.
+// Only wait for dispatched writes and previously reserved logouts. Never
+// include a waiting registration, its badge sync, or another server.
+function priorWrites(scoped: string, concurrentAccount?: string) {
+  const pending: Promise<unknown>[] = []
+  for (const [write, owner] of state.registrationWrites) {
+    if (owner.scoped === scoped && owner.externalId !== concurrentAccount)
+      pending.push(write)
+  }
+  const logout = state.deactivations.get(scoped)
+  if (logout)
+    pending.push(logout)
+  return pending
 }
 
-// A logout orders only the registration POSTs for this server, app and
-// recipient. Never wait for native token acquisition, badge sync or replay.
 async function postRegistration(target: NotificationTarget, externalId: string, reports: BadgeReports, body: Record<string, unknown>) {
-  const key = registrationKey(target, externalId)
-  const logout = state.deactivations.get(key)
-  if (logout)
-    await logout.catch(() => undefined)
+  const pending = priorWrites(target.scoped, externalId)
+  if (pending.length)
+    await Promise.allSettled(pending)
   if (!state.pendingRegistrations.has(reports))
     throw new Error('Notification configuration changed during registration')
 
   const write = postJson(target.serverUrl, '/notifications/register', body)
-  state.registrationWrites.set(write, key)
+  state.registrationWrites.set(write, { scoped: target.scoped, externalId })
   try {
     return await write
   }
@@ -855,12 +926,9 @@ async function postRegistration(target: NotificationTarget, externalId: string, 
 }
 
 async function deactivate(target: NotificationTarget, externalId: string, identityProof: string, pushToken: string, previousPermission?: CapgoNotificationPermission) {
-  const key = registrationKey(target, externalId)
+  const { scoped } = target
   const { badge, badgeRevision } = state
-  const pending = Array.from(state.registrationWrites).filter(([, owner]) => owner === key).map(([write]) => write)
-  const previous = state.deactivations.get(key)
-  if (previous)
-    pending.push(previous)
+  const pending = priorWrites(scoped)
   const logout = Promise.allSettled(pending).then(async () => {
     await postJson(target.serverUrl, '/notifications/register', {
       appId: target.appId,
@@ -877,13 +945,13 @@ async function deactivate(target: NotificationTarget, externalId: string, identi
       consent: false,
     })
   })
-  state.deactivations.set(key, logout)
+  state.deactivations.set(scoped, logout)
   try {
     await logout
   }
   finally {
-    if (state.deactivations.get(key) === logout)
-      state.deactivations.delete(key)
+    if (state.deactivations.get(scoped) === logout)
+      state.deactivations.delete(scoped)
   }
 }
 
@@ -898,7 +966,7 @@ async function deactivateRegistrations(target: NotificationTarget, saved?: Store
   if (saved && saved.externalId !== externalId) {
     if (saved.identityProof)
       requests.push(deactivate(target, saved.externalId, saved.identityProof, saved.token || pushToken, saved.permission))
-    if (externalId && identityProof && Array.from(state.registrationWrites.values()).includes(registrationKey(target, externalId)))
+    if (externalId && identityProof && Array.from(state.registrationWrites.values()).some(owner => owner.scoped === target.scoped && owner.externalId === externalId))
       requests.push(deactivate(target, externalId, identityProof, pushToken))
   }
   else if (externalId) {
@@ -1078,9 +1146,11 @@ function recoverEventQueue(target: NotificationTarget, scoped: string, provision
     const key = `pending:${target.appId}`
     const pending = readQueuedEvents(key)
     const pendingOrigin = new URL(target.serverUrl).origin
-    for (const event of merged.splice(MAX_EVENT_QUEUE_SIZE))
-      pending.push({ ...event, pendingOrigin })
-    writeQueuedEvents(key, pending)
+    const excess = merged.splice(MAX_EVENT_QUEUE_SIZE).map(event => ({ ...event, pendingOrigin }))
+    if (pending)
+      writeQueuedEvents(key, [...pending, ...excess])
+    else
+      bufferEvents(key, excess)
   }
   writeQueuedEvents(storageId, merged)
   if (active) {
@@ -1093,33 +1163,48 @@ function recoverEventQueue(target: NotificationTarget, scoped: string, provision
   }
 }
 
-function claimPendingEvents(target: NotificationTarget) {
-  const key = `pending:${target.appId}`
-  const pending = readQueuedEvents(key)
-  if (!pending.length)
-    return
-
-  // Bind a partial delivery to the selected origin's cached account before
-  // a replacement registration can change the keys used by its proof.
-  const origin = new URL(target.serverUrl).origin
-  const cached = state.lastRegistration ?? readStoredRegistration(target)
+function assignPendingOrigin(pending: QueuedNotificationEvent[], origin: string, cached?: EventIdentity) {
   for (const event of pending) {
     event.pendingOrigin ||= origin
     if (event.pendingOrigin === origin && cached)
       fillEventIdentity(event, cached)
   }
+}
+
+function claimPendingEvents(target: NotificationTarget) {
+  const key = `pending:${target.appId}`
+  const pending = readQueuedEvents(key)
+  if (pending?.length === 0)
+    return
+
+  // Keep the first origin and compatible cached identity even if a different
+  // account or server is selected before the pending queue becomes readable.
+  const origin = new URL(target.serverUrl).origin
+  const cached = state.lastRegistration ?? readStoredRegistration(target)
+  if (!pending) {
+    unreadQueue(key).claim ??= {
+      origin,
+      registration: cached && { externalId: cached.externalId, recipientKey: cached.recipientKey, deviceKey: cached.deviceKey },
+    }
+    target.hasPending = true
+    return
+  }
+  assignPendingOrigin(pending, origin, cached)
   target.hasPending = pending.some(event => event.pendingOrigin === origin)
   if (target.hasPending)
     writeQueuedEvents(key, pending)
 }
 
-function bindPendingEvents(target: NotificationTarget) {
+function bindPendingEvents(target: NotificationTarget, queue: QueuedNotificationEvent[]) {
   const key = `pending:${target.appId}`
   const origin = new URL(target.serverUrl).origin
-  const events = new Map(readQueuedEvents(target.storageId).map(event => [event.eventId, event]))
+  const events = new Map(queue.map(event => [event.eventId, event]))
   const waiting: QueuedNotificationEvent[] = []
   const bound = new Set<string>()
-  for (const event of readQueuedEvents(key)) {
+  const pending = readQueuedEvents(key)
+  if (!pending)
+    return state.pendingBackups.get(target.scoped)
+  for (const event of pending) {
     if (event.pendingOrigin !== origin || !resolveEventIdentity(event, target)) {
       waiting.push(event)
       continue
@@ -1137,8 +1222,10 @@ function bindPendingEvents(target: NotificationTarget) {
       events.set(event.eventId, { ...event, pendingOrigin: undefined })
     bound.add(event.eventId)
   }
-  if (bound.size)
-    return saveReplayQueue(target, [...events.values()], bound, waiting)
+  if (bound.size) {
+    queue.splice(0, queue.length, ...events.values())
+    return saveReplayQueue(target, queue, bound, waiting)
+  }
 }
 
 function saveReplayQueue(target: NotificationTarget, events: QueuedNotificationEvent[], bound?: Set<string>, waiting?: QueuedNotificationEvent[]) {
@@ -1149,17 +1236,27 @@ function saveReplayQueue(target: NotificationTarget, events: QueuedNotificationE
   // Another origin may have drained its own entries while the request ran.
   const key = `pending:${target.appId}`
   const origin = new URL(target.serverUrl).origin
-  const pending = waiting ?? readQueuedEvents(key).filter(event =>
+  const pending = waiting ?? readQueuedEvents(key)?.filter(event =>
     event.pendingOrigin !== origin || event.needsDeviceId || !bound.has(event.eventId),
   )
-  if (!stored) {
-    // Replay the merged queue in memory. Keep each undelivered source copy
-    // with its latest attempt count until the destination can hold it.
-    for (const event of events) {
-      if (bound.has(event.eventId))
-        pending.push({ ...event, pendingOrigin: origin })
-    }
+  const retries = stored ? [] : events.filter(event => bound.has(event.eventId)).map(event => ({ ...event, pendingOrigin: origin }))
+  // If quota forces a backup in the pending queue, remember which IDs
+  // need acknowledgements even if that queue becomes unreadable later.
+  if (retries.length)
+    state.pendingBackups.set(target.scoped, new Set(retries.map(event => event.eventId)))
+  else
+    state.pendingBackups.delete(target.scoped)
+  if (!pending) {
+    const unread = unreadQueue(key)
+    unread.replacements ??= new Map()
+    for (const eventId of bound)
+      unread.replacements.set(queueIdentity({ eventId, pendingOrigin: origin }), null)
+    for (const event of retries)
+      unread.replacements.set(queueIdentity(event), event)
+    target.hasPending = true
+    return
   }
+  pending.push(...retries)
   target.hasPending = pending.some(event => event.pendingOrigin === origin)
   const backedUp = writeQueuedEvents(key, pending)
   if (!stored && backedUp && !waiting && !state.provisionalQueues.has(target.storageId)) {
@@ -1169,8 +1266,22 @@ function saveReplayQueue(target: NotificationTarget, events: QueuedNotificationE
   return stored ? undefined : bound
 }
 
+function bufferEvents(key: string, additions: QueuedNotificationEvent[]) {
+  const { events } = unreadQueue(key)
+  for (const event of additions) {
+    events.set(queueIdentity(event), event)
+    if (events.size > MAX_EVENT_QUEUE_SIZE)
+      events.delete(events.keys().next().value!)
+  }
+}
+
 function queueEvent(storageId: string, event: QueuedNotificationEvent) {
-  const events = readQueuedEvents(storageId)
+  const active = state.eventFlushes.get(storageId)
+  const events = active?.events.slice() ?? readQueuedEvents(storageId)
+  if (!events) {
+    bufferEvents(storageId, [event])
+    return
+  }
   const existingIndex = events.findIndex(item => item.eventId === event.eventId && Boolean(item.needsDeviceId) === Boolean(event.needsDeviceId))
   if (existingIndex >= 0)
     events[existingIndex] = { ...events[existingIndex], ...event, attempts: events[existingIndex].attempts }
@@ -1179,7 +1290,6 @@ function queueEvent(storageId: string, event: QueuedNotificationEvent) {
   writeQueuedEvents(storageId, events)
 
   // A Map iterator sees new entries, but never visits a replaced ID twice.
-  const active = state.eventFlushes.get(storageId)
   if (active) {
     active.events = events
     if (active.batch.has(event.eventId) || (active.batch.size < EVENT_QUEUE_FLUSH_LIMIT && existingIndex < 0))
@@ -1273,7 +1383,7 @@ function resolveEventIdentity(event: QueuedNotificationEvent, target: Notificati
   return registration ? fillEventIdentity(event, registration) : false
 }
 
-function fillEventIdentity(event: QueuedNotificationEvent, registration: StoredNotificationRegistration) {
+function fillEventIdentity(event: QueuedNotificationEvent, registration: EventIdentity) {
   if ((event.externalId && event.externalId !== registration.externalId) || mismatchedDeviceOrRecipient(event, registration))
     return false
   event.recipientKey ||= registration.recipientKey
@@ -1300,8 +1410,10 @@ async function flushEventQueue(target: NotificationTarget, options: ReplayOption
   if (active)
     return active.promise
 
-  const bound = target.hasPending ? bindPendingEvents(target) : undefined
   const events = readQueuedEvents(storageId)
+  if (!events)
+    return
+  const bound = target.hasPending ? bindPendingEvents(target, events) : undefined
   const now = Date.now()
   const batch = new Map<string, QueuedNotificationEvent>()
   for (const event of events) {
@@ -1510,13 +1622,17 @@ async function applyBadgeFromNotification(notification?: CapgoPushNotificationSc
   }).catch(() => undefined)
 }
 
+function pendingCount(key: string) {
+  return (readQueuedEvents(key)?.length ?? 0) + (state.unreadQueues.get(key)?.events.size ?? 0)
+}
+
 async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSyncResult> {
   const target = state.config
   if (!target)
     return { pendingEvents: 0 }
 
   const { appId, serverUrl } = target
-  const pending = () => ({ pendingEvents: readQueuedEvents(target.storageId).length })
+  const pending = () => ({ pendingEvents: pendingCount(target.storageId) })
   const replay: ReplayOptions = { startup, startedAt: Date.now() }
   // The badge request doubles as a connectivity probe. Only this startup skips
   // its second pass after a dropped request. A successful sync resumes delivery.
@@ -1564,7 +1680,7 @@ async function applySyncResponse(target: NotificationTarget, response: Record<st
     const isCurrent = registrationGuard(state.lastRegistration?.externalId)
     await applyBadge(badge ?? 0, badgeRevision ?? 0)
     if (!isCurrent())
-      return { pendingEvents: readQueuedEvents(target.storageId).length }
+      return { pendingEvents: pendingCount(target.storageId) }
     // A refresh during sync can rotate the event proof for this same device.
     dropped = await trackEvent('badge_applied', { appId, badge, badgeRevision }, replay).catch(() => undefined)
     appliedBadge = true
@@ -1575,7 +1691,7 @@ async function applySyncResponse(target: NotificationTarget, response: Record<st
     badge: badge ?? state.badge,
     badgeRevision: appliedBadge ? badgeRevision : state.badgeRevision,
     appliedBadge,
-    pendingEvents: readQueuedEvents(target.storageId).length,
+    pendingEvents: pendingCount(target.storageId),
   }
 }
 
@@ -1769,12 +1885,12 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
     state.token = undefined
     if (target)
       writeStoredRegistration(target, null)
-    const version = state.registrationVersion
+    const claims = state.tokenClaims
     try {
       await logout
     }
     finally {
-      if (options.dropToken && version === state.registrationVersion)
+      if (options.dropToken && claims === state.tokenClaims)
         await NativeCapgoNotifications.unregisterPush().catch(() => undefined)
     }
   },

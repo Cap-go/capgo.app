@@ -1647,15 +1647,18 @@ describe('notification event replay', () => {
         const { gate, registering, finish, badgeRevision } = await startRegistration()
         respond = id => id === 'register' ? Response.json(registration) : ok()
         const logout = change === 'logout' ? plugin.unregister() : undefined
+        const recipient = change === 'recipient' ? plugin.setExternalId(registration.externalId, 'other-proof') : undefined
         if (change === 'app')
           await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
         else if (change === 'server')
           await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
-        else if (change === 'recipient')
-          await plugin.setExternalId(registration.externalId, 'other-proof')
+        if (recipient) {
+          await new Promise(resolve => setTimeout(resolve, 0))
+          expect(calls).toEqual(['register'])
+        }
         await plugin.configure(config)
         gate.resolve(Response.json(keys))
-        await Promise.all([registering, logout])
+        await Promise.all([registering, logout, recipient])
         if (logout)
           expect(requests.at(-1)).toMatchObject({ active: false, externalId: next.externalId })
         await finish()
@@ -1967,9 +1970,12 @@ describe('notification event replay', () => {
       older.resolve(Response.json({ ...selected, badgeRevision: 990 }))
       await first
       respond = id => id === 'register' ? Response.json(registration) : ok()
-      await plugin.register({ ...options, externalId: registration.externalId })
+      const changing = plugin.register({ ...options, externalId: registration.externalId })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(calls).toEqual(['register', 'register'])
       newer.reject(new Error('offline'))
       await expect(second).rejects.toThrow('offline')
+      await changing
       expect(calls).toEqual(['register', 'register', 'register', 'sync'])
       expect(requests.at(-1)).toMatchObject({ recipientKey: registration.recipientKey, badgeRevision: 0 })
     })
@@ -2146,11 +2152,10 @@ describe('notification event replay', () => {
         await expect(registering).rejects.toThrow('retry failure')
       }
       else if (registering) {
-        if (change === 'account')
-          await plugin.register({ ...options, externalId: 'other' })
-        else if (change === 'origin')
+        const changing = change === 'account' ? plugin.register({ ...options, externalId: 'other' }) : undefined
+        if (change === 'origin')
           await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
-        else {
+        else if (change === 'logout') {
           const logout = plugin.unregister()
           native.listeners.get('registration')!({ value: 'next' })
           const successor = plugin.register(options)
@@ -2162,9 +2167,11 @@ describe('notification event replay', () => {
           ])
         }
         if (change !== 'logout') {
+          const invalidated = changing && expect(changing).rejects.toThrow('configuration changed')
           await plugin.register(options)
           retry.resolve(Response.json(selected))
           await registering
+          await invalidated
         }
       }
       await plugin.register(options)
@@ -2201,12 +2208,13 @@ describe('notification event replay', () => {
         expect(requests.at(-2)).toMatchObject({ pushToken: 'next', active: true })
       }
       else {
-        if (change === 'account')
-          await plugin.register({ ...options, externalId: 'other' })
-        else
+        const changing = change === 'account' ? plugin.register({ ...options, externalId: 'other' }) : undefined
+        if (change === 'origin')
           await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+        const invalidated = changing && expect(changing).rejects.toThrow('configuration changed')
         await plugin.register(options)
         manual.resolve(Response.json(selected))
+        await invalidated
       }
       await writing
       expect(requests.filter(request => request.event === 'badge_applied')).toEqual([])
@@ -2745,6 +2753,281 @@ describe('notification event replay', () => {
           expect(JSON.parse(storage.get(key)!)).toMatchObject({ ...next, token: 'later' })
         }
       })
+    })
+  })
+
+  describe('device write ordering and token ownership', () => {
+    const first = { externalId: registration.externalId, identityProof: 'first-proof' }
+    const next = { externalId: 'second', identityProof: 'second-proof' }
+    const key = `capgo.notifications.registration.v1.${config.appId}`
+    const online = () => Response.json(registration)
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+
+    function refresh(value = 'refresh') {
+      native.listeners.get('registration')!({ value })
+    }
+
+    beforeEach(async () => {
+      await plugin.configure(config)
+      refresh('first')
+      respond = online
+      await plugin.register(first)
+      requests.length = 0
+      calls.length = 0
+    })
+
+    async function holdRefresh() {
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      refresh()
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      respond = online
+      return gate
+    }
+
+    it.each(['direct', 'logout', 'failed refresh'])('orders an account switch after a dispatched refresh via %s', async (mode) => {
+      const gate = await holdRefresh()
+      const logout = mode === 'logout' ? plugin.unregister() : undefined
+      if (logout)
+        refresh('next')
+      const successor = plugin.register(next)
+      await tick()
+      expect(requests).toMatchObject([{ ...first, active: true }])
+      gate.resolve(mode === 'failed refresh' ? new Response('unavailable', { status: 503 }) : online())
+      await Promise.all([logout, successor])
+      expect(requests.filter(r => r.pushToken)).toMatchObject([
+        { ...first, active: true },
+        ...(logout ? [{ ...first, active: false }] : []),
+        { ...next, active: true },
+      ])
+      expect(JSON.parse(storage.get(key)!)).toMatchObject(next)
+    })
+
+    it('does not send an invalidated account after its predecessor finishes', async () => {
+      const gate = await holdRefresh()
+      const waiting = plugin.register(next)
+      await tick()
+      const latest = plugin.register({ externalId: 'third', identityProof: 'third-proof' })
+      await tick()
+      gate.resolve(online())
+      await expect(waiting).rejects.toThrow('configuration changed')
+      await latest
+      expect(requests.filter(r => r.active).map(r => r.externalId)).toEqual([first.externalId, 'third'])
+    })
+
+    it('allows same-account overlap while an invalidated account waits', async () => {
+      const gate = await holdRefresh()
+      const waiting = plugin.register(next)
+      await tick()
+      await plugin.register(first)
+      gate.resolve(online())
+      await expect(waiting).rejects.toThrow('configuration changed')
+      expect(requests.filter(r => r.active)).toMatchObject([{ ...first }, { ...first }])
+    })
+
+    it('cancels a waiting successor on another logout without blocking the next account', async () => {
+      const gate = await holdRefresh()
+      const logout = plugin.unregister()
+      refresh('next')
+      const waiting = plugin.register(next)
+      await tick()
+      const again = plugin.unregister()
+      refresh('final')
+      const latest = plugin.register({ externalId: 'third', identityProof: 'third-proof' })
+      await tick()
+      gate.resolve(online())
+      await expect(waiting).rejects.toThrow('configuration changed')
+      await Promise.all([logout, again, latest])
+      expect(requests.filter(r => r.active).map(r => r.externalId)).toEqual([first.externalId, 'third'])
+      expect(requests.filter(r => r.pushToken).at(-1)).toMatchObject({ active: true, externalId: 'third' })
+    })
+
+    it('does not block a different origin on the same app', async () => {
+      const gate = await holdRefresh()
+      const other = 'https://other.example.test'
+      const remote = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => online())
+      await plugin.register({ ...next, serverUrl: other })
+      expect(remote.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual([other, other])
+      gate.resolve(online())
+      await tick()
+    })
+
+    it.each(['configure', 'cached app', 'origin', 'logout', 'registration'])('respects token ownership after %s overlaps dropToken', async (change) => {
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const logout = plugin.unregister({ dropToken: true })
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      respond = online
+      const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
+      if (change === 'cached app')
+        seed(0, other.appId)
+      if (change === 'logout')
+        await plugin.unregister()
+      else if (change === 'origin')
+        await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+      else
+        await plugin.configure(other)
+      if (change === 'registration') {
+        refresh('next')
+        await plugin.register(next)
+      }
+      gate.resolve(ok())
+      await logout
+      expect(native.unregisterPush).toHaveBeenCalledTimes(change === 'registration' ? 0 : 1)
+    })
+  })
+
+  describe('unreadable event storage', () => {
+    const early = `pending:${config.appId}`
+    const other = { ...config, serverUrl: 'https://other.example.test' }
+
+    function hide(...keys: string[]) {
+      const read = localStorage.getItem
+      const blocked = vi.spyOn(localStorage, 'getItem').mockImplementation((name) => {
+        if (keys.some(key => name === `capgo.notifications.events.v1.${key}`))
+          throw new Error('unreadable')
+        return read(name)
+      })
+      return () => blocked.mockRestore()
+    }
+
+    it.each([false, true])('merges hidden events before delivery (configured: %s)', async (configured) => {
+      if (configured)
+        await plugin.configure(config)
+      respond = offline
+      await plugin.trackOpened(event('saved'))
+      const key = configured ? config.appId : early
+      const saved = pending(key)
+      const restore = hide(key)
+      await Promise.all(['new', 'new', 'second'].map(id => plugin.trackOpened(event(id))))
+      expect(pending(key)).toEqual(saved)
+      restore()
+      calls.length = 0
+      respond = ok
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+      await plugin.configure(config)
+      await reloadPlugin()
+      await plugin.configure(config)
+      expect(calls.sort()).toEqual(['new', 'saved', 'second'])
+    })
+
+    it.each(['pending', 'destination', 'both'])('binds unreadable %s events to their first origin and retries on sync', async (mode) => {
+      seed(1)
+      await plugin.trackOpened(event('early'))
+      const restore = hide(...(mode === 'both' ? [config.appId, early] : [mode === 'pending' ? early : config.appId]))
+      await plugin.configure(config)
+      restore()
+      await plugin.configure(other)
+      await plugin.configure(config)
+      await plugin.sync()
+      expect(calls.filter(id => id !== 'sync').sort()).toEqual(['0', 'early'])
+      expect(pending()).toEqual([])
+      expect(pending(early)).toEqual([])
+    })
+
+    it('recovers the first origin and cached account on explicit sync after a user change', async () => {
+      seed(0)
+      await plugin.trackOpened({ ...event('partial'), deviceKey: undefined, recipientKey: undefined, externalId: undefined })
+      const restore = hide(early)
+      await plugin.configure(config)
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = id => id === 'register' ? Response.json({ ...registration, recipientKey: 'replacement' }) : ok()
+      await plugin.register({ externalId: 'next', identityProof: 'next-proof' })
+      restore()
+      await plugin.sync()
+      expect(requests.filter(r => r.event)).toMatchObject([{ eventId: 'partial', recipientKey: registration.recipientKey, externalId: registration.externalId }])
+    })
+
+    it('keeps attempt counts and retry deadlines when an unread ID is enqueued again', async () => {
+      seed(1, config.appId, 4)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      storage.set(`capgo.notifications.events.v1.${config.appId}`, JSON.stringify([{ ...pending()[0], retryAfter: 130_000 }]))
+      await plugin.configure(config)
+      const restore = hide(config.appId)
+      respond = offline
+      await plugin.trackOpened(event('0'))
+      restore()
+      await plugin.configure(config)
+      expect(calls.filter(id => id === '0')).toEqual([])
+      now.mockReturnValue(130_001)
+      await plugin.configure(config)
+      expect(calls.filter(id => id === '0')).toHaveLength(1)
+      expect(pending()).toEqual([])
+    })
+
+    it('keeps an active batch intact while reads throw and more events arrive', async () => {
+      seed(2)
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === '0' ? gate.promise : ok()
+      const startup = plugin.configure(config)
+      await vi.waitFor(() => expect(calls).toEqual(['0']))
+      const restore = hide(config.appId)
+      const added = plugin.trackOpened(event('new'))
+      gate.resolve(new Response('unavailable', { status: 503 }))
+      await Promise.all([startup, added])
+      restore()
+      expect(pending()).toMatchObject([{ eventId: '0', attempts: 1 }])
+      expect(calls).toEqual(['0', '1', 'new', 'sync'])
+    })
+
+    it.each(['before', 'during'])('retains the acknowledgement when a pending backup becomes unreadable %s replay', async (when) => {
+      seed(0)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      await plugin.trackOpened(event('backed-up'))
+      blockQueueGrowth()
+      respond = offline
+      await plugin.configure(config)
+      expect(pending(early)).toMatchObject([{ attempts: 1 }])
+      now.mockReturnValue(130_001)
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === 'backed-up' ? gate.promise : ok()
+      calls.length = 0
+      const restore = when === 'before' ? hide(early) : undefined
+      const startup = plugin.configure(config)
+      await vi.waitFor(() => expect(calls).toContain('backed-up'))
+      const recover = restore ?? hide(early)
+      gate.resolve(ok())
+      await startup
+      recover()
+      await plugin.configure(config)
+      await reloadPlugin()
+      await plugin.configure(config)
+      expect(calls.filter(id => id === 'backed-up')).toHaveLength(1)
+      expect(pending(early)).toEqual([])
+    })
+
+    it('never overwrites the saved queue when access to localStorage itself throws', async () => {
+      seed(1)
+      const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new Error('unavailable') } })
+      try {
+        await plugin.configure(config)
+        respond = offline
+        await plugin.trackOpened(event('later'))
+      }
+      finally {
+        Object.defineProperty(globalThis, 'localStorage', original)
+      }
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+      calls.length = 0
+      respond = ok
+      await plugin.configure(config)
+      expect(calls.filter(id => id !== 'sync').sort()).toEqual(['0', 'later'])
+    })
+
+    it('bounds new entries while preserving a full hidden destination until replay frees slots', async () => {
+      seed(512)
+      const restore = hide(config.appId)
+      await plugin.configure(config)
+      for (let i = 0; i < 515; i++)
+        await plugin.trackOpened(event(`new-${i}`))
+      expect(pending()).toHaveLength(512)
+      restore()
+      for (let i = 0; i < 8; i++)
+        await plugin.configure(config)
+      const ids = calls.filter(id => id !== 'sync')
+      expect(ids).toHaveLength(1024)
+      expect(new Set(ids)).toEqual(new Set([...Array.from({ length: 512 }, (_, i) => String(i)), ...Array.from({ length: 512 }, (_, i) => `new-${i + 3}`)]))
     })
   })
 })
