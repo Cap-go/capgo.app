@@ -78,12 +78,15 @@ interface NotificationTarget {
   appId: string
   serverUrl: string
   storageId: string
+  // Credentials can recover even while the event queue is still unreadable.
+  cacheId: string
   hasPending?: boolean
 }
 
 interface ProvisionalQueue {
   events: QueuedNotificationEvent[]
   resolved?: NotificationTarget
+  registration?: StoredNotificationRegistration | null
 }
 
 interface ReplayOptions {
@@ -110,7 +113,7 @@ interface UnregisteredBadge {
 }
 
 interface PendingBadge {
-  storageId?: string
+  target?: NotificationTarget
   push?: CapgoNotificationEvent
   applied: UnregisteredBadge
   firstRegistration?: boolean
@@ -236,9 +239,13 @@ function notificationTarget(appId: string, serverUrl: string) {
   // Only an uninterrupted selection shares in-flight work. Switching away
   // and back must still invalidate responses from the previous selection.
   const current = state.config
-  const target = current?.storageId === storageId && current.appId === appId && new URL(current.serverUrl).origin === origin
+  const target = current?.appId === appId && new URL(current.serverUrl).origin === origin
+    && (current.storageId === storageId || provisional)
     ? current
-    : { appId, serverUrl, storageId }
+    : { appId, serverUrl, storageId, cacheId: scoped }
+  target.storageId = storageId
+  if (owner && target.cacheId === scoped)
+    target.cacheId = recoverOriginCache(target, destination, provisional)
   if (provisional && stored)
     recoverEventQueue(target, scoped, provisional, stored)
   return target
@@ -278,7 +285,7 @@ function bindPendingBadge(target: NotificationTarget, externalId?: string) {
     return
   // Keep native reads from racing the first write, even if the cached
   // registration or revision shows that this target cannot accept it.
-  pending.storageId = target.storageId
+  pending.target = target
   const registration = readStoredRegistration(target)
   const saved = readStoredBadgeState(target)
   if ((registration && externalId && registration.externalId !== externalId)
@@ -337,12 +344,51 @@ function getLocalStorage(): Storage | undefined {
   }
 }
 
-function readStoredRegistration({ appId, storageId }: NotificationTarget): StoredNotificationRegistration | undefined {
+// Only the confirmed owner can move its scoped cache into the legacy keys.
+// A restart may leave only the scoped copy. If migration fails, keep using
+// that copy until the next selection instead of falling back to an old user.
+function recoverOriginCache(target: NotificationTarget, destination: string, provisional?: ProvisionalQueue) {
+  const { cacheId, appId } = target
+  const storage = getLocalStorage()
+  if (!storage || (cacheId === destination && provisional?.registration === undefined))
+    return cacheId
+  try {
+    const saved = provisional?.registration
+    const registration = saved === undefined ? storage.getItem(registrationStorageKey(cacheId)) : JSON.stringify(saved)
+    if (registration === null)
+      return destination
+    const badge = target === state.config && state.pendingBadge?.target !== target
+      ? JSON.stringify({ appId, badge: state.badge, badgeRevision: state.badgeRevision })
+      : storage.getItem(badgeStorageKey(cacheId))
+    if (badge)
+      storage.setItem(badgeStorageKey(destination), badge)
+    if (registration === 'null')
+      storage.removeItem(registrationStorageKey(destination))
+    else
+      storage.setItem(registrationStorageKey(destination), registration)
+    if (cacheId !== destination) {
+      storage.removeItem(badgeStorageKey(cacheId))
+      storage.removeItem(registrationStorageKey(cacheId))
+    }
+    // Queue recovery can finish later, after a new registration or logout.
+    if (provisional)
+      provisional.registration = undefined
+    return destination
+  }
+  catch {
+    return cacheId
+  }
+}
+
+function readStoredRegistration({ appId, cacheId }: NotificationTarget): StoredNotificationRegistration | undefined {
+  const saved = state.provisionalQueues.get(cacheId)?.registration
+  if (saved !== undefined)
+    return saved ?? undefined
   const storage = getLocalStorage()
   if (!storage)
     return undefined
   try {
-    const parsed = JSON.parse(storage.getItem(registrationStorageKey(storageId)) || 'null') as Partial<StoredNotificationRegistration> | null
+    const parsed = JSON.parse(storage.getItem(registrationStorageKey(cacheId)) || 'null') as Partial<StoredNotificationRegistration> | null
     if (parsed?.appId !== appId || !parsed.externalId || !parsed.recipientKey || !parsed.deviceKey || !parsed.eventProof)
       return undefined
     return parsed as StoredNotificationRegistration
@@ -352,33 +398,36 @@ function readStoredRegistration({ appId, storageId }: NotificationTarget): Store
   }
 }
 
-function writeStoredRegistration({ storageId }: NotificationTarget, registration: StoredNotificationRegistration) {
+function writeStoredRegistration({ appId, cacheId, serverUrl }: NotificationTarget, registration: StoredNotificationRegistration | null) {
+  const provisional = state.provisionalQueues.get(cacheId)
+  if (provisional)
+    provisional.registration = registration
   const storage = getLocalStorage()
   if (!storage)
     return
   try {
-    storage.setItem(registrationStorageKey(storageId), JSON.stringify(registration))
+    // A provisional logout must also invalidate any hidden legacy user
+    // once the marker confirms that this origin owns those credentials.
+    if (registration || provisional) {
+      storage.setItem(registrationStorageKey(cacheId), JSON.stringify(registration))
+      return
+    }
+    // A failed migration can leave both copies. Clear the hidden one first.
+    if (cacheId !== appId && state.legacyOrigins.get(appId) === new URL(serverUrl).origin)
+      storage.removeItem(registrationStorageKey(appId))
+    storage.removeItem(registrationStorageKey(cacheId))
   }
   catch {
     // Best effort cache for cold-start notification event tracking.
   }
 }
 
-function clearStoredRegistration({ storageId }: NotificationTarget) {
-  try {
-    getLocalStorage()?.removeItem(registrationStorageKey(storageId))
-  }
-  catch {
-    // Best effort cache cleanup.
-  }
-}
-
-function readStoredBadgeState({ appId, storageId }: NotificationTarget): StoredBadgeState | undefined {
+function readStoredBadgeState({ appId, cacheId }: NotificationTarget): StoredBadgeState | undefined {
   const storage = getLocalStorage()
   if (!storage)
     return undefined
   try {
-    const parsed = JSON.parse(storage.getItem(badgeStorageKey(storageId)) || 'null') as Partial<StoredBadgeState> | null
+    const parsed = JSON.parse(storage.getItem(badgeStorageKey(cacheId)) || 'null') as Partial<StoredBadgeState> | null
     if (parsed?.appId !== appId || !Number.isFinite(parsed.badge) || !Number.isFinite(parsed.badgeRevision))
       return undefined
     return {
@@ -392,12 +441,12 @@ function readStoredBadgeState({ appId, storageId }: NotificationTarget): StoredB
   }
 }
 
-function writeStoredBadgeState({ appId, storageId }: NotificationTarget) {
+function writeStoredBadgeState({ appId, cacheId }: NotificationTarget) {
   const storage = getLocalStorage()
   if (!storage)
     return
   try {
-    storage.setItem(badgeStorageKey(storageId), JSON.stringify({
+    storage.setItem(badgeStorageKey(cacheId), JSON.stringify({
       appId,
       badge: state.badge,
       badgeRevision: state.badgeRevision,
@@ -426,7 +475,7 @@ function hydrateStoredRegistration(target = state.config): StoredNotificationReg
 }
 
 function hydrateStoredBadgeState(target: NotificationTarget) {
-  if (state.pendingBadge?.storageId === target.storageId)
+  if (state.pendingBadge?.target === target)
     return
   const storedBadge = readStoredBadgeState(target)
   if (!storedBadge || storedBadge.badgeRevision < state.badgeRevision)
@@ -720,7 +769,7 @@ async function postJson(serverUrl: string, route: string, body: Record<string, u
 }
 
 async function hydrateNativeBadge(target: NotificationTarget) {
-  if (state.unregisteredBadge || state.pendingBadge?.storageId === target.storageId)
+  if (state.unregisteredBadge || state.pendingBadge?.target === target)
     return
   // A local write can keep the same revision when the clock hasn't advanced.
   const { badgeRevision, badgeWriteVersion } = state
@@ -1324,7 +1373,7 @@ async function applyBadge(count: number | 'clear', badgeRevision?: number, push?
     state.badge = applied.badge
     state.badgeRevision = applied.badgeRevision
   }
-  const pending: PendingBadge = { storageId: state.config?.storageId, push, applied }
+  const pending: PendingBadge = { target: state.config, push, applied }
   state.badgeWriteVersion++
   const version = state.badgeWriteVersion
   state.pendingBadge = pending
@@ -1375,8 +1424,8 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   if (!target)
     return { pendingEvents: 0 }
 
-  const { appId, storageId, serverUrl } = target
-  const pending = () => ({ pendingEvents: readQueuedEvents(storageId).length })
+  const { appId, serverUrl } = target
+  const pending = () => ({ pendingEvents: readQueuedEvents(target.storageId).length })
   const replay: ReplayOptions = { startup, startedAt: Date.now() }
   // The badge request doubles as a connectivity probe. Only this startup skips
   // its second pass after a dropped request. A successful sync resumes delivery.
@@ -1415,7 +1464,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
 }
 
 async function applySyncResponse(target: NotificationTarget, response: Record<string, unknown>, replay: ReplayOptions): Promise<CapgoNotificationSyncResult> {
-  const { appId, storageId } = target
+  const { appId } = target
   const badge = typeof response.badge === 'number' ? Math.max(0, Math.trunc(response.badge)) : undefined
   const badgeRevision = typeof response.badgeRevision === 'number' ? Math.max(0, Math.trunc(response.badgeRevision)) : undefined
   let appliedBadge = false
@@ -1424,7 +1473,7 @@ async function applySyncResponse(target: NotificationTarget, response: Record<st
     const isCurrent = registrationGuard(state.lastRegistration?.externalId)
     await applyBadge(badge ?? 0, badgeRevision ?? 0)
     if (!isCurrent())
-      return { pendingEvents: readQueuedEvents(storageId).length }
+      return { pendingEvents: readQueuedEvents(target.storageId).length }
     // A refresh during sync can rotate the event proof for this same device.
     dropped = await trackEvent('badge_applied', { appId, badge, badgeRevision }, replay).catch(() => undefined)
     appliedBadge = true
@@ -1435,7 +1484,7 @@ async function applySyncResponse(target: NotificationTarget, response: Record<st
     badge: badge ?? state.badge,
     badgeRevision: appliedBadge ? badgeRevision : state.badgeRevision,
     appliedBadge,
-    pendingEvents: readQueuedEvents(storageId).length,
+    pendingEvents: readQueuedEvents(target.storageId).length,
   }
 }
 
@@ -1630,7 +1679,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
     state.lastRegistration = undefined
     state.token = undefined
     if (state.config)
-      clearStoredRegistration(state.config)
+      writeStoredRegistration(state.config, null)
     try {
       if (appId && externalId && identityProof && pushToken) {
         const platform = assertNativePlatform()

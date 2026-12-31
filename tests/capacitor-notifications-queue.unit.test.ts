@@ -2242,4 +2242,228 @@ describe('notification event replay', () => {
       expectAcknowledgement(4)
     })
   })
+
+  describe('registration during origin recovery', () => {
+    const marker = `capgo.notifications.origin.v1.${config.appId}`
+    const key = `capgo.notifications.registration.v1.${config.appId}`
+    const badgeKey = `capgo.notifications.badge.v1.${config.appId}`
+    const options = { externalId: 'new', identityProof: 'new-identity' }
+    const keys = { recipientKey: 'new-recipient', deviceKey: 'new-device' }
+    const next = { ...keys, eventProof: 'new-proof' }
+    const opened = { campaignId: 'campaign', notificationId: 'opened', eventProof: 'delivery' }
+
+    async function prepare(cached = true) {
+      if (cached) {
+        seed(0)
+        storage.set(marker, config.serverUrl)
+        storage.set(badgeKey, JSON.stringify({ appId: config.appId, badge: 9, badgeRevision: Date.now() + 100_000 }))
+      }
+      const read = localStorage.getItem
+      const blocked = vi.spyOn(localStorage, 'getItem').mockImplementation((name) => {
+        if (name === marker)
+          throw new Error('marker unavailable')
+        return read(name)
+      })
+      await plugin.configure(config)
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = id => id === 'register' ? Response.json(next) : ok()
+      return () => blocked.mockRestore()
+    }
+
+    async function expectCurrent() {
+      requests.length = 0
+      await plugin.sync()
+      await plugin.trackOpened(opened)
+      expect(requests).toMatchObject([
+        next,
+        { ...opened, ...keys, externalId: options.externalId },
+      ])
+      expect(JSON.parse(storage.get(key) ?? 'null')).toMatchObject({ ...next, ...options })
+      expect(storage.has(`${key}:${config.serverUrl}`)).toBe(false)
+    }
+
+    describe.each([false, true])('cached user: %s', (cached) => {
+      it.each([false, true])('retains the saved identity and manual badge (reload: %s)', async (reload) => {
+        const recover = await prepare(cached)
+        await plugin.register(options)
+        native.getBadge.mockResolvedValue({ count: 4 })
+        await plugin.setBadge(4)
+        const revision = requests.at(-1)!.badgeRevision
+        recover()
+        if (reload)
+          await reloadPlugin()
+        requests.length = 0
+        await plugin.configure(config)
+        expect(requests).toMatchObject([{ ...next, badge: 4, badgeRevision: revision }])
+        await expectCurrent()
+        expect(storage.has(`${badgeKey}:${config.serverUrl}`)).toBe(false)
+        if (!reload) {
+          await plugin.setTags(['new-tag'])
+          expect(requests.at(-2)).toMatchObject({ ...options, tags: ['new-tag'] })
+        }
+        await plugin.unregister()
+        await reloadPlugin()
+        requests.length = 0
+        await plugin.configure(config)
+        await plugin.trackOpened(opened)
+        expect(requests).toEqual([])
+      })
+
+      it('accepts a registration already in flight and persists it across reload', async () => {
+        const recover = await prepare(cached)
+        const gate = Promise.withResolvers<Response>()
+        respond = id => id === 'register' ? gate.promise : ok()
+        const registering = plugin.register(options)
+        await vi.waitFor(() => expect(calls).toEqual(['register']))
+        recover()
+        await plugin.configure(config)
+        gate.resolve(Response.json(next))
+        await registering
+        await expectCurrent()
+        await reloadPlugin()
+        await plugin.configure(config)
+        await expectCurrent()
+      })
+    })
+
+    it.each([false, true])('does not restore a cached account after provisional logout (reload: %s)', async (reload) => {
+      const recover = await prepare()
+      await plugin.register(options)
+      await plugin.unregister()
+      recover()
+      if (reload)
+        await reloadPlugin()
+      requests.length = 0
+      await plugin.configure(config)
+      await plugin.trackOpened(opened)
+      await reloadPlugin()
+      await plugin.configure(config)
+      expect(requests).toEqual([])
+      expect(storage.has(key)).toBe(false)
+      expect(storage.has(`${key}:${config.serverUrl}`)).toBe(false)
+    })
+
+    it('never restores the hidden user when logout follows a failed cache migration', async () => {
+      const recover = await prepare()
+      await plugin.register(options)
+      recover()
+      await reloadPlugin()
+      const write = localStorage.setItem
+      const quota = vi.spyOn(localStorage, 'setItem').mockImplementation((name, value) => {
+        if (name === key)
+          throw new Error('quota')
+        write(name, value)
+      })
+      await plugin.configure(config)
+      expect(requests.at(-1)).toMatchObject(next)
+      await plugin.unregister()
+      quota.mockRestore()
+      await reloadPlugin()
+      requests.length = 0
+      await plugin.configure(config)
+      await plugin.trackOpened(opened)
+      expect(requests).toEqual([])
+      expect(storage.has(key)).toBe(false)
+      expect(storage.has(`${key}:${config.serverUrl}`)).toBe(false)
+    })
+
+    it('persists the in-memory registration when the original writes were blocked', async () => {
+      const recover = await prepare()
+      const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+      await plugin.register(options)
+      blocked.mockRestore()
+      recover()
+      await plugin.configure(config)
+      await reloadPlugin()
+      await plugin.configure(config)
+      await expectCurrent()
+    })
+
+    it('keeps an explicit sync and its badge acknowledgement across recovery', async () => {
+      const recover = await prepare()
+      await plugin.register(options)
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      calls.length = 0
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(calls).toEqual(['sync']))
+      recover()
+      respond = ok
+      await plugin.configure(config)
+      gate.resolve(Response.json({ badge: 5, badgeRevision: 42 }))
+      expect(await syncing).toMatchObject({ appliedBadge: true, badge: 5, badgeRevision: 42 })
+      expect(requests.filter(r => r.event)).toMatchObject([{ ...next, event: 'badge_applied', badge: 5, badgeRevision: 42 }])
+    })
+
+    it('keeps an outstanding native badge write and reports it once with the recovered identity', async () => {
+      const recover = await prepare()
+      await plugin.register(options)
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      const writing = plugin.setBadge(6)
+      recover()
+      await plugin.configure(config)
+      expect(requests.at(-1)).toMatchObject({ ...next, badge: 6 })
+      native.getBadge.mockResolvedValue({ count: 6 })
+      gate.resolve()
+      await writing
+      expect(requests.filter(r => r.event)).toMatchObject([{ ...next, event: 'badge_applied', badge: 6 }])
+      await expectCurrent()
+    })
+
+    it('does not reapply a migrated registration while event storage is still unreadable', async () => {
+      const recover = await prepare()
+      await plugin.register(options)
+      recover()
+      const read = localStorage.getItem
+      const blocked = vi.spyOn(localStorage, 'getItem').mockImplementation((name) => {
+        if (name === `capgo.notifications.events.v1.${config.appId}`)
+          throw new Error('queue unavailable')
+        return read(name)
+      })
+      await plugin.configure(config)
+      await expectCurrent()
+      await plugin.unregister()
+      await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
+      blocked.mockRestore()
+      requests.length = 0
+      await plugin.configure(config)
+      await plugin.trackOpened(opened)
+      expect(requests).toEqual([])
+      expect(storage.has(key)).toBe(false)
+    })
+
+    it('keeps alternate origin credentials separate at recovery and logout', async () => {
+      const recover = await prepare()
+      const other = 'https://other.example.test'
+      storage.set(marker, other)
+      const original = storage.get(key)
+      await plugin.register(options)
+      recover()
+      await plugin.configure(config)
+      expect(requests.at(-1)).toMatchObject(next)
+      await plugin.unregister()
+      expect(storage.get(key)).toBe(original)
+      await reloadPlugin()
+      requests.length = 0
+      await plugin.configure(config)
+      expect(requests).toEqual([])
+    })
+
+    it.each([{ ...config, serverUrl: 'https://other.example.test' }, { appId: 'com.example.b', serverUrl: 'https://b.example.test' }])('invalidates in-flight credentials when switching to $serverUrl', async (other) => {
+      const recover = await prepare()
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === 'register' ? gate.promise : ok()
+      const registering = plugin.register(options)
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      recover()
+      await plugin.configure(other)
+      await plugin.configure(config)
+      gate.resolve(Response.json(next))
+      await registering
+      await plugin.sync()
+      expect(requests.at(-1)).toMatchObject({ recipientKey: registration.recipientKey })
+      expect(requests.some(r => r.recipientKey === keys.recipientKey)).toBe(false)
+    })
+  })
 })
