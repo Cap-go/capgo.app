@@ -124,3 +124,18 @@ it.each(['logout', 'switch', 'spoof', 'relogin'])('discards an active result aft
     expect(mocks.register).toHaveBeenCalledWith(expect.objectContaining({ externalId: 'bob' }))
   }
 })
+
+it('keeps a successful activity check across a same-user token refresh when the next check fails', async () => {
+  let release!: () => void
+  mocks.getState.mockImplementationOnce(() => new Promise((resolve) => {
+    release = () => resolve({ isActive: true })
+  })).mockRejectedValueOnce(new Error('bridge unavailable'))
+  await auth('alice')
+  mocks.onAuth.mock.calls[0][0]('TOKEN_REFRESHED', { user: { id: 'alice' } })
+  await vi.runAllTimersAsync()
+  expect(mocks.register).not.toHaveBeenCalled()
+  release()
+  await vi.runAllTimersAsync()
+  expect(mocks.register).toHaveBeenCalledTimes(1)
+  expect(mocks.register).toHaveBeenCalledWith(expect.objectContaining({ externalId: 'alice' }))
+})

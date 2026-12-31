@@ -44,7 +44,9 @@ export const install: UserModule = () => {
     // and the spoof marker is written only after setSession resolves.
     setTimeout(() => {
       const previousUserId = user?.id
-      user = session?.user?.id && !isSpoofed() ? { id: session.user.id } : null
+      const nextUserId = event !== 'SIGNED_OUT' && !isSpoofed() ? session?.user?.id : undefined
+      if (previousUserId !== nextUserId)
+        user = nextUserId ? { id: nextUserId } : null
       if (event === 'SIGNED_OUT' || (previousUserId && previousUserId !== user?.id)) {
         notifications
           .then(({ unregisterNativeNotifications }) => unregisterNativeNotifications(event === 'SIGNED_OUT'))
