@@ -41,7 +41,7 @@ const pendingCommits = new Map<string, PendingCommitEntry>()
 let pendingAdditions = 0
 const inFlight = new Map<string, Promise<void>>()
 const failedUrls = new Map<string, number>()
-const pathGenerations = new Map<string, number>()
+const pathGenerations = reactive(new Map<string, number>())
 let clearGeneration = 0
 let pendingFlushRafId: number | null = null
 let pendingFlushTimeoutId: ReturnType<typeof setTimeout> | null = null
@@ -165,7 +165,13 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
     return
   if (url.startsWith('blob:') || url.startsWith('data:'))
     return
-  if (!isConsoleImageReadUrl(url) || inFlight.has(url))
+  if (!isConsoleImageReadUrl(url))
+    return
+  // Track path invalidation on a cache miss, even if another consumer
+  // already started the fetch or staged a blob for the next frame.
+  const normalizedPath = normalizeImageKey(extractConsoleImagePath(url))
+  const startPathGen = getPathGeneration(normalizedPath)
+  if (inFlight.has(url))
     return
 
   const pending = pendingCommits.get(url)?.entry
@@ -185,9 +191,7 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
     failedUrls.delete(url)
   }
 
-  const normalizedPath = normalizeImageKey(extractConsoleImagePath(url))
   const startClearGen = clearGeneration
-  const startPathGen = getPathGeneration(normalizedPath)
   const initialFetchUrl = existing?.fetchUrl ?? url
 
   const promise = (async () => {
@@ -274,8 +278,6 @@ function invalidateImageCacheLocal(pathOrUrl?: string | null) {
   if (!normalizedTarget)
     return
 
-  pathGenerations.set(normalizedTarget, getPathGeneration(normalizedTarget) + 1)
-
   for (const [key, pending] of Array.from(pendingCommits.entries())) {
     if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
       if (!rawBlobUrlCache.has(key))
@@ -287,12 +289,6 @@ function invalidateImageCacheLocal(pathOrUrl?: string | null) {
   if (pendingCommits.size === 0)
     cancelScheduledCommitFlush()
 
-  for (const [key, entry] of Array.from(rawBlobUrlCache.entries())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
-      blobUrlCache.delete(key)
-      URL.revokeObjectURL(entry.blobUrl)
-    }
-  }
   for (const key of Array.from(inFlight.keys())) {
     if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
       inFlight.delete(key)
@@ -300,6 +296,13 @@ function invalidateImageCacheLocal(pathOrUrl?: string | null) {
   for (const key of Array.from(failedUrls.keys())) {
     if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
       failedUrls.delete(key)
+  }
+  pathGenerations.set(normalizedTarget, getPathGeneration(normalizedTarget) + 1)
+  for (const [key, entry] of Array.from(rawBlobUrlCache.entries())) {
+    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
+      blobUrlCache.delete(key)
+      URL.revokeObjectURL(entry.blobUrl)
+    }
   }
 }
 

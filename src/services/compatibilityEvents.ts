@@ -395,11 +395,12 @@ function getPendingOrgClientState(client: ReturnType<typeof useConsole>): Pendin
     }
     pendingOrgStates.set(client, nextState)
     if (typeof client.auth?.onAuthStateChange === 'function') {
-      client.auth.onAuthStateChange((event) => {
-        // Only account/session transitions invalidate in-flight lookups;
-        // INITIAL_SESSION fires asynchronously after subscribing and
-        // TOKEN_REFRESHED keeps the same user.
-        if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
+      let userId: string | undefined
+      client.auth.onAuthStateChange((event, session) => {
+        const previousId = userId
+        userId = session?.user?.id
+        // Password changes also emit SIGNED_IN for the current account.
+        if (event === 'SIGNED_OUT' || (event === 'SIGNED_IN' && (!userId || userId !== previousId))) {
           nextState.generation += 1
           nextState.pending.clear()
         }

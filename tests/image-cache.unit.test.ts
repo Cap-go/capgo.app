@@ -327,6 +327,28 @@ describe('imageCache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(252)
   })
 
+  it('refreshes a mounted image invalidated before its first frame commit', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    let src = ''
+    const stop = watchEffect(() => {
+      src = getCachedImageSrc(CONSOLE_IMAGE_URL)
+    })
+    try {
+      await vi.waitFor(() => expect(frames).toHaveLength(1))
+      invalidateImageCache('org-1/logo.png')
+      await vi.waitFor(() => expect(frames).toHaveLength(2))
+      frames[1](16)
+      await nextTick()
+      expect(src).toBe('blob:cached-2')
+      expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:cached-1')
+    }
+    finally {
+      stop()
+    }
+  })
+
   it('coalesces multiple completed preloads into a single animation-frame commit', async () => {
     const rafCallbacks: FrameRequestCallback[] = []
     const rafMock = vi.fn((cb: FrameRequestCallback) => {

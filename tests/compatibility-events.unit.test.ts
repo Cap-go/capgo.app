@@ -605,6 +605,8 @@ describe('loadOrgProblemOccurrences', () => {
       let releaseEvents!: (value: Response) => void
       let callCount = 0
       const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        if (String(_url).includes('grant_type=password'))
+          return Response.json(user1Refreshed)
         const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string }
         if (body.name === 'compatibility_events') {
           callCount += 1
@@ -627,7 +629,9 @@ describe('loadOrgProblemOccurrences', () => {
         storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user1Refreshed))
         fakeWindow.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_STORAGE_KEY }))
 
-        // Same-user refresh and INITIAL_SESSION keep deduplication and do not discard the result.
+        // Password changes reauthenticate with SIGNED_IN for the same user.
+        const { error } = await client.auth.signInWithPassword({ email: user1Session.user.email, password: 'example' })
+        expect(error).toBeNull()
         const second = loadOrgProblemOccurrences(client, ['com.demo.a'])
         expect(second).toBe(first)
         await vi.waitFor(() => expect(callCount).toBe(1))
