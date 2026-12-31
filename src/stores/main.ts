@@ -127,8 +127,8 @@ export const useMainStore = defineStore('main', () => {
 
   watch(auth, (next, previous) => {
     authGeneration.value += 1
+    pendingPlans.value = undefined
     if (previous?.id !== next?.id) {
-      pendingPlans.value = undefined
       plans.value = []
       clearSimulatorSessions()
       dashboardFetched.value = false

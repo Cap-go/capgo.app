@@ -272,7 +272,7 @@ async function guard(
   }
 
   function loadPlansIfNeeded(startedPlans?: ReturnType<typeof getPlans>) {
-    if (main.plans.length > 0)
+    if (main.authGeneration !== pricingGeneration || main.plans.length > 0)
       return
 
     // Only the bounded Apps read is reusable. A new navigation must be able to
@@ -288,12 +288,12 @@ async function guard(
         let plans = result
         // A waiting route still gets its own attempt if the Apps prefetch failed.
         const pending = main.pendingPlans
-        if (!plans.length && pending?.promise === request) {
+        if (!plans.length && main.authGeneration === pricingGeneration && pending?.promise === request) {
           pending.background = false
           if (pending.retryOnEmpty)
             plans = await getPlans()
         }
-        if (main.pendingPlans?.promise === request)
+        if (main.authGeneration === pricingGeneration && main.pendingPlans?.promise === request)
           main.plans = plans
         return plans
       }).finally(() => {
@@ -433,6 +433,9 @@ async function guard(
     applySignupAttributionToPostHog(sessionUser, getLocalConfig().apiHost)
   }
 
+  // Installing the verified user advances the generation synchronously. Capture it
+  // before MFA and the returning-user account/profile checks can suspend this guard.
+  const pricingGeneration = main.authGeneration
   const { data: mfaData, error: mfaError }
     = await capgo.auth.mfa.getAuthenticatorAssuranceLevel()
   if (mfaError) {
@@ -629,8 +632,12 @@ export const install: UserModule = ({ router }) => {
 
   if (typeof capgo.auth.onAuthStateChange === 'function') {
     capgo.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT')
-        useMainStore().pendingPlans = undefined
+      if (event === 'SIGNED_OUT') {
+        // Cross-tab sign-out can precede the next guard clearing main.auth.
+        const main = useMainStore()
+        main.authGeneration += 1
+        main.pendingPlans = undefined
+      }
       if (!session) {
         clearWebsitePaidUserCookie()
         clearChartDataCache()

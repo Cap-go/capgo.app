@@ -277,6 +277,78 @@ describe('auth guard startup reads on a full page load', () => {
     }
   })
 
+  it.each(['logout', 'cross-tab logout', 'same user signs back in', 'metadata change'])('drops early pricing across MFA on %s', async (change) => {
+    const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/apps') })
+    if (change === 'cross-tab logout')
+      vi.stubGlobal('window', tab)
+    answers.verify_mfa = row(true)
+    const release = hold('verify_mfa')
+    const page = await load(storedSession('user-1', { user: { factors: [{ id: 'factor-1', factor_type: 'totp', status: 'verified' }] } }))
+    const navigation = page.navigate(APPS)
+    await vi.waitFor(() => expect(sent('verify_mfa')).toHaveLength(1))
+    expect(page.main.pendingPlans).toBeUndefined()
+    const user = page.main.auth!
+    if (change === 'cross-tab logout') {
+      storage.removeItem(SESSION_KEY)
+      tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+    }
+    else if (change === 'metadata change') {
+      page.main.auth = { ...user, email_confirmed_at: undefined }
+    }
+    else {
+      await page.main.logout()
+      if (change === 'same user signs back in')
+        page.main.auth = { ...user }
+    }
+    release()
+    await navigation
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
+  it.each(['is_account_disabled', 'users'])('does not start returning-user pricing after logout during %s', async (name) => {
+    const session = storedSession()
+    const page = await load(session)
+    page.main.auth = session.user
+    const release = hold(name)
+    const navigation = page.navigate(BILLING)
+    await vi.waitFor(() => expect(sent(name)).toHaveLength(1))
+    await page.main.logout()
+    release()
+    await navigation
+    expect(sent('plans')).toEqual([])
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('does not let a stale billing guard join the new session’s Apps request', async () => {
+    const session = storedSession()
+    const page = await load(session)
+    page.main.auth = session.user
+    const release = hold('users')
+    const billing = page.navigate(BILLING)
+    await vi.waitFor(() => expect(sent('users')).toHaveLength(1))
+    page.main.auth = undefined
+    page.main.auth = { ...session.user }
+    const pending = { promise: Promise.resolve([]), background: true, retryOnEmpty: false }
+    page.main.pendingPlans = pending
+    release()
+    await billing
+    expect(pending.retryOnEmpty).toBe(false)
+    expect(page.main.pendingPlans).toBe(pending)
+  })
+
+  it('detaches pending Apps pricing on a same-user metadata change', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    page.main.auth = { ...page.main.auth!, email_confirmed_at: undefined }
+    expect(page.main.pendingPlans).toBeUndefined()
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+  })
+
   it('ignores a pricing response after logout', async () => {
     const release = hold('plans')
     const page = await load(storedSession())
