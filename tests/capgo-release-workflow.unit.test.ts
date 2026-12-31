@@ -477,23 +477,30 @@ describe('native-aware Capgo release workflow', () => {
     expect(dispatch(retry, 2, true)).toBe(false)
   })
 
-  it.concurrent('defers a raced dump before publication and preserves tag checks on refresh', async () => {
+  it.concurrent('publishes the first dump even if a newer tag supersedes the index refresh', async () => {
     const workflow = parseWorkflow(await readWorkflow(workflowPaths.schemaSync))
     expect(workflow.concurrency).toEqual({ 'group': 'sync-schema-types', 'cancel-in-progress': false })
     const script = workflow.jobs?.sync_schema_types?.steps?.find(step => step.name === 'Sync generated schema and types')?.run ?? ''
     expect(script.match(/--assert-current/g)).toHaveLength(2)
-    const guard = script.slice(script.indexOf('upload_index='), script.indexOf('bun types'))
-    expect(guard).toContain('idx_app_versions_unfinished_upload')
-    expect(script.indexOf('bun run schemas')).toBeLessThan(script.indexOf('upload_index='))
-    for (const [tracked, dumped, publish] of [[0, 1, false], [0, 0, true], [1, 1, true]] as const) {
+    expect(script).toMatch(/bun run schemas --keep-upload-index\s+bun types/)
+    for (const [current, publish] of [['yes', true], ['no', false], ['superseded', false], ['pending', false]] as const) {
       const result = spawnSync('bash', ['-ec', `
-        git() { return ${tracked}; }
-        grep() { return ${dumped}; }
-        ${guard}
-        echo publish
-      `], { encoding: 'utf8' })
+        git() {
+          if [[ "$1" == diff && "$2" == --quiet ]]; then return 1; fi
+          if [[ "$1" == diff && "$CURRENT" == pending ]]; then echo "A backend/migrations/pending.sql"; fi
+          return 0
+        }
+        bun() {
+          case "$1" in
+            scripts/resolve-deploy-tag.ts) [[ "$CURRENT" == yes || "$CURRENT" == pending || ( "$CURRENT" == superseded && -z "\${generated:-}" ) ]];;
+            types) generated=1 ;;
+            scripts/publish-schema-types.ts) echo published ;;
+          esac
+        }
+        ${script}
+      `], { encoding: 'utf8', env: { PATH: process.env.PATH, CURRENT: current, DEPLOY_TAG: 'capgo-1.0.0', TYPES_DB_URL: 'unused', SCHEMA_TYPES_REMOTE_URL: 'unused' } })
       expect(result.status).toBe(0)
-      expect(result.stdout.includes('publish')).toBe(publish)
+      expect(result.stdout.includes('Schema/types commit published')).toBe(publish)
     }
   })
 })
