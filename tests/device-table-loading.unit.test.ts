@@ -124,7 +124,10 @@ it.each(['small', 'success', 'failure', 'timeout'])('downloads device JSON once 
       expect(postMessage).toHaveBeenCalledWith(body)
     expect(terminate).toHaveBeenCalledTimes(mode === 'small' ? 0 : 1)
     expect(click).toHaveBeenCalledTimes(1)
-    expect(click.mock.contexts[0].download).toMatch(/^capgo-devices-com\.example\.test-\d{4}(-\d{2}){5}\.json$/)
+    const anchor = click.mock.contexts[0]
+    if (!(anchor instanceof HTMLAnchorElement))
+      throw new Error('Expected the export to click a download link')
+    expect(anchor.download).toMatch(/^capgo-devices-com\.example\.test-\d{4}(-\d{2}){5}\.json$/)
     const output = createUrl.mock.calls[0][0] as Blob
     expect(await output.text()).toBe(mode === 'success' ? 'worker output' : `${JSON.stringify(data, null, 2)}\n`)
   }
