@@ -69,6 +69,7 @@ interface QueuedNotificationEvent extends CapgoNotificationEvent {
   occurredAt: string
   attempts: number
   retryAfter?: number
+  probeFailed?: boolean
 }
 
 interface NotificationTarget {
@@ -79,7 +80,7 @@ interface NotificationTarget {
 
 interface ReplayOptions {
   startup?: boolean
-  explicit?: boolean
+  probe?: 'before' | 'after'
   startedAt?: number
   retryId?: string
 }
@@ -94,6 +95,8 @@ interface ListenerState {
 interface RuntimeState {
   config?: NotificationTarget
   targets: Map<string, NotificationTarget>
+  legacyOrigins: Map<string, string>
+  unsavedQueues: Map<string, QueuedNotificationEvent[]>
   externalId?: string
   identityProof?: string
   tags: string[]
@@ -101,6 +104,7 @@ interface RuntimeState {
   consent: boolean
   badge: number
   badgeRevision: number
+  pendingBadge?: { storageId?: string }
   token?: CapgoNotificationToken
   installId?: string
   bridgeListenersReady: boolean
@@ -130,6 +134,8 @@ const state: RuntimeState = {
   bridgeListenersReady: false,
   eventFlushes: new Map(),
   targets: new Map(),
+  legacyOrigins: new Map(),
+  unsavedQueues: new Map(),
   updateNotificationChecks: new Map(),
   handledUpdateNotifications: new Set(),
   listeners: {
@@ -162,17 +168,19 @@ function notificationTarget(appId: string, serverUrl: string): NotificationTarge
   // uses them and keep alternate servers in their own storage namespace.
   const origin = new URL(serverUrl).origin
   const key = `capgo.notifications.origin.v1.${appId}`
-  let storageId = `${appId}:${origin}`
+  let owner = state.legacyOrigins.get(appId)
   try {
     const storage = getLocalStorage()
-    if (!storage?.getItem(key))
-      storage?.setItem(key, origin)
-    if (storage?.getItem(key) === origin)
-      storageId = appId
+    const saved = storage?.getItem(key)
+    owner = saved || owner || origin
+    state.legacyOrigins.set(appId, owner)
+    if (!saved)
+      storage?.setItem(key, owner)
   }
   catch {
-    // When storage is unavailable, never borrow another server's v1 keys.
+    // A readable v1 queue keeps its owner in memory while writes are blocked.
   }
+  const storageId = owner === origin ? appId : `${appId}:${origin}`
   return { appId, serverUrl, storageId }
 }
 
@@ -189,6 +197,7 @@ function selectTarget(appId: string, serverUrl: string) {
   }
   state.config = target
   state.targets.set(appId, target)
+  bindPendingEvents(target)
   return target
 }
 
@@ -303,13 +312,18 @@ function hydrateStoredRegistration(target = state.config): StoredNotificationReg
 
 function hydrateStoredBadgeState(target: NotificationTarget) {
   const storedBadge = readStoredBadgeState(target)
-  if (!storedBadge)
+  if (!storedBadge || storedBadge.badgeRevision < state.badgeRevision)
     return
   state.badge = storedBadge.badge
   state.badgeRevision = storedBadge.badgeRevision
 }
 
 function readQueuedEvents(appId: string): QueuedNotificationEvent[] {
+  const unsaved = state.unsavedQueues.get(appId)
+  if (unsaved) {
+    writeQueuedEvents(appId, unsaved)
+    return unsaved.slice()
+  }
   const storage = getLocalStorage()
   if (!storage)
     return []
@@ -331,21 +345,19 @@ function readQueuedEvents(appId: string): QueuedNotificationEvent[] {
 }
 
 function writeQueuedEvents(appId: string, events: QueuedNotificationEvent[]) {
-  const storage = getLocalStorage()
-  if (!storage)
-    return
+  const queue = events.slice(-MAX_EVENT_QUEUE_SIZE)
   try {
-    storage.setItem(eventQueueStorageKey(appId), JSON.stringify(events.slice(-MAX_EVENT_QUEUE_SIZE)))
+    const storage = getLocalStorage()
+    if (storage) {
+      storage.setItem(eventQueueStorageKey(appId), JSON.stringify(queue))
+      state.unsavedQueues.delete(appId)
+      return
+    }
   }
   catch {
-    // If storage is full, keep only the newest events.
-    try {
-      storage.setItem(eventQueueStorageKey(appId), JSON.stringify(events.slice(-Math.floor(MAX_EVENT_QUEUE_SIZE / 2))))
-    }
-    catch {
-      // Event replay is best effort when the host app storage is unavailable.
-    }
+    // Preserve acknowledgements and retry counts until local storage recovers.
   }
+  state.unsavedQueues.set(appId, queue)
 }
 
 async function getInstallId() {
@@ -571,8 +583,11 @@ async function postJson(serverUrl: string, route: string, body: Record<string, u
 }
 
 async function hydrateNativeBadge(target: NotificationTarget) {
+  if (state.pendingBadge?.storageId === target.storageId)
+    return
+  const revision = state.badgeRevision
   const nativeBadge = await NativeCapgoNotifications.getBadge().catch(() => undefined)
-  if (state.config !== target || !nativeBadge || !Number.isFinite(nativeBadge.count))
+  if (state.config !== target || revision !== state.badgeRevision || !nativeBadge || !Number.isFinite(nativeBadge.count))
     return
   state.badge = Math.max(0, Math.trunc(nativeBadge.count))
   writeStoredBadgeState(target)
@@ -698,6 +713,22 @@ function createEventId(event: QueuedNotificationEventName, input: CapgoNotificat
   return `manual:${event}:${appId}:${deviceKey}:${Date.now()}:${createEventSuffix()}`
 }
 
+function bindPendingEvents(target: NotificationTarget) {
+  const key = `pending:${target.appId}`
+  const pending = readQueuedEvents(key)
+  if (!pending.length)
+    return
+
+  // Before selection there is no safe server or registration to use.
+  const events = new Map(readQueuedEvents(target.storageId).map(event => [event.eventId, event]))
+  for (const event of pending) {
+    if (!events.has(event.eventId))
+      events.set(event.eventId, event)
+  }
+  writeQueuedEvents(target.storageId, [...events.values()])
+  writeQueuedEvents(key, [])
+}
+
 function queueEvent(storageId: string, event: QueuedNotificationEvent) {
   const events = readQueuedEvents(storageId)
   const existingIndex = events.findIndex(queuedEvent => queuedEvent.eventId === event.eventId)
@@ -717,7 +748,7 @@ function queueEvent(storageId: string, event: QueuedNotificationEvent) {
 }
 
 type EventFallback = Pick<RuntimeState, 'externalId' | 'badge' | 'badgeRevision'>
-type EventResult = { attempts: number, retryAfter: number } | 'remove'
+type EventResult = { attempts: number, retryAfter: number, probeFailed: boolean } | 'remove'
 
 function eventFallback(target: NotificationTarget): EventFallback {
   if (state.config === target)
@@ -752,7 +783,7 @@ function shouldRetryEvent(error: unknown, attempts: number) {
   return attempts < MAX_EVENT_FLUSH_ATTEMPTS
 }
 
-async function deliverBatch(batch: Map<string, QueuedNotificationEvent>, target: NotificationTarget, fallback: EventFallback, startup = false) {
+async function deliverBatch(batch: Map<string, QueuedNotificationEvent>, target: NotificationTarget, fallback: EventFallback, options: ReplayOptions) {
   const results = new Map<string, EventResult>()
   for (const event of batch.values()) {
     results.set(event.eventId, 'remove')
@@ -763,8 +794,12 @@ async function deliverBatch(batch: Map<string, QueuedNotificationEvent>, target:
     }
     catch (error) {
       if (shouldRetryEvent(error, event.attempts + 1))
-        results.set(event.eventId, { attempts: event.attempts + 1, retryAfter: Date.now() + EVENT_RETRY_DELAY_MS })
-      if (startup && error instanceof EventTransportError)
+        results.set(event.eventId, {
+          attempts: event.attempts + 1,
+          retryAfter: Date.now() + EVENT_RETRY_DELAY_MS,
+          probeFailed: options.probe === 'after',
+        })
+      if (options.startup && error instanceof EventTransportError)
         return { results, interruptedId: event.eventId }
     }
   }
@@ -791,6 +826,29 @@ function remainingEvents(events: QueuedNotificationEvent[], results: Map<string,
   return pending
 }
 
+function resolveEventIdentity(event: QueuedNotificationEvent, target: NotificationTarget) {
+  if (event.attempts >= MAX_EVENT_FLUSH_ATTEMPTS || (event.recipientKey && event.deviceKey))
+    return true
+  const registration = hydrateStoredRegistration(target)
+  if (!registration)
+    return false
+  event.recipientKey ||= registration.recipientKey
+  event.deviceKey ||= registration.deviceKey
+  return true
+}
+
+function canReplay(event: QueuedNotificationEvent, options: ReplayOptions, now: number) {
+  if (options.probe === 'before' && event.attempts > 0)
+    return false
+  // Compare clock rollback with the live clock, but keep the operation's
+  // original cutoff so a slow pass cannot make its own failures eligible.
+  if (!event.retryAfter || event.retryAfter <= (options.startedAt ?? now) || event.retryAfter > now + EVENT_RETRY_DELAY_MS)
+    return true
+  if (event.probeFailed || options.probe !== 'after')
+    return false
+  return !options.startup || (event.eventId === options.retryId && event.attempts === 1)
+}
+
 async function flushEventQueue(target: NotificationTarget, options: ReplayOptions = {}): Promise<string | undefined> {
   const { storageId } = target
   const active = state.eventFlushes.get(storageId)
@@ -798,12 +856,10 @@ async function flushEventQueue(target: NotificationTarget, options: ReplayOption
     return active.promise
 
   const events = readQueuedEvents(storageId)
-  const now = options.startedAt ?? Date.now()
+  const now = Date.now()
   const batch = new Map<string, QueuedNotificationEvent>()
   for (const event of events) {
-    // Explicit sync can retry immediately. A recovered startup gets one
-    // immediate retry of its first dropped request after a successful sync.
-    if (!options.explicit && (event.retryAfter ?? 0) > now && !(event.eventId === options.retryId && event.attempts === 1))
+    if (!canReplay(event, options, now) || !resolveEventIdentity(event, target))
       continue
     batch.set(event.eventId, event)
     if (batch.size === EVENT_QUEUE_FLUSH_LIMIT)
@@ -815,7 +871,7 @@ async function flushEventQueue(target: NotificationTarget, options: ReplayOption
   const fallback = eventFallback(target)
   const promise = Promise.resolve().then(async (): Promise<string | undefined> => {
     try {
-      const { results, interruptedId } = await deliverBatch(batch, target, fallback, options.startup)
+      const { results, interruptedId } = await deliverBatch(batch, target, fallback, options)
       // queueEvent replaces flush.events on each enqueue, including same-ID updates.
       writeQueuedEvents(storageId, remainingEvents(flush.events, results, interruptedId))
       return interruptedId
@@ -833,7 +889,20 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
   const appId = input?.appId || state.config?.appId || state.lastRegistration?.appId
   if (!appId)
     return
-  const target = state.targets.get(appId) ?? notificationTarget(appId, getServerUrl())
+  const target = state.targets.get(appId)
+  if (!target) {
+    if (input?.eventProof && input.campaignId && input.notificationId) {
+      queueEvent(`pending:${appId}`, {
+        ...input,
+        appId,
+        event,
+        eventId: createEventId(event, input, appId, input.deviceKey || ''),
+        occurredAt: input.occurredAt || new Date().toISOString(),
+        attempts: 0,
+      })
+    }
+    return
+  }
   const registration = hydrateStoredRegistration(target)
   const recipientKey = input?.recipientKey || registration?.recipientKey
   const deviceKey = input?.deviceKey || registration?.deviceKey
@@ -870,9 +939,17 @@ async function applyBadge(count: number, badgeRevision = Date.now()) {
   const target = state.config
   state.badge = Math.max(0, Math.trunc(count))
   state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(badgeRevision || 0))
-  await NativeCapgoNotifications.setBadge({ count: state.badge })
-  if (target && state.config === target)
-    writeStoredBadgeState(target)
+  const pending = { storageId: target?.storageId }
+  state.pendingBadge = pending
+  try {
+    await NativeCapgoNotifications.setBadge({ count: state.badge })
+    if (target && state.config?.storageId === target.storageId)
+      writeStoredBadgeState(target)
+  }
+  finally {
+    if (state.pendingBadge === pending)
+      state.pendingBadge = undefined
+  }
 }
 
 async function applyBadgeFromNotification(notification?: CapgoPushNotificationSchema) {
@@ -915,11 +992,8 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   await hydrateNativeBadge(target)
   if (state.config !== target)
     return pending()
-  if (!replay.retryId) {
-    replay.retryId = await flushEventQueue(target, { ...replay, explicit: !startup })
-    if (!startup && replay.retryId)
-      replay.retryId = await flushEventQueue(target, { explicit: true })
-  }
+  if (!replay.retryId)
+    replay.retryId = await flushEventQueue(target, { ...replay, probe: startup ? undefined : 'before' })
 
   const nativeInstallId = await getInstallId()
   if (state.config !== target || state.lastRegistration !== registration)
@@ -937,7 +1011,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
 
   if (state.config !== target || state.lastRegistration !== registration)
     return pending()
-  return applySyncResponse(target, registration, response, replay)
+  return applySyncResponse(target, registration, response, { ...replay, probe: 'after' })
 }
 
 async function applySyncResponse(target: NotificationTarget, registration: StoredNotificationRegistration, response: Record<string, unknown>, replay: ReplayOptions): Promise<CapgoNotificationSyncResult> {
@@ -1139,7 +1213,8 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   },
 
   async register(options) {
-    const target = selectTarget(options.appId || state.config?.appId || '', getServerUrl(options))
+    const appId = options.appId || state.config?.appId || ''
+    const target = selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL)
     state.externalId = options.externalId
     state.identityProof = options.identityProof
     state.tags = options.tags ?? state.tags
