@@ -729,6 +729,9 @@ async function readReleaseMarkers(
 
 const MAX_NATIVE_OBSERVE_EVENTS = 100_000
 const NATIVE_OBSERVE_CHUNK_CONCURRENCY = 4
+// The raw read asks for at least (MAX - rows read) / CONCURRENCY rows per day, so up to
+// MAX / (CONCURRENCY + 1) events it can never cut a day short, wherever they fall.
+const MAX_UNCAPPED_NATIVE_OBSERVE_EVENTS = MAX_NATIVE_OBSERVE_EVENTS / (NATIVE_OBSERVE_CHUNK_CONCURRENCY + 1)
 
 async function enrichNativeObserveSamplesWithDeviceMeta(
   c: Context<MiddlewareKeyVariables>,
@@ -972,10 +975,10 @@ async function readNativeObserveIssueSummary(
       end_date: period.endExclusive,
       actions: nativeObserveActions,
       issue_actions: issueActions,
-    })
-    // On a sample, one query over the whole period and the per-day raw reads can
-    // return different rows, so keep the raw read's numbers there.
-    if (!summary.sampled) {
+    }).catch(() => null) // Already logged; the raw read below still answers.
+    // Sampled rows can differ between one query and the per-day raw reads, and the raw
+    // read stops at an event cap: keep its numbers there, so the tile matches the page.
+    if (summary && !summary.sampled && summary.event_count <= MAX_UNCAPPED_NATIVE_OBSERVE_EVENTS) {
       return {
         overview: {
           issue_count: toCount(summary.issue_count),

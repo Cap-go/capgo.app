@@ -2318,6 +2318,7 @@ export interface NativeObserveIssueSummaryCF {
   issue_count: number
   affected_devices: number
   total_devices: number
+  event_count: number
   /** Analytics Engine returned a sample of the rows (`_sample_interval` above 1). */
   sampled: boolean
 }
@@ -2343,6 +2344,7 @@ export function buildNativeObserveIssueSummaryCFQuery(params: {
   sum(device_weight) AS total_devices,
   sum(device_issues) AS issue_count,
   sum(if(device_issues > 0, issue_weight, 0.0)) AS affected_devices,
+  sum(device_events) AS event_count,
   max(device_sample_interval) AS sample_interval
 FROM (
   SELECT
@@ -2350,6 +2352,7 @@ FROM (
     ${APP_LOG_DEVICE_WEIGHT_SQL} AS device_weight,
     sum(if(${isIssue}, ${weight}, 0.0)) AS device_issues,
     min(if(${isIssue}, ${weight}, 1000000.0)) AS issue_weight,
+    count() AS device_events,
     max(_sample_interval) AS device_sample_interval
   FROM app_log
   WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'
@@ -2372,6 +2375,7 @@ export async function readNativeObserveIssueSummaryCF(
       issue_count: Number(row?.issue_count) || 0,
       affected_devices: Number(row?.affected_devices) || 0,
       total_devices: Number(row?.total_devices) || 0,
+      event_count: Number(row?.event_count) || 0,
       sampled: Number(row?.sample_interval) > 1,
     }
   }

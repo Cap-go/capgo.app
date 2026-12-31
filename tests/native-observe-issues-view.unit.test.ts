@@ -125,6 +125,38 @@ describe('native observe issues view', () => {
     expect(queries.at(-1)).not.toContain('device_issues')
   })
 
+  it('falls back to the raw read when Analytics Engine rejects the summary query', async () => {
+    const run = createAppLogSqlite(appId, mixedRows)
+    let rejected = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      if (init.body.includes('device_issues')) {
+        rejected++
+        return new Response('unable to parse query', { status: 422 })
+      }
+      return new Response(JSON.stringify(run(init.body)))
+    }))
+    const { page, tile } = await readBoth(7)
+    expect(rejected).toBe(1)
+    expect(tile).toEqual(page)
+    expect(page.overview.issue_count).toBeGreaterThan(0)
+  })
+
+  it.each([
+    { name: 'the most events the raw read never cuts', count: 20_000, summaryOnly: true },
+    { name: 'one event more', count: 20_001, summaryOnly: false },
+    { name: 'a day the raw read cuts short', count: 30_000, summaryOnly: false },
+  ])('shows the number of the page with $name, all on one day', async ({ count, summaryOnly }) => {
+    const queries = serveAnalytics(Array.from({ length: count }, (_, index) => ({
+      device: `device-${index % 900}`,
+      action: 'webview_javascript_error',
+      rate: 1,
+      at: hoursAgo(26 + (index % 600) / 100),
+    })))
+    const { page, tile } = await readBoth(7)
+    expect(tile).toEqual(page)
+    expect(queries.at(-1)!.includes('device_issues')).toBe(summaryOnly)
+  })
+
   it('needs the same permission and period as the global view, before any read', async () => {
     const queries = serveAnalytics(mixedRows)
     expect((await post({ days: 2, view: 'issues' })).status).toBe(400)
