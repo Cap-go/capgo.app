@@ -29,6 +29,8 @@ const ROUTE = `${LIVE_HOST}/updates`
 const GUARD_PROBES = 60
 /** Not in a row, so that a worker failing now and then is caught too. */
 const GUARD_MAX_FAILURES = 3
+/** What the EU worker answers to a test request: invalid body, or too many requests. */
+const EU_REFUSALS = [400, 429]
 const USAGE = 'Usage: bun scripts/plugin-near.ts answer <off|shadow|shadow:N%|N%|on> | probe | route <on|off> | guard [--dry-run]'
 
 export type NearStep = { kind: 'answer', value: string } | { kind: 'probe' } | { kind: 'check' } | { kind: 'guard' } | { kind: 'route', on: boolean }
@@ -72,7 +74,7 @@ async function sendTestRequest(host: string, fetcher: typeof fetch) {
   const response = await fetcher(`https://${host}/updates`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) })
   await response.body?.cancel()
   const source = response.headers.get('X-Worker-Source')
-  return { status: response.status, source, fromEu: response.status < 500 && Boolean(source?.startsWith('capgo_plugin-eu-prod')) }
+  return { status: response.status, source, fromEu: EU_REFUSALS.includes(response.status) && Boolean(source?.startsWith('capgo_plugin-eu-prod')) }
 }
 
 /** Fails unless the near worker passes a request through to the EU worker right now. */

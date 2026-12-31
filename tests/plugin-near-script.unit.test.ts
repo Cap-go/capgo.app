@@ -107,10 +107,17 @@ describe('near worker commands', () => {
       ['is refused by the snippet', () => new Response('{}', { status: 503 })],
       ['does not answer', () => new Error('timed out')],
       ['is answered by something else', () => new Response('{}', { status: 404 })],
+      ['reaches the EU worker but not its /updates', () => new Response('{}', { status: 404, headers: { 'X-Worker-Source': 'capgo_plugin-eu-prod-1.0.0' } })],
     ])('removes the route by itself after three test requests when the path %s', async (_name, broken) => {
       const { state, options } = zone((_count, routed) => routed ? broken() : healthy())
       await expect(guardNearRoute(true, options)).rejects.toThrow('The route was deleted')
       expect(state).toEqual({ routed: false, probes: 3, changes: ['POST', 'DELETE'] })
+    })
+
+    it('keeps a route when the EU worker limits the test requests', async () => {
+      const { state, options } = zone(() => new Response('{}', { status: 429, headers: { 'X-Worker-Source': 'capgo_plugin-eu-prod-1.0.0' } }))
+      await guardNearRoute(true, options)
+      expect(state).toEqual({ routed: true, probes: 60, changes: ['POST'] })
     })
 
     it('removes a route that only fails now and then', async () => {
