@@ -53,12 +53,23 @@ describe('rollout auto-pause run order', () => {
     expect(names.every(name => order.includes(name))).toBe(true)
   })
 
-  it('batches only when the statement timeout cannot cut the queue deadline short', async () => {
+  it('batches only with both database timeouts disabled', async () => {
     await withPgTransaction(await getPostgresClient(), async (client) => {
-      for (const [timeout, canBatch] of [['0', true], ['14999ms', false], ['15s', true]] as const) {
+      const { rows } = await client.query("SELECT pg_catalog.current_setting('transaction_timeout', true) AS timeout")
+      const hasTransactionTimeout = rows[0].timeout !== null
+      if (hasTransactionTimeout)
+        await client.query('SET LOCAL transaction_timeout = 0')
+
+      for (const timeout of ['400ms', '15s', '20s', '45s', '1min', '0']) {
         await client.query("SELECT pg_catalog.set_config('statement_timeout', $1, true)", [timeout])
         const [row] = await listAutoPauseChannels.run(client, { limit: 1 })
-        expect(row?.can_batch_stats).toBe(canBatch)
+        expect(row?.can_batch_stats).toBe(timeout === '0')
+      }
+
+      if (hasTransactionTimeout) {
+        await client.query("SET LOCAL transaction_timeout = '20s'")
+        const [row] = await listAutoPauseChannels.run(client, { limit: 1 })
+        expect(row?.can_batch_stats).toBe(false)
       }
     })
   })

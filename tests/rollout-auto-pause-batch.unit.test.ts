@@ -108,7 +108,7 @@ beforeEach(() => {
 describe('rollout auto-pause batched evaluation', () => {
   it('reads one query pair per app (20 channels at most) and stamps untriggered ones in one update', async () => {
     // 45 channels: app.0 has 25 (split 20 + 5), app.1 and app.2 have 10 each.
-    const channels = Array.from({ length: 45 }, (_, index) => channel(index + 1, { app_id: index < 25 ? 'app.0' : index < 35 ? 'app.1' : 'app.2' }))
+    const channels = Array.from({ length: 45 }, (_, index) => channel(index + 1, { app_id: index < 25 ? 'app.0' : index < 35 ? 'app.1' : 'app.2', can_batch_stats: false }))
     mocks.readRolloutVersionTotalsCF.mockImplementation(async (_c: Context, windows: Array<{ channel: { id: number } }>) =>
       windows.map(window => window.channel.id === 7 ? failing : healthy))
     const { pg, queries } = fakePg()
@@ -116,6 +116,8 @@ describe('rollout auto-pause batched evaluation', () => {
     const result = await __rolloutAutoPauseTestUtils__.evaluateChannels(context(), pg as any, channels as any, NOW)
 
     expect(result).toEqual({ checked: 45, triggered: 1, deferred: 0 })
+    expect(mocks.readStatsVersion).not.toHaveBeenCalled()
+    expect(mocks.getPgClient).not.toHaveBeenCalled()
     const calls = mocks.readRolloutVersionTotalsCF.mock.calls.map(call => call[1] as Array<{ appId: string }>)
     expect(calls.map(windows => windows.length).sort((a, b) => a - b)).toEqual([5, 10, 10, 20])
     for (const windows of calls)
@@ -222,7 +224,7 @@ describe('rollout auto-pause batched evaluation', () => {
     expect(parsePgIntArray(queries[0]!.values[1])).toEqual([1, 2])
   })
 
-  it('keeps individual statement budgets under a short timeout and defers on a later failure', async () => {
+  it('keeps individual statement budgets under a configured timeout and defers on a later failure', async () => {
     const pgContext = { ...context(), env: {} } as unknown as Context
     const channels = [1, 2, 3].map(id => channel(id, { app_id: 'app.x', can_batch_stats: false }))
     mocks.readStatsVersion.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('statement timeout'))

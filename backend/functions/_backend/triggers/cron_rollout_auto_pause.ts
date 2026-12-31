@@ -39,10 +39,8 @@ interface RolloutAutoPauseChannel {
 }
 
 export const app = createHono('', version)
-// Runs every 5 minutes through the queue consumer, which aborts the request
-// after 15 s. Each run checks the channels checked longest ago first, stops
-// starting new work after the time budget, and leaves the rest for the next
-// run (they are then the oldest-checked ones).
+// Every 5 minutes, check the oldest channels first. The scheduling budget
+// stops new chunks from starting. It does not abort an in-flight check.
 const AUTO_PAUSE_MAX_CHANNELS_PER_RUN = 500
 // One pair of Analytics Engine queries covers up to this many channels of one app.
 const AUTO_PAUSE_CHANNELS_PER_QUERY = 20
@@ -142,9 +140,8 @@ async function readChannelTotals(c: Context, windows: AutoPauseWindow[], now: Da
   if (!first)
     return []
   try {
-    // The loader and stats use the same admin DB settings. If the statement
-    // timeout is shorter than the 15 s queue deadline, keep the original
-    // per-window budget so a slow batch cannot starve the same channels forever.
+    // The loader and stats use the same admin DB settings. Keep separate
+    // reads if a statement or implicit transaction deadline would be shared.
     if (canBatchStats && windows.length > 1) {
       return await readRolloutVersionTotalsSB(c, {
         appId: first.appId,
