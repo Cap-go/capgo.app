@@ -1,6 +1,7 @@
 import type { AssistantAction, AssistantCard, AssistantContext, AssistantResponse, AssistantTurn } from '~/services/assistant'
 import { assistantAnalytics } from '~/services/assistantAnalytics'
 import { assistantOpenAIRequest, assistantRequest } from '~/services/assistantHttp'
+import { responseEventData } from '~/services/assistantPreview'
 import { getConsoleApiHost } from '~/services/console'
 
 /**
@@ -242,7 +243,7 @@ export function parseResponseStream(text: string): ModelTurn {
   let streamedText = ''
   let failedCode: string | undefined
   for (const block of text.split(/\r?\n\r?\n/)) {
-    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n')
+    const data = responseEventData(block)
     if (!data || data === '[DONE]')
       continue
     let event: { type?: string, delta?: string, item?: OutputItem, response?: { output?: OutputItem[], error?: { code?: string } }, error?: { code?: string }, code?: string }
@@ -315,7 +316,7 @@ export async function resolveModel(accessToken: string): Promise<string> {
   return slug
 }
 
-async function callModel(accessToken: string, prompt: string, input: InputItem[], tools: unknown[], allowTools: boolean): Promise<ModelTurn> {
+async function callModel(accessToken: string, prompt: string, input: InputItem[], tools: unknown[], allowTools: boolean, onPreview?: RunAssistantOptions['onPreview']): Promise<ModelTurn> {
   const model = await resolveModel(accessToken)
   let response
   try {
@@ -326,6 +327,7 @@ async function callModel(accessToken: string, prompt: string, input: InputItem[]
       // turn (history references them); tool_choice none forces a plain answer.
       body: JSON.stringify({ model, instructions: prompt, input, tools, store: false, stream: true, ...(allowTools ? {} : { tool_choice: 'none' }) }),
       timeoutMs: MODEL_TIMEOUT_MS,
+      onPreview,
     })
   }
   catch (error) {
@@ -356,6 +358,7 @@ export interface RunAssistantOptions {
   apikey: string
   messages: AssistantTurn[]
   context: AssistantContext
+  onPreview?: (text: string) => void
   confirm?: { tool: string, arguments: Record<string, unknown> }
 }
 
@@ -385,7 +388,7 @@ export async function runAssistant(options: RunAssistantOptions): Promise<Assist
   for (let round = 0; round < MAX_ROUNDS; round++) {
     let turn: ModelTurn
     try {
-      turn = await callModel(options.accessToken, prompt, input, tools, true)
+      turn = await callModel(options.accessToken, prompt, input, tools, true, options.onPreview)
     }
     catch (error) {
       if (confirmedActionNeedsFallback)
@@ -442,7 +445,7 @@ export async function runAssistant(options: RunAssistantOptions): Promise<Assist
     if (waitForUser) {
       // Let the model add one short sentence, without more tool calls, then hand back to the user.
       input.push({ role: 'developer', content: 'Write one short sentence for the user now. Do not call tools.' })
-      const final = await callModel(options.accessToken, prompt, input, tools, false).catch(() => ({ text: '' }))
+      const final = await callModel(options.accessToken, prompt, input, tools, false, options.onPreview).catch(() => ({ text: '' }))
       return { reply: final.text, cards, actions }
     }
   }
