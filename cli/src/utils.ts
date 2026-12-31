@@ -736,6 +736,10 @@ export async function getAllPackagesDependencies(f: string = findProjectRoot(), 
 }
 
 export async function getDeclaredPackageVersionMap(f: string = findProjectRoot(), file: string | undefined = undefined) {
+  return readPackageVersionMap(f, file, 'declared')
+}
+
+async function readPackageVersionMap(f: string, file: string | undefined, mode: 'declared' | 'framework') {
   // if file contain , split by comma and return the array
   let files = file?.split(',').map(file => file.trim()).filter(Boolean)
   files ??= [join(f, PACKNAME)]
@@ -755,13 +759,16 @@ export async function getDeclaredPackageVersionMap(f: string = findProjectRoot()
     const packageJson = readFileSync(file)
     const pkg = JSON.parse(packageJson as any)
 
-    for (const dependency in (pkg.dependencies ?? {})) {
-      if (typeof pkg.dependencies[dependency] === 'string')
-        dependencies.set(dependency, pkg.dependencies[dependency])
-    }
-    for (const dependency in (pkg.devDependencies ?? {})) {
-      if (typeof pkg.devDependencies[dependency] === 'string')
-        dependencies.set(dependency, pkg.devDependencies[dependency])
+    for (const section of [pkg.dependencies, pkg.devDependencies]) {
+      for (const dependency in section) {
+        const version = section[dependency]
+        // Framework detection only checks truthiness. Keep installed resolution
+        // when returnVersion could strip the entire range or throw on bad input.
+        if (mode === 'framework' && (typeof version !== 'string' || /^[~^]*$/.test(version)))
+          return getAllPackagesDependencies(f, file)
+        if (typeof version === 'string')
+          dependencies.set(dependency, version)
+      }
     }
   }
 
@@ -1625,7 +1632,7 @@ async function detectProjectTypeInDir(projectDir: string, quiet: boolean): Promi
   if (!existsSync(packageJsonPath))
     return undefined
 
-  const dependencies = await getAllPackagesDependencies(undefined, packageJsonPath)
+  const dependencies = await readPackageVersionMap(projectDir, packageJsonPath, 'framework')
   const frameworkFromDependencies = detectProjectFrameworkFromDependencies(dependencies)
   if (!frameworkFromDependencies)
     return undefined
@@ -1711,7 +1718,7 @@ export async function findProjectType(options?: { quiet?: boolean, packageJsonPa
     }
     if (f.includes(PACKNAME)) {
       const folder = dirname(f)
-      const dependencies = await getAllPackagesDependencies(folder)
+      const dependencies = await readPackageVersionMap(folder, undefined, 'framework')
       const frameworkFromDependencies = detectProjectFrameworkFromDependencies(dependencies)
       if (frameworkFromDependencies) {
         logFoundProject(frameworkFromDependencies, quiet)
