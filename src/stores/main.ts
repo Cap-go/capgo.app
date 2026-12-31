@@ -77,7 +77,8 @@ export const useMainStore = defineStore('main', () => {
   const dashboard = ref<AppUsageGlobal[]>([])
   const dashboardOrgId = ref<string | null>(null)
   const dashboardPlanOrgId = ref<string | null>(null)
-  const dashboardByapp = ref<AppUsageByApp[]>([])
+  // Replace the whole snapshot on refresh so the app table doesn't track each daily row.
+  const dashboardByapp = shallowRef<readonly Readonly<AppUsageByApp>[]>([])
   const totalDevices = ref<number>(0)
   const dashboardFetched = ref<boolean>(false)
   const initialLoad = createResettableDeferred<boolean>()
