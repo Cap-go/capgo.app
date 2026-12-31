@@ -879,6 +879,12 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
 }
 
 /** Upload details reported once on `App Uploaded` instead of one event per upload step. */
+/** Escape hatch: send the zip first and the delta files after it, as before parallel uploads. */
+export function sequentialUploadRequested(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.CAPGO_SEQUENTIAL_UPLOAD?.trim().toLowerCase()
+  return value === '1' || value === 'true' || value === 'yes'
+}
+
 export interface UploadTelemetry {
   encryption: 'none' | 'v1' | 'v2'
   uploadMethod?: 'tus' | 'http' | 's3' | 'external' | 'dry-run'
@@ -2130,7 +2136,8 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       if (options.verbose)
         log.info(`[Verbose] Starting full bundle upload to Capgo Cloud...`)
       // The plain HTTP PUT has one timeout for the whole zip, so it keeps the uplink for itself.
-      if (options.delta && manifestUploadAuthorization && (options.tus || options.multipart)) {
+      // CAPGO_SEQUENTIAL_UPLOAD=1 restores the old order (zip, then delta files) if a network needs it.
+      if (options.delta && manifestUploadAuthorization && (options.tus || options.multipart) && !sequentialUploadRequested()) {
         const authorization = manifestUploadAuthorization
         backgroundDelta = startBackgroundUpload(() => uploadDelta(authorization))
       }

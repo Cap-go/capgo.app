@@ -202,7 +202,8 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
   expect(unhandled).toEqual([])
   // Two live spinners would overwrite each other.
-  expect(maxOpenSpinners).toBe(1)
+  if (seen.length > 0)
+    expect(maxOpenSpinners).toBe(1)
 })
 
 describe('zip and delta files sent together', () => {
@@ -402,5 +403,47 @@ describe('recording the zip while delta files fill the uplink', () => {
     seen.length = 0
     expect((await upload())?.message).toBe('Cannot finish TUS upload')
     expect([count('record'), count('delete'), count('manifest')]).toEqual([1, 1, 0])
+  })
+})
+
+describe('bad networks', () => {
+  it('finishes without delta when the delta connections drop while the zip uploads', async () => {
+    faults.delta = (_response, request) => request.socket.destroy()
+    const finishZip = gate('zip')
+    const result = upload()
+    await until(() => count('delta') >= 1)
+    finishZip()
+    expect(await result).toBeUndefined()
+    expect(line(ZIP_DONE)).toBeLessThan(line(NOT_CRITICAL))
+    expect([count('record'), count('delete'), count('manifest')]).toEqual([1, 0, 0])
+  }, 20_000)
+
+  it('waits for slow delta files without failing the upload', async () => {
+    let release!: () => void
+    gates.delta = new Promise<void>(resolve => release = resolve)
+    const result = upload()
+    await until(() => line(ZIP_DONE) > -1)
+    // A slow uplink: the delta files come in long after the zip.
+    await new Promise(resolve => setTimeout(resolve, 300))
+    release()
+    expect(await result).toBeUndefined()
+    expect([count('record'), count('manifest'), count('delete')]).toEqual([1, 1, 0])
+  })
+})
+
+describe('CAPGO_SEQUENTIAL_UPLOAD', () => {
+  it('sends the delta files only after the zip is done', async () => {
+    vi.stubEnv('CAPGO_SEQUENTIAL_UPLOAD', '1')
+    expect(await upload()).toBeUndefined()
+    const lastZip = Math.max(...seen.filter(request => request.kind === 'zip').map(request => request.startedAt))
+    const firstDelta = Math.min(...seen.filter(request => request.kind === 'delta').map(request => request.startedAt))
+    expect(firstDelta).toBeGreaterThan(lastZip)
+    expect(seen.findIndex(request => request.kind === 'record')).toBeLessThan(seen.findIndex(request => request.kind === 'delta'))
+    expect(count('manifest')).toBe(1)
+  })
+
+  it.each([['1', true], ['true', true], ['YES', true], ['0', false], ['', false], [undefined, false]])('reads %s as %s', async (value, expected) => {
+    const { sequentialUploadRequested } = await import('../cli/src/bundle/upload')
+    expect(sequentialUploadRequested(value === undefined ? {} : { CAPGO_SEQUENTIAL_UPLOAD: value })).toBe(expected)
   })
 })
