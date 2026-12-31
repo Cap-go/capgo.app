@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(15);
+SELECT plan(18);
 
 -- Include stale file IDs and an inconsistent path key. Keep all triggers on
 -- for the actual cleanup and direct UPDATE below.
@@ -51,6 +51,11 @@ INSERT INTO public.version_files (app_version_id, file_ids) VALUES
   (-135001, ARRAY[-135005, -135006, -135002, -135001, -135001, -135003, NULL, -135999]),
   (-135002, ARRAY[-135005, -135006, -135001]),
   (-135003, ARRAY[-135004]);
+
+-- Pad with duplicate IDs to exercise both sides of the probe limits.
+INSERT INTO public.version_files (app_version_id, file_ids)
+SELECT -136000 - n, array_fill(-135001::bigint, ARRAY[n - 3]) || ARRAY[-135002, -135005, -135006]::bigint[]
+FROM unnest(ARRAY[511, 512, 513, 5000]) n;
 SET LOCAL session_replication_role = origin;
 
 SELECT is(public.app_version_manifest_jsonb_unmigrated(-135001, NULL), false, 'null manifest');
@@ -80,6 +85,41 @@ SELECT is(count(*) FILTER (WHERE public.app_version_manifest_jsonb_unmigrated(-1
     SELECT 1 FROM unnest(manifest) e WHERE NOT public.delta_version_has_entry(-135001, e.s3_path, e.file_hash)
   )), 0::bigint, 'null, hash, path alias, path key and version mismatches agree with per-entry checks')
 FROM variants;
+
+-- A 65-entry manifest against 512 IDs exceeds the subset limit. The first
+-- 16 probes succeed, then the set comparison must check the rest.
+WITH suffixes AS (
+  SELECT array_fill(entries[1], ARRAY[16]) || ARRAY[bad] || array_fill(entries[1], ARRAY[48]) AS manifest
+  FROM guard_inputs CROSS JOIN unnest(ARRAY[
+    NULL::public.manifest_entry, ROW('a', NULL, 'h')::public.manifest_entry,
+    ROW('a', 'absent', 'h')::public.manifest_entry, ROW('a', 'demo/.a', 'h2')::public.manifest_entry,
+    ROW('a', 'legacy/a', 'wrong')::public.manifest_entry
+  ]) AS bad
+)
+SELECT ok(bool_and(public.app_version_manifest_jsonb_unmigrated(-136512, manifest) IS TRUE),
+  'a missing or mismatched entry immediately after the prefix blocks cleanup') FROM suffixes;
+
+WITH cases AS (
+  SELECT -136000 - files AS version_id,
+    array_fill(entries[1], ARRAY[n - 2]) || entries[3:4] AS manifest
+  FROM guard_inputs CROSS JOIN (VALUES
+    (511, 65), (512, 63), (512, 64), (512, 65), (513, 65),
+    (5000, 511), (5000, 512), (5000, 513)
+  ) AS sizes(files, n)
+)
+SELECT ok(bool_and(
+  public.app_version_manifest_jsonb_unmigrated(version_id, manifest) IS FALSE
+  AND public.app_version_manifest_jsonb_unmigrated(version_id,
+    manifest[1:cardinality(manifest)-1] || ARRAY[NULL::public.manifest_entry]) IS TRUE
+), 'both sides of the size cutoffs check duplicate entries and compact sessions through the last item')
+FROM cases;
+
+SELECT ok(
+  NOT public.app_version_manifest_jsonb_unmigrated(-136512, array_fill(entries[1], ARRAY[3, 22], ARRAY[-1, 0]))
+  AND public.app_version_manifest_jsonb_unmigrated(-136512,
+    ARRAY[array_fill(entries[1], ARRAY[33]), array_fill(entries[1], ARRAY[32]) || ARRAY[NULL::public.manifest_entry]]),
+  'the set comparison covers every dimension and accepts nonstandard bounds'
+) FROM guard_inputs;
 
 SET LOCAL ROLE anon;
 SELECT is(public.app_version_manifest_jsonb_unmigrated(-135001,

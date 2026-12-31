@@ -9,21 +9,40 @@ LANGUAGE plpgsql STABLE
 SET search_path = ''
 AS $$
 DECLARE
-  first_entry public.manifest_entry;
+  probe public.manifest_entry;
+  entry_count integer := pg_catalog.cardinality(p_manifest);
+  file_count integer;
+  probe_count integer;
+  checked integer := 0;
 BEGIN
-  IF COALESCE(pg_catalog.cardinality(p_manifest), 0) = 0 THEN
+  IF COALESCE(entry_count, 0) = 0 THEN
     RETURN false;
   END IF;
 
-  -- Reject a missing first entry before reading a whole version. FOREACH
-  -- follows unnest order even for non-1 lower bounds and multidimensional arrays.
-  FOREACH first_entry IN ARRAY p_manifest LOOP
-    IF NOT public.delta_version_has_entry(p_version_id, first_entry.s3_path, first_entry.file_hash) THEN
+  SELECT pg_catalog.cardinality(vf.file_ids) INTO file_count
+  FROM public.version_files AS vf
+  WHERE vf.app_version_id = p_version_id;
+  IF COALESCE(file_count, 0) = 0 THEN
+    RETURN true;
+  END IF;
+
+  -- Small subsets are cheaper to probe than to rebuild thousands of files.
+  -- Cap the scalar path even on huge versions. For larger inputs, catch early
+  -- gaps before paying for the hash join on each cleanup batch. FOREACH uses
+  -- unnest order regardless of the array's dimensions and lower bounds.
+  probe_count := CASE
+    WHEN entry_count <= LEAST(512, file_count / 8) THEN entry_count
+    WHEN file_count >= 512 THEN 16
+    ELSE 1
+  END;
+  FOREACH probe IN ARRAY p_manifest LOOP
+    IF NOT public.delta_version_has_entry(p_version_id, probe.s3_path, probe.file_hash) THEN
       RETURN true;
     END IF;
-    EXIT;
+    checked := checked + 1;
+    EXIT WHEN checked = probe_count;
   END LOOP;
-  IF pg_catalog.cardinality(p_manifest) = 1 THEN
+  IF checked = entry_count THEN
     RETURN false;
   END IF;
 
