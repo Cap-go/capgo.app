@@ -576,6 +576,8 @@ export function buildNotificationRegistryLookupQuery(params: {
   ]
   const outerConditions = ['active = 1', 'consent = 1']
 
+  if (params.deviceKey)
+    innerConditions.push(`blob1 = '${escapeSqlString(params.deviceKey)}'`)
   if (params.deviceKeyAfter)
     innerConditions.push(`blob1 > '${escapeSqlString(params.deviceKeyAfter)}'`)
   if (params.recipientKey)
