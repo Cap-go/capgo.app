@@ -1,6 +1,7 @@
 -- Zero-downtime production index rollout for migrations
--- 20261225120000_optimize_top_postgres_queries.sql and
--- 20261229171500_fix_channel_devices_normalized_index.sql.
+-- 20261225120000_optimize_top_postgres_queries.sql,
+-- 20261229171500_fix_channel_devices_normalized_index.sql and
+-- 20261231001000_delta_unfinished_upload_index.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -40,7 +41,8 @@ WHERE n.nspname = 'public'
     'idx_devices_app_onboarding_signals_updated_at',
     'idx_daily_version_app_id_date_installed',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_app_versions_unfinished_upload'
   )
 ORDER BY c.relname
 \gexec
@@ -65,7 +67,10 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- Delta GC checks for unfinished uploads once per claimed path.
+    (6, 'idx_app_versions_unfinished_upload',
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload ON public.app_versions USING btree (app_id) WHERE storage_provider = 'r2-direct' AND deleted = false;$idx$)
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
