@@ -661,6 +661,10 @@ export async function getInstalledVersion(packageName: string, rootDir: string =
 }
 
 export async function getAllPackagesDependencies(f: string = findProjectRoot(), file: string | undefined = undefined) {
+  return getMatchingPackagesDependencies(f, file, () => true)
+}
+
+export async function getMatchingPackagesDependencies(f: string, file: string | undefined, matches: (name: string) => boolean) {
   // if file contain , split by comma and return the array
   let files = file?.split(',').map(file => file.trim()).filter(Boolean)
   files ??= [join(f, PACKNAME)]
@@ -725,11 +729,15 @@ export async function getAllPackagesDependencies(f: string = findProjectRoot(), 
       return returnVersion(declaredVersion)
     }
 
-    for (const dependency in pkg.dependencies) {
-      dependencies.set(dependency, resolveInstalledVersion(dependency, pkg.dependencies[dependency]))
-    }
-    for (const dependency in pkg.devDependencies) {
-      dependencies.set(dependency, resolveInstalledVersion(dependency, pkg.devDependencies[dependency]))
+    for (const section of [pkg.dependencies, pkg.devDependencies]) {
+      for (const dependency in section) {
+        const declared = section[dependency]
+        if (matches(dependency))
+          dependencies.set(dependency, resolveInstalledVersion(dependency, declared))
+        else if (typeof declared !== 'string')
+          // Preserve resolution errors for malformed declarations, even outside the filter.
+          resolveInstalledVersion(dependency, declared)
+      }
     }
   }
   return dependencies

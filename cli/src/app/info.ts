@@ -12,7 +12,7 @@ import { trackEvent } from '../analytics/track'
 import { getPlatformDirFromCapacitorConfig } from '../build/platform-paths'
 import { checkIosSimulatorCompatibility, formatIosSimulatorGuidance } from '../run/ios-compatibility'
 import { CliUserError } from '../shared/cli-user-error'
-import { canPromptInteractively, findProjectRoot, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getPMAndCommand, NO_CAPACITOR_CONFIG_MESSAGE } from '../utils'
+import { canPromptInteractively, findProjectRoot, getMatchingPackagesDependencies, getAppId, getBundleVersion, getConfig, getPMAndCommand, NO_CAPACITOR_CONFIG_MESSAGE } from '../utils'
 import { detectIosDependencyManager, formatCocoaPodsReadOnlyWarning, usesCocoaPods } from '../utils/ios-dependency-manager'
 import { getLatestVersion } from '../utils/latest-version'
 
@@ -41,17 +41,10 @@ async function getLatestDependencies(installedDependencies: Record<string, strin
 
 async function getInstalledDependencies(packageJson?: string) {
   const projectRoot = resolveDoctorProjectRoot(packageJson)
-  const dependencies = await getAllPackagesDependencies(projectRoot, packageJson)
-  const installedDependencies: Record<string, string> = {
-    '@capgo/cli': pack.version,
-  }
-
-  for (const [dependency, depVersion] of dependencies) {
-    if (dependency.startsWith('@capgo/') || dependency.startsWith('@capawesome/') || dependency.startsWith('capacitor'))
-      installedDependencies[dependency] = depVersion
-  }
-
-  return installedDependencies
+  const dependencies = await getMatchingPackagesDependencies(projectRoot, packageJson, name =>
+    name.startsWith('@capgo/') || name.startsWith('@capawesome/') || name.startsWith('capacitor'))
+  const installedDependencies: Record<string, string> = { '@capgo/cli': pack.version, ...Object.fromEntries(dependencies) }
+  return { installedDependencies, declaresCli: dependencies.has('@capgo/cli') }
 }
 
 interface DoctorInfoOptions {
@@ -368,7 +361,7 @@ async function maybeRecoverOutdatedDependencies(
     return { recovered: false, remainingOutdated: outdated }
   }
 
-  const installedAfterUpdate = await getInstalledDependencies(options.packageJson)
+  const { installedDependencies: installedAfterUpdate } = await getInstalledDependencies(options.packageJson)
   const latestAfterUpdate = await getLatestDependencies(installedAfterUpdate)
   const stillOutdated = listOutdatedDependencies(installedAfterUpdate, latestAfterUpdate)
 
@@ -430,7 +423,8 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     log.info(' Installed Dependencies:')
   }
 
-  let installedDependencies = await getInstalledDependencies(options.packageJson)
+  const initial = await getInstalledDependencies(options.packageJson)
+  let { installedDependencies } = initial
 
   if (Object.keys(installedDependencies).length === 0) {
     if (!silent)
@@ -475,7 +469,7 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     if (!recovery.recovered)
       throwOutdatedDependenciesError(options.packageJson, recovery.remainingOutdated, silent)
 
-    installedDependencies = await getInstalledDependencies(options.packageJson)
+    installedDependencies = (await getInstalledDependencies(options.packageJson)).installedDependencies
     latestDependencies = await getLatestDependencies(installedDependencies)
     outdated = []
   }
@@ -494,7 +488,7 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     iosDependencyManager,
     iosDependencyWarning: usesCocoaPods(iosDependencyManager) ? formatCocoaPodsReadOnlyWarning(iosDependencyManager) : undefined,
     outdatedDependencies: outdated,
-    installCommands: await buildSilentInstallCommands(options.packageJson, outdated),
+    installCommands: buildSilentInstallCommands(options.packageJson, outdated, initial.declaresCli),
   }
 }
 
@@ -504,9 +498,8 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
  * running CLI is left out unless the app declares it: installing it would add a dependency
  * without upgrading the launcher.
  */
-async function buildSilentInstallCommands(packageJson: string | undefined, outdated: OutdatedDependency[]) {
-  const declared = await getAllPackagesDependencies(resolveDoctorProjectRoot(packageJson), packageJson)
-  const installable = outdated.filter(dep => dep.name !== '@capgo/cli' || declared.has(dep.name))
+function buildSilentInstallCommands(packageJson: string | undefined, outdated: OutdatedDependency[], declaresCli: boolean) {
+  const installable = outdated.filter(dep => dep.name !== '@capgo/cli' || declaresCli)
   if (installable.length === 0)
     return []
   const packageJsonPaths = parseDoctorPackageJsonPaths(packageJson)?.map(path => resolve(path))
