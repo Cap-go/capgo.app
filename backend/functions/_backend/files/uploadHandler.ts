@@ -83,6 +83,16 @@ interface StoredUploadInfo {
 // Parts of one upload that may be on their way to R2 at once. With the buffer being filled from the
 // client that is at most 15 MB of buffers (the R2 binding holds its own copy of a part while it sends it).
 const MAX_PARTS_ON_THEIR_WAY = 3
+// Kill switch: TUS_R2_PARTS_IN_FLIGHT=1 sends one part at a time again, as before. Values are capped to
+// 1..MAX_PARTS_ON_THEIR_WAY, anything unreadable falls back to the default.
+export const TUS_R2_PARTS_IN_FLIGHT_ENV = 'TUS_R2_PARTS_IN_FLIGHT'
+
+export function readPartsInFlight(value: string | undefined): number {
+  const parsed = Number.parseInt(value ?? '', 10)
+  if (!Number.isFinite(parsed))
+    return MAX_PARTS_ON_THEIR_WAY
+  return Math.min(MAX_PARTS_ON_THEIR_WAY, Math.max(1, parsed))
+}
 // Upload objects share a 128 MB isolate. Above this many parts on their way in the isolate, an upload
 // waits for its part before it reads on, which is one part at a time.
 const MAX_ISOLATE_PARTS_TO_READ_AHEAD = 4
@@ -121,6 +131,10 @@ interface SentPart {
 interface PartRun {
   // oldest first
   sent: SentPart[]
+  // how many parts may be on their way at once (1 = one at a time)
+  maxSent: number
+  digester: Digester
+  checksum: Uint8Array | undefined
   spareBuffers: ArrayBuffer[]
   // set once the request is ending early
   leaveBy?: number
@@ -158,6 +172,7 @@ interface AppendBodyResult {
 
 interface Env {
   ENV_NAME?: string
+  TUS_R2_PARTS_IN_FLIGHT?: string
   ATTACHMENT_BUCKET: R2Bucket
   MANIFEST_SIZE_RECEIPT_SECRET: string
 }
@@ -169,11 +184,12 @@ export class UploadHandler extends DurableObject {
   retryBucket: RetryBucket
   receiptSecret: string
   receiptBucket: string
+  private readonly partsInFlight: number
   private cachedAlarmMs: number | null | undefined = undefined
   private hasTempObjectInMemory = false
   private persistedToStorage = false
   // Uploads of the running request that R2 has not answered. A request never leaves one behind: see leave().
-  private partsOnTheirWay = new Map<IsolatePart, Promise<unknown>>()
+  private readonly partsOnTheirWay = new Map<IsolatePart, Promise<unknown>>()
   private resetting = false
 
   // only allow a single request to operate at a time
@@ -184,6 +200,7 @@ export class UploadHandler extends DurableObject {
     const bucket = env.ATTACHMENT_BUCKET
     this.receiptSecret = env.MANIFEST_SIZE_RECEIPT_SECRET
     this.receiptBucket = getManifestReceiptBucket(env.ENV_NAME)
+    this.partsInFlight = readPartsInFlight(env.TUS_R2_PARTS_IN_FLIGHT)
     this.parts = []
     this.requestGate = new AsyncLock()
     this.retryBucket = new RetryBucket(bucket, DEFAULT_RETRY_PARAMS)
@@ -882,11 +899,11 @@ export class UploadHandler extends DurableObject {
   }
 
   private mayReadAhead(run: PartRun): boolean {
-    return run.sent.length < MAX_PARTS_ON_THEIR_WAY
+    return run.sent.length < run.maxSent
       && countIsolateParts() <= MAX_ISOLATE_PARTS_TO_READ_AHEAD
   }
 
-  async finishBody(c: Context, r2Key: string, uploadOffset: number, uploadInfo: StoredUploadInfo, part: FinalPart | ErrorPart, run: PartRun, digester: Digester, checksum: Uint8Array | undefined): Promise<AppendBodyResult> {
+  async finishBody(c: Context, r2Key: string, uploadOffset: number, uploadInfo: StoredUploadInfo, part: FinalPart | ErrorPart, run: PartRun): Promise<AppendBodyResult> {
     let object: R2Object | null = null
     const newLength = uploadOffset + part.bytes.byteLength
     const finished = uploadInfo.uploadLength != null && newLength === uploadInfo.uploadLength
@@ -907,13 +924,13 @@ export class UploadHandler extends DurableObject {
     else if (!lastPart) {
       // all the bytes fit into a single in memory buffer, so we can just upload
       // it directly without using multipart
-      object = await this.r2Put(c, r2Key, part.bytes, checksum, uploadInfo.contentType, uploadInfo.tusSessionId)
+      object = await this.r2Put(c, r2Key, part.bytes, run.checksum, uploadInfo.contentType, uploadInfo.tusSessionId)
       await this.cleanup(undefined, uploadInfo)
     }
     else {
       const uploadedPart = await this.waitForPart(c, r2Key, run, lastPart)
       this.parts.push({ part: uploadedPart, length: part.bytes.byteLength })
-      object = await this.r2CompleteMultipartUpload(c, r2Key, await digester.digest(), checksum)
+      object = await this.r2CompleteMultipartUpload(c, r2Key, await run.digester.digest(), run.checksum)
       await this.cleanup(undefined, uploadInfo)
     }
     return { uploadOffset: newLength, object }
@@ -966,23 +983,14 @@ export class UploadHandler extends DurableObject {
     const digester: Digester = checksum != null && uploadOffset === 0 && !isSinglePart ? sha256Digester() : noopDigester()
 
     const startedAt = Date.now()
-    const run: PartRun = { sent: [], spareBuffers: [], stored: 0, r2Ms: 0, waitMs: 0 }
+    const run: PartRun = { sent: [], maxSent: this.partsInFlight, digester, checksum, spareBuffers: [], stored: 0, r2Ms: 0, waitMs: 0 }
     try {
       for await (const part of generateParts(c, body, mem)) {
         while (run.sent.length > 0 && run.sent[0].state !== 'sending')
           await this.recordOldestPart(c, r2Key, uploadInfo, run)
 
         const newLength = uploadOffset + part.bytes.byteLength
-        if (uploadInfo.uploadLength != null && newLength > uploadInfo.uploadLength) {
-          await this.cleanup(r2Key)
-          cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds Upload-Length' })
-          throw new HTTPException(413, { message: 'body exceeds Upload-Length' })
-        }
-        if (newLength > MAX_UPLOAD_LENGTH_BYTES) {
-          await this.cleanup(r2Key)
-          cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds maximum upload size' })
-          throw new HTTPException(413, { message: 'body exceeds maximum upload size' })
-        }
+        await this.refuseLongerBody(c, r2Key, uploadInfo, newLength)
 
         if (part.kind === 'error' && !await this.recordPartsBeforeLeaving(c, r2Key, uploadInfo, run)) {
           // R2 is stuck. The client resumes from the recorded parts.
@@ -991,7 +999,7 @@ export class UploadHandler extends DurableObject {
 
         await digester.update(part.bytes)
         if (part.kind !== 'intermediate') {
-          const result = await this.finishBody(c, r2Key, uploadOffset, uploadInfo, part, run, digester, checksum)
+          const result = await this.finishBody(c, r2Key, uploadOffset, uploadInfo, part, run)
           uploadOffset = result.uploadOffset
           object = result.object ?? object
           continue
@@ -1016,6 +1024,19 @@ export class UploadHandler extends DurableObject {
         cloudlog({ requestId: c.get('requestId'), message: 'TUS part timing', parts: run.stored, r2Ms: run.r2Ms, waitMs: run.waitMs, totalMs: Date.now() - startedAt })
     }
     return { uploadOffset, object }
+  }
+
+  private async refuseLongerBody(c: Context, r2Key: string, uploadInfo: StoredUploadInfo, newLength: number): Promise<void> {
+    if (uploadInfo.uploadLength != null && newLength > uploadInfo.uploadLength) {
+      await this.cleanup(r2Key)
+      cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds Upload-Length' })
+      throw new HTTPException(413, { message: 'body exceeds Upload-Length' })
+    }
+    if (newLength > MAX_UPLOAD_LENGTH_BYTES) {
+      await this.cleanup(r2Key)
+      cloudlog({ requestId: c.get('requestId'), message: 'files append body body exceeds maximum upload size' })
+      throw new HTTPException(413, { message: 'body exceeds maximum upload size' })
+    }
   }
 
   // Check a checksum, throwing a 415 if the checksum does not match

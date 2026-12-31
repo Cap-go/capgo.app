@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filesTestUtils } from '../backend/functions/_backend/files/files.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from '../backend/functions/_backend/files/retry.ts'
-import { countIsolateParts, UploadHandler } from '../backend/functions/_backend/files/uploadHandler.ts'
+import { countIsolateParts, readPartsInFlight, UploadHandler } from '../backend/functions/_backend/files/uploadHandler.ts'
 import { BUFFER_SIZE, TUS_VERSION, UPLOAD_HANDLER_RESET_REASON, UPLOAD_INFO_KEY, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RESET } from '../backend/functions/_backend/files/util.ts'
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }))
@@ -73,7 +73,7 @@ function fakeR2() {
 
 interface Handler { fetch: (request: Request) => Promise<Response> }
 
-async function setup() {
+async function setup(env: Record<string, string> = {}) {
   const r2 = fakeR2()
   const stored = new Map<string, any>()
   // What survives a reset: writes reach it only with sync().
@@ -93,7 +93,7 @@ async function setup() {
   }
   /** A new instance of the object, as after a crash or a deploy */
   const start = (maxRetries = 0) => {
-    const handler = new UploadHandler({ storage } as any, { ATTACHMENT_BUCKET: r2.bucket as any, MANIFEST_SIZE_RECEIPT_SECRET: '' })
+    const handler = new UploadHandler({ storage } as any, { ATTACHMENT_BUCKET: r2.bucket as any, MANIFEST_SIZE_RECEIPT_SECRET: '', ...env })
     let dead = false
     ;(handler as any).ctx = {
       storage,
@@ -202,6 +202,50 @@ describe('large TUS uploads send up to 3 parts to R2 at once', () => {
     expect(Buffer.compare(t.objects.get(r2Key)!, data)).toBe(0)
     expect(countIsolateParts()).toBe(0)
   })
+
+  it.each([[undefined, 3], ['', 3], ['nope', 3], ['0', 1], ['-4', 1], ['1', 1], ['2', 2], ['3', 3], ['50', 3]])('reads TUS_R2_PARTS_IN_FLIGHT=%s as %i', (value, expected) => {
+    expect(readPartsInFlight(value)).toBe(expected)
+  })
+
+  it('sends one part at a time with the kill switch TUS_R2_PARTS_IN_FLIGHT=1', async () => {
+    const t = await setup({ TUS_R2_PARTS_IN_FLIGHT: '1' })
+    const data = randomBytes(27 * MB)
+    const handler = t.start()
+    await t.create(handler, data.length)
+    t.control.auto = true
+    expect((await t.patch(handler, 0, data)).status).toBe(204)
+    expect(t.control.maxOnTheWay).toBe(1)
+    expect(t.completed).toEqual([[1, 2, 3, 4, 5, 6]])
+    expect(Buffer.compare(t.objects.get(r2Key)!, data)).toBe(0)
+    expect(countIsolateParts()).toBe(0)
+  })
+
+  it('keeps a huge bundle on a slow R2 to 3 parts on their way and stores it intact', async () => {
+    const t = await setup()
+    // 30 parts, sent in small chunks like a slow client network
+    const data = randomBytes(150 * MB)
+    const chunk = 256 * 1024
+    let sentBytes = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentBytes >= data.length) {
+          controller.close()
+          return
+        }
+        controller.enqueue(data.subarray(sentBytes, sentBytes + chunk))
+        sentBytes += chunk
+      },
+    })
+    const handler = t.start()
+    await t.create(handler, data.length)
+    t.control.auto = true
+    expect((await t.patch(handler, 0, body)).status).toBe(204)
+    expect(t.control.maxOnTheWay).toBeLessThanOrEqual(3)
+    expect(t.calls).toHaveLength(Math.ceil(data.length / BUFFER_SIZE))
+    expect(t.completed.at(-1)).toEqual(t.completed.at(-1)!.map((_part, index) => index + 1))
+    expect(Buffer.compare(t.objects.get(r2Key)!, data)).toBe(0)
+    expect(countIsolateParts()).toBe(0)
+  }, 60_000)
 
   it.each([['the request signal', true], ['a failed body', false]])('keeps the parts on their way when the client leaves (%s)', async (_, bySignal) => {
     const t = await setup()
