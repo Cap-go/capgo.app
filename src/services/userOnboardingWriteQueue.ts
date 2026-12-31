@@ -6,6 +6,11 @@ const onboardingWriteChains = new Map<string, Promise<void>>()
 
 export const MAX_USER_ONBOARDING_WRITE_ATTEMPTS = 3
 
+interface UserNames {
+  first_name: string | null
+  last_name: string | null
+}
+
 interface MergeUserOnboardingProgressOptions {
   clearIntent?: boolean
   clearProfileDraft?: boolean
@@ -67,10 +72,11 @@ export async function replaceUserOnboardingIfUnchanged(
   userId: string,
   expectedOnboarding: Json,
   onboarding: NonNullable<Json>,
+  names?: UserNames,
 ) {
   return useConsole()
     .from('users')
-    .update({ onboarding })
+    .update({ ...names, onboarding })
     .eq('id', userId)
     .filter('onboarding', 'eq', JSON.stringify(expectedOnboarding))
     .select()
@@ -78,17 +84,19 @@ export async function replaceUserOnboardingIfUnchanged(
 }
 
 export type ReplaceUserOnboardingWithRetryResult
-  = | { status: 'persisted', onboarding: NonNullable<Json> }
+  = | { status: 'persisted', onboarding: NonNullable<Json>, names: UserNames }
     | { status: 'skipped' }
     | { status: 'conflict' }
     | { status: 'error', error: unknown }
 
+/** With `names`, saves them in the same write: both are saved, or neither is. */
 export async function replaceUserOnboardingWithRetry(
   userId: string,
   initialOnboarding: Json,
   buildOnboarding: (current: Json) => Json,
   shouldContinue: (current: Json) => boolean,
   retryError?: (error: unknown) => boolean,
+  names?: UserNames,
 ): Promise<ReplaceUserOnboardingWithRetryResult> {
   let currentOnboarding = initialOnboarding
   const capgo = useConsole()
@@ -101,7 +109,7 @@ export async function replaceUserOnboardingWithRetry(
     // users.onboarding is NOT NULL, so a null write could only fail in the database.
     if (onboarding === null)
       return { status: 'error', error: new Error('onboarding_write_null') }
-    const { data, error } = await replaceUserOnboardingIfUnchanged(userId, currentOnboarding, onboarding)
+    const { data, error } = await replaceUserOnboardingIfUnchanged(userId, currentOnboarding, onboarding, names)
     if (error) {
       if (retryError?.(error))
         continue
@@ -109,7 +117,7 @@ export async function replaceUserOnboardingWithRetry(
     }
 
     if (data)
-      return { status: 'persisted', onboarding: data.onboarding }
+      return { status: 'persisted', onboarding: data.onboarding, names: { first_name: data.first_name, last_name: data.last_name } }
 
     const { data: latest, error: latestError } = await capgo.from('users').select('onboarding').eq('id', userId).maybeSingle()
     if (latestError || !latest)
