@@ -21,11 +21,18 @@ export function currentSandboxOrigin(version: { id?: string } | undefined): Sand
   return { workerVersionId: version?.id?.trim() || UNKNOWN_WORKER_VERSION, gitLayout: TERMINAL_GIT_LAYOUT }
 }
 
+/** Origin of a VM whose create was accepted from a worker that did not send version labels yet. */
+export const UNLABELLED_SANDBOX_ORIGIN: SandboxOrigin = { workerVersionId: UNKNOWN_WORKER_VERSION, gitLayout: 'unknown' }
+
+/** The labels every worker has sent, from before the version labels existed. */
+export function baseSandboxLabels(sessionHash: string): Record<string, string> {
+  return { app: 'capgo-terminal', session: sessionHash }
+}
+
 /** `sessionHash` is a hash of the session key; the raw key never leaves the worker. */
 export function sandboxLabels(sessionHash: string, origin: SandboxOrigin): Record<string, string> {
   return {
-    app: 'capgo-terminal',
-    session: sessionHash,
+    ...baseSandboxLabels(sessionHash),
     worker_version: origin.workerVersionId,
     git_layout: origin.gitLayout,
   }

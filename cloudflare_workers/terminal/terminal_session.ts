@@ -15,7 +15,7 @@ import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { TERMINAL_CALLER_KEY_HEADER } from './lib/ws.ts'
 import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, createGitSyncNonce, gitSyncEnv, gitSyncNonceEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
 import { buildReadFileScript, buildRunCommandScript, buildSandboxBootstrapScript, buildWriteFileScript, FILE_SCRIPT_ERRORS, sandboxCommandEnv, shScriptCommand, TERMINAL_SANDBOX_PATH } from './lib/run_command.ts'
-import { currentSandboxOrigin, sandboxLabels, type SandboxOrigin } from './lib/sandbox_labels.ts'
+import { baseSandboxLabels, currentSandboxOrigin, sandboxLabels, type SandboxOrigin, UNLABELLED_SANDBOX_ORIGIN } from './lib/sandbox_labels.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
   clearPendingDestroy,
@@ -659,15 +659,28 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         origin = currentSandboxOrigin(this.env.CF_VERSION_METADATA)
         await this.ctx.storage.put(SANDBOX_ORIGIN_STORAGE, origin)
       }
-      const sandbox = await createBoatSandbox(this.env, {
+      const createParams = {
         name: `capgo-terminal-${sessionHash.slice(0, 16)}`,
         // Safety net only: teardown deletes the VM when the session ends.
         ttlSeconds: this.sessionMaxMinutes() * 60 + TERMINAL_SANDBOX_TTL_GRACE_SECONDS,
         labels: sandboxLabels(sessionHash, origin),
         idempotencyKey: `capgo-terminal:${sessionHash}:${generation}`,
+      }
+      const sandbox = await createBoatSandbox(this.env, createParams).catch(async (error: unknown) => {
+        if (!(error instanceof BoatApiError) || error.status !== 409 || error.code !== 'idempotency_key_reused')
+          throw error
+        // Boat accepted this key from a worker without version labels and the answer was lost.
+        // The original body returns that VM; a new key would leave it running untracked.
+        const recovered = await createBoatSandbox(this.env, { ...createParams, labels: baseSandboxLabels(sessionHash) })
+        origin = UNLABELLED_SANDBOX_ORIGIN
+        return recovered
       })
       sandboxId = sandbox.id
-      await this.ctx.storage.put(SANDBOX_ID_STORAGE, sandboxId)
+      // No await between the writes, so the Durable Object commits them together.
+      await Promise.all([
+        this.ctx.storage.put(SANDBOX_ID_STORAGE, sandboxId),
+        this.ctx.storage.put(SANDBOX_ORIGIN_STORAGE, origin),
+      ])
       console.log(JSON.stringify({
         event: 'terminal_sandbox_created',
         sandbox_id: sandboxId,
@@ -742,8 +755,12 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         await this.ctx.storage.put(ORPHAN_SANDBOXES_STORAGE, [...orphans, sandboxId])
     }
     const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
-    await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE, SANDBOX_ORIGIN_STORAGE])
-    await this.ctx.storage.put(SANDBOX_GENERATION_STORAGE, generation + 1)
+    // No await between the writes, so the Durable Object commits them together: a dropped origin
+    // with the old idempotency key would make the next create fail with a different body.
+    await Promise.all([
+      this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE, SANDBOX_ORIGIN_STORAGE]),
+      this.ctx.storage.put(SANDBOX_GENERATION_STORAGE, generation + 1),
+    ])
   }
 
   async alarm() {

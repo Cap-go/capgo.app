@@ -31,7 +31,9 @@ Two limits to remember:
   open during the deploy keeps its old VM, and its next git sync puts the new
   layout on it. That VM has no `git_layout` label.
 - A create that is retried after a deploy keeps the version of its first
-  attempt. Boat answers `409 idempotency_key_reused` if the body changes.
+  attempt. Boat answers `409 idempotency_key_reused` if the body changes. If the
+  first attempt came from a worker without version labels, the retry repeats that
+  worker's labels to get the same VM back, and records its version as `unknown`.
 
 ## List the VMs
 
@@ -137,9 +139,14 @@ print operation ids.
 
 Step 4 matters because the terminal has no switch to block new syncs. An active
 session whose VM is gone gets a new VM on a later call, so the new worker can
-still create one until the rollback is live. To close that gap completely, block
-terminal traffic first, both `api.capgo.app/terminal/*` and the API worker's
-service binding to the terminal.
+still create one until the rollback is live. The older worker can then serve that
+VM until step 4 deletes it, so these steps alone do not fully meet the rule above.
+
+To meet it fully, block terminal traffic before step 1 and keep it blocked until
+step 4 is done: both `api.capgo.app/terminal/*` and the API worker's service
+binding to the terminal. This is not a required step because no ready switch
+exists for it: the binding can only be cut with an API worker deploy, which can
+delay an urgent rollback. Whoever runs the rollback chooses between the two.
 
 After the rollback, a new session gets a new VM with an empty git metadata root.
 
