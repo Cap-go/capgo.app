@@ -14,6 +14,7 @@ type Role = 'near' | 'eu'
 export interface TestReport {
   writes: { binding: string, value: unknown }[]
   calls: Record<string, number>
+  peak: number
 }
 
 export function channelRow(channel: Record<string, unknown> = {}, version: Record<string, unknown> = {}) {
@@ -148,6 +149,8 @@ export async function startNearHarness() {
     },
     faults: (faults: Faults, role: Role = 'near') => control(role, { faults }),
     report: (role: Role) => control(role),
+    /** Moves the near worker's clock ahead. */
+    later: (ms: number) => control('near', { skew: ms }),
     /** Writes one document the way the sync does: immutable value, then pointer. */
     async publish(logicalKey: string, value: unknown) {
       generation++

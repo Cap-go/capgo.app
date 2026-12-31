@@ -528,6 +528,14 @@ export async function syncPrewarmedAppToRegionDo(
     .catch(() => null)
 }
 
+/** Drop this data center's copy of an app's document: the next request reads its publication again. */
+export async function forgetCachedPluginStateApp(c: AnyContext, appId: string): Promise<void> {
+  const helper = new CacheHelper(c)
+  // The pointer first, as in reconcileDocument.
+  await deleteCachedPointer(helper, await pluginStateAppKey(appId), [pluginStateAppCacheTag(appId)])
+  await helper.delete(helper.buildRequest(APP_CACHE_PATH, { app_id: appId }))
+}
+
 /** True when the generation published now is the stored one, or older. */
 function isCurrentRevision(published: string | null, stored: string | null) {
   if (published === stored)

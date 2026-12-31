@@ -76,6 +76,14 @@ describe('near answers', () => {
       expect(answer.status).toBe(today.status)
   })
 
+  it('answers the same on the probe host, which no device uses', async () => {
+    const probe = { host: 'plugin-near.capgo.app' }
+    await h.warm(updateBody(), probe)
+    const answer = await h.post(updateBody(), probe)
+    expect(answer.source).toBe('near')
+    expect(comparable(answer)).toEqual(comparable(await h.post(updateBody(), { ...probe, today: true })))
+  })
+
   it('gives a blocked store reviewer network the answer of today, never the offer', async () => {
     await h.publishApp(appDoc({ owner: { block_provider_infra_requests: true } }))
     await h.warm()
@@ -128,7 +136,7 @@ describe('recording', () => {
     // APP_LOG, DEVICE_INFO and DEVICE_USAGE, for each device.
     expect(near).toHaveLength(4 * 3)
     expect(near).toEqual(await collect('bbbbbbbb', true))
-    expect((await h.report('near')).writes).toEqual([])
+    expect((await h.report('near')).writes.filter(write => write.binding !== 'PLUGIN_NEAR_RESULTS')).toEqual([])
   })
 
   it('still records a request whose device hung up', async () => {
@@ -153,7 +161,8 @@ describe('near_prod configuration', () => {
     expect(config.placement).toBeUndefined()
     expect(config.services).toEqual([expect.objectContaining({ binding: 'PLUGIN_EU', service: 'capgo_plugin-eu-prod' })])
     expect(config.vars).not.toHaveProperty('PLUGIN_NEAR_ANSWER')
-    for (const kind of ['analytics_engine_datasets', 'hyperdrive', 'd1_databases'] as const)
+    expect(config.analytics_engine_datasets).toEqual([{ binding: 'PLUGIN_NEAR_RESULTS', dataset: 'plugin_near_results' }])
+    for (const kind of ['hyperdrive', 'd1_databases'] as const)
       expect(config[kind] ?? []).toEqual([])
     expect(config.queues?.consumers ?? []).toEqual([])
     const eu = await readWorkerConfig('plugin', 'prod_eu')

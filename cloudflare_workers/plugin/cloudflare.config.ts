@@ -131,6 +131,8 @@ export const modes = {
       PLUGIN_EU: bindings.worker({ worker: 'capgo_plugin-eu-prod' }),
       PLUGIN_STATE: prodEu.env.PLUGIN_STATE,
       PLUGIN_STATE_POINTERS: prodEu.env.PLUGIN_STATE_POINTERS,
+      // Its own outcome counts, never device stats.
+      PLUGIN_NEAR_RESULTS: bindings.analyticsEngineDataset({ name: 'plugin_near_results' }),
       ENV_NAME: bindings.text('capgo_plugin-near-prod'),
       FILES_BANDWIDTH_ZONE_TAGS: prodEu.env.FILES_BANDWIDTH_ZONE_TAGS,
       PLUGIN_FILE_DOWNLOAD_BASE_URL: prodEu.env.PLUGIN_FILE_DOWNLOAD_BASE_URL,

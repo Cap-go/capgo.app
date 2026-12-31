@@ -12,7 +12,15 @@ const FAR = { euRequest: EU_MS * 0.75, euResponse: EU_MS * 0.25 }
 /** Local runtime overhead allowed on top of today's path. */
 const MARGIN_MS = 150
 
+const PAUSE_MS = 60_000
+
 let h: NearHarness
+
+/** What the near worker counted, without the sampled matches. */
+async function outcomes() {
+  const { writes } = await h.report('near')
+  return writes.map(write => (write.value as { blobs: string[] }).blobs).filter(([outcome]) => outcome !== 'match')
+}
 
 beforeAll(async () => {
   h = await startNearHarness()
@@ -63,18 +71,68 @@ describe('bad conditions', () => {
       expect(next.source).toBe('eu')
       expect(next.text).toContain('"version":"1.4.0"')
     })
+    expect(await outcomes()).toContainEqual(['differs', 'SYD', APP_ID])
+
+    // The stale copy is gone. After the pause, the first answer is only
+    // compared; the next one comes from the new copy.
+    await h.later(PAUSE_MS + 1000)
+    expect((await h.post(updateBody())).source).toBe('eu')
+    await h.warm()
+    expect((await h.post(updateBody())).text).toContain('"version":"1.4.0"')
+  })
+
+  it('never answers again for an app that keeps differing', async () => {
+    await h.warm()
+    await h.faults({ euHeaders: { 'X-New-Header': 'only the EU worker sends it' } })
+    expect((await h.post(updateBody())).source).toBe('near')
+    await vi.waitFor(async () => expect((await outcomes()).length).toBeGreaterThan(0))
+    for (let pause = 1; pause <= 3; pause++) {
+      await h.later(pause * (PAUSE_MS + 1000))
+      for (let index = 0; index < 3; index++) {
+        expect((await h.post(updateBody())).source).toBe('eu')
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    }
   })
 
   it.each([
     ['fails', { euStatus: 503 }],
     ['throws', { euRequest: 'throw' }],
+    ['stays silent', { euRequest: 'hang' }],
     ['enforces serving regions', { euHeaders: { 'X-Serving-Regions': 'EU' } }],
+    ['no longer reads the plugin state', { euHeaders: { 'X-Plugin-State': '' } }],
   ] as const)('stops answering when the EU worker %s', async (_name, faults) => {
     await h.warm()
     await h.faults(faults)
     await h.post(updateBody()).catch(() => undefined)
+    // A silent EU worker is noticed after a while.
+    await new Promise(resolve => setTimeout(resolve, 'euRequest' in faults && faults.euRequest === 'hang' ? 700 : 100))
     await h.faults({})
-    await vi.waitFor(async () => expect((await h.post(updateBody())).source).toBe('eu'))
+    expect((await h.post(updateBody())).source).toBe('eu')
+    // After the pause, one healthy EU answer comes first.
+    await h.later(PAUSE_MS + 1000)
+    expect((await h.post(updateBody())).source).toBe('eu')
+    await h.warm()
+  })
+
+  it('is not stopped by another app the EU worker answers without the plugin state', async () => {
+    await h.warm()
+    // Let the EU answer to the last one be compared first.
+    await new Promise(resolve => setTimeout(resolve, 100))
+    await h.faults({ euStatus: 200, euHeaders: { 'X-Plugin-State': '' } })
+    expect((await h.post(updateBody({ app_id: 'com.example.unpublished' }))).source).toBe('eu')
+    await h.faults({})
+    expect((await h.post(updateBody())).source).toBe('near')
+  })
+
+  it('limits a burst on a cold data center: few reads, every device on time', async () => {
+    await h.publishApp(appDoc({ owner: { manifest_bundle_count: 1 } }), 1000)
+    await h.faults({ ...FAR, kv: EU_MS * 2, r2: EU_MS * 2 })
+    const answers = await Promise.all(Array.from({ length: 40 }, () => h.post(updateBody())))
+    expect(answers.every(answer => answer.status === 200 && answer.source === 'eu' && answer.text.includes('chunk-999.js'))).toBe(true)
+    expect((await h.report('near')).peak).toBeLessThanOrEqual(8)
+    // The slots come back.
+    await h.warm()
   })
 
   it('refuses an IP the EU worker limited', async () => {
@@ -147,7 +205,12 @@ describe('switch', () => {
     await h.configure('50%')
     await h.publishApp()
     const devices = Array.from({ length: 30 }, (_, index) => updateBody({ device_id: `44444444-4444-4444-8444-4444444444${String(index).padStart(2, '0')}` }))
-    const sources = async () => Promise.all(devices.map(async device => (await h.post(device)).source))
+    const sources = async () => {
+      const found: string[] = []
+      for (const device of devices)
+        found.push((await h.post(device)).source)
+      return found
+    }
     await sources()
     await new Promise(resolve => setTimeout(resolve, 200))
     const first = await sources()
@@ -162,6 +225,14 @@ describe('switch', () => {
     for (let index = 0; index < 4; index++)
       expect((await h.post(updateBody())).source).toBe('eu')
     expect((await h.report('near')).calls['cache.match']).toBeGreaterThan(0)
+  })
+
+  it('shadow can compare a share of devices', async () => {
+    await h.configure('shadow:0.01%')
+    await h.reset()
+    await h.publishApp()
+    expect((await h.post(updateBody())).source).toBe('eu')
+    expect((await h.report('near')).calls).toEqual({ eu: 1 })
   })
 
   it('leaves apps throttled by LIMITED_APPS to the EU worker', async () => {

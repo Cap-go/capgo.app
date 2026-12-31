@@ -3,6 +3,7 @@ import type { AppInfos } from '../../backend/functions/_backend/plugin_runtime/u
 import { Context } from 'hono'
 import { createHono, parseBody, useCors } from '../../backend/functions/_backend/plugin_runtime/utils/hono.ts'
 import { cloudlogErr, serializeError } from '../../backend/functions/_backend/plugin_runtime/utils/logging.ts'
+import { forgetCachedPluginStateApp } from '../../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { parsePluginBody } from '../../backend/functions/_backend/plugin_runtime/utils/plugin_parser.ts'
 import { updateRequestSchema } from '../../backend/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
 import { parsePluginStateShareBps, pluginStateBucket } from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
@@ -28,15 +29,17 @@ import { version } from '../../backend/functions/_backend/plugin_runtime/utils/v
  *   devices, notifications and enumeration misses, exactly once. This worker
  *   has no binding to write them.
  *
- * Switch: worker secret `PLUGIN_NEAR_ANSWER` (off | shadow | on | N% of
- * devices, unset = off). `shadow` compares both answers and always serves the
- * EU one. Off, every request is a plain pass-through.
+ * Switch: worker secret `PLUGIN_NEAR_ANSWER` (off | shadow | shadow:N% | N% | on,
+ * a share of devices, unset = off). `shadow` compares both answers and always
+ * serves the EU one. Off, every request is a plain pass-through.
  */
 export interface NearEnv {
   PLUGIN_EU: { fetch: (request: Request) => Promise<Response> }
   PLUGIN_STATE?: unknown
   PLUGIN_STATE_POINTERS?: unknown
   PLUGIN_NEAR_ANSWER?: string
+  /** Outcome counts of this worker only: its logs are sampled at 0.1%. */
+  PLUGIN_NEAR_RESULTS?: { writeDataPoint: (point: { blobs: string[], doubles: number[], indexes: string[] }) => void }
   /** Same values as on the EU worker, when set there. */
   LIMITED_APPS?: string
   SNIPPET_EDGE_OFFER_ANSWER?: string
@@ -51,16 +54,56 @@ const MAX_BODY_BYTES = 16 * 1024
 /** How long this isolate stops answering after the EU worker disagreed or failed. */
 const PAUSE_MS = 60_000
 const MAX_PAUSED_APPS = 1000
+/** An EU worker silent for this long is failing, even without an error. */
+const EU_SILENCE_MS = 10_000
+/**
+ * Answers built at once in one isolate. A build takes milliseconds when this
+ * data center holds the documents; the limit is reached when it does not, right
+ * after a publication. The other requests only get the EU answer, so they neither
+ * repeat the same reads nor add up large manifests in memory.
+ */
+const MAX_BUILDS = 8
+/** Every read has a shorter deadline: an older build belongs to a request that was cut off. */
+const BUILD_TTL_MS = 10_000
+/** One matching answer in this many is counted; everything else always is. */
+const MATCH_SAMPLE = 100
 /** Response headers that describe how an answer was made, not the answer. */
 const UNCOMPARED_HEADERS = new Set(['alt-svc', 'cf-cache-status', 'cf-placement', 'cf-ray', 'content-length', 'date', 'nel', 'report-to', 'server', 'server-timing', 'x-plugin-state', 'x-plugin-state-shared', 'x-replication-lag', 'x-replication-lag-seconds', 'x-database-source', 'x-updates-cache', 'x-request-id', 'x-worker-source'])
 
+/** Start times of the builds in progress. */
+const builds = new Set<{ startedAt: number }>()
 let pausedUntil = 0
+/** After a pause, the EU worker keeps answering until one healthy answer was seen. */
+let recovering = false
+/** End of each app's pause. The entry stays until a compared answer matches again. */
 const pausedApps = new Map<string, number>()
 
 /** Test hook. */
 export function resetNearPauses() {
+  builds.clear()
   pausedUntil = 0
+  recovering = false
   pausedApps.clear()
+}
+
+function startBuild() {
+  const now = Date.now()
+  if (builds.size >= MAX_BUILDS) {
+    for (const build of builds) {
+      if (now - build.startedAt > BUILD_TTL_MS)
+        builds.delete(build)
+    }
+    if (builds.size >= MAX_BUILDS)
+      return null
+  }
+  const build = { startedAt: now }
+  builds.add(build)
+  return build
+}
+
+function pauseAll() {
+  pausedUntil = Date.now() + PAUSE_MS
+  recovering = true
 }
 
 function pauseApp(appId: string) {
@@ -70,12 +113,27 @@ function pauseApp(appId: string) {
     pausedApps.delete(pausedApps.keys().next().value!)
 }
 
-type NearMode = { shadow: boolean, bps: number }
+type Outcome = 'match' | 'differs' | 'failed' | 'eu_failed'
+
+/** `ms`: time to the answer built here, and to the EU worker's. */
+function count(env: NearEnv, outcome: Outcome, colo: unknown, appId = '', ms: [near: number, eu: number] = [0, 0]) {
+  if (outcome === 'match' && crypto.getRandomValues(new Uint32Array(1))[0]! % MATCH_SAMPLE !== 0)
+    return
+  try {
+    env.PLUGIN_NEAR_RESULTS?.writeDataPoint({ blobs: [outcome, String(colo ?? ''), appId], doubles: [outcome === 'match' ? MATCH_SAMPLE : 1, ...ms], indexes: [outcome] })
+  }
+  catch {
+    // Counting must never matter to a device.
+  }
+}
+
+interface NearMode { shadow: boolean, bps: number }
 
 function nearMode(env: NearEnv): NearMode {
-  const value = env.PLUGIN_NEAR_ANSWER ?? ''
-  const shadow = value.trim().toLowerCase() === 'shadow'
-  return { shadow, bps: shadow ? 10_000 : parsePluginStateShareBps(value) }
+  const value = (env.PLUGIN_NEAR_ANSWER ?? '').trim().toLowerCase()
+  const shadow = value === 'shadow' || value.startsWith('shadow:')
+  const share = shadow ? value.slice('shadow:'.length) || 'on' : value
+  return { shadow, bps: parsePluginStateShareBps(share) }
 }
 
 /** Requests worth answering here; everything else only passes through. */
@@ -155,15 +213,35 @@ async function readSmallBody(request: Request): Promise<string | null> {
   }
 }
 
-interface Answer {
-  /** null: the EU worker's. */
-  appId: string | null
+interface LocalAnswer {
+  appId: string
   response: Response
+  /** SHA-256 of the body: large bodies are not kept while the EU worker answers. */
+  digest: Promise<string>
+  readyAt: number
 }
-type LocalAnswer = Answer & { appId: string }
+
+/** What one request found out before its answer is ready. */
+interface Probe {
+  /** The EU worker answers this device, and both answers are compared. */
+  compareOnly: boolean
+}
+
+function hex(digest: ArrayBuffer) {
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** Digest of a body as it streams through, without holding it. */
+async function streamDigest(response: Response): Promise<string> {
+  if (!response.body)
+    return hex(await crypto.subtle.digest('SHA-256', new Uint8Array()))
+  const stream = new (crypto as unknown as { DigestStream: new (algorithm: string) => WritableStream<Uint8Array> & { digest: Promise<ArrayBuffer> } }).DigestStream('SHA-256')
+  await response.body.pipeTo(stream)
+  return hex(await stream.digest)
+}
 
 /** The answer built here, or null when only the EU worker may give it. */
-async function localAnswer(request: Request, env: NearEnv, ctx: ExecutionContext, bps: number): Promise<LocalAnswer | null> {
+async function localAnswer(request: Request, env: NearEnv, ctx: ExecutionContext, bps: number, probe: Probe): Promise<LocalAnswer | null> {
   const text = await readSmallBody(request)
   const body = text ? JSON.parse(text) as { app_id?: unknown, device_id?: unknown } | null : null
   const appId = body?.app_id
@@ -172,29 +250,58 @@ async function localAnswer(request: Request, env: NearEnv, ctx: ExecutionContext
     return null
   if (bps < 10_000 && pluginStateBucket(appId, deviceId.toLowerCase()) >= bps)
     return null
-  if ((pausedApps.get(appId) ?? 0) > Date.now())
+  const appPausedUntil = pausedApps.get(appId)
+  if (appPausedUntil !== undefined) {
+    if (appPausedUntil > Date.now())
+      return null
+    probe.compareOnly = true
+  }
+  const build = startBuild()
+  if (!build)
     return null
-  const response = await localApp.fetch(new Request(request.url, { method: 'POST', headers: request.headers, body: text, cf: (request as { cf?: unknown }).cf } as RequestInit), localEnv(env), ctx as never)
+  try {
+    return await buildAnswer(appId, new Request(request.url, { method: 'POST', headers: request.headers, body: text, cf: (request as { cf?: unknown }).cf } as RequestInit), env, ctx)
+  }
+  finally {
+    builds.delete(build)
+  }
+}
+
+async function buildAnswer(appId: string, request: Request, env: NearEnv, ctx: ExecutionContext): Promise<LocalAnswer | null> {
+  const response = await localApp.fetch(request, localEnv(env), ctx as never)
   // Only plain answers from the state. One the snippet may learn must be the
   // EU worker's own, with its fill, so that the snippet answers the next ones.
   if (response.status !== 200 || response.headers.get('X-Plugin-State') !== 'kv' || response.headers.has(SNIPPET_EDGE_FILL_HEADER))
     return null
-  response.headers.set('X-Plugin-State-Shared', '1')
-  return { appId, response }
+  const bytes = await response.arrayBuffer()
+  const headers = new Headers(response.headers)
+  headers.set('X-Plugin-State-Shared', '1')
+  return {
+    appId,
+    response: new Response(bytes, { status: response.status, headers }),
+    digest: crypto.subtle.digest('SHA-256', bytes).then(hex),
+    readyAt: Date.now(),
+  }
 }
 
-/** What every EU answer tells this data center, whoever answers the device. */
-async function learnFromEu(request: Request, env: NearEnv, response: Response) {
-  // A failing EU worker, one that enforces serving regions while this build
-  // does not, or one no longer reading the plugin state: only its answers count.
-  if (response.status >= 500 || response.headers.has(SERVING_REGIONS_HEADER) || (response.status === 200 && !response.headers.has('X-Plugin-State')))
-    pausedUntil = Date.now() + PAUSE_MS
-  // An IP that guessed too many app ids: refuse it here as well.
-  if (response.status === 429 && response.headers.get('Cache-Control')?.includes('no-store')) {
-    const resetAt = Number(response.headers.get('X-RateLimit-Reset')) * 1000
+/** The EU worker limited this IP for guessing app ids. */
+function isIpLimit(response: Response) {
+  return response.status === 429 && Boolean(response.headers.get('Cache-Control')?.includes('no-store'))
+}
+
+/** What every EU answer tells this data center, whoever answers the device. Never delays it. */
+function learnFromEu(request: Request, env: NearEnv, ctx: ExecutionContext, response: Response) {
+  // A failing EU worker, or one that enforces serving regions while this build
+  // does not: only its answers count.
+  if (response.status >= 500 || response.headers.has(SERVING_REGIONS_HEADER))
+    pauseAll()
+  else if (pausedUntil <= Date.now())
+    recovering = false
+  // Refuse a limited IP here as well.
+  const resetAt = isIpLimit(response) ? Number(response.headers.get('X-RateLimit-Reset')) * 1000 : Number.NaN
+  if (Number.isFinite(resetAt)) {
     const c = new Context(new Request(request.url, { headers: request.headers }), { env: localEnv(env) })
-    if (Number.isFinite(resetAt))
-      await rememberUpdateEnumerationLimit(c, resetAt).catch(() => undefined)
+    ctx.waitUntil(rememberUpdateEnumerationLimit(c, resetAt).catch(() => undefined))
   }
 }
 
@@ -202,64 +309,105 @@ function answerHeaders(response: Response) {
   return JSON.stringify([...response.headers].filter(([name]) => !UNCOMPARED_HEADERS.has(name) && !name.startsWith('cf-')).sort(([a], [b]) => a.localeCompare(b)))
 }
 
-/** Stop answering for an app as soon as the EU worker says something else. */
-async function compareAnswers(appId: string, copy: Response, eu: Response, requestId: string | null) {
-  const [localBody, euBody] = await Promise.all([copy.text(), eu.text()])
-  const differs = {
-    status: copy.status !== eu.status,
-    headers: answerHeaders(copy) !== answerHeaders(eu),
-    body: localBody !== euBody,
-  }
-  if (!differs.status && !differs.headers && !differs.body)
+interface Exchange {
+  request: Request
+  env: NearEnv
+  ctx: ExecutionContext
+  colo: unknown
+  startedAt: number
+}
+
+/** Stop answering for an app as soon as the EU worker says something else, and until it agrees again. */
+async function compareAnswers({ request, env, ctx, colo, startedAt }: Exchange, local: LocalAnswer, eu: Response) {
+  const { appId, response } = local
+  const euMs = Date.now() - startedAt
+  if (isIpLimit(eu) || eu.status >= 500) {
+    // About the IP or the EU worker, not about the app (learnFromEu).
+    await eu.body?.cancel()
     return
+  }
+  // The EU worker no longer reads the plugin state: neither should this one.
+  if (eu.status === 200 && !eu.headers.has('X-Plugin-State'))
+    pauseAll()
+  const [localDigest, euDigest] = await Promise.all([local.digest, streamDigest(eu)])
+  const differs = {
+    status: response.status !== eu.status,
+    headers: answerHeaders(response) !== answerHeaders(eu),
+    body: localDigest !== euDigest,
+  }
+  if (!differs.status && !differs.headers && !differs.body) {
+    if ((pausedApps.get(appId) ?? Infinity) <= Date.now())
+      pausedApps.delete(appId)
+    count(env, 'match', colo, appId, [local.readyAt - startedAt, euMs])
+    return
+  }
   pauseApp(appId)
-  cloudlogErr({ requestId, message: 'plugin near answer differs from the EU worker', app_id: appId, eu_status: eu.status, ...differs })
+  count(env, 'differs', colo, appId)
+  cloudlogErr({ requestId: request.headers.get('cf-ray'), message: 'plugin near answer differs from the EU worker', app_id: appId, eu_status: eu.status, ...differs })
+  // In case a purge never reached this data center: read the publication again.
+  const c = new Context(new Request(request.url, { headers: request.headers }), { env: localEnv(env), executionCtx: ctx as never })
+  await forgetCachedPluginStateApp(c, appId)
+}
+
+/** Rejects when the EU worker stays silent, which `waitUntil` alone would hide. */
+async function withinSilence(eu: Promise<Response>) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      eu,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('the EU worker did not answer')), EU_SILENCE_MS)
+      }),
+    ])
+  }
+  finally {
+    clearTimeout(timer)
+  }
 }
 
 async function race(request: Request, env: NearEnv, ctx: ExecutionContext, mode: NearMode): Promise<Response> {
   const requestId = request.headers.get('cf-ray')
+  const colo = (request as { cf?: { colo?: unknown } }).cf?.colo
   const own = request.clone() as Request
-  const headers = new Request(request.url, { headers: request.headers })
+  const exchange: Exchange = { request: new Request(request.url, { headers: request.headers }), env, ctx, colo, startedAt: Date.now() }
+  const probe: Probe = { compareOnly: mode.shadow || recovering }
   const eu = env.PLUGIN_EU.fetch(request)
   // An unreachable EU worker records nothing: stop answering in its place.
-  eu.catch(() => {
-    pausedUntil = Date.now() + PAUSE_MS
-  })
+  eu.catch(pauseAll)
   // Never rejects: any failure here leaves the device with the EU answer.
-  const local = localAnswer(own, env, ctx, mode.bps).catch((error: unknown) => {
-    cloudlogErr({ requestId, message: 'plugin near answer failed', error: serializeError(error) })
-    return null
-  })
+  const local = localAnswer(own, env, ctx, mode.bps, probe)
+    .catch((error: unknown) => {
+      count(env, 'failed', colo)
+      cloudlogErr({ requestId, message: 'plugin near answer failed', error: serializeError(error) })
+      return null
+    })
   // Keeps both alive after the response: the EU worker records the request,
   // and a cold read finishes filling this data center.
   ctx.waitUntil(Promise.allSettled([eu, local]))
 
-  if (mode.shadow) {
-    const response = await eu
-    await learnFromEu(headers, env, response)
-    const copy = response.clone()
-    ctx.waitUntil(local.then(answer => answer ? compareAnswers(answer.appId, answer.response, copy, requestId) : copy.body?.cancel()).catch(() => undefined))
-    return response
+  const answer = await Promise.race([
+    eu.then(() => null),
+    local.then(found => found && !probe.compareOnly ? found : eu.then(() => null)),
+  ])
+  if (answer) {
+    ctx.waitUntil(withinSilence(eu).then(async (response) => {
+      learnFromEu(exchange.request, env, ctx, response)
+      await compareAnswers(exchange, answer, response)
+    }).catch((error: unknown) => {
+      pauseAll()
+      count(env, 'eu_failed', colo, answer.appId)
+      cloudlogErr({ requestId, message: 'plugin near: the EU worker did not record an answered request', app_id: answer.appId, error: serializeError(error) })
+    }))
+    return answer.response
   }
 
-  const euAnswer = eu.then((response): Answer => ({ appId: null, response }))
-  const first = await Promise.race([
-    euAnswer,
-    local.then((answer): Answer | Promise<Answer> => answer ?? euAnswer),
-  ])
-  const { appId } = first
-  if (appId === null) {
-    await learnFromEu(headers, env, first.response)
-    return first.response
+  const response = await eu
+  learnFromEu(exchange.request, env, ctx, response)
+  if (probe.compareOnly) {
+    const copy = response.clone()
+    ctx.waitUntil(local.then(found => found ? compareAnswers(exchange, found, copy) : copy.body?.cancel()).catch(() => undefined))
   }
-  const copy = first.response.clone()
-  ctx.waitUntil(eu.then(async (response) => {
-    await learnFromEu(headers, env, response)
-    await compareAnswers(appId, copy, response, requestId)
-  }).catch((error: unknown) => {
-    cloudlogErr({ requestId, message: 'plugin near: the EU worker did not record an answered request', app_id: appId, error: serializeError(error) })
-  }))
-  return first.response
+  return response
 }
 
 export default {

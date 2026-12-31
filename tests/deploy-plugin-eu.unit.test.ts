@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { deployPluginEu, extractCustomDomains, PLUGIN_NEAR_SERVICE, syncWorkerCustomDomains } from '../scripts/deploy-plugin-eu.ts'
-import { parseNearCommand } from '../scripts/plugin-near.ts'
+import { planNearCommand } from '../scripts/plugin-near.ts'
 
 const EXPECTED_CUSTOM_DOMAINS = [
   'plugin.capgo.app',
@@ -103,13 +103,15 @@ describe('production plugin deployment', () => {
     expect(put).toEqual(['plugin.eu.capgo.app', 'plugin.capgo.app'])
   })
 
-  it('parses only the supported near worker commands', () => {
-    expect(parseNearCommand(['answer', 'OFF'])).toEqual({ kind: 'answer', value: 'off' })
-    expect(parseNearCommand(['answer', '0.5%'])).toEqual({ kind: 'answer', value: '0.5%' })
-    expect(parseNearCommand(['domain', 'near'])).toEqual({ kind: 'domain', service: 'capgo_plugin-near-prod' })
-    expect(parseNearCommand(['domain', 'eu'])).toEqual({ kind: 'domain', service: 'capgo_plugin-eu-prod' })
-    for (const args of [[], ['answer'], ['answer', '5'], ['answer', '101%'], ['domain', 'na'], ['domain', 'near', 'eu'], ['deploy', 'near']])
-      expect(() => parseNearCommand(args)).toThrow('Usage')
+  it('plans only the supported near worker commands, and moves devices onto a pass-through', () => {
+    const near = 'capgo_plugin-near-prod'
+    for (const value of ['off', 'shadow', 'shadow:5%', '0.5%', '100%', 'on'])
+      expect(planNearCommand(['answer', value.toUpperCase()])).toEqual([{ kind: 'answer', value }])
+    expect(planNearCommand(['domain', 'probe'])).toEqual([{ kind: 'domain', hostname: 'plugin-near.capgo.app', service: near }])
+    expect(planNearCommand(['domain', 'near'])).toEqual([{ kind: 'answer', value: 'off' }, { kind: 'domain', hostname: 'plugin.capgo.app', service: near }])
+    expect(planNearCommand(['domain', 'eu'])).toEqual([{ kind: 'domain', hostname: 'plugin.capgo.app', service: 'capgo_plugin-eu-prod' }])
+    for (const args of [[], ['answer'], ['answer', '5'], ['answer', '101%'], ['answer', 'shadow:'], ['answer', 'shadow:on'], ['domain', 'na'], ['domain', 'toString'], ['domain', 'near', 'eu'], ['deploy', 'near']])
+      expect(() => planNearCommand(args)).toThrow('Usage')
   })
 
   it('extracts only custom_domain routes', () => {

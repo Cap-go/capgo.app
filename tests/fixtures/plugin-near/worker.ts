@@ -15,11 +15,11 @@ export interface Faults {
   cacheMatch?: number | 'hang' | 'throw'
   cachePut?: number | 'hang' | 'throw'
   /** Way to the EU worker and back. */
-  euRequest?: number | 'throw'
+  euRequest?: number | 'hang' | 'throw'
   euResponse?: number
   /** Answer of the EU worker instead of its own. */
   euStatus?: number
-  /** Headers added to the EU worker's answer. */
+  /** Headers set on the EU worker's answer; empty removes one. */
   euHeaders?: Record<string, string>
 }
 
@@ -28,6 +28,14 @@ let writes: { binding: string, value: unknown }[] = []
 let calls: Record<string, number> = {}
 const tagged = new Map<string, Set<string>>()
 const cached = new Set<string>()
+
+/** Milliseconds the clock runs ahead, to get past a pause. */
+let skew = 0
+const now = Date.now.bind(Date)
+Date.now = () => now() + skew
+/** Long deadlines pass twenty times faster. */
+const startTimer = globalThis.setTimeout
+globalThis.setTimeout = ((run: () => void, ms = 0) => startTimer(run, ms >= 10_000 ? ms / 20 : ms)) as typeof setTimeout
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 async function inject(name: string, fault: number | 'hang' | 'throw' | undefined) {
@@ -88,8 +96,14 @@ Object.defineProperty(globalThis, 'caches', {
 function delayedGet<T extends { get: (...args: never[]) => Promise<unknown> }>(name: 'kv' | 'r2', binding: T) {
   return {
     get: async (...args: never[]) => {
-      await inject(name, faults[name])
-      return binding.get(...args)
+      peak = Math.max(peak, ++reading)
+      try {
+        await inject(name, faults[name])
+        return await binding.get(...args)
+      }
+      finally {
+        reading--
+      }
     },
   }
 }
@@ -98,6 +112,10 @@ function recorder(binding: string) {
   return { writeDataPoint: (value: unknown) => { writes.push({ binding, value }) } }
 }
 
+/** Most reads of one kind in flight at once. */
+let peak = 0
+let reading = 0
+
 interface TestEnv extends NearEnv {
   ROLE: 'near' | 'eu'
   PLUGIN_STATE: KVNamespace
@@ -105,7 +123,7 @@ interface TestEnv extends NearEnv {
 }
 
 async function control(request: Request) {
-  const command = await request.json() as { faults?: Faults, reset?: boolean, purge?: string, forget?: boolean }
+  const command = await request.json() as { faults?: Faults, reset?: boolean, purge?: string, skew?: number }
   if (command.reset) {
     runs++
     faults = {}
@@ -113,6 +131,8 @@ async function control(request: Request) {
       await sleep(10)
     writes = []
     calls = {}
+    peak = 0
+    skew = 0
     await Promise.all([...cached].map(url => real.delete(url)))
     cached.clear()
     tagged.clear()
@@ -123,9 +143,10 @@ async function control(request: Request) {
     await Promise.all([...tagged.get(command.purge) ?? []].map(url => real.delete(url)))
     tagged.delete(command.purge)
   }
+  skew = command.skew ?? skew
   if (command.faults)
     faults = command.faults
-  return Response.json({ writes, calls })
+  return Response.json({ writes, calls, peak })
 }
 
 export default {
@@ -149,13 +170,13 @@ export default {
           return response
         const headers = new Headers(response.headers)
         for (const [name, value] of Object.entries(faults.euHeaders ?? {}))
-          headers.set(name, value)
+          value ? headers.set(name, value) : headers.delete(name)
         return new Response(faults.euStatus ? '{"error":"injected"}' : response.body, { status: faults.euStatus ?? response.status, headers })
       },
     }
     // The path of today: straight to the EU worker, without the near worker.
     if (request.headers.has('x-test-today'))
       return eu.fetch(request)
-    return near.fetch(request as never, { ...bindings, PLUGIN_EU: eu } as never, tracked(ctx) as never)
+    return near.fetch(request as never, { ...bindings, PLUGIN_EU: eu, PLUGIN_NEAR_RESULTS: recorder('PLUGIN_NEAR_RESULTS') } as never, tracked(ctx) as never)
   },
 }
