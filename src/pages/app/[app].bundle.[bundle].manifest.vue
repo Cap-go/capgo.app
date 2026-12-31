@@ -338,6 +338,36 @@ async function fetchManifestEntries(versionId: number) {
   return allEntries
 }
 
+// The size endpoint deduplicates filename/hash pairs and takes MAX(size) by
+// hash over the whole version, including unchanged files. Validate once per
+// snapshot so every diff can use formatSizeLabel without another round trip.
+const canSumManifestSizes = computed(() => {
+  const bundle = version.value
+  const entries = manifestEntries.value
+  if (!bundle?.name || bundle.deleted !== false || !packageId.value || bundle.app_id !== packageId.value)
+    return false
+  if (!Number.isSafeInteger(id.value) || id.value <= 0 || bundle.id !== id.value || bundle.manifest_count !== entries.length)
+    return false
+
+  const names = new Set<string>()
+  const sizes = new Map<string, number>()
+  let sum = 0
+  for (const { app_version_id, file_name, file_hash, file_size } of entries) {
+    if (app_version_id !== bundle.id || typeof file_name !== 'string' || !file_name.trim() || names.has(file_name))
+      return false
+    if (typeof file_hash !== 'string' || !file_hash.trim())
+      return false
+    if (typeof file_size !== 'number' || !Number.isSafeInteger(file_size) || file_size <= 0)
+      return false
+    if (sizes.has(file_hash) && sizes.get(file_hash) !== file_size)
+      return false
+    names.add(file_name)
+    sizes.set(file_hash, file_size)
+    sum += file_size
+  }
+  return Number.isSafeInteger(sum)
+})
+
 function isManifestDownloadSizeResult(value: unknown): value is ManifestDownloadSizeResult {
   if (!value || typeof value !== 'object')
     return false
@@ -534,17 +564,7 @@ watch(compareVersionId, async (value) => {
 watch([diffEntries, compareVersionId, tableLoading, compareLoadError], async ([entries, compareId, isTableLoading, isCompareError]) => {
   const requestId = ++diffDownloadSizeRequestId.value
   diffDownloadSize.value = null
-  if (!compareId || isTableLoading || isCompareError) {
-    diffDownloadSizeLoading.value = false
-    return
-  }
-  if (entries.length === 0) {
-    diffDownloadSize.value = {
-      totalSize: 0,
-      knownFiles: 0,
-      unknownFiles: 0,
-      files: [],
-    }
+  if (!compareId || isTableLoading || isCompareError || entries.length === 0 || canSumManifestSizes.value) {
     diffDownloadSizeLoading.value = false
     return
   }
