@@ -344,6 +344,9 @@ describe('delta storage GC worker', () => {
 
     await app.request('/', { method: 'POST' })
 
+    const begin = mocks.execute.mock.calls.map(([query]) => compileSql(query)).find(query => query.sql.includes('delta_gc_begin_delete'))
+    expect(JSON.stringify(begin?.params)).toContain('a.js')
+    expect(JSON.stringify(begin?.params)).not.toContain('b.js')
     const finish = mocks.execute.mock.calls
       .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish('))

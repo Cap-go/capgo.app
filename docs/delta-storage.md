@@ -223,10 +223,13 @@ objects (about 21,000 per day). Now such a copy is aborted, which frees its
 connection, and the run goes on: simulated with copy times that match those
 runs, that is 2 to 3 times more. The run still stops when an aborted copy does
 not end, or after 18 timeouts (`DELTA_GC_MAX_COPY_TIMEOUTS`; 1 restores the old
-stop). R2 may apply an aborted copy later. That is harmless in any order: it
-only writes the trash key, with the bytes the source has at that time, and does
-nothing once the source is gone; a file is only deleted after a copy the worker
-saw succeed. R2 has no
+stop). R2 may apply an aborted copy later. Only a complete success
+response permits deletion. A late copy writes only the trash key, but could
+replace a newer backup if the provider had already read the old source.
+For example, the same unencrypted file compressed at different Brotli quality
+levels shares a path because it uses the original file hash. Restoring those
+older bytes gives equivalent decompressed content in that case, but the
+stored size and digest can differ. R2 has no
 request-rate limit on these calls besides 1 write per second per key, and
 every key is copied or deleted once per run. The `capgo` bucket held about
 9.7 million objects (2.1 TB) at rollout, so a first full drain can take months;

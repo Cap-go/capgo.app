@@ -187,6 +187,40 @@ describe('copyObjectToTrash', () => {
     expect(headers.get('x-amz-copy-source')).toBe(new Headers(clientInit?.headers).get('x-amz-copy-source'))
   })
 
+  const bare = '<CopyObjectResult><LastModified>2026-12-01T10:20:30Z</LastModified><ETag>&quot;abc-2&quot;</ETag></CopyObjectResult>'
+
+  it.each([
+    bare,
+    bare.replaceAll('&quot;', '&#34;'),
+    bare.replaceAll('&quot;', ''),
+    `  \n${copied}\r\n`,
+    bare.replace('</CopyObjectResult>', '<ChecksumCRC64NVME>abc=</ChecksumCRC64NVME></CopyObjectResult>'),
+  ])('accepts a complete S3-compatible response %s', async (body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body))
+    expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800))).toBe('copied')
+  })
+
+  it.each([
+    `<Error>${bare}</Error>`,
+    `${bare}<Error/>`,
+    `${bare}${bare}`,
+    `<!--${bare}-->`,
+    bare.replace('</LastModified>', ''),
+    bare.replace(/<ETag>.*<\/ETag>/, ''),
+    bare.replace('&quot;abc-2&quot;', '""'),
+    bare.replace('</ETag>', '</Other>'),
+    bare.replace('<ETag>', '<Error/><ETag>'),
+    bare.replace('<ETag>', '<ETag>x</ETag><ETag>'),
+    bare.replace('2026-12-01T10:20:30Z', ''),
+    bare.replace('2026-12-01T10:20:30Z', 'invalid'),
+    bare.replace('&quot;abc-2&quot;', ' '),
+    bare.replace('&quot;abc-2&quot;', '&unknown;'),
+    bare.replace('<CopyObjectResult>', '<CopyObjectResult broken>'),
+  ])('withholds delete permission for malformed or ambiguous 200 responses %s', async (body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body))
+    expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800))).toBe('failed')
+  })
+
   it('takes only a complete copy result as a copy', async () => {
     const answers: Array<[string, number]> = [
       ['<Error><Code>InternalError</Code></Error>', 200],

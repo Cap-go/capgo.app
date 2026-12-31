@@ -807,11 +807,46 @@ export type TrashCopyOutcome = 'copied' | 'failed' | 'timeout' | 'stuck'
 // An aborted fetch rejects at once; this only covers a runtime that does not.
 export const COPY_ABORT_GRACE_MS = 250
 
+// Workers have no DOMParser. Accept only the flat S3/R2 success envelope,
+// consuming every field in order so errors, junk and partial XML fail closed.
+function isCopyObjectResult(xml: string): boolean {
+  const body = xml.trim().replace(/^<\?xml version="1\.0"(?: encoding="(?:UTF-8|utf-8)")?(?: standalone="(?:yes|no)")?\?>[ \t\r\n]*/, '')
+  const root = /^<CopyObjectResult(?: xmlns="https?:\/\/s3\.amazonaws\.com\/doc\/2006-03-01\/")?>([\s\S]*)<\/CopyObjectResult>$/.exec(body)
+  if (!root)
+    return false
+
+  const content = root[1]!
+  const field = /[ \t\r\n]*<(ETag|LastModified|Checksum[A-Za-z0-9]+)>([^<>]+)<\/\1>[ \t\r\n]*/y
+  const seen = new Set<string>()
+  while (field.lastIndex < content.length) {
+    const match = field.exec(content)
+    if (!match)
+      return false
+    const name = match[1]!
+    const value = match[2]!
+    if (seen.has(name))
+      return false
+    if (name === 'LastModified') {
+      if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value)))
+        return false
+    }
+    else if (name === 'ETag') {
+      if (!/^("|&quot;|&#34;|&#x22;)?[A-Za-z0-9._-]+\1$/.test(value))
+        return false
+    }
+    else if (!/^[A-Za-z0-9+/=_-]+$/.test(value)) {
+      return false
+    }
+    seen.add(name)
+  }
+  return seen.has('ETag') && seen.has('LastModified')
+}
+
 /**
  * Server-side copy into the lifecycle trash; the source stays in place. The
  * request is aborted after `timeoutMs`, body read included. R2 may still apply
- * an aborted copy later: it only ever writes the trash key, with the bytes the
- * source has at that time, and does nothing once the source is gone.
+ * an aborted copy later. It writes only the trash key, but completion order
+ * is unknown and reused paths can have different compressed bytes.
  */
 async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number): Promise<TrashCopyOutcome> {
   if (fileId.startsWith(R2_TRASH_PREFIX))
@@ -850,7 +885,7 @@ async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number):
         const response = await fetch(url, { method: 'PUT', headers, body, signal: controller.signal })
         const text = await response.text()
         // S3 can answer 200 with an <Error> body when the copy itself failed.
-        if (response.status === 200 && /<CopyObjectResult\b[^>]*>[\s\S]*<LastModified>[\s\S]*<\/CopyObjectResult>/.test(text))
+        if (response.status === 200 && isCopyObjectResult(text))
           return 'copied'
         return text.includes('<Code>NoSuchKey</Code>') ? 'failed' : fail({ status: response.status, body: text.slice(0, 500) })
       }
