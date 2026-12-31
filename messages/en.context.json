@@ -900,7 +900,7 @@
   "billing-field-state": "Used in Capgo web console. Role: UI label about \"billing field state\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-invoice-details": "Used in Capgo web console areas: components/billing. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-invoice-download-failed": "Used in Capgo web console areas: components/billing. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "billing-invoice-missing-characters": "Used in Capgo web console areas: components/billing. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-invoice-missing-characters": "Used in Capgo web console areas: components/billing. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-invoice-paid": "Used in Capgo web console areas: components/billing, components/dashboard, pages/settings/organization. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-invoice-payment-processing": "Used in Capgo web console areas: components/billing, components/dashboard, pages/settings/organization, services. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-invoice-status-draft": "Used in Capgo web console. Role: short UI label about \"billing invoice status draft\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

@@ -133,7 +133,6 @@ describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) 
     ['is answered with the console page', async () => new Response('<!DOCTYPE html><html></html>', { headers: { 'content-type': 'text/html' } })],
     ['cannot be fetched', async () => { throw new DOMException('Timed out', 'TimeoutError') }],
   ])('still renders the invoice when the CJK font %s', async (_case, response) => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
     cjkFontResponse = response
     const glyphs = await drawnGlyphs(await render({ ...latin, customer: ['示例 Example Tech'] }))
     expect(glyphs.map(glyph => glyph.text).join('')).toContain('Example Tech')
@@ -158,11 +157,17 @@ describe('missing CJK font reports', () => {
     cjkFontResponse = async () => new Response('', { status: 404 })
     expect(await downloadInvoicePdf(cjk, 'org_example')).toBe(true)
   })
-  it('logs an email rendered without the font', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    cjkFontResponse = async () => new Response('', { status: 404 })
-    await renderInvoiceAttachment({ ...latin, customer: ['示例'] }, 'https://console.example.com', 'https://console.example.com')
-    expect(error.mock.calls.flat()).toContain('invoice email rendered without the CJK font')
+  it('tells the email sender, which can refuse to send the invoice', async () => {
+    const attachment = (invoice: InvoiceDocument, onMissing: () => void) => renderInvoiceAttachment(invoice, 'https://console.example.com', 'https://console.example.com', onMissing)
+    const onMissing = vi.fn()
+    const cjk = { ...latin, customer: ['示例'] }
+    await attachment(latin, onMissing)
+    await attachment(cjk, onMissing)
+    expect(onMissing).not.toHaveBeenCalled()
+    cjkFontResponse = async () => new Response('', { status: 503 })
+    await attachment(cjk, onMissing)
+    expect(onMissing).toHaveBeenCalledOnce()
+    await expect(attachment(cjk, () => { throw new Error('retry') })).rejects.toThrow('retry')
   })
 })
 

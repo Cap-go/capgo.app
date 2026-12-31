@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { BillingAccount } from '../../../backend/functions/_backend/utils/stripe.ts'
 import { getInvoiceDocument } from '../../../backend/functions/_backend/utils/invoice_document.ts'
-import { cloudlog } from '../../../backend/functions/_backend/utils/logging.ts'
+import { cloudlog, cloudlogErr } from '../../../backend/functions/_backend/utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../../backend/functions/_backend/utils/pg.ts'
 import { getStripe } from '../../../backend/functions/_backend/utils/stripe.ts'
 import { getEnv } from '../../../backend/functions/_backend/utils/utils.ts'
@@ -38,13 +38,26 @@ async function bounded<T>(operation: Promise<T>, timeoutMs: number): Promise<T> 
   }
 }
 
+// Boxes in a sent invoice are permanent, so let the queue retry while it can. On its last
+// read, send the invoice with boxes rather than lose the email.
+function handleMissingCjkFont(c: Context, delivery: Delivery) {
+  const queueReadCount = Number(c.req.header('x-capgo-queue-read-count'))
+  if (queueReadCount < Number(c.req.header('x-capgo-queue-max-reads')))
+    throw new Error('Invoice CJK font unavailable')
+  cloudlogErr({
+    requestId: c.get('requestId'),
+    message: 'invoice email rendered without the CJK font',
+    invoiceDeliveryId: delivery.id,
+  })
+}
+
 async function prepareEmail(c: Context, delivery: Delivery) {
   const document = await getInvoiceDocument({ stripe: getStripe(c, delivery.billing_account), customerId: delivery.customer_id, billingAccount: delivery.billing_account, publishableKey: '' }, delivery.invoice_id)
   if (document.status !== 'paid')
     throw new Error('Invoice is not paid')
   const billingUrl = new URL('/settings/organization/billing', getEnv(c, 'WEBAPP_URL'))
   billingUrl.searchParams.set('oid', delivery.org_id)
-  const content = await renderInvoiceAttachment(document, billingUrl.toString(), billingUrl.origin)
+  const content = await renderInvoiceAttachment(document, billingUrl.toString(), billingUrl.origin, () => handleMissingCjkFont(c, delivery))
   return { document, billingUrl, content }
 }
 

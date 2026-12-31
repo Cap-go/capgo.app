@@ -2,9 +2,9 @@ import type { InvoiceDocument } from '../../../backend/functions/shared/invoice-
 import { Buffer } from 'node:buffer'
 import pdfMake from 'pdfmake/build/pdfmake'
 import { hasInvoiceCjkFont, invoiceAssetFilesFor, invoiceCjkFontFile, invoiceFontsFor, invoicePdfDefinition } from '../../../backend/functions/shared/invoice-pdf.ts'
-import { cloudlogErr } from '../../../backend/functions/_backend/utils/logging.ts'
 
-export async function renderInvoiceAttachment(document: InvoiceDocument, billingUrl: string, assetOrigin: string) {
+// Without its CJK font the invoice renders with boxes, unless onMissingCjkFont throws.
+export async function renderInvoiceAttachment(document: InvoiceDocument, billingUrl: string, assetOrigin: string, onMissingCjkFont?: () => void) {
   const loadAsset = async (name: string) => {
     const response = await fetch(new URL(`/invoice/${name}`, assetOrigin), { signal: AbortSignal.timeout(8000) })
     if (!response.ok)
@@ -14,10 +14,8 @@ export async function renderInvoiceAttachment(document: InvoiceDocument, billing
   const files = invoiceAssetFilesFor(document)
   const assets = Object.fromEntries(await Promise.all(files.map(name =>
     name === invoiceCjkFontFile ? loadAsset(name).catch(() => [name, '']) : loadAsset(name))))
-  // Send the invoice with boxes instead of CJK text rather than lose the email when the
-  // queue runs out of retries. The console download draws the text once the font is live.
   if (files.includes(invoiceCjkFontFile) && !hasInvoiceCjkFont(assets))
-    cloudlogErr({ message: 'invoice email rendered without the CJK font', assetOrigin })
+    onMissingCjkFont?.()
   const stream = pdfMake.createPdf(invoicePdfDefinition(document, billingUrl), undefined, invoiceFontsFor(assets), assets).getStream()
   return await new Promise<string>((resolve, reject) => {
     const chunks: Uint8Array[] = []

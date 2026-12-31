@@ -56,13 +56,14 @@ asset, never part of the API Worker bundle. It is part of the web build, so it a
 ships in the mobile app builds and the live update bundle, although the mobile apps
 do not open the billing page.
 
-When the font cannot be loaded, the invoice is still produced, with boxes instead of
-CJK text. The console allows 3 minutes for the font and then warns the user to
-download again. The email sender allows 8 seconds, logs `invoice email rendered
-without the CJK font` and sends the email. The release workflow does not make the API
-Worker wait for the console, so an email sent between the two deployments of the
-first release with this font can have boxes. Emails are not sent again: the customer
-can download the invoice from the billing page.
+When the font cannot be loaded, the console allows it 3 minutes, then saves the PDF
+with boxes instead of CJK text and warns the user to download again. The email sender
+allows 8 seconds, then fails so that the queue retries. On the last of the five queue
+reads it sends the PDF with boxes and logs `invoice email rendered without the CJK
+font` with the delivery ID. The release workflow does not make the API Worker wait for
+the console, so CJK invoice emails can be delayed until the console with this font is
+live, and have boxes if that takes longer than the retries. A sent email is not sent
+again: the customer can download the invoice from the billing page.
 
 ## Billing details and country boundaries
 
@@ -107,7 +108,10 @@ invoice and the organization's saved billing profile. To reissue one:
      boxes instead of Chinese, Japanese or Korean text: download it again once the
      release with the CJK font is deployed.
    - **Different country:** do not reissue yet. A new download prints the saved name
-     with the issued address and tax IDs, so it mixes the two identities. Printing the new country needs the staff approval proposed in
+     with the issued address, so it mixes the two identities. Tax IDs do not depend on
+     the saved address country: they follow the tax type and country rules above, so
+     an issued ID can still be replaced by a saved one of the same type and country.
+     Printing the new country needs the staff approval proposed in
      [#4768](https://github.com/Cap-go/capgo.app/pull/4768), which is not part of
      this version. With it, staff set the metadata key
      `capgo_approved_billing_country` to the new two-letter country code on that

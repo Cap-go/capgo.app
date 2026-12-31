@@ -138,6 +138,29 @@ describe('invoice delivery retries', () => {
     await Promise.resolve()
     expect(mocks.send).not.toHaveBeenCalled()
   })
+  describe('when the CJK font did not load', () => {
+    const queued = (headers: Record<string, string>) => ({ ...c, req: { header: (name: string) => headers[name] } }) as unknown as Context
+    beforeEach(() => {
+      returnDelivery()
+      mocks.pdf.mockImplementation(async (_document, _billingUrl, _origin, onMissingCjkFont: () => void) => {
+        onMissingCjkFont()
+        return 'JVBERi0='
+      })
+    })
+    it.each(['1', '4'])('leaves the email to a queue retry on read %s of 5', async (readCount) => {
+      await expect(sendInvoiceEmail(queued({ 'x-capgo-queue-read-count': readCount, 'x-capgo-queue-max-reads': '5' }), delivery.id)).rejects.toThrow('Invoice CJK font unavailable')
+      expect(mocks.send).not.toHaveBeenCalled()
+      // Nothing is written after the delivery is read, so the retry sees it as not sent.
+      expect(mocks.query.mock.calls.at(-1)?.[0]).toContain('FOR UPDATE OF d')
+    })
+    it.each([['on the last queue read', { 'x-capgo-queue-read-count': '5', 'x-capgo-queue-max-reads': '5' }], ['outside the queue', {}]])('sends the email and logs its delivery %s', async (_case, headers) => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      await sendInvoiceEmail(queued(headers as Record<string, string>), delivery.id)
+      expect(mocks.send).toHaveBeenCalledTimes(2)
+      expect(error.mock.calls.flat()).toEqual(['requestId', 'test', 'message', 'invoice email rendered without the CJK font', 'invoiceDeliveryId', delivery.id])
+      error.mockRestore()
+    })
+  })
   it('skips completed deliveries and honors an opt-out while queued', async () => {
     returnDelivery({ ...delivery, completed_at: '2026-01-01T00:00:00.000Z' } as typeof delivery)
     await sendInvoiceEmail(c, delivery.id)
