@@ -79,7 +79,7 @@ export function decodeJwtPayload(jwt: string): Record<string, any> | null {
     const text = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))
     const bytes = new Uint8Array(text.length)
     for (let i = 0; i < text.length; i++)
-      bytes[i] = text.charCodeAt(i)
+      bytes[i] = text.codePointAt(i) ?? 0
     return JSON.parse(jwtDecoder.decode(bytes))
   }
   catch {
