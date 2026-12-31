@@ -395,7 +395,10 @@ async function submitAppForm() {
   })
 }
 
-async function submit(form: {
+type AppSettingsRow = NonNullable<typeof appRef.value>
+type AppSettingsUpdate = Database['public']['Tables']['apps']['Update']
+
+interface AppSettingsFormInput {
   app_name: string
   ios_store_url?: string
   android_store_url?: string
@@ -413,105 +416,278 @@ async function submit(form: {
   collect_is_prod: boolean
   collect_install_source: boolean
   build_timeout_minutes?: number | string
-}) {
-  isLoading.value = true
-  if (!canUpdateSettings.value) {
-    toast.error(t('no-permission'))
-    isLoading.value = false
-    return
+}
+
+interface PlannedAppSettingUpdate {
+  apply: (app: AppSettingsRow) => void
+  errorMessage: string
+  successMessage?: string
+}
+
+interface PlannedServingPolicyUpdate {
+  patch: Pick<AppSettingsUpdate, 'serving_regions' | 'serving_region_mode'>
+  update: PlannedAppSettingUpdate
+}
+
+function planAppSettingsUpdate(form: AppSettingsFormInput) {
+  let servingPolicy: PlannedServingPolicyUpdate | null = null
+  const patch: AppSettingsUpdate = {}
+  const updates: PlannedAppSettingUpdate[] = []
+  const validationErrors: string[] = []
+
+  // Serving regions are planned separately so a policy rejection does not roll back general settings.
+  const regions = [...servingRegionsInput.value]
+  const mode = servingRegionModeInput.value
+  const savedRegions = appRef.value?.serving_regions ?? DEFAULT_SERVING_REGIONS
+  const regionSet = new Set(regions)
+  if (mode !== (appRef.value?.serving_region_mode ?? 'route')
+    || regions.length !== savedRegions.length
+    || !savedRegions.every(region => regionSet.has(region))) {
+    servingPolicy = {
+      patch: {
+        serving_regions: regions,
+        serving_region_mode: mode,
+      },
+      update: {
+        apply: (app) => {
+          app.serving_regions = regions
+          app.serving_region_mode = mode
+        },
+        errorMessage: t('serving-region-save-error'),
+      },
+    }
   }
 
-  try {
-    await updateServingRegions()
-  }
-  catch {
-    toast.error(t('serving-region-save-error'))
+  // App name
+  const newName = form.app_name
+  if (newName !== (appRef.value?.name ?? '')) {
+    if (newName.length > 32) {
+      validationErrors.push(t('new-name-to-long'))
+    }
+    else {
+      patch.name = newName
+      updates.push({
+        apply: (app) => {
+          app.name = newName
+        },
+        errorMessage: t('cannot-change-name'),
+        successMessage: t('changed-app-name'),
+      })
+    }
   }
 
+  // Store URLs
   try {
-    await updateAppName(form.app_name)
+    const iosStoreUrl = normalizeStoreUrl(form.ios_store_url ?? '', 'apps.apple.com')
+    const androidStoreUrl = normalizeStoreUrl(form.android_store_url ?? '', 'play.google.com')
+    const currentIosStoreUrl = appRef.value?.ios_store_url ?? null
+    const currentAndroidStoreUrl = appRef.value?.android_store_url ?? null
+    if (iosStoreUrl !== currentIosStoreUrl || androidStoreUrl !== currentAndroidStoreUrl) {
+      patch.ios_store_url = iosStoreUrl
+      patch.android_store_url = androidStoreUrl
+      updates.push({
+        apply: (app) => {
+          app.ios_store_url = iosStoreUrl
+          app.android_store_url = androidStoreUrl
+        },
+        errorMessage: 'Unable to update the store link',
+        successMessage: 'Store link updated',
+      })
+    }
   }
   catch (error) {
-    toast.error(error as string)
+    validationErrors.push(error instanceof Error ? error.message : String(error))
   }
 
-  try {
-    await updateStoreUrls(form.ios_store_url ?? '', form.android_store_url ?? '')
-  }
-  catch (error) {
-    toast.error(error as string)
-  }
-
-  try {
-    await updateAppRetention(effectiveRetentionValue.value)
-  }
-  catch (error) {
-    toast.error(error as string)
-  }
-
-  try {
-    await updateBuildTimeout(form.build_timeout_minutes)
-  }
-  catch (error) {
-    toast.error(error as string)
-  }
-
-  try {
-    await updateExposeMetadata(form.expose_metadata)
-  }
-  catch (error) {
-    toast.error(error as string)
+  // Retention
+  const newRetention = effectiveRetentionValue.value
+  if (newRetention !== appRef.value?.retention) {
+    if (newRetention < 0) {
+      validationErrors.push(t('retention-cannot-be-negative'))
+    }
+    else if (newRetention > 63113904) {
+      validationErrors.push(t('retention-to-big'))
+    }
+    else {
+      patch.retention = newRetention
+      updates.push({
+        apply: (app) => {
+          app.retention = newRetention
+        },
+        errorMessage: t('cannot-change-retention'),
+        successMessage: t('changed-app-retention'),
+      })
+    }
   }
 
-  try {
-    await updateAllowPreview(form.allow_preview)
+  // Build timeout
+  const timeoutMinutes = Number(form.build_timeout_minutes)
+  const normalizedMinutes = Number.isFinite(timeoutMinutes) ? Math.trunc(timeoutMinutes) : Number.NaN
+  if (!Number.isFinite(normalizedMinutes) || normalizedMinutes < MIN_BUILD_TIMEOUT_MINUTES || normalizedMinutes > MAX_BUILD_TIMEOUT_MINUTES) {
+    validationErrors.push(t('build-timeout-invalid'))
   }
-  catch (error) {
-    toast.error(error as string)
-  }
-
-  try {
-    // Defensive: avoid flipping the flag if the value is missing/invalid.
-    if (typeof form.allow_device_custom_id === 'boolean')
-      await updateAllowDeviceCustomId(form.allow_device_custom_id)
-  }
-  catch (error) {
-    toast.error(error as string)
-  }
-
-  try {
-    if (typeof form.block_provider_infra_requests === 'boolean')
-      await updateBlockProviderInfraRequests(form.block_provider_infra_requests)
-  }
-  catch (error) {
-    toast.error(error as string)
+  else {
+    const timeoutSeconds = normalizedMinutes * 60
+    if (timeoutSeconds !== appRef.value?.build_timeout_seconds) {
+      patch.build_timeout_seconds = timeoutSeconds
+      updates.push({
+        apply: (app) => {
+          app.build_timeout_seconds = timeoutSeconds
+        },
+        errorMessage: t('cannot-change-build-timeout'),
+        successMessage: t('changed-build-timeout'),
+      })
+    }
   }
 
-  try {
-    await updateBundleIncompatibleAlert(form.bundle_incompatible_alert)
-  }
-  catch (error) {
-    toast.error(error as string)
-  }
-
-  try {
-    const currentCollection = deviceDataCollection.value
-    await updateDeviceDataCollection({
-      country: typeof form.collect_country === 'boolean' ? form.collect_country : currentCollection.country,
-      platform: typeof form.collect_platform === 'boolean' ? form.collect_platform : currentCollection.platform,
-      os_version: typeof form.collect_os_version === 'boolean' ? form.collect_os_version : currentCollection.os_version,
-      plugin_version: typeof form.collect_plugin_version === 'boolean' ? form.collect_plugin_version : currentCollection.plugin_version,
-      version_build: typeof form.collect_version_build === 'boolean' ? form.collect_version_build : currentCollection.version_build,
-      is_emulator: typeof form.collect_is_emulator === 'boolean' ? form.collect_is_emulator : currentCollection.is_emulator,
-      is_prod: typeof form.collect_is_prod === 'boolean' ? form.collect_is_prod : currentCollection.is_prod,
-      install_source: typeof form.collect_install_source === 'boolean' ? form.collect_install_source : currentCollection.install_source,
+  // Expose metadata
+  if (form.expose_metadata !== appRef.value?.expose_metadata) {
+    patch.expose_metadata = form.expose_metadata
+    updates.push({
+      apply: (app) => {
+        app.expose_metadata = form.expose_metadata
+      },
+      errorMessage: t('cannot-change-expose-metadata'),
+      successMessage: t('changed-expose-metadata'),
     })
   }
-  catch (error) {
-    toast.error(error as string)
+
+  // Allow preview
+  if (form.allow_preview !== appRef.value?.allow_preview) {
+    patch.allow_preview = form.allow_preview
+    updates.push({
+      apply: (app) => {
+        app.allow_preview = form.allow_preview
+      },
+      errorMessage: t('cannot-change-allow-preview'),
+      successMessage: t('changed-allow-preview'),
+    })
   }
 
-  isLoading.value = false
+  // Defensive: avoid flipping the flag if the value is missing/invalid.
+  if (typeof form.allow_device_custom_id === 'boolean') {
+    const current = appRef.value?.allow_device_custom_id ?? false
+    if (form.allow_device_custom_id !== current) {
+      patch.allow_device_custom_id = form.allow_device_custom_id
+      updates.push({
+        apply: (app) => {
+          app.allow_device_custom_id = form.allow_device_custom_id
+        },
+        errorMessage: t('cannot-change-allow-device-custom-id'),
+        successMessage: t('changed-allow-device-custom-id'),
+      })
+    }
+  }
+
+  // Block provider infra requests
+  if (typeof form.block_provider_infra_requests === 'boolean') {
+    const current = appRef.value?.block_provider_infra_requests ?? false
+    if (form.block_provider_infra_requests !== current) {
+      patch.block_provider_infra_requests = form.block_provider_infra_requests
+      updates.push({
+        apply: (app) => {
+          app.block_provider_infra_requests = form.block_provider_infra_requests
+        },
+        errorMessage: t('cannot-change-block-provider-infra-requests'),
+        successMessage: t('changed-block-provider-infra-requests'),
+      })
+    }
+  }
+
+  // Bundle incompatible alert
+  const currentAlert = appRef.value?.bundle_incompatible_alert === 'all' ? 'all' : 'default'
+  if (form.bundle_incompatible_alert !== currentAlert) {
+    patch.bundle_incompatible_alert = form.bundle_incompatible_alert
+    updates.push({
+      apply: (app) => {
+        app.bundle_incompatible_alert = form.bundle_incompatible_alert
+      },
+      errorMessage: t('cannot-change-bundle-incompatible-alert'),
+      successMessage: t('changed-bundle-incompatible-alert'),
+    })
+  }
+
+  // Device data collection
+  const currentCollection = deviceDataCollection.value
+  const nextCollection: DeviceDataCollection = {
+    country: typeof form.collect_country === 'boolean' ? form.collect_country : currentCollection.country,
+    platform: typeof form.collect_platform === 'boolean' ? form.collect_platform : currentCollection.platform,
+    os_version: typeof form.collect_os_version === 'boolean' ? form.collect_os_version : currentCollection.os_version,
+    plugin_version: typeof form.collect_plugin_version === 'boolean' ? form.collect_plugin_version : currentCollection.plugin_version,
+    version_build: typeof form.collect_version_build === 'boolean' ? form.collect_version_build : currentCollection.version_build,
+    is_emulator: typeof form.collect_is_emulator === 'boolean' ? form.collect_is_emulator : currentCollection.is_emulator,
+    is_prod: typeof form.collect_is_prod === 'boolean' ? form.collect_is_prod : currentCollection.is_prod,
+    install_source: typeof form.collect_install_source === 'boolean' ? form.collect_install_source : currentCollection.install_source,
+  }
+  if (DEVICE_DATA_COLLECTION_KEYS.some(key => currentCollection[key] !== nextCollection[key])) {
+    patch.device_data_collection = nextCollection
+    updates.push({
+      apply: (app) => {
+        Object.assign(app, { device_data_collection: nextCollection })
+      },
+      errorMessage: t('cannot-change-device-data-collection'),
+      successMessage: t('changed-device-data-collection'),
+    })
+  }
+
+  return { servingPolicy, patch, updates, validationErrors }
+}
+
+async function applyAppSettingsPatch(
+  patch: AppSettingsUpdate,
+  updates: PlannedAppSettingUpdate[],
+) {
+  let updateError: unknown = null
+  try {
+    const { error } = await capgo
+      .from('apps')
+      .update(patch)
+      .eq('app_id', props.appId)
+    updateError = error
+  }
+  catch (error) {
+    updateError = error
+  }
+
+  if (updateError) {
+    console.error('Error updating app settings:', updateError)
+    for (const update of updates)
+      toast.error(update.errorMessage)
+    return false
+  }
+
+  for (const update of updates) {
+    if (appRef.value)
+      update.apply(appRef.value)
+    if (update.successMessage)
+      toast.success(update.successMessage)
+  }
+  return true
+}
+
+async function submit(form: AppSettingsFormInput) {
+  isLoading.value = true
+  try {
+    if (!canUpdateSettings.value) {
+      toast.error(t('no-permission'))
+      return
+    }
+
+    const { servingPolicy, patch, updates, validationErrors } = planAppSettingsUpdate(form)
+    for (const message of validationErrors)
+      toast.error(message)
+
+    // Keep serving-policy writes isolated so a rejected policy edit (e.g. 403/42501)
+    // does not roll back general settings like app name or allow_preview.
+    if (servingPolicy)
+      await applyAppSettingsPatch(servingPolicy.patch, [servingPolicy.update])
+
+    if (updates.length > 0)
+      await applyAppSettingsPatch(patch, updates)
+  }
+  finally {
+    isLoading.value = false
+  }
 }
 
 const storeImportUrl = computed(() => appRef.value?.ios_store_url || appRef.value?.android_store_url || '')
@@ -534,34 +710,6 @@ function normalizeStoreUrl(rawUrl: string, expectedHost: 'apps.apple.com' | 'pla
     throw new Error(`Please use a valid ${expectedHost === 'apps.apple.com' ? 'App Store' : 'Google Play'} link`)
 
   return trimmedUrl
-}
-
-async function updateStoreUrls(newIosStoreUrl: string, newAndroidStoreUrl: string) {
-  const iosStoreUrl = normalizeStoreUrl(newIosStoreUrl, 'apps.apple.com')
-  const androidStoreUrl = normalizeStoreUrl(newAndroidStoreUrl, 'play.google.com')
-  const currentIosStoreUrl = appRef.value?.ios_store_url ?? null
-  const currentAndroidStoreUrl = appRef.value?.android_store_url ?? null
-
-  if (iosStoreUrl === currentIosStoreUrl && androidStoreUrl === currentAndroidStoreUrl)
-    return Promise.resolve()
-
-  const { error } = await capgo
-    .from('apps')
-    .update({
-      ios_store_url: iosStoreUrl,
-      android_store_url: androidStoreUrl,
-    })
-    .eq('app_id', props.appId)
-
-  if (error)
-    return Promise.reject(new Error('Unable to update the store link'))
-
-  if (appRef.value) {
-    appRef.value.ios_store_url = iosStoreUrl
-    appRef.value.android_store_url = androidStoreUrl
-  }
-
-  toast.success('Store link updated')
 }
 
 async function uploadIconFromSource(iconSourceUrl: string) {
@@ -657,190 +805,6 @@ async function importIconFromStore() {
   finally {
     isImportingStoreIcon.value = false
   }
-}
-
-async function updateAppName(newName: string) {
-  if (newName === (appRef.value?.name ?? '')) {
-    return Promise.resolve()
-  }
-  if (newName.length > 32) {
-    toast.error(t('new-name-to-long'))
-    return Promise.reject(t('new-name-to-long'))
-  }
-
-  const { error } = await capgo.from('apps').update({ name: newName }).eq('app_id', props.appId)
-  if (error) {
-    toast.error(t('cannot-change-name'))
-    console.error(error)
-    return
-  }
-
-  if (appRef.value)
-    appRef.value.name = newName
-
-  toast.success(t('changed-app-name'))
-}
-
-async function updateAppRetention(newRetention: number) {
-  if (newRetention === appRef.value?.retention) {
-    return Promise.resolve()
-  }
-
-  if (newRetention < 0) {
-    return Promise.reject(t('retention-cannot-be-negative'))
-  }
-
-  if (newRetention > 63113904) {
-    return Promise.reject(t('retention-to-big'))
-  }
-
-  const { error } = await capgo.from('apps').update({ retention: newRetention }).eq('app_id', props.appId)
-  if (error) {
-    return Promise.reject(t('cannot-change-retention'))
-  }
-  toast.success(t('changed-app-retention'))
-  if (appRef.value)
-    appRef.value.retention = newRetention
-}
-
-async function updateBuildTimeout(rawTimeoutMinutes: number | string | undefined) {
-  const timeoutMinutes = Number(rawTimeoutMinutes)
-  if (!Number.isFinite(timeoutMinutes))
-    throw t('build-timeout-invalid')
-
-  const normalizedMinutes = Math.trunc(timeoutMinutes)
-  if (normalizedMinutes < MIN_BUILD_TIMEOUT_MINUTES || normalizedMinutes > MAX_BUILD_TIMEOUT_MINUTES)
-    throw t('build-timeout-invalid')
-
-  const timeoutSeconds = normalizedMinutes * 60
-  if (timeoutSeconds === appRef.value?.build_timeout_seconds)
-    return
-
-  const { error } = await capgo.from('apps').update({ build_timeout_seconds: timeoutSeconds }).eq('app_id', props.appId)
-  if (error)
-    throw t('cannot-change-build-timeout')
-
-  toast.success(t('changed-build-timeout'))
-  if (appRef.value)
-    appRef.value.build_timeout_seconds = timeoutSeconds
-}
-
-async function updateExposeMetadata(newExposeMetadata: boolean) {
-  if (newExposeMetadata === appRef.value?.expose_metadata) {
-    return Promise.resolve()
-  }
-
-  const { error } = await capgo.from('apps').update({ expose_metadata: newExposeMetadata }).eq('app_id', props.appId)
-  if (error) {
-    return Promise.reject(t('cannot-change-expose-metadata'))
-  }
-  toast.success(t('changed-expose-metadata'))
-  if (appRef.value)
-    appRef.value.expose_metadata = newExposeMetadata
-}
-
-async function updateBundleIncompatibleAlert(next: 'default' | 'all') {
-  const current = appRef.value?.bundle_incompatible_alert === 'all' ? 'all' : 'default'
-  if (next === current)
-    return
-
-  const { error } = await capgo.from('apps').update({ bundle_incompatible_alert: next }).eq('app_id', props.appId)
-  if (error)
-    throw t('cannot-change-bundle-incompatible-alert')
-
-  toast.success(t('changed-bundle-incompatible-alert'))
-  if (appRef.value)
-    appRef.value.bundle_incompatible_alert = next
-}
-
-async function updateAllowPreview(newAllowPreview: boolean) {
-  if (newAllowPreview === appRef.value?.allow_preview) {
-    return Promise.resolve()
-  }
-
-  const { error } = await capgo.from('apps').update({ allow_preview: newAllowPreview }).eq('app_id', props.appId)
-  if (error) {
-    return Promise.reject(t('cannot-change-allow-preview'))
-  }
-  toast.success(t('changed-allow-preview'))
-  if (appRef.value)
-    appRef.value.allow_preview = newAllowPreview
-}
-
-async function updateAllowDeviceCustomId(newAllowDeviceCustomId: boolean) {
-  // Defensive: if the backend ever returns null/undefined, treat it as false for
-  // comparison so an explicit user toggle will still persist.
-  const current = appRef.value?.allow_device_custom_id ?? false
-  if (newAllowDeviceCustomId === current) {
-    return Promise.resolve()
-  }
-
-  const { error } = await capgo.from('apps').update({ allow_device_custom_id: newAllowDeviceCustomId }).eq('app_id', props.appId)
-  if (error) {
-    return Promise.reject(t('cannot-change-allow-device-custom-id'))
-  }
-  toast.success(t('changed-allow-device-custom-id'))
-  if (appRef.value)
-    appRef.value.allow_device_custom_id = newAllowDeviceCustomId
-}
-
-async function updateDeviceDataCollection(next: DeviceDataCollection) {
-  const { data: freshRow, error: readError } = await capgo
-    .from('apps')
-    .select('device_data_collection')
-    .eq('app_id', props.appId)
-    .single()
-  if (readError)
-    return Promise.reject(t('cannot-change-device-data-collection'))
-
-  const current = parseAppRowDeviceDataCollection(freshRow)
-  const merged = { ...current, ...next }
-  if (DEVICE_DATA_COLLECTION_KEYS.every(key => current[key] === merged[key]))
-    return Promise.resolve()
-
-  const { error } = await capgo.from('apps').update({ device_data_collection: merged }).eq('app_id', props.appId)
-  if (error)
-    return Promise.reject(t('cannot-change-device-data-collection'))
-
-  toast.success(t('changed-device-data-collection'))
-  if (appRef.value)
-    Object.assign(appRef.value, { device_data_collection: merged })
-}
-
-async function updateServingRegions() {
-  const regions = [...servingRegionsInput.value]
-  const mode = servingRegionModeInput.value
-  const savedRegions = appRef.value?.serving_regions ?? DEFAULT_SERVING_REGIONS
-  if (mode === (appRef.value?.serving_region_mode ?? 'route')
-    && regions.length === savedRegions.length
-    && savedRegions.every(region => regions.includes(region))) {
-    return
-  }
-
-  const { error } = await capgo.from('apps').update({
-    serving_regions: regions,
-    serving_region_mode: mode,
-  }).eq('app_id', props.appId)
-  if (error)
-    throw error
-  if (appRef.value) {
-    appRef.value.serving_regions = regions
-    appRef.value.serving_region_mode = mode
-  }
-}
-
-async function updateBlockProviderInfraRequests(enabled: boolean) {
-  const current = appRef.value?.block_provider_infra_requests ?? false
-  if (enabled === current)
-    return Promise.resolve()
-
-  const { error } = await capgo.from('apps').update({ block_provider_infra_requests: enabled }).eq('app_id', props.appId)
-  if (error)
-    return Promise.reject(t('cannot-change-block-provider-infra-requests'))
-
-  toast.success(t('changed-block-provider-infra-requests'))
-  if (appRef.value)
-    appRef.value.block_provider_infra_requests = enabled
 }
 
 async function loadChannels() {
