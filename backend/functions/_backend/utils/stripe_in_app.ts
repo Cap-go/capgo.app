@@ -1,3 +1,4 @@
+import { clearPendingCancellation } from './stripe_cancellation.ts'
 import { currentAttachedCard, isCurrentCard } from './card_expiry.ts'
 import { updateCurrencyDiscountSchedule } from './billing_currency_discounts.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
@@ -954,12 +955,11 @@ export async function resumeSubscription(c: Context, ctx: InAppBillingContext) {
     await releaseTrialPlanSchedule(c, ctx.stripe, subscriptionId)
     const scheduled = await updateCurrencyDiscountSchedule(ctx.stripe, subscriptionId, false, assertHeld, { metadata: clearCurrencyTransition })
       || await resumeManagedSchedule(c, ctx.stripe, subscriptionId, assertHeld)
-    // Clear both cancel styles: period end, and an explicit cancel_at date (plus pause_collection when paused).
     await assertHeld()
     let subscription: Stripe.Subscription
     try {
       subscription = await ctx.stripe.subscriptions.update(subscriptionId, {
-        ...(scheduled ? {} : { cancel_at: '', cancel_at_period_end: false }),
+        ...(scheduled ? {} : clearPendingCancellation(existing)),
         ...(isPaused ? { pause_collection: '' } : {}),
         metadata: clearCurrencyTransition,
         cancellation_details: { feedback: '', comment: '' },
