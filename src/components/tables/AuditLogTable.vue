@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import FormField from '~/components/forms/FormField.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
+import TableSearchContainer from '~/components/TableSearchContainer'
 import IconDown from '~/icons/chevron-down.svg?component'
 import IconSortUp from '~/icons/chevron-up.svg?component'
 import IconFastBackward from '~/icons/chevrons-left.svg?component'
@@ -664,7 +665,7 @@ onUnmounted(() => {
         </Teleport>
       </div>
 
-      <div class="flex overflow-hidden md:w-auto">
+      <TableSearchContainer class="flex overflow-hidden md:w-auto">
         <FormField
           v-model="search"
           :placeholder="t('search-by-record-id')"
@@ -674,7 +675,7 @@ onUnmounted(() => {
           enterkeyhint="send"
           outer-class="mb-0! md:w-96"
         />
-      </div>
+      </TableSearchContainer>
     </div>
 
     <div class="block overflow-x-auto">

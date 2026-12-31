@@ -232,6 +232,53 @@ describe('DeploymentTable product rules', () => {
   })
 })
 
+describe('AuditLogTable record ID search', () => {
+  it('keeps unchanged cells idle while editing the record ID and debounces both search and clear', async () => {
+    const { default: AuditLogTable } = await import('../src/components/tables/AuditLogTable.vue')
+    const readDate = vi.fn(() => '2026-12-07T00:00:00Z')
+    const row = { id: 1, get created_at() { return readDate() }, table_name: 'apps', operation: 'UPDATE', actor_type: 'system' }
+    const range = vi.fn(async () => ({ data: [row], count: 1, error: null }))
+    const ilike = vi.fn().mockReturnThis()
+    const query = { select: () => query, eq: () => query, order: () => query, ilike, range }
+    mocks.from.mockReturnValue(query)
+
+    vi.useFakeTimers()
+    try {
+      const { host } = mountWithI18n(AuditLogTable, { orgId: 'org-1' })
+      await flushPromises()
+      const input = host.querySelector<HTMLInputElement>(`input[placeholder="${messages['search-by-record-id']}"]`)!
+      async function edit(value: string) {
+        input.value = value
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await nextTick()
+      }
+
+      expect(readDate).toHaveBeenCalled()
+      readDate.mockClear()
+      await edit('rec')
+      await vi.advanceTimersByTimeAsync(250)
+      await edit('rec-1')
+      await vi.advanceTimersByTimeAsync(499)
+      expect(readDate).not.toHaveBeenCalled()
+      expect(range).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(ilike).toHaveBeenCalledWith('record_id', '%rec-1%')
+      expect(range).toHaveBeenCalledTimes(2)
+      expect(readDate).toHaveBeenCalled()
+      await edit('')
+      await vi.advanceTimersByTimeAsync(499)
+      expect(range).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(range).toHaveBeenCalledTimes(3)
+      expect(ilike).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('AuditLogTable product rules', () => {
   it('appends rows on load-older, hides load-older on short page, applies sort order, and resets on org switch', async () => {
     const queryCalls: Array<{ orgId?: string, orders: Array<[string, boolean]>, range?: [number, number] }> = []
