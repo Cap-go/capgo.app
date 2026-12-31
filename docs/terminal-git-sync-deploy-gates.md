@@ -113,7 +113,13 @@ exists only on that disk. If the new worker still works, ask users to push first
 The manual GitHub workflow **destroy capgo-terminal Boat VMs** does steps 1 and 2.
 It only lists the VMs unless `destroy` is checked. It checks the label of every
 VM on every page before the first delete, and stops if anything is unexpected.
-Boat deletes in the background, so run it again without `destroy` to check.
+
+Run it again without `destroy` to check that no VM is left. A VM leaves every
+Boat list as soon as its delete is accepted, so an empty list proves that Boat
+accepted the deletes, not that it finished erasing the data. To follow the purge,
+delete with the command below and poll `GET /deletion-operations/<operation.id>`
+with the id from its response until `status` is `completed`. The workflow does not
+print operation ids.
 
 1. List all `app=capgo-terminal` VMs (no version filter), as above.
 2. Destroy each one. The header must repeat the id:
@@ -140,6 +146,10 @@ After the rollback, a new session gets a new VM with an empty git metadata root.
 ## Deploy gates
 
 The numbers follow the order of the deploy gates in the #4740 description.
+
+The live results for gates 3, 4 and 5 were reported without a date or a Boat image
+version. They describe the VMs that were checked. Check them again if the Boat
+image or its command wrapper changes, and record the date and image then.
 
 | Gate | What                                                                       | Status                                                                |
 | ---- | -------------------------------------------------------------------------- | --------------------------------------------------------------------- |

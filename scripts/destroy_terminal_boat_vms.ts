@@ -102,6 +102,9 @@ export async function destroyTerminalVms(options: DestroyOptions): Promise<strin
   const failed: string[] = []
   for (const id of ids) {
     // 202: accepted, Boat deletes in the background. 404: already gone.
+    // 409 is a failure here, unlike in deleteBoatSandbox(), which reads it as "delete in progress"
+    // so teardown can finish. Boat also answers 409 when it refuses the confirm header, and then
+    // the VM still exists. Listing again tells the two apart: a VM being deleted is not listed.
     const status = await boatFetch(fetchImpl, apiKey, 'DELETE', `/sandboxes/${id}`, { 'X-Ascii-Confirm-Delete': id })
       .then(response => response.status, () => 0)
     if (status === 202 || status === 404) {
