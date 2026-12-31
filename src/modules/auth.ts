@@ -29,11 +29,21 @@ async function readProfile(capgo: ConsoleClient, userId: string) {
   return await capgo.from('users').select().eq('id', userId).maybeSingle()
 }
 
+// A stalled background request must not strand a later billing navigation.
+function requestPlans(path: string) {
+  if (path !== '/apps')
+    return getPlans()
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 15_000)
+  return getPlans(controller.signal).finally(() => clearTimeout(timeout))
+}
+
 /**
  * Sends the startup reads next to the /user check of a full page load. They only return
  * raw answers: the guard applies them once the token is confirmed, or drops them.
  */
-function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainStore>, user: User) {
+function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainStore>, user: User, path: string) {
   const platformAdmin = isPlatformAdmin()
   // Dropped with the rest when the token is refused; a used answer still reports its error.
   platformAdmin.catch(() => {})
@@ -41,7 +51,7 @@ function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainSt
     userId: user.id,
     disabled: fetchDisabledAccount(capgo, user.id),
     profile: main.user ? undefined : readProfile(capgo, user.id),
-    plans: main.plans.length > 0 ? undefined : getPlans(),
+    plans: main.plans.length > 0 ? undefined : requestPlans(path),
     // SSO users must be provisioned into their organization before it is listed.
     organizations: isSsoUser(user) ? undefined : readOrganizations(),
     platformAdmin,
@@ -237,7 +247,7 @@ async function guard(
   const { data: claimsData } = await capgo.auth.getClaims({
     onVerify: (session) => {
       if (!main.auth)
-        earlyReads = startEarlyReads(capgo, main, session.user)
+        earlyReads = startEarlyReads(capgo, main, session.user, to.path)
     },
   })
   const { data: sessionData } = await capgo.auth.getSession()
@@ -261,11 +271,27 @@ async function guard(
     }
   }
 
-  async function loadPlansIfNeeded(startedPlans?: ReturnType<typeof getPlans>) {
+  function loadPlansIfNeeded(startedPlans?: ReturnType<typeof getPlans>) {
     if (main.plans.length > 0)
       return
 
-    main.plans = await (startedPlans ?? getPlans())
+    if (!main.pendingPlans) {
+      // Logout or a user change detaches this request before it can populate the next session.
+      const request = (startedPlans ?? requestPlans(to.path)).then((plans) => {
+        if (main.pendingPlans === request)
+          main.plans = plans
+        return plans
+      }).finally(() => {
+        if (main.pendingPlans === request)
+          main.pendingPlans = undefined
+      })
+      main.pendingPlans = request
+    }
+
+    // The app list uses organization permissions, not the pricing catalog.
+    // Other routes (including billing and onboarding) still wait for the same read.
+    if (to.path !== '/apps')
+      return main.pendingPlans
   }
 
   async function resolvePlatformAdminStatus() {
@@ -587,7 +613,9 @@ export const install: UserModule = ({ router }) => {
     .catch(error => console.error('Failed to clear website paid user cookie', error))
 
   if (typeof capgo.auth.onAuthStateChange === 'function') {
-    capgo.auth.onAuthStateChange((_event, session) => {
+    capgo.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT')
+        useMainStore().pendingPlans = undefined
       if (!session) {
         clearWebsitePaidUserCookie()
         clearChartDataCache()

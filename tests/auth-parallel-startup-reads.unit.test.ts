@@ -23,6 +23,8 @@ vi.mock('~/services/websiteAuthCookie', () => ({
 const SESSION_KEY = 'capgo.console.auth'
 const EARLY_READS = ['get_orgs_v7', 'is_account_disabled', 'is_platform_admin', 'plans', 'users']
 const DASHBOARD = { path: '/dashboard', fullPath: '/dashboard', meta: { middleware: 'auth' }, query: {} }
+const APPS = { ...DASHBOARD, path: '/apps', fullPath: '/apps' }
+const BILLING = { ...DASHBOARD, path: '/settings/organization/plans', fullPath: '/settings/organization/plans' }
 const LOGIN = { path: '/login', query: { to: '/dashboard' } }
 
 function storedSession(id = 'user-1', { expiresIn = 3600, user = {} }: { expiresIn?: number, user?: Record<string, unknown> } = {}) {
@@ -149,6 +151,86 @@ describe('auth guard startup reads on a full page load', () => {
     expect(unhandled).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('opens apps while pricing is pending but makes billing wait for the same read', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    await page.navigate(APPS)
+    expect(page.next.mock.calls).toEqual([[], []])
+    expect(page.main.plans).toEqual([])
+
+    const billing = page.navigate(BILLING)
+    await settle()
+    expect(page.next).toHaveBeenCalledTimes(2)
+    release()
+    await billing
+    expect(page.next.mock.calls).toEqual([[], [], []])
+    expect(page.main.plans).toEqual([{ name: 'Solo' }])
+    expect(sent('plans')).toEqual(['plans'])
+  })
+
+  it('retries a dropped pricing request on the next route', async () => {
+    answers.plans = () => Promise.reject(new Error('offline'))
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    expect(page.main.plans).toEqual([])
+    answers.plans = () => json([{ name: 'Team' }])
+    await page.navigate(BILLING)
+    expect(page.main.plans).toEqual([{ name: 'Team' }])
+    expect(sent('plans')).toHaveLength(2)
+  })
+
+  it('aborts stalled background pricing and lets the next route retry', async () => {
+    const page = await load(storedSession())
+    const fetch = globalThis.fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/private/plans'))
+        return fetch(input, init)
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    })
+    vi.useFakeTimers()
+    try {
+      await page.navigate(APPS)
+      expect(page.main.pendingPlans).toBeDefined()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(page.main.pendingPlans).toBeUndefined()
+      expect(page.main.plans).toEqual([])
+    }
+    finally {
+      vi.useRealTimers()
+      vi.stubGlobal('fetch', fetch)
+    }
+    await page.navigate(BILLING)
+    expect(page.main.plans).toEqual([{ name: 'Solo' }])
+  })
+
+  it('ignores a pricing response after logout', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans
+    expect(request).toBeDefined()
+    await page.main.logout()
+    expect(page.main.pendingPlans).toBeUndefined()
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('still waits for the disabled account check on apps', async () => {
+    answers.is_account_disabled = row(true)
+    const release = hold('is_account_disabled')
+    const page = await load(storedSession())
+    const navigation = page.navigate(APPS)
+    await settle()
+    expect(page.next).not.toHaveBeenCalled()
+    release()
+    await navigation
+    expect(page.next).toHaveBeenCalledWith(expect.objectContaining({ path: '/accountDisabled' }))
   })
 
   it('sends every read while the /user check is still pending', async () => {

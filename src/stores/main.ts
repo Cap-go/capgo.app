@@ -2,7 +2,7 @@ import type { AppUsageByApp, AppUsageGlobal, Plan } from './../services/console'
 import type { User } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import {
   clearSpoof,
   findBestPlan,
@@ -58,6 +58,7 @@ export const useMainStore = defineStore('main', () => {
   const path = ref('')
   const user = ref<Database['public']['Tables']['users']['Row']>()
   const plans = ref<Plan[]>([])
+  const pendingPlans = shallowRef<Promise<Plan[]>>()
   const totalStats = ref<TotalStats>({
     mau: 0,
     storage: 0,
@@ -127,6 +128,8 @@ export const useMainStore = defineStore('main', () => {
   watch(auth, (next, previous) => {
     authGeneration.value += 1
     if (previous?.id !== next?.id) {
+      pendingPlans.value = undefined
+      plans.value = []
       clearSimulatorSessions()
       dashboardFetched.value = false
       initialLoad.reset()
@@ -184,7 +187,7 @@ export const useMainStore = defineStore('main', () => {
     try {
       const [planName, allPlans, extraMau] = await Promise.all([
         getCurrentPlanNameOrg(orgId),
-        plans.value.length ? plans.value : getPlans(),
+        plans.value.length ? plans.value : pendingPlans.value ?? getPlans(),
         getOrgExtraMau(orgId),
       ])
       const plan = allPlans.find(candidate => candidate.name === planName)
@@ -306,6 +309,7 @@ export const useMainStore = defineStore('main', () => {
     authGeneration,
     statsTime,
     plans,
+    pendingPlans,
     isAdmin,
     invalidatePlatformAdminStatus,
     refreshPlatformAdminStatus,
