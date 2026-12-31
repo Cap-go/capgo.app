@@ -35,14 +35,19 @@ JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public'
   AND NOT i.indisvalid
-  AND c.relname IN (
-    'delta_files_entry_key_cover_idx',
-    'delta_files_path_key_cover_idx',
-    'idx_devices_app_onboarding_signals_updated_at',
-    'idx_daily_version_app_id_date_installed',
-    'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id',
-    'idx_app_versions_unfinished_upload'
+  AND (
+    c.relname IN (
+      'delta_files_entry_key_cover_idx',
+      'delta_files_path_key_cover_idx',
+      'idx_devices_app_onboarding_signals_updated_at',
+      'idx_daily_version_app_id_date_installed',
+      'idx_channel_devices_normalized_device_id_app',
+      'idx_channel_devices_app_normalized_device_id'
+    )
+    OR (
+      c.relname = 'idx_app_versions_unfinished_upload'
+      AND i.indrelid = 'public.app_versions'::regclass
+    )
   )
 ORDER BY c.relname
 \gexec
@@ -83,6 +88,28 @@ WHERE NOT EXISTS (
 )
 ORDER BY items.ord
 \gexec
+
+-- IF NOT EXISTS also accepts a different object with the same name. Fail
+-- the maintenance job rather than silently accepting a missing or wrong index.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_index AS i
+    JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+    JOIN pg_catalog.pg_am AS am ON am.oid = c.relam
+    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
+      AND i.indrelid = 'public.app_versions'::regclass
+      AND i.indisvalid AND i.indisready AND NOT i.indisunique
+      AND am.amname = 'btree' AND i.indnatts = 1
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false) = 'app_id'
+      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) =
+        $pred$((storage_provider = 'r2-direct'::text) AND (deleted = false))$pred$
+  ) THEN
+    RAISE EXCEPTION 'Missing, invalid or unexpected idx_app_versions_unfinished_upload on public.app_versions';
+  END IF;
+END
+$$;
 
 -- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
 -- on public.channel_devices. Only when the expression index is valid and missing pg_stats
