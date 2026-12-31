@@ -3,6 +3,7 @@ import type { CapgoNotificationsPlugin } from '../packages/capacitor-notificatio
 
 const native = vi.hoisted(() => ({
   listeners: new Map<string, (payload: unknown) => void>(),
+  getBadge: vi.fn(async () => ({ count: 0 })),
   setBadge: vi.fn(async () => {}),
 }))
 
@@ -13,7 +14,7 @@ vi.mock('@capacitor/core', () => ({
       native.listeners.set(name, handler)
       return { remove: async () => {} }
     },
-    getBadge: async () => ({ count: 0 }),
+    getBadge: native.getBadge,
     setBadge: native.setBadge,
     getNativeInstallId: async () => ({ nativeInstallId: 'install' }),
     getAppInfo: async () => ({ version: '1' }),
@@ -25,6 +26,7 @@ const config = { appId: 'com.example.a', serverUrl: 'https://a.example.test' }
 const registration = { recipientKey: 'recipient', deviceKey: 'device', eventProof: 'proof', externalId: 'external', platform: 'ios' as const }
 const storage = new Map<string, string>()
 const calls: string[] = []
+const requests: Record<string, unknown>[] = []
 const misrouted: string[] = []
 let plugin: CapgoNotificationsPlugin
 let respond: (id: string) => Response | Promise<Response>
@@ -51,6 +53,8 @@ beforeEach(async () => {
   vi.resetModules()
   native.listeners.clear()
   native.setBadge.mockClear()
+  native.getBadge.mockResolvedValue({ count: 0 })
+  requests.length = 0
   calls.length = 0
   misrouted.length = 0
   storage.clear()
@@ -63,7 +67,9 @@ beforeEach(async () => {
     const body = JSON.parse(String(options.body))
     const id = body.eventId ?? url.split('/').pop()
     calls.push(id)
-    if (new URL(url).hostname !== `${body.appId.split('.').pop()}.example.test`)
+    requests.push(body)
+    const host = id === 'other' ? 'other' : body.appId.split('.').pop()
+    if (new URL(url).hostname !== `${host}.example.test`)
       misrouted.push(id)
     return respond(id)
   })
@@ -71,6 +77,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   expect(misrouted).toEqual([])
 })
@@ -112,7 +119,9 @@ describe('notification event replay', () => {
     respond = id => id === '0' || id === 'sync' ? offline() : ok()
     await plugin.configure(config)
     await plugin.configure(config)
-    expect(calls).toEqual(['0', 'sync', '1', '2', '0', 'sync'])
+    expect(calls).toEqual(['0', 'sync', '1', '2', 'sync'])
+    expect(pending()).toMatchObject([{ eventId: '0', attempts: 1 }])
+    await expect(plugin.sync()).rejects.toThrow('Failed to fetch')
     expect(pending()).toMatchObject([{ eventId: '0', attempts: 2 }])
   })
 
@@ -179,6 +188,9 @@ describe('notification event replay', () => {
     await Promise.all([configuring, ...added])
     expect(calls).toEqual(['0', 'sync'])
     expect(pending()).toMatchObject([{ eventId: 'a', attempts: 0 }, { eventId: 'b', attempts: 0 }, { eventId: '0', attempts: 3, eventProof: 'new' }])
+    respond = ok
+    expect(await plugin.sync()).toMatchObject({ pendingEvents: 0 })
+    expect(calls.slice(2)).toEqual(['a', 'b', '0', 'sync'])
   })
 
   it('lets an explicit sync retry even when it joined a failing startup pass', async () => {
@@ -218,10 +230,14 @@ describe('notification event replay', () => {
     const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
     seed(2)
     seed(1, other.appId)
+    storage.set(`capgo.notifications.events.v1.${config.appId}`, JSON.stringify(pending().map(e => ({ ...e, externalId: undefined, nativeInstallId: undefined }))))
+    storage.set(`capgo.notifications.badge.v1.${config.appId}`, JSON.stringify({ appId: config.appId, badge: 1, badgeRevision: 10 }))
+    native.getBadge.mockResolvedValue({ count: 1 })
     const gate = Promise.withResolvers<Response>()
     respond = () => calls.length === 1 ? gate.promise : ok()
     const first = plugin.configure(config)
     await vi.waitFor(() => expect(calls).toEqual(['0']))
+    native.getBadge.mockResolvedValue({ count: 2 })
     await plugin.configure(other)
     expect(calls).toEqual(['0', '0', 'sync'])
     gate.resolve(ok())
@@ -229,5 +245,142 @@ describe('notification event replay', () => {
     expect(calls).toEqual(['0', '0', 'sync', '1'])
     expect(pending()).toEqual([])
     expect(pending(other.appId)).toEqual([])
+    expect(requests.at(-1)).toMatchObject({ externalId: 'external', badge: 1, badgeRevision: 10 })
+  })
+
+  it('charges only one attempt during a slow 503 outage across configure and register', async () => {
+    await plugin.configure(config)
+    native.listeners.get('registration')!({ value: 'token' })
+    seed(3)
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    respond = (id) => {
+      if (id === 'register')
+        return Response.json(registration)
+      if (id === 'sync')
+        return ok()
+      now += 10_000
+      return new Response('unavailable', { status: 503 })
+    }
+    await plugin.configure(config)
+    await plugin.register({ ...config, externalId: 'external', identityProof: 'identity' })
+    expect(calls).toEqual(['0', '1', '2', 'sync', 'register', 'sync'])
+    expect(pending().map(e => e.attempts)).toEqual([1, 1, 1])
+    respond = ok
+    expect(await plugin.sync()).toMatchObject({ pendingEvents: 0 })
+    expect(calls.slice(-4)).toEqual(['0', '1', '2', 'sync'])
+  })
+
+  it('does not spend older retries on new offline opens, including duplicate IDs', async () => {
+    await plugin.configure(config)
+    respond = offline
+    for (const id of ['a', 'b', 'c', 'd', 'e', 'a'])
+      await plugin.trackOpened(event(id))
+    expect(calls).toEqual(['a', 'b', 'c', 'd', 'e'])
+    expect(pending().map(e => e.attempts)).toEqual([1, 1, 1, 1, 1])
+    respond = ok
+    await plugin.trackOpened(event('online'))
+    expect(calls.slice(5)).toEqual(['online'])
+    expect(pending()).toHaveLength(5)
+  })
+
+  it('retires only the fifth failed delivery and can recover the other two immediately', async () => {
+    seed(3)
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    respond = offline
+    for (let i = 0; i < 13; i++) {
+      await plugin.configure(config)
+      expect(calls.slice(i * 2)).toEqual([String(i % 3), 'sync'])
+      now += 30_001
+    }
+    expect(pending()).toMatchObject([{ eventId: '1', attempts: 4 }, { eventId: '2', attempts: 4 }])
+    respond = ok
+    expect(await plugin.sync()).toMatchObject({ pendingEvents: 0 })
+    expect(calls.slice(26)).toEqual(['1', '2', 'sync'])
+  })
+
+  it('keeps new events on the new server and resumes legacy storage only on the original server', async () => {
+    seed(1)
+    const gate = Promise.withResolvers<Response>()
+    respond = () => calls.length === 1 ? gate.promise : ok()
+    const first = plugin.configure(config)
+    await vi.waitFor(() => expect(calls).toEqual(['0']))
+    await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+    await plugin.trackOpened({ ...event('other'), externalId: 'other', recipientKey: 'other' })
+    gate.reject(new TypeError('offline'))
+    await first
+    expect(calls).toEqual(['0', 'other'])
+    expect(pending()).toMatchObject([{ eventId: '0', attempts: 1 }])
+    await plugin.configure(config)
+    await plugin.sync()
+    expect(calls).toEqual(['0', 'other', 'sync', '0', 'sync'])
+    expect(pending()).toEqual([])
+  })
+
+  it('ignores a stale sync response after changing the server for the same app', async () => {
+    seed(0)
+    await plugin.configure(config)
+    const gate = Promise.withResolvers<Response>()
+    respond = () => gate.promise
+    const old = plugin.sync()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+    gate.resolve(Response.json({ badge: 99, badgeRevision: 990 }))
+    await old
+    expect(native.setBadge).not.toHaveBeenCalled()
+    expect(calls).toEqual(['sync', 'sync'])
+  })
+
+  it('ignores a delayed native badge read after another app starts', async () => {
+    seed(0)
+    const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
+    seed(0, other.appId)
+    const gate = Promise.withResolvers<{ count: number }>()
+    native.getBadge.mockReturnValueOnce(gate.promise).mockResolvedValue({ count: 2 })
+    const first = plugin.configure(config)
+    await plugin.configure(other)
+    gate.resolve({ count: 99 })
+    await first
+    await plugin.trackOpened(event('second', other.appId))
+    expect(calls).toEqual(['sync', 'second'])
+    expect(requests.at(-1)).toMatchObject({ badge: 2, appId: other.appId })
+  })
+
+  it('sends a new ID behind a delayed 503 without retrying the failed ID', async () => {
+    seed(1)
+    const gate = Promise.withResolvers<Response>()
+    respond = id => id === '0' ? gate.promise : ok()
+    const startup = plugin.configure(config)
+    await vi.waitFor(() => expect(calls).toEqual(['0']))
+    const added = plugin.trackOpened(event('fresh'))
+    gate.resolve(new Response('unavailable', { status: 503 }))
+    await Promise.all([startup, added])
+    expect(calls).toEqual(['0', 'fresh', 'sync'])
+    expect(pending()).toMatchObject([{ eventId: '0', attempts: 1 }])
+  })
+
+  it('ignores a late registration and preserves the new app identity and badge', async () => {
+    await plugin.configure(config)
+    native.listeners.get('registration')!({ value: 'token' })
+    const gate = Promise.withResolvers<Response>()
+    respond = id => id === 'register' ? gate.promise : ok()
+    const old = plugin.register({ ...config, externalId: 'first', identityProof: 'first-proof' })
+    await vi.waitFor(() => expect(calls).toEqual(['register']))
+    const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
+    seed(0, other.appId)
+    storage.set(`capgo.notifications.registration.v1.${other.appId}`, JSON.stringify({ ...registration, appId: other.appId, externalId: 'second', recipientKey: 'second' }))
+    storage.set(`capgo.notifications.badge.v1.${other.appId}`, JSON.stringify({ appId: other.appId, badge: 2, badgeRevision: 20 }))
+    native.getBadge.mockResolvedValue({ count: 2 })
+    await plugin.configure(other)
+    gate.resolve(Response.json({ ...registration, badgeRevision: 990 }))
+    await old
+    await plugin.sync()
+    await plugin.trackOpened({ ...event('b', other.appId), externalId: undefined, recipientKey: undefined })
+    expect(requests.slice(1)).toMatchObject([
+      { badge: 2, badgeRevision: 20, recipientKey: 'second' },
+      { badge: 2, badgeRevision: 20, recipientKey: 'second' },
+      { badge: 2, badgeRevision: 20, recipientKey: 'second', externalId: 'second' },
+    ])
   })
 })
