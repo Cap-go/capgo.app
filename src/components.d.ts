@@ -98,6 +98,7 @@ declare module 'vue' {
     CiCdSetupGuide: typeof import('./components/dashboard/CiCdSetupGuide.vue')['default']
     CliLoginSkippedOrganizations: typeof import('./components/CliLoginSkippedOrganizations.vue')['default']
     CodeSyncSettings: typeof import('./components/dashboard/CodeSyncSettings.vue')['default']
+    CompatibilityAcceptReason: typeof import('./components/observe/CompatibilityAcceptReason.vue')['default']
     CompatibilityBanner: typeof import('./components/dashboard/CompatibilityBanner.vue')['default']
     ConnectAppPicker: typeof import('./components/connect/ConnectAppPicker.vue')['default']
     ConsoleUpdatePrompt: typeof import('./components/changelog/ConsoleUpdatePrompt.vue')['default']
