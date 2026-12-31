@@ -474,11 +474,53 @@ async function fetchAppMetricsRows(
   return { data: data ?? [], error: null }
 }
 
-function metricDayNumber(metricDate: string, from: Date, graphDays: number): number | null {
-  const dayNumber = dayjs.utc(metricDate).startOf('day').diff(dayjs(from).utc().startOf('day'), 'day')
-  if (dayNumber < 0 || dayNumber >= graphDays)
+const HOURS_PER_DAY = 24
+const MS_PER_HOUR = 60 * 60 * 1000
+const MS_PER_DAY = HOURS_PER_DAY * MS_PER_HOUR
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const ISO_TIMESTAMP_WITH_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/
+
+function utcStartOfDayMs(date: Date): number {
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+}
+
+function parseIsoDateUtcMs(metricDate: string): number | null {
+  if (!ISO_DATE_RE.test(metricDate))
+    return null
+  const year = Number(metricDate.slice(0, 4))
+  const month = Number(metricDate.slice(5, 7))
+  const day = Number(metricDate.slice(8, 10))
+  const ms = Date.UTC(year, month - 1, day)
+  const parsed = new Date(ms)
+  // Let non-calendar dates (e.g. 2026-02-30) fall back to dayjs so rollover stays identical.
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day)
+    return null
+  return ms
+}
+
+function metricDayNumberFromStartMs(metricDate: string, fromDayStartMs: number, graphDays: number): number | null {
+  let dayNumber: number
+  const isoDateMs = parseIsoDateUtcMs(metricDate)
+  if (isoDateMs !== null) {
+    dayNumber = (isoDateMs - fromDayStartMs) / MS_PER_DAY
+  }
+  else if (ISO_TIMESTAMP_WITH_TZ_RE.test(metricDate)) {
+    const parsedMs = Date.parse(metricDate)
+    dayNumber = Number.isNaN(parsedMs)
+      ? Number.NaN
+      : Math.floor((parsedMs - fromDayStartMs) / MS_PER_DAY)
+  }
+  else {
+    dayNumber = dayjs.utc(metricDate).startOf('day').diff(dayjs.utc(fromDayStartMs), 'day')
+  }
+
+  if (!Number.isFinite(dayNumber) || dayNumber < 0 || dayNumber >= graphDays)
     return null
   return dayNumber
+}
+
+function metricDayNumber(metricDate: string, from: Date, graphDays: number): number | null {
+  return metricDayNumberFromStartMs(metricDate, utcStartOfDayMs(from), graphDays)
 }
 
 export const statisticsTestUtils = {
@@ -560,13 +602,13 @@ interface NormalStatsEntry {
   get: number | undefined
 }
 
+interface NormalStatsBreakdownEntry extends NormalStatsEntry {
+  app_id: string
+}
+
 interface NormalStatsResult {
   data: any
   error: any
-}
-
-function createZeroArray(length: number): number[] {
-  return Array.from({ length }, () => 0)
 }
 
 function groupMetricsByApp(metrics: AppMetricRow[]) {
@@ -581,21 +623,20 @@ function groupMetricsByApp(metrics: AppMetricRow[]) {
   }, {} as Record<string, AppMetricRow[]>)
 }
 
-const HOURS_PER_DAY = 24
-
 /**
  * Bytes stored on each day: the byte-hours of the day divided by its hours. Today only counts the
  * hours elapsed so far.
  */
-function storageBytesFromByteHours(byteHours: number[], from: Date, now = dayjs().utc()): number[] {
-  const firstDay = dayjs(from).utc().startOf('day')
-  return byteHours.map((value, index) => {
+function storageBytesFromByteHours(byteHours: ArrayLike<number>, from: Date, now = dayjs().utc()): number[] {
+  const fromDayStartMs = utcStartOfDayMs(from)
+  const nowMs = now.valueOf()
+  const result: number[] = []
+  for (let index = 0; index < byteHours.length; index++) {
     // Fractional hours: at 00:30 a bundle stored since midnight used half a byte-hour per byte.
-    const hours = Math.min(HOURS_PER_DAY, now.diff(firstDay.add(index, 'day'), 'hour', true))
-    if (hours <= 0)
-      return 0
-    return Math.round((value ?? 0) / hours)
-  })
+    const hours = Math.min(HOURS_PER_DAY, (nowMs - (fromDayStartMs + index * MS_PER_DAY)) / MS_PER_HOUR)
+    result.push(hours <= 0 ? 0 : Math.round((byteHours[index] ?? 0) / hours))
+  }
+  return result
 }
 
 /** Day-over-day change of a level series, the shape `storage` had when noAccumulate is set. */
@@ -617,6 +658,80 @@ function buildStorageSeries(dailyByteHours: number[], from: Date, noAccumulate: 
     : { storage: levels, storageByteHours: accumulateNumbers(dailyByteHours) }
 }
 
+interface NormalStatsDaySchedule {
+  fromDayStartMs: number
+  graphDays: number
+  includedDays: number
+  dayIso: string[]
+  dayHours: Float64Array
+  dayIndexByDate: Map<string, number>
+}
+
+function buildNormalStatsDaySchedule(from: Date, graphDays: number, nowMs: number): NormalStatsDaySchedule {
+  const safeGraphDays = Math.max(0, graphDays)
+  const fromMs = from.getTime()
+  if (safeGraphDays === 0 || Number.isNaN(fromMs)) {
+    return {
+      fromDayStartMs: Number.NaN,
+      graphDays: safeGraphDays,
+      includedDays: 0,
+      dayIso: [],
+      dayHours: new Float64Array(0),
+      dayIndexByDate: new Map(),
+    }
+  }
+
+  const fromDayStartMs = utcStartOfDayMs(from)
+  const nowDate = new Date(nowMs)
+  const todayEndMs = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate(),
+    23,
+    59,
+    59,
+    999,
+  )
+
+  const dayIso: string[] = []
+  const dayHours = new Float64Array(safeGraphDays)
+  const dayIndexByDate = new Map<string, number>()
+
+  for (let i = 0; i < safeGraphDays; i++) {
+    const dayStartMs = fromDayStartMs + i * MS_PER_DAY
+    const dayDateIso = new Date(dayStartMs).toISOString()
+    if (dayDateIso.length === 24)
+      dayIndexByDate.set(dayDateIso.slice(0, 10), i)
+
+    dayHours[i] = Math.min(HOURS_PER_DAY, (nowMs - dayStartMs) / MS_PER_HOUR)
+
+    if (dayStartMs <= todayEndMs)
+      dayIso.push(new Date(fromMs + i * MS_PER_DAY).toISOString())
+  }
+
+  return {
+    fromDayStartMs,
+    graphDays: safeGraphDays,
+    includedDays: dayIso.length,
+    dayIso,
+    dayHours,
+    dayIndexByDate,
+  }
+}
+
+const MAX_CACHED_DATE_KEYS = 4096
+
+function resolveMetricDayNumber(metricDate: string, schedule: NormalStatsDaySchedule): number | null {
+  const direct = schedule.dayIndexByDate.get(metricDate)
+  if (direct !== undefined)
+    return direct < 0 ? null : direct
+
+  const resolved = metricDayNumberFromStartMs(metricDate, schedule.fromDayStartMs, schedule.graphDays)
+  if (schedule.dayIndexByDate.size < MAX_CACHED_DATE_KEYS)
+    schedule.dayIndexByDate.set(metricDate, resolved ?? -1)
+  return resolved
+}
+
 /**
  * Turns the rows read for one app or one organization into the daily series the endpoints return.
  * Pure: every database read happens before, so the per-app and batched paths share this exactly.
@@ -624,7 +739,7 @@ function buildStorageSeries(dailyByteHours: number[], from: Date, noAccumulate: 
  * Storage has one source, the byte-hours in `get_app_metrics().storage`. `storage_byte_hours`
  * returns them; the legacy `storage` field returns the bytes stored each day derived from them.
  */
-function assembleNormalStats(c: Context, params: {
+function assembleNormalStats(_c: Context, params: {
   metricsByApp: Record<string, AppMetricRow[]>
   from: Date
   graphDays: number
@@ -633,137 +748,200 @@ function assembleNormalStats(c: Context, params: {
   noAccumulate: boolean
 }): NormalStatsResult {
   const { metricsByApp, from, graphDays, isDashboard, includeBreakdown, noAccumulate } = params
+  const schedule = buildNormalStatsDaySchedule(from, graphDays, Date.now())
+  const { includedDays, dayIso, dayHours } = schedule
 
-  let mau = createZeroArray(graphDays)
-  const byteHours = createZeroArray(graphDays)
-  let bandwidth = createZeroArray(graphDays)
-  let buildTime = createZeroArray(graphDays)
-  let gets = isDashboard ? createZeroArray(graphDays) : []
-
-  Object.values(metricsByApp)
-    .forEach((arrItem) => {
-      const sortedArrItem = arrItem.toSorted((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-      cloudlog({ requestId: c.get('requestId'), message: 'sortedArrItem', data: sortedArrItem })
-      sortedArrItem.forEach((item) => {
-        if (!item.date)
-          return
-        const dayNumber = metricDayNumber(item.date, from, graphDays)
-        if (dayNumber === null)
-          return
-
-        mau[dayNumber] = (mau[dayNumber] ?? 0) + item.mau
-        byteHours[dayNumber] = (byteHours[dayNumber] ?? 0) + Number(item.storage ?? 0)
-        bandwidth[dayNumber] = (bandwidth[dayNumber] ?? 0) + (item.bandwidth ?? 0)
-        buildTime[dayNumber] = (buildTime[dayNumber] ?? 0) + (item.build_time_unit ?? 0)
-
-        if (isDashboard)
-          gets[dayNumber] = (gets[dayNumber] ?? 0) + item.get
-      })
-    })
-
-  const storage = buildStorageSeries(byteHours, from, noAccumulate)
-
-  // Accumulate data if requested (default behavior for backward compatibility)
-  if (noAccumulate === false) {
-    mau = accumulateNumbers(mau)
-    bandwidth = accumulateNumbers(bandwidth)
-    buildTime = accumulateNumbers(buildTime)
-    if (isDashboard) {
-      gets = accumulateNumbers(gets)
-    }
-  }
-  const baseDay = dayjs(from).utc()
-
-  const finalStats = createZeroArray(graphDays) as unknown as NormalStatsEntry[]
-  const today = dayjs().utc()
-  for (let i = 0; i < graphDays; i++) {
-    const day = baseDay.add(i, 'day')
-    if (day.utc().startOf('day').isAfter(today.utc().endOf('day')))
-      continue
-    finalStats[i] = {
-      mau: mau[i],
-      storage: storage.storage[i],
-      storage_byte_hours: storage.storageByteHours[i],
-      bandwidth: bandwidth[i],
-      build_time_seconds: buildTime[i],
-      get: isDashboard ? gets[i] : undefined,
-      date: day.toISOString(),
-    }
+  if (includedDays === 0) {
+    return includeBreakdown
+      ? { data: { global: [], byApp: [] }, error: null }
+      : { data: [], error: null }
   }
 
-  // If breakdown is requested, return both aggregated and per-app data
+  const mau = new Float64Array(includedDays)
+  const byteHours = new Float64Array(includedDays)
+  const bandwidth = new Float64Array(includedDays)
+  const buildTime = new Float64Array(includedDays)
+  const gets = isDashboard ? new Float64Array(includedDays) : null
+
+  const appIds = Object.keys(metricsByApp)
+  const breakdown: NormalStatsBreakdownEntry[] | undefined = includeBreakdown ? [] : undefined
+
   if (includeBreakdown) {
-    const breakdown: any[] = []
+    const appMau = new Float64Array(includedDays)
+    const appByteHours = new Float64Array(includedDays)
+    const appBandwidth = new Float64Array(includedDays)
+    const appBuildTime = new Float64Array(includedDays)
+    const appGets = isDashboard ? new Float64Array(includedDays) : null
 
-    // Process each app's data through the same aggregation logic
-    Object.keys(metricsByApp).forEach((appId) => {
+    for (let appIndex = 0; appIndex < appIds.length; appIndex++) {
+      const appId = appIds[appIndex]
       const appMetrics = metricsByApp[appId]
 
-      // Initialize arrays for this app
-      let appMau = createZeroArray(graphDays)
-      const appByteHours = createZeroArray(graphDays)
-      let appBandwidth = createZeroArray(graphDays)
-      let appBuildTime = createZeroArray(graphDays)
-      let appGets = isDashboard ? createZeroArray(graphDays) : []
+      if (appIndex > 0) {
+        appMau.fill(0)
+        appByteHours.fill(0)
+        appBandwidth.fill(0)
+        appBuildTime.fill(0)
+        appGets?.fill(0)
+      }
 
-      // Process metrics for this app (same logic as aggregated version)
-      appMetrics.toSorted((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()).forEach((item) => {
+      for (let r = 0; r < appMetrics.length; r++) {
+        const item = appMetrics[r]
         if (!item.date)
-          return
-        const dayNumber = metricDayNumber(item.date, from, graphDays)
-        if (dayNumber === null)
-          return
+          continue
+        const dayNumber = resolveMetricDayNumber(item.date, schedule)
+        if (dayNumber === null || dayNumber >= includedDays)
+          continue
 
-        appMau[dayNumber] = (appMau[dayNumber] ?? 0) + item.mau
-        appByteHours[dayNumber] = (appByteHours[dayNumber] ?? 0) + Number(item.storage ?? 0)
-        appBandwidth[dayNumber] = (appBandwidth[dayNumber] ?? 0) + (item.bandwidth ?? 0)
-        appBuildTime[dayNumber] = (appBuildTime[dayNumber] ?? 0) + (item.build_time_unit ?? 0)
+        const itemMau = item.mau
+        const itemStorage = Number(item.storage ?? 0)
+        const itemBandwidth = item.bandwidth ?? 0
+        const itemBuildTime = item.build_time_unit ?? 0
 
-        if (isDashboard)
-          appGets[dayNumber] = (appGets[dayNumber] ?? 0) + item.get
-      })
+        appMau[dayNumber] += itemMau
+        appByteHours[dayNumber] += itemStorage
+        appBandwidth[dayNumber] += itemBandwidth
+        appBuildTime[dayNumber] += itemBuildTime
 
-      const appStorage = buildStorageSeries(appByteHours, from, noAccumulate)
+        mau[dayNumber] += itemMau
+        byteHours[dayNumber] += itemStorage
+        bandwidth[dayNumber] += itemBandwidth
+        buildTime[dayNumber] += itemBuildTime
 
-      // Accumulate data if requested (default behavior for backward compatibility)
-      if (noAccumulate === false) {
-        appMau = accumulateNumbers(appMau)
-        appBandwidth = accumulateNumbers(appBandwidth)
-        appBuildTime = accumulateNumbers(appBuildTime)
         if (isDashboard) {
-          appGets = accumulateNumbers(appGets)
+          const itemGet = item.get
+          appGets![dayNumber] += itemGet
+          gets![dayNumber] += itemGet
         }
       }
 
-      // Create final stats for this app
-      for (let i = 0; i < graphDays; i++) {
-        const day = baseDay.add(i, 'day')
-        if (day.utc().startOf('day').isAfter(today.utc().endOf('day')))
+      let accMau = 0
+      let accByteHours = 0
+      let accBandwidth = 0
+      let accBuildTime = 0
+      let accGets = 0
+      let prevStorageLevel = 0
+
+      for (let i = 0; i < includedDays; i++) {
+        const hours = dayHours[i]
+        const dailyByteHours = appByteHours[i]
+        const storageLevel = hours <= 0 ? 0 : Math.round(dailyByteHours / hours)
+
+        if (noAccumulate) {
+          const storageValue = i === 0 ? storageLevel : storageLevel - prevStorageLevel
+          prevStorageLevel = storageLevel
+          breakdown!.push({
+            app_id: appId,
+            date: dayIso[i],
+            mau: appMau[i],
+            storage: storageValue,
+            storage_byte_hours: dailyByteHours,
+            bandwidth: appBandwidth[i],
+            build_time_seconds: appBuildTime[i],
+            get: isDashboard ? appGets![i] : undefined,
+          })
+        }
+        else {
+          accMau += appMau[i]
+          accByteHours += dailyByteHours
+          accBandwidth += appBandwidth[i]
+          accBuildTime += appBuildTime[i]
+          if (isDashboard)
+            accGets += appGets![i]
+
+          breakdown!.push({
+            app_id: appId,
+            date: dayIso[i],
+            mau: accMau,
+            storage: storageLevel,
+            storage_byte_hours: accByteHours,
+            bandwidth: accBandwidth,
+            build_time_seconds: accBuildTime,
+            get: isDashboard ? accGets : undefined,
+          })
+        }
+      }
+    }
+  }
+  else {
+    for (let appIndex = 0; appIndex < appIds.length; appIndex++) {
+      const appMetrics = metricsByApp[appIds[appIndex]]
+      for (let r = 0; r < appMetrics.length; r++) {
+        const item = appMetrics[r]
+        if (!item.date)
+          continue
+        const dayNumber = resolveMetricDayNumber(item.date, schedule)
+        if (dayNumber === null || dayNumber >= includedDays)
           continue
 
-        breakdown.push({
-          app_id: appId,
-          date: day.toISOString(),
-          mau: appMau[i],
-          storage: appStorage.storage[i],
-          storage_byte_hours: appStorage.storageByteHours[i],
-          bandwidth: appBandwidth[i],
-          build_time_seconds: appBuildTime[i],
-          get: isDashboard ? appGets[i] : undefined,
-        })
-      }
-    })
+        mau[dayNumber] += item.mau
+        byteHours[dayNumber] += Number(item.storage ?? 0)
+        bandwidth[dayNumber] += item.bandwidth ?? 0
+        buildTime[dayNumber] += item.build_time_unit ?? 0
 
+        if (isDashboard)
+          gets![dayNumber] += item.get
+      }
+    }
+  }
+
+  const finalStats: NormalStatsEntry[] = []
+  let accMau = 0
+  let accByteHours = 0
+  let accBandwidth = 0
+  let accBuildTime = 0
+  let accGets = 0
+  let prevStorageLevel = 0
+
+  for (let i = 0; i < includedDays; i++) {
+    const hours = dayHours[i]
+    const dailyByteHours = byteHours[i]
+    const storageLevel = hours <= 0 ? 0 : Math.round(dailyByteHours / hours)
+
+    if (noAccumulate) {
+      const storageValue = i === 0 ? storageLevel : storageLevel - prevStorageLevel
+      prevStorageLevel = storageLevel
+      finalStats.push({
+        mau: mau[i],
+        storage: storageValue,
+        storage_byte_hours: dailyByteHours,
+        bandwidth: bandwidth[i],
+        build_time_seconds: buildTime[i],
+        get: isDashboard ? gets![i] : undefined,
+        date: dayIso[i],
+      })
+    }
+    else {
+      accMau += mau[i]
+      accByteHours += dailyByteHours
+      accBandwidth += bandwidth[i]
+      accBuildTime += buildTime[i]
+      if (isDashboard)
+        accGets += gets![i]
+
+      finalStats.push({
+        mau: accMau,
+        storage: storageLevel,
+        storage_byte_hours: accByteHours,
+        bandwidth: accBandwidth,
+        build_time_seconds: accBuildTime,
+        get: isDashboard ? accGets : undefined,
+        date: dayIso[i],
+      })
+    }
+  }
+
+  if (includeBreakdown) {
     return {
       data: {
-        global: finalStats.filter(x => !!x),
-        byApp: breakdown.filter(x => !!x),
+        global: finalStats,
+        byApp: breakdown!,
       },
       error: null,
     }
   }
 
-  return { data: finalStats.filter(x => !!x), error: null }
+  return { data: finalStats, error: null }
 }
 
 async function getNormalStats(c: Context, appId: string | null, ownerOrg: string | null, from: Date, to: Date, db: StatsDb, isDashboard: boolean = false, includeBreakdown: boolean = false, noAccumulate: boolean = false): Promise<NormalStatsResult> {
