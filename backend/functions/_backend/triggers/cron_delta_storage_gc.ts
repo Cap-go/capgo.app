@@ -231,6 +231,7 @@ function countSkippedPaths(paths: string[], timedOut: Set<string>, tried: number
 async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: string[], run: GcRun, resumed = false): Promise<BatchResult> {
   const copied: string[] = []
   const timedOut = new Set<string>()
+  let stuck = false
   let tried = 0
   // Each runner waits for its copy to end, also when it is aborted, so open
   // copies never exceed DELTA_GC_STORAGE_CONCURRENCY. An uncopied path is never
@@ -249,10 +250,15 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
       timedOut.add(path)
       run.copies.timedOut++
       // A stuck copy may still hold its connection: start nothing on top of it.
-      if (result === 'stuck' || run.copies.timedOut >= DELTA_GC_MAX_COPY_TIMEOUTS)
+      stuck ||= result === 'stuck'
+      if (stuck || run.copies.timedOut >= DELTA_GC_MAX_COPY_TIMEOUTS)
         run.stalled = true
     }
   })
+  // No delete lease or storage call while a copy still holds a connection.
+  // Nothing in this batch was deleted, so retry from its first candidate.
+  if (stuck)
+    return { deleted: 0, resumeAt: paths[0], stop: true, skipped: 0 }
   // Every candidate must be copied: a skipped or failed copy keeps the cursor.
   const copyComplete = copied.length === paths.length
   const skipped = resumed ? countSkippedPaths(paths, timedOut, tried, copied.length) : 0

@@ -818,11 +818,32 @@ describe('delta storage GC page cursor', () => {
     expect(() => parsePageCursor('{"from":"cut sho')).toThrow()
   })
 
+  it('does not open a lease or delete after a mixed copied and stuck batch, even on resume', async () => {
+    const keys = keyList(20)
+    const state = fakeApp(keys)
+    const begin = vi.fn()
+    state.beforeBegin = begin
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await runCutAfter(state, 13)
+      expect(state.trash.size).toBe(13)
+      expect(begin).not.toHaveBeenCalled()
+      expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
+      expect(state.bucket).toEqual(keys)
+      expect(state.cursor).toBe(partialPageCursor(key(0), null))
+    }
+    state.copyOutcome = () => true
+    await state.run()
+    expect(state.bucket).toEqual([])
+    expect(state.passDone).toBe(true)
+  })
+
   it('looks up few keys, and none before the first unfinished one again', async () => {
     const keys = keyList(DELTA_GC_LIST_PAGE_SIZE + 5)
     const state = fakeApp(keys, keys.filter((_, index) => index % 2 === 0))
 
-    await runCutAfter(state, 13)
+    // Settled timeouts leave the successful copies eligible for deletion.
+    state.copyOutcome = name => keys.indexOf(name) < 27 || after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout')
+    await timedRun(state)
     expect(state.lookups).toEqual([keys.slice(0, DELTA_GC_LOOKUP_KEYS)])
     expect(state.bucket).toHaveLength(keys.length - 13)
     // 1, 3, ... 25 are deleted; 27 is the first one left.
@@ -995,11 +1016,12 @@ describe('delta storage GC page cursor', () => {
   it('looks further, but not at the whole page, where few files can be deleted', async () => {
     const keys = keyList(DELTA_GC_LIST_PAGE_SIZE)
     const state = fakeApp(keys, keys.filter((_, index) => index % 10 !== 0))
-    await runCutAfter(state, 13)
+    state.copyOutcome = name => keys.indexOf(name) < 120 || after(DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout')
+    await timedRun(state)
     // 10 + 20 candidates make one batch, sent once.
     expect(state.lookups).toEqual([keys.slice(0, 100), keys.slice(100, 300)])
     expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledOnce()
-    expect(state.cursor).toBe(partialPageCursor(key(130), null))
+    expect(state.cursor).toBe(partialPageCursor(key(120), null))
   })
 
   it('skips only one file per run while no copy works at all', async () => {
