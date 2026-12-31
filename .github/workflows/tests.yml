@@ -1322,6 +1322,8 @@ jobs:
     name: CLI POSIX paths (Unix)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      macos_verified: ${{ steps.macos.outputs.verified }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6 # v6
@@ -1355,10 +1357,16 @@ jobs:
           javac ./cli/test/VerifyZip.java
           java -cp ./cli/test VerifyZip build-linux.zip
           java -cp ./cli/test VerifyZip build-windows-2025.zip
+      - name: Check whether macOS already verified these ZIP files
+        id: macos
+        run: node cli/test/macos-zip-check.mjs build-linux.zip build-windows-2025.zip | tee -a "$GITHUB_OUTPUT"
 
+  # Waits for one of the few macOS runners, often for hours, so it only runs for ZIP
+  # files or a Swift test that did not pass here before (cli/test/macos-zip-check.mjs).
+  # A manual run always includes it.
   cli_check_posix_paths_macos:
-    needs: [changes, cli_tests, cli_check_posix_paths_windows]
-    if: needs.changes.outputs.run_cli == 'true'
+    needs: [changes, cli_tests, cli_check_posix_paths_windows, cli_check_posix_paths_unix]
+    if: needs.changes.outputs.run_cli == 'true' && (needs.cli_check_posix_paths_unix.outputs.macos_verified != 'true' || github.event_name == 'workflow_dispatch')
     name: CLI POSIX paths (macOS)
     runs-on: macos-latest
     timeout-minutes: 5
@@ -1388,6 +1396,10 @@ jobs:
         working-directory: ./cli/test/test_zip_swift
       - name: Run the swift test
         run: ./cli/test/test_zip_swift/.build/release/MyCLI --zip-files build-linux.zip build-windows-2025.zip
+      - name: Show how to skip this job for the same files next time
+        run: |
+          fingerprint=$(node cli/test/macos-zip-check.mjs build-linux.zip build-windows-2025.zip 2>&1 >/dev/null)
+          echo "::notice::Passed. To skip it for the same ZIP files, put this in cli/test/macos-zip-check.sha256. $fingerprint"
 
   # Standalone CLI integration + CRITICAL published CLI contract job for CLI-only PRs
   # (when run_backend=true, these steps run on test_cloudflare shard 1/2 to share its Supabase stack).
