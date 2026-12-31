@@ -402,6 +402,8 @@ interface PreparedPartialPayload {
   compression: 'none' | 'brotli'
   uploadedBytesSha256: string
   uploadedBytesSize: number
+  /** Original file path when `buffer` is byte-identical to disk (unencrypted and uncompressed). */
+  sourcePath?: string
 }
 
 export class PartialUploadValidationError extends CliUserError {
@@ -453,6 +455,7 @@ async function preparePartialPayload(
     compression: transformed.useBrotli ? 'brotli' : 'none',
     uploadedBytesSha256: createHash('sha256').update(buffer).digest('hex'),
     uploadedBytesSize: buffer.byteLength,
+    sourcePath: !encryptionOptions && !transformed.useBrotli ? finalFilePath : undefined,
   }
 }
 
@@ -509,12 +512,16 @@ export async function prepareManifestUploadEntries(
         uploaded_bytes_size: payload.uploadedBytesSize,
       }
       if (payloadCache) {
-        await payloadCache.set(id, {
+        const cachedPayload = {
           fileName: payload.fileName,
           compression: payload.compression,
           uploadedBytesSha256: payload.uploadedBytesSha256,
           uploadedBytesSize: payload.uploadedBytesSize,
-        }, payload.buffer)
+        }
+        if (payload.sourcePath !== undefined)
+          payloadCache.setSource(id, cachedPayload, payload.sourcePath)
+        else
+          await payloadCache.set(id, cachedPayload, payload.buffer)
       }
       if (onPayload) {
         ready.set(id, { entry, buffer: payload.buffer })
