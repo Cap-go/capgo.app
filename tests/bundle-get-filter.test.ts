@@ -37,6 +37,7 @@ beforeAll(async () => {
 
   const version = await createAppVersions(VERSION_NAME, APP_A)
   versionIdOnA = version.id
+  await createAppVersions(`1.0.0-empty-${fixtureId}`, APP_A, { session_key: '' })
 
   const deniedKey = await createDirectApiKeyWithBindings({
     userId: USER_ID_2,
@@ -116,6 +117,19 @@ describe('[GET] /bundle version and id filters', () => {
     const { response, data } = await getBundles({ app_id: APP_A, page: '99' })
     expect(response.status).toBe(200)
     expect(data).toEqual([])
+  })
+
+  it.concurrent('returns only SDK list fields and distinguishes null from an empty session key', async () => {
+    const { response, data } = await getBundles({ app_id: APP_A, fields: 'summary', sdk_list: '1' })
+    expect(response.status).toBe(200)
+    expect(data).toContainEqual({ id: versionIdOnA, name: VERSION_NAME, created_at: expect.any(String), encrypted: false })
+    expect(data).toContainEqual({ id: expect.any(Number), name: `1.0.0-empty-${fixtureId}`, created_at: expect.any(String), encrypted: true })
+  })
+
+  it.concurrent('hides inaccessible apps on SDK list requests', async () => {
+    const { response, data } = await getBundles({ app_id: APP_A, fields: 'summary', sdk_list: '1' }, deniedHeaders)
+    expect(response.status).toBe(404)
+    expect(data).toMatchObject({ error: 'app_not_found' })
   })
 
   it.concurrent('fields=summary leaves out manifest and native_packages', async () => {
