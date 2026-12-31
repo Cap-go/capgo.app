@@ -166,8 +166,7 @@ function clearAll() {
     releaseBanner.value?.dismiss()
   }
   else {
-    for (const alert of visibleOrgAlerts.value)
-      dismissedAlerts.dismissCompat(alert.appId, alert.occurrenceIds)
+    dismissedAlerts.dismissCompatBatch(visibleOrgAlerts.value)
   }
 }
 

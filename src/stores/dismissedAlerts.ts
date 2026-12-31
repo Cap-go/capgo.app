@@ -110,17 +110,35 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     return occurrenceIds.every(id => cleared.some(clearedId => isSameOccurrence(clearedId, id)))
   }
 
-  // Adds to what was cleared before, so earlier cleared occurrences stay hidden.
-  function dismissCompat(appId: string, occurrenceIds: readonly string[]) {
-    if (occurrenceIds.length === 0)
-      return
-    const key = compatKey(appId)
-    updateMarkers((current) => {
-      const cleared = new Set(parseOccurrences(current[key]))
+  // VueUse persists on the next tick. Separate updates would reread the same
+  // stored markers and could overwrite earlier dismissals from this click.
+  function dismissCompatBatch(alerts: readonly { appId: string, occurrenceIds: readonly string[] }[]) {
+    const byKey = new Map<string, Set<string>>()
+    for (const { appId, occurrenceIds } of alerts) {
+      if (occurrenceIds.length === 0)
+        continue
+      const key = compatKey(appId)
+      const ids = byKey.get(key) ?? new Set<string>()
       for (const id of occurrenceIds)
-        cleared.add(id)
-      return { ...current, [key]: JSON.stringify([...cleared].sort((a, b) => a.localeCompare(b))) }
+        ids.add(id)
+      byKey.set(key, ids)
+    }
+    if (byKey.size === 0)
+      return
+
+    updateMarkers((current) => {
+      const next = { ...current }
+      for (const [key, ids] of byKey) {
+        for (const id of parseOccurrences(current[key]))
+          ids.add(id)
+        next[key] = JSON.stringify([...ids].sort((a, b) => a.localeCompare(b)))
+      }
+      return next
     })
+  }
+
+  function dismissCompat(appId: string, occurrenceIds: readonly string[]) {
+    dismissCompatBatch([{ appId, occurrenceIds }])
   }
 
   return {
@@ -131,5 +149,6 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     isDismissedUntilNewer,
     isCompatDismissed,
     dismissCompat,
+    dismissCompatBatch,
   }
 })
