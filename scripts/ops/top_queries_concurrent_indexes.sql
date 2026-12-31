@@ -40,6 +40,7 @@ WHERE n.nspname = 'public'
     'delta_files_path_key_cover_idx',
     'idx_devices_app_onboarding_signals_updated_at',
     'idx_daily_version_app_id_date_installed',
+    'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id'
   )
@@ -52,6 +53,10 @@ ORDER BY c.relname
 SELECT items.sql_stmt
 FROM (
   VALUES
+    -- 20261230021000_index_version_meta_storage_freshness.sql
+    -- Only late arrivals need a second storage freshness index.
+    (0, 'idx_version_meta_late_recorded',
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_meta_late_recorded ON public.version_meta (app_id, recorded_at) WHERE "timestamp" < recorded_at - interval '1 hour';$idx$),
     -- Query #1: covering unique index for upsert_delta_files / insert_version_files (Index-Only Scan).
     (1, 'delta_files_entry_key_cover_idx',
       'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS delta_files_entry_key_cover_idx ON public.delta_files USING btree (entry_key) INCLUDE (id, file_size);'),
