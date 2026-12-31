@@ -6,7 +6,8 @@ import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
 import { Hono } from 'hono/tiny'
 import { CacheHelper } from '../utils/cache.ts'
-import { MAX_ANALYTICS_QUERY_LIMIT, parseStatsDurationMs, readUpdateDeliveryTimingEventsCF, resolveUpdateDeliveryTimingDurationMs } from '../utils/cloudflare.ts'
+import { DeliverySiblingCancelled, MAX_ANALYTICS_QUERY_LIMIT, parseStatsDurationMs, readUpdateDeliveryTimingEventsCF, resolveUpdateDeliveryTimingDurationMs } from '../utils/cloudflare.ts'
+import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -405,20 +406,6 @@ function buildDeliveryDayChunks(start: Dayjs, endExclusive: Dayjs) {
   return chunks
 }
 
-async function mapSettledInBatches<T, R>(
-  items: T[],
-  concurrency: number,
-  mapper: (item: T) => Promise<R>,
-): Promise<PromiseSettledResult<R>[]> {
-  const results: PromiseSettledResult<R>[] = []
-  const size = Math.max(1, concurrency)
-  for (let index = 0; index < items.length; index += size) {
-    const batch = items.slice(index, index + size)
-    results.push(...await Promise.allSettled(batch.map(item => mapper(item))))
-  }
-  return results
-}
-
 function collectCarryStartEvents(
   events: UpdateDeliveryTimingEventCF[],
   minCreatedAtMs: number,
@@ -537,15 +524,13 @@ async function readUpdateDeliveryChunkEventsCF(
     windowEnd: Dayjs
     appIds?: string[]
   },
+  signal: AbortSignal,
 ): Promise<{ samples: DeliverySample[], incomplete: boolean }> {
   return paginateUpdateDeliveryChunkSamples(
-    pageParams => readUpdateDeliveryTimingEventsCF(c, {
-      start_date: pageParams.start_date,
-      end_date: pageParams.end_date,
-      after_cursor: pageParams.after_cursor,
-      actions: [...timingActions],
-      app_ids: pageParams.app_ids,
-    }),
+    (pageParams) => {
+      signal.throwIfAborted()
+      return readUpdateDeliveryTimingEventsCF(c, { ...pageParams, actions: [...timingActions] }, signal)
+    },
     params,
   )
 }
@@ -556,44 +541,41 @@ async function readUpdateDeliverySamplesCF(
     start: Dayjs
     endExclusive: Dayjs
     appIds?: string[]
-    concurrency: number
   },
 ) {
   // Raw start+complete events, then JS pair. Daily windows stay under AE's
   // 50k row cap; pair per chunk so long periods do not hold every raw event.
   // Each chunk overlaps 2h for midnight pairs.
   const chunks = buildDeliveryDayChunks(params.start, params.endExclusive)
-  const settled = await mapSettledInBatches(chunks, params.concurrency, async (chunk) => {
-    const { samples, incomplete } = await readUpdateDeliveryChunkEventsCF(c, {
-      windowStart: chunk.start,
-      windowEnd: chunk.end,
-      appIds: params.appIds,
-    })
-    if (incomplete)
-      throw simpleError('fetch_error', 'Update delivery sample set too large for this period')
-    return samples
-  })
-
-  const samples: DeliverySample[] = []
-  const failures: unknown[] = []
-  for (const [index, result] of settled.entries()) {
-    if (result.status === 'fulfilled') {
-      samples.push(...result.value)
-      continue
+  // A single incomplete day requires a full Postgres fallback. Cancel sibling
+  // pages and retry waits, then let the pool drain before starting that read.
+  const failed = new AbortController()
+  const byDay = await mapWithConcurrency(chunks, DELIVERY_CF_CHUNK_CONCURRENCY, async (chunk) => {
+    try {
+      const { samples, incomplete } = await readUpdateDeliveryChunkEventsCF(c, {
+        windowStart: chunk.start,
+        windowEnd: chunk.end,
+        appIds: params.appIds,
+      }, failed.signal)
+      if (incomplete)
+        throw simpleError('fetch_error', 'Update delivery sample set too large for this period')
+      return samples
     }
-    failures.push(result.reason)
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'update_delivery_stats CF chunk failed',
-      error: serializeError(result.reason),
-      chunk_start: chunks[index]?.start.toISOString(),
-      chunk_end: chunks[index]?.end.toISOString(),
-    })
-  }
-
-  if (failures.length > 0)
-    throw failures[0]
-  return samples
+    catch (error) {
+      if (!failed.signal.aborted) {
+        failed.abort(new DeliverySiblingCancelled())
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'update_delivery_stats CF chunk failed',
+          error: serializeError(error),
+          chunk_start: chunk.start.toISOString(),
+          chunk_end: chunk.end.toISOString(),
+        })
+      }
+      throw error
+    }
+  })
+  return byDay.flat()
 }
 
 async function readUpdateDeliveryStatsCF(
@@ -622,7 +604,6 @@ async function readUpdateDeliveryStatsCF(
     start,
     endExclusive,
     appIds,
-    concurrency: DELIVERY_CF_CHUNK_CONCURRENCY,
   })
   const { dailyRows, overviewRow } = aggregateDeliverySamples(samples)
 
@@ -763,6 +744,7 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
 })
 
 export const updateDeliveryStatsTestUtils = {
+  readUpdateDeliveryStats,
   buildUpdateDeliveryResponse,
   buildDeliveriesFromEvents,
   buildDeliveryDayChunks,
