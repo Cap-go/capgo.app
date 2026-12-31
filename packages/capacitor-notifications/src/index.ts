@@ -1039,11 +1039,27 @@ function registrationGuard(registeredUser?: string) {
 }
 
 async function reportManualBadge() {
+  const { externalId, token } = state
+  if (!externalId)
+    return
   const isCurrent = registrationGuard()
-  if (state.token && state.externalId)
-    await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
-  if (isCurrent() && state.lastRegistration?.externalId === state.externalId)
-    await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
+  const completed = token
+    ? await registerToken({ externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, token)
+    : undefined
+  // A concurrent register can supersede this write before saving its own
+  // response. Use the completed credentials only for this acknowledgement.
+  const registration = state.lastRegistration?.externalId === externalId ? state.lastRegistration : completed
+  if (!isCurrent() || !registration?.recipientKey || !registration.deviceKey || !registration.eventProof)
+    return
+  const { recipientKey, deviceKey, eventProof } = registration
+  await trackEvent('badge_applied', {
+    externalId,
+    recipientKey,
+    deviceKey,
+    eventProof,
+    badge: state.badge,
+    badgeRevision: state.badgeRevision,
+  }).catch(() => undefined)
 }
 
 async function applyBadge(count: number, badgeRevision = Date.now()) {
