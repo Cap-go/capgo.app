@@ -86,10 +86,17 @@ function createRead(listOnly: boolean) {
     accepted: false,
     details: false,
     retried: false,
+    listNetworkFailed: false,
   }
 }
 
 type SessionRead = ReturnType<typeof createRead>
+
+function isRetryableListFailure(cause: unknown) {
+  if (cause instanceof TypeError)
+    return true
+  return cause instanceof Error && cause.name === 'AbortError'
+}
 
 async function loadSessions(read: SessionRead) {
   const { appId, epoch, current, get } = read
@@ -108,7 +115,10 @@ async function loadSessions(read: SessionRead) {
     applySimulatorList(appId, payload.data, epoch, stoppedHere)
     return true
   }
-  catch {
+  catch (cause) {
+    // A dropped list that already failed should not wait out the slow-request grace.
+    if (read.current() && isRetryableListFailure(cause))
+      read.listNetworkFailed = true
     return false
   }
 }
@@ -148,6 +158,18 @@ async function runRead(read: SessionRead) {
   read.pending++
   const listed = await loadSessions(read)
   read.pending--
+  // A still-pending original keeps the 4s grace. An immediate network/abort
+  // failure starts the one backup at once, including before any foreground event.
+  if (read.current() && !listed && read.listNetworkFailed && !read.retried) {
+    read.retried = true
+    read.listNetworkFailed = false
+    clearTimeout(retry)
+    retry = undefined
+    void runRead(read)
+    const remaining = REFRESH_MS - (Date.now() - read.started)
+    armDeadline(read, Math.max(0, remaining) + BACKUP_DELAY_MS)
+    return
+  }
   // Only the first valid list reconciles sessions. Fall back to detail lookups
   // only when all attempts failed and this refresh still owns the card.
   if (read.current() && !listed && (read.accepted || read.pending > 0))

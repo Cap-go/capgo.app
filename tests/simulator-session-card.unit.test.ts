@@ -189,6 +189,66 @@ describe('simulator card refresh', () => {
     app.unmount()
   })
 
+  it('retries at once when the first list fails with a network or abort error', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: gone, status: 'in-progress' }] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(runningSimulators(appId).map(session => session.id)).toEqual([gone])
+    }
+    finally {
+      app.unmount()
+    }
+  })
+
+  it('retries at once when the first list is aborted while the card still owns the read', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new DOMException('The operation was aborted.', 'AbortError'))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: gone, status: 'in-progress' }] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(runningSimulators(appId).map(session => session.id)).toEqual([gone])
+    }
+    finally {
+      app.unmount()
+    }
+  })
+
+  it('keeps a slow original eligible when the backup list fails immediately', async () => {
+    vi.useFakeTimers()
+    const answers: Array<(response: Response) => void> = []
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>(resolve => answers.push(resolve)))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetchMock)
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false)
+      answers[0]!(Response.json({ data: [{ id: gone, status: 'in-progress' }] }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(runningSimulators(appId).map(session => session.id)).toEqual([gone])
+    }
+    finally {
+      app.unmount()
+    }
+  })
+
   it('recovers a stalled initial list even before a session is known', async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn()
