@@ -7,6 +7,7 @@ import { cloudlogErr } from '../utils/logging.ts'
 import { orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
+import { isSessionReset } from '../utils/session_reset.ts'
 import { version } from '../utils/version.ts'
 import {
   checkPrincipalCanManageGroupRank,
@@ -469,6 +470,8 @@ app.post(
       pgClient = await getPgClient(c)
       const pgSession = getPgExecutor(pgClient)
       const result = await withLockedGroup(pgSession, groupId, async (txPgSession, group) => {
+        if (await isSessionReset(txPgSession, auth))
+          return { ok: false as const, response: c.json({ error: 'Invalid JWT' }, 401) }
         if (!(await canManageGroupRoles(c, txPgSession, group.org_id))) {
           return { ok: false as const, response: c.json({ error: 'Forbidden - Admin rights required' }, 403) }
         }

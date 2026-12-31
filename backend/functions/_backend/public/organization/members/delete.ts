@@ -8,10 +8,8 @@ import { cloudlog } from '../../../utils/logging.ts'
 import type { PgClient, PgQueryClient } from '../../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
-import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
-import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
-import { userById } from '../../../utils/shared_queries/lookups.ts'
+import { findOrgMemberByEmail, userById } from '../../../utils/shared_queries/lookups.ts'
 import { lockRbacOrg } from '../../../utils/shared_queries/ops.generated.ts'
 import {
   deleteOrgBaseMembership,
@@ -48,15 +46,14 @@ async function resolveMemberRemovalTargetUserId(
   canManageRoles: boolean,
 ): Promise<string> {
   if (canManageRoles) {
-    let rows: { id: string }[]
+    let userData: { id: string } | null
     try {
-      rows = await usersRef.extend(where`${usersRef.$email} = ${body.email}`, limit(2)).run(pgPool)
+      userData = await findOrgMemberByEmail(pgPool, body.email, body.orgId)
     }
     catch (error) {
       throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user', { orgId: body.orgId }, error)
     }
 
-    const userData = rows.length === 1 ? rows[0] : null
     if (!userData)
       throw quickError(404, 'user_not_found', 'User not found')
     return userData.id

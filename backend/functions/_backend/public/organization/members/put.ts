@@ -8,10 +8,9 @@ import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../../../utils/rbac.ts'
-import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
-import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
-import { orgBillingById } from '../../../utils/shared_queries/lookups.ts'
+import { assertSessionNotReset } from '../../../utils/session_reset.ts'
+import { findOrgMemberByEmail, orgBillingById } from '../../../utils/shared_queries/lookups.ts'
 import {
   getOrgRoleByName,
   getUserOrgRoleBinding,
@@ -54,11 +53,11 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     pgClient = await getPgClient(c)
     const pgSession = getPgExecutor(pgClient)
 
-    // single(): a missing or ambiguous email is not found.
-    const targetUsers = await usersRef.extend(where`${usersRef.$email} = ${body.email}`, limit(2)).run(pgSession)
-    if (targetUsers.length !== 1)
+    // A missing or ambiguous email is not found.
+    const targetUser = await findOrgMemberByEmail(pgSession, body.email, body.orgId)
+    if (!targetUser)
       throw quickError(404, 'user_not_found', 'User not found')
-    targetUserId = targetUsers[0].id
+    targetUserId = targetUser.id
     if (targetUserId === auth.userId)
       throw simpleError('cannot_change_own_role', 'You cannot change your own role')
 
@@ -76,6 +75,7 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as PgSession
       await lockRbacOrgs(txPgSession, [body.orgId])
+      await assertSessionNotReset(tx, auth)
 
       // Recheck under the RBAC org lock, not the request-level snapshot.
       if (!(await checkPermissionPg(c, 'org.update_user_roles', { orgId: body.orgId }, txPgSession, auth.userId, apikeyString)))

@@ -305,7 +305,7 @@ function provision(cfg: LocalDbConfig): number {
     DO $upgrade$
     DECLARE stub text;
     BEGIN
-      FOREACH stub IN ARRAY ARRAY['identities', 'sessions'] LOOP
+      FOREACH stub IN ARRAY ARRAY['identities', 'sessions', 'one_time_tokens'] LOOP
         IF EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('auth_cf.' || stub) AND relkind = 'v') THEN
           EXECUTE format('CREATE OR REPLACE VIEW auth_cf.%I AS SELECT * FROM auth.%I', stub, stub);
         END IF;

@@ -13,6 +13,16 @@ vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => 
   getEnv: (_c: unknown, key: string) => ENV[key] ?? '',
 }))
 
+const sessionResets = vi.hoisted(() => ({ run: vi.fn(), closeClient: vi.fn(async () => {}) }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: vi.fn(async () => ({})),
+  closeClient: sessionResets.closeClient,
+}))
+vi.mock('../backend/functions/_backend/utils/queries.generated.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/queries.generated.ts')>(),
+  getUserSessionsValidAfter: { run: sessionResets.run },
+}))
+
 type Jwk = JsonWebKey & { kid?: string, alg?: string }
 let privateJwk: Jwk
 let publicJwk: Jwk
@@ -57,6 +67,8 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', globalFetch)
   fetchMock.mockClear()
   globalFetch.mockClear()
+  sessionResets.run.mockReset().mockResolvedValue(null)
+  sessionResets.closeClient.mockClear()
   userStatus = 200
   jwksStatus = 200
 })
@@ -182,5 +194,43 @@ describe('getClaimsFromJWT cache', () => {
     vi.setSystemTime(new Date('2026-01-01T00:00:11Z'))
     await expect(getClaimsFromJWT(context(), token)).resolves.toBeNull()
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('getClaimsFromJWT session reset', () => {
+  it('refuses tokens issued up to the reset and accepts later ones', async () => {
+    const resetAt = now() - 60
+    sessionResets.run.mockResolvedValue({ valid_after: resetAt })
+
+    await expect(getClaimsFromJWT(context(), await es256(claims({ iat: resetAt - 10 })))).resolves.toBeNull()
+    await expect(getClaimsFromJWT(context(), await es256(claims({ iat: resetAt })))).resolves.toBeNull()
+    await expect(getClaimsFromJWT(context(), await es256(claims()))).resolves.toBeNull()
+    await expect(getClaimsFromJWT(context(), await es256(claims({ iat: resetAt + 1 })))).resolves.toMatchObject({ sub: 'user-1' })
+    expect(sessionResets.run).toHaveBeenLastCalledWith({}, { userId: 'user-1' })
+    expect(sessionResets.closeClient).toHaveBeenCalledTimes(4)
+  })
+
+  it('accepts tokens of a user without a reset', async () => {
+    sessionResets.run.mockResolvedValue({ valid_after: null })
+    await expect(getClaimsFromJWT(context(), await es256(claims({ iat: now() - 6 * 86400 })))).resolves.toMatchObject({ sub: 'user-1' })
+  })
+
+  it('reads the reset once per cache window, so a reset applies within 30 seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    const token = await es256(claims({ iat: now() - 5 }))
+    await getClaimsFromJWT(context(), token)
+    await getClaimsFromJWT(context(), token)
+    expect(sessionResets.run).toHaveBeenCalledTimes(1)
+
+    sessionResets.run.mockResolvedValue({ valid_after: now() })
+    vi.setSystemTime(new Date('2026-01-01T00:00:31Z'))
+    await expect(getClaimsFromJWT(context(), token)).resolves.toBeNull()
+  })
+
+  it('answers a retryable 503 when the reset cannot be read', async () => {
+    sessionResets.run.mockRejectedValue(new Error('Connection terminated unexpectedly'))
+    await expect(getClaimsFromJWT(context(), await es256(claims({ iat: now() })))).rejects.toMatchObject({ status: 503 })
+    expect(sessionResets.run).toHaveBeenCalledTimes(2)
   })
 })
