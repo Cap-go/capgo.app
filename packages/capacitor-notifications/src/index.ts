@@ -95,10 +95,12 @@ interface ListenerState {
   registrationChanged: Set<(token: CapgoNotificationToken) => void>
 }
 
+type BadgeReports = Set<() => void>
+
 interface RuntimeState {
   config?: NotificationTarget
   registrationVersion: number
-  pendingBadgeReports?: (() => void)[]
+  pendingRegistrations: Set<BadgeReports>
   recipientVersion: number
   targets: Map<string, NotificationTarget>
   legacyOrigins: Map<string, string>
@@ -110,6 +112,7 @@ interface RuntimeState {
   consent: boolean
   badge: number
   badgeRevision: number
+  badgeWriteVersion: number
   pendingBadge?: { storageId?: string }
   token?: CapgoNotificationToken
   installId?: string
@@ -133,12 +136,14 @@ interface RuntimeState {
 
 const state: RuntimeState = {
   registrationVersion: 0,
+  pendingRegistrations: new Set(),
   recipientVersion: 0,
   tags: [],
   attributes: {},
   consent: true,
   badge: 0,
   badgeRevision: 0,
+  badgeWriteVersion: 0,
   bridgeListenersReady: false,
   eventFlushes: new Map(),
   targets: new Map(),
@@ -203,8 +208,8 @@ function beginRegistrationChange(externalId?: string) {
   if (externalId === undefined || (state.externalId !== undefined && state.externalId !== externalId))
     state.recipientVersion++
   state.externalId = externalId
-  state.pendingBadgeReports = undefined
-  return ++state.registrationVersion
+  state.pendingRegistrations.clear()
+  state.registrationVersion++
 }
 
 function rememberRegistration(registration: StoredNotificationRegistration) {
@@ -344,6 +349,8 @@ function hydrateStoredRegistration(target = state.config): StoredNotificationReg
 }
 
 function hydrateStoredBadgeState(target: NotificationTarget) {
+  if (state.pendingBadge?.storageId === target.storageId)
+    return
   const storedBadge = readStoredBadgeState(target)
   if (!storedBadge || storedBadge.badgeRevision < state.badgeRevision)
     return
@@ -626,15 +633,36 @@ async function postJson(serverUrl: string, route: string, body: Record<string, u
 async function hydrateNativeBadge(target: NotificationTarget) {
   if (state.pendingBadge?.storageId === target.storageId)
     return
-  const revision = state.badgeRevision
+  // A local write can keep the same revision when the clock hasn't advanced.
+  const { badgeRevision, badgeWriteVersion } = state
   const nativeBadge = await NativeCapgoNotifications.getBadge().catch(() => undefined)
-  if (state.config !== target || revision !== state.badgeRevision || !nativeBadge || !Number.isFinite(nativeBadge.count))
+  if (state.config !== target || badgeRevision !== state.badgeRevision || badgeWriteVersion !== state.badgeWriteVersion)
+    return
+  if (!nativeBadge || !Number.isFinite(nativeBadge.count))
     return
   state.badge = Math.max(0, Math.trunc(nativeBadge.count))
   writeStoredBadgeState(target)
 }
 
-async function registerToken(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken, reports?: (() => void)[]): Promise<CapgoNotificationRegistration> {
+async function registerToken(options: CapgoNotificationRegisterOptions, token?: CapgoNotificationToken) {
+  const reports: BadgeReports = new Set()
+  state.pendingRegistrations.add(reports)
+  try {
+    if (!token) {
+      const { registrationVersion, config } = state
+      await ensureBridgeListeners()
+      token = state.token || await requestToken()
+      if (registrationVersion !== state.registrationVersion || config !== state.config || state.externalId !== options.externalId)
+        throw new Error('Notification configuration changed during registration')
+    }
+    return await sendRegistration(options, token, reports)
+  }
+  finally {
+    state.pendingRegistrations.delete(reports)
+  }
+}
+
+async function sendRegistration(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken, reports: BadgeReports): Promise<CapgoNotificationRegistration> {
   const target = state.config
   if (!target?.appId)
     throw new Error('Capgo notification appId is required')
@@ -705,11 +733,11 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token: C
   rememberRegistration(stored)
   writeStoredRegistration(target, stored)
   writeStoredBadgeState(target)
-  if (reports) {
-    state.pendingBadgeReports = undefined
-    for (const report of reports.splice(0))
-      report()
-  }
+  // Release reports as soon as credentials are saved, before a slow sync.
+  state.pendingRegistrations.delete(reports)
+  for (const report of reports)
+    report()
+  reports.clear()
   await syncBadgeWithServer(true).catch(() => undefined)
   return registration
 }
@@ -1045,9 +1073,21 @@ function registrationGuard(registeredUser?: string) {
     && (registeredUser === undefined || state.lastRegistration?.externalId === registeredUser)
 }
 
+// Only requests already in progress can recover this write. The first
+// successful save claims the report, including when several refreshes overlap.
+function deferBadgeReport(acknowledge: () => void) {
+  function report() {
+    for (const pending of state.pendingRegistrations)
+      pending.delete(report)
+    acknowledge()
+  }
+  for (const pending of state.pendingRegistrations)
+    pending.add(report)
+}
+
 async function writeManualBadge(count: number | 'clear') {
+  const previous = hydrateStoredRegistration()
   const isCurrent = registrationGuard()
-  const previous = state.lastRegistration
   const applied = await applyBadge(count)
   const { externalId, token } = state
   if (!isCurrent() || !externalId)
@@ -1074,7 +1114,7 @@ async function writeManualBadge(count: number | 'clear') {
     if (state.lastRegistration !== previous)
       void acknowledge()
     else if (isCurrent())
-      state.pendingBadgeReports?.push(() => { void acknowledge() })
+      deferBadgeReport(acknowledge)
     throw error
   }
   await acknowledge(completed)
@@ -1087,6 +1127,7 @@ async function applyBadge(count: number | 'clear', badgeRevision = Date.now()) {
   state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(badgeRevision || 0))
   const applied = { badge: state.badge, badgeRevision: state.badgeRevision }
   const pending = { storageId: target?.storageId }
+  state.badgeWriteVersion++
   state.pendingBadge = pending
   try {
     if (count === 'clear')
@@ -1364,27 +1405,13 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
 
   async register(options) {
     const appId = options.appId || state.config?.appId || ''
-    const target = selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL)
-    const version = beginRegistrationChange(options.externalId)
+    selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL)
+    beginRegistrationChange(options.externalId)
     state.identityProof = options.identityProof
     state.tags = options.tags ?? state.tags
     state.attributes = options.attributes ?? state.attributes
     state.consent = options.consent ?? state.consent
-    // Bind failed badge reports to this request only. A successful save can
-    // release them before its follow-up sync, which may itself stall.
-    const reports: (() => void)[] = []
-    state.pendingBadgeReports = reports
-    try {
-      await ensureBridgeListeners()
-      const token = state.token || await requestToken()
-      if (version !== state.registrationVersion || target.storageId !== state.config?.storageId || state.externalId !== options.externalId)
-        throw new Error('Notification configuration changed during registration')
-      return await registerToken(options, token, reports)
-    }
-    finally {
-      if (state.pendingBadgeReports === reports)
-        state.pendingBadgeReports = undefined
-    }
+    return registerToken(options)
   },
 
   async unregister(options: { dropToken?: boolean } = {}) {
