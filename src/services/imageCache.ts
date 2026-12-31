@@ -271,14 +271,7 @@ export function getCachedImageSrc(url?: string | null): string {
   return url
 }
 
-function invalidateImageCacheLocal(pathOrUrl?: string | null) {
-  if (!pathOrUrl)
-    return
-  const normalizedTarget = normalizeImageKey(extractConsoleImagePath(pathOrUrl) || pathOrUrl)
-  if (!normalizedTarget)
-    return
-
-  const matchesTarget = (key: string) => key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget
+function discardPendingImages(matchesTarget: (key: string) => boolean) {
   for (const [key, pending] of Array.from(pendingCommits.entries())) {
     if (matchesTarget(key)) {
       if (!rawBlobUrlCache.has(key))
@@ -289,7 +282,17 @@ function invalidateImageCacheLocal(pathOrUrl?: string | null) {
   }
   if (pendingCommits.size === 0)
     cancelScheduledCommitFlush()
+}
 
+function invalidateImageCacheLocal(pathOrUrl?: string | null) {
+  if (!pathOrUrl)
+    return
+  const normalizedTarget = normalizeImageKey(extractConsoleImagePath(pathOrUrl) || pathOrUrl)
+  if (!normalizedTarget)
+    return
+
+  const matchesTarget = (key: string) => key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget
+  discardPendingImages(matchesTarget)
   for (const key of Array.from(inFlight.keys())) {
     if (matchesTarget(key))
       inFlight.delete(key)
