@@ -271,7 +271,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     expect(response.status).toBe(404)
     expect(response.headers.get('x-capgo-manifest-size-receipt')).toBeNull()
     expect(retryHeadMock).not.toHaveBeenCalledWith(legacyKey)
-    expect(retryGetMock).not.toHaveBeenCalledWith(legacyKey)
+    expect(retryGetMock.mock.calls.map(([key]) => key)).not.toContain(legacyKey)
 
     const deviceResponse = await appGlobal.fetch(new Request(url, { method }), env, { waitUntil: () => {} } as any)
     expect(deviceResponse.status).toBe(200)
