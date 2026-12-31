@@ -452,7 +452,7 @@ export class CapgoSDK {
    */
   async starRepo(options?: StarRepoOptions): Promise<SDKResult<{ repository: string, alreadyStarred: boolean }>> {
     try {
-      const { repository, alreadyStarred } = starRepository(options?.repository)
+      const { repository, alreadyStarred } = await starRepository(options?.repository)
       return {
         success: true,
         data: { repository, alreadyStarred },

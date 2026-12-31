@@ -35,6 +35,11 @@ export function appByAppId(appId: string) {
   return appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(1))
 }
 
+/** The apps with any of these `app_id`s, lean columns. */
+export function appsByAppIds(appIds: string[]) {
+  return appsRef.extend(where`${appsRef.$app_id} = ANY(${appIds})`)
+}
+
 /** The org owning the app, or `null` when the app does not exist. */
 export async function getAppOwnerOrg(pg: Pg, appId: string): Promise<string | null> {
   const [app] = await appByAppId(appId).run(pg)

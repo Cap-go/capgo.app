@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import pack from '../../package.json'
-import { enableApiInstrumentation, setInvocationSource, trackMcpServerStarted, withMcpToolTracking } from '../analytics/track'
+import { enableApiInstrumentation, flushAnalytics, setInvocationSource, trackMcpServerStarted, withMcpToolTracking } from '../analytics/track'
 import { parseSchema } from '../schemas/schema_validation'
 import { promoteChannelOptionsSchema, starAllRepositoriesOptionsSchema, starRepoOptionsSchema, updateChannelOptionsSchema } from '../schemas/sdk'
 import {
@@ -124,6 +124,8 @@ async function startMcpServerInternal(restoreConfigWriteTarget: () => void): Pro
     }
     finally {
       restoreConfigWriteTarget()
+      // Allow pending events to finish before the stdio client terminates the child.
+      await flushAnalytics(1000)
     }
   }
   const start = transport.start.bind(transport)

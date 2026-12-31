@@ -48,7 +48,7 @@ function completed(output: { text?: string, calls?: Array<[string, Record<string
 interface Recorded { url: string, auth: string | null, token: string | null, body: any }
 
 /** Fake OpenAI (models + responses) and the hosted Capgo MCP endpoint. */
-function mockNetwork(outputs: Array<{ text?: string, calls?: Array<[string, Record<string, unknown>]> } | string>, mcpResult: unknown = [{ app_id: 'com.example.app' }]) {
+function mockNetwork(outputs: Array<{ text?: string, calls?: Array<[string, Record<string, unknown>]> } | string | Response>, mcpResult: unknown = [{ app_id: 'com.example.app' }]) {
   const openai: Recorded[] = []
   const mcp: Recorded[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
@@ -67,6 +67,8 @@ function mockNetwork(outputs: Array<{ text?: string, calls?: Array<[string, Reco
     }
     openai.push({ url, auth, token, body: JSON.parse(String(init.body)) })
     const next = outputs.shift() ?? { text: 'done' }
+    if (next instanceof Response)
+      return next
     return new Response(typeof next === 'string' ? next : completed(next), { status: 200 })
   }))
   return { openai, mcp }
@@ -311,6 +313,199 @@ describe('assistant loop in the browser', () => {
   })
 })
 
+describe('assistant stream previews', () => {
+  const item = { type: 'message', id: 'm', role: 'assistant', phase: 'final_answer' }
+  const added = { type: 'response.output_item.added', output_index: 0, item }
+  const delta = { type: 'response.output_text.delta', item_id: 'm', output_index: 0, content_index: 0, delta: 'Hello 🌍' }
+
+  let turn = 0
+  function startStream() {
+    vi.useFakeTimers()
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const response = new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller } }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } })
+    const network = mockNetwork([response, { text: 'Confirm first.' }])
+    const onPreview = vi.fn()
+    const result = runAssistant({ ...base, apikey: `stream-test-${++turn}`, messages: [{ role: 'user', content: 'Hello' }], onPreview })
+    const write = (value: string) => stream.enqueue(new TextEncoder().encode(value))
+    return { stream, result, onPreview, write, ...network }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('displays the first 24 characters during a slow turn, batches updates and keeps the full completed answer', async () => {
+    const { write, onPreview, stream, result } = startStream()
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(onPreview).not.toHaveBeenCalled()
+    write(sse([added]))
+    for (let i = 0; i < 4; i++) {
+      write(sse([{ ...delta, delta: 'abcdef' }]))
+      await vi.advanceTimersByTimeAsync(25)
+    }
+    expect(onPreview.mock.calls).toEqual([['abcdef'.repeat(4)]])
+    const long = 'a'.repeat(20_000)
+    write(sse([{ ...delta, delta: long }]))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(onPreview.mock.calls[1][0]).toHaveLength(4096)
+    write(completed({ text: long }))
+    stream.close()
+    expect((await result).reply).toBe(long)
+    expect(onPreview).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([0, 200])('keeps a pending preview only until EOF when completion arrives early (EOF delay %i ms)', async (delay) => {
+    const { write, onPreview, stream, result } = startStream()
+    write(sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(20)
+    write(completed({ text: 'Final' }))
+    if (delay) {
+      await vi.advanceTimersByTimeAsync(79)
+      expect(onPreview).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(delay - 79)
+      expect(onPreview.mock.calls).toEqual([[delta.delta]])
+    }
+    stream.close()
+    expect((await result).reply).toBe('Final')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(onPreview).toHaveBeenCalledTimes(delay ? 1 : 0)
+  })
+
+  it.each([1024, 16384])('previews after a catalog-sized echo in %i byte chunks and holds through delayed EOF', async (size) => {
+    const { stream, onPreview, result } = startStream()
+    const tools = responsesTools(Array.from({ length: 101 }, (_, i) => ({ ...MCP_TOOLS[0], name: `tool_${i}`, description: 'hidden'.repeat(250) })))
+    function sendChunks(event: unknown) {
+      const bytes = new TextEncoder().encode(sse([event]))
+      for (let i = 0; i < bytes.length; i += size)
+        stream.enqueue(bytes.slice(i, i + size))
+    }
+    sendChunks({ type: 'response.created', response: { tools, instructions: 'hidden' } })
+    sendChunks(added)
+    sendChunks(delta)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview.mock.calls).toEqual([[delta.delta]])
+    sendChunks({ type: 'response.completed', response: { tools, output: [{ ...item, content: [{ type: 'output_text', text: 'Final' }] }] } })
+    stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
+    await vi.advanceTimersByTimeAsync(800)
+    expect(onPreview.mock.calls).toEqual([[delta.delta]])
+    stream.close()
+    expect((await result).reply).toBe('Final')
+    expect(onPreview.mock.calls).toEqual([[delta.delta]])
+  })
+
+  it('falls back to the full transcript when an unterminated event exceeds the preview budget', async () => {
+    const { write, onPreview, stream, result } = startStream()
+    write('data: ' + 'x'.repeat(1024 * 1024))
+    await vi.advanceTimersByTimeAsync(1)
+    write('\n\n' + sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview).not.toHaveBeenCalled()
+    write(completed({ text: 'Final' }))
+    stream.close()
+    expect((await result).reply).toBe('Final')
+  })
+
+  it('clears immediately when only the completed event announces a tool', async () => {
+    const { write, onPreview, stream, result, mcp } = startStream()
+    write(sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(150)
+    write(completed({ calls: [['capgo_delete_channel', { channel: 'beta' }]] }))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(onPreview.mock.calls).toEqual([[delta.delta], ['']])
+    stream.close()
+    expect((await result).cards).toMatchObject([{ type: 'confirm' }])
+    expect(mcp).toHaveLength(1)
+  })
+
+  it('clears on a read failure after completion but before EOF', async () => {
+    const { write, onPreview, stream, result } = startStream()
+    write(sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(150)
+    write(completed({ text: 'Final' }))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview.mock.calls).toEqual([[delta.delta]])
+    stream.error(new Error('offline'))
+    await expect(result).rejects.toMatchObject({ code: 'assistant_upstream_error' })
+    expect(onPreview).toHaveBeenLastCalledWith('')
+  })
+
+  it('omits dangling high surrogates between deltas and at the cap', async () => {
+    const { write, onPreview, stream, result } = startStream()
+    write(sse([added, { ...delta, delta: 'Hi \uD83C' }]))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview).toHaveBeenLastCalledWith('Hi ')
+    const prefix = 'Hi 🌍' + 'x'.repeat(4090)
+    write(sse([{ ...delta, delta: '\uDF0D' + 'x'.repeat(4090) + '🌍' }]))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview).toHaveBeenLastCalledWith(prefix)
+    write(completed({}))
+    stream.close()
+    expect((await result).reply).toBe(prefix + '🌍')
+  })
+
+  it('reassembles CRLF and UTF-8 split at every byte and preserves the streamed fallback', async () => {
+    const { stream, onPreview, write, result } = startStream()
+    for (const byte of new TextEncoder().encode(sse([added, delta]).replaceAll('\n', '\r\n')))
+      stream.enqueue(Uint8Array.of(byte))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview).toHaveBeenCalledWith(delta.delta)
+    write(completed({}))
+    stream.close()
+    expect((await result).reply).toBe(delta.delta)
+  })
+
+  it('ignores unbound, non-user and reasoning text and clears before a tool without executing a provisional call', async () => {
+    const { stream, write, onPreview, mcp, result, openai } = startStream()
+    const hidden = { ...delta, delta: 'private' }
+    write(sse([hidden, ...[{ role: 'developer' }, { phase: 'commentary' }, { type: 'reasoning' }, { recipient: 'tool' }, { channel: 'analysis' }]
+      .flatMap(fields => [{ ...added, item: { ...item, ...fields } }, hidden]),
+    added, { ...hidden, item_id: 'other' }, { ...hidden, output_index: 1 }, { ...hidden, type: 'response.reasoning_text.delta' }, delta]))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview.mock.calls).toEqual([[delta.delta]])
+    write(sse([{ ...added, item: { type: 'function_call' } }, { type: 'response.function_call_arguments.delta', delta: 'private' }, added, hidden]))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview.mock.calls).toEqual([[delta.delta], ['']])
+    expect(mcp.map(call => call.body.method)).toEqual(['tools/list'])
+    write(completed({ calls: [['capgo_delete_channel', { channel: 'beta' }]] }))
+    stream.close()
+    expect((await result).cards).toMatchObject([{ type: 'confirm', tool: 'capgo_delete_channel' }])
+    expect(mcp).toHaveLength(1)
+    expect(openai[1].body.tool_choice).toBe('none')
+  })
+
+  it('stops previewing malformed events without dropping the completed result', async () => {
+    const { write, onPreview, stream, result } = startStream()
+    write(sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(150)
+    write('data: {broken}\n\n')
+    write(sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onPreview.mock.calls).toEqual([[delta.delta], ['']])
+    write(completed({ text: 'Final' }))
+    stream.close()
+    expect((await result).reply).toBe('Final')
+  })
+
+  it.each(['dropped', 'truncated', 'response.incomplete', 'response.failed', 'error'])('discards partial text and pending updates on %s', async (failure) => {
+    const { stream, write, onPreview, result } = startStream()
+    write(sse([added, delta]))
+    await vi.advanceTimersByTimeAsync(150)
+    write(sse([delta]))
+    await vi.advanceTimersByTimeAsync(1)
+    const assertion = expect(result).rejects.toMatchObject({ code: failure === 'response.failed' ? 'chatgpt_usage_limit' : 'assistant_upstream_error' })
+    if (failure === 'dropped')
+      stream.error(new Error('offline'))
+    else {
+      write(failure === 'truncated' ? 'data: {"type":' : sse([{ type: failure, response: failure === 'response.failed' ? { error: { code: 'subscription_sharing_usage_limit_exceeded' } } : {} }]))
+      stream.close()
+    }
+    await assertion
+    await vi.advanceTimersByTimeAsync(500)
+    expect(onPreview.mock.calls).toEqual([[delta.delta], ['']])
+  })
+})
+
 describe('assistant model transport', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -319,6 +514,20 @@ describe('assistant model transport', () => {
     getSession.mockReset()
     getSession.mockResolvedValue({ data: { session: { access_token: 'console-session' } }, error: null })
     vi.unstubAllGlobals()
+  })
+
+  it('buffers responses without a readable stream and preserves non-success bodies', async () => {
+    const onPreview = vi.fn()
+    for (const response of [new Response('buffered'), new Response('denied', { status: 403, headers: { 'content-type': 'text/event-stream' } })]) {
+      const expected = { status: response.status, text: await response.clone().text() }
+      if (response.ok) {
+        response.headers.set('content-type', 'text/event-stream')
+        Object.defineProperty(response, 'body', { value: null })
+      }
+      vi.stubGlobal('fetch', vi.fn(async () => response))
+      await expect(assistantOpenAIRequest('responses', 'chatgpt-token', { method: 'POST', onPreview })).resolves.toEqual(expected)
+    }
+    expect(onPreview).not.toHaveBeenCalled()
   })
 
   it('does not send ChatGPT tokens without a console session', async () => {
@@ -382,10 +591,10 @@ describe('assistant model transport', () => {
         start(stream) {
           init.signal!.addEventListener('abort', () => stream.error(init.signal!.reason), { once: true })
         },
-      }))
+      }), { headers: { 'content-type': 'text/event-stream' } })
     })
     vi.stubGlobal('fetch', fetchMock)
-    const request = assistantOpenAIRequest('responses', 'chatgpt-token', { method: 'POST', timeoutMs: 90_000 })
+    const request = assistantOpenAIRequest('responses', 'chatgpt-token', { method: 'POST', timeoutMs: 90_000, onPreview: vi.fn() })
     expect(fetchMock).not.toHaveBeenCalled()
     finishRefresh({ data: { session: { access_token: 'refreshed-console-session' } }, error: null })
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())

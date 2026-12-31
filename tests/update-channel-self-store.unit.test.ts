@@ -162,6 +162,32 @@ describe('updates channel_self store override routing', () => {
     }))
   })
 
+  it('keeps native build errors ahead of channel prefetch and plugin rejection', async () => {
+    const { updateWithPG } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
+    getAppStatusMock.mockResolvedValue({ status: 'cloud', cacheHit: true, allow_device_custom_id: true, block_provider_infra_requests: false })
+    const app = new Hono()
+    app.get('/:build', c => updateWithPG(c, {
+      app_id: 'com.example.app',
+      device_id: '11111111-1111-4111-8111-111111111111',
+      platform: 'ios',
+      version_build: c.req.param('build'),
+      version_name: '1.0.0',
+      version_os: '17.0',
+      plugin_version: '4.0.1',
+      defaultChannel: '',
+    }, {} as any))
+
+    const unknown = await app.request('/unknown')
+    expect(await unknown.json()).toMatchObject({ error: 'unknown_version_build' })
+    expect(getAppOwnerPostgresMock).not.toHaveBeenCalled()
+    const invalid = await app.request('/1.0.01')
+    expect(invalid.status).toBe(200)
+    expect(await invalid.json()).toMatchObject({ error: 'semver_error', message: expect.stringContaining('1.0.01') })
+    expect(getAppOwnerPostgresMock).toHaveBeenCalledOnce()
+    expect(requestInfosChannelPostgresMock).not.toHaveBeenCalled()
+    expect(requestInfosPostgresMock).not.toHaveBeenCalled()
+  })
+
   it('reuses cloud channel prefetch and skips requestInfosPostgres', async () => {
     const { updateWithPG } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
     getAppStatusMock.mockResolvedValue({

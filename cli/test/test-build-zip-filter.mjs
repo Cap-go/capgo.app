@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { spyOn } from 'bun:test'
+import * as fs from 'node:fs'
 import { lstatSync, mkdtempSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, posix } from 'node:path'
@@ -695,6 +697,50 @@ await t('generated build zip can pull native pnpm workspace packages from an exp
   }
   finally {
     rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
+await t('isolated store listings are reused per root and refreshed for each archive', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'capgo-build-zip-stores-'))
+  const app = join(root, 'app')
+  const zipPath = join(root, 'build.zip')
+  const explicit = join(root, 'extra', 'node_modules')
+  const pnpm = join(explicit, '.pnpm')
+  const bun = join(explicit, '.bun')
+  const ancestor = join(root, 'node_modules', '.pnpm')
+  const archive = () => zipDirectory(app, zipPath, 'android', {}, { nodeModules: explicit })
+  const install = (store, name, version) => {
+    writeFile(join(store, `@scope+${name}@${version}`, 'node_modules', '@scope', name, 'android', 'build.gradle'), version)
+  }
+  const listing = spyOn(fs, 'readdirSync')
+  try {
+    writeFile(join(app, 'android', 'capacitor.settings.gradle'),
+      ['first', 'second', 'third', 'late'].map(name => `new File('../node_modules/@scope/${name}/android')`).join('\n'))
+    install(pnpm, 'first', '1.0.0_@peer+dep@2.0.0')
+    install(bun, 'first', '2.0.0')
+    install(bun, 'second', '1.0.0+abcd')
+    install(ancestor, 'third', '3.0.0')
+    writeFile(join(bun, '@scope+second@ignored'), 'not a directory')
+
+    await archive()
+    for (const store of [pnpm, bun, ancestor])
+      assert.equal(listing.mock.calls.filter(([path]) => path === store).length, 1, store)
+    const zip = new AdmZip(zipPath)
+    assert.equal(zip.readAsText('node_modules/@scope/first/android/build.gradle'), '1.0.0_@peer+dep@2.0.0')
+    assert.equal(zip.readAsText('node_modules/@scope/second/android/build.gradle'), '1.0.0+abcd')
+    assert.equal(zip.readAsText('node_modules/@scope/third/android/build.gradle'), '3.0.0')
+    assert.equal(zip.getEntry('node_modules/@scope/late/android/build.gradle'), null)
+
+    install(pnpm, 'late', '4.0.0')
+    await archive()
+    assert.equal(new AdmZip(zipPath).readAsText('node_modules/@scope/late/android/build.gradle'), '4.0.0')
+
+    install(bun, 'second', '2.0.0+abcd')
+    await assert.rejects(archive, /Multiple bun store entries found for @scope\/second/)
+  }
+  finally {
+    listing.mockRestore()
+    rmSync(root, { recursive: true, force: true })
   }
 })
 

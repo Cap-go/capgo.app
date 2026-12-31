@@ -5,6 +5,16 @@ import DataTable from '../src/components/DataTable.vue'
 import BuildTable from '../src/components/tables/BuildTable.vue'
 import { simulatorConfigured } from '../src/services/simulatorSessions'
 
+const loadedSetupViews = vi.hoisted(() => new Set<string>())
+vi.mock('../src/components/dashboard/BuilderIntroduction.vue', () => {
+  loadedSetupViews.add('introduction')
+  return { __esModule: true, default: defineComponent(() => () => null) }
+})
+vi.mock('../src/components/dashboard/StepsBuild.vue', () => {
+  loadedSetupViews.add('commands')
+  return { __esModule: true, default: defineComponent(() => () => null) }
+})
+
 const mocks = vi.hoisted(() => ({ builds: [] as any[], listed: undefined as any[] | undefined, buildQueries: 0, reads: vi.fn(), failBuilds: false, gate: undefined as Promise<void> | undefined, sendEvent: vi.fn(), push: vi.fn() }))
 vi.mock('../src/services/capgoApi', () => ({ invokeCapgoApi: vi.fn(async () => ({ data: { canEnable: true }, error: null })) }))
 vi.mock('../src/services/tracking', () => ({ sendEvent: mocks.sendEvent }))
@@ -71,7 +81,6 @@ const cleanups: Array<() => void> = []
 function mount() {
   const host = document.createElement('div')
   const app = createApp(defineComponent({ setup: () => () => h(BuildTable, { appId: 'com.example.app' }) }))
-  app.component('StepsBuild', { render: () => h('div') })
   // Renders each row as a button using the first column's click, and the saved-build cell.
   app.component('DataTable', defineComponent({
     props: { columns: { type: Array, default: () => [] }, elementList: { type: Array, default: () => [] } },
@@ -113,12 +122,12 @@ describe('builds table after a successful build', () => {
     mocks.listed = [succeeded]
     const app = createApp(BuildTable, { appId: 'com.example.app' })
     app.component('DataTable', DataTable)
-    app.component('StepsBuild', { render: () => null })
     app.component('Spinner', { render: () => null })
     const host = document.createElement('div')
     app.mount(host)
     cleanups.push(() => app.unmount())
     await vi.advanceTimersByTimeAsync(2100)
+    expect(loadedSetupViews.size).toBe(0)
     expect(mocks.reads.mock.calls.map(([table]) => table)).toEqual(['build_requests', 'build_logs'])
     expect(mocks.buildQueries).toBe(1)
     expect(fetch).toHaveBeenCalledTimes(1)

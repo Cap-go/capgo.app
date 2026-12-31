@@ -803,12 +803,11 @@ async function saveGroupOrgRole(target: SaveTarget, existing: RoleBinding | unde
   await insertGroupRoleBinding(target, roleId, 'org', null)
 }
 
-async function upsertGroupAppBinding(target: SaveTarget, existing: readonly RoleBinding[], appId: string, roleName: string) {
+async function upsertGroupAppBinding(target: SaveTarget, existingBinding: RoleBinding | undefined, appId: string, roleName: string) {
   const roleId = getRoleIdByName(roleName)
   if (!roleId)
     return
 
-  const existingBinding = existing.find((binding: RoleBinding) => binding.app_id === appId)
   if (!existingBinding) {
     await insertGroupRoleBinding(target, roleId, 'app', appId)
     return
@@ -829,7 +828,7 @@ async function syncAppBindings(
   try {
     // Grants first, removals last, so a refused grant revokes nothing.
     await syncGroupAppBindingChanges(existing, pending, {
-      upsert: (appId, roleName) => upsertGroupAppBinding(target, existing, appId, roleName),
+      upsert: (appId, roleName, binding) => upsertGroupAppBinding(target, binding, appId, roleName),
       remove: deleteRoleBinding,
     })
   }

@@ -3,12 +3,16 @@ import type { Database } from '~/types/database.types'
 import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
+import { asyncBuildComponent } from '~/components/dashboard/asyncBuildComponent'
 import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
 import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
 import BuildSuccessRateCard from '~/components/dashboard/BuildSuccessRateCard.vue'
 import BuildTimeCard from '~/components/dashboard/BuildTimeCard.vue'
+import { provideBuildChartRequests } from '~/services/buildChartRequests'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
+
+provideBuildChartRequests()
 
 const id = ref('')
 const route = useRoute('/app/[app].builds')
@@ -18,6 +22,10 @@ const capgo = useConsole()
 const displayStore = useDisplayStore()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
 let loadGeneration = 0
+
+// Only an empty app needs the table and its setup flow here. History still
+// imports the table directly so it can load with that route.
+const BuildTable = asyncBuildComponent(() => import('~/components/tables/BuildTable.vue'))
 
 onBeforeUnmount(() => {
   loadGeneration++
@@ -60,14 +68,17 @@ const hasBuilds = ref<boolean | null>(null)
 
 async function loadHasBuilds(appId: string, generation: number) {
   try {
-    const { count, error } = await capgo
+    const { data, error } = await capgo
       .from('build_requests')
-      .select('id', { count: 'exact', head: true })
+      .select('app_id')
       .eq('app_id', appId)
+      // Follow the (app_id, created_at) index even when this app dominates the table.
+      .order('created_at', { ascending: false })
+      .limit(1)
     if (generation !== loadGeneration || appId !== id.value)
       return
     // On a lookup error keep the charts: they show their own empty state.
-    hasBuilds.value = error ? true : (count ?? 0) > 0
+    hasBuilds.value = error ? true : data.length > 0
   }
   catch (error) {
     if (generation !== loadGeneration || appId !== id.value)

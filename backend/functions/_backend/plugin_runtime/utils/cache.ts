@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
-import { cloudlogErr, serializeError } from './logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 
 import { servingCachePartition } from './servingPolicyAdmission.ts'
 
@@ -195,9 +195,26 @@ export class CacheHelper {
    * Read JSON from Cache API. On timeout or error, fail open with null so hot
    * paths (app status, manifest rows) continue via DB/cold logic instead of
    * hanging the worker wall clock.
+   * `timeoutMs` covers lookup, download and parsing. For multi-MB entries, pass
+   * `bodyTimeoutMs`: `timeoutMs` then covers the lookup only, and a confirmed
+   * hit gets its own time to download and parse.
    */
-  async matchJson<T>(key: Request, options?: { timeoutMs?: number }): Promise<T | null> {
+  async matchJson<T>(key: Request, options?: { timeoutMs?: number, bodyTimeoutMs?: number }): Promise<T | null> {
     const timeoutMs = options?.timeoutMs ?? CACHE_MATCH_TIMEOUT_MS
+    if (options?.bodyTimeoutMs != null) {
+      const response = await this.matchResponse(key, { timeoutMs })
+      if (!response)
+        return null
+      const body = response.json<T>().catch((error: unknown) => {
+        this.logCacheError('Error reading cached response', error)
+        return null
+      })
+      const value = await withTimeout(body, options.bodyTimeoutMs)
+      if (value !== TIMEOUT)
+        return value
+      cloudlog({ requestId: this.context.get('requestId'), message: 'cache_body_timeout', path: new URL(key.url).pathname, bodyTimeoutMs: options.bodyTimeoutMs })
+      return null
+    }
     const result = await withTimeout(this.matchJsonUnbound<T>(key), timeoutMs)
     if (result === TIMEOUT)
       return null

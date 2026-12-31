@@ -74,7 +74,7 @@ const { t } = useI18n()
 const dialogStore = useDialogV2Store()
 const capgo = useConsole()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
-const total = ref(0)
+const pageSize = 50
 const search = ref('')
 const columns: Ref<TableColumn[]> = ref<TableColumn[]>([])
 const elements = ref<Element[]>([])
@@ -297,13 +297,10 @@ async function fetchData(isCurrent: () => boolean = () => true) {
     if (channelBindingsError)
       throw channelBindingsError
 
-    const nextElements = [
+    elements.value = [
       ...normalizeAppBindings((data as any[]) || []),
       ...normalizeChannelBindings((channelBindings as any[]) || []),
     ]
-
-    elements.value = nextElements
-    total.value = nextElements.length
   }
   catch (error: unknown) {
     if (!isCurrent())
@@ -561,7 +558,7 @@ async function refreshData(resetState = false) {
     channels.value = []
     principalOptions.value = []
     elements.value = []
-    total.value = 0
+    currentPage.value = 1
   }
   isLoading.value = true
   try {
@@ -608,18 +605,30 @@ const filteredElements = computed(() => {
 
   const direction = activeSort.sortable === 'asc' ? 1 : -1
   const sortKey = activeSort.key
+  // Keep translations local to this sort so locale and binding changes rebuild the keys.
+  let labels: Map<string, string> | undefined
+  function sortLabel(name: string) {
+    labels ??= new Map()
+    let label = labels.get(name)
+    if (label === undefined) {
+      label = sortKey === 'role_name' ? getRoleDisplayName(name) : t(name)
+      labels.set(name, label)
+    }
+    return label
+  }
+
   const readSortValue = (row: Element): string | number => {
     switch (sortKey) {
       case 'principal_name':
         return (row.principal_name || '').toLowerCase()
       case 'principal_type':
-        return (row.principal_type === 'group' ? t('group') : t('user')).toLowerCase()
+        return sortLabel(row.principal_type === 'group' ? 'group' : 'user').toLowerCase()
       case 'role_name':
-        return getRoleDisplayName(row.role_name).toLowerCase()
+        return sortLabel(row.role_name).toLowerCase()
       case 'scope_type':
         return (row.scope_type === 'channel'
-          ? `${t('channel')} - ${row.channel_name || row.channel_id || '-'}`
-          : t('app')).toLowerCase()
+          ? `${sortLabel('channel')} - ${row.channel_name || row.channel_id || '-'}`
+          : sortLabel('app')).toLowerCase()
       case 'granted_at':
         return new Date(row.granted_at || 0).getTime() || 0
       default: {
@@ -631,13 +640,42 @@ const filteredElements = computed(() => {
     }
   }
 
-  return [...result].sort((a, b) => {
-    const left = readSortValue(a)
-    const right = readSortValue(b)
+  function compare(left: string | number, right: string | number) {
     if (typeof left === 'number' && typeof right === 'number')
       return (left - right) * direction
     return String(left).localeCompare(String(right)) * direction
-  })
+  }
+
+  // Up to two rows need at most one comparison.
+  if (result.length <= 2) {
+    const rows = [...result]
+    if (rows.length === 2 && compare(readSortValue(rows[0]), readSortValue(rows[1])) > 0)
+      rows.reverse()
+    return rows
+  }
+
+  const keyed = result.map(row => ({ row, value: readSortValue(row) }))
+  keyed.sort((a, b) => compare(a.value, b.value))
+  return keyed.map(item => item.row)
+})
+
+// DataTable restores search before page on mount and repeats the search after debounce.
+function updateSearch(query: string) {
+  if (query !== search.value) {
+    search.value = query
+    currentPage.value = 1
+  }
+}
+
+// Wait for the bindings before clamping a page restored from the URL.
+watch(elements, () => {
+  const lastPage = Math.ceil(filteredElements.value.length / pageSize)
+  currentPage.value = Math.max(1, Math.min(currentPage.value, lastPage))
+})
+
+const paginatedElements = computed(() => {
+  const start = (currentPage.value - 1) * pageSize
+  return filteredElements.value.slice(start, start + pageSize)
 })
 
 // Define columns
@@ -740,14 +778,16 @@ watch(
     <DataTable
       v-model:columns="columns"
       v-model:current-page="currentPage"
-      v-model:search="search"
+      :search="search"
       :total="filteredElements.length"
+      :offset="pageSize"
       :show-add="canUpdateUserRoles"
       add-button-test-id="assign-access-role"
-      :element-list="filteredElements"
+      :element-list="paginatedElements"
       :is-loading="isLoading"
       :search-placeholder="t('search-role-bindings')"
       :auto-reload="false"
+      @update:search="updateSearch"
       @add="openAssignAccessModal()"
       @reload="reload()"
       @reset="refreshData()"

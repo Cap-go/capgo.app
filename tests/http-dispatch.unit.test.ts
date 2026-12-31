@@ -1,6 +1,6 @@
 import type { HttpDispatchRow } from '../backend/functions/_backend/utils/http_dispatch.ts'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
+import { failedClaimDelayMs, QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
 import {
   buildHttpDispatchRequests,
   dispatchAllowedOrigins,
@@ -133,9 +133,14 @@ function dispatcherTimers() {
   }
 }
 
-function createDispatcher(claimResponse: () => Promise<Response>, env: Record<string, unknown> = {}) {
+function createDispatcher(claimResponse: () => Promise<Response>, env: Record<string, unknown> = {}, stored = new Map<string, unknown>()) {
   const alarms: number[] = []
   const storage = {
+    get: vi.fn(async (key: string) => stored.get(key)),
+    put: vi.fn(async (key: string, value: unknown) => {
+      stored.set(key, value)
+    }),
+    delete: vi.fn(async (key: string) => stored.delete(key)),
     getAlarm: vi.fn(async () => alarms.at(-1) ?? null),
     setAlarm: vi.fn(async (time: number) => {
       alarms.push(time)
@@ -148,7 +153,17 @@ function createDispatcher(claimResponse: () => Promise<Response>, env: Record<st
     { storage } as never,
     { API_SECRET: 'secret', SUPABASE_URL: 'https://example.supabase.co', HTTP_DISPATCH_ALLOWED_ORIGINS: ORIGIN, API_SELF: apiSelf, QUEUE_DISPATCHER: {}, ...env } as never,
   )
-  return { dispatcher, storage, apiSelf, alarms }
+  return { dispatcher, storage, apiSelf, alarms, stored }
+}
+
+// Fires each armed alarm at its time, as the runtime does, for `durationMs`.
+async function runAlarms(dispatcher: QueueDispatcher, alarms: number[], durationMs: number) {
+  const end = Date.now() + durationMs
+  await dispatcher.alarm()
+  while (alarms.at(-1)! <= end) {
+    vi.setSystemTime(alarms.at(-1)!)
+    await dispatcher.alarm()
+  }
 }
 
 describe('QueueDispatcher', () => {
@@ -259,6 +274,70 @@ describe('QueueDispatcher', () => {
     await expect(dispatcher.alarm()).resolves.toBeUndefined()
     expect(alarms).toHaveLength(1)
     expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_claim_failed'))
+  })
+
+  it('waits longer between ticks while claims keep failing, up to 15 s', () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 5000].map(failedClaimDelayMs)).toEqual([1000, 1000, 1000, 2000, 4000, 8000, 15000, 15000, 15000])
+  })
+
+  it('sends over 10x fewer claims during an hour-long database outage', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { dispatcher, apiSelf, alarms } = createDispatcher(async () => new Response('boom', { status: 500 }))
+
+    await runAlarms(dispatcher, alarms, 3_600_000)
+
+    // One claim per second was 3,601.
+    expect(apiSelf.fetch.mock.calls.length).toBeLessThan(260)
+    expect(alarms.at(-1)! - Date.now()).toBe(15_000)
+  })
+
+  it('goes back to the 1 s tick on the first claim that works, and still sends its rows', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    let up = false
+    const { dispatcher, alarms, stored } = createDispatcher(async () => up ? Response.json({ rows: [httpRow()] }) : new Response('boom', { status: 500 }))
+    for (let i = 0; i < 8; i++)
+      await dispatcher.alarm()
+    expect(alarms.at(-1)! - Date.now()).toBe(15_000)
+
+    up = true
+    await dispatcher.alarm()
+    expect(alarms.at(-1)! - Date.now()).toBe(1000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(stored.size).toBe(0)
+
+    // A later blip starts from 1 s again.
+    up = false
+    await dispatcher.alarm()
+    expect(alarms.at(-1)! - Date.now()).toBe(1000)
+  })
+
+  it('keeps the longer wait when the object restarts during the outage', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const stored = new Map<string, unknown>()
+    const down = async () => new Response('boom', { status: 500 })
+    const first = createDispatcher(down, {}, stored)
+    for (let i = 0; i < 8; i++)
+      await first.dispatcher.alarm()
+
+    const second = createDispatcher(down, {}, stored)
+    await second.dispatcher.alarm()
+    expect(second.alarms.at(-1)! - Date.now()).toBe(15_000)
+  })
+
+  it('adds no storage writes to healthy ticks and reads the count once', async () => {
+    const { dispatcher, storage } = createDispatcher(async () => Response.json({ rows: [] }))
+    for (let i = 0; i < 5; i++)
+      await dispatcher.alarm()
+
+    expect(storage.get).toHaveBeenCalledTimes(1)
+    expect(storage.put).not.toHaveBeenCalled()
+    expect(storage.delete).not.toHaveBeenCalled()
+    expect(storage.setAlarm).toHaveBeenCalledTimes(5)
   })
 
   it('stops its own loop once the environment no longer binds it', async () => {

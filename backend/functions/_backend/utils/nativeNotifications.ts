@@ -1,4 +1,6 @@
 import type { Context } from 'hono'
+import { Buffer } from 'node:buffer'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import { isAnalyticsEngineIndexValid, toAnalyticsEngineIndex, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
@@ -24,9 +26,16 @@ function rejectFailedNotificationWrite(
 const IDENTITY_PROOF_PREFIX = 'identity-proof:v1'
 const EVENT_PROOF_PREFIX = 'event-proof:v1'
 const DELIVERY_EVENT_PROOF_PREFIX = 'delivery-event-proof:v1'
+const AES_GCM_AUTH_TAG_LENGTH = 16
+export const CF_QUEUE_SEND_BATCH_MAX = 100
+// Cloudflare Queues caps sendBatch() at 256 KB (262,144 bytes) including per-message envelope metadata.
+export const CF_QUEUE_SEND_BATCH_MAX_BYTES = 200_000
+const CF_QUEUE_SEND_BATCH_ITEM_OVERHEAD_BYTES = 64
 
-const textEncoder = new TextEncoder()
-const textDecoder = new TextDecoder()
+export interface NotificationQueueBinding {
+  send?: (body: NativeNotificationQueueMessage, options?: { delaySeconds?: number }) => Promise<unknown>
+  sendBatch?: (messages: Array<{ body: NativeNotificationQueueMessage, delaySeconds?: number }>) => Promise<unknown>
+}
 
 export type NativeNotificationPlatform = 'ios' | 'android'
 export type NativeNotificationProvider = 'fcm' | 'apns'
@@ -157,57 +166,22 @@ export interface NativeNotificationBadgeStateRow {
   updated_at: string
 }
 
-function toHex(buffer: ArrayBuffer): string {
-  return [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/
+
+export function sha256HexSync(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = ''
-  bytes.forEach((byte) => {
-    binary += String.fromCodePoint(byte)
-  })
-  let encoded = btoa(binary).replaceAll('+', '-').replaceAll('/', '_')
-  while (encoded.endsWith('='))
-    encoded = encoded.slice(0, -1)
-  return encoded
+export function deriveNotificationHmacKeyBuffer(secret: string): Buffer {
+  return Buffer.from(secret, 'utf8')
 }
 
-function fromBase64Url(value: string): Uint8Array {
-  const padded = value.replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(value.length / 4) * 4, '=')
-  const binary = atob(padded)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++)
-    bytes[i] = binary.codePointAt(i) ?? 0
-  return bytes
+export function deriveNotificationAesKeyBuffer(secret: string): Buffer {
+  return createHash('sha256').update(secret, 'utf8').digest()
 }
 
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value))
-  return toHex(digest)
-}
-
-export async function importNotificationHmacKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'raw',
-    textEncoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
-}
-
-async function hmacHexWithKey(key: CryptoKey, value: string): Promise<string> {
-  const signature = await crypto.subtle.sign('HMAC', key, textEncoder.encode(value))
-  return toHex(signature)
-}
-
-async function hmacHex(secret: string, value: string): Promise<string> {
-  return hmacHexWithKey(await importNotificationHmacKey(secret), value)
-}
-
-export async function importNotificationAesKey(secret: string, usages: KeyUsage[] = ['decrypt']): Promise<CryptoKey> {
-  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(secret))
-  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, usages)
+function hmacHexSync(key: string | Buffer, value: string): string {
+  return createHmac('sha256', key).update(value, 'utf8').digest('hex')
 }
 
 function getNotificationHashSecret(c: Context): string {
@@ -314,8 +288,8 @@ export async function deriveNativeNotificationIdentity(
   nativeInstallId: string,
 ): Promise<NativeNotificationResolvedIdentity> {
   const secret = getNotificationHashSecret(c)
-  const recipientKey = await hmacHex(secret, `recipient:${appId}:${externalId}`)
-  const deviceKey = await hmacHex(secret, `device:${appId}:${nativeInstallId}`)
+  const recipientKey = hmacHexSync(secret, `recipient:${appId}:${externalId}`)
+  const deviceKey = hmacHexSync(secret, `device:${appId}:${nativeInstallId}`)
   const bucket = getNotificationBucket(recipientKey)
   return {
     appId,
@@ -327,11 +301,11 @@ export async function deriveNativeNotificationIdentity(
 }
 
 export async function deriveRecipientKey(c: Context, appId: string, externalId: string): Promise<string> {
-  return hmacHex(getNotificationHashSecret(c), `recipient:${appId}:${externalId}`)
+  return hmacHexSync(getNotificationHashSecret(c), `recipient:${appId}:${externalId}`)
 }
 
 export async function deriveDeviceKey(c: Context, appId: string, nativeInstallId: string): Promise<string> {
-  return hmacHex(getNotificationHashSecret(c), `device:${appId}:${nativeInstallId}`)
+  return hmacHexSync(getNotificationHashSecret(c), `device:${appId}:${nativeInstallId}`)
 }
 
 function secureCompare(left: string, right: string): boolean {
@@ -345,7 +319,7 @@ function secureCompare(left: string, right: string): boolean {
 }
 
 export async function createNotificationIdentityProof(c: Context, appId: string, externalId: string): Promise<string> {
-  return hmacHex(getNotificationHashSecret(c), `${IDENTITY_PROOF_PREFIX}:${appId}:${externalId}`)
+  return hmacHexSync(getNotificationHashSecret(c), `${IDENTITY_PROOF_PREFIX}:${appId}:${externalId}`)
 }
 
 export async function verifyNotificationIdentityProof(c: Context, appId: string, externalId: string, proof: string): Promise<boolean> {
@@ -353,22 +327,22 @@ export async function verifyNotificationIdentityProof(c: Context, appId: string,
 }
 
 export async function createNotificationEventProof(c: Context, appId: string, recipientKey: string, deviceKey: string): Promise<string> {
-  return hmacHex(getNotificationHashSecret(c), `${EVENT_PROOF_PREFIX}:${appId}:${recipientKey}:${deviceKey}`)
+  return hmacHexSync(getNotificationHashSecret(c), `${EVENT_PROOF_PREFIX}:${appId}:${recipientKey}:${deviceKey}`)
 }
 
 export async function verifyNotificationEventProof(c: Context, appId: string, recipientKey: string, deviceKey: string, proof: string): Promise<boolean> {
   return secureCompare(proof, await createNotificationEventProof(c, appId, recipientKey, deviceKey))
 }
 
-export async function createNotificationDeliveryEventProofFromKey(key: CryptoKey, params: {
+export function createNotificationDeliveryEventProofSync(key: string | Buffer, params: {
   appId: string
   recipientKey: string
   deviceKey: string
   campaignId: string
   notificationId: string
   event: NativeNotificationEvent
-}): Promise<string> {
-  return hmacHexWithKey(key, `${DELIVERY_EVENT_PROOF_PREFIX}:${params.appId}:${params.recipientKey}:${params.deviceKey}:${params.campaignId}:${params.notificationId}:${params.event}`)
+}): string {
+  return hmacHexSync(key, `${DELIVERY_EVENT_PROOF_PREFIX}:${params.appId}:${params.recipientKey}:${params.deviceKey}:${params.campaignId}:${params.notificationId}:${params.event}`)
 }
 
 export async function createNotificationDeliveryEventProofFromSecret(secret: string, params: {
@@ -379,7 +353,7 @@ export async function createNotificationDeliveryEventProofFromSecret(secret: str
   notificationId: string
   event: NativeNotificationEvent
 }): Promise<string> {
-  return createNotificationDeliveryEventProofFromKey(await importNotificationHmacKey(secret), params)
+  return createNotificationDeliveryEventProofSync(secret, params)
 }
 
 export async function createNotificationDeliveryEventProof(c: Context, params: {
@@ -415,24 +389,41 @@ export function getNotificationDeliveryEventId(params: {
   return `${params.event}:${params.appId}:${params.campaignId}:${params.notificationId}:${params.deviceKey}`
 }
 
-async function encryptWithSecretKey(secret: string, plaintext: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const key = await importNotificationAesKey(secret, ['encrypt'])
-  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, textEncoder.encode(plaintext))
-  return `v1:${toBase64Url(iv)}:${toBase64Url(new Uint8Array(encrypted))}`
+function encryptWithSecretKey(secret: string, plaintext: string): string {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', deriveNotificationAesKeyBuffer(secret), iv, { authTagLength: AES_GCM_AUTH_TAG_LENGTH })
+  const encrypted = cipher.update(plaintext, 'utf8')
+  const final = cipher.final()
+  const authTag = cipher.getAuthTag()
+  const payload = final.length === 0 ? Buffer.concat([encrypted, authTag]) : Buffer.concat([encrypted, final, authTag])
+  return `v1:${iv.toString('base64url')}:${payload.toString('base64url')}`
 }
 
-export async function decryptProviderSecretWithKey(key: CryptoKey, ciphertext: string): Promise<string> {
-  const [version, ivValue, cipherValue] = ciphertext.split(':')
-  if (version !== 'v1' || !ivValue || !cipherValue)
+export function decryptNotificationCiphertextSync(key: Buffer, ciphertext: string): string {
+  const parts = ciphertext.split(':')
+  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2] || !BASE64URL_RE.test(parts[1]) || !BASE64URL_RE.test(parts[2]))
     throw simpleError('invalid_notification_secret_ciphertext', 'Invalid notification secret ciphertext')
-  const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(fromBase64Url(ivValue)) }, key, new Uint8Array(fromBase64Url(cipherValue)))
-  return textDecoder.decode(decrypted)
+  const iv = Buffer.from(parts[1], 'base64url')
+  const payload = Buffer.from(parts[2], 'base64url')
+  if (iv.length === 0 || payload.length < AES_GCM_AUTH_TAG_LENGTH)
+    throw simpleError('invalid_notification_secret_ciphertext', 'Invalid notification secret ciphertext')
+  const tagOffset = payload.length - AES_GCM_AUTH_TAG_LENGTH
+  const encrypted = payload.subarray(0, tagOffset)
+  const authTag = payload.subarray(tagOffset)
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: AES_GCM_AUTH_TAG_LENGTH })
+    decipher.setAuthTag(authTag)
+    const decrypted = decipher.update(encrypted)
+    const final = decipher.final()
+    return final.length === 0 ? decrypted.toString('utf8') : Buffer.concat([decrypted, final]).toString('utf8')
+  }
+  catch {
+    throw simpleError('invalid_notification_secret_ciphertext', 'Invalid notification secret ciphertext')
+  }
 }
 
 async function decryptWithSecretKey(secret: string, ciphertext: string): Promise<string> {
-  const key = await importNotificationAesKey(secret, ['decrypt'])
-  return decryptProviderSecretWithKey(key, ciphertext)
+  return decryptNotificationCiphertextSync(deriveNotificationAesKeyBuffer(secret), ciphertext)
 }
 
 export function getNotificationTokenSecretFromValue(secret: string): string {
@@ -479,7 +470,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
 
   const identity = await deriveNativeNotificationIdentity(c, input.appId, input.externalId, input.nativeInstallId)
   const encryptedToken = await encryptNotificationToken(c, input.pushToken)
-  const tokenHash = await sha256Hex(input.pushToken)
+  const tokenHash = sha256HexSync(input.pushToken)
 
   const wroteRegistry = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
@@ -576,6 +567,8 @@ export function buildNotificationRegistryLookupQuery(params: {
   ]
   const outerConditions = ['active = 1', 'consent = 1']
 
+  if (params.deviceKey)
+    innerConditions.push(`blob1 = '${escapeSqlString(params.deviceKey)}'`)
   if (params.deviceKeyAfter)
     innerConditions.push(`blob1 > '${escapeSqlString(params.deviceKeyAfter)}'`)
   if (params.recipientKey)
@@ -826,33 +819,86 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
   })
 }
 
+function estimateQueueBatchItemBytes(body: NativeNotificationQueueMessage): number {
+  return Buffer.byteLength(JSON.stringify(body), 'utf8') + CF_QUEUE_SEND_BATCH_ITEM_OVERHEAD_BYTES
+}
+
+export async function enqueueNativeNotificationMessages(
+  queue: NotificationQueueBinding,
+  messages: NativeNotificationQueueMessage[],
+): Promise<void> {
+  if (!messages.length)
+    return
+  if (typeof queue.sendBatch === 'function') {
+    const sendBatch = queue.sendBatch.bind(queue)
+    const batches: Array<Array<{ body: NativeNotificationQueueMessage }>> = []
+    let currentBatch: Array<{ body: NativeNotificationQueueMessage }> = []
+    let currentBytes = 0
+
+    for (const body of messages) {
+      const itemBytes = estimateQueueBatchItemBytes(body)
+      if (
+        currentBatch.length > 0
+        && (currentBatch.length >= CF_QUEUE_SEND_BATCH_MAX || currentBytes + itemBytes > CF_QUEUE_SEND_BATCH_MAX_BYTES)
+      ) {
+        batches.push(currentBatch)
+        currentBatch = []
+        currentBytes = 0
+      }
+      currentBatch.push({ body })
+      currentBytes += itemBytes
+      if (currentBatch.length >= CF_QUEUE_SEND_BATCH_MAX || currentBytes >= CF_QUEUE_SEND_BATCH_MAX_BYTES) {
+        batches.push(currentBatch)
+        currentBatch = []
+        currentBytes = 0
+      }
+    }
+    if (currentBatch.length > 0)
+      batches.push(currentBatch)
+
+    await Promise.all(batches.map(batch => sendBatch(batch)))
+    return
+  }
+  if (typeof queue.send !== 'function')
+    throw new Error('Notification queue is not configured')
+  const send = queue.send.bind(queue)
+  await Promise.all(messages.map(message => send(message)))
+}
+
 export async function enqueueNativeNotification(c: Context<MiddlewareKeyVariables>, message: NativeNotificationQueueMessage) {
-  const queue = c.env.NOTIFICATION_QUEUE as { send?: (body: NativeNotificationQueueMessage) => Promise<void> } | undefined
-  if (!queue?.send)
+  const queue = c.env.NOTIFICATION_QUEUE as NotificationQueueBinding | undefined
+  if (!queue || (typeof queue.send !== 'function' && typeof queue.sendBatch !== 'function'))
     return false
-  await queue.send(message)
+  if (typeof queue.send === 'function')
+    await queue.send(message)
+  else
+    await queue.sendBatch!([{ body: message }])
   return true
 }
 
 export async function enqueueNativeNotificationFanout(c: Context<MiddlewareKeyVariables>, message: NativeNotificationQueueMessage, buckets: string[]) {
-  const queue = c.env.NOTIFICATION_QUEUE as { send?: (body: NativeNotificationQueueMessage) => Promise<void> } | undefined
-  if (!queue?.send)
+  const queue = c.env.NOTIFICATION_QUEUE as NotificationQueueBinding | undefined
+  if (!queue || (typeof queue.send !== 'function' && typeof queue.sendBatch !== 'function'))
     return false
-  const send = queue.send.bind(queue)
 
   if (message.limit) {
-    await send({
+    const singleMessage: NativeNotificationQueueMessage = {
       ...message,
       buckets,
       devices: undefined,
-    })
+    }
+    if (typeof queue.send === 'function')
+      await queue.send(singleMessage)
+    else
+      await queue.sendBatch!([{ body: singleMessage }])
     return true
   }
 
-  await Promise.all(buckets.map(bucket => send({
+  const messages = buckets.map(bucket => ({
     ...message,
     buckets: [bucket],
     devices: undefined,
-  })))
+  }))
+  await enqueueNativeNotificationMessages(queue, messages)
   return true
 }

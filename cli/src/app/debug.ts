@@ -144,64 +144,79 @@ export async function getStats(apikey: string, query: QueryStats, after: string 
 type Level = 'info' | 'warn' | 'error'
 interface LogSpec { summary: (ctx: { data: LogData, baseAppUrl: string, baseUrl: string }) => string, level: Level, trackingEvent?: string, stop?: boolean }
 
+const ACTION_SPECS: Record<string, LogSpec> = {
+  get: { summary: () => 'Update request by device. Waiting for download…', level: 'info', trackingEvent: 'done' },
+  delete: { summary: () => 'Bundle deleted on device', level: 'info' },
+  set: { summary: () => 'Bundle set on device ❤️', level: 'info', trackingEvent: 'set', stop: true },
+  NoChannelOrOverride: { summary: () => 'No default channel/override; create it in channel settings', level: 'error' },
+  needPlanUpgrade: { summary: ({ baseUrl }) => `Out of quota. Upgrade plan: ${baseUrl}/settings/organization/plans`, level: 'error' },
+  missingBundle: { summary: () => 'Requested bundle not found on server', level: 'error' },
+  noNew: { summary: () => 'Device already has latest available version', level: 'info' },
+  disablePlatformIos: { summary: () => 'iOS platform disabled in channel', level: 'error' },
+  disablePlatformAndroid: { summary: () => 'Android platform disabled in channel', level: 'error' },
+  disableAutoUpdate: { summary: () => 'Automatic updates disabled in channel', level: 'error' },
+  disableAutoUpdateToMajor: { summary: () => 'Auto-update to major versions disabled', level: 'error' },
+  disableAutoUpdateToMinor: { summary: () => 'Auto-update to minor versions disabled', level: 'error' },
+  disableAutoUpdateToPatch: { summary: () => 'Auto-update to patch versions disabled', level: 'error' },
+  disableAutoUpdateUnderNative: { summary: () => 'Channel update version is lower than device native', level: 'error' },
+  disableDevBuild: { summary: () => 'Dev build updates disabled in channel', level: 'error' },
+  disableProdBuild: { summary: () => 'Prod build updates disabled in channel', level: 'error' },
+  disableEmulator: { summary: () => 'Emulator updates disabled in channel', level: 'error' },
+  disableDevice: { summary: () => 'Physical device updates disabled in channel', level: 'error' },
+  cannotGetBundle: { summary: () => 'Cannot retrieve bundle from channel', level: 'error' },
+  cannotUpdateViaPrivateChannel: { summary: () => 'No access to private channel', level: 'error' },
+  channelMisconfigured: { summary: () => 'Channel configuration invalid or incomplete', level: 'error' },
+  disableAutoUpdateMetadata: { summary: () => 'Auto-update on metadata disabled', level: 'error' },
+  set_fail: { summary: () => 'Bundle set failed. Possibly corrupted', level: 'error' },
+  reset: { summary: () => 'Device reset to builtin bundle', level: 'warn' },
+  update_fail: { summary: () => 'Installed bundle failed to call notifyAppReady', level: 'error' },
+  checksum_fail: { summary: () => 'Downloaded bundle checksum validation failed', level: 'error' },
+  windows_path_fail: { summary: () => 'Bundle contains illegal Windows-style paths', level: 'error' },
+  canonical_path_fail: { summary: () => 'Bundle contains non-canonical paths', level: 'error' },
+  directory_path_fail: { summary: () => 'Bundle ZIP contains invalid directory paths', level: 'error' },
+  unzip_fail: { summary: () => 'Failed to unzip bundle on device', level: 'error' },
+  low_mem_fail: { summary: () => 'Download failed due to low device memory', level: 'error' },
+  app_moved_to_background: { summary: () => 'App moved to background', level: 'info' },
+  app_moved_to_foreground: { summary: () => 'App moved to foreground', level: 'info' },
+  decrypt_fail: { summary: () => 'Failed to decrypt downloaded bundle', level: 'error' },
+  getChannel: { summary: () => 'Queried current channel on device', level: 'info' },
+  setChannel: { summary: () => 'Channel set on device', level: 'info' },
+  InvalidIp: { summary: () => 'Device appears in Google datacenter; blocking recent updates (<4h)', level: 'warn' },
+  uninstall: { summary: () => 'App uninstalled or Capgo data cleared on device', level: 'warn' },
+}
+
+const DOWNLOAD_COMPLETE_SPEC: LogSpec = { summary: () => 'Download complete; relaunch app to apply', level: 'info', trackingEvent: 'downloaded' }
+const DOWNLOAD_FAIL_SPEC: LogSpec = { summary: () => 'Download failed on device', level: 'error' }
+
 function summarizeAction(data: LogData): LogSpec | null {
-  const map: Record<string, LogSpec> = {
-    get: { summary: () => 'Update request by device. Waiting for download…', level: 'info', trackingEvent: 'done' },
-    delete: { summary: () => 'Bundle deleted on device', level: 'info' },
-    set: { summary: () => 'Bundle set on device ❤️', level: 'info', trackingEvent: 'set', stop: true },
-    NoChannelOrOverride: { summary: () => 'No default channel/override; create it in channel settings', level: 'error' },
-    needPlanUpgrade: { summary: ({ baseUrl }) => `Out of quota. Upgrade plan: ${baseUrl}/settings/organization/plans`, level: 'error' },
-    missingBundle: { summary: () => 'Requested bundle not found on server', level: 'error' },
-    noNew: { summary: () => 'Device already has latest available version', level: 'info' },
-    disablePlatformIos: { summary: () => 'iOS platform disabled in channel', level: 'error' },
-    disablePlatformAndroid: { summary: () => 'Android platform disabled in channel', level: 'error' },
-    disableAutoUpdate: { summary: () => 'Automatic updates disabled in channel', level: 'error' },
-    disableAutoUpdateToMajor: { summary: () => 'Auto-update to major versions disabled', level: 'error' },
-    disableAutoUpdateToMinor: { summary: () => 'Auto-update to minor versions disabled', level: 'error' },
-    disableAutoUpdateToPatch: { summary: () => 'Auto-update to patch versions disabled', level: 'error' },
-    disableAutoUpdateUnderNative: { summary: () => 'Channel update version is lower than device native', level: 'error' },
-    disableDevBuild: { summary: () => 'Dev build updates disabled in channel', level: 'error' },
-    disableProdBuild: { summary: () => 'Prod build updates disabled in channel', level: 'error' },
-    disableEmulator: { summary: () => 'Emulator updates disabled in channel', level: 'error' },
-    disableDevice: { summary: () => 'Physical device updates disabled in channel', level: 'error' },
-    cannotGetBundle: { summary: () => 'Cannot retrieve bundle from channel', level: 'error' },
-    cannotUpdateViaPrivateChannel: { summary: () => 'No access to private channel', level: 'error' },
-    channelMisconfigured: { summary: () => 'Channel configuration invalid or incomplete', level: 'error' },
-    disableAutoUpdateMetadata: { summary: () => 'Auto-update on metadata disabled', level: 'error' },
-    set_fail: { summary: () => 'Bundle set failed. Possibly corrupted', level: 'error' },
-    reset: { summary: () => 'Device reset to builtin bundle', level: 'warn' },
-    update_fail: { summary: () => 'Installed bundle failed to call notifyAppReady', level: 'error' },
-    checksum_fail: { summary: () => 'Downloaded bundle checksum validation failed', level: 'error' },
-    windows_path_fail: { summary: () => 'Bundle contains illegal Windows-style paths', level: 'error' },
-    canonical_path_fail: { summary: () => 'Bundle contains non-canonical paths', level: 'error' },
-    directory_path_fail: { summary: () => 'Bundle ZIP contains invalid directory paths', level: 'error' },
-    unzip_fail: { summary: () => 'Failed to unzip bundle on device', level: 'error' },
-    low_mem_fail: { summary: () => 'Download failed due to low device memory', level: 'error' },
-    app_moved_to_background: { summary: () => 'App moved to background', level: 'info' },
-    app_moved_to_foreground: { summary: () => 'App moved to foreground', level: 'info' },
-    decrypt_fail: { summary: () => 'Failed to decrypt downloaded bundle', level: 'error' },
-    getChannel: { summary: () => 'Queried current channel on device', level: 'info' },
-    setChannel: { summary: () => 'Channel set on device', level: 'info' },
-    InvalidIp: { summary: () => 'Device appears in Google datacenter; blocking recent updates (<4h)', level: 'warn' },
-    uninstall: { summary: () => 'App uninstalled or Capgo data cleared on device', level: 'warn' },
-  }
   if (data.action.startsWith('download_')) {
     const part = data.action.split('_')[1]
     if (part === 'complete')
-      return { summary: () => 'Download complete; relaunch app to apply', level: 'info', trackingEvent: 'downloaded' }
+      return DOWNLOAD_COMPLETE_SPEC
     if (part === 'fail')
-      return { summary: () => 'Download failed on device', level: 'error' }
+      return DOWNLOAD_FAIL_SPEC
     return { summary: () => `Downloading ${part}%`, level: 'info' }
   }
-  return map[data.action] || null
+  return ACTION_SPECS[data.action] || null
 }
 
-async function toTableRow(data: LogData, channel: string, orgId: string, apikey: string, baseAppUrl: string, baseUrl: string): Promise<{ row?: string[], stop?: boolean }> {
+function toTableRow(
+  data: LogData,
+  channel: string,
+  orgId: string,
+  apikey: string,
+  baseAppUrl: string,
+  baseUrl: string,
+  firedEvents?: Set<string>,
+  emitCliEvent: typeof sendCliEvent = sendCliEvent,
+): { row?: string[], stop?: boolean } {
   const spec = summarizeAction(data)
   if (!spec)
     return {}
-  if (spec.trackingEvent)
-    await sendCliEvent(channel, orgId, apikey, spec.trackingEvent)
+  if (spec.trackingEvent && (!firedEvents || !firedEvents.has(spec.trackingEvent))) {
+    firedEvents?.add(spec.trackingEvent)
+    void emitCliEvent(channel, orgId, apikey, spec.trackingEvent).catch(() => {})
+  }
   const time = formatTimeOnly(data.created_at)
   const key = data.action
   const versionId = data.version_id ? `(version #${data.version_id})` : ''
@@ -222,6 +237,8 @@ export interface WaitLogOptions {
   }
   logInfo?: (message: string) => void
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  fetchStats?: typeof getStats
+  trackEvent?: typeof sendCliEvent
 }
 
 function listenForWaitLogContinue(signal: AbortSignal): Promise<void> {
@@ -260,7 +277,9 @@ function listenForWaitLogContinue(signal: AbortSignal): Promise<void> {
 export async function waitLog(channel: string, apikey: string, appId: string, orgId: string, options: WaitLogOptions = {}): Promise<{ skipped: boolean }> {
   const config = await getLocalConfig()
   const baseAppUrl = `${config.hostWeb}/app/${appId}`
-  await sendCliEvent(channel, orgId, apikey, 'Use waitlog', appId)
+  const fetchStats = options.fetchStats ?? getStats
+  const trackEvent = options.trackEvent ?? sendCliEvent
+  await trackEvent(channel, orgId, apikey, 'Use waitlog', appId)
   const query = buildWaitLogQuery(appId, options.deviceId, options.now, options.lookbackMs)
   let after: string | null = null
   // Track displayed log items to avoid duplicates across rounds
@@ -287,7 +306,7 @@ export async function waitLog(channel: string, apikey: string, appId: string, or
       if (abort.signal.aborted)
         return 'aborted'
 
-      const data = await getStats(apikey, query, after, abort.signal)
+      const data = await fetchStats(apikey, query, after, abort.signal)
       if (abort.signal.aborted)
         return 'aborted'
       if (data.length === 0)
@@ -313,8 +332,9 @@ export async function waitLog(channel: string, apikey: string, appId: string, or
       t.theme = Table.roundTheme
       t.rows = []
       let shouldStop = false
+      const firedEvents = new Set<string>()
       for (const d of fresh) {
-        const { row, stop } = await toTableRow(d, channel, orgId, apikey, baseAppUrl, config.hostWeb)
+        const { row, stop } = toTableRow(d, channel, orgId, apikey, baseAppUrl, config.hostWeb, firedEvents, trackEvent)
         if (row)
           t.rows.push(row)
         if (stop)

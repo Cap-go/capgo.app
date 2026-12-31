@@ -7,7 +7,7 @@ import { getClaimsFromJWT } from './hono_jwt.ts'
 import { cloudlog } from './logging.ts'
 import { getInternalVerifiedApikey } from './internal_dispatch_auth.ts'
 import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
-import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
+import { isApiKeyExpired, throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
 import {
@@ -83,7 +83,7 @@ async function checkKeyPg(
       return { kind: 'not_found' }
     }
 
-    if (apiKey.expires_at && new Date(apiKey.expires_at) < new Date()) {
+    if (isApiKeyExpired(apiKey.expires_at)) {
       cloudlog({ requestId: _c.get('requestId'), message: 'Apikey expired (pg)', keyStringPrefix: keyString?.substring(0, 8) })
       return { kind: 'not_found' }
     }
@@ -97,8 +97,8 @@ async function checkKeyPg(
 }
 
 /**
- * Check API key by ID using Postgres instead of Supabase SDK
- * Expiration is checked directly in SQL query - no JS check needed
+ * Check API key by ID using Postgres instead of Supabase SDK.
+ * Expiration is checked in TS (no now() in SQL) so Hyperdrive caches the query.
  */
 async function checkKeyByIdPg(
   _c: Context,
@@ -112,7 +112,7 @@ async function checkKeyByIdPg(
       expectedUserId: expectedUserId || null,
     })
 
-    if (!result) {
+    if (!result || isApiKeyExpired(result.expires_at)) {
       return { kind: 'not_found' }
     }
 

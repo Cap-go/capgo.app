@@ -75,7 +75,7 @@ vi.mock('~/services/channelRollback', () => ({
 }))
 
 vi.mock('~/stores/organization', () => ({
-  getRbacRoleI18nKey: () => null,
+  getRbacRoleI18nKey: (role: string) => role === 'app_admin' ? 'role-app-admin' : undefined,
   useOrganizationStore: () => ({
     currentOrganization: { gid: 'org-1' },
     getMembers: mocks.getMembers,
@@ -108,7 +108,10 @@ function mountWithI18n(component: any, props: Record<string, unknown> = {}, stub
   const i18n = createI18n({
     legacy: false,
     locale: 'en',
-    messages: { en: messages },
+    messages: {
+      en: messages,
+      fr: { ...messages, 'role-app-admin': 'Zulu', group: 'Z', user: 'A' },
+    },
   })
   const app = createApp(component, props)
   app.use(createPinia())
@@ -117,7 +120,7 @@ function mountWithI18n(component: any, props: Record<string, unknown> = {}, stub
     app.component(name, stub)
   const vm = app.mount(host)
   mountedApps.push({ app, host })
-  return { app, host, vm }
+  return { app, host, vm, i18n }
 }
 
 async function flushPromises(ticks = 6) {
@@ -232,6 +235,53 @@ describe('DeploymentTable product rules', () => {
   })
 })
 
+describe('AuditLogTable record ID search', () => {
+  it('keeps unchanged cells idle while editing the record ID and debounces both search and clear', async () => {
+    const { default: AuditLogTable } = await import('../src/components/tables/AuditLogTable.vue')
+    const readDate = vi.fn(() => '2026-12-07T00:00:00Z')
+    const row = { id: 1, get created_at() { return readDate() }, table_name: 'apps', operation: 'UPDATE', actor_type: 'system' }
+    const range = vi.fn(async () => ({ data: [row], count: 1, error: null }))
+    const ilike = vi.fn().mockReturnThis()
+    const query = { select: () => query, eq: () => query, order: () => query, ilike, range }
+    mocks.from.mockReturnValue(query)
+
+    vi.useFakeTimers()
+    try {
+      const { host } = mountWithI18n(AuditLogTable, { orgId: 'org-1' })
+      await flushPromises()
+      const input = host.querySelector<HTMLInputElement>(`input[placeholder="${messages['search-by-record-id']}"]`)!
+      async function edit(value: string) {
+        input.value = value
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await nextTick()
+      }
+
+      expect(readDate).toHaveBeenCalled()
+      readDate.mockClear()
+      await edit('rec')
+      await vi.advanceTimersByTimeAsync(250)
+      await edit('rec-1')
+      await vi.advanceTimersByTimeAsync(499)
+      expect(readDate).not.toHaveBeenCalled()
+      expect(range).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(ilike).toHaveBeenCalledWith('record_id', '%rec-1%')
+      expect(range).toHaveBeenCalledTimes(2)
+      expect(readDate).toHaveBeenCalled()
+      await edit('')
+      await vi.advanceTimersByTimeAsync(499)
+      expect(range).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(range).toHaveBeenCalledTimes(3)
+      expect(ilike).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('AuditLogTable product rules', () => {
   async function mountAuditLog(size: number) {
     const rows = Array.from({ length: size }, (_, i) => ({
@@ -274,7 +324,7 @@ describe('AuditLogTable product rules', () => {
         older()!.click()
         await flushPromises()
       }
-      expect(query.select).toHaveBeenLastCalledWith('*')
+      expect(query.select).toHaveBeenLastCalledWith('id, created_at, table_name, record_id, operation, user_id, org_id, changed_fields, actor_type, actor_user_id, actor_user_email, actor_apikey_id, actor_apikey_name')
       expect(query.range).toHaveBeenLastCalledWith(offset, offset + 20)
       expect(visibleFields()).toEqual(rows.slice(0, offset + 20).map(row => row.changed_fields[0]))
       expect(Boolean(older())).toBe(size > offset + 20)
@@ -704,6 +754,65 @@ describe('TableLog URL sort hydration & fastBackward guard', () => {
 })
 
 describe('AccessTable sorting & error handling', () => {
+  it('restores a filtered page, sorts all bindings and clamps after a refresh', async () => {
+    const { default: AccessTable } = await import('../src/components/tables/AccessTable.vue')
+    const { default: DataTable } = await import('../src/components/DataTable.vue')
+    const appId = ref('first')
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+      id: index,
+      principal_name: `Member ${String(index).padStart(3, '0')}`,
+      role_name: 'app_admin',
+      granted_at: '2026-12-06T00:00:00Z',
+    }))
+    mocks.checkPermissions.mockResolvedValue(false)
+    mocks.from.mockImplementation(() => {
+      const query = {
+        select: () => query,
+        in: () => query,
+        eq: () => query,
+        single: async () => ({ data: { id: appId.value, app_id: appId.value, owner_org: 'org' } }),
+        order: async () => ({ data: [] }),
+      }
+      return query
+    })
+    mocks.rpc.mockImplementation(async () => ({ data: [{ principal_name: 'Other', role_name: 'app_reader' }, ...rows] }))
+    mocks.invokeCapgoApi.mockResolvedValue({ data: [] })
+    window.history.replaceState({}, '', '/?search=Member&page=3&sort_principal_name=desc')
+    const wrapper = defineComponent(() => () => h(AccessTable, { appId: appId.value }))
+    vi.useFakeTimers()
+    try {
+      const { host } = mountWithI18n(wrapper, {}, { DataTable })
+      const range = () => host.querySelector('nav > span')?.textContent?.replaceAll(/\s/g, '')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(range()).toContain('101–101of101')
+      expect(host.querySelector('tbody')?.textContent).toContain('Member 000')
+      rows.pop()
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${messages.reload}"]`)!.click()
+      await flushPromises()
+      expect(range()).toContain('51–100of100')
+      expect(host.querySelectorAll('tbody tr')).toHaveLength(50)
+
+      appId.value = 'second'
+      await flushPromises()
+      expect(range()).toContain('1–50of100')
+      host.querySelectorAll<HTMLButtonElement>('nav button')[2].click()
+      await nextTick()
+      expect(range()).toContain('51–100of100')
+      const input = host.querySelector('input')!
+      input.value = 'Member 099'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(range()).toContain('1–1of1')
+      expect(host.querySelector('tbody')?.textContent).toContain('Member 099')
+      expect(mocks.rpc).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps editor lookups behind permission checks and drops stale access rows', async () => {
     const { default: AccessTable } = await import('../src/components/tables/AccessTable.vue')
     const appId = ref('first')
@@ -743,6 +852,74 @@ describe('AccessTable sorting & error handling', () => {
     slow.resolve({ data: [{ principal_name: 'Stale' }] })
     await flushPromises()
     expect(host.textContent).toBe('Current')
+  })
+
+  it('sorts translated labels once per distinct value and reacts to locale and row edits', async () => {
+    const { default: AccessTable } = await import('../src/components/tables/AccessTable.vue')
+    const query = {
+      select: () => query,
+      in: () => query,
+      eq: () => query,
+      single: async () => ({ data: { id: 1, app_id: 'test', owner_org: 'org' } }),
+      order: async () => ({ data: [] }),
+    }
+    mocks.from.mockReturnValue(query)
+    mocks.checkPermissions.mockResolvedValue(false)
+    mocks.rpc.mockResolvedValue({ data: [
+      { id: 1, principal_type: 'user', role_name: 'app_admin', granted_at: '2026-01-01' },
+      { id: 2, principal_type: 'group', role_name: 'app_admin', granted_at: null },
+    ] })
+    mocks.invokeCapgoApi.mockResolvedValue({ data: [
+      { id: 3, principal_type: 'group', role_name: 'custom_role', channel_id: 'beta', granted_at: 'invalid' },
+      { id: 4, principal_type: 'user', role_name: 'custom_role', channel_id: null, granted_at: '2025-01-01' },
+    ] })
+    let rows: any[] = []
+    let sort!: (key: string, direction?: 'asc' | 'desc') => Promise<void>
+    const DataTable = defineComponent({
+      props: ['columns', 'elementList'],
+      emits: ['update:columns'],
+      setup(props, { emit }) {
+        sort = async (key, direction = 'asc') => {
+          emit('update:columns', props.columns.map((col: any) => ({ ...col, sortable: col.key === key ? direction : true })))
+          await nextTick()
+        }
+        return () => {
+          rows = props.elementList
+          return h('div')
+        }
+      },
+    })
+    const { i18n } = mountWithI18n(AccessTable, { appId: 'test' }, { DataTable })
+    await flushPromises()
+    const ids = () => rows.map(row => row.id)
+    const translated: string[] = []
+    i18n.global.setPostTranslationHandler((text, key) => {
+      translated.push(key)
+      return text
+    })
+    await sort('role_name')
+    expect(ids()).toEqual([1, 2, 3, 4])
+    expect(translated.filter(key => key === 'role-app-admin')).toHaveLength(1)
+
+    i18n.global.locale.value = 'fr'
+    await nextTick()
+    expect(ids()).toEqual([3, 4, 1, 2])
+    rows[3].role_name = 'another_role'
+    await nextTick()
+    expect(ids()).toEqual([2, 3, 4, 1])
+    translated.length = 0
+    await sort('principal_type')
+    expect(ids()).toEqual([1, 4, 2, 3])
+    expect(translated.filter(key => key === 'user' || key === 'group').sort()).toEqual(['group', 'user'])
+    translated.length = 0
+    await sort('scope_type', 'desc')
+    expect(translated.filter(key => key === 'app' || key === 'channel').sort()).toEqual(['app', 'channel'])
+    expect(ids()).toEqual([3, 4, 1, 2])
+    rows[1].channel_name = 'Zulu'
+    await nextTick()
+    expect(ids()).toEqual([4, 3, 1, 2])
+    await sort('granted_at')
+    expect(ids()).toEqual([2, 3, 4, 1])
   })
 
   it('sorts rows by the active sortable column and reports load failures via toast', async () => {

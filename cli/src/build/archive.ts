@@ -570,16 +570,20 @@ function findIsolatedLinkerPackageDir(
   storeDir: string,
   storeLabel: string,
   packagePath: string,
+  storeListings: Map<string, string[]>,
 ): string | undefined {
-  if (!existsSync(storeDir))
-    return undefined
+  let names = storeListings.get(storeDir)
+  if (!names) {
+    if (!existsSync(storeDir))
+      return undefined
+    names = readdirSync(storeDir, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+    storeListings.set(storeDir, names)
+  }
 
-  const encodedPackageName = packagePath.replace('/', '+')
-  const storeEntries = readdirSync(storeDir, { withFileTypes: true })
-    .filter(entry => entry.isDirectory())
-    .map(entry => entry.name)
-    .filter(name => name.startsWith(`${encodedPackageName}@`))
-    .sort()
+  const prefix = `${packagePath.replace('/', '+')}@`
+  const storeEntries = names.filter(name => name.startsWith(prefix))
 
   if (storeEntries.length > 1) {
     throw new Error(`Multiple ${storeLabel} store entries found for ${packagePath} in ${storeDir}; provide the app-specific node_modules path so the native build archive can use the exact resolved package.`)
@@ -597,16 +601,16 @@ function findIsolatedLinkerPackageDir(
   return undefined
 }
 
-function findPackageInNodeModules(nodeModulesPath: string, packagePath: string): string | undefined {
+function findPackageInNodeModules(nodeModulesPath: string, packagePath: string, storeListings: Map<string, string[]>): string | undefined {
   const directPackageDir = resolvePackageDirUnderNodeModules(nodeModulesPath, packagePath)
   if (directPackageDir)
     return directPackageDir
 
-  const pnpmDir = findIsolatedLinkerPackageDir(join(nodeModulesPath, '.pnpm'), 'pnpm', packagePath)
+  const pnpmDir = findIsolatedLinkerPackageDir(join(nodeModulesPath, '.pnpm'), 'pnpm', packagePath, storeListings)
   if (pnpmDir)
     return pnpmDir
 
-  return findIsolatedLinkerPackageDir(join(nodeModulesPath, '.bun'), 'bun', packagePath)
+  return findIsolatedLinkerPackageDir(join(nodeModulesPath, '.bun'), 'bun', packagePath, storeListings)
 }
 
 function addNativePackagesFromNodeModules(
@@ -623,13 +627,16 @@ function addNativePackagesFromNodeModules(
   if (missingPaths.length > 0)
     throw new Error(`Missing node_modules folder at ${missingPaths.join(', ')}`)
 
+  // Share only directory names within this archive. Installs may change between calls.
+  const storeListings = new Map<string, string[]>()
+
   // Resolve each native package from the first root that has it (explicit --node-modules first,
   // then nearest ancestor). Later roots are skipped so another version never merges into the archive.
   for (const packagePath of getNativePackagePaths(platform, nativeDeps)) {
     if (!isSafeNodeModulesPackagePath(packagePath))
       continue
     for (const nodeModulesPath of nodeModulesPaths) {
-      const packageDir = findPackageInNodeModules(nodeModulesPath, packagePath)
+      const packageDir = findPackageInNodeModules(nodeModulesPath, packagePath, storeListings)
       if (!packageDir)
         continue
 

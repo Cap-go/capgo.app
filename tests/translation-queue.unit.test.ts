@@ -4,6 +4,7 @@ import sourceMessageContexts from '../messages/en.context.json'
 import sourceMessages from '../messages/en.json'
 
 function stubWorkerCache(matchedResponse: Response | null = null) {
+  __translationWorkerTestUtils__.clearInIsolateReadyTranslationCache()
   const cache = {
     match: vi.fn(async () => matchedResponse),
     put: vi.fn(async () => undefined),
@@ -634,5 +635,308 @@ describe('translation queue helpers', () => {
     expect(hash).toBe(await __translationWorkerTestUtils__.translationMemoryHash('Save', 'button'))
     expect(hash).not.toBe(await __translationWorkerTestUtils__.translationMemoryHash('Save', 'page title'))
     expect(hash).not.toBe(await __translationWorkerTestUtils__.translationMemoryHash('Save changes', 'button'))
+  })
+
+  it.concurrent('builds Cache API keys on canonical plugin.eu.capgo.app and never .capgo.local', () => {
+    const req = __translationWorkerTestUtils__.buildTranslationCacheRequest('abc123', 'fr')
+    const url = new URL(req.url)
+
+    expect(url.origin).toBe('https://plugin.eu.capgo.app')
+    expect(url.hostname).toBe('plugin.eu.capgo.app')
+    expect(url.hostname).not.toContain('.capgo.local')
+    expect(url.pathname).toBe('/translation/messages-cache')
+    expect(url.searchParams.get('checksum')).toBe('abc123')
+    expect(url.searchParams.get('lang')).toBe('fr')
+  })
+
+  it.concurrent('maintains exact output parity for escapeVueI18nAtSigns including fast-path and edge cases', () => {
+    const referenceEscape = (message: string) => {
+      const escapedAtSign = '{\'@\'}'
+      let output = ''
+      for (let index = 0; index < message.length;) {
+        if (message.startsWith(escapedAtSign, index)) {
+          output += escapedAtSign
+          index += escapedAtSign.length
+        }
+        else if (message[index] === '@') {
+          output += escapedAtSign
+          index += 1
+        }
+        else {
+          output += message[index]
+          index += 1
+        }
+      }
+      return output
+    }
+
+    const edgeCases = [
+      '',
+      'Plain text without at sign',
+      '@',
+      '@@',
+      '{\'@\'}',
+      '{\'@\'}@{\'@\'}',
+      '@leading and trailing@',
+      'contact support@capgo.app or {\'@\'}handle',
+      '{@}',
+      '{\'@\'',
+    ]
+    for (const sample of edgeCases)
+      expect(__translationWorkerTestUtils__.escapeVueI18nAtSigns(sample)).toBe(referenceEscape(sample))
+
+    for (const [key, value] of Object.entries(sourceMessages as Record<string, unknown>)) {
+      if (key === '$schema' || typeof value !== 'string')
+        continue
+      expect(__translationWorkerTestUtils__.escapeVueI18nAtSigns(value)).toBe(referenceEscape(value))
+    }
+  })
+
+  it('streams escaped Cache API hits directly without re-parsing and warms the in-isolate cache', async () => {
+    const checksum = await __translationWorkerTestUtils__.currentSourceChecksum({})
+    const rawPayload = JSON.stringify({
+      checksum,
+      messages: { 'account': 'Compte', 'discord-username-help': 'Sans le signe {\'@\'}.' },
+      model: 'model',
+      status: 'ready',
+    })
+    const cachedResponse = new Response(rawPayload, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        [__translationWorkerTestUtils__.TRANSLATION_ESCAPED_HEADER]: '1',
+      },
+    })
+    const cache = stubWorkerCache(cachedResponse)
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    const waitUntilPromises: Promise<unknown>[] = []
+    const ctx = { waitUntil: vi.fn((promise: Promise<unknown>) => waitUntilPromises.push(promise)) } as any
+
+    try {
+      const response = await translationWorker.fetch(new Request('https://api.capgo.app/translation/messages', {
+        body: JSON.stringify({ targetLanguage: 'fr' }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      }), {} as any, ctx)
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(rawPayload)
+      // Cached response body must not be re-parsed on pass-through hit.
+      expect(parseSpy).not.toHaveBeenCalledWith(rawPayload)
+      // Cache API lookup must use the canonical plugin.eu.capgo.app host.
+      const matchedReq = (cache.match.mock.calls[0] as unknown as [Request])[0]
+      expect(new URL(matchedReq.url).origin).toBe('https://plugin.eu.capgo.app')
+
+      await Promise.all(waitUntilPromises)
+
+      // Second request in the same isolate hits the in-isolate LRU cache without calling caches.default.match again.
+      const secondResponse = await translationWorker.fetch(new Request('https://api.capgo.app/translation/messages', {
+        body: JSON.stringify({ targetLanguage: 'fr' }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      }), {} as any, ctx)
+
+      expect(secondResponse.status).toBe(200)
+      expect(await secondResponse.text()).toBe(rawPayload)
+      expect(cache.match).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      parseSpy.mockRestore()
+    }
+  })
+
+  it('bounds the in-isolate ready cache to 16 LRU entries and invalidates on checksum change', async () => {
+    __translationWorkerTestUtils__.clearInIsolateReadyTranslationCache()
+    const maxEntries = __translationWorkerTestUtils__.MAX_IN_ISOLATE_READY_CACHE_ENTRIES
+    expect(maxEntries).toBe(16)
+
+    for (let index = 0; index < maxEntries; index += 1)
+      __translationWorkerTestUtils__.setInIsolateReadyTranslationJson(`checksum-${index}`, 'fr', `{"i":${index}}`)
+
+    // Touch checksum-0 so checksum-1 becomes the least recently used entry.
+    expect(__translationWorkerTestUtils__.getInIsolateReadyTranslationJson('checksum-0', 'fr')).toBe('{"i":0}')
+
+    // Inserting a 17th entry evicts checksum-1 (LRU), preserving checksum-0.
+    __translationWorkerTestUtils__.setInIsolateReadyTranslationJson('checksum-16', 'fr', '{"i":16}')
+    expect(__translationWorkerTestUtils__.getInIsolateReadyTranslationJson('checksum-1', 'fr')).toBeNull()
+    expect(__translationWorkerTestUtils__.getInIsolateReadyTranslationJson('checksum-0', 'fr')).toBe('{"i":0}')
+    expect(__translationWorkerTestUtils__.getInIsolateReadyTranslationJson('checksum-16', 'fr')).toBe('{"i":16}')
+
+    // Checksum change automatically misses the old in-isolate entry.
+    const cache = stubWorkerCache()
+    const checksumDefault = await __translationWorkerTestUtils__.currentSourceChecksum({})
+    const checksumCustom = await __translationWorkerTestUtils__.currentSourceChecksum({ TRANSLATION_MODEL: '@cf/custom/model' })
+    expect(checksumCustom).not.toBe(checksumDefault)
+
+    __translationWorkerTestUtils__.setInIsolateReadyTranslationJson(checksumDefault, 'fr', JSON.stringify({
+      checksum: checksumDefault,
+      messages: { account: 'Compte' },
+      model: 'default-model',
+      status: 'ready',
+    }))
+
+    // Default model hits in-isolate cache without touching Cache API or D1.
+    const warmHit = await translationWorker.fetch(new Request('https://api.capgo.app/translation/messages', {
+      body: JSON.stringify({ targetLanguage: 'fr' }),
+      headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+    }), {} as any)
+    expect(warmHit.status).toBe(200)
+    expect((await warmHit.json() as { checksum: string }).checksum).toBe(checksumDefault)
+    expect(cache.match).not.toHaveBeenCalled()
+
+    // Different model checksum misses in-isolate cache and falls through to Cache API + D1.
+    const db = createTranslationStoreMock(null)
+    const queue = { send: vi.fn() }
+    const changedModelResponse = await translationWorker.fetch(new Request('https://api.capgo.app/translation/messages', {
+      body: JSON.stringify({ targetLanguage: 'fr' }),
+      headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+    }), {
+      DB_TRANSLATIONS: db,
+      TRANSLATION_MESSAGES_QUEUE: queue,
+      TRANSLATION_MODEL: '@cf/custom/model',
+    } as any)
+    expect(changedModelResponse.status).toBe(202)
+    expect(cache.match).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels cached response bodies cleanly in queue batch boolean checks without parsing JSON', async () => {
+    const checksum = await __translationWorkerTestUtils__.currentSourceChecksum({ TRANSLATION_REVIEW_MODEL: 'none' })
+    const cancelSpy = vi.fn(async () => undefined)
+    const jsonSpy = vi.fn(async () => {
+      throw new Error('queue boolean check must not parse cached JSON')
+    })
+    const cachedResponse = {
+      body: { cancel: cancelSpy },
+      headers: new Headers({ [__translationWorkerTestUtils__.TRANSLATION_ESCAPED_HEADER]: '1' }),
+      json: jsonSpy,
+      status: 200,
+    } as unknown as Response
+    const cache = stubWorkerCache(cachedResponse)
+    const ai = { run: vi.fn() }
+    const db = { prepare: vi.fn() }
+    const message = {
+      ack: vi.fn(),
+      attempts: 1,
+      body: {
+        batchIndex: 0,
+        checksum,
+        model: 'draft-model',
+        targetLanguage: 'fr',
+      },
+      retry: vi.fn(),
+    }
+
+    await translationWorker.queue({ messages: [message] } as any, {
+      AI: ai,
+      DB_TRANSLATIONS: db,
+      TRANSLATION_REVIEW_MODEL: 'none',
+    } as any, {} as any)
+
+    expect(message.ack).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(jsonSpy).not.toHaveBeenCalled()
+    expect(db.prepare).not.toHaveBeenCalled()
+    expect(ai.run).not.toHaveBeenCalled()
+    const matchedReq = (cache.match.mock.calls[0] as unknown as [Request])[0]
+    expect(new URL(matchedReq.url).origin).toBe('https://plugin.eu.capgo.app')
+  })
+
+  it('probes PK first and runs cache.put, touch, and expired cleanup via ctx.waitUntil', async () => {
+    const cache = stubWorkerCache()
+    __translationWorkerTestUtils__.resetTranslationCleanupStateForTest()
+    const checksum = await __translationWorkerTestUtils__.currentSourceChecksum({})
+    const staleReadyAt = Math.floor(Date.now() / 1000) - 600
+    const executedSql: string[] = []
+    let releaseCleanup!: () => void
+    const cleanupGate = new Promise<void>((resolve) => {
+      releaseCleanup = resolve
+    })
+    let releaseTouch!: () => void
+    const touchGate = new Promise<void>((resolve) => {
+      releaseTouch = resolve
+    })
+    let releaseCachePut!: () => void
+    const cachePutGate = new Promise<void>((resolve) => {
+      releaseCachePut = resolve
+    })
+
+    cache.put.mockImplementation(async () => {
+      await cachePutGate
+    })
+
+    const db = {
+      prepare: vi.fn((sql: string) => ({
+        bind: vi.fn(() => ({
+          first: vi.fn(async () => {
+            executedSql.push(sql)
+            if (sql.includes('AND checksum = ?')) {
+              return {
+                checksum,
+                messages: JSON.stringify({ 'account': 'Compte', 'discord-username-help': 'Sans @' }),
+                model: 'model',
+                next_batch_index: 1,
+                status: 'ready',
+                target_language: 'fr',
+                updated_at: staleReadyAt,
+              }
+            }
+            return null
+          }),
+          run: vi.fn(async () => {
+            executedSql.push(sql)
+            if (sql.includes('UPDATE translation_messages_cache'))
+              await touchGate
+            return { meta: { changes: 1 } }
+          }),
+        })),
+        run: vi.fn(async () => {
+          executedSql.push(sql)
+          if (sql.includes('DELETE FROM translation_messages_cache'))
+            await cleanupGate
+          return { meta: { changes: 1 } }
+        }),
+      })),
+    }
+
+    const waitUntilPromises: Promise<unknown>[] = []
+    const ctx = {
+      waitUntil: vi.fn((promise: Promise<unknown>) => {
+        waitUntilPromises.push(promise)
+      }),
+    } as any
+
+    // Response resolves immediately even while cleanup, touch, and cache.put are still pending!
+    const response = await translationWorker.fetch(new Request('https://api.capgo.app/translation/messages', {
+      body: JSON.stringify({ targetLanguage: 'fr' }),
+      headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+    }), {
+      DB_TRANSLATIONS: db,
+    } as any, ctx)
+
+    expect(response.status).toBe(200)
+    const payload = await response.json() as { checksum: string, messages: Record<string, string> }
+    expect(payload.checksum).toBe(checksum)
+    expect(payload.messages['discord-username-help']).toBe('Sans {\'@\'}')
+
+    // PK query hit directly — never fell back to ORDER BY updated_at DESC scan.
+    expect(executedSql.some(sql => sql.includes('AND checksum = ?'))).toBe(true)
+    expect(executedSql.some(sql => sql.includes('ORDER BY updated_at DESC'))).toBe(false)
+    // Cleanup, touch, and cache.put were all scheduled via ctx.waitUntil without blocking fetch.
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(3)
+
+    releaseCleanup()
+    releaseTouch()
+    releaseCachePut()
+    await Promise.all(waitUntilPromises)
+
+    expect(cache.put).toHaveBeenCalledTimes(1)
+    const [putRequest, putResponse] = cache.put.mock.calls[0] as unknown as [Request, Response]
+    expect(new URL(putRequest.url).origin).toBe('https://plugin.eu.capgo.app')
+    expect(putResponse.headers.get(__translationWorkerTestUtils__.TRANSLATION_ESCAPED_HEADER)).toBe('1')
+    expect(executedSql.some(sql => sql.includes('DELETE FROM translation_messages_cache'))).toBe(true)
+    expect(executedSql.some(sql => sql.includes('UPDATE translation_messages_cache'))).toBe(true)
   })
 })

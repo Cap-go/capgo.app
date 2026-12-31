@@ -9,6 +9,8 @@ import { listActiveOrgSimulatorSessions, recordSimulatorDeviceStop } from '../qu
 // A simulator stops on its own after SIMULATOR_IDLE_MINUTES without input (taps, typing,
 // installs, agent commands), and after SIMULATOR_MAX_MINUTES in any case.
 export const SIMULATOR_MAX_MINUTES = 40
+// The free session of a trial build is shorter.
+export const SIMULATOR_TRIAL_MAX_MINUTES = 15
 export const SIMULATOR_IDLE_MINUTES = 5
 
 export interface EmulatorSessionData {

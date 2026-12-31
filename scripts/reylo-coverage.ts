@@ -170,7 +170,7 @@ export async function coverageCases(queueNames: string[]) {
       'params.length + 1': '4',
       'params.length + 2': '5',
     }],
-    'public/queue_health.ts': [{ queueName: queueNames }],
+    'public/queue_health.ts': [{ queueName: queueNames, staleParamIndex: '2' }],
     'public/user/index.ts': [...UPDATABLE_COLUMNS.map(column => column + ' = $1'), "email_preferences = COALESCE(email_preferences, '{}'::jsonb) || $1::jsonb"]
       .map(value => ({ PROFILE_COLUMNS, "assignments.join(', ')": value, 'params.length': '2' })),
     'public/webhooks/deliveries.ts': [{ where: ['webhook_id = $1', 'webhook_id = $1 AND status = $2'], 'filterParams.length + 1': '3', 'filterParams.length + 2': '4' }],

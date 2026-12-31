@@ -706,7 +706,8 @@ export async function withPgTransaction<T>(pgPool: PgClient, run: (client: PgQue
     }
   }
   finally {
-    releasePgClient(pgPool, client, releaseError)
+    if (client !== pgPool || skipEndClients.has(pgPool))
+      releasePgClient(pgPool, client, releaseError)
   }
 }
 

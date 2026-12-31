@@ -9,12 +9,14 @@ import { toast } from 'vue-sonner'
 import CancelPlanModal from '~/components/billing/CancelPlanModal.vue'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
 import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vue'
+import ModularAddonsCard from '~/components/billing/ModularAddonsCard.vue'
 import CreditsCta from '~/components/CreditsCta.vue'
 import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { invalidateBillingPaidAtCache, useBillingPaidAt } from '~/composables/useBillingPaidAt'
 import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '~/composables/usePlanCheckout'
+import { usePricingModularExperiment } from '~/composables/usePricingModularExperiment'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
@@ -57,6 +59,13 @@ const main = useMainStore()
 const organizationStore = useOrganizationStore()
 const dialogStore = useDialogV2Store()
 const isMobile = isNativeAppStoreContext()
+const {
+  canShowModularAddons,
+  flagsReady: modularFlagsReady,
+  variant: modularVariant,
+  variantSource: modularVariantSource,
+  trackExposure: trackModularExposure,
+} = usePricingModularExperiment()
 
 // Modal state for non-admin access
 const showAdminModal = ref(false)
@@ -219,6 +228,10 @@ function convertKey(key: string) {
 }
 
 const currentPlan = ref<Plan | undefined>(undefined)
+// Organization currentPlan was loaded for: after a switch it lags behind currentOrganization.
+const currentPlanOrgId = ref<string>()
+// A plan missing from the loaded catalog stays unknown: it could be Enterprise.
+const isCurrentPlanLoaded = computed(() => !!currentPlan.value && currentPlanOrgId.value === currentOrganization.value?.gid)
 // Computed, not a watcher: the dashboard often sizes the plan before this page
 // mounts, and a watcher without `immediate` never saw that value.
 const currentPlanSuggest = computed(() => mainStore.plans.find(plan => plan.name === main.bestPlan))
@@ -232,6 +245,32 @@ const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization?.value
 // Enterprise MAU slider: Enterprise base + MAU above its allowance paid by
 // recurring monthly credits. See ~/services/enterpriseScale.
 const ENTERPRISE_PLAN_NAME = 'Enterprise'
+const showModularAddonsCard = computed(() => {
+  return canShowModularAddons.value
+    && !isMobile
+    && isCurrentPlanLoaded.value
+    && currentPlan.value?.name !== ENTERPRISE_PLAN_NAME
+})
+watch(
+  [
+    () => currentOrganization.value?.gid,
+    () => currentPlan.value?.name,
+    isCurrentPlanLoaded,
+    modularFlagsReady,
+    modularVariant,
+    modularVariantSource,
+  ],
+  ([orgId, planName, loaded, flagsReady]) => {
+    if (isMobile || !loaded || !flagsReady || !orgId || planName === ENTERPRISE_PLAN_NAME)
+      return
+    trackModularExposure({
+      orgId,
+      currentPlan: planName ?? 'none',
+      surface: 'plans_page',
+    })
+  },
+  { immediate: true },
+)
 const pricingSteps = ref<CreditPricingStep[]>([])
 const enterpriseMauIndex = ref(0)
 // MAU the org currently runs on Enterprise (allowance + recurring credits), null when not on Enterprise.
@@ -804,6 +843,9 @@ async function redirectWhenNoOrg() {
   router.push('/apps')
 }
 
+let startedPlanLoads = 0
+let settledPlanLoad = 0
+
 async function loadData(initial: boolean) {
   if (!initialLoad.value && !initial)
     return
@@ -820,9 +862,30 @@ async function loadData(initial: boolean) {
     return
   }
 
-  const res = await getCurrentPlanNameOrg(orgId)
-  console.log('getCurrentPlanNameOrg', res)
-  currentPlan.value = main.plans.find(plan => plan.name === res)
+  const load = ++startedPlanLoads
+  const lookup = await getCurrentPlanNameOrg(orgId).then(
+    planName => ({ ok: true as const, planName }),
+    (error: unknown) => ({ ok: false as const, error }),
+  )
+  if (currentOrganization.value?.gid !== orgId) {
+    // Another organization was selected meanwhile: its own load applies, except
+    // that the organization watcher skips loading until a first load completed.
+    if (!initialLoad.value)
+      await loadData(true)
+    return
+  }
+  // A newer load of this organization already answered (A -> B -> A, billing change).
+  if (load < settledPlanLoad)
+    return
+  settledPlanLoad = load
+  if (!lookup.ok) {
+    // The plan on screen may have just changed: stop treating it as this organization's.
+    currentPlanOrgId.value = undefined
+    throw lookup.error
+  }
+  console.log('getCurrentPlanNameOrg', lookup.planName)
+  currentPlan.value = main.plans.find(plan => plan.name === lookup.planName)
+  currentPlanOrgId.value = orgId
   initialLoad.value = true
   loadEnterpriseScale(orgId).catch(error => console.error('Failed to load Enterprise scale', error))
 }
@@ -869,7 +932,7 @@ watch(() => organizationBillingKey(currentOrganization.value), async (_key, prev
     }
   }
 
-  await loadData(false)
+  await loadData(false).catch(error => console.error('Failed to load plans data', error))
 })
 
 watchEffect(async (onCleanup) => {
@@ -1334,6 +1397,17 @@ function buttonStyle(p: Plan) {
           {{ t('cancel-plan') }}
         </button>
       </div>
+
+      <!-- Modular Add-ons Experiment: flag-gated for non-Enterprise orgs -->
+      <ModularAddonsCard
+        v-if="showModularAddonsCard && currentOrganization?.gid"
+        class="mt-6 shrink-0"
+        :org-id="currentOrganization.gid"
+        :current-plan-name="currentPlan?.name ?? null"
+        :initial-interval="isYearly ? 'year' : 'month'"
+        surface="plans_page"
+        @billing-access-required="showAdminModal = true"
+      />
 
       <!-- Credits CTA: under prices so plan cards stay visible without scrolling -->
       <CreditsCta v-if="!isMobile" class="mt-6 shrink-0" :credits-only="isCreditsOnly" />

@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import { CacheHelper } from './cache.ts'
 import { formatDateCF, PUBLIC_FAILURE_ACTIONS, runQueryToCFA } from './cloudflare.ts'
 import { NOT_LEGACY_DOWNLOAD_FAIL_CF } from './legacyDownloadFail.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
@@ -12,6 +13,10 @@ import { getEnv } from './utils.ts'
 export const LIVE_UPDATE_KPI_WINDOW_DAYS = 30
 export const LIVE_UPDATE_TREND_DAYS = 90
 const LIVE_UPDATE_SPARKLINE_DAYS = 30
+const LIVE_UPDATE_CLOSED_DAY_CACHE_PATH = '/.public-live-update-daily-metrics'
+const LIVE_UPDATE_CLOSED_DAY_CACHE_VERSION = '1'
+const LIVE_UPDATE_CLOSED_DAY_SETTLE_TTL_SECONDS = 300
+const LIVE_UPDATE_CLOSED_DAY_CACHE_TIMEOUT_MS = 200
 
 export interface PublicBreakdownMetric {
   key: string
@@ -230,99 +235,245 @@ export function buildPublicLiveUpdateQueries(referenceDate = new Date()) {
   }
 }
 
-export async function getPublicLiveUpdateMetricsCF(c: Context, referenceDate = new Date()): Promise<PublicLiveUpdateMetrics> {
-  if (!c.env.APP_LOG || !c.env.DEVICE_USAGE || !c.env.DEVICE_INFO || !getEnv(c, 'CF_ANALYTICS_TOKEN') || !getEnv(c, 'CF_ACCOUNT_ANALYTICS_ID'))
-    throw new Error('Public live update metric bindings are unavailable')
+export type PublicLiveUpdateDailyMetrics = Omit<PublicLiveUpdateMetrics, 'hourly_platforms' | 'updated_at'>
+type PublicLiveUpdateQueries = ReturnType<typeof buildPublicLiveUpdateQueries>
 
-  const queries = buildPublicLiveUpdateQueries(referenceDate)
-  try {
-    const [
-      outcomeRows,
-      rollbackRows,
-      packageRows,
-      failureRows,
-      platformShareRows,
-      platformDailyRows,
-      platformHourlyRows,
-      platformOutcomeRows,
-      platformFailureRows,
-      countryShareRows,
-      countryOutcomeRows,
-      countryFailureRows,
-      versionShareRows,
-      versionOutcomeRows,
-      versionFailureRows,
-    ] = await Promise.all([
-      runQueryToCFA<{ date: string, successes: number, failures: number, first_tries: number }>(c, queries.outcomes),
-      runQueryToCFA<{ rollbacks: number, outcomes: number }>(c, queries.rollback),
-      runQueryToCFA<{ zip_successes: number, zip_failures: number, delta_successes: number, delta_failures: number }>(c, queries.package),
-      runQueryToCFA<{ action: string, devices: number }>(c, queries.failures),
-      runQueryToCFA<{ platform: number, devices: number }>(c, queries.platformsShare),
-      runQueryToCFA<{ date: string, key: string, successes: number, failures: number }>(c, queries.platformsDaily),
-      runQueryToCFA<{ date: string, key: string, successes: number, failures: number }>(c, queries.platformsHourly),
-      runQueryToCFA<{ key: string, successes: number, failures: number }>(c, queries.platformsOutcome),
-      runQueryToCFA<{ key: string, action: string, devices: number }>(c, queries.platformsFailure),
-      runQueryToCFA<{ key: string, devices: number }>(c, queries.countriesShare),
-      runQueryToCFA<{ key: string, successes: number, failures: number }>(c, queries.countriesOutcome),
-      runQueryToCFA<{ key: string, action: string, devices: number }>(c, queries.countriesFailure),
-      runQueryToCFA<{ key: string, devices: number }>(c, queries.versionsShare),
-      runQueryToCFA<{ key: string, successes: number, failures: number }>(c, queries.versionsOutcome),
-      runQueryToCFA<{ key: string, action: string, devices: number }>(c, queries.versionsFailure),
-    ])
+export function getPublicLiveUpdateClosedDayKey(referenceDate = new Date()): string {
+  return utcDay(referenceDate).toISOString().slice(0, 10)
+}
 
-    const daily = outcomeRows.map((row) => {
-      const successes = Number(row.successes) || 0
-      const failures = Number(row.failures) || 0
-      const outcomes = successes + failures
-      return { date: row.date, success_rate: outcomes ? roundPublicPercent((successes / outcomes) * 100) : 0 }
-    }).sort((a, b) => a.date.localeCompare(b.date))
-    const totalSuccesses = outcomeRows.reduce((sum, row) => sum + (Number(row.successes) || 0), 0)
-    const totalFailures = outcomeRows.reduce((sum, row) => sum + (Number(row.failures) || 0), 0)
-    const totalFirstTries = outcomeRows.reduce((sum, row) => sum + (Number(row.first_tries) || 0), 0)
-    const totalOutcomes = totalSuccesses + totalFailures
-    const rollback = rollbackRows[0]
-    const packages = packageRows[0]
-    const failureTotal = failureRows.reduce((sum, row) => sum + (Number(row.devices) || 0), 0)
-    const failures = [...failureRows]
-      .map(row => ({ reason: row.action, devices: Number(row.devices) || 0 }))
-      .sort((a, b) => b.devices - a.devices)
-      .slice(0, 8)
-      .map(row => ({
-        reason: row.reason,
-        share: failureTotal ? roundPublicPercent(rawShare(row.devices, failureTotal)) : 0,
-      }))
-    const platformShareMapped = platformShareRows.map((row) => {
-      const platform = Number(row.platform)
-      const key = platform === 0 ? 'android' : platform === 1 ? 'ios' : platform === 2 ? 'electron' : ''
-      return { key, devices: Number(row.devices) || 0 }
-    }).filter(row => row.key)
+export function getPublicLiveUpdateClosedDayTtlSeconds(referenceDate = new Date()): number {
+  // During 00:00-00:59 UTC late-arriving Analytics Engine rows for the previous
+  // UTC day can still settle, so keep a 5-minute TTL before locking for the day.
+  if (referenceDate.getUTCHours() === 0)
+    return LIVE_UPDATE_CLOSED_DAY_SETTLE_TTL_SECONDS
+  const nextUtcDayMs = Date.UTC(
+    referenceDate.getUTCFullYear(),
+    referenceDate.getUTCMonth(),
+    referenceDate.getUTCDate() + 1,
+  )
+  const remainingSeconds = Math.ceil((nextUtcDayMs - referenceDate.getTime()) / 1000)
+  return Math.max(LIVE_UPDATE_CLOSED_DAY_SETTLE_TTL_SECONDS, remainingSeconds)
+}
 
-    // Daily queries stop at the start of the current UTC day, so the series ends on yesterday.
-    const lastCompleteDay = utcDay(referenceDate)
-    lastCompleteDay.setUTCDate(lastCompleteDay.getUTCDate() - 1)
-    const daily_platforms = buildContiguousDailyPlatforms(buildDailyPlatforms(platformDailyRows), lastCompleteDay, LIVE_UPDATE_TREND_DAYS)
+function isPublicLiveUpdateDailyMetrics(value: unknown): value is PublicLiveUpdateDailyMetrics {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return false
+  const record = value as Partial<PublicLiveUpdateDailyMetrics>
+  return typeof record.success_rate === 'number'
+    && typeof record.period_days === 'number'
+    && typeof record.daily_window_days === 'number'
+    && Array.isArray(record.daily)
+    && Array.isArray(record.daily_platforms)
+    && Array.isArray(record.daily_platforms_sparkline)
+    && Array.isArray(record.failures)
+    && Array.isArray(record.platforms)
+    && Array.isArray(record.countries)
+    && Array.isArray(record.updater_versions)
+}
 
-    return {
+function buildClosedDayCacheTarget(c: Context, referenceDate: Date): { helper: CacheHelper, key: Request } | null {
+  const url = (c as { req?: { url?: unknown } } | undefined)?.req?.url
+  if (typeof url !== 'string' || url.length === 0)
+    return null
+  const helper = new CacheHelper(c)
+  return {
+    helper,
+    key: helper.buildRequest(LIVE_UPDATE_CLOSED_DAY_CACHE_PATH, {
+      v: LIVE_UPDATE_CLOSED_DAY_CACHE_VERSION,
+      day: getPublicLiveUpdateClosedDayKey(referenceDate),
+    }),
+  }
+}
+
+export function mergePublicLiveUpdateMetrics(
+  dailyMetrics: PublicLiveUpdateDailyMetrics,
+  hourlyPlatforms: PublicDailyPlatformMetric[],
+  referenceDate = new Date(),
+): PublicLiveUpdateMetrics {
+  return {
+    success_rate: dailyMetrics.success_rate,
+    first_try_rate: dailyMetrics.first_try_rate,
+    first_day_rate: dailyMetrics.first_day_rate,
+    first_day_success_rate: dailyMetrics.first_day_success_rate,
+    rollback_rate: dailyMetrics.rollback_rate,
+    zip_success_rate: dailyMetrics.zip_success_rate,
+    delta_success_rate: dailyMetrics.delta_success_rate,
+    period_days: dailyMetrics.period_days,
+    daily_window_days: dailyMetrics.daily_window_days,
+    updated_at: referenceDate.toISOString(),
+    daily: dailyMetrics.daily,
+    daily_platforms: dailyMetrics.daily_platforms,
+    daily_platforms_sparkline: dailyMetrics.daily_platforms_sparkline,
+    hourly_platforms: hourlyPlatforms,
+    failures: dailyMetrics.failures,
+    platforms: dailyMetrics.platforms,
+    countries: dailyMetrics.countries,
+    updater_versions: dailyMetrics.updater_versions,
+  }
+}
+
+async function readPublicLiveUpdateHourlyCF(c: Context, hourlyQuery: string): Promise<PublicDailyPlatformMetric[]> {
+  const platformHourlyRows = await runQueryToCFA<{ date: string, key: string, successes: number, failures: number }>(c, hourlyQuery)
+  return buildDailyPlatforms(platformHourlyRows)
+}
+
+function hasOutcomeRows(rows: Array<{ successes: number, failures: number }>): boolean {
+  return rows.some(row => (Number(row.successes) || 0) + (Number(row.failures) || 0) > 0)
+}
+
+async function readPublicLiveUpdateDailyCF(
+  c: Context,
+  queries: PublicLiveUpdateQueries,
+  referenceDate: Date,
+): Promise<{ metrics: PublicLiveUpdateDailyMetrics, hasCompleteCoreMetrics: boolean }> {
+  const [
+    outcomeRows,
+    rollbackRows,
+    packageRows,
+    failureRows,
+    platformShareRows,
+    platformDailyRows,
+    platformOutcomeRows,
+    platformFailureRows,
+    countryShareRows,
+    countryOutcomeRows,
+    countryFailureRows,
+    versionShareRows,
+    versionOutcomeRows,
+    versionFailureRows,
+  ] = await Promise.all([
+    runQueryToCFA<{ date: string, successes: number, failures: number, first_tries: number }>(c, queries.outcomes),
+    runQueryToCFA<{ rollbacks: number, outcomes: number }>(c, queries.rollback),
+    runQueryToCFA<{ zip_successes: number, zip_failures: number, delta_successes: number, delta_failures: number }>(c, queries.package),
+    runQueryToCFA<{ action: string, devices: number }>(c, queries.failures),
+    runQueryToCFA<{ platform: number, devices: number }>(c, queries.platformsShare),
+    runQueryToCFA<{ date: string, key: string, successes: number, failures: number }>(c, queries.platformsDaily),
+    runQueryToCFA<{ key: string, successes: number, failures: number }>(c, queries.platformsOutcome),
+    runQueryToCFA<{ key: string, action: string, devices: number }>(c, queries.platformsFailure),
+    runQueryToCFA<{ key: string, devices: number }>(c, queries.countriesShare),
+    runQueryToCFA<{ key: string, successes: number, failures: number }>(c, queries.countriesOutcome),
+    runQueryToCFA<{ key: string, action: string, devices: number }>(c, queries.countriesFailure),
+    runQueryToCFA<{ key: string, devices: number }>(c, queries.versionsShare),
+    runQueryToCFA<{ key: string, successes: number, failures: number }>(c, queries.versionsOutcome),
+    runQueryToCFA<{ key: string, action: string, devices: number }>(c, queries.versionsFailure),
+  ])
+
+  const daily = outcomeRows.map((row) => {
+    const successes = Number(row.successes) || 0
+    const failures = Number(row.failures) || 0
+    const outcomes = successes + failures
+    return { date: row.date, success_rate: outcomes ? roundPublicPercent((successes / outcomes) * 100) : 0 }
+  }).sort((a, b) => a.date.localeCompare(b.date))
+  const totalSuccesses = outcomeRows.reduce((sum, row) => sum + (Number(row.successes) || 0), 0)
+  const totalFailures = outcomeRows.reduce((sum, row) => sum + (Number(row.failures) || 0), 0)
+  const totalFirstTries = outcomeRows.reduce((sum, row) => sum + (Number(row.first_tries) || 0), 0)
+  const totalOutcomes = totalSuccesses + totalFailures
+  const rollback = rollbackRows[0]
+  const packages = packageRows[0]
+  const rollbackRollbacks = Number(rollback?.rollbacks) || 0
+  const rollbackOutcomes = Number(rollback?.outcomes) || 0
+  const zipSuccesses = Number(packages?.zip_successes) || 0
+  const zipFailures = Number(packages?.zip_failures) || 0
+  const deltaSuccesses = Number(packages?.delta_successes) || 0
+  const deltaFailures = Number(packages?.delta_failures) || 0
+  const failureTotal = failureRows.reduce((sum, row) => sum + (Number(row.devices) || 0), 0)
+  const failures = [...failureRows]
+    .map(row => ({ reason: row.action, devices: Number(row.devices) || 0 }))
+    .sort((a, b) => b.devices - a.devices)
+    .slice(0, 8)
+    .map(row => ({
+      reason: row.reason,
+      share: failureTotal ? roundPublicPercent(rawShare(row.devices, failureTotal)) : 0,
+    }))
+  const platformShareMapped = platformShareRows.map((row) => {
+    const platform = Number(row.platform)
+    const key = platform === 0 ? 'android' : platform === 1 ? 'ios' : platform === 2 ? 'electron' : ''
+    return { key, devices: Number(row.devices) || 0 }
+  }).filter(row => row.key)
+
+  // Daily queries stop at the start of the current UTC day, so the series ends on yesterday.
+  const lastCompleteDay = utcDay(referenceDate)
+  lastCompleteDay.setUTCDate(lastCompleteDay.getUTCDate() - 1)
+  const daily_platforms = buildContiguousDailyPlatforms(buildDailyPlatforms(platformDailyRows), lastCompleteDay, LIVE_UPDATE_TREND_DAYS)
+  const platforms = buildBreakdownMetrics(platformShareMapped, platformOutcomeRows, platformFailureRows, 3)
+  const countries = buildBreakdownMetrics(countryShareRows, countryOutcomeRows, countryFailureRows, PUBLIC_TOP_COUNTRIES)
+  const updater_versions = buildBreakdownMetrics(versionShareRows, versionOutcomeRows, versionFailureRows, PUBLIC_TOP_VERSIONS)
+
+  // Require every core closed-day query to have valid non-empty data before
+  // caching until UTC midnight; optional/zeroable metrics (failures, package
+  // counts, rollback count) may legitimately be zero on a healthy day.
+  const hasCompleteCoreMetrics = totalOutcomes > 0
+    && (totalSuccesses === 0 || rollbackOutcomes > 0)
+    && platforms.length > 0
+    && countries.length > 0
+    && updater_versions.length > 0
+    && daily_platforms.some(row => row.ios !== null || row.android !== null)
+    && hasOutcomeRows(platformOutcomeRows)
+    && hasOutcomeRows(countryOutcomeRows)
+    && hasOutcomeRows(versionOutcomeRows)
+
+  return {
+    hasCompleteCoreMetrics,
+    metrics: {
       success_rate: totalOutcomes ? roundPublicPercent((totalSuccesses / totalOutcomes) * 100) : 0,
       first_try_rate: rateFromParts(totalFirstTries, totalSuccesses),
       // Needs a second level of subquery, which Analytics Engine rejects.
       first_day_rate: null,
       first_day_success_rate: null,
-      rollback_rate: rateFromParts(Number(rollback?.rollbacks) || 0, Number(rollback?.outcomes) || 0),
-      zip_success_rate: rateFromOutcomes(Number(packages?.zip_successes) || 0, Number(packages?.zip_failures) || 0),
-      delta_success_rate: rateFromOutcomes(Number(packages?.delta_successes) || 0, Number(packages?.delta_failures) || 0),
+      rollback_rate: rateFromParts(rollbackRollbacks, rollbackOutcomes),
+      zip_success_rate: rateFromOutcomes(zipSuccesses, zipFailures),
+      delta_success_rate: rateFromOutcomes(deltaSuccesses, deltaFailures),
       period_days: LIVE_UPDATE_KPI_WINDOW_DAYS,
       daily_window_days: LIVE_UPDATE_TREND_DAYS,
-      updated_at: referenceDate.toISOString(),
       daily,
       daily_platforms,
       daily_platforms_sparkline: daily_platforms.slice(-LIVE_UPDATE_SPARKLINE_DAYS),
-      hourly_platforms: buildDailyPlatforms(platformHourlyRows),
       failures,
-      platforms: buildBreakdownMetrics(platformShareMapped, platformOutcomeRows, platformFailureRows, 3),
-      countries: buildBreakdownMetrics(countryShareRows, countryOutcomeRows, countryFailureRows, PUBLIC_TOP_COUNTRIES),
-      updater_versions: buildBreakdownMetrics(versionShareRows, versionOutcomeRows, versionFailureRows, PUBLIC_TOP_VERSIONS),
+      platforms,
+      countries,
+      updater_versions,
+    },
+  }
+}
+
+export async function getPublicLiveUpdateMetricsCF(c: Context, referenceDate = new Date()): Promise<PublicLiveUpdateMetrics> {
+  if (!c.env.APP_LOG || !c.env.DEVICE_USAGE || !c.env.DEVICE_INFO || !getEnv(c, 'CF_ANALYTICS_TOKEN') || !getEnv(c, 'CF_ACCOUNT_ANALYTICS_ID'))
+    throw new Error('Public live update metric bindings are unavailable')
+
+  const queries = buildPublicLiveUpdateQueries(referenceDate)
+  const dailyCache = buildClosedDayCacheTarget(c, referenceDate)
+  try {
+    const cachedDaily = dailyCache
+      ? await dailyCache.helper.matchJson<PublicLiveUpdateDailyMetrics>(dailyCache.key, {
+          timeoutMs: LIVE_UPDATE_CLOSED_DAY_CACHE_TIMEOUT_MS,
+        })
+      : null
+
+    if (isPublicLiveUpdateDailyMetrics(cachedDaily)) {
+      const hourlyPlatforms = await readPublicLiveUpdateHourlyCF(c, queries.platformsHourly)
+      return mergePublicLiveUpdateMetrics(cachedDaily, hourlyPlatforms, referenceDate)
     }
+
+    const [{ metrics: dailyMetrics, hasCompleteCoreMetrics }, hourlyPlatforms] = await Promise.all([
+      readPublicLiveUpdateDailyCF(c, queries, referenceDate),
+      readPublicLiveUpdateHourlyCF(c, queries.platformsHourly),
+    ])
+
+    if (dailyCache) {
+      // Avoid locking an empty, all-zero, or partial Analytics Engine response into edge cache until UTC midnight.
+      const ttlSeconds = hasCompleteCoreMetrics
+        ? getPublicLiveUpdateClosedDayTtlSeconds(referenceDate)
+        : LIVE_UPDATE_CLOSED_DAY_SETTLE_TTL_SECONDS
+      await dailyCache.helper.putJson(
+        dailyCache.key,
+        dailyMetrics,
+        ttlSeconds,
+        { timeoutMs: LIVE_UPDATE_CLOSED_DAY_CACHE_TIMEOUT_MS },
+      )
+    }
+
+    return mergePublicLiveUpdateMetrics(dailyMetrics, hourlyPlatforms, referenceDate)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading public live update metrics', error: serializeError(error) })

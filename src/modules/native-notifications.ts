@@ -12,15 +12,21 @@ export const install: UserModule = () => {
     .then(({ setupNativeNotifications }) => setupNativeNotifications())
     .catch(error => console.error('Cannot set up native notifications', error))
 
-  let userId: string | null = null
+  // Object identity also invalidates pending checks across sign-out and same-user sign-in.
+  let user: { id: string } | null = null
   const registerWhenActive = async () => {
-    // A silent push can launch the app in the background; wait for the user to
-    // open it so the permission prompt is never requested off-screen.
-    if (!userId || !(await App.getState().catch(() => ({ isActive: false }))).isActive)
+    const candidate = user
+    if (!candidate)
       return
     try {
-      const { registerNativeNotifications } = await notifications
-      await registerNativeNotifications(userId)
+      const { hasNativeNotificationRegistration, registerNativeNotifications } = await notifications
+      if (candidate !== user || hasNativeNotificationRegistration(candidate.id) || isSpoofed())
+        return
+      // A silent push can launch the app in the background. Only cross the bridge
+      // when registration is needed, then recheck the identity before prompting.
+      const { isActive } = await App.getState().catch(() => ({ isActive: false }))
+      if (isActive && candidate === user && !isSpoofed())
+        await registerNativeNotifications(candidate.id)
     }
     catch (error) {
       console.error('Cannot register native notifications', error)
@@ -37,9 +43,11 @@ export const install: UserModule = () => {
     // Defer: calling the auth client from inside its own callback must not re-enter it,
     // and the spoof marker is written only after setSession resolves.
     setTimeout(() => {
-      const previousUserId = userId
-      userId = session?.user?.id && !isSpoofed() ? session.user.id : null
-      if (event === 'SIGNED_OUT' || (previousUserId && previousUserId !== userId)) {
+      const previousUserId = user?.id
+      const nextUserId = event !== 'SIGNED_OUT' && !isSpoofed() ? session?.user?.id : undefined
+      if (previousUserId !== nextUserId)
+        user = nextUserId ? { id: nextUserId } : null
+      if (event === 'SIGNED_OUT' || (previousUserId && previousUserId !== user?.id)) {
         notifications
           .then(({ unregisterNativeNotifications }) => unregisterNativeNotifications(event === 'SIGNED_OUT'))
           .then(() => registerWhenActive())

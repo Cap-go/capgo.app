@@ -41,8 +41,38 @@ unchanged; this does not merge historical invoices between Stripe entities.
 
 The renderer embeds Inter 4.1 (SIL Open Font License; see
 `public/invoice/INTER-LICENSE.txt`) and supports its Latin, Greek and Cyrillic
-glyphs. Additional script fonts are not bundled. PDF regressions cover accented
-names, long descriptions and automatic multi-page layout.
+glyphs. Chinese, Japanese and Korean text and common CJK symbols that Inter lacks
+use a Noto Sans CJK SC subset (SIL Open Font License; see
+`cloudflare_workers/api/assets/invoice/NOTO-SANS-CJK-LICENSE.txt`), chosen per run of characters, so Latin
+text on the same line keeps Inter. CJK text has one weight and uses the Simplified
+Chinese shape of characters whose form differs by region. Rare ideographs that Noto
+Sans CJK does not include, mostly from U+20000 up, still print as boxes. Other
+scripts (for example Arabic, Hebrew or Thai) are not bundled. PDF regressions cover
+accented and CJK names, long descriptions and automatic multi-page layout.
+
+The console and the email sender fetch that 8.5 MB file only when the invoice
+contains CJK text, and the PDF embeds only the glyphs it uses. On Capgo Cloud it is a
+static asset of the API Worker (`cloudflare_workers/api/assets`), not part of the
+Worker script. It is not in the web build, so the mobile apps and the live update
+bundle do not carry it. The email sender reads it through the Worker's `ASSETS`
+binding and the console from `<API host>/invoice/`, which allows any origin. The Inter
+files and the logo stay in the console build (`public/invoice`).
+
+Cloudflare publishes a Worker version and its assets together, so the email sender
+always has the font its version needs, whichever of the API Worker and the console is
+deployed first. If the console with this feature goes live before the API Worker, a
+CJK download in between shows boxes and the warning below.
+
+A self-hosted install has no `ASSETS` binding: the capgo-proxy image contains the font
+and serves it at `/invoice/` for the email sender and `/api/invoice/` for the console.
+The local API Worker does not serve it, so local CJK invoices show boxes.
+
+When the font cannot be loaded, the console allows it 3 minutes, then saves the PDF
+with boxes instead of CJK text and warns the user to download again. The email sender
+allows 8 seconds, then fails so that the queue retries. On the last of the five queue
+reads it sends the PDF with boxes and logs `invoice email rendered without the CJK
+font` with the delivery ID. A sent email is not sent again: the customer can download
+the invoice from the billing page.
 
 ## Billing details and country boundaries
 
@@ -72,6 +102,34 @@ never recalculated or rewritten. Adding a VAT number does not retroactively appl
 reverse charge or issue a refund. Future billing profile changes do not change
 these boundaries on historical invoices. A deleted customer retains the issued
 details; a failed profile read returns an error instead of serving stale data.
+
+### Reissuing a past invoice PDF
+
+Nothing is stored: every download builds the PDF again from the issued Stripe
+invoice and the organization's saved billing profile. To reissue one:
+
+1. Check that the organization's saved billing name, address and tax ID are right.
+   The customer edits them in the console billing settings.
+2. Compare the saved country with the country on the issued invoice.
+   - **Same country:** ask a member who can read the organization's invoices and
+     billing to download the invoice again from the billing page. No Stripe change
+     or metadata is needed. This is also how to replace a PDF that showed square
+     boxes instead of Chinese, Japanese or Korean text: download it again once both
+     the API Worker and the console with the CJK font are deployed.
+   - **Different country:** do not reissue yet. A new download prints the saved name
+     with the issued address, so it mixes the two identities. Tax IDs do not depend on
+     the saved address country: they follow the tax type and country rules above, so
+     an issued ID can still be replaced by a saved one of the same type and country.
+     Printing the new country needs the staff approval proposed in
+     [#4768](https://github.com/Cap-go/capgo.app/pull/4768), which is not part of
+     this version. With it, staff set the metadata key
+     `capgo_approved_billing_country` to the new two-letter country code on that
+     invoice, in the Stripe account that issued it, and the customer downloads the
+     invoice again. The code must match the saved country. The name, address and
+     tax IDs then change together, or not at all.
+
+The invoice number, dates, lines, taxes and amounts stay as issued. A download does
+not send the invoice email again.
 
 ## Comparison
 
@@ -150,7 +208,7 @@ a provider timeout is an uncertain outcome and may duplicate on retry. Delivery 
 queue and its maximum five attempts, without a new cron or queue.
 
 Deploy the migration before the API Worker and console. The Worker uses the
-existing Cloudflare `AUTH_EMAIL` binding and fetches bundled invoice fonts from
+existing Cloudflare `AUTH_EMAIL` binding and fetches the Inter fonts and logo from
 `WEBAPP_URL`; deploy those console assets before enabling the new sender. After
 verifying a paid invoice delivery in each Stripe entity, disable Stripe's
 successful-payment/invoice emails to avoid duplicate customer messages. This PR

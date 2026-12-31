@@ -24,21 +24,33 @@ function readQueryParam(value: unknown): string {
   return ''
 }
 
+function readVisitorUuidParam(value: unknown): string {
+  if (value == null)
+    return ''
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const trimmed = typeof entry === 'string' ? entry.trim() : ''
+      if (isVisitorUuid(trimmed))
+        return trimmed
+    }
+    return ''
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return isVisitorUuid(trimmed) ? trimmed : ''
+  }
+  return ''
+}
+
 export function parseEmailPreferencesQuery(query: Record<string, unknown>): {
   email: string
   visitorUuid: string
 } {
   const rawEmail = readQueryParam(query.email)
-  const rawUuid = readQueryParam(query.uuid)
-  const rawId = readQueryParam(query.id)
-
-  let visitorUuid = ''
-  if (isVisitorUuid(rawUuid))
-    visitorUuid = rawUuid.trim()
-  else if (isVisitorUuid(rawId))
-    visitorUuid = rawId.trim()
-  else if (isVisitorUuid(rawEmail))
-    visitorUuid = rawEmail.trim()
+  const visitorUuid = readVisitorUuidParam(query.uuid)
+    || readVisitorUuidParam(query.bento_uuid)
+    || readVisitorUuidParam(query.id)
+    || readVisitorUuidParam(query.email)
 
   const email = rawEmail && !isVisitorUuid(rawEmail) ? rawEmail : ''
 

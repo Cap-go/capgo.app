@@ -736,6 +736,10 @@ export async function getAllPackagesDependencies(f: string = findProjectRoot(), 
 }
 
 export async function getDeclaredPackageVersionMap(f: string = findProjectRoot(), file: string | undefined = undefined) {
+  return readPackageVersionMap(f, file, 'declared')
+}
+
+async function readPackageVersionMap(f: string, file: string | undefined, mode: 'declared' | 'framework') {
   // if file contain , split by comma and return the array
   let files = file?.split(',').map(file => file.trim()).filter(Boolean)
   files ??= [join(f, PACKNAME)]
@@ -755,13 +759,16 @@ export async function getDeclaredPackageVersionMap(f: string = findProjectRoot()
     const packageJson = readFileSync(file)
     const pkg = JSON.parse(packageJson as any)
 
-    for (const dependency in (pkg.dependencies ?? {})) {
-      if (typeof pkg.dependencies[dependency] === 'string')
-        dependencies.set(dependency, pkg.dependencies[dependency])
-    }
-    for (const dependency in (pkg.devDependencies ?? {})) {
-      if (typeof pkg.devDependencies[dependency] === 'string')
-        dependencies.set(dependency, pkg.devDependencies[dependency])
+    for (const section of [pkg.dependencies, pkg.devDependencies]) {
+      for (const dependency in section) {
+        const version = section[dependency]
+        // Framework detection only checks truthiness. Keep installed resolution
+        // when returnVersion could strip the entire range or throw on bad input.
+        if (mode === 'framework' && (typeof version !== 'string' || /^[~^]*$/.test(version)))
+          return getAllPackagesDependencies(f, file)
+        if (typeof version === 'string')
+          dependencies.set(dependency, version)
+      }
     }
   }
 
@@ -1625,7 +1632,7 @@ async function detectProjectTypeInDir(projectDir: string, quiet: boolean): Promi
   if (!existsSync(packageJsonPath))
     return undefined
 
-  const dependencies = await getAllPackagesDependencies(undefined, packageJsonPath)
+  const dependencies = await readPackageVersionMap(projectDir, packageJsonPath, 'framework')
   const frameworkFromDependencies = detectProjectFrameworkFromDependencies(dependencies)
   if (!frameworkFromDependencies)
     return undefined
@@ -1711,7 +1718,7 @@ export async function findProjectType(options?: { quiet?: boolean, packageJsonPa
     }
     if (f.includes(PACKNAME)) {
       const folder = dirname(f)
-      const dependencies = await getAllPackagesDependencies(folder)
+      const dependencies = await readPackageVersionMap(folder, undefined, 'framework')
       const frameworkFromDependencies = detectProjectFrameworkFromDependencies(dependencies)
       if (frameworkFromDependencies) {
         logFoundProject(frameworkFromDependencies, quiet)
@@ -1904,22 +1911,22 @@ export async function generateManifest(path: string): Promise<{ file: string, ha
 export type manifestType = Awaited<ReturnType<typeof generateManifest>>
 
 // Zip contents are the user's responsibility, not Capgo's; Capgo packages the user-provided files as-is.
-export async function zipFile(filePath: string): Promise<Buffer> {
+export async function zipFile(filePath: string, videoStoreLimit?: number): Promise<Buffer> {
   if (osPlatform() === 'win32') {
-    return zipFileWindows(filePath)
+    return zipFileWindows(filePath, videoStoreLimit)
   }
   else {
-    return zipFileUnix(filePath)
+    return zipFileUnix(filePath, videoStoreLimit)
   }
 }
 
-export async function zipFileUnix(filePath: string): Promise<Buffer> {
-  return zipFolderParallel(filePath)
+export async function zipFileUnix(filePath: string, videoStoreLimit?: number): Promise<Buffer> {
+  return zipFolderParallel(filePath, { videoStoreLimit })
 }
 
-export async function zipFileWindows(filePath: string): Promise<Buffer> {
+export async function zipFileWindows(filePath: string, videoStoreLimit?: number): Promise<Buffer> {
   log.info('Zipping file windows mode')
-  return zipFolderParallel(filePath)
+  return zipFolderParallel(filePath, { videoStoreLimit })
 }
 
 export function appAddHintMessage(appId: string): string {
@@ -2103,11 +2110,13 @@ export async function sendEvent(capgkey: string, payload: SendEventPayload, verb
     }
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 10000) // 10 seconds timeout
-    // Combine the internal timeout with any caller-supplied signal (e.g. the
-    // analytics flush) so in-flight telemetry can be released promptly.
-    const eventSignal = signal
-      ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([controller.signal, signal]) : signal)
-      : controller.signal
+    // Keep the timeout active through body consumption, including on Node 20.0
+    // where AbortSignal.any is unavailable.
+    const onAbort = () => controller.abort(signal?.reason)
+    if (signal?.aborted)
+      onAbort()
+    else
+      signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
       setupDebug('telemetry request started')
@@ -2118,14 +2127,13 @@ export async function sendEvent(capgkey: string, payload: SendEventPayload, verb
           'Content-Type': 'application/json',
           'capgkey': capgkey,
         }),
-        signal: eventSignal,
+        signal: controller.signal,
         redirect,
       })
 
       setupDebug('telemetry response received', { duration_ms: Date.now() - started, status: fetchResponse.status })
-      clearTimeout(timeoutId)
-
       if (!fetchResponse.ok) {
+        controller.abort()
         throw new Error(`HTTP error! status: ${fetchResponse.status}`)
       }
 
@@ -2137,6 +2145,7 @@ export async function sendEvent(capgkey: string, payload: SendEventPayload, verb
     }
     finally {
       clearTimeout(timeoutId)
+      signal?.removeEventListener('abort', onAbort)
     }
   }
   catch (error) {
@@ -3030,8 +3039,10 @@ export async function checkCompatibilityCloud(
   httpOptions: CliHttpOptions = {},
   /** Native packages of the channel bundle when the caller already loaded them. */
   remoteNativePackages?: NativePackage[],
+  /** Local dependencies when the caller already resolved and memoized them. */
+  preloadedLocalDependencies?: Awaited<ReturnType<typeof getLocalDependencies>>,
 ) {
-  const dependenciesObject = await getLocalDependencies(packageJsonPath, nodeModules)
+  const dependenciesObject = preloadedLocalDependencies ?? await getLocalDependencies(packageJsonPath, nodeModules)
   const mappedRemoteNativePackages = remoteNativePackages
     ? convertNativePackages(remoteNativePackages)
     : await getRemoteDependencies(apikey, appId, channel, httpOptions)

@@ -4,6 +4,7 @@ import { log } from '@clack/prompts'
 import { Table } from '@sauber/table'
 import { CliUserError } from '../shared/cli-user-error'
 import { invokeCapgoCliApiResultWithRetry } from '../shared/retryable-capgo-api-error'
+import { formatTable } from '../terminal-table'
 import { formatCapgoCliInvokeError, formatError, getCapgoCliHttpStatus, getHumanDate, invokeCapgoCliApi, readCapgoCliApiErrorPayload } from '../utils'
 import { checkVersionNotUsedInChannel } from './channels'
 import { setBundlesDeleted } from './cli-data'
@@ -369,21 +370,22 @@ export function displayBundles(
     return
   }
 
-  const t = new Table()
-  t.theme = Table.roundTheme
-  t.headers = ['Version', 'Created', 'Keep']
-  t.rows = []
-
-  for (const row of data.toReversed()) {
-    t.rows.push([
-      row.name,
-      getHumanDate(row.created_at),
-      row.keep ?? '',
-    ])
-  }
+  const headers = ['Version', 'Created', 'Keep']
+  const rows = data.toReversed().map(row => [row.name, getHumanDate(row.created_at), row.keep ?? ''])
 
   log.success('Bundles')
-  log.success(t.toString())
+  // Unexpected non-string API values have type-specific alignment and styling.
+  if (rows.some(row => row.some(cell => typeof cell !== 'string'))) {
+    const table = new Table()
+    table.theme = Table.roundTheme
+    table.headers = headers
+    table.rows = rows
+    log.success(table.toString())
+    return
+  }
+
+  // Match @sauber/table's UTF-16 padding, including ANSI codes and keep markers.
+  log.success(formatTable({ headers, rows, measureWidth: value => value.length }))
 }
 
 export async function getActiveAppVersions(

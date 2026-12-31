@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+// @vitest-environment happy-dom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // A user who created their own org (with one app still in onboarding) and then
 // got a pending invite to a second org. The guard used to send every page to
@@ -9,6 +11,7 @@ const OWN_ORG = { gid: 'org-own', role: 'super_admin', is_invite: false, name: '
 const INVITE_ORG = { gid: 'org-invite', role: 'invite_super_admin', is_invite: true, name: 'Invite org' }
 
 const state = vi.hoisted(() => ({
+  readApps: vi.fn(async () => [{ app_id: 'com.example.app', need_onboarding: true, onboarding: null }]),
   mainStore: {
     auth: undefined as unknown,
     user: undefined as unknown,
@@ -72,9 +75,7 @@ vi.mock('~/services/console', () => {
             error: null,
           }),
           limit: async () => ({
-            data: table === 'apps'
-              ? [{ app_id: 'com.example.app', need_onboarding: true, onboarding: null }]
-              : [],
+            data: table === 'apps' ? await state.readApps() : [],
             error: null,
           }),
         }),
@@ -138,28 +139,109 @@ async function navigate(guard: Awaited<ReturnType<typeof getGuard>>, start: stri
   return { hops, settled: false }
 }
 
+beforeEach(() => {
+  state.readApps.mockClear()
+  state.organizationStore.organizations = [OWN_ORG]
+})
+
 describe('auth guard with a pending invite and an app still in onboarding', () => {
   it('settles on the invitation page instead of bouncing to Getting started', async () => {
     state.mainStore.auth = undefined
     state.mainStore.user = undefined
     state.organizationStore.organizations = [OWN_ORG, INVITE_ORG]
-    state.organizationStore.hasOrganizations = true
 
     const guard = await getGuard()
     const result = await navigate(guard, '/dashboard')
 
     expect(result).toEqual({ hops: ['/dashboard', '/onboarding/invitation'], settled: true })
+    expect(state.readApps).not.toHaveBeenCalled()
   })
 
   it('still resumes Getting started once no invite is pending', async () => {
     state.mainStore.auth = undefined
     state.mainStore.user = undefined
-    state.organizationStore.organizations = [OWN_ORG]
-    state.organizationStore.hasOrganizations = true
 
     const guard = await getGuard()
     const result = await navigate(guard, '/dashboard')
 
     expect(result).toEqual({ hops: ['/dashboard', '/app/com.example.app/getting-started'], settled: true })
+  })
+})
+
+describe('pending onboarding app lookup', () => {
+  const key = 'capgo:onboarding-dashboard-exploration'
+  const grant = JSON.stringify({ userId: USER_ID })
+
+  beforeEach(() => {
+    state.mainStore.auth = { id: USER_ID }
+    state.mainStore.user = { id: USER_ID, first_name: 'Example', last_name: 'User', onboarding: null }
+  })
+
+  afterEach(() => {
+    window.localStorage.removeItem(key)
+  })
+
+  it.each([
+    '/apikeys',
+    '/more',
+    '/settings/organization/plans',
+    '/settings/organization/billing/details',
+    '/settings/organization/credits/',
+  ])('skips the lookup on %s', async (path) => {
+    expect(await navigate(await getGuard(), path)).toEqual({ hops: [path], settled: true })
+    expect(state.readApps).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '/apikeys/new',
+    '/more-tools',
+    '/settings/organization/plans-other',
+    '/settings/account',
+    '/app/new',
+    '/onboarding/ai',
+  ])('still checks for a pending app on %s', async (path) => {
+    const guard = await getGuard()
+    const next = vi.fn()
+    await guard(toLocation(path), toLocation('/login'), next)
+    expect(state.readApps).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith({ path: '/app/com.example.app/getting-started' })
+  })
+
+  it.each(['{', JSON.stringify({ userId: 'another-user' })])('ignores an invalid or unrelated exploration grant (%s)', async (raw) => {
+    window.localStorage.setItem(key, raw)
+    const guard = await getGuard()
+    const next = vi.fn()
+    await guard(toLocation('/dashboard'), toLocation('/apps'), next)
+    expect(state.readApps).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith({ path: '/app/com.example.app/getting-started' })
+  })
+
+  it('only skips while the current user has an exploration grant', async () => {
+    const guard = await getGuard()
+    const next = vi.fn()
+    window.localStorage.setItem(key, grant)
+    await guard(toLocation('/dashboard'), toLocation('/apps'), next)
+    expect(state.readApps).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledWith()
+
+    window.localStorage.removeItem(key)
+    await guard(toLocation('/dashboard'), toLocation('/apps'), next)
+    expect(state.readApps).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenLastCalledWith({ path: '/app/com.example.app/getting-started' })
+  })
+
+  it('resumes AI setup with no apps unless exploration was granted during the read', async () => {
+    const guard = await getGuard()
+    state.mainStore.user = { id: USER_ID, onboarding: { setup_mode: 'ai' } }
+    state.readApps.mockResolvedValueOnce([]).mockImplementationOnce(async () => {
+      window.localStorage.setItem(key, grant)
+      return []
+    })
+    const next = vi.fn()
+    await guard(toLocation('/dashboard'), toLocation('/apps'), next)
+    expect(next).toHaveBeenCalledWith({ path: '/onboarding/ai' })
+    await guard(toLocation('/dashboard'), toLocation('/apps'), next)
+    expect(next).toHaveBeenLastCalledWith()
+    expect(state.readApps).toHaveBeenCalledTimes(2)
   })
 })

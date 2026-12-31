@@ -3,7 +3,7 @@ import type { Context } from 'hono'
 import type { DeviceComparable } from '../utils/deviceComparison.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
-import type { AppStats, DeviceWithoutCreatedAt, StatsActions } from '../utils/types.ts'
+import type { AppStats, DeviceWithoutCreatedAt, StatsActions, StatsMetadata } from '../utils/types.ts'
 import { greaterOrEqual, parse, tryParse } from '@std/semver'
 import { Hono } from 'hono/tiny'
 import { defaultAppStatusMiss, getAppStatus, setAppStatus } from '../utils/appStatus.ts'
@@ -172,9 +172,72 @@ interface PostResult {
   error?: string
   message?: string
   isOnprem?: boolean
+  onPremAllowDeviceCustomId?: boolean
+  onPremDeviceDataCollection?: ReturnType<typeof parseDeviceDataCollection>
   moreInfo?: Record<string, unknown>
   /** Cloud app with a valid plan: what the snippet fill of its /stats needs. */
   snippetFill?: SnippetStatsFillInput
+}
+
+interface CoalescedOnPremBatch {
+  appId: string
+  action: string
+  statsCount: number
+  getCount: number
+  sampleDevice: DeviceWithoutCreatedAt
+  allowDeviceCustomId: boolean | undefined
+  deviceDataCollection: ReturnType<typeof parseDeviceDataCollection>
+  fallbackEvents?: Array<{
+    device_id: string
+    action: 'stats' | 'get'
+    versionName?: string
+    metadata?: StatsMetadata
+  }>
+}
+
+function recordCoalescedOnPremEvent(
+  batch: CoalescedOnPremBatch | null,
+  body: AppStats,
+  allowDeviceCustomId: boolean | undefined,
+  deviceDataCollection: ReturnType<typeof parseDeviceDataCollection>,
+  collectFallbackEvents: boolean,
+): CoalescedOnPremBatch {
+  const isGet = body.action === 'get'
+  if (batch) {
+    if (isGet)
+      batch.getCount++
+    else
+      batch.statsCount++
+    if (collectFallbackEvents) {
+      const evDevice = makeDevice(body, batch.allowDeviceCustomId)
+      batch.fallbackEvents ??= []
+      batch.fallbackEvents.push({
+        device_id: evDevice.device_id,
+        action: isGet ? 'get' : 'stats',
+        versionName: body.version_name,
+        metadata: body.metadata,
+      })
+    }
+    return batch
+  }
+  const sampleDevice = makeDevice(body, allowDeviceCustomId)
+  return {
+    appId: body.app_id,
+    action: body.action,
+    statsCount: isGet ? 0 : 1,
+    getCount: isGet ? 1 : 0,
+    sampleDevice,
+    allowDeviceCustomId,
+    deviceDataCollection,
+    fallbackEvents: collectFallbackEvents
+      ? [{
+          device_id: sampleDevice.device_id,
+          action: isGet ? 'get' : 'stats',
+          versionName: body.version_name,
+          metadata: body.metadata,
+        }]
+      : undefined,
+  }
 }
 
 function normalizeStatsChannelName(channelName: string | null | undefined): string | null {
@@ -211,7 +274,7 @@ function needsVersionUsageLookup(body: AppStats, shouldRecordAction: boolean, co
 
 type PreParsedStatsEvent = { ok: true, value: AppStats } | { ok: false, error: unknown }
 
-async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: AppStats, appStatus: AppStatusResult | undefined, edgeCache: boolean, reads: StatsBatchReads): Promise<PostResult> {
+async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: AppStats, appStatus: AppStatusResult | undefined, edgeCache: boolean, reads: StatsBatchReads, deferOnPrem = false): Promise<PostResult> {
   const { app_id, action, version_name, old_version_name, plugin_version, metadata } = body
 
   // Bandwidth is unlimited on every plan, so only MAU limits /stats.
@@ -219,8 +282,17 @@ async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Ap
   const cachedAppStatus = appStatus ?? await getAppStatus(c, app_id)
   const cachedStatus = cachedAppStatus.status
   if (cachedStatus === 'onprem') {
+    const deviceDataCollection = parseDeviceDataCollection(cachedAppStatus.device_data_collection)
+    c.set('deviceDataCollection', deviceDataCollection)
+    if (deferOnPrem) {
+      return {
+        success: true,
+        isOnprem: true,
+        onPremAllowDeviceCustomId: cachedAppStatus.allow_device_custom_id,
+        onPremDeviceDataCollection: deviceDataCollection,
+      }
+    }
     const device = makeDevice(body, cachedAppStatus.allow_device_custom_id)
-    c.set('deviceDataCollection', parseDeviceDataCollection(cachedAppStatus.device_data_collection))
     await onPremStats(c, app_id, action, device, metadata)
     return { success: true, isOnprem: true }
   }
@@ -250,15 +322,24 @@ async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Ap
     // Snippet fills must not outlive a trial: they need its end date.
     : await memoizeRead(reads.owners, app_id, () => getAppOwnerPostgres(c, app_id, pgDb as ReturnType<typeof getPgExecutor>, planActions, { includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 }))
   const allowDeviceCustomId = appOwner?.allow_device_custom_id
-  const device = makeDevice(body, allowDeviceCustomId)
   const deviceDataCollection = parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection)
   c.set('deviceDataCollection', deviceDataCollection)
 
   if (!appOwner) {
     await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
+    if (deferOnPrem) {
+      return {
+        success: true,
+        isOnprem: true,
+        onPremAllowDeviceCustomId: true,
+        onPremDeviceDataCollection: deviceDataCollection,
+      }
+    }
+    const device = makeDevice(body, allowDeviceCustomId)
     await onPremStats(c, app_id, action, device, metadata)
     return { success: true, isOnprem: true }
   }
+  const device = makeDevice(body, allowDeviceCustomId)
   if (!appOwner.plan_valid) {
     await setAppStatus(c, app_id, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
     cloudlog({ requestId: c.get('requestId'), message: 'Cannot update, upgrade plan to continue to update', id: app_id })
@@ -652,22 +733,41 @@ async function processStatsEvents(
   // For batch, collect results and handle errors per event
   const results: BatchStatsResult[] = []
   let snippetFill: SnippetStatsFillInput | null = { planValidUntil: null }
+  let onPremBatch: CoalescedOnPremBatch | null = null
+  const collectOnPremFallbackEvents = !c.env?.APP_LOG_EXTERNAL
 
   for (let i = 0; i < events.length; i++) {
     const event = events[i]
     try {
       const bodyParsed = resolveParsedStatsEvent(c, event, parsedEvents?.[i])
+      if (onPremBatch && onPremBatch.appId === bodyParsed.app_id) {
+        recordCoalescedOnPremEvent(onPremBatch, bodyParsed, onPremBatch.allowDeviceCustomId, onPremBatch.deviceDataCollection, collectOnPremFallbackEvents)
+        results.push({
+          status: 'error',
+          error: 'on_premise_app',
+          message: 'On-premise app detected',
+          index: i,
+        })
+        continue
+      }
       let eventAppStatus = appStatusByAppId.get(bodyParsed.app_id)
       if (!eventAppStatus) {
         eventAppStatus = await getAppStatus(c, bodyParsed.app_id)
         appStatusByAppId.set(bodyParsed.app_id, eventAppStatus)
       }
-      const result = await post(c, pgDb, bodyParsed, eventAppStatus, edgeCache, reads)
+      const result = await post(c, pgDb, bodyParsed, eventAppStatus, edgeCache, reads, true)
       if (result.response) {
         return result.response
       }
 
       if (result.isOnprem) {
+        onPremBatch = recordCoalescedOnPremEvent(
+          onPremBatch,
+          bodyParsed,
+          result.onPremAllowDeviceCustomId,
+          result.onPremDeviceDataCollection ?? parseDeviceDataCollection(eventAppStatus.device_data_collection),
+          collectOnPremFallbackEvents,
+        )
         // Keep batch HTTP 200 + per-event results for backward compatibility.
         // Single-event path still returns onPremiseAppResponse (429 + headers).
         results.push({
@@ -705,6 +805,17 @@ async function processStatsEvents(
         index: i,
       })
     }
+  }
+
+  if (onPremBatch) {
+    c.set('deviceDataCollection', onPremBatch.deviceDataCollection)
+    await onPremStats(c, onPremBatch.appId, onPremBatch.action, onPremBatch.sampleDevice, undefined, {
+      batch: {
+        statsCount: onPremBatch.statsCount,
+        getCount: onPremBatch.getCount,
+        fallbackEvents: onPremBatch.fallbackEvents,
+      },
+    })
   }
 
   // For batch, return array of results

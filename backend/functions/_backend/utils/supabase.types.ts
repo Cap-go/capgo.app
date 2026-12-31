@@ -1146,6 +1146,7 @@ export type Database = {
           created_at: string
           id: string
           ios_dependency_manager: string | null
+          is_trial: boolean
           last_error: string | null
           owner_org: string
           platform: string
@@ -1173,6 +1174,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org: string
           platform: string
@@ -1199,6 +1201,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org?: string
           platform?: string
@@ -1231,6 +1234,40 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      build_trial_attempts: {
+        Row: {
+          app_id: string
+          attempts: number
+          created_at: string
+          owner_org: string
+          platform: string
+          succeeded: boolean
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          attempts?: number
+          created_at?: string
+          owner_org: string
+          platform: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          app_id?: string
+          attempts?: number
+          created_at?: string
+          owner_org?: string
+          platform?: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       cancel_attempts: {
         Row: {
@@ -4230,6 +4267,7 @@ export type Database = {
           requested_by: string | null
           started_at: string | null
           status: string
+          trial_build_request_id: string | null
           updated_at: string
           url: string | null
         }
@@ -4248,6 +4286,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }
@@ -4265,6 +4304,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }
@@ -6484,6 +6524,18 @@ export type Database = {
       get_app_versions: {
         Args: { apikey: string; appid: string; name_version: string }
         Returns: number
+      }
+      get_build_time_daily_seconds: {
+        Args: {
+          p_app_id?: string
+          p_end: string
+          p_org_id?: string
+          p_start: string
+        }
+        Returns: {
+          billable_seconds: number
+          day_index: number
+        }[]
       }
       get_bundle_channel_removals: {
         Args: {
