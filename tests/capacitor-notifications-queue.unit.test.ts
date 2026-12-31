@@ -3579,4 +3579,122 @@ describe('notification event replay', () => {
       expect(requests.filter(r => r.event)).toMatchObject([{ badge, event: 'badge_applied' }])
     })
   })
+
+  describe('overlapping staged badge writes', () => {
+    const next = { externalId: 'second', identityProof: 'second-identity' }
+    const keys = { recipientKey: 'second-recipient', deviceKey: 'second-device', eventProof: 'second-proof' }
+    const online = (id: string) => id === 'register' ? Response.json(keys) : ok()
+
+    beforeEach(async () => {
+      seed(0)
+      vi.spyOn(Date, 'now').mockReturnValue(1000)
+      native.getBadge.mockResolvedValue({ count: 9 })
+      await plugin.configure(config)
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = offline
+      await expect(plugin.register(next)).rejects.toThrow('Failed to fetch')
+    })
+
+    async function rejectBoth(first: string, clear = false) {
+      const older = Promise.withResolvers<void>()
+      const newer = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+      const set = expect(plugin.setBadge(4)).rejects.toThrow('native failure')
+      const replace = expect(clear ? plugin.clearBadge() : plugin.setBadge(7)).rejects.toThrow('native failure')
+      const order = first === 'older' ? [older, newer] : [newer, older]
+      for (const write of order) {
+        write.reject(new Error('native failure'))
+        await (write === older ? set : replace)
+      }
+      native.setBadge.mockClear()
+      requests.length = 0
+      respond = online
+    }
+
+    describe.each(['older', 'newer'])('%s rejection first', (first) => {
+      it('accepts a push and retries with the native count', async () => {
+        await rejectBoth(first)
+        native.listeners.get('notificationReceived')!({ badge: 5, data: { capgoBadgeRevision: 2000 } })
+        await new Promise(resolve => setTimeout(resolve, 0))
+        await plugin.register(next)
+        expect(requests.find(r => r.pushToken)).toMatchObject({ ...next, badge: 9 })
+        expect(native.setBadge).toHaveBeenCalledWith({ count: 5 })
+        expect(requests.filter(r => r.event === 'badge_applied')).toMatchObject([{ badge: 5 }])
+      })
+
+      it.each(['set', 'clear'])('keeps the previous successful native %s and its revision', async (method) => {
+        const badge = method === 'set' ? 8 : 0
+        await expect(method === 'set' ? plugin.setBadge(8) : plugin.clearBadge()).rejects.toThrow('Failed to fetch')
+        vi.mocked(Date.now).mockReturnValue(1500)
+        await rejectBoth(first, true)
+        native.getBadge.mockResolvedValue({ count: badge })
+        await plugin.register(next)
+        expect(requests.filter(r => r.pushToken)).toMatchObject([{ ...next, badge, badgeRevision: 1000 }])
+        expect(requests.some(r => r.event === 'badge_applied')).toBe(false)
+      })
+    })
+  })
+
+  describe('sync response during a manual badge write', () => {
+    const key = `capgo.notifications.badge.v1.${config.appId}`
+    const initial = { badge: 9, badgeRevision: 50 }
+    const server = { badge: 6, badgeRevision: 2000 }
+
+    beforeEach(async () => {
+      seed(0)
+      storage.set(key, JSON.stringify({ ...initial, appId: config.appId }))
+      vi.spyOn(Date, 'now').mockReturnValue(1000)
+      native.getBadge.mockResolvedValue({ count: 9 })
+      await plugin.configure(config)
+    })
+
+    it.each(['set', 'clear'])('finishes sync before the native %s settles and recovers on the next sync after failure', async (method) => {
+      const response = Promise.withResolvers<Response>()
+      respond = id => id === 'sync' ? response.promise : ok()
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(calls).toEqual(['sync', 'sync']))
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      const writing = method === 'set' ? plugin.setBadge(4) : plugin.clearBadge()
+      response.resolve(Response.json(server))
+      const early = await syncing
+      gate.reject(new Error('native failure'))
+      await expect(writing).rejects.toThrow('native failure')
+      expect(early).toMatchObject({ appliedBadge: false, badge: method === 'set' ? 4 : 0 })
+      expect(JSON.parse(storage.get(key)!)).toMatchObject(initial)
+      respond = id => id === 'sync' ? Response.json(server) : ok()
+      expect(await plugin.sync()).toMatchObject({ ...server, appliedBadge: true })
+      expect(JSON.parse(storage.get(key)!)).toMatchObject(server)
+      expect(requests.filter(r => r.event)).toMatchObject([{ ...server, event: 'badge_applied' }])
+    })
+
+    it.each(['configure', 'register'])('lets %s and replay finish while a successful native write is pending', async (method) => {
+      const response = Promise.withResolvers<Response>()
+      respond = id => id === 'sync' ? response.promise : ok()
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(calls).toEqual(['sync', 'sync']))
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      const writing = plugin.setBadge(4)
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      response.resolve(Response.json(server))
+      expect(await syncing).toMatchObject({ appliedBadge: false })
+      await plugin.trackOpened(event('during'))
+      if (method === 'register') {
+        native.listeners.get('registration')!({ value: 'token' })
+        await plugin.register({ externalId: registration.externalId, identityProof: 'identity' })
+      }
+      else {
+        await plugin.configure(config)
+      }
+      expect(calls.filter(id => id === 'during')).toHaveLength(1)
+      expect(calls.at(-1)).toBe('sync')
+      native.getBadge.mockResolvedValue({ count: 4 })
+      gate.resolve()
+      await writing
+      expect(native.setBadge).toHaveBeenCalledOnce()
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 4, badgeRevision: 1000 })
+      expect(requests.filter(r => r.event === 'badge_applied')).toMatchObject([{ badge: 4 }])
+    })
+  })
 })

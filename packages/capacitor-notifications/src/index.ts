@@ -128,7 +128,7 @@ interface PendingBadge {
   applied: UnregisteredBadge
   firstRegistration?: boolean
   manualVersion?: number
-  rollback?: { badge: number, badgeRevision: number, pending?: PendingBadge }
+  rollback?: { value?: UnregisteredBadge, staged: boolean, pending?: PendingBadge }
   outcome?: 'saved' | 'failed'
   recipientVersion: number
 }
@@ -1635,26 +1635,25 @@ function currentManualBadgeVersion() {
   return state.manualBadgeVersion
 }
 
-function badgeBeforeWrite() {
+function badgeBeforeWrite(staged: boolean) {
   const prior = state.pendingBadge
-  const pending = prior?.rollback && prior.recipientVersion === state.recipientVersion ? prior : undefined
-  return { badge: state.badge, badgeRevision: state.badgeRevision, pending }
+  const value = staged ? state.unregisteredBadge : { badge: state.badge, badgeRevision: state.badgeRevision }
+  // A staged write can also start before the first account is selected.
+  const sameBadge = staged ? prior?.applied === value : prior?.rollback?.staged === false
+  const pending = sameBadge && prior?.recipientVersion === state.recipientVersion ? prior : undefined
+  return { value, staged, pending }
 }
 
-function commitBadge(pending: PendingBadge, staged: boolean) {
+function commitBadge(pending: PendingBadge) {
   pending.outcome = 'saved'
   if (pending.manualVersion)
     state.manualBadgeVersion = Math.max(state.manualBadgeVersion, pending.manualVersion)
-  if (state.config && state.pendingBadge === pending && !pending.firstRegistration && !staged)
+  if (state.config && state.pendingBadge === pending && !pending.firstRegistration && !pending.rollback?.staged)
     writeStoredBadgeState(state.config)
 }
 
-async function restoreRejectedBadge(pending: PendingBadge, previousStaged?: UnregisteredBadge) {
+async function restoreRejectedBadge(pending: PendingBadge) {
   pending.outcome = 'failed'
-  if (state.unregisteredBadge === pending.applied) {
-    state.unregisteredBadge = previousStaged
-    return
-  }
   if (state.pendingBadge !== pending || !pending.target)
     return
   // Overlapping writes can reject in either order. Skip failed values and
@@ -1662,16 +1661,21 @@ async function restoreRejectedBadge(pending: PendingBadge, previousStaged?: Unre
   let previousBadge = pending.rollback
   while (previousBadge?.pending?.outcome === 'failed')
     previousBadge = previousBadge.pending.rollback
-  if (!previousBadge) {
+  const prior = previousBadge?.pending
+  if (state.unregisteredBadge === pending.applied) {
+    state.unregisteredBadge = previousBadge?.value
+    state.pendingBadge = prior?.outcome ? undefined : prior
+  }
+  else if (!previousBadge?.value || pending.rollback?.staged) {
     // Selection or registration adopted the count before the write rejected.
     state.pendingBadge = undefined
     await hydrateNativeBadge(pending.target)
   }
   else if (state.badgeRevision === pending.applied.badgeRevision) {
-    state.badge = previousBadge.badge
-    state.badgeRevision = previousBadge.badgeRevision
-    if (previousBadge.pending && !previousBadge.pending.outcome)
-      state.pendingBadge = previousBadge.pending
+    state.badge = previousBadge.value.badge
+    state.badgeRevision = previousBadge.value.badgeRevision
+    if (prior && !prior.outcome)
+      state.pendingBadge = prior
     else
       writeStoredBadgeState(pending.target)
   }
@@ -1679,15 +1683,14 @@ async function restoreRejectedBadge(pending: PendingBadge, previousStaged?: Unre
 
 async function applyBadge(count: number | 'clear', badgeRevision?: number, push?: CapgoNotificationEvent) {
   const isCurrent = registrationGuard()
-  const previousStaged = state.unregisteredBadge
   const applied: UnregisteredBadge = {
     badge: count === 'clear' ? 0 : Math.max(0, Math.trunc(count)),
-    badgeRevision: Math.max(previousStaged?.badgeRevision ?? state.badgeRevision, Math.trunc(badgeRevision ?? Date.now())),
+    badgeRevision: Math.max(state.unregisteredBadge?.badgeRevision ?? state.badgeRevision, Math.trunc(badgeRevision ?? Date.now())),
   }
   // Keep the cached registration's count separate until the selected account
   // has credentials of its own. A newer manual write supersedes the last.
   const separate = badgeRevision === undefined && state.lastRegistration && state.lastRegistration.externalId !== state.externalId
-  const rollback = state.config && !separate && badgeRevision === undefined ? badgeBeforeWrite() : undefined
+  const rollback = state.config && badgeRevision === undefined ? badgeBeforeWrite(Boolean(separate)) : undefined
   if (separate)
     state.unregisteredBadge = applied
   else {
@@ -1711,12 +1714,12 @@ async function applyBadge(count: number | 'clear', badgeRevision?: number, push?
     else
       await NativeCapgoNotifications.setBadge({ count: applied.badge })
     if (isCurrent())
-      commitBadge(pending, Boolean(separate))
+      commitBadge(pending)
     return { applied, firstRegistration: pending.firstRegistration, version }
   }
   catch (error) {
     if (pending.manualVersion && isCurrent())
-      await restoreRejectedBadge(pending, previousStaged)
+      await restoreRejectedBadge(pending)
     throw error
   }
   finally {

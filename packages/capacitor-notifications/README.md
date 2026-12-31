@@ -96,6 +96,8 @@ Delivery stops after **five failed attempts per event**, including transport fai
 
 Automatic retries normally wait 30 seconds for a later trigger. There is no background timer. A successful badge sync can allow one earlier retry. If that retry also fails, repeated calls to `sync()` respect the delay. When storage writes fail, unsaved changes can only survive for the current JavaScript session.
 
+If a `sync()` response arrives while a later `setBadge()` or `clearBadge()` is still pending, sync finishes without waiting for the native write. It returns `appliedBadge: false` and the count may still be provisional. If the write fails, the next sync fetches the latest server badge and applies it if its revision is newer. Call `sync()` after the rejection to request that update immediately.
+
 ### Switching servers and downgrading
 
 Pass `serverUrl` explicitly when switching servers. If omitted on `register()`, a previously selected app keeps its server and a new app inherits the currently configured server. Switching alone leaves the old server registration active.
