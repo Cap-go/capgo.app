@@ -266,7 +266,6 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   if (stuck)
     return { deleted: 0, resumeAt: paths[0], stop: true, skipped: 0 }
   // Every candidate must be copied: a skipped or failed copy keeps the cursor.
-  const copyComplete = copied.length === paths.length
   const skipped = resumed ? countSkippedPaths(paths, timedOut, tried, copied.length) : 0
   if (copied.length === 0)
     return { deleted: 0, resumeAt: paths[skipped] ?? null, stop: tried > DELTA_GC_STORAGE_CONCURRENCY && timedOut.size < tried, skipped }
@@ -278,8 +277,12 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   const allowed = begin.paths?.filter((path): path is string => path !== null) ?? null
   if (allowed == null)
     return { deleted: 0, resumeAt: paths[0], stop: true, skipped: 0 }
-  if (allowed.length === 0)
-    return { deleted: 0, resumeAt: copyComplete ? null : paths[0], stop: !copyComplete, skipped: 0 }
+  if (allowed.length === 0) {
+    // All copied keys were retained. Copy completion order can differ from listing order.
+    const retained = new Set(copied)
+    const resumeAt = paths.find(path => !retained.has(path)) ?? null
+    return { deleted: 0, resumeAt, stop: copied.length < tried, skipped: 0 }
+  }
   // One DeleteObjects request: it starts inside the window or not at all, and
   // is aborted after DELTA_GC_DELETE_TIMEOUT_MS. Only keys the response does
   // not list as errors are confirmed; an unknown outcome confirms none.

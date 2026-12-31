@@ -380,30 +380,34 @@ describe('delta storage GC worker', () => {
     expect(finish?.params).toEqual(['com.example.gc', partialPageCursor(`${prefix}a.js`, 'token'), null, false])
   })
 
-  it('resumes promptly when retained orphan keys consume the remaining budget', async () => {
+  it.each([90, DELTA_GC_DELETE_BATCH])('resumes promptly after %i retained orphan keys consume the budget', async (retained) => {
     const prefix = 'orgs/former-org/apps/com.example.gone/'
-    const objects = Array.from({ length: DELTA_GC_DELETE_BATCH + 1 }, (_, i) => ({
+    const objects = Array.from({ length: retained + 1 }, (_, i) => ({
       key: `${prefix}delta/${i}.js`, lastModified: new Date(),
     }))
     mocks.listObjectPage.mockResolvedValue({ objects, nextToken: null })
     let cursor = 'same-page'
-    const lastKey = objects[DELTA_GC_DELETE_BATCH].key
+    const lastKey = objects[retained].key
     const start = Date.now()
     const now = vi.spyOn(Date, 'now').mockReturnValue(start)
     try {
+      mocks.copyObjectToTrash.mockImplementation(async () => {
+        if (mocks.copyObjectToTrash.mock.calls.length === retained)
+          now.mockReturnValue(start + DELTA_GC_BUDGET_MS)
+        return 'copied'
+      })
       mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
         if (query.sql.includes('delta_gc_claim_orphan_prefixes'))
           return { rows: [{ prefix, list_cursor: cursor }] }
         if (query.sql.includes('delta_gc_begin_orphan_delete')) {
           if (mocks.copyObjectToTrash.mock.calls.at(-1)?.[1] === lastKey)
             return { rows: [{ paths: [lastKey] }] }
-          now.mockReturnValue(start + DELTA_GC_BUDGET_MS)
           return { rows: [{ paths: [] }] }
         }
         return { rows: [] }
       })
       await app.request('/', { method: 'POST' })
-      expect(mocks.copyObjectToTrash).toHaveBeenCalledTimes(DELTA_GC_DELETE_BATCH)
+      expect(mocks.copyObjectToTrash).toHaveBeenCalledTimes(retained)
       expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
       const queries = mocks.execute.mock.calls.map(([query]) => query)
       cursor = queries.find(query => query.sql.includes('delta_gc_finish_orphan_prefix'))?.params[1] as string
