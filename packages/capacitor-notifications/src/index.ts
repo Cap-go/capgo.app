@@ -115,7 +115,7 @@ interface RuntimeState {
   badge: number
   badgeRevision: number
   badgeWriteVersion: number
-  pendingBadge?: { storageId?: string }
+  pendingBadge?: { storageId?: string, push?: CapgoNotificationEvent }
   token?: CapgoNotificationToken
   installId?: string
   bridgeListenersReady: boolean
@@ -228,7 +228,30 @@ function rememberRegistration(registration: StoredNotificationRegistration) {
   state.lastRegistration = registration
 }
 
-function selectTarget(appId: string, serverUrl: string) {
+function mismatchedPush(event: CapgoNotificationEvent, registration: StoredNotificationRegistration) {
+  return (event.recipientKey && event.recipientKey !== registration.recipientKey)
+    || (event.deviceKey && event.deviceKey !== registration.deviceKey)
+}
+
+function bindPendingBadge(target: NotificationTarget, externalId?: string) {
+  const pending = state.pendingBadge
+  if (!pending)
+    return
+  // Keep native reads from racing the first write, even if the cached
+  // registration or revision shows that this target cannot accept it.
+  pending.storageId = target.storageId
+  const registration = readStoredRegistration(target)
+  const saved = readStoredBadgeState(target)
+  if ((registration && externalId && registration.externalId !== externalId)
+    || (pending.push && registration && mismatchedPush(pending.push, registration))
+    || (pending.push && saved && saved.badgeRevision > state.badgeRevision)) {
+    state.recipientVersion++
+    state.badge = saved?.badge ?? 0
+    state.badgeRevision = saved?.badgeRevision ?? 0
+  }
+}
+
+function selectTarget(appId: string, serverUrl: string, externalId?: string) {
   const target = notificationTarget(appId, serverUrl)
   if (state.config && state.config !== target) {
     beginRegistrationChange()
@@ -239,6 +262,8 @@ function selectTarget(appId: string, serverUrl: string) {
     state.badge = 0
     state.badgeRevision = 0
   }
+  if (!state.config)
+    bindPendingBadge(target, externalId)
   state.config = target
   state.targets.set(appId, target)
   claimPendingEvents(target)
@@ -1093,7 +1118,7 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
 // write can itself complete registration for the selected external ID.
 function registrationGuard(registeredUser?: string) {
   const { config, recipientVersion } = state
-  return () => state.config === config && state.recipientVersion === recipientVersion
+  return () => (!config || state.config === config) && state.recipientVersion === recipientVersion
     && (registeredUser === undefined || state.lastRegistration?.externalId === registeredUser)
 }
 
@@ -1119,7 +1144,7 @@ async function writeManualBadge(count: number | 'clear') {
 
   function acknowledge() {
     // Even an earlier success is saved until a newer request succeeds.
-    const registration = state.lastRegistration
+    const registration = hydrateStoredRegistration()
     if (!isCurrent() || !registration?.recipientKey || !registration.deviceKey || !registration.eventProof || registration.externalId !== externalId)
       return
     const { recipientKey, deviceKey, eventProof } = registration
@@ -1142,13 +1167,12 @@ async function writeManualBadge(count: number | 'clear') {
   await acknowledge()
 }
 
-async function applyBadge(count: number | 'clear', badgeRevision = Date.now()) {
-  const target = state.config
+async function applyBadge(count: number | 'clear', badgeRevision = Date.now(), push?: CapgoNotificationEvent) {
   const isCurrent = registrationGuard()
   state.badge = count === 'clear' ? 0 : Math.max(0, Math.trunc(count))
   state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(badgeRevision || 0))
   const applied = { badge: state.badge, badgeRevision: state.badgeRevision }
-  const pending = { storageId: target?.storageId }
+  const pending = { storageId: state.config?.storageId, push }
   state.badgeWriteVersion++
   state.pendingBadge = pending
   try {
@@ -1156,8 +1180,8 @@ async function applyBadge(count: number | 'clear', badgeRevision = Date.now()) {
       await NativeCapgoNotifications.clearBadge()
     else
       await NativeCapgoNotifications.setBadge({ count: state.badge })
-    if (target && isCurrent())
-      writeStoredBadgeState(target)
+    if (state.config && isCurrent())
+      writeStoredBadgeState(state.config)
     return applied
   }
   finally {
@@ -1173,13 +1197,12 @@ async function applyBadgeFromNotification(notification?: CapgoPushNotificationSc
   if ((badgeRevision ?? 0) < state.badgeRevision)
     return
   const isCurrent = registrationGuard(state.lastRegistration?.externalId)
-  await applyBadge(badge ?? 0, badgeRevision)
+  const event = eventFromNotification(notification)
+  await applyBadge(badge ?? 0, badgeRevision, event)
   if (!isCurrent())
     return
-  const event = eventFromNotification(notification)
-  const registration = state.lastRegistration
-  if (registration && ((event.recipientKey && event.recipientKey !== registration.recipientKey)
-    || (event.deviceKey && event.deviceKey !== registration.deviceKey)))
+  const registration = hydrateStoredRegistration()
+  if (registration && mismatchedPush(event, registration))
     return
   await trackEvent('badge_applied', {
     ...event,
@@ -1427,7 +1450,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
 
   async register(options) {
     const appId = options.appId || state.config?.appId || ''
-    selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL)
+    selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL, options.externalId)
     beginRegistrationChange(options.externalId)
     state.identityProof = options.identityProof
     state.tags = options.tags ?? state.tags

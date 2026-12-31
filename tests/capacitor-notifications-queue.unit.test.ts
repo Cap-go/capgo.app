@@ -1233,6 +1233,120 @@ describe('notification event replay', () => {
     })
   })
 
+  describe('first target selection during a native badge write', () => {
+    const key = `capgo.notifications.badge.v1.${config.appId}`
+    const saved = { appId: config.appId, badge: 9, badgeRevision: 10 }
+    const options = { ...config, externalId: registration.externalId, identityProof: 'identity' }
+
+    async function startWrite(source: string, data: Record<string, string> = {}) {
+      native.getBadge.mockResolvedValue({ count: 9 })
+      await plugin.addListener('notificationReceived', () => {})
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      const badge = source === 'clear' ? 0 : 4
+      const badgeRevision = source === 'push' ? 20 : Date.now()
+      vi.spyOn(Date, 'now').mockReturnValue(badgeRevision)
+      const writing = source === 'push'
+        ? native.listeners.get('notificationReceived')!({ badge, data: { capgoBadgeRevision: badgeRevision, ...data } })
+        : source === 'clear' ? plugin.clearBadge() : plugin.setBadge(badge)
+      expect(native.setBadge).toHaveBeenCalledOnce()
+      return {
+        badge,
+        badgeRevision,
+        async finish() {
+          gate.resolve()
+          await writing
+          // The native push callback itself returns void.
+          await new Promise(resolve => setTimeout(resolve, 0))
+        },
+      }
+    }
+
+    beforeEach(() => {
+      seed(0)
+      storage.set(key, JSON.stringify(saved))
+    })
+
+    describe.each(['configure', 'denied register'])('first selection via %s', (method) => {
+      async function select() {
+        if (method === 'configure')
+          await plugin.configure(config)
+        else
+          await expect(plugin.register(options)).rejects.toThrow('permission was not granted')
+      }
+
+      it.each(['set', 'clear', 'push'])('persists and reports %s exactly once with the selected credentials', async (source) => {
+        const { badge, badgeRevision, finish } = await startWrite(source, {
+          capgoRecipientKey: registration.recipientKey,
+          capgoDeviceKey: registration.deviceKey,
+        })
+        await select()
+        await finish()
+        expect(requests.filter(r => r.event)).toMatchObject([
+          { ...registration, event: 'badge_applied', badge, badgeRevision },
+        ])
+        if (method === 'configure')
+          expect(requests[0]).toMatchObject({ badge, badgeRevision })
+        expect(JSON.parse(storage.get(key)!)).toEqual({ appId: config.appId, badge, badgeRevision })
+        expect(pending()).toEqual([])
+      })
+
+      it.each(['capgoDeviceKey', 'capgoRecipientKey'])('isolates a pushed badge with a mismatched %s', async (field) => {
+        const { finish } = await startWrite('push', {
+          capgoRecipientKey: registration.recipientKey,
+          capgoDeviceKey: registration.deviceKey,
+          capgoEventProof: 'other-proof',
+          [field]: 'other',
+        })
+        await select()
+        await finish()
+        expect(requests.filter(r => r.event)).toEqual([])
+        if (method === 'configure')
+          expect(requests[0]).toMatchObject(saved)
+        expect(JSON.parse(storage.get(key)!)).toEqual(saved)
+        expect(pending()).toEqual([])
+      })
+    })
+
+    it('keeps a newer saved revision when the first target receives an older push', async () => {
+      const newer = { ...saved, badgeRevision: 21 }
+      storage.set(key, JSON.stringify(newer))
+      const { finish } = await startWrite('push')
+      await plugin.configure(config)
+      await finish()
+      expect(requests).toMatchObject([newer])
+      expect(JSON.parse(storage.get(key)!)).toEqual(newer)
+      expect(pending()).toEqual([])
+    })
+
+    it.each(['set', 'clear', 'push'])('does not use a previous account for %s if registration is denied', async (source) => {
+      const { finish } = await startWrite(source)
+      await expect(plugin.register({ ...options, externalId: 'other' })).rejects.toThrow('permission was not granted')
+      await finish()
+      expect(requests).toEqual([])
+      expect(JSON.parse(storage.get(key)!)).toEqual(saved)
+      expect(pending()).toEqual([])
+    })
+
+    it.each(['app', 'server', 'recipient', 'logout'])('rejects a pending write after a real %s switch and return', async (change) => {
+      const { finish } = await startWrite('push')
+      await plugin.configure(config)
+      if (change === 'app')
+        await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
+      else if (change === 'server')
+        await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+      else if (change === 'recipient')
+        await plugin.setExternalId('other', 'other-proof')
+      else
+        await plugin.unregister()
+      await plugin.configure(config)
+      await plugin.setExternalId(options.externalId, options.identityProof)
+      await finish()
+      expect(requests.filter(r => r.event)).toEqual([])
+      expect(pending()).toEqual([])
+    })
+  })
+
   describe('first registration during a badge write', () => {
     const options = { ...config, externalId: 'selected', identityProof: 'identity' }
     const selected = { ...registration, externalId: 'selected', recipientKey: 'selected-recipient', deviceKey: 'selected-device', eventProof: 'selected-proof' }
