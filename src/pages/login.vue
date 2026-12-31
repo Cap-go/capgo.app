@@ -17,6 +17,7 @@ import IconScanQrCode from '~/icons/qr-code.svg?component'
 import IconDevice from '~/icons/smartphone.svg?component'
 import IconRollback from '~/icons/undo.svg?component'
 import IconTeam from '~/icons/users.svg?component'
+import { withSignInReads } from '~/modules/auth'
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
@@ -393,7 +394,7 @@ async function login(form: { email: string, password: string }) {
     await checkReviewAccount(form)
   }
 
-  await checkMfa()
+  await withSignInReads(checkMfa)
 }
 
 async function checkDomain(email: string): Promise<{ has_sso: boolean, enforce_sso?: boolean, provider_id?: string, org_id?: string }> {

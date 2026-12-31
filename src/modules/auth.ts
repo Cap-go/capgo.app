@@ -24,6 +24,7 @@ import { AI_ONBOARDING_PATH, shouldRedirectToAiOnboarding } from '~/utils/onboar
 import { hasPendingInviteSkip } from '~/utils/pendingInviteSkip'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 import { getPlans, isPlatformAdmin } from './../services/console'
+import { dropSignInSsoCheck, startSignInSsoCheck } from './sso-enforcement'
 
 async function readProfile(capgo: ConsoleClient, userId: string) {
   return await capgo.from('users').select().eq('id', userId).maybeSingle()
@@ -55,6 +56,34 @@ function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainSt
     // SSO users must be provisioned into their organization before it is listed.
     organizations: isSsoUser(user) ? undefined : readOrganizations(),
     platformAdmin,
+  }
+}
+
+// The same reads, sent by the login page beside its /user check. They belong to one token: only
+// the navigation of that sign-in can take them, and the guard applies them after its checks.
+const SIGN_IN_READS_MAX_AGE_MS = 30_000
+let signInReads: { token: string, startedAt: number, reads: ReturnType<typeof startEarlyReads> } | undefined
+
+/**
+ * Runs `finishSignIn` (the /user check, then the navigation) with the reads of the first page sent
+ * beside it. Never for an account with a second factor. What the navigation did not take is dropped.
+ */
+export async function withSignInReads(finishSignIn: () => Promise<unknown>) {
+  const capgo = useConsole()
+  // The session the sign-in just saved, read without a request.
+  const { data: { session } } = await capgo.auth.getSession()
+  if (session && !session.user.factors?.length) {
+    const main = useMainStore()
+    if (!main.auth)
+      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(capgo, main, session.user) }
+    startSignInSsoCheck(session)
+  }
+  try {
+    await finishSignIn()
+  }
+  finally {
+    signInReads = undefined
+    dropSignInSsoCheck()
   }
 }
 
@@ -253,6 +282,9 @@ async function guard(
   })
   const { data: sessionData } = await capgo.auth.getSession()
   const sessionUser = sessionData?.session?.user ?? null
+  if (signInReads && signInReads.token === sessionData?.session?.access_token && Date.now() - signInReads.startedAt < SIGN_IN_READS_MAX_AGE_MS)
+    earlyReads ??= signInReads.reads
+  signInReads = undefined
   const hasAuth = !!claimsData?.claims?.sub && !!sessionUser
   const hadAuth = !!main.auth
   const inviteOrgId = typeof to.query.invite_org === 'string' && to.query.invite_org.length > 0
