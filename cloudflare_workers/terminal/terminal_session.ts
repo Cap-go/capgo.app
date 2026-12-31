@@ -15,6 +15,7 @@ import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { TERMINAL_CALLER_KEY_HEADER } from './lib/ws.ts'
 import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, createGitSyncNonce, gitSyncEnv, gitSyncNonceEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
 import { buildReadFileScript, buildRunCommandScript, buildSandboxBootstrapScript, buildWriteFileScript, FILE_SCRIPT_ERRORS, sandboxCommandEnv, shScriptCommand, TERMINAL_SANDBOX_PATH } from './lib/run_command.ts'
+import { currentSandboxOrigin, sandboxLabels, type SandboxOrigin } from './lib/sandbox_labels.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
   clearPendingDestroy,
@@ -68,6 +69,12 @@ const TEARDOWN_STARTED_STORAGE = 'terminal_teardown_started'
 const SANDBOX_ID_STORAGE = 'terminal_boat_sandbox_id'
 /** Set once the VM answered and the bootstrap script (capgo user, workspace, Node 24) ran. */
 const SANDBOX_READY_STORAGE = 'terminal_boat_sandbox_ready'
+/**
+ * Worker version that created the VM (SandboxOrigin). Written before the create call and reused by
+ * a retry: the labels are part of the create body, and Boat answers 409 when an idempotency key
+ * comes back with another body, for example after a deploy between the two attempts.
+ */
+const SANDBOX_ORIGIN_STORAGE = 'terminal_boat_sandbox_origin'
 /** Bumped when a VM is lost mid-session, so the replacement gets a new create idempotency key. */
 const SANDBOX_GENERATION_STORAGE = 'terminal_boat_sandbox_generation'
 /**
@@ -89,6 +96,7 @@ const SESSION_OWNED_STORAGE_KEYS = [
   TEARDOWN_STARTED_STORAGE,
   SANDBOX_ID_STORAGE,
   SANDBOX_READY_STORAGE,
+  SANDBOX_ORIGIN_STORAGE,
   SANDBOX_GENERATION_STORAGE,
   CREDENTIAL_STORAGE,
   CREATOR_STORAGE,
@@ -148,6 +156,8 @@ function registerMcpTool(
 export interface TerminalEnv extends BoatEnv {
   TERMINAL_SESSION: DurableObjectNamespace<TerminalSession>
   HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: string }
+  /** Version of the running worker; labels the VMs it creates. */
+  CF_VERSION_METADATA?: WorkerVersionMetadata
 }
 
 export interface TerminalProps extends Record<string, unknown> {
@@ -644,15 +654,26 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       const sessionKey = await this.sessionKeyForTeardown() ?? this.ctx.id.toString()
       const sessionHash = (await sha256Hex(sessionKey)).slice(0, 32)
       const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
+      let origin = await this.ctx.storage.get<SandboxOrigin>(SANDBOX_ORIGIN_STORAGE)
+      if (!origin) {
+        origin = currentSandboxOrigin(this.env.CF_VERSION_METADATA)
+        await this.ctx.storage.put(SANDBOX_ORIGIN_STORAGE, origin)
+      }
       const sandbox = await createBoatSandbox(this.env, {
         name: `capgo-terminal-${sessionHash.slice(0, 16)}`,
         // Safety net only: teardown deletes the VM when the session ends.
         ttlSeconds: this.sessionMaxMinutes() * 60 + TERMINAL_SANDBOX_TTL_GRACE_SECONDS,
-        labels: { app: 'capgo-terminal', session: sessionHash },
+        labels: sandboxLabels(sessionHash, origin),
         idempotencyKey: `capgo-terminal:${sessionHash}:${generation}`,
       })
       sandboxId = sandbox.id
       await this.ctx.storage.put(SANDBOX_ID_STORAGE, sandboxId)
+      console.log(JSON.stringify({
+        event: 'terminal_sandbox_created',
+        sandbox_id: sandboxId,
+        session: sessionHash,
+        worker_version_id: origin.workerVersionId,
+      }))
       // A teardown that ran during the create could not see this VM; delete it now.
       if (this.state.ended) {
         await this.destroySandbox()
@@ -721,7 +742,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         await this.ctx.storage.put(ORPHAN_SANDBOXES_STORAGE, [...orphans, sandboxId])
     }
     const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
-    await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
+    await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE, SANDBOX_ORIGIN_STORAGE])
     await this.ctx.storage.put(SANDBOX_GENERATION_STORAGE, generation + 1)
   }
 
@@ -888,7 +909,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
               else
                 await this.ctx.storage.delete(ORPHAN_SANDBOXES_STORAGE)
               if (await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE) === sandboxId)
-                await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
+                await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE, SANDBOX_ORIGIN_STORAGE])
               else if ((await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE)) !== undefined)
                 throw new Error('boat_sandbox_replaced_during_teardown')
             },
