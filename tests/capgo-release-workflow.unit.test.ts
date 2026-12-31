@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
@@ -417,14 +418,14 @@ describe('native-aware Capgo release workflow', () => {
     expect(concurrentIndexSql).toContain('WHERE NOT EXISTS (')
   })
 
-  it.concurrent('refreshes the serialized schema sync only after successful index DDL, including migration-skipped retries', async () => {
+  it.concurrent('refreshes schema after successful index DDL or a successful maintenance retry', async () => {
     const { jobs } = parseWorkflow(await readWorkflow(workflowPaths.deploy))
     const maintenance = jobs?.apply_concurrent_indexes
     const refresh = jobs?.dispatch_index_schema_sync
     expect(maintenance?.permissions).toEqual({ contents: 'read' })
     expect(maintenance?.outputs?.changed).toBe('${{ steps.indexes.outputs.changed }}')
     expect(refresh?.needs).toEqual(['changes', 'apply_concurrent_indexes'])
-    expect(refresh?.if).toBe("${{ !cancelled() && needs.apply_concurrent_indexes.result == 'success' && needs.apply_concurrent_indexes.outputs.changed == 'true' }}")
+    expect(refresh?.if).toBe("${{ !cancelled() && needs.apply_concurrent_indexes.result == 'success' && (needs.apply_concurrent_indexes.outputs.changed == 'true' || github.run_attempt > 1) }}")
     expect(refresh?.permissions).toEqual({ actions: 'write' })
     expect(refresh?.steps).toEqual(jobs?.dispatch_schema_types_sync?.steps)
 
@@ -439,10 +440,28 @@ describe('native-aware Capgo release workflow', () => {
       encoding: 'utf8',
       env: { PATH: process.env.PATH, DATABASE_URL: 'unused', TAGS: tags, STATUS: String(exit) },
     })
+    // The pinned condition uses only operators shared by Actions and JS.
+    // Feed the actual step output into the workflow condition, including
+    // the empty output of a successful retry after committed DDL.
+    const condition = refresh!.if!.slice(3, -2)
+    function dispatch(step: ReturnType<typeof run>, attempt: number, cancelled = false) {
+      return runInNewContext(condition, {
+        cancelled: () => cancelled,
+        github: { run_attempt: String(attempt) },
+        needs: {
+          apply_concurrent_indexes: {
+            result: step.status === 0 ? 'success' : 'failure',
+            outputs: { changed: step.stdout.includes('changed=true') ? 'true' : '' },
+          },
+        },
+      })
+    }
     for (const tags of ['CREATE INDEX', 'DROP INDEX\nCREATE INDEX', 'DROP INDEX']) {
       const result = run(tags, 0)
       expect(result.status).toBe(0)
       expect(result.stdout.match(/changed=true/g)).toHaveLength(1)
+      expect(dispatch(result, 1)).toBe(true)
+      expect(dispatch(result, 1, true)).toBe(false)
     }
     const noop = run('SET\nDO\nDO', 0)
     expect(noop.status).toBe(0)
@@ -450,6 +469,12 @@ describe('native-aware Capgo release workflow', () => {
     const failure = run('CREATE INDEX', 3)
     expect(failure.status).toBe(3)
     expect(failure.stdout).not.toContain('changed=true')
+    expect(dispatch(noop, 1)).toBe(false)
+    expect(dispatch(failure, 1)).toBe(false)
+    expect(dispatch(failure, 2)).toBe(false)
+    const retry = run('SET\nDO\nDO', 0)
+    expect(dispatch(retry, 2)).toBe(true)
+    expect(dispatch(retry, 2, true)).toBe(false)
   })
 
   it.concurrent('defers a raced dump before publication and preserves tag checks on refresh', async () => {

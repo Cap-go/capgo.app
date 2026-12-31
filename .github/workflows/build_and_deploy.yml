@@ -182,10 +182,11 @@ jobs:
           fi
 
   # The first dump may predate a concurrent build. Reuse the serialized sync
-  # workflow and its current-tag checks, including on a maintenance-only retry.
+  # workflow and its current-tag checks. A retry can be a no-op when the
+  # prior run committed DDL but failed before reporting its output.
   dispatch_index_schema_sync:
     needs: [changes, apply_concurrent_indexes]
-    if: ${{ !cancelled() && needs.apply_concurrent_indexes.result == 'success' && needs.apply_concurrent_indexes.outputs.changed == 'true' }}
+    if: ${{ !cancelled() && needs.apply_concurrent_indexes.result == 'success' && (needs.apply_concurrent_indexes.outputs.changed == 'true' || github.run_attempt > 1) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: Refresh schema after concurrent index changes
