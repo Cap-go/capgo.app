@@ -418,6 +418,26 @@ describe('native-aware Capgo release workflow', () => {
     expect(concurrentIndexSql).toContain('WHERE NOT EXISTS (')
   })
 
+  it.concurrent('bounds the standalone upload index build without changing other maintenance budgets', async () => {
+    const sql = await readFile(new URL('../scripts/ops/top_queries_concurrent_indexes.sql', import.meta.url), 'utf8')
+    const start = sql.indexOf('\\if :build_upload_index')
+    const block = sql.slice(start, sql.indexOf('\\endif', start))
+    const drop = block.indexOf('DROP INDEX CONCURRENTLY public.idx_app_versions_unfinished_upload')
+    const create = block.indexOf('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload')
+    expect(start).toBeGreaterThan(sql.indexOf('pg_try_advisory_lock'))
+    expect(start).toBeLessThan(sql.indexOf('pg_advisory_unlock'))
+    expect(drop).toBeGreaterThan(0)
+    expect(create).toBeGreaterThan(drop)
+    expect(block.slice(0, drop)).toContain("SET client_connection_check_interval = '5s'")
+    expect(block.slice(0, drop)).toContain("SET statement_timeout = '2min'")
+    expect(block).toContain("l.mode = 'ShareUpdateExclusiveLock'")
+    expect(block.slice(drop, create)).toContain("SET statement_timeout = '20min'")
+    expect(block.slice(drop, create)).toContain('SET max_parallel_maintenance_workers = 0')
+    expect(block.slice(create)).toContain("to_regclass('public.idx_app_versions_unfinished_upload') IS NULL")
+    expect(block.slice(create)).toContain('RESET max_parallel_maintenance_workers')
+    expect(block.slice(create)).toContain('RESET client_connection_check_interval')
+  })
+
   it.concurrent('refreshes schema after successful index DDL or a successful maintenance retry', async () => {
     const { jobs } = parseWorkflow(await readWorkflow(workflowPaths.deploy))
     const maintenance = jobs?.apply_concurrent_indexes

@@ -35,19 +35,13 @@ JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public'
   AND NOT i.indisvalid
-  AND (
-    c.relname IN (
-      'delta_files_entry_key_cover_idx',
-      'delta_files_path_key_cover_idx',
-      'idx_devices_app_onboarding_signals_updated_at',
-      'idx_daily_version_app_id_date_installed',
-      'idx_channel_devices_normalized_device_id_app',
-      'idx_channel_devices_app_normalized_device_id'
-    )
-    OR (
-      c.relname = 'idx_app_versions_unfinished_upload'
-      AND i.indrelid = 'public.app_versions'::regclass
-    )
+  AND c.relname IN (
+    'delta_files_entry_key_cover_idx',
+    'delta_files_path_key_cover_idx',
+    'idx_devices_app_onboarding_signals_updated_at',
+    'idx_daily_version_app_id_date_installed',
+    'idx_channel_devices_normalized_device_id_app',
+    'idx_channel_devices_app_normalized_device_id'
   )
 ORDER BY c.relname
 \gexec
@@ -72,10 +66,7 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
-    -- Delta GC checks for unfinished uploads once per claimed path.
-    (6, 'idx_app_versions_unfinished_upload',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload ON public.app_versions USING btree (app_id) WHERE storage_provider = 'r2-direct' AND deleted = false;$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
@@ -88,28 +79,6 @@ WHERE NOT EXISTS (
 )
 ORDER BY items.ord
 \gexec
-
--- IF NOT EXISTS also accepts a different object with the same name. Fail
--- the maintenance job rather than silently accepting a missing or wrong index.
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_index AS i
-    JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
-    JOIN pg_catalog.pg_am AS am ON am.oid = c.relam
-    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
-      AND i.indrelid = 'public.app_versions'::regclass
-      AND i.indisvalid AND i.indisready AND NOT i.indisunique
-      AND am.amname = 'btree' AND i.indnatts = 1
-      AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false) = 'app_id'
-      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) =
-        $pred$((storage_provider = 'r2-direct'::text) AND (deleted = false))$pred$
-  ) THEN
-    RAISE EXCEPTION 'Missing, invalid or unexpected idx_app_versions_unfinished_upload on public.app_versions';
-  END IF;
-END
-$$;
 
 -- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
 -- on public.channel_devices. Only when the expression index is valid and missing pg_stats
@@ -158,5 +127,86 @@ AND EXISTS (
 )
 ORDER BY pairs.old_idx
 \gexec
+
+-- Keep this build separate from the other maintenance budgets. A serial
+-- build limits worker fan-out, not total bytes or IOPS. The table is still
+-- scanned twice. A disconnected runner may leave an invalid index, so rerun
+-- this script in a fresh session after the conflicting session finishes.
+SELECT NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_index
+  WHERE indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
+    AND indisvalid
+) AS build_upload_index
+\gset
+
+\if :build_upload_index
+SET client_connection_check_interval = '5s';
+SET statement_timeout = '2min';
+
+-- Concurrent builds are invalid until validation finishes. Even a builder
+-- outside our advisory lock holds ShareUpdateExclusiveLock on the heap.
+-- Never queue a DROP behind it that could remove its newly valid index.
+SELECT COALESCE((
+  SELECT i.indexrelid
+  FROM pg_catalog.pg_index AS i
+  WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
+    AND i.indrelid = 'public.app_versions'::regclass
+    AND NOT i.indisvalid
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_locks AS l
+      WHERE l.locktype = 'relation'
+        AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+        AND l.relation = i.indrelid
+        AND l.mode = 'ShareUpdateExclusiveLock'
+        AND l.granted
+    )
+), 0::oid) AS repair_upload_oid
+\gset
+
+-- The builder could finish between the catalog snapshot and lock check.
+-- Recheck the same OID in a fresh statement before issuing any DROP.
+SELECT 'DROP INDEX CONCURRENTLY public.idx_app_versions_unfinished_upload'
+FROM pg_catalog.pg_index AS i
+WHERE i.indexrelid = :'repair_upload_oid'::oid
+  AND i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
+  AND NOT i.indisvalid
+\gexec
+
+-- Bound server work even if the 30-minute CI job disconnects. The existing
+-- 90-second lock timeout also applies to waits for writers and snapshots.
+SET statement_timeout = '20min';
+SET max_parallel_maintenance_workers = 0;
+-- If repair skipped a busy index, go directly to verification instead of
+-- waiting for another table lock even with IF NOT EXISTS.
+SELECT $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload
+ON public.app_versions (app_id) WHERE storage_provider = 'r2-direct' AND deleted = false;$idx$
+WHERE pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload') IS NULL
+\gexec
+RESET max_parallel_maintenance_workers;
+RESET client_connection_check_interval;
+SET statement_timeout = 0;
+\endif
+
+-- IF NOT EXISTS also accepts a different object with the same name. Fail
+-- the maintenance job rather than silently accepting a missing or wrong index.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_index AS i
+    JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+    JOIN pg_catalog.pg_am AS am ON am.oid = c.relam
+    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
+      AND i.indrelid = 'public.app_versions'::regclass
+      AND i.indisvalid AND i.indisready AND NOT i.indisunique
+      AND am.amname = 'btree' AND i.indnatts = 1
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false) = 'app_id'
+      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) =
+        $pred$((storage_provider = 'r2-direct'::text) AND (deleted = false))$pred$
+  ) THEN
+    RAISE EXCEPTION 'Missing, invalid or unexpected idx_app_versions_unfinished_upload on public.app_versions';
+  END IF;
+END
+$$;
 
 SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('capgo:top_queries_concurrent_indexes', 0));
