@@ -25,6 +25,9 @@ export function visibleChange(previous: Pixels, next: Pixels, tolerance: Toleran
   const { width, height } = next
   if (previous.width !== width || previous.height !== height)
     return `size ${previous.width}x${previous.height} -> ${width}x${height}`
+  // Common for a video that stands still, and much faster than the per-tile check.
+  if (Buffer.compare(previous.data, next.data) === 0)
+    return null
 
   const mask = new Uint8Array(width * height * 4)
   // includeAA: anti-aliased pixels count too, otherwise thin text can change unnoticed.
@@ -67,11 +70,14 @@ export function visibleVideoChange(previous: Pixels[], next: Pixels[], fps: numb
   if (Math.abs(previous.length - next.length) > slack)
     return `length ${(previous.length / fps).toFixed(1)}s -> ${(next.length / fps).toFixed(1)}s`
 
-  const unmatched = (from: Pixels[], to: Pixels[]) => from.findIndex((frame, i) => {
-    const still = i > 0 && i < from.length - 1
-      && !visibleChange(from[i - 1], frame, VIDEO_TOLERANCE) && !visibleChange(frame, from[i + 1], VIDEO_TOLERANCE)
-    return still && !to.slice(Math.max(0, i - slack), i + slack + 1).some(other => !visibleChange(frame, other, VIDEO_TOLERANCE))
-  })
+  const unmatched = (from: Pixels[], to: Pixels[]) => {
+    const sameAsNext = from.slice(1).map((frame, i) => !visibleChange(from[i], frame, VIDEO_TOLERANCE))
+    return from.findIndex((frame, i) => {
+      // Nearest frame first: it nearly always matches, and each comparison reads the whole picture.
+      const nearby = to.map((_, j) => j).filter(j => Math.abs(j - i) <= slack).sort((a, b) => Math.abs(a - i) - Math.abs(b - i))
+      return sameAsNext[i - 1] && sameAsNext[i] && !nearby.some(j => !visibleChange(frame, to[j], VIDEO_TOLERANCE))
+    })
+  }
   // Both ways: a screen that disappeared is a change too.
   for (const index of [unmatched(next, previous), unmatched(previous, next)]) {
     if (index >= 0)
