@@ -278,9 +278,21 @@ async function guard(
     // Only the bounded Apps read is reusable. A new navigation must be able to
     // retry independently if an earlier foreground request never settles.
     const background = to.path === '/apps'
-    if (!main.pendingPlans?.background) {
+    if (main.pendingPlans?.background) {
+      if (!background)
+        main.pendingPlans.retryOnEmpty = true
+    }
+    else {
       // Logout or a user change detaches this request before it can populate the next session.
-      const request = (startedPlans ?? requestPlans(to.path)).then((plans) => {
+      const request = (startedPlans ?? requestPlans(to.path)).then(async (result) => {
+        let plans = result
+        // A waiting route still gets its own attempt if the Apps prefetch failed.
+        const pending = main.pendingPlans
+        if (!plans.length && pending?.promise === request) {
+          pending.background = false
+          if (pending.retryOnEmpty)
+            plans = await getPlans()
+        }
         if (main.pendingPlans?.promise === request)
           main.plans = plans
         return plans

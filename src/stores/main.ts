@@ -58,7 +58,7 @@ export const useMainStore = defineStore('main', () => {
   const path = ref('')
   const user = ref<Database['public']['Tables']['users']['Row']>()
   const plans = ref<Plan[]>([])
-  const pendingPlans = shallowRef<{ promise: Promise<Plan[]>, background: boolean }>()
+  const pendingPlans = shallowRef<{ promise: Promise<Plan[]>, background: boolean, retryOnEmpty?: boolean }>()
   const totalStats = ref<TotalStats>({
     mau: 0,
     storage: 0,

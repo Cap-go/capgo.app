@@ -195,6 +195,43 @@ describe('auth guard startup reads on a full page load', () => {
     expect(page.main.plans).toEqual([{ name: 'Team' }])
   })
 
+  it.each([false, true])('retries a failed Apps read for waiting billing only in the same session (logout: %s)', async (logout) => {
+    answers.plans = () => Promise.reject(new Error('offline'))
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    answers.plans = () => json([{ name: 'Team' }])
+    const billing = page.navigate(BILLING)
+    await settle()
+    expect(page.next).toHaveBeenCalledTimes(1)
+    expect(sent('plans')).toHaveLength(1)
+    if (logout)
+      await page.main.logout()
+    release()
+    await billing
+    expect(sent('plans')).toHaveLength(logout ? 1 : 2)
+    expect(page.main.plans).toEqual(logout ? [] : [{ name: 'Team' }])
+  })
+
+  it('discards a foreground retry that completes after logout', async () => {
+    answers.plans = () => json([], 503)
+    const fail = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    answers.plans = () => json([{ name: 'Team' }])
+    const release = hold('plans')
+    const billing = page.navigate(BILLING)
+    await settle()
+    fail()
+    await vi.waitFor(() => expect(sent('plans')).toHaveLength(2))
+    expect(page.next).toHaveBeenCalledTimes(1)
+    await page.main.logout()
+    release()
+    await billing
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
   it('retries a dropped pricing request on the next route', async () => {
     answers.plans = () => Promise.reject(new Error('offline'))
     const page = await load(storedSession())
@@ -206,11 +243,11 @@ describe('auth guard startup reads on a full page load', () => {
     expect(sent('plans')).toHaveLength(2)
   })
 
-  it('aborts stalled background pricing and lets the next route retry', async () => {
+  it.each([false, true])('retries timed-out Apps pricing for billing (already waiting: %s)', async (waiting) => {
     const page = await load(storedSession())
     const fetch = globalThis.fetch
     vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
-      if (!String(input).endsWith('/private/plans'))
+      if (!String(input).endsWith('/private/plans') || !init?.signal)
         return fetch(input, init)
       return new Promise<Response>((_, reject) => {
         init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
@@ -220,16 +257,24 @@ describe('auth guard startup reads on a full page load', () => {
     try {
       await page.navigate(APPS)
       expect(page.main.pendingPlans).toBeDefined()
-      await vi.advanceTimersByTimeAsync(15_000)
+      const billing = waiting ? page.navigate(BILLING) : undefined
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(page.next).toHaveBeenCalledTimes(1)
+      expect(sent('plans')).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      if (!waiting) {
+        expect(page.main.pendingPlans).toBeUndefined()
+        expect(page.main.plans).toEqual([])
+      }
+      await (billing ?? page.navigate(BILLING))
       expect(page.main.pendingPlans).toBeUndefined()
-      expect(page.main.plans).toEqual([])
+      expect(sent('plans')).toHaveLength(1)
+      expect(page.main.plans).toEqual([{ name: 'Solo' }])
     }
     finally {
       vi.useRealTimers()
       vi.stubGlobal('fetch', fetch)
     }
-    await page.navigate(BILLING)
-    expect(page.main.plans).toEqual([{ name: 'Solo' }])
   })
 
   it('ignores a pricing response after logout', async () => {
