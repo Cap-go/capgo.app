@@ -25,6 +25,7 @@ type ManifestViewRow = Database['public']['Views']['version_manifest']['Row']
 type ManifestEntry = { [K in keyof ManifestViewRow]: K extends 'file_size' ? ManifestViewRow[K] : NonNullable<ManifestViewRow[K]> }
 
 type VersionRow = Pick<Database['public']['Tables']['app_versions']['Row'], 'id' | 'name' | 'created_at' | 'manifest_count' | 'app_id'>
+type ManifestVersion = Pick<BundleSummaryRow, 'id' | 'app_id' | 'name'> & Partial<Pick<BundleSummaryRow, 'deleted' | 'manifest_count'>>
 
 interface ManifestDownloadSizeResult {
   totalSize: number
@@ -48,7 +49,7 @@ const packageId = ref<string>('')
 const id = ref<number>(0)
 const loading = ref(true)
 const tableLoading = ref(false)
-const version = ref<BundleSummaryRow>()
+const version = shallowRef<ManifestVersion>()
 // Loaded manifests are snapshots. Replace the array on refresh instead of
 // tracking every file property read during search, sorting and comparison.
 const manifestEntries = shallowRef<ManifestEntry[]>([])
@@ -514,6 +515,30 @@ async function retryCompareManifest() {
   await loadCompareManifest(compareVersionId.value, { bypassCache: true })
 }
 
+async function refreshManifestSummary() {
+  if (!version.value)
+    return
+
+  // Keep the identity for the server fallback, but never pair reloaded rows
+  // with the old deletion flag or count if the summary read fails.
+  const { id: versionId, app_id, name } = version.value
+  const pending = { id: versionId, app_id, name }
+  version.value = pending
+  try {
+    const { data, error } = await capgo.from('app_versions')
+      .select('deleted, manifest_count')
+      .eq('app_id', app_id)
+      .eq('id', versionId)
+      .maybeSingle()
+    // Navigation and subsequent reloads both replace this object.
+    if (version.value === pending && !error && data)
+      version.value = { ...pending, deleted: data.deleted, manifest_count: data.manifest_count }
+  }
+  catch (error) {
+    console.error('Failed to refresh manifest summary', error)
+  }
+}
+
 async function reloadManifest() {
   const targetVersionId = id.value
   if (!targetVersionId)
@@ -522,7 +547,7 @@ async function reloadManifest() {
   const reloadToken = ++compareRequestId.value
   tableLoading.value = true
   try {
-    await loadManifest(pageReqId)
+    await Promise.all([loadManifest(pageReqId), refreshManifestSummary()])
     if (reloadToken !== compareRequestId.value || pageReqId !== pageLoadRequestId.value || id.value !== targetVersionId)
       return
     if (compareVersionId.value) {

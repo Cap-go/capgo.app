@@ -367,9 +367,13 @@ describe('bundle manifest viewer client-side pagination', () => {
       .find(el => el.textContent?.trim() === messages['manifest-to-download'])?.parentElement?.lastElementChild?.textContent?.trim()
 
     async function compare(current: MockManifestRow[], previous: MockManifestRow[], summary = {}) {
+      const readSummary = vi.fn(async (): Promise<{ data: unknown, error: unknown }> => ({
+        data: { id: 10, name: '2.4.0', app_id: 'com.example.app', deleted: false, manifest_count: current.length, ...summary },
+        error: null,
+      }))
       mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
         if (table === 'app_versions')
-          return { data: { id: 10, name: '2.4.0', app_id: 'com.example.app', deleted: false, manifest_count: current.length, ...summary }, error: null }
+          return readSummary()
         const rows = filters.app_version_id === 20 ? previous : current
         const [from, to] = range!
         return { data: rows.slice(from, to + 1), error: null }
@@ -378,10 +382,11 @@ describe('bundle manifest viewer client-side pagination', () => {
       await settle()
       pick()
       await settle()
+      return readSummary
     }
 
     it('never uploads a complete 10,000-file diff, including on cached reselection', async () => {
-      await compare(makeManifest(10_000, 10), makeManifest(10_000, 20, { changedEvery: 1 }))
+      const readSummary = await compare(makeManifest(10_000, 10), makeManifest(10_000, 20, { changedEvery: 1 }))
       expect(downloadSize()).toBe('57.23 MB')
       const reads = mocks.from.mock.calls.length
       document.querySelector<HTMLButtonElement>('[data-test="clear-compare"]')!.click()
@@ -390,6 +395,7 @@ describe('bundle manifest viewer client-side pagination', () => {
       await settle()
       expect(downloadSize()).toBe('57.23 MB')
       expect(mocks.from).toHaveBeenCalledTimes(reads)
+      expect(readSummary).toHaveBeenCalledTimes(1)
       expect(fetch).not.toHaveBeenCalled()
     })
 
@@ -439,6 +445,53 @@ describe('bundle manifest viewer client-side pagination', () => {
       reload()
       await settle()
       expect(downloadSize()).toBe('1,002 B')
+    })
+
+    it('checks deletion again on reload even when the file rows have not changed', async () => {
+      const readSummary = await compare(makeManifest(2, 10), makeManifest(1, 20))
+      expect(downloadSize()).toBe('1,002 B')
+      readSummary.mockResolvedValueOnce({ data: { deleted: true, manifest_count: 2 }, error: null })
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ totalSize: 0, knownFiles: 0, unknownFiles: 1, files: [{}] }))
+      reload()
+      await settle()
+      expect(readSummary).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(downloadSize()).toBe(messages['metadata-not-found'])
+    })
+
+    it.each([
+      { data: null, error: new Error('offline') },
+      { data: null, error: null },
+      { data: { deleted: false, manifest_count: 3 }, error: null },
+    ])('falls back on reload with an unavailable or mismatched summary %j', async (result) => {
+      const readSummary = await compare(makeManifest(2, 10), makeManifest(1, 20))
+      readSummary.mockResolvedValueOnce(result)
+      reload()
+      await settle()
+      expect(downloadSize()).toBe('4 KB')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      reload()
+      await settle()
+      expect(downloadSize()).toBe('1,002 B')
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores a stale reload after leaving and returning to the same bundle', async () => {
+      const readSummary = await compare(makeManifest(2, 10), makeManifest(1, 20))
+      let finish!: (value: { data: unknown, error: unknown }) => void
+      readSummary.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      reload()
+      await settle()
+      route.params = { app: 'com.example.app', bundle: '11' }
+      await settle()
+      route.params = { app: 'com.example.app', bundle: '10' }
+      await settle()
+      finish({ data: { deleted: true, manifest_count: 2 }, error: null })
+      await settle()
+      pick()
+      await settle()
+      expect(downloadSize()).toBe('1,002 B')
+      expect(fetch).not.toHaveBeenCalled()
     })
 
     it('revalidates on reload and ignores an older pending size request', async () => {
