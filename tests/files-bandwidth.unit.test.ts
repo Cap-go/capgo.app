@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const retryGetMock = vi.fn()
 const createStatsBandwidthMock = vi.fn()
@@ -76,9 +76,7 @@ describe('files bandwidth tracking', () => {
     vi.resetModules()
     vi.clearAllMocks()
     queryMock.mockResolvedValue({ rows: [] })
-    // Self-hosted: the handler counts every read it serves. getEnv reads
-    // process.env under Node (hono's env() sees no Workers runtime).
-    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '')
+    // Self-hosted requests omit the zone binding. The hosted test supplies it on the Worker context.
     globalThis.caches = {
       default: {
         match: async (request: Request) => {
@@ -89,10 +87,6 @@ describe('files bandwidth tracking', () => {
         put: async () => { },
       },
     } as any
-  })
-
-  afterEach(() => {
-    vi.unstubAllEnvs()
   })
 
   it('calculates full object bytes when Cloudflare returns an empty range shape', async () => {
