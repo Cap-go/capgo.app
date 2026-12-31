@@ -211,14 +211,14 @@ function mountWithPlugins(component: any, props: Record<string, unknown> = {}) {
   const i18n = createI18n({
     legacy: false,
     locale: 'en',
-    messages: { en: messages },
+    messages: { en: messages, fr: { 'sso-role-mapping-app-access': 'Accès aux applications' } },
   })
   const app = createApp(component, props)
   app.use(pinia)
   app.use(i18n)
   const vm = app.mount(container) as any
   mountedApps.push({ app, container })
-  return { app, vm, container, pinia, teleportTarget }
+  return { app, vm, container, pinia, teleportTarget, i18n }
 }
 
 async function flushUi() {
@@ -614,6 +614,87 @@ describe('product rules round 8 frontend regressions', () => {
     expect(mocks.rpc.mock.calls).toEqual(reread?.length === 0
       ? [['rbac_check_permission', { p_permission_key: 'app.update_user_roles', p_app_id: 'com.example.app' }]]
       : [])
+  })
+
+  it('keeps SSO app options and saved roles in sync as rules and assignments move', async () => {
+    const readName = vi.fn(() => null)
+    const targets = ['a', 'b', 'c'].map(id => ({
+      id,
+      get name() {
+        return readName()
+      },
+      app_id: `com.example.${id}`,
+    }))
+    mocks.from.mockImplementation(table => ({
+      select: () => ({ eq: () => ({ order: async () => ({ data: table === 'apps' ? targets : [] }) }) }),
+    }))
+    const { vm, pinia, i18n, teleportTarget } = mountWithPlugins(SsoRoleMappingDialog, { orgId: 'org-1' })
+    const rule = { attribute: 'groups', value: 'team', org_role: 'org_member', group_id: null }
+    const reader = { app_id: 'a', role: 'app_reader' }
+    const mapping = {
+      default_role: null,
+      rules: [
+        { ...rule, value: 'other', apps: [{ ...reader, app_id: 'c' }] },
+        { ...rule, apps: [reader, { ...reader }] },
+      ],
+    }
+    const selects = (key: 'sso-role-mapping-app' | 'sso-role-mapping-app-role') =>
+      Array.from(teleportTarget.querySelectorAll<HTMLSelectElement>(`select[aria-label="${messages[key]}"]`))
+    const apps = () => selects('sso-role-mapping-app')
+    const disabled = () => apps().map(select => Array.from(select.options).filter(option => option.disabled).map(option => option.value))
+    const change = async (select: HTMLSelectElement, value: string) => {
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      await nextTick()
+    }
+
+    vm.open({ id: 'provider', domain: 'example.com', role_mapping: mapping })
+    await nextTick()
+    expect(teleportTarget.textContent).toContain(messages.loading)
+    await flushUi()
+    expect(apps().map(select => select.value)).toEqual(['c', 'a', 'a'])
+    expect(disabled()).toEqual([[], [], []])
+    teleportTarget.querySelector<HTMLButtonElement>(`button[aria-label="${messages['sso-role-mapping-remove-rule']}"]`)!.click()
+    await nextTick()
+    expect(apps().map(select => select.value)).toEqual(['a', 'a'])
+    await change(apps()[0]!, 'c')
+    expect(disabled()).toEqual([['a'], ['c']])
+    await change(selects('sso-role-mapping-app-role')[0]!, 'app_admin')
+    teleportTarget.querySelectorAll<HTMLButtonElement>(`button[aria-label="${messages['sso-role-mapping-remove-app']}"]`)[1]!.click()
+    await nextTick()
+    expect(disabled()).toEqual([[]])
+    Array.from(teleportTarget.querySelectorAll('button')).find(button => button.textContent?.includes(messages['sso-role-mapping-add-app']))!.click()
+    await nextTick()
+    expect(apps().map(select => select.value)).toEqual(['c', 'a'])
+    expect(disabled()).toEqual([['a'], ['c']])
+
+    const input = teleportTarget.querySelector<HTMLInputElement>('#sso-rule-value-0')!
+    expect(readName).toHaveBeenCalled()
+    readName.mockClear()
+    input.value = ' edited '
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(disabled()).toEqual([['a'], ['c']])
+    expect(readName).not.toHaveBeenCalled()
+    i18n.global.locale.value = 'fr'
+    await nextTick()
+    expect(teleportTarget.textContent).toContain('Accès aux applications')
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
+    try {
+      const dialog = useDialogV2Store(pinia)
+      await dialog.closeDialog(dialog.dialogOptions.buttons?.find(button => button.role === 'primary'))
+      expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+        role_mapping: {
+          default_role: null,
+          rules: [{ ...rule, value: 'edited', apps: [{ app_id: 'c', role: 'app_admin' }, { app_id: 'a', role: 'app_developer' }] }],
+        },
+      })
+      expect(mapping.rules[1]!.apps).toEqual([{ app_id: 'a', role: 'app_reader' }, { app_id: 'a', role: 'app_reader' }])
+    }
+    finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it('SsoRoleMappingDialog shows retryable target load error and rejects half-filled rules instead of silently dropping them', async () => {

@@ -187,6 +187,7 @@ declare module 'vue' {
     Spinner: typeof import('./components/Spinner.vue')['default']
     SsoConfiguration: typeof import('./components/organizations/SsoConfiguration.vue')['default']
     SsoRoleMappingDialog: typeof import('./components/organizations/SsoRoleMappingDialog.vue')['default']
+    SsoRuleAppAccess: typeof import('./components/organizations/SsoRuleAppAccess.vue')['default']
     StatsBar: typeof import('./components/StatsBar.vue')['default']
     StepsBuild: typeof import('./components/dashboard/StepsBuild.vue')['default']
     StepsBundle: typeof import('./components/dashboard/StepsBundle.vue')['default']
