@@ -37,7 +37,10 @@ beforeEach(() => {
   mocks.pdf.mockResolvedValue('JVBERi0=')
 })
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('invoice email preferences', () => {
   it('returns stored preferences after a Stripe failure without holding a DB client during the lookup', async () => {
@@ -158,7 +161,6 @@ describe('invoice delivery retries', () => {
       await sendInvoiceEmail(queued(headers as Record<string, string>), delivery.id)
       expect(mocks.send).toHaveBeenCalledTimes(2)
       expect(error.mock.calls.flat()).toEqual(['requestId', 'test', 'message', 'invoice email rendered without the CJK font', 'invoiceDeliveryId', delivery.id])
-      error.mockRestore()
     })
   })
   it('skips completed deliveries and honors an opt-out while queued', async () => {

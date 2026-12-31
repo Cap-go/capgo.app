@@ -19,9 +19,9 @@ const CJK_SYMBOLS = String.raw`\u2200\u2203\u2207-\u220B\u2213\u2215\u221D\u221F
 const CJK_TEXT = new RegExp(`[${CJK_SCRIPTS}${CJK_SYMBOLS}]+`, 'u')
 const CJK_RUNS = new RegExp(`(${CJK_TEXT.source})`, 'u')
 const VARIATION_SELECTORS = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu
-// The font has a distinct glyph for each of these compatibility ideographs, which can be
-// part of a legal name. NFC would replace them with the ordinary form.
-const NOT_COMPATIBILITY_IDEOGRAPHS = /[^\uF900-\uFA6D]+/gu
+// The compatibility ideographs that the font draws. They can be part of a legal name, and
+// NFC would replace them with the ordinary form. It still replaces those the font lacks.
+const NOT_DRAWN_COMPATIBILITY_IDEOGRAPHS = /[^\uF900-\uFA6D\u{2F804}\u{2F80F}\u{2F815}\u{2F818}\u{2F81A}\u{2F822}\u{2F825}\u{2F828}\u{2F82C}\u{2F833}\u{2F83B}\u{2F83F}\u{2F840}\u{2F846}\u{2F852}\u{2F862}\u{2F86D}\u{2F873}\u{2F877}\u{2F878}\u{2F884}\u{2F894}\u{2F899}\u{2F89A}\u{2F8A6}\u{2F8AC}\u{2F8B2}\u{2F8B6}\u{2F8CD}\u{2F8D3}\u{2F8DB}\u{2F8DC}\u{2F8E1}\u{2F8E5}\u{2F8EA}\u{2F8ED}\u{2F8FC}\u{2F903}\u{2F90B}\u{2F90F}\u{2F91A}\u{2F920}\u{2F921}\u{2F945}\u{2F947}\u{2F96C}\u{2F994}\u{2F995}\u{2F9B2}\u{2F9BC}\u{2F9D0}\u{2F9D4}\u{2F9DE}\u{2F9DF}\u{2F9F4}]+/gu
 
 // The CJK font is several MB, so only invoices that contain CJK text load it.
 export function invoiceAssetFilesFor(invoice: InvoiceDocument) {
@@ -45,7 +45,7 @@ function scriptText(text: string): string | Content[] {
   if (!CJK_TEXT.test(text))
     return text
   // Compose split Hangul and kana, and drop glyph variant selectors: the font has no glyphs for them.
-  return text.replace(NOT_COMPATIBILITY_IDEOGRAPHS, part => part.normalize('NFC')).replace(VARIATION_SELECTORS, '').split(CJK_RUNS).filter(Boolean)
+  return text.replace(NOT_DRAWN_COMPATIBILITY_IDEOGRAPHS, part => part.normalize('NFC')).replace(VARIATION_SELECTORS, '').split(CJK_RUNS).filter(Boolean)
     .map(run => CJK_TEXT.test(run) ? { text: run, font: 'NotoSansCJK' } : { text: run })
 }
 

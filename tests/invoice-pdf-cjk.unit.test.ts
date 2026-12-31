@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { invoiceAssetFilesFor } from '../backend/functions/shared/invoice-pdf'
+import { invoiceAssetFilesFor, invoicePdfDefinition } from '../backend/functions/shared/invoice-pdf'
 import { renderInvoiceAttachment } from '../cloudflare_workers/api/email_templates/invoice_pdf'
 import { downloadInvoicePdf } from '../src/services/invoicePdf'
 
@@ -119,8 +119,8 @@ describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) 
   })
 
   it('draws common CJK symbols and keeps compatibility ideographs of legal names', async () => {
-    // U+FA19 and U+FA10 are escaped: an editor could normalize them.
-    const values = ['⑩⑴⒈∥─◎①', '\uFA19\uFA10', 'か゛', 'が']
+    // Compatibility ideographs are escaped: an editor could normalize them.
+    const values = ['⑩⑴⒈∥─◎①', '\uFA19\uFA10\u{2F804}', 'か゛', 'が']
     const glyphs = await drawnGlyphs(await render({ ...latin, customer: [...values.slice(0, 3), 'が'.normalize('NFD')] }))
     expect(glyphs.filter(glyph => glyph.id === 0)).toEqual([])
     const text = glyphs.map(glyph => glyph.text).join('')
@@ -198,6 +198,19 @@ describe('CJK font coverage', () => {
     expect([...cjk].filter(code => !isCjkText(code))).toEqual([])
     for (const characters of inter)
       expect([...characters].filter(isCjkText)).toEqual([])
+  })
+  it('keeps the compatibility ideographs the font draws and normalizes the others', () => {
+    const ideographs = [...Array.from({ length: 0x200 }, (_, i) => 0xF900 + i), ...Array.from({ length: 0x220 }, (_, i) => 0x2F800 + i)]
+      .filter(code => String.fromCodePoint(code).normalize('NFC') !== String.fromCodePoint(code))
+    const printed = (code: number) => {
+      const definition = JSON.stringify(invoicePdfDefinition({ ...latin, customer: [`<${String.fromCodePoint(code)}>`] }).content)
+      return /"<"\},\{"text":"([^"]+)"/.exec(definition)?.[1]
+    }
+    expect(ideographs.filter(code => code > 0xFFFF && cjk.has(code))).toHaveLength(55)
+    for (const code of ideographs) {
+      const character = String.fromCodePoint(code)
+      expect(printed(code), `U+${code.toString(16)}`).toBe(cjk.has(code) ? character : character.normalize('NFC'))
+    }
   })
   it('draws every GB2312 character', () => {
     const decoder = new TextDecoder('gb2312')
