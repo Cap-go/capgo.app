@@ -32,7 +32,6 @@ tests/delete-user-reauth.test.ts
 tests/delta-storage-v2.test.ts
 tests/deploy-report-state.test.ts
 tests/do-request-scope-pg.test.ts
-tests/file-read-cache-deleted-lookup.test.ts
 tests/files-tus-multipart-10024.test.ts
 tests/groups-rls.test.ts
 tests/hashed-apikey-rls.test.ts

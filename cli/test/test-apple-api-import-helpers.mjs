@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { classifyCertAvailability, computeCertSha1, listProfilesForCert } from '../src/build/onboarding/apple-api.ts'
+import { classifyCertAvailability, computeCertSha1, createProfileIndexCache, listAllProfilesWithCertIds, listProfilesForCert } from '../src/build/onboarding/apple-api.ts'
 
 function t(name, fn) {
   try {
@@ -203,7 +203,10 @@ await tAsync('listProfilesForCert follows links.next and aggregates pages', asyn
   try {
     const result = await listProfilesForCert('tok', 'CERT_A')
     assert.equal(mock.calls.length, 3, 'should have walked all three pages')
-    assert.equal(mock.calls[0], `${ASC_BASE}/profiles?include=certificates,bundleId&limit=200`)
+    assert.equal(
+      mock.calls[0],
+      `${ASC_BASE}/profiles?include=certificates,bundleId&fields[certificates]=name&fields[bundleIds]=identifier&limit=200`,
+    )
     assert.equal(mock.calls[1], `${ASC_BASE}/profiles?cursor=PAGE2&include=certificates,bundleId&limit=200`)
     assert.equal(mock.calls[2], `${ASC_BASE}/profiles?cursor=PAGE3&include=certificates,bundleId&limit=200`)
     const ids = result.map(r => r.id).sort()
@@ -254,6 +257,169 @@ await tAsync('listProfilesForCert handles missing data/included arrays on a page
     assert.equal(result.length, 1)
     assert.equal(result[0].id, 'p2')
     assert.equal(result[0].bundleIdentifier, 'com.example.one')
+  }
+  finally {
+    mock.restore()
+  }
+})
+
+// ─── listAllProfilesWithCertIds & createProfileIndexCache ────────
+
+await tAsync('listAllProfilesWithCertIds requests sparse fieldsets and indexes multi-cert profiles without duplicates', async () => {
+  const sharedProfile = {
+    id: 'p-shared',
+    type: 'profiles',
+    attributes: {
+      name: 'shared-profile',
+      profileType: 'IOS_APP_STORE',
+      profileContent: 'BASE64',
+      expirationDate: '2099-01-01T00:00:00.000Z',
+    },
+    relationships: {
+      certificates: {
+        data: [
+          { type: 'certificates', id: 'CERT_1' },
+          { type: 'certificates', id: 'CERT_2' },
+          { type: 'certificates', id: 'CERT_1' }, // duplicate ref in payload
+        ],
+      },
+      bundleId: { data: { type: 'bundleIds', id: 'bid-1' } },
+    },
+  }
+  const pages = [
+    {
+      data: [sharedProfile, makeProfile('p-only-2', 'CERT_2')],
+      included: [{ id: 'bid-1', type: 'bundleIds', attributes: { identifier: 'com.example.app' } }],
+      links: {},
+    },
+  ]
+  const mock = installFetchMock(pages)
+  try {
+    const byCertId = await listAllProfilesWithCertIds('tok')
+    assert.equal(mock.calls.length, 1)
+    assert.match(mock.calls[0], /fields\[certificates\]=name/)
+    assert.match(mock.calls[0], /fields\[bundleIds\]=identifier/)
+    assert.deepEqual(byCertId.get('CERT_1')?.map(p => p.id), ['p-shared'])
+    assert.deepEqual(byCertId.get('CERT_2')?.map(p => p.id), ['p-shared', 'p-only-2'])
+    assert.equal(byCertId.get('CERT_MISSING'), undefined)
+  }
+  finally {
+    mock.restore()
+  }
+})
+
+await tAsync('createProfileIndexCache deduplicates K concurrent + sequential cert lookups into 1 team-wide pagination', async () => {
+  const pages = [
+    {
+      data: [makeProfile('p1', 'CERT_1'), makeProfile('p2', 'CERT_2')],
+      included: [{ id: 'bid-1', type: 'bundleIds', attributes: { identifier: 'com.example.one' } }],
+      links: { next: `${ASC_BASE}/profiles?cursor=PAGE2&include=certificates,bundleId&fields[certificates]=name&fields[bundleIds]=identifier&limit=200` },
+    },
+    {
+      data: [makeProfile('p3', 'CERT_3'), makeProfile('p4', 'CERT_4')],
+      included: [{ id: 'bid-1', type: 'bundleIds', attributes: { identifier: 'com.example.one' } }],
+      links: {},
+    },
+  ]
+  const mock = installFetchMock(pages)
+  let tokenCalls = 0
+  try {
+    const cache = createProfileIndexCache(async () => {
+      tokenCalls += 1
+      return 'tok'
+    })
+    // K = 4 concurrent lookups (mirrors import-validating-all-certs)
+    const [r1, r2, r3, r4] = await Promise.all([
+      cache.getForCert('CERT_1'),
+      cache.getForCert('CERT_2'),
+      cache.getForCert('CERT_3'),
+      cache.getForCert('CERT_4'),
+    ])
+    // Follow-up lookup (K+1th call, e.g. cert selection)
+    const r2Again = await cache.getForCert('CERT_2')
+
+    assert.equal(tokenCalls, 1, 'only 1 token minted for the whole team-wide fetch')
+    assert.equal(mock.calls.length, 2, '1 team-wide pagination (2 pages), not (K+1)*2 = 10 requests')
+    assert.deepEqual(r1.map(p => p.id), ['p1'])
+    assert.deepEqual(r2.map(p => p.id), ['p2'])
+    assert.deepEqual(r3.map(p => p.id), ['p3'])
+    assert.deepEqual(r4.map(p => p.id), ['p4'])
+    assert.deepEqual(r2Again.map(p => p.id), ['p2'])
+
+    // Returned arrays must be isolated shallow copies.
+    r1.push(makeProfile('mutated', 'CERT_1'))
+    assert.equal((await cache.getForCert('CERT_1')).length, 1)
+  }
+  finally {
+    mock.restore()
+  }
+})
+
+await tAsync('createProfileIndexCache evicts rejected promise so subsequent call retries and succeeds', async () => {
+  let attempt = 0
+  const original = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.url
+    calls.push(url)
+    attempt += 1
+    if (attempt === 1) {
+      return {
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async () => 'Apple transient outage',
+        json: async () => ({ errors: [{ detail: 'Apple transient outage' }] }),
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({
+        data: [makeProfile('p-recovered', 'CERT_A')],
+        included: [{ id: 'bid-1', type: 'bundleIds', attributes: { identifier: 'com.example.one' } }],
+        links: {},
+      }),
+    }
+  }
+  try {
+    const cache = createProfileIndexCache(async () => 'tok')
+    await assert.rejects(() => cache.getForCert('CERT_A'), /503|Service Unavailable|Apple transient outage/)
+
+    // Next call must NOT see the stale rejected promise — it retries and succeeds.
+    const recovered = await cache.getForCert('CERT_A')
+    assert.equal(calls.length, 2, 'second call retried after error eviction')
+    assert.deepEqual(recovered.map(p => p.id), ['p-recovered'])
+  }
+  finally {
+    globalThis.fetch = original
+  }
+})
+
+await tAsync('createProfileIndexCache.clear() invalidates cached profiles for fresh fetch', async () => {
+  const pages = [
+    {
+      data: [makeProfile('p-before', 'CERT_A')],
+      included: [{ id: 'bid-1', type: 'bundleIds', attributes: { identifier: 'com.example.one' } }],
+      links: {},
+    },
+    {
+      data: [makeProfile('p-before', 'CERT_A'), makeProfile('p-after', 'CERT_A')],
+      included: [{ id: 'bid-1', type: 'bundleIds', attributes: { identifier: 'com.example.one' } }],
+      links: {},
+    },
+  ]
+  const mock = installFetchMock(pages)
+  try {
+    const cache = createProfileIndexCache(async () => 'tok')
+    const first = await cache.getForCert('CERT_A')
+    assert.deepEqual(first.map(p => p.id), ['p-before'])
+
+    cache.clear()
+    const second = await cache.getForCert('CERT_A')
+    assert.equal(mock.calls.length, 2)
+    assert.deepEqual(second.map(p => p.id), ['p-before', 'p-after'])
   }
   finally {
     mock.restore()

@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import FormField from '~/components/forms/FormField.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
+import TableSearchContainer from '~/components/TableSearchContainer'
 import IconDown from '~/icons/chevron-down.svg?component'
 import IconSortUp from '~/icons/chevron-up.svg?component'
 import IconFastBackward from '~/icons/chevrons-left.svg?component'
@@ -28,8 +29,8 @@ interface AuditLogRow {
   operation: string
   user_id: string | null
   org_id: string
-  old_record: Record<string, unknown> | null
-  new_record: Record<string, unknown> | null
+  old_record?: Record<string, unknown> | null
+  new_record?: Record<string, unknown> | null
   changed_fields: string[] | null
   actor_type: AuditActorType
   actor_user_id: string | null
@@ -49,6 +50,10 @@ const props = defineProps<{
   orgId: string
 }>()
 
+// List pages only render these columns. old_record/new_record are fetched when a row is opened.
+const AUDIT_LOG_LIST_SELECT = 'id, created_at, table_name, record_id, operation, user_id, org_id, changed_fields, actor_type, actor_user_id, actor_user_email, actor_apikey_id, actor_apikey_name'
+const AUDIT_LOG_DETAIL_SELECT = 'old_record, new_record'
+
 const { t } = useI18n()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
@@ -64,9 +69,12 @@ const hasMore = ref(false)
 const pageSize = 20
 let latestFetchId = 0
 let unmounted = false
+let latestDetailFetchId = 0
 
 // Modal state
 const selectedLog = ref<ExtendedAuditLog | null>(null)
+const detailsLoading = ref(false)
+const detailsError = ref(false)
 
 // Filter dropdown state - similar to LogTable
 const filterDropdownOpen = ref(false)
@@ -280,14 +288,62 @@ function getActorDisplay(item: ExtendedAuditLog): string {
   return t('unknown')
 }
 
+async function loadAuditLogRecords(item: ExtendedAuditLog, detailRequestId: number) {
+  const requestedOrgId = props.orgId
+  const isCurrent = () => detailRequestId === latestDetailFetchId && props.orgId === requestedOrgId && selectedLog.value?.id === item.id
+  try {
+    const { data, error } = await capgo
+      .from('audit_logs')
+      .select(AUDIT_LOG_DETAIL_SELECT)
+      .eq('id', item.id)
+      .eq('org_id', requestedOrgId)
+      .maybeSingle()
+
+    if (!isCurrent())
+      return
+
+    if (error || !data) {
+      console.error('Error fetching audit log details:', error)
+      detailsError.value = true
+      toast.error(t('error-fetching-audit-logs'))
+      return
+    }
+
+    selectedLog.value = {
+      ...selectedLog.value!,
+      old_record: (data.old_record ?? null) as Record<string, unknown> | null,
+      new_record: (data.new_record ?? null) as Record<string, unknown> | null,
+    }
+  }
+  catch (error) {
+    if (!isCurrent())
+      return
+    console.error('Error fetching audit log details:', error)
+    detailsError.value = true
+    toast.error(t('error-fetching-audit-logs'))
+  }
+  finally {
+    if (isCurrent())
+      detailsLoading.value = false
+  }
+}
+
 async function openDetails(item: ExtendedAuditLog) {
-  selectedLog.value = item
+  const detailRequestId = ++latestDetailFetchId
+  selectedLog.value = { ...item }
+  detailsLoading.value = true
+  detailsError.value = false
   dialogStore.openDialog({
     title: t('audit-log-details'),
     size: 'xl',
   })
+  void loadAuditLogRecords(item, detailRequestId)
   await dialogStore.onDialogDismiss()
+  if (detailRequestId === latestDetailFetchId)
+    latestDetailFetchId += 1
   selectedLog.value = null
+  detailsLoading.value = false
+  detailsError.value = false
 }
 
 function getChangedFieldsDisplay(item: ExtendedAuditLog): string {
@@ -355,7 +411,7 @@ function buildAuditLogsQuery(requestedOrgId: string, sort: { key: 'created_at' |
   // large organization's audit trail is never counted row by row per page.
   let query = capgo
     .from('audit_logs')
-    .select('*', { count: 'estimated' })
+    .select(AUDIT_LOG_LIST_SELECT, { count: 'estimated' })
     .eq('org_id', requestedOrgId)
     .order(sort.key, { ascending: sort.ascending })
   if (sort.key !== 'created_at')
@@ -616,7 +672,7 @@ onUnmounted(() => {
         </Teleport>
       </div>
 
-      <div class="flex overflow-hidden md:w-auto">
+      <TableSearchContainer class="flex overflow-hidden md:w-auto">
         <FormField
           v-model="search"
           :placeholder="t('search-by-record-id')"
@@ -626,7 +682,7 @@ onUnmounted(() => {
           enterkeyhint="send"
           outer-class="mb-0! md:w-96"
         />
-      </div>
+      </TableSearchContainer>
     </div>
 
     <div class="block overflow-x-auto">
@@ -695,88 +751,96 @@ onUnmounted(() => {
     <!-- Details Modal Content -->
     <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.title === t('audit-log-details')" defer to="#dialog-v2-content">
       <div v-if="selectedLog" class="space-y-4">
-        <div class="flex flex-wrap items-center gap-2">
-          <span
-            class="px-2 py-1 text-xs font-medium rounded"
-            :class="{
-              'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300': selectedLog.operation === 'INSERT',
-              'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300': selectedLog.operation === 'UPDATE',
-              'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300': selectedLog.operation === 'DELETE',
-            }"
-          >
-            {{ getOperationLabel(selectedLog.operation) }}
-          </span>
-          <span class="text-sm text-gray-600 dark:text-gray-400">
-            {{ getTableLabel(selectedLog.table_name) }} #{{ selectedLog.record_id }}
-          </span>
-          <span class="text-sm text-gray-500 dark:text-gray-500">
-            {{ formatDate(selectedLog.created_at) }}
-          </span>
+        <div v-if="detailsLoading" class="flex items-center justify-center py-8">
+          <Spinner size="w-6 h-6" class="text-blue-500" />
         </div>
-
-        <div class="space-y-1 text-sm text-gray-700 dark:text-gray-300">
-          <div>
-            <span class="font-medium">{{ t('source') }}:</span>
-            {{ getActorTypeLabel(selectedLog.actor_type) }}
-          </div>
-          <div v-if="selectedLog.actor_type === 'apikey' && selectedLog.actor_apikey_id">
-            <span class="font-medium">{{ t('api-key-id') }}:</span>
-            #{{ selectedLog.actor_apikey_id }}
-          </div>
-          <div v-if="selectedLog.actor_type === 'apikey' && selectedLog.actor_apikey_name">
-            <span class="font-medium">{{ t('api-key-name') }}:</span>
-            {{ selectedLog.actor_apikey_name }}
-          </div>
-          <div v-if="getActorUserEmail(selectedLog)">
-            <span class="font-medium">{{ t('actor-user-email') }}:</span>
-            {{ getActorUserEmail(selectedLog) }}
-          </div>
+        <div v-else-if="detailsError" class="py-4 text-sm text-red-600 dark:text-red-400">
+          {{ t('error-fetching-audit-logs') }}
         </div>
-
-        <div v-if="selectedLog.operation === 'UPDATE' && selectedLog.changed_fields?.length">
-          <h4 class="font-semibold mb-2 text-gray-900 dark:text-white">
-            {{ t('changes') }}
-          </h4>
-          <div class="space-y-3">
-            <div
-              v-for="change in selectedLogChanges"
-              :key="change.field"
-              class="border border-gray-200 dark:border-gray-700 rounded-lg p-3"
+        <template v-else>
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              class="px-2 py-1 text-xs font-medium rounded"
+              :class="{
+                'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300': selectedLog.operation === 'INSERT',
+                'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300': selectedLog.operation === 'UPDATE',
+                'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300': selectedLog.operation === 'DELETE',
+              }"
             >
-              <div class="font-medium text-sm mb-2 text-gray-900 dark:text-white">
-                {{ change.field }}
-              </div>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                <div class="bg-red-50 dark:bg-red-900/20 p-2 rounded text-xs overflow-x-auto">
-                  <div class="text-red-600 dark:text-red-400 text-xs mb-1">
-                    {{ t('before') }}
-                  </div>
-                  <pre class="text-red-700 dark:text-red-300 font-mono whitespace-pre-wrap break-all">{{ change.oldValue }}</pre>
+              {{ getOperationLabel(selectedLog.operation) }}
+            </span>
+            <span class="text-sm text-gray-600 dark:text-gray-400">
+              {{ getTableLabel(selectedLog.table_name) }} #{{ selectedLog.record_id }}
+            </span>
+            <span class="text-sm text-gray-500 dark:text-gray-500">
+              {{ formatDate(selectedLog.created_at) }}
+            </span>
+          </div>
+
+          <div class="space-y-1 text-sm text-gray-700 dark:text-gray-300">
+            <div>
+              <span class="font-medium">{{ t('source') }}:</span>
+              {{ getActorTypeLabel(selectedLog.actor_type) }}
+            </div>
+            <div v-if="selectedLog.actor_type === 'apikey' && selectedLog.actor_apikey_id">
+              <span class="font-medium">{{ t('api-key-id') }}:</span>
+              #{{ selectedLog.actor_apikey_id }}
+            </div>
+            <div v-if="selectedLog.actor_type === 'apikey' && selectedLog.actor_apikey_name">
+              <span class="font-medium">{{ t('api-key-name') }}:</span>
+              {{ selectedLog.actor_apikey_name }}
+            </div>
+            <div v-if="getActorUserEmail(selectedLog)">
+              <span class="font-medium">{{ t('actor-user-email') }}:</span>
+              {{ getActorUserEmail(selectedLog) }}
+            </div>
+          </div>
+
+          <div v-if="selectedLog.operation === 'UPDATE' && selectedLog.changed_fields?.length">
+            <h4 class="font-semibold mb-2 text-gray-900 dark:text-white">
+              {{ t('changes') }}
+            </h4>
+            <div class="space-y-3">
+              <div
+                v-for="change in selectedLogChanges"
+                :key="change.field"
+                class="border border-gray-200 dark:border-gray-700 rounded-lg p-3"
+              >
+                <div class="font-medium text-sm mb-2 text-gray-900 dark:text-white">
+                  {{ change.field }}
                 </div>
-                <div class="bg-green-50 dark:bg-green-900/20 p-2 rounded text-xs overflow-x-auto">
-                  <div class="text-green-600 dark:text-green-400 text-xs mb-1">
-                    {{ t('after') }}
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <div class="bg-red-50 dark:bg-red-900/20 p-2 rounded text-xs overflow-x-auto">
+                    <div class="text-red-600 dark:text-red-400 text-xs mb-1">
+                      {{ t('before') }}
+                    </div>
+                    <pre class="text-red-700 dark:text-red-300 font-mono whitespace-pre-wrap break-all">{{ change.oldValue }}</pre>
                   </div>
-                  <pre class="text-green-700 dark:text-green-300 font-mono whitespace-pre-wrap break-all">{{ change.newValue }}</pre>
+                  <div class="bg-green-50 dark:bg-green-900/20 p-2 rounded text-xs overflow-x-auto">
+                    <div class="text-green-600 dark:text-green-400 text-xs mb-1">
+                      {{ t('after') }}
+                    </div>
+                    <pre class="text-green-700 dark:text-green-300 font-mono whitespace-pre-wrap break-all">{{ change.newValue }}</pre>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div v-else-if="selectedLog.operation === 'INSERT'">
-          <h4 class="font-semibold mb-2 text-gray-900 dark:text-white">
-            {{ t('new-record') }}
-          </h4>
-          <pre class="bg-gray-100 dark:bg-gray-700 p-4 rounded-lg text-xs overflow-x-auto whitespace-pre-wrap text-gray-800 dark:text-gray-200">{{ formatJson(selectedLog.new_record) }}</pre>
-        </div>
+          <div v-else-if="selectedLog.operation === 'INSERT'">
+            <h4 class="font-semibold mb-2 text-gray-900 dark:text-white">
+              {{ t('new-record') }}
+            </h4>
+            <pre class="bg-gray-100 dark:bg-gray-700 p-4 rounded-lg text-xs overflow-x-auto whitespace-pre-wrap text-gray-800 dark:text-gray-200">{{ formatJson(selectedLog.new_record) }}</pre>
+          </div>
 
-        <div v-else-if="selectedLog.operation === 'DELETE'">
-          <h4 class="font-semibold mb-2 text-gray-900 dark:text-white">
-            {{ t('deleted-record') }}
-          </h4>
-          <pre class="bg-gray-100 dark:bg-gray-700 p-4 rounded-lg text-xs overflow-x-auto whitespace-pre-wrap text-gray-800 dark:text-gray-200">{{ formatJson(selectedLog.old_record) }}</pre>
-        </div>
+          <div v-else-if="selectedLog.operation === 'DELETE'">
+            <h4 class="font-semibold mb-2 text-gray-900 dark:text-white">
+              {{ t('deleted-record') }}
+            </h4>
+            <pre class="bg-gray-100 dark:bg-gray-700 p-4 rounded-lg text-xs overflow-x-auto whitespace-pre-wrap text-gray-800 dark:text-gray-200">{{ formatJson(selectedLog.old_record) }}</pre>
+          </div>
+        </template>
       </div>
     </Teleport>
   </div>

@@ -23,6 +23,8 @@ vi.mock('~/services/websiteAuthCookie', () => ({
 const SESSION_KEY = 'capgo.console.auth'
 const EARLY_READS = ['get_orgs_v7', 'is_account_disabled', 'is_platform_admin', 'plans', 'users']
 const DASHBOARD = { path: '/dashboard', fullPath: '/dashboard', meta: { middleware: 'auth' }, query: {} }
+const APPS = { ...DASHBOARD, name: '/apps', path: '/apps', fullPath: '/apps' }
+const BILLING = { ...DASHBOARD, path: '/settings/organization/plans', fullPath: '/settings/organization/plans' }
 const LOGIN = { path: '/login', query: { to: '/dashboard' } }
 
 function storedSession(id = 'user-1', { expiresIn = 3600, user = {} }: { expiresIn?: number, user?: Record<string, unknown> } = {}) {
@@ -33,6 +35,7 @@ function storedSession(id = 'user-1', { expiresIn = 3600, user = {} }: { expires
     expires_in: expiresIn,
     expires_at: Math.floor(Date.now() / 1000) + expiresIn,
     user: {
+      aud: 'authenticated',
       id,
       email: `${id}@example.com`,
       email_confirmed_at: '2026-01-01T00:00:00.000Z',
@@ -54,7 +57,7 @@ const refused = () => json({ error_code: 'bad_jwt', msg: 'invalid JWT' }, 401)
 
 type Answer = () => Response | Promise<Response>
 let answers: Record<string, Answer>
-let requests: { name: string, token: string | null }[]
+let requests: { name: string, path: string, token: string | null }[]
 let storage: Storage
 
 /** Answers `name` only when released, to choose the order the network answers in. */
@@ -138,7 +141,7 @@ describe('auth guard startup reads on a full page load', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
       const path = new URL(String(input), 'https://api.example.com').pathname
       const name = path.endsWith('/console/query') ? JSON.parse(String(init?.body)).name : path.split('/').pop()
-      requests.push({ name, token: new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? null })
+      requests.push({ name, path, token: new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? null })
       return (answers[name] ?? row(null))()
     }))
   })
@@ -149,6 +152,266 @@ describe('auth guard startup reads on a full page load', () => {
     expect(unhandled).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('opens the trailing-slash Apps route while pricing is pending', async () => {
+    const { createMemoryHistory, createRouter } = await import('vue-router')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/apps', name: '/apps', component: {}, meta: APPS.meta }],
+    })
+    const release = hold('plans')
+    const page = await load(storedSession())
+    const navigation = page.navigate(router.resolve('/apps/'))
+    try {
+      await settle()
+      expect(page.next).toHaveBeenCalledTimes(1)
+      expect(page.main.pendingPlans?.background).toBe(true)
+    }
+    finally {
+      release()
+      await navigation
+    }
+  })
+
+  it('opens apps while pricing is pending but makes billing wait for the same read', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    await page.navigate(APPS)
+    expect(page.next.mock.calls).toEqual([[], []])
+    expect(page.main.plans).toEqual([])
+
+    const billing = page.navigate(BILLING)
+    await settle()
+    expect(page.next).toHaveBeenCalledTimes(2)
+    release()
+    await billing
+    expect(page.next.mock.calls).toEqual([[], [], []])
+    expect(page.main.plans).toEqual([{ name: 'Solo' }])
+    expect(sent('plans')).toEqual(['plans'])
+  })
+
+  it.each([true, false])('retries stalled foreground pricing before billing (via apps: %s)', async (viaApps) => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    const first = page.navigate(DASHBOARD)
+    await settle()
+    expect(sent('plans')).toHaveLength(1)
+    expect(page.next).not.toHaveBeenCalled()
+
+    answers.plans = () => json([{ name: 'Team' }])
+    if (viaApps)
+      await page.navigate(APPS)
+    const billing = page.navigate(BILLING)
+    try {
+      await vi.waitFor(() => expect(page.next).toHaveBeenCalledTimes(viaApps ? 2 : 1))
+      expect(sent('plans')).toHaveLength(2)
+      expect(page.main.plans).toEqual([{ name: 'Team' }])
+    }
+    finally {
+      release()
+      await Promise.all([first, billing])
+    }
+    expect(page.main.plans).toEqual([{ name: 'Team' }])
+  })
+
+  it.each([false, true])('retries a failed Apps read for waiting billing only in the same session (logout: %s)', async (logout) => {
+    answers.plans = () => Promise.reject(new Error('offline'))
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    answers.plans = () => json([{ name: 'Team' }])
+    const billing = page.navigate(BILLING)
+    await settle()
+    expect(page.next).toHaveBeenCalledTimes(1)
+    expect(sent('plans')).toHaveLength(1)
+    if (logout)
+      await page.main.logout()
+    release()
+    await billing
+    expect(sent('plans')).toHaveLength(logout ? 1 : 2)
+    expect(page.main.plans).toEqual(logout ? [] : [{ name: 'Team' }])
+  })
+
+  it('discards a foreground retry that completes after logout', async () => {
+    answers.plans = () => json([], 503)
+    const fail = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    answers.plans = () => json([{ name: 'Team' }])
+    const release = hold('plans')
+    const billing = page.navigate(BILLING)
+    await settle()
+    fail()
+    await vi.waitFor(() => expect(sent('plans')).toHaveLength(2))
+    expect(page.next).toHaveBeenCalledTimes(1)
+    await page.main.logout()
+    release()
+    await billing
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
+  it('retries a dropped pricing request on the next route', async () => {
+    answers.plans = () => Promise.reject(new Error('offline'))
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    expect(page.main.plans).toEqual([])
+    answers.plans = () => json([{ name: 'Team' }])
+    await page.navigate(BILLING)
+    expect(page.main.plans).toEqual([{ name: 'Team' }])
+    expect(sent('plans')).toHaveLength(2)
+  })
+
+  it.each([false, true])('retries timed-out Apps pricing for billing (already waiting: %s)', async (waiting) => {
+    const page = await load(storedSession())
+    const fetch = globalThis.fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/private/plans') || !init?.signal)
+        return fetch(input, init)
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    })
+    vi.useFakeTimers()
+    try {
+      await page.navigate(APPS)
+      expect(page.main.pendingPlans).toBeDefined()
+      const billing = waiting ? page.navigate(BILLING) : undefined
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(page.next).toHaveBeenCalledTimes(1)
+      expect(sent('plans')).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      if (!waiting) {
+        expect(page.main.pendingPlans).toBeUndefined()
+        expect(page.main.plans).toEqual([])
+      }
+      await (billing ?? page.navigate(BILLING))
+      expect(page.main.pendingPlans).toBeUndefined()
+      expect(sent('plans')).toHaveLength(1)
+      expect(page.main.plans).toEqual([{ name: 'Solo' }])
+    }
+    finally {
+      vi.useRealTimers()
+      vi.stubGlobal('fetch', fetch)
+    }
+  })
+
+  it.each(['logout', 'cross-tab logout', 'cross-tab switch', 'same user signs back in', 'metadata change'])('drops early pricing across MFA on %s', async (change) => {
+    const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/apps') })
+    if (change.startsWith('cross-tab'))
+      vi.stubGlobal('window', tab)
+    answers.verify_mfa = row(true)
+    const release = hold('verify_mfa')
+    const page = await load(storedSession('user-1', { user: { factors: [{ id: 'factor-1', factor_type: 'totp', status: 'verified' }] } }))
+    const navigation = page.navigate(APPS)
+    await vi.waitFor(() => expect(sent('verify_mfa')).toHaveLength(1))
+    expect(page.main.pendingPlans).toBeUndefined()
+    const user = page.main.auth!
+    if (change.startsWith('cross-tab')) {
+      if (change === 'cross-tab switch')
+        storage.setItem(SESSION_KEY, JSON.stringify(storedSession('user-2')))
+      else
+        storage.removeItem(SESSION_KEY)
+      tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+    }
+    else if (change === 'metadata change') {
+      page.main.auth = { ...user, email_confirmed_at: undefined }
+    }
+    else {
+      await page.main.logout()
+      if (change === 'same user signs back in')
+        page.main.auth = { ...user }
+    }
+    release()
+    await navigation
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
+  it.each(['is_account_disabled', 'users'])('does not start returning-user pricing after logout during %s', async (name) => {
+    const session = storedSession()
+    const page = await load(session)
+    page.main.auth = session.user
+    const release = hold(name)
+    const navigation = page.navigate(BILLING)
+    await vi.waitFor(() => expect(sent(name)).toHaveLength(1))
+    await page.main.logout()
+    release()
+    await navigation
+    expect(sent('plans')).toEqual([])
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('does not let a stale billing guard join the new session’s Apps request', async () => {
+    const session = storedSession()
+    const page = await load(session)
+    page.main.auth = session.user
+    const release = hold('users')
+    const billing = page.navigate(BILLING)
+    await vi.waitFor(() => expect(sent('users')).toHaveLength(1))
+    page.main.auth = undefined
+    page.main.auth = { ...session.user }
+    const pending = { promise: Promise.resolve([]), background: true, retryOnEmpty: false }
+    page.main.pendingPlans = pending
+    release()
+    await billing
+    expect(pending.retryOnEmpty).toBe(false)
+    expect(page.main.pendingPlans).toBe(pending)
+  })
+
+  it('detaches pending Apps pricing on a same-user metadata change', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    page.main.auth = { ...page.main.auth!, email_confirmed_at: undefined }
+    expect(page.main.pendingPlans).toBeUndefined()
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('discards pending pricing when another tab replaces the signed-in account', async () => {
+    const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/apps') })
+    vi.stubGlobal('window', tab)
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    expect(request).toBeDefined()
+    storage.setItem(SESSION_KEY, JSON.stringify(storedSession('user-2')))
+    tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
+  it('ignores a pricing response after logout', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    expect(request).toBeDefined()
+    await page.main.logout()
+    expect(page.main.pendingPlans).toBeUndefined()
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('still waits for the disabled account check on apps', async () => {
+    answers.is_account_disabled = row(true)
+    const release = hold('is_account_disabled')
+    const page = await load(storedSession())
+    const navigation = page.navigate(APPS)
+    await settle()
+    expect(page.next).not.toHaveBeenCalled()
+    release()
+    await navigation
+    expect(page.next).toHaveBeenCalledWith(expect.objectContaining({ path: '/accountDisabled' }))
   })
 
   it('sends every read while the /user check is still pending', async () => {
@@ -319,5 +582,185 @@ describe('auth guard startup reads on a full page load', () => {
     confirm()
     await Promise.all([first, second])
     expect(page.main.user?.id).toBe('user-1')
+  })
+})
+
+// The usage of the organization selected last time is asked next to the /user check too.
+describe('usage of the stored organization on a full page load', () => {
+  const STORED_ORG_KEY = 'capgo_current_org_id'
+  const unhandled = vi.fn()
+  const usage = (mau: number) => () => json({ global: [{ date: '2026-01-01', mau, storage: 0, bandwidth: 0, build_time_seconds: 0, get: 0 }], byApp: [] })
+  const usageRequests = () => requests.filter(request => request.path.includes('/statistics/org/')).map(request => request.path.split('/').pop())
+  const errors = () => vi.mocked(console.error).mock.calls.map(call => call[0])
+
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    process.on('unhandledRejection', unhandled)
+    storage = memoryStorage()
+    storage.setItem(STORED_ORG_KEY, 'org-1')
+    requests = []
+    const org = (gid: string, extra = {}) => ({ gid, name: gid, role: 'org_super_admin', app_count: 1, paying: true, logo: null, ...extra })
+    answers = {
+      'user': () => json({ id: 'user-1' }),
+      'is_account_disabled': row(false),
+      'users': row({ id: 'user-1', email: 'user-1@example.com', first_name: 'Example', last_name: 'User', image_url: null, onboarding: { profile_completed_at: '2026-01-01T00:00:00.000Z' } }),
+      'plans': () => json([{ name: 'Solo' }]),
+      'get_orgs_v7': row([org('org-1'), org('org-2', { app_count: 0 })]),
+      'is_platform_admin': row(false),
+      'apps': row([]),
+      'org-1': usage(1),
+      'org-2': usage(2),
+      'org-left': () => json({ error: 'no_access_to_organization' }, 401),
+    }
+    vi.stubGlobal('localStorage', storage)
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input), 'https://api.example.com').pathname
+      const name = path.endsWith('/console/query') ? JSON.parse(String(init?.body)).name : path.split('/').pop()
+      requests.push({ name, path, token: new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? null })
+      return (answers[name] ?? row(null))()
+    }))
+  })
+
+  afterEach(async () => {
+    await settle()
+    process.off('unhandledRejection', unhandled)
+    expect(unhandled).not.toHaveBeenCalled()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function expectNoUsage({ main }: Awaited<ReturnType<typeof load>>) {
+    expect(main.dashboardOrgId).toBeNull()
+    expect(main.dashboard).toEqual([])
+    expect(main.dashboardByapp).toEqual([])
+  }
+
+  it('is sent before the token is confirmed, shown only after, and asked once', async () => {
+    const confirm = hold('user')
+    const page = await load(storedSession())
+    const navigation = page.navigate()
+    await settle()
+    expect(usageRequests()).toEqual(['org-1'])
+    expectNoUsage(page)
+
+    confirm()
+    await navigation
+    await vi.waitFor(() => expect(page.main.dashboard[0]?.mau).toBe(1))
+    expect(page.main.dashboardOrgId).toBe('org-1')
+    expect(usageRequests()).toEqual(['org-1'])
+  })
+
+  it('is not sent while a second factor is missing', async () => {
+    const page = await load(storedSession('user-1', { user: { factors: [{ id: 'factor-1', factor_type: 'totp', status: 'verified' }] } }))
+    await page.navigate()
+    expect(page.next.mock.calls).toEqual([[LOGIN]])
+    expect(usageRequests()).toEqual([])
+    expectNoUsage(page)
+  })
+
+  it('is never shown nor reported when the session is revoked', async () => {
+    answers.user = refused
+    const release = hold('org-1')
+    const page = await load(storedSession())
+    await page.navigate()
+    release()
+    await settle()
+
+    expect(page.next.mock.calls).toEqual([[LOGIN]])
+    expect(usageRequests()).toEqual(['org-1'])
+    expectNoUsage(page)
+    expect(errors()).toEqual([])
+  })
+
+  it.each([
+    ['refused', () => json({ error: 'no_access_to_organization' }, 401)],
+    ['answered with a server error', () => json({}, 500)],
+    ['cut', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['answered with usage', usage(99)],
+  ])('is dropped in silence when another organization is selected and it is %s', async (_name, answer) => {
+    storage.setItem(STORED_ORG_KEY, 'org-left')
+    answers['org-left'] = answer
+    const page = await load(storedSession())
+    await page.navigate()
+    await vi.waitFor(() => expect(page.main.dashboard[0]?.mau).toBe(1))
+
+    expect(page.main.dashboardOrgId).toBe('org-1')
+    expect(usageRequests()).toEqual(['org-left', 'org-1'])
+    expect(errors()).toEqual([])
+  })
+
+  it('leaves a failure to the normal request, which reports it as before', async () => {
+    answers['org-1'] = () => json({ error: 'no_access_to_organization' }, 401)
+    const page = await load(storedSession())
+    await page.navigate()
+    await vi.waitFor(() => expect(errors()).toContain('Failed to update dashboard:'))
+
+    expect(usageRequests()).toEqual(['org-1', 'org-1'])
+    expect(errors()).toEqual(['Error in getAllDashboard:', 'Failed to update dashboard:'])
+    expectNoUsage(page)
+  })
+
+  it('recovers when only the early request is cut', async () => {
+    let calls = 0
+    answers['org-1'] = () => calls++ ? usage(1)() : Promise.reject(new TypeError('Failed to fetch'))
+    const page = await load(storedSession())
+    await page.navigate()
+    await vi.waitFor(() => expect(page.main.dashboard[0]?.mau).toBe(1))
+    expect(errors()).toEqual([])
+  })
+
+  it('is used once: coming back to the organization asks again', async () => {
+    const page = await load(storedSession())
+    await page.navigate()
+    await vi.waitFor(() => expect(page.main.dashboard[0]?.mau).toBe(1))
+    answers['org-1'] = usage(10)
+
+    page.organizations.setCurrentOrganization('org-2')
+    await vi.waitFor(() => expect(page.main.dashboard[0]?.mau).toBe(2))
+    page.organizations.setCurrentOrganization('org-1')
+    await vi.waitFor(() => expect(page.main.dashboard[0]?.mau).toBe(10))
+    expect(usageRequests()).toEqual(['org-1', 'org-2', 'org-1'])
+  })
+
+  it('does not replace the usage of an organization chosen while it was loading', async () => {
+    const release = hold('org-1')
+    const page = await load(storedSession())
+    await page.navigate()
+    page.organizations.setCurrentOrganization('org-2')
+    await vi.waitFor(() => expect(page.main.dashboard[0]?.mau).toBe(2))
+    release()
+    await settle()
+    expect(page.main.dashboardOrgId).toBe('org-2')
+    expect(page.main.dashboard[0]?.mau).toBe(2)
+    expect(usageRequests()).toEqual(['org-1', 'org-2'])
+  })
+
+  it('is asked again when the UTC day changes before it is used', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-10T23:59:59.000Z') })
+    const confirm = hold('user')
+    const page = await load(storedSession())
+    const navigation = page.navigate()
+    await settle()
+    vi.setSystemTime(new Date('2026-01-11T00:00:01.000Z'))
+    confirm()
+    await navigation
+    await vi.waitFor(() => expect(page.main.dashboardOrgId).toBe('org-1'))
+    expect(usageRequests()).toEqual(['org-1', 'org-1'])
+  })
+
+  it('is not sent without a stored organization', async () => {
+    storage.removeItem(STORED_ORG_KEY)
+    const confirm = hold('user')
+    const page = await load(storedSession())
+    const navigation = page.navigate()
+    await settle()
+    expect(usageRequests()).toEqual([])
+    confirm()
+    await navigation
+    await vi.waitFor(() => expect(page.main.dashboardOrgId).toBe('org-1'))
+    expect(usageRequests()).toEqual(['org-1'])
   })
 })

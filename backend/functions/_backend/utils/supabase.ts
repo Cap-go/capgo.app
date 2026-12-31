@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
+import type { PgExecutor } from '../plugin_runtime/utils/pg_executor.ts'
 import type { BillingPlanBentoState } from './billing_bento_tags.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
@@ -15,7 +16,7 @@ import { gotrueAdmin } from './gotrue_admin.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
-import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
+import { isApiKeyExpired, throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
 import { authPrincipal, queryJson, rlsContextSql, withRlsContext } from './pg_rls.ts'
@@ -65,6 +66,7 @@ import {
   readNativeActiveDevicesSummaryRpc,
   readNativeDailyPlatformActiveRpc,
   readNativeVersionUsageRpc,
+  readRolloutVersionTotals,
   readStatsInsightsActions,
   readStatsInsightsDaily,
   readStatsInsightsDevices,
@@ -93,11 +95,32 @@ const DEFAULT_LIMIT = 1000
 /** PostgREST `max_rows`: reads that went through PostgREST on main never returned more rows. */
 const POSTGREST_MAX_ROWS = 1000
 
-/** Runs `run` on a service-role (RLS-bypassing) connection. */
-async function withAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Promise<T> {
+export type AdminPgExecutor = PgClient | PgExecutor
+
+function isPgExecutor(pg: AdminPgExecutor): pg is PgExecutor {
+  return 'transaction' in pg && typeof pg.transaction === 'function'
+}
+
+export function withAdminPgTransaction<T>(
+  pg: AdminPgExecutor,
+  run: (tx: PgQueryClient) => Promise<T>,
+): Promise<T> {
+  return withPgTransaction(isPgExecutor(pg) ? pg.$client : pg, run)
+}
+
+/** Runs `run` on a service-role (RLS-bypassing) connection, reusing `existingPg` when provided. */
+async function withAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Promise<T>
+async function withAdminPg<T>(c: Context, run: (pg: AdminPgExecutor) => Promise<T>, existingPg: AdminPgExecutor | undefined): Promise<T>
+async function withAdminPg<T>(
+  c: Context,
+  run: ((pg: PgClient) => Promise<T>) | ((pg: AdminPgExecutor) => Promise<T>),
+  existingPg?: AdminPgExecutor,
+): Promise<T> {
+  if (existingPg)
+    return await (run as (pg: AdminPgExecutor) => Promise<T>)(existingPg)
   const pg = await getPgClient(c)
   try {
-    return await run(pg)
+    return await (run as (pg: PgClient) => Promise<T>)(pg)
   }
   catch (error) {
     if (isFreshPgClientRetryError(error))
@@ -655,7 +678,7 @@ interface PlanTotal {
   uninstall: number
 }
 
-export async function getTotalStats(c: Context, orgId?: string): Promise<PlanTotal> {
+export async function getTotalStats(c: Context, orgId?: string, pgClient?: AdminPgExecutor): Promise<PlanTotal> {
   if (!orgId) {
     return {
       mau: 0,
@@ -668,7 +691,7 @@ export async function getTotalStats(c: Context, orgId?: string): Promise<PlanTot
       uninstall: 0,
     }
   }
-  const rows = await withAdminPg(c, pg => getTotalMetrics.run(pg, { orgId }))
+  const rows = await withAdminPg(c, pg => getTotalMetrics.run(pg, { orgId }), pgClient)
   if (rows.length !== 1)
     throw new Error(SINGLE_ROW_ERROR_MESSAGE)
   const row = rows[0]!
@@ -699,7 +722,7 @@ export interface PlanUsageAndFit extends PlanUsage {
   is_good_plan: boolean
 }
 
-export async function getPlanUsagePercent(c: Context, orgId?: string): Promise<PlanUsage> {
+export async function getPlanUsagePercent(c: Context, orgId?: string, pgClient?: AdminPgExecutor): Promise<PlanUsage> {
   if (!orgId) {
     return {
       total_percent: 0,
@@ -709,7 +732,7 @@ export async function getPlanUsagePercent(c: Context, orgId?: string): Promise<P
       build_time_percent: 0,
     }
   }
-  const rows = await withAdminPg(c, pg => getPlanUsagePercentDetailed.run(pg, { orgId }))
+  const rows = await withAdminPg(c, pg => getPlanUsagePercentDetailed.run(pg, { orgId }), pgClient)
   if (rows.length !== 1)
     throw new Error(SINGLE_ROW_ERROR_MESSAGE)
   const row = rows[0]!
@@ -722,12 +745,17 @@ export async function getPlanUsagePercent(c: Context, orgId?: string): Promise<P
   }
 }
 
-async function readPlanUsageAndFit(c: Context, fn: 'get_plan_usage_and_fit' | 'get_plan_usage_and_fit_uncached', orgId: string): Promise<PlanUsageAndFit> {
+async function readPlanUsageAndFit(
+  c: Context,
+  fn: 'get_plan_usage_and_fit' | 'get_plan_usage_and_fit_uncached',
+  orgId: string,
+  pgClient?: AdminPgExecutor,
+): Promise<PlanUsageAndFit> {
   const rows = fn === 'get_plan_usage_and_fit'
-    ? await withAdminPg(c, pg => getPlanUsageAndFitQuery.run(pg, { orgId }))
+    ? await withAdminPg(c, pg => getPlanUsageAndFitQuery.run(pg, { orgId }), pgClient)
     // The uncached variant recomputes and writes the org metrics cache: in a
     // transaction, Hyperdrive never answers it with an earlier cached result.
-    : await withAdminPg(c, pg => withPgTransaction(pg, tx => getPlanUsageAndFitUncachedQuery.run(tx, { orgId })))
+    : await withAdminPg(c, pg => withAdminPgTransaction(pg, tx => getPlanUsageAndFitUncachedQuery.run(tx, { orgId })), pgClient)
   if (rows.length !== 1)
     throw new Error(SINGLE_ROW_ERROR_MESSAGE)
   const row = rows[0]!
@@ -741,33 +769,33 @@ async function readPlanUsageAndFit(c: Context, fn: 'get_plan_usage_and_fit' | 'g
   }
 }
 
-export async function getPlanUsageAndFit(c: Context, orgId: string): Promise<PlanUsageAndFit> {
+export async function getPlanUsageAndFit(c: Context, orgId: string, pgClient?: AdminPgExecutor): Promise<PlanUsageAndFit> {
   // When Stripe isn't configured, still compute usage via Postgres and derive fit from usage.
   // This avoids Stripe API calls while keeping plan enforcement deterministic for tests/on-prem.
   if (!isStripeConfigured(c)) {
     try {
-      const data = await readPlanUsageAndFit(c, 'get_plan_usage_and_fit', orgId)
+      const data = await readPlanUsageAndFit(c, 'get_plan_usage_and_fit', orgId, pgClient)
       return { ...data, is_good_plan: data.total_percent <= 100 }
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'getPlanUsageAndFit (no stripe) fallback', orgId, error })
-      const percentUsage = await getPlanUsagePercent(c, orgId)
+      const percentUsage = await getPlanUsagePercent(c, orgId, pgClient)
       return { is_good_plan: percentUsage.total_percent <= 100, ...percentUsage }
     }
   }
 
   try {
-    return await readPlanUsageAndFit(c, 'get_plan_usage_and_fit', orgId)
+    return await readPlanUsageAndFit(c, 'get_plan_usage_and_fit', orgId, pgClient)
   }
   catch (error) {
     // Fallback when the RPC is unavailable or fails.
     cloudlogErr({ requestId: c.get('requestId'), message: 'getPlanUsageAndFit fallback', orgId, error })
-    const percentUsage = await getPlanUsagePercent(c, orgId)
+    const percentUsage = await getPlanUsagePercent(c, orgId, pgClient)
     return { is_good_plan: percentUsage.total_percent <= 100, ...percentUsage }
   }
 }
 
-export async function getPlanUsageAndFitUncached(c: Context, orgId: string): Promise<PlanUsageAndFit> {
+export async function getPlanUsageAndFitUncached(c: Context, orgId: string, pgClient?: AdminPgExecutor): Promise<PlanUsageAndFit> {
   const isMissingFunction = (error: unknown) => {
     const message = error instanceof Error ? error.message : ''
     return message.includes('get_plan_usage_and_fit_uncached') || message.includes('schema cache')
@@ -775,24 +803,24 @@ export async function getPlanUsageAndFitUncached(c: Context, orgId: string): Pro
 
   if (!isStripeConfigured(c)) {
     try {
-      const data = await readPlanUsageAndFit(c, 'get_plan_usage_and_fit_uncached', orgId).catch((error: unknown) => {
+      const data = await readPlanUsageAndFit(c, 'get_plan_usage_and_fit_uncached', orgId, pgClient).catch((error: unknown) => {
         if (isMissingFunction(error))
           return null
         throw error
       })
       if (!data)
-        return getPlanUsageAndFit(c, orgId)
+        return getPlanUsageAndFit(c, orgId, pgClient)
       return { ...data, is_good_plan: data.total_percent <= 100 }
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'getPlanUsageAndFitUncached (no stripe) fallback', orgId, error })
-      const percentUsage = await getPlanUsagePercent(c, orgId)
+      const percentUsage = await getPlanUsagePercent(c, orgId, pgClient)
       return { is_good_plan: percentUsage.total_percent <= 100, ...percentUsage }
     }
   }
 
   try {
-    return await readPlanUsageAndFit(c, 'get_plan_usage_and_fit_uncached', orgId)
+    return await readPlanUsageAndFit(c, 'get_plan_usage_and_fit_uncached', orgId, pgClient)
   }
   catch (error) {
     if (isMissingFunction(error)) {
@@ -802,19 +830,19 @@ export async function getPlanUsageAndFitUncached(c: Context, orgId: string): Pro
         orgId,
         error,
       })
-      return getPlanUsageAndFit(c, orgId)
+      return getPlanUsageAndFit(c, orgId, pgClient)
     }
     // Non-missing-function errors: fall back to percent usage based fit.
     cloudlogErr({ requestId: c.get('requestId'), message: 'getPlanUsageAndFitUncached fallback', orgId, error })
-    const percentUsage = await getPlanUsagePercent(c, orgId)
+    const percentUsage = await getPlanUsagePercent(c, orgId, pgClient)
     return { is_good_plan: percentUsage.total_percent <= 100, ...percentUsage }
   }
 }
 
-export async function isGoodPlanOrg(c: Context, orgId: string): Promise<boolean> {
+export async function isGoodPlanOrg(c: Context, orgId: string, pgClient?: AdminPgExecutor): Promise<boolean> {
   if (!isStripeConfigured(c)) {
     try {
-      const planUsage = await getPlanUsageAndFit(c, orgId)
+      const planUsage = await getPlanUsageAndFit(c, orgId, pgClient)
       return planUsage.total_percent <= 100
     }
     catch (error) {
@@ -824,13 +852,13 @@ export async function isGoodPlanOrg(c: Context, orgId: string): Promise<boolean>
   }
 
   try {
-    const data = (await withAdminPg(c, pg => isGoodPlanV5Org.run(pg, { orgId }))).result
+    const data = (await withAdminPg(c, pg => isGoodPlanV5Org.run(pg, { orgId }), pgClient)).result
 
     // In local/on-prem or misconfigured environments, Stripe isn't available and the
     // RPC may conservatively return false due to missing stripe_info state. Fall back
     // to percent usage derived from the DB in that case.
     if (data === false && !isStripeConfigured(c)) {
-      const percentUsage = await getPlanUsagePercent(c, orgId)
+      const percentUsage = await getPlanUsagePercent(c, orgId, pgClient)
       return percentUsage.total_percent <= 100
     }
 
@@ -841,7 +869,7 @@ export async function isGoodPlanOrg(c: Context, orgId: string): Promise<boolean>
   }
   // Fallback: derive from percent usage when the RPC is unavailable.
   try {
-    const percentUsage = await getPlanUsagePercent(c, orgId)
+    const percentUsage = await getPlanUsagePercent(c, orgId, pgClient)
     return percentUsage.total_percent <= 100
   }
   catch {
@@ -849,12 +877,14 @@ export async function isGoodPlanOrg(c: Context, orgId: string): Promise<boolean>
   }
 }
 
-export async function isOnboardedOrg(c: Context, orgId: string): Promise<boolean> {
+export async function isOnboardedOrg(c: Context, orgId: string, pgClient?: AdminPgExecutor): Promise<boolean> {
   try {
-    const data = (await withAdminPg(c, pg => isOnboardedOrgQuery.run(pg, { orgId }))).result
+    const data = (await withAdminPg(c, pg => isOnboardedOrgQuery.run(pg, { orgId }), pgClient)).result
     return data ?? false
   }
   catch (error) {
+    if (pgClient && isFreshPgClientRetryError(error))
+      throw error
     cloudlogErr({ requestId: c.get('requestId'), message: 'isOnboarded error', orgId, error })
   }
   return false
@@ -1005,12 +1035,14 @@ export async function getOrgBuildTimeSeconds(
   }
 }
 
-export async function isOnboardingNeeded(c: Context, userId: string): Promise<boolean> {
+export async function isOnboardingNeeded(c: Context, userId: string, pgClient?: AdminPgExecutor): Promise<boolean> {
   try {
-    const data = (await withAdminPg(c, pg => isOnboardingNeededOrg.run(pg, { orgId: userId }))).result
+    const data = (await withAdminPg(c, pg => isOnboardingNeededOrg.run(pg, { orgId: userId }), pgClient)).result
     return data ?? false
   }
   catch (error) {
+    if (pgClient && isFreshPgClientRetryError(error))
+      throw error
     cloudlogErr({ requestId: c.get('requestId'), message: 'isOnboardingNeeded error', userId, error })
   }
   return false
@@ -1535,6 +1567,19 @@ export async function readStatsVersionSB(c: Context, app_id: string, period_star
   }
 }
 
+export async function readRolloutVersionTotalsSB(c: Context, params: readRolloutVersionTotals.Params) {
+  try {
+    const rows = await withAdminPg(c, pg => readRolloutVersionTotals.run(pg, params))
+    if (rows.length !== params.channelIds.length)
+      throw new Error('Incomplete rollout version totals')
+    return rows.map(row => ({ installs: Number(row.install), failures: Number(row.fail) }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading read_version_usage', app_id: params.appId, error })
+    throw error
+  }
+}
+
 export async function readNativeVersionUsageSB(c: Context, app_id: string, period_start: string, period_end: string, principal: RlsPrincipal): Promise<NativeVersionUsage[]> {
   try {
     const rows = await withRlsContext(c, principal, client => readNativeVersionUsageRpc.run(client, {
@@ -2015,26 +2060,28 @@ export async function countDevicesSB(
 const DEFAULT_PLAN_NAME = 'Solo'
 
 // Enterprise MAU slider: MAU bought on top of the plan allowance (part of the plan quota).
-export async function getOrgExtraMau(c: Context, orgId: string): Promise<number> {
+export async function getOrgExtraMau(c: Context, orgId: string, pgClient?: AdminPgExecutor): Promise<number> {
   try {
-    const row = await withAdminPg(c, pg => getOrgExtraMauQuery.run(pg, { orgId }))
+    const row = await withAdminPg(c, pg => getOrgExtraMauQuery.run(pg, { orgId }), pgClient)
     return Number(row?.extra_mau ?? 0)
   }
   catch (error) {
+    if (pgClient && isFreshPgClientRetryError(error))
+      throw error
     cloudlogErr({ requestId: c.get('requestId'), message: 'getOrgExtraMau', orgId, error })
     return 0
   }
 }
 
-export async function getCurrentPlanNameOrg(c: Context, orgId?: string): Promise<string> {
+export async function getCurrentPlanNameOrg(c: Context, orgId?: string, pgClient?: AdminPgExecutor): Promise<string> {
   if (!orgId)
     return DEFAULT_PLAN_NAME
   let data: string | null
   try {
-    data = (await withAdminPg(c, pg => getCurrentPlanNameOrgQuery.run(pg, { orgId }))).result
+    data = (await withAdminPg(c, pg => getCurrentPlanNameOrgQuery.run(pg, { orgId }), pgClient)).result
   }
   catch (error) {
-    throw new Error(error instanceof Error ? error.message : String(error))
+    throw new Error(error instanceof Error ? error.message : String(error), { cause: error })
   }
 
   return data ?? DEFAULT_PLAN_NAME
@@ -2076,7 +2123,7 @@ export async function checkKey(c: Context, authorization: string | undefined): P
     }
 
     // Check if key is expired
-    if (data.expires_at && new Date(data.expires_at) < new Date()) {
+    if (isApiKeyExpired(data.expires_at)) {
       cloudlog({ requestId: c.get('requestId'), message: 'Apikey expired', authorizationPrefix })
       return null
     }
@@ -2092,8 +2139,8 @@ export async function checkKey(c: Context, authorization: string | undefined): P
 }
 
 /**
- * Check API key by ID
- * Expiration is checked directly in SQL query: expires_at IS NULL OR expires_at > now()
+ * Check API key by ID.
+ * Expiration is checked in TS (no now() in SQL) so Hyperdrive caches the query.
  */
 export async function checkKeyById(
   c: Context,
@@ -2103,7 +2150,7 @@ export async function checkKeyById(
   if (!id)
     return null
   try {
-    // Expiration check is done in SQL: expires_at IS NULL OR expires_at > now()
+    // No now() in SQL so Hyperdrive caches this lookup; expiry is checked below.
     const row = await runAdminAuthPgLookup(
       c,
       'checkKeyById',
@@ -2112,7 +2159,9 @@ export async function checkKeyById(
         id,
       }),
     )
-    return row ? ({ ...row, id: Number(row.id) } as Database['public']['Tables']['apikeys']['Row']) : null
+    if (!row || isApiKeyExpired(row.expires_at))
+      return null
+    return { ...row, id: Number(row.id) } as Database['public']['Tables']['apikeys']['Row']
   }
   catch (error) {
     if (error instanceof HTTPException)

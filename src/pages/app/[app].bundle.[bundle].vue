@@ -555,7 +555,7 @@ async function saveBundleMetadata() {
     })
     .eq('app_id', version.value.app_id)
     .eq('id', version.value.id)
-    .select()
+    .select('id, link, comment')
     .single()
 
   if (error || !data) {

@@ -2,6 +2,8 @@ import { useConsole } from '~/services/console'
 
 export const CHART_REFRESH_STALE_MS = 5 * 60 * 1000
 export const CHART_REFRESH_POLL_MS = 10 * 1000
+// Most refreshes finish within seconds: check twice before the first regular poll.
+const CHART_REFRESH_FIRST_POLLS_MS = [3000, 3000, 4000]
 export const CHART_REFRESH_TIMEOUT_MS = CHART_REFRESH_STALE_MS + CHART_REFRESH_POLL_MS
 export const ORG_CHART_REFRESH_APPS_PER_MINUTE = 10
 
@@ -20,6 +22,11 @@ export function getChartRefreshTimeoutMs(
     return countBasedTimeoutMs
 
   return Math.max(countBasedTimeoutMs, (scheduledUntilMs - requestedMs) + CHART_REFRESH_TIMEOUT_MS)
+}
+
+/** Delay before the next check, given how many were already scheduled for this refresh. */
+export function getChartRefreshPollDelayMs(scheduledPolls: number): number {
+  return CHART_REFRESH_FIRST_POLLS_MS[scheduledPolls] ?? CHART_REFRESH_POLL_MS
 }
 
 export function getChartRefreshPollDeadlineMs(

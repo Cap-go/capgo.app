@@ -304,17 +304,16 @@ export function filterApiKeyListRows<T>(
         .some(value => value?.toLowerCase().includes(query) ?? false))
     : [...rows]
 
-  let scopedRows = searchableRows
-  if (options.orgFilterIds.length > 0) {
-    scopedRows = scopedRows.filter(row => options.orgFilterIds
-      .some(orgId => options.getOrgIds(row).includes(orgId)))
-  }
-  if (options.appFilterIds.length > 0) {
-    scopedRows = scopedRows.filter(row => options.appFilterIds
-      .some(appId => options.getAppIds(row).includes(appId)))
-  }
+  const orgFilterSet = options.orgFilterIds.length > 0 ? new Set(options.orgFilterIds) : null
+  const appFilterSet = options.appFilterIds.length > 0 ? new Set(options.appFilterIds) : null
+  const hasScopeFilter = orgFilterSet !== null || appFilterSet !== null
 
-  const hasScopeFilter = options.orgFilterIds.length > 0 || options.appFilterIds.length > 0
+  const scopedRows = hasScopeFilter
+    ? searchableRows.filter(row =>
+        (!orgFilterSet || options.getOrgIds(row).some(orgId => orgFilterSet.has(orgId)))
+        && (!appFilterSet || options.getAppIds(row).some(appId => appFilterSet.has(appId))))
+    : searchableRows
+
   return {
     rows: scopedRows,
     hiddenByScopeCount: hasScopeFilter ? searchableRows.length - scopedRows.length : 0,

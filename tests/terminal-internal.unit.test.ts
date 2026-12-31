@@ -3,6 +3,7 @@
  * uses to start sessions, run tools and stop sessions.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { TERMINAL_WRITE_FILE_MAX_BYTES } from '../cloudflare_workers/terminal/lib/constants.ts'
 import { parseTerminalToolCall, terminalToolErrorResponse } from '../cloudflare_workers/terminal/lib/tool_call.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -285,6 +286,39 @@ describe('terminal tool calls', () => {
     expect(parseTerminalToolCall({ tool: 'write_file', arguments: { path: 'a', content: 'x' } }).ok).toBe(true)
     expect(parseTerminalToolCall({ tool: 'write_file', arguments: { path: 'a', content: 'x'.repeat(1024 * 1024 + 1) } }).ok).toBe(false)
     expect(parseTerminalToolCall({ tool: 'run_command', arguments: {} }).ok).toBe(false)
+  })
+
+  it('enforces exact UTF-8 byte boundaries for write_file across ASCII, multibyte, emoji, and unpaired surrogates', () => {
+    const limit = TERMINAL_WRITE_FILE_MAX_BYTES
+    const write = (content: string) => parseTerminalToolCall({ tool: 'write_file', arguments: { path: 'src/file.txt', content } })
+
+    // ASCII exact boundary (fast-accept, exact-check, fast-reject)
+    expect(write('a'.repeat(Math.floor(limit / 3))).ok).toBe(true)
+    expect(write('a'.repeat(limit)).ok).toBe(true)
+    const asciiOver = write('a'.repeat(limit + 1))
+    expect(asciiOver).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
+
+    // 2-byte UTF-8 ('é') exact boundary
+    expect(write('é'.repeat(limit / 2)).ok).toBe(true)
+    expect(write(`${'é'.repeat(limit / 2)}a`)).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
+
+    // 3-byte UTF-8 ('€') around limit / 3 fast-accept threshold (1048576 = 349525 * 3 + 1)
+    const maxThreeByte = Math.floor(limit / 3)
+    expect(write('€'.repeat(maxThreeByte)).ok).toBe(true)
+    expect(write(`${'€'.repeat(maxThreeByte)}a`).ok).toBe(true)
+    expect(write(`${'€'.repeat(maxThreeByte)}ab`)).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
+    expect(write('€'.repeat(maxThreeByte + 1))).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
+
+    // 4-byte UTF-8 emoji ('😀', 2 UTF-16 code units -> 4 UTF-8 bytes)
+    expect(write('😀'.repeat(limit / 4)).ok).toBe(true)
+    expect(write(`${'😀'.repeat(limit / 4)}a`)).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
+    expect(write('😀'.repeat(limit / 4 + 1))).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
+
+    // Unpaired surrogates (each encodes to U+FFFD = 3 UTF-8 bytes)
+    expect(write(`${'\uD800'.repeat(maxThreeByte)}a`).ok).toBe(true)
+    expect(write('\uD800'.repeat(maxThreeByte + 1))).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
+    expect(write(`${'\uDC00'.repeat(maxThreeByte)}a`).ok).toBe(true)
+    expect(write(`${'\uDC00'.repeat(maxThreeByte)}ab`)).toEqual({ ok: false, message: 'arguments.content: content_too_large' })
   })
 
   it('maps sandbox file errors to 400 and hides unknown failures', async () => {

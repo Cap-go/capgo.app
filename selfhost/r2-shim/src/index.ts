@@ -13,12 +13,12 @@ import { abortUpload, completeUploadResponse, createUploadResponse, listParts, u
 import { deleteObject, putObject, readObject } from './objects'
 import { splitObjectPath } from './paths'
 import type { Fetcher } from './s3'
-import { S3Client } from './s3'
+import { getS3Client } from './s3'
 
 /** Serves one request; `fetcher` replaces `fetch` for S3 in unit tests. */
 export async function handle(request: Request, env: Env, fetcher?: Fetcher): Promise<Response> {
   const config = readConfig(env)
-  const s3 = new S3Client(config, fetcher)
+  const s3 = getS3Client(config, fetcher)
   const url = new URL(request.url)
   const query = url.searchParams
   let path: string

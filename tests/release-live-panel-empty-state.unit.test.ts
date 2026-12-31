@@ -127,7 +127,8 @@ function makeLivePayload(deployedAt: string, truncated = false) {
   }
 }
 
-function mountPanel() {
+function mountPanel(dense = false) {
+  const actions = vi.fn(() => h('button', 'Action'))
   container = document.createElement('div')
   document.body.appendChild(container)
   const i18n = createI18n({
@@ -141,7 +142,8 @@ function mountPanel() {
       orgId: 'org-demo',
       version: '2.0.0',
       channelId: 1,
-    }),
+      dense,
+    }, { actions }),
   }))
   const linkStub = defineComponent({
     render() { return h('a', this.$slots.default?.()) },
@@ -151,6 +153,7 @@ function mountPanel() {
   app.use(createPinia())
   app.use(i18n)
   app.mount(container)
+  return actions
 }
 
 describe('ReleaseLivePanel zero-activity states', () => {
@@ -166,9 +169,31 @@ describe('ReleaseLivePanel zero-activity states', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     app?.unmount()
+    vi.useRealTimers()
     app = null
     container?.remove()
     container = null
+  })
+
+  it.each([true, false])('ticks without rendering header actions and settles at ten minutes (dense=%s)', async (dense) => {
+    vi.useFakeTimers()
+    const deployedAt = new Date(Date.now() - 598_000).toISOString()
+    mocks.fetch.mockResolvedValue(new Response(JSON.stringify(makeLivePayload(deployedAt))))
+    const actions = mountPanel(dense)
+    await flushPromises()
+    const label = () => container?.querySelector('header .tabular-nums')?.textContent
+    expect(label()).toBe('Updated 0s ago')
+    actions.mockClear()
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(label()).toBe('Updated 1s ago')
+    expect(actions).not.toHaveBeenCalled()
+    expect(container?.textContent).toContain(messages['release-live-waiting'])
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(label()).toBe('Updated 2s ago')
+    expect(container?.textContent).toContain(messages['release-live-no-activity'])
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
   })
 
   it('shows the waiting spinner for a newly deployed release (< 10 minutes old)', async () => {

@@ -10,6 +10,7 @@ const {
   checkPermissionPgMock,
   closeClientMock,
   createRoleBindingForPrincipalMock,
+  createRoleBindingsForPrincipalBatchMock,
   ensureApiKeyManagementAllowedMock,
   getApiKeyBindingOrgIdsMock,
   getPgExecutorMock,
@@ -34,6 +35,7 @@ const {
   checkPermissionPgMock: vi.fn(),
   closeClientMock: vi.fn(),
   createRoleBindingForPrincipalMock: vi.fn(),
+  createRoleBindingsForPrincipalBatchMock: vi.fn(),
   ensureApiKeyManagementAllowedMock: vi.fn(),
   getApiKeyBindingOrgIdsMock: vi.fn(),
   getPgExecutorMock: vi.fn(),
@@ -91,6 +93,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
 
 vi.mock('../backend/functions/_backend/private/role_bindings.ts', () => ({
   createRoleBindingForPrincipal: createRoleBindingForPrincipalMock,
+  createRoleBindingsForPrincipalBatch: createRoleBindingsForPrincipalBatchMock,
   createRoleBindingBatchCache: () => ({ roles: new Map(), callerMaxRank: new Map() }),
   prefetchRolesForBindings: async () => {},
   lockRbacOrgs: lockRbacOrgsMock,
@@ -173,6 +176,7 @@ describe('api key create postgres round trips', () => {
     checkPermissionPgMock.mockResolvedValue(true)
     assertExpirationMatchesOrgPoliciesMock.mockReturnValue(undefined)
     createRoleBindingForPrincipalMock.mockResolvedValue({ ok: true, data: { id: 'binding-1' } })
+    createRoleBindingsForPrincipalBatchMock.mockResolvedValue({ ok: true, data: [{ id: 'binding-1' }] })
     replaceApiKeyGlobalPermissionsMock.mockResolvedValue(undefined)
     getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql) => {
       if (sql.includes('FROM public.orgs')) {
@@ -244,14 +248,14 @@ describe('api key create postgres round trips', () => {
       USER_ID,
       null,
     )
-    expect(createRoleBindingForPrincipalMock).toHaveBeenCalledWith(
+    expect(createRoleBindingsForPrincipalBatchMock).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({
+      [expect.objectContaining({
         principal_type: 'apikey',
         principal_id: APIKEY_RBAC_ID,
         role_name: 'org_admin',
         org_id: ORG_ID,
-      }),
+      })],
       USER_ID,
       'jwt',
       USER_ID,

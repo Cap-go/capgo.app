@@ -25,6 +25,7 @@ const REPRESENTATIVE_FILES = [
   'backend/functions/_backend/public/app/get.ts',
   'backend/functions/_backend/plugin_runtime/utils/update.ts',
   'backend/functions/shared/plugin_stats_fallbacks.ts',
+  'cli/src/ai/sse.ts',
   'cli/src/mcp/skill-catalog.ts',
   'messages/en.json',
   'messages/en.context.json',
@@ -49,13 +50,15 @@ const REPRESENTATIVE_FILES = [
 ]
 
 function globToRegExp(glob: string): RegExp {
-  const pattern = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*')
+  const pattern = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*?/g, stars => stars === '**' ? '.*' : '[^/]*')
   return new RegExp(`^${pattern}$`)
 }
 
 describe('self-host images scope', () => {
   it('picks only the images a pull request can affect', () => {
     expect(keys(['backend/functions/_backend/public/app/get.ts'])).toEqual(['workers'])
+    expect(keys(['cli/src/ai/sse.ts'])).toEqual(['workers'])
+    expect(keys(['cli/src/ai/analyze.ts'])).toEqual([])
     expect(keys(['cloudflare_workers/plugin/index.ts'])).toEqual(['workers'])
     expect(keys(['selfhost/capgo-setup/Dockerfile'])).toEqual(['setup'])
     expect(keys(['cloudflare_workers/gotrue/cloudflare.config.ts'])).toEqual(['setup'])

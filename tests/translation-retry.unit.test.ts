@@ -66,6 +66,7 @@ beforeAll(async () => {
 })
 beforeEach(() => {
   vi.resetAllMocks()
+  utils.clearInIsolateReadyTranslationCache()
   beforeRun = undefined
   env.TRANSLATION_REVIEW_FALLBACK_MODEL = 'none'
   sqlite.exec('DELETE FROM translation_messages_cache; DELETE FROM translation_memory')

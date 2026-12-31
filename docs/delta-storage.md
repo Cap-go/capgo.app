@@ -343,11 +343,17 @@ After the deploy:
 
 The 14 GB of the old table are freed by the drop itself.
 
-Legacy SQL guards that inspected `manifest` rows (`channel_update_package_mismatch`,
-`app_version_manifest_jsonb_unmigrated`, `null_migrated_app_version_manifests`)
-read the new tables (`delta_version_has_entry`). Onboarding demo seeding writes
-demo entries (`demo/` paths) to the new tables; `reset_onboarding_demo_app_data`
-removes them with the demo versions.
+`channel_update_package_mismatch` accepts a nonempty inline manifest or a
+`version_files` row as evidence that the version has delta files.
+The hourly cleanup (`null_migrated_app_version_manifests`) and the bundle
+validation trigger share `app_version_manifest_jsonb_unmigrated`. It uses
+`delta_version_has_entry` for small subsets and checks a short prefix of larger
+manifests to reject early gaps. If more entries remain, it expands the version's
+file IDs once and matches every entry by path key, exact path and file hash.
+One stored file can satisfy duplicate entries.
+
+Onboarding demo seeding writes demo entries (`demo/` paths) to the new tables.
+`reset_onboarding_demo_app_data` removes them with the demo versions.
 
 Monitoring: `SELECT app_id, last_run_at, last_error FROM public.delta_gc_state WHERE last_error IS NOT NULL`
 lists failing GC passes; worker logs carry `delta gc page done` per app, and `delta gc run done` with the

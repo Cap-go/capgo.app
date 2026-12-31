@@ -97,15 +97,18 @@ async function handleBackgroundNotification({ notification, finish }: CapgoBackg
   }
 }
 
+// The plugin stores callbacks in a Set. Reuse this one if setup fails after addListener.
+function onBackgroundNotification(event: CapgoBackgroundNotificationEvent) {
+  void handleBackgroundNotification(event)
+}
+
 async function setup(): Promise<string | null> {
   // Update checks are handled here instead of by the plugin so the device's own
   // channel is used and an active user is never interrupted by a reload. Turn
   // the plugin's handler off and attach ours before configure() starts the
   // native bridge, so a push that woke the app is never handled by the plugin.
   await CapgoNotifications.enableUpdaterIntegration({ enabled: false })
-  await CapgoNotifications.addListener('backgroundNotification', (event) => {
-    void handleBackgroundNotification(event)
-  })
+  await CapgoNotifications.addListener('backgroundNotification', onBackgroundNotification)
   const { id: appId } = await App.getInfo()
   await CapgoNotifications.configure({ appId, serverUrl: getConsoleApiHost(), autoUpdater: false })
   return appId
@@ -127,9 +130,13 @@ export function setupNativeNotifications(): Promise<string | null> {
   return setupPromise
 }
 
+export function hasNativeNotificationRegistration(userId: string) {
+  return registeredUserId === userId
+}
+
 /** Register this device with Capgo native notifications for the signed-in user. */
 export async function registerNativeNotifications(userId: string) {
-  if (!Capacitor.isNativePlatform() || registeredUserId === userId || registeringUserId === userId)
+  if (!Capacitor.isNativePlatform() || hasNativeNotificationRegistration(userId) || registeringUserId === userId)
     return
   registeringUserId = userId
   const generation = registrationGeneration

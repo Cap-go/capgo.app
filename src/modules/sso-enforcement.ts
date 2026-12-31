@@ -1,5 +1,6 @@
+import type { Session } from '~/services/consoleClient'
 import type { UserModule } from '~/types'
-import { getConsoleApiHost, getSpoofedAdminJwt, useConsole } from '~/services/console'
+import { getConsoleApiHost, getSpoofedAdminJwt, isSpoofed, useConsole } from '~/services/console'
 
 interface SsoEnforcementResponse {
   allowed: boolean
@@ -64,6 +65,10 @@ interface SsoCheck {
 let pendingCheck: SsoCheck | undefined
 const PENDING_CHECK_MAX_AGE = 30_000
 
+// A check the login page sent beside its /user check. Nothing of it is stored, logged or acted on
+// until the navigation of that same sign-in adopts it.
+let signInCheck: (SsoCheck & { token: string, adopt: () => void }) | undefined
+
 async function currentSession() {
   const { data: { session } } = await useConsole().auth.getSession()
   if (!session)
@@ -74,7 +79,7 @@ async function currentSession() {
   return session.user.id ? session : null
 }
 
-async function runCheck(session: NonNullable<Awaited<ReturnType<typeof currentSession>>>): Promise<SsoCheckOutcome> {
+async function runCheck(session: Pick<Session, 'access_token' | 'user'>, adopted?: Promise<void>): Promise<SsoCheckOutcome> {
   const userId = session.user.id
   try {
     const spoofedAdminJwt = await getSpoofedAdminJwt()
@@ -88,7 +93,7 @@ async function runCheck(session: NonNullable<Awaited<ReturnType<typeof currentSe
     if (spoofedAdminJwt)
       headers[SPOOF_ADMIN_AUTHORIZATION_HEADER] = `Bearer ${spoofedAdminJwt}`
 
-    const response = await fetch(`${getConsoleApiHost()}/private/sso/check-enforcement`, {
+    const request = fetch(`${getConsoleApiHost()}/private/sso/check-enforcement`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -96,6 +101,11 @@ async function runCheck(session: NonNullable<Awaited<ReturnType<typeof currentSe
         auth_type: 'password',
       }),
     })
+    if (adopted) {
+      request.catch(() => {})
+      await adopted
+    }
+    const response = await request
 
     if (!response.ok) {
       console.error('SSO enforcement check returned error status:', response.status)
@@ -117,6 +127,21 @@ async function runCheck(session: NonNullable<Awaited<ReturnType<typeof currentSe
   }
 }
 
+/** Sends the check of a password sign-in before its navigation. The caller drops it when done. */
+export function startSignInSsoCheck(session: Pick<Session, 'access_token' | 'user'>) {
+  if (session.user.app_metadata?.provider !== 'email' || isSpoofed())
+    return
+  let adopt = () => {}
+  const adopted = new Promise<void>((resolve) => {
+    adopt = resolve
+  })
+  signInCheck = { token: session.access_token, userId: session.user.id, startedAt: Date.now(), outcome: runCheck(session, adopted), adopt }
+}
+
+export function dropSignInSsoCheck() {
+  signInCheck = undefined
+}
+
 /**
  * Starts the enforcement request as soon as a navigation begins, so it runs alongside the auth
  * guard's requests instead of after them. The guard below still awaits it and acts on the result.
@@ -125,8 +150,16 @@ export function prefetchSsoEnforcement(path: string) {
   if (isPublicRoute(path))
     return
   void currentSession().then((session) => {
-    if (session)
-      pendingCheck = { userId: session.user.id, startedAt: Date.now(), outcome: runCheck(session) }
+    const started = signInCheck
+    signInCheck = undefined
+    if (!session)
+      return
+    if (started?.token === session.access_token && Date.now() - started.startedAt < PENDING_CHECK_MAX_AGE) {
+      started.adopt()
+      pendingCheck = started
+      return
+    }
+    pendingCheck = { userId: session.user.id, startedAt: Date.now(), outcome: runCheck(session) }
   }).catch(() => {})
 }
 

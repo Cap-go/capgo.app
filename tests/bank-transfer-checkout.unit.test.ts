@@ -49,8 +49,11 @@ describe('yearly bank transfer', () => {
     expect(bankTransferResetsUnpaidCycle('active', true, true)).toBe(true)
     expect(bankTransferResetsUnpaidCycle('trialing', true, true)).toBe(false)
     expect(bankTransferResumeUpdate({ cancel_at_period_end: true, cancel_at: null })).toEqual({
-      cancel_at: '',
       cancel_at_period_end: false,
+      cancellation_details: { feedback: '', comment: '' },
+    })
+    expect(bankTransferResumeUpdate({ cancel_at_period_end: false, cancel_at: 1_900_000_000 })).toEqual({
+      cancel_at: '',
       cancellation_details: { feedback: '', comment: '' },
     })
     expect(bankTransferResumeUpdate({ cancel_at_period_end: false, cancel_at: null })).toEqual({})

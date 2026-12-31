@@ -1,11 +1,12 @@
 import type { Context } from 'hono'
 import type { AppInfos } from './types.ts'
-import { parse, tryParse } from '@std/semver'
+import { parse } from '@std/semver'
 import { CacheHelper } from './cache.ts'
+import { isValidNativeBuild } from './nativeBuild.ts'
 import { isPluginStateServed } from './pluginStateSwitch.ts'
 import { usesCurrentEncryptionKeyIdFormat } from './plugin_compatibility.ts'
 import { updatesCacheTags } from './updatesEdgeCache.ts'
-import { backgroundTask, fixSemver, isDeprecatedPluginVersion } from './utils.ts'
+import { backgroundTask, isDeprecatedPluginVersion } from './utils.ts'
 
 const UPDATE_READ_CACHE_PATH = '/.update-read-v2'
 const UPDATE_READ_CACHE_TTL_SECONDS = 60
@@ -93,7 +94,7 @@ export function canServeUpToDateFromCache(
     return false
   if (body.version_build === 'unknown')
     return false
-  if (!tryParse(fixSemver(body.version_build)))
+  if (!isValidNativeBuild(body.version_build))
     return false
   if (hasChannelSelfStore && usesLegacyChannelSelfStore(body.plugin_version || '0.0.0'))
     return false

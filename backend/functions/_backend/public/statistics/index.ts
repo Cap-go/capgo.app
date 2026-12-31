@@ -953,18 +953,8 @@ async function getBundleUsage(c: Context, appId: string, from: Date, to: Date, s
   if (dailyVersionError) {
     return { data: null, error: dailyVersionError }
   }
-  const dailyVersion = dailyVersionRows ?? []
-
-  // Get unique version names from the data
-  const versions = [...new Set(dailyVersion.map(d => d.version_name).filter(Boolean))] as string[]
   const dates = generateDateLabels(from, to)
-
-  // Daily reported devices by version (from "get" stats), not synthetic install reconstruction.
-  const dailyCounts = buildDailyReportedCountsByName(dailyVersion, dates, versions)
-  const filledCounts = fillMissingDailyCounts(dailyCounts, dates, versions)
-  const dailyPercentages = convertCountsToPercentagesByName(filledCounts, dates, versions)
-  const activeVersions = getActiveVersionsByName(versions, filledCounts)
-  const datasets = createDatasetsByName(activeVersions, dates, dailyPercentages, filledCounts)
+  const { datasets, activeVersions, filledCounts } = buildBundleUsageChart(dailyVersionRows ?? [], dates)
 
   if (shouldGetLatestVersion) {
     const latestVersion = getLatestDayVersionShare(activeVersions, dates, filledCounts)
@@ -989,6 +979,80 @@ async function getBundleUsage(c: Context, appId: string, from: Date, to: Date, s
     },
     error: null,
   }
+}
+
+function collectBundleUsage(byVersion: Map<string, AppUsageByVersion[]>, dates: string[]) {
+  const days = new Map(dates.map(date => [date, {
+    names: [] as string[],
+    counts: Object.create(null) as Record<string, number>,
+  }]))
+  const series = new Map<string, { label: string, data: number[], metaCounts: number[] }>()
+  for (const [label, entries] of byVersion) {
+    for (const row of entries) {
+      const day = days.get(row.date)
+      const count = Math.max(0, Math.round(row.get ?? 0))
+      if (!day || !count)
+        continue
+      if (!series.has(label)) {
+        series.set(label, {
+          label,
+          data: new Array<number>(dates.length).fill(0),
+          metaCounts: new Array<number>(dates.length).fill(0),
+        })
+      }
+      if (day.counts[label] === undefined)
+        day.names.push(label)
+      day.counts[label] = (day.counts[label] ?? 0) + count
+    }
+  }
+
+  return { days, series }
+}
+
+function buildBundleUsageChart(rows: AppUsageByVersion[], dates: string[]) {
+  // First appearance (even a zero row) determines both series order and rounding ties.
+  const byVersion = Map.groupBy(rows, row => row.version_name || '')
+  byVersion.delete('')
+
+  if (!byVersion.size || !dates.length)
+    return { datasets: [], activeVersions: [], filledCounts: {} }
+
+  // A single column is already cheap. Keep legacy plain-object behavior for
+  // the inherited __proto__ setter, which is not an ordinary counter.
+  if (byVersion.size === 1 || byVersion.has('__proto__')) {
+    const versions = [...byVersion.keys()]
+    const counts = buildDailyReportedCountsByName(rows, dates, versions)
+    const filledCounts = fillMissingDailyCounts(counts, dates, versions)
+    const percentages = convertCountsToPercentagesByName(filledCounts, dates, versions)
+    const activeVersions = getActiveVersionsByName(versions, filledCounts)
+    return { datasets: createDatasetsByName(activeVersions, dates, percentages, filledCounts), activeVersions, filledCounts }
+  }
+
+  const { days, series } = collectBundleUsage(byVersion, dates)
+
+  // Carry the entire previous distribution across empty historical days only.
+  const today = new Date().toISOString().slice(0, 10)
+  const filledCounts: Record<string, Record<string, number>> = {}
+  let names: string[] = []
+  let percentages: Record<string, number> = {}
+  for (const [index, date] of dates.entries()) {
+    const day = days.get(date)!
+    if (day.names.length || date === today || index === 0) {
+      names = day.names
+      filledCounts[date] = day.counts
+      percentages = convertCountsToPercentagesByName(filledCounts, [date], names)[date]
+    }
+    else {
+      filledCounts[date] = filledCounts[dates[index - 1]]
+    }
+    for (const name of names) {
+      const dataset = series.get(name)!
+      dataset.data[index] = percentages[name]
+      dataset.metaCounts[index] = filledCounts[date][name]
+    }
+  }
+
+  return { datasets: [...series.values()], activeVersions: [...series.keys()], filledCounts }
 }
 
 function normalizeNativePlatform(platform: string | null | undefined) {
@@ -1267,6 +1331,7 @@ function fillMissingDailyData(datasets: { label: string, data: number[] }[], lab
 }
 
 export const bundleUsageTestUtils = {
+  getBundleUsage,
   generateDateLabels,
   fillMissingDailyData,
   buildDailyReportedCountsByName,

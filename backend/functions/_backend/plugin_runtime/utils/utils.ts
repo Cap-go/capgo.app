@@ -255,8 +255,11 @@ export function backgroundTask(c: Context, p: any) {
   return p
 }
 
+// Hono reads c.env on workerd. Only the runtime is constant across requests.
+const isWorkerd = getRuntimeKey() === 'workerd'
+
 function getContextEnv(c: Context): Record<string, string | undefined> {
-  const runtimeEnv = env(c)
+  const runtimeEnv = isWorkerd ? c.env : env(c)
   if (runtimeEnv && typeof runtimeEnv === 'object') {
     return runtimeEnv as Record<string, string | undefined>
   }

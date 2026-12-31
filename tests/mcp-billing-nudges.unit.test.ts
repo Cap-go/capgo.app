@@ -734,19 +734,20 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
     vi.spyOn(pgRls, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run({} as any, {} as any))
     const permSpy = vi.spyOn(rbac, 'checkPermissionsBatch').mockImplementation(async (_c, checks) => checks.map(() => true))
     vi.spyOn(directOffer, 'resolveCardTrialEligibility').mockResolvedValue(false)
-    vi.spyOn(privateQueries.getOnboardingBillingSummary, 'run').mockImplementation(async (_client, params) => ({
+    const summarySpy = vi.spyOn(privateQueries.listOnboardingBillingSummaries, 'run').mockImplementation(async (_client, params) => params.orgIds.map(orgId => ({
+      org_id: orgId,
       created_at: '2026-11-01T00:00:00.000Z',
       has_usage_credits: false,
       created_by: '00000000-0000-4000-8000-000000000099',
       stripe_info: {
         provisioned_at: '2026-11-01T00:00:00.000Z',
-        status: params.orgId === ORG_D ? 'canceled' : 'succeeded',
+        status: orgId === ORG_D ? 'canceled' : 'succeeded',
         trial_at: '2026-11-16T00:00:00.000Z',
         paid_at: '2026-11-01T00:00:00.000Z',
-        canceled_at: params.orgId === ORG_D ? '2026-12-01T00:00:00.000Z' : null,
+        canceled_at: orgId === ORG_D ? '2026-12-01T00:00:00.000Z' : null,
         subscription_id: null,
       },
-    }))
+    })))
 
     const ctx = baseContext({
       hono,
@@ -764,6 +765,7 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
 
     const res = await callMcpTool('capgo_list_organizations', {}, ctx)
     expect(permSpy).toHaveBeenCalledTimes(1)
+    expect(summarySpy).toHaveBeenCalledTimes(1)
     expect(res.content).toHaveLength(2)
     expect((res.content[1] as { text: string }).text).toContain(`Organization "Canceled D" (${ORG_D})`)
     expect((res.content[1] as { text: string }).text).not.toContain(ORG_A)
@@ -817,7 +819,7 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
       await new Promise(resolve => setTimeout(resolve, 40))
       return [true]
     })
-    const billingSpy = vi.spyOn(privateQueries.getOnboardingBillingSummary, 'run').mockResolvedValue(null)
+    const billingSpy = vi.spyOn(privateQueries.listOnboardingBillingSummaries, 'run').mockResolvedValue([])
     vi.spyOn(logging, 'cloudlogErr').mockImplementation(() => {})
 
     const result: McpToolResult = {
@@ -837,17 +839,18 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
     expect(billingSpy).not.toHaveBeenCalled()
   })
 
-  it('enforces org.read_billing permission and resolves appId via appByAppId when Stripe is configured', async () => {
+  it('enforces org.read_billing permission and resolves appIds via batched appsByAppIds when Stripe is configured', async () => {
     vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_synthetic')
     const hono = new Context(new Request('https://example.com/mcp'))
     hono.set('auth', { userId: '00000000-0000-4000-8000-000000000099', authType: 'apikey', apikey: { key: 'synthetic-key' }, jwt: null } as any)
     vi.spyOn(pgRls, 'authPrincipal').mockReturnValue({ kind: 'apikey', apikey: 'synthetic-key' })
     vi.spyOn(pgRls, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run({} as any, {} as any))
-    vi.spyOn(lookups, 'appByAppId').mockReturnValue({
-      run: vi.fn(async () => [{ owner_org: ORG_A }]),
+    const appsSpy = vi.spyOn(lookups, 'appsByAppIds').mockReturnValue({
+      run: vi.fn(async () => [{ app_id: APP_ID, owner_org: ORG_A }]),
     } as any)
     const permSpy = vi.spyOn(rbac, 'checkPermissionsBatch').mockResolvedValue([false])
-    const billingSpy = vi.spyOn(privateQueries.getOnboardingBillingSummary, 'run').mockResolvedValue({
+    const billingSpy = vi.spyOn(privateQueries.listOnboardingBillingSummaries, 'run').mockResolvedValue([{
+      org_id: ORG_A,
       created_at: '2026-12-12T12:00:00.000Z',
       has_usage_credits: false,
       created_by: '00000000-0000-4000-8000-000000000099',
@@ -859,7 +862,7 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
         canceled_at: null,
         subscription_id: null,
       },
-    })
+    }])
     vi.spyOn(directOffer, 'resolveCardTrialEligibility').mockResolvedValue(false)
 
     const ctx = baseContext({
@@ -874,6 +877,7 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
     // Without org.read_billing, billing state must not be queried or leaked.
     const deniedRes = await callMcpTool('capgo_prepare_bundle_upload', { appId: APP_ID, version: '1.0.0' }, ctx)
     expect(deniedRes.content).toHaveLength(1)
+    expect(appsSpy).toHaveBeenCalledWith([APP_ID])
     expect(permSpy).toHaveBeenCalledWith(hono, [{ permission: 'org.read_billing', scope: { orgId: ORG_A } }])
     expect(billingSpy).not.toHaveBeenCalled()
 
@@ -883,5 +887,156 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
     expect(allowedRes.content).toHaveLength(2)
     expect((allowedRes.content[1] as { text: string }).text).toContain('Billing notice (Free trial')
     expect((allowedRes.content[1] as { text: string }).text).toContain(`oid=${ORG_A}`)
+  })
+
+  it('batches multi-app and multi-org lookups, preserves order, runs card-trial eligibility concurrently, and isolates per-org errors', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_synthetic')
+    const hono = new Context(new Request('https://example.com/mcp'))
+    hono.set('auth', { userId: '00000000-0000-4000-8000-000000000099', authType: 'apikey', apikey: { key: 'synthetic-key' }, jwt: null } as any)
+    vi.spyOn(pgRls, 'authPrincipal').mockReturnValue({ kind: 'apikey', apikey: 'synthetic-key' })
+    vi.spyOn(pgRls, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run({} as any, {} as any))
+    const logErrSpy = vi.spyOn(logging, 'cloudlogErr').mockImplementation(() => {})
+
+    // Postgres returns apps in reverse order; output must keep input appId order and deduplicate orgs.
+    const appsRunMock = vi.fn(async () => [
+      { app_id: 'com.example.app3', owner_org: ORG_C },
+      { app_id: 'com.example.app2', owner_org: ORG_B },
+      { app_id: 'com.example.app1', owner_org: ORG_A },
+      { app_id: 'com.example.app4', owner_org: ORG_A },
+    ])
+    const appsSpy = vi.spyOn(lookups, 'appsByAppIds').mockReturnValue({ run: appsRunMock } as any)
+    const permSpy = vi.spyOn(rbac, 'checkPermissionsBatch').mockImplementation(async (_c, checks) => checks.map(() => true))
+
+    // Postgres returns billing summaries out of order; notices must follow allowedOrgIds order [ORG_A, ORG_B, ORG_C].
+    const summarySpy = vi.spyOn(privateQueries.listOnboardingBillingSummaries, 'run').mockResolvedValue([
+      {
+        org_id: ORG_C,
+        created_at: '2026-12-12T12:00:00.000Z',
+        has_usage_credits: false,
+        created_by: '00000000-0000-4000-8000-000000000093',
+        stripe_info: {
+          provisioned_at: '2026-12-12T12:00:00.000Z',
+          status: 'created',
+          trial_at: '2099-01-03T00:00:00.000Z',
+          paid_at: null,
+          canceled_at: null,
+          subscription_id: null,
+        },
+      },
+      {
+        org_id: ORG_B,
+        created_at: '2026-12-12T12:00:00.000Z',
+        has_usage_credits: false,
+        created_by: '00000000-0000-4000-8000-000000000092',
+        stripe_info: {
+          provisioned_at: '2026-12-12T12:00:00.000Z',
+          status: 'created',
+          trial_at: '2099-01-02T00:00:00.000Z',
+          paid_at: null,
+          canceled_at: null,
+          subscription_id: null,
+        },
+      },
+      {
+        org_id: ORG_A,
+        created_at: '2026-12-12T12:00:00.000Z',
+        has_usage_credits: false,
+        created_by: '00000000-0000-4000-8000-000000000091',
+        stripe_info: {
+          provisioned_at: '2026-12-12T12:00:00.000Z',
+          status: 'created',
+          trial_at: '2099-01-01T00:00:00.000Z',
+          paid_at: null,
+          canceled_at: null,
+          subscription_id: null,
+        },
+      },
+    ])
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const trialSpy = vi.spyOn(directOffer, 'resolveCardTrialEligibility').mockImplementation(async (_c, row) => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      inFlight--
+      // Simulate failure on ORG_B only; ORG_A and ORG_C must still succeed in order.
+      if (row.created_by === '00000000-0000-4000-8000-000000000092')
+        throw new Error('synthetic gotrue outage for org B')
+      return false
+    })
+
+    const result: McpToolResult = {
+      content: [{ type: 'text', text: JSON.stringify({ status: 'ok' }) }],
+      structuredContent: {
+        data: [
+          { app_id: 'com.example.app1' },
+          { app_id: 'com.example.app2' },
+          { app_id: 'com.example.app3' },
+          { app_id: 'com.example.app4' },
+        ],
+      },
+    }
+
+    const updated = await withBillingNudge(result, 'capgo_list_apps', {}, baseContext({ hono }))
+
+    expect(appsSpy).toHaveBeenCalledTimes(1)
+    expect(appsRunMock).toHaveBeenCalledTimes(1)
+    expect(permSpy).toHaveBeenCalledTimes(1)
+    expect(permSpy).toHaveBeenCalledWith(hono, [
+      { permission: 'org.read_billing', scope: { orgId: ORG_A } },
+      { permission: 'org.read_billing', scope: { orgId: ORG_B } },
+      { permission: 'org.read_billing', scope: { orgId: ORG_C } },
+    ])
+    expect(summarySpy).toHaveBeenCalledTimes(1)
+    expect(summarySpy).toHaveBeenCalledWith(expect.anything(), { orgIds: [ORG_A, ORG_B, ORG_C] })
+    expect(trialSpy).toHaveBeenCalledTimes(3)
+    expect(maxInFlight).toBe(3)
+    expect(logErrSpy).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'mcp billing nudge card trial eligibility lookup failed',
+      orgId: ORG_B,
+    }))
+
+    expect(updated.content).toHaveLength(2)
+    const lines = (updated.content[1] as { text: string }).text.split('\n')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain(`oid=${ORG_A}`)
+    expect(lines[1]).toContain(`oid=${ORG_C}`)
+  })
+
+  it('matches billing summaries case-insensitively when callers pass uppercase org UUIDs', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_synthetic')
+    const upperOrgId = 'ABCDEF12-3456-4789-ABCD-EF0123456789'
+    const lowerOrgId = upperOrgId.toLowerCase()
+    const hono = new Context(new Request('https://example.com/mcp'))
+    hono.set('auth', { userId: '00000000-0000-4000-8000-000000000099', authType: 'apikey', apikey: { key: 'synthetic-key' }, jwt: null } as any)
+    vi.spyOn(pgRls, 'authPrincipal').mockReturnValue({ kind: 'apikey', apikey: 'synthetic-key' })
+    vi.spyOn(pgRls, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run({} as any, {} as any))
+    vi.spyOn(rbac, 'checkPermissionsBatch').mockResolvedValue([true])
+    vi.spyOn(privateQueries.listOnboardingBillingSummaries, 'run').mockResolvedValue([
+      {
+        org_id: lowerOrgId,
+        created_at: '2026-12-12T12:00:00.000Z',
+        has_usage_credits: false,
+        created_by: '00000000-0000-4000-8000-000000000091',
+        stripe_info: {
+          provisioned_at: '2026-12-12T12:00:00.000Z',
+          status: 'created',
+          trial_at: '2099-01-01T00:00:00.000Z',
+          paid_at: null,
+          canceled_at: null,
+          subscription_id: null,
+        },
+      },
+    ])
+    vi.spyOn(directOffer, 'resolveCardTrialEligibility').mockResolvedValue(false)
+
+    const result: McpToolResult = {
+      content: [{ type: 'text', text: JSON.stringify({ status: 'ok' }) }],
+      structuredContent: { data: { org_id: upperOrgId } },
+    }
+    const updated = await withBillingNudge(result, 'capgo_get_organization', { orgId: upperOrgId }, baseContext({ hono }))
+    expect(updated.content).toHaveLength(2)
+    expect((updated.content[1] as { text: string }).text).toContain(`oid=${upperOrgId}`)
   })
 })
