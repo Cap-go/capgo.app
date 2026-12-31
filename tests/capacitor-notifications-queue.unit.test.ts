@@ -530,14 +530,17 @@ describe('notification event replay', () => {
     expect(requests[0].badge).toBe(5)
   })
 
-  it('does not accept an obsolete registration for the same app, server and external ID', async () => {
+  it.each(['register', 'setExternalId'])('ignores obsolete credentials after %s for the same app, server and external ID', async (method) => {
     await plugin.configure(config)
     native.listeners.get('registration')!({ value: 'token' })
     const gate = Promise.withResolvers<Response>()
     respond = id => calls.length === 1 ? gate.promise : id === 'register' ? Response.json({ ...registration, recipientKey: 'latest' }) : ok()
     const old = plugin.register({ ...config, externalId: 'external', identityProof: 'previous' })
     await vi.waitFor(() => expect(calls).toEqual(['register']))
-    await plugin.register({ ...config, externalId: 'external', identityProof: 'current' })
+    if (method === 'register')
+      await plugin.register({ ...config, externalId: 'external', identityProof: 'current' })
+    else
+      await plugin.setExternalId('external', 'current')
     gate.resolve(Response.json({ ...registration, recipientKey: 'obsolete', badgeRevision: 990 }))
     await old
     await plugin.sync()
@@ -557,5 +560,122 @@ describe('notification event replay', () => {
     expect(await plugin.sync()).toMatchObject({ pendingEvents: 0 })
     expect(calls.filter(id => id === '0')).toHaveLength(2)
     expect(pending()).toEqual([])
+  })
+
+  it.each([false, true])('commits registration across same-target configure (previous user: %s)', async (previous) => {
+    await plugin.configure(config)
+    native.listeners.get('registration')!({ value: 'token' })
+    if (previous)
+      seed(0)
+    const gate = Promise.withResolvers<Response>()
+    respond = id => id === 'register' ? gate.promise : ok()
+    const registering = plugin.register({ ...config, externalId: 'new', identityProof: 'new-proof' })
+    await vi.waitFor(() => expect(calls).toEqual(['register']))
+    await plugin.configure(config)
+    gate.resolve(Response.json({ ...registration, recipientKey: 'new-recipient' }))
+    await registering
+    const saved = storage.get(`capgo.notifications.registration.v1.${config.appId}`)
+    expect(JSON.parse(saved ?? 'null')).toMatchObject({ externalId: 'new', recipientKey: 'new-recipient' })
+    await plugin.sync()
+    await plugin.trackOpened({ ...event('after'), recipientKey: undefined, externalId: undefined })
+    expect(requests.slice(-2)).toMatchObject([{ recipientKey: 'new-recipient' }, { recipientKey: 'new-recipient', externalId: 'new' }])
+  })
+
+  it('rejects stale registration after switching away and back to the same user', async () => {
+    await plugin.configure(config)
+    native.listeners.get('registration')!({ value: 'token' })
+    seed(0)
+    const gate = Promise.withResolvers<Response>()
+    respond = id => id === 'register' ? gate.promise : ok()
+    const registering = plugin.register({ ...config, externalId: 'external', identityProof: 'old-proof' })
+    await vi.waitFor(() => expect(calls).toEqual(['register']))
+    await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+    await plugin.configure(config)
+    gate.resolve(Response.json({ ...registration, recipientKey: 'obsolete', badgeRevision: 990 }))
+    await registering
+    await plugin.sync()
+    expect(requests.at(-1)).toMatchObject({ recipientKey: 'recipient', badgeRevision: 0 })
+  })
+
+  it.each([false, true])('keeps early events on their selected origin when only queue growth fails (reload: %s)', async (reload) => {
+    seed(1)
+    await plugin.trackOpened(event('early'))
+    const key = `capgo.notifications.events.v1.${config.appId}`
+    const limit = storage.get(key)!.length
+    const original = localStorage.setItem
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((name, value) => {
+      if (name === key && value.length > limit)
+        throw new Error('quota')
+      original(name, value)
+    })
+    respond = offline
+    await plugin.configure(config)
+    expect(calls).toEqual(['0', 'sync'])
+    blocked.mockRestore()
+    if (reload) {
+      vi.resetModules()
+      plugin = (await import('../packages/capacitor-notifications/src/index.ts')).CapgoNotifications
+    }
+    respond = ok
+    await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+    expect(calls).toEqual(['0', 'sync'])
+    await plugin.configure(config)
+    await plugin.sync()
+    expect(calls.filter(id => id === 'early')).toHaveLength(1)
+    expect(pending()).toEqual([])
+  })
+
+  it('uses the hydrated device for generated IDs and keeps the original retry budget', async () => {
+    seed(0)
+    const input = { ...event('early'), eventId: undefined, recipientKey: undefined, deviceKey: undefined }
+    respond = offline
+    await plugin.trackOpened(input)
+    await plugin.configure(config)
+    await plugin.trackOpened(input)
+    const eventId = `notification:opened:${config.appId}:campaign:early:device`
+    expect(calls).toEqual([eventId, 'sync'])
+    expect(pending()).toMatchObject([{ eventId, attempts: 1 }])
+  })
+
+  it.each([4, 5])('coalesces a generated ID with legacy attempt count %i before replay', async (attempts) => {
+    seed(0)
+    const eventId = `notification:opened:${config.appId}:campaign:early:device`
+    storage.set(`capgo.notifications.events.v1.${config.appId}`, JSON.stringify([{ ...event('early'), eventId, attempts }]))
+    await plugin.trackOpened({ ...event('early'), eventId: undefined, recipientKey: undefined, deviceKey: undefined })
+    respond = offline
+    await plugin.configure(config)
+    expect(calls).toEqual(attempts === 4 ? [eventId, 'sync'] : ['sync'])
+    expect(pending()).toEqual([])
+  })
+
+  it('keeps explicit IDs intact even when they resemble an unbound generated ID', async () => {
+    seed(0)
+    const eventId = `notification:opened:${config.appId}:campaign:early:`
+    await plugin.trackOpened({ ...event('early'), eventId, recipientKey: undefined, deviceKey: undefined })
+    await plugin.trackOpened({ ...event('early'), eventId: undefined, recipientKey: undefined, deviceKey: undefined })
+    await plugin.configure(config)
+    expect(calls).toEqual([eventId, `${eventId}device`, 'sync'])
+  })
+
+  it('hydrates a generated ID with the new registration when replacing an older device', async () => {
+    await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
+    native.listeners.get('registration')!({ value: 'token' })
+    seed(0)
+    await plugin.trackOpened({ ...event('early'), eventId: undefined, recipientKey: undefined, deviceKey: undefined })
+    respond = id => id === 'register' ? Response.json({ ...registration, deviceKey: 'next', recipientKey: 'updated' }) : ok()
+    await plugin.register({ ...config, externalId: 'new', identityProof: 'new-proof' })
+    expect(calls).toEqual(['register', `notification:opened:${config.appId}:campaign:early:next`, 'sync'])
+    expect(requests[1]).toMatchObject({ deviceKey: 'next', recipientKey: 'updated' })
+  })
+
+  it.each(['absent', 'read-only'])('delivers early events in memory when local storage is %s', async (mode) => {
+    if (mode === 'absent')
+      vi.stubGlobal('localStorage', undefined)
+    else
+      vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    await plugin.trackOpened(event('early'))
+    await plugin.configure(config)
+    await plugin.configure(config)
+    expect(calls).toEqual(['early'])
   })
 })

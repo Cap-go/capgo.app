@@ -70,12 +70,15 @@ interface QueuedNotificationEvent extends CapgoNotificationEvent {
   attempts: number
   retryAfter?: number
   probeFailed?: boolean
+  pendingOrigin?: string
+  needsDeviceId?: boolean
 }
 
 interface NotificationTarget {
   appId: string
   serverUrl: string
   storageId: string
+  hasPending?: boolean
 }
 
 interface ReplayOptions {
@@ -94,6 +97,7 @@ interface ListenerState {
 
 interface RuntimeState {
   config?: NotificationTarget
+  registrationVersion: number
   targets: Map<string, NotificationTarget>
   legacyOrigins: Map<string, string>
   unsavedQueues: Map<string, QueuedNotificationEvent[]>
@@ -126,6 +130,7 @@ interface RuntimeState {
 }
 
 const state: RuntimeState = {
+  registrationVersion: 0,
   tags: [],
   attributes: {},
   consent: true,
@@ -187,6 +192,7 @@ function notificationTarget(appId: string, serverUrl: string): NotificationTarge
 function selectTarget(appId: string, serverUrl: string) {
   const target = notificationTarget(appId, serverUrl)
   if (state.config && state.config.storageId !== target.storageId) {
+    state.registrationVersion++
     state.lastRegistration = undefined
     state.externalId = undefined
     state.identityProof = undefined
@@ -197,7 +203,7 @@ function selectTarget(appId: string, serverUrl: string) {
   }
   state.config = target
   state.targets.set(appId, target)
-  bindPendingEvents(target)
+  claimPendingEvents(target)
   return target
 }
 
@@ -344,20 +350,34 @@ function readQueuedEvents(appId: string): QueuedNotificationEvent[] {
   }
 }
 
-function writeQueuedEvents(appId: string, events: QueuedNotificationEvent[]) {
+function hasStoredEvents(key: string) {
+  try {
+    const source = getLocalStorage()?.getItem(eventQueueStorageKey(key))
+    return Boolean(source && source !== '[]')
+  }
+  catch {
+    // When the source cannot be checked, keep it until the destination is durable.
+    return true
+  }
+}
+
+function writeQueuedEvents(appId: string, events: QueuedNotificationEvent[], sourceKey?: string) {
   const queue = events.slice(-MAX_EVENT_QUEUE_SIZE)
   try {
     const storage = getLocalStorage()
     if (storage) {
       storage.setItem(eventQueueStorageKey(appId), JSON.stringify(queue))
       state.unsavedQueues.delete(appId)
-      return
+      return true
     }
   }
   catch {
     // Preserve acknowledgements and retry counts until local storage recovers.
   }
+  if (sourceKey && hasStoredEvents(sourceKey))
+    return false
   state.unsavedQueues.set(appId, queue)
+  return true
 }
 
 async function getInstallId() {
@@ -603,6 +623,8 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token: C
   if (!identityProof)
     throw new Error('Capgo notification identityProof is required')
   hydrateStoredBadgeState(target)
+  // Reconfiguring the same origin does not supersede a pending registration.
+  const version = state.registrationVersion
   const previousRegistration = hydrateStoredRegistration(target)
   const previousBadge = { badge: state.badge, badgeRevision: state.badgeRevision }
   const tags = options.tags ?? state.tags
@@ -654,7 +676,7 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token: C
     eventProof: String(response.eventProof),
     badgeRevision: typeof response.badgeRevision === 'number' ? response.badgeRevision : badgeRevision,
   }
-  if (state.config !== target || state.externalId !== options.externalId)
+  if (state.registrationVersion !== version || state.config?.storageId !== target.storageId || state.externalId !== options.externalId)
     return registration
   if (typeof registration.badgeRevision === 'number')
     state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(registration.badgeRevision))
@@ -713,25 +735,52 @@ function createEventId(event: QueuedNotificationEventName, input: CapgoNotificat
   return `manual:${event}:${appId}:${deviceKey}:${Date.now()}:${createEventSuffix()}`
 }
 
-function bindPendingEvents(target: NotificationTarget) {
+function claimPendingEvents(target: NotificationTarget) {
   const key = `pending:${target.appId}`
   const pending = readQueuedEvents(key)
   if (!pending.length)
     return
 
-  // Before selection there is no safe server or registration to use.
+  // Select the origin now, but wait for registration to supply device keys.
+  const origin = new URL(target.serverUrl).origin
+  for (const event of pending)
+    event.pendingOrigin ||= origin
+  target.hasPending = pending.some(event => event.pendingOrigin === origin)
+  if (target.hasPending)
+    writeQueuedEvents(key, pending)
+}
+
+function bindPendingEvents(target: NotificationTarget) {
+  const key = `pending:${target.appId}`
+  const origin = new URL(target.serverUrl).origin
   const events = new Map(readQueuedEvents(target.storageId).map(event => [event.eventId, event]))
-  for (const event of pending) {
-    if (!events.has(event.eventId))
-      events.set(event.eventId, event)
+  const waiting: QueuedNotificationEvent[] = []
+  const moving: QueuedNotificationEvent[] = []
+  for (const event of readQueuedEvents(key)) {
+    if (event.pendingOrigin !== origin || !resolveEventIdentity(event, target)) {
+      waiting.push(event)
+      continue
+    }
+    if (event.needsDeviceId && event.deviceKey) {
+      event.eventId = createEventId(event.event, { ...event, eventId: undefined }, target.appId, event.deviceKey)
+      delete event.needsDeviceId
+    }
+    if (!events.has(event.eventId)) {
+      events.set(event.eventId, { ...event, pendingOrigin: undefined })
+      moving.push(event)
+    }
   }
-  writeQueuedEvents(target.storageId, [...events.values()])
-  writeQueuedEvents(key, [])
+
+  // Keep the source bound to this origin until the destination is durable.
+  if (moving.length && !writeQueuedEvents(target.storageId, [...events.values()], key))
+    waiting.push(...moving)
+  target.hasPending = waiting.some(event => event.pendingOrigin === origin)
+  writeQueuedEvents(key, waiting)
 }
 
 function queueEvent(storageId: string, event: QueuedNotificationEvent) {
   const events = readQueuedEvents(storageId)
-  const existingIndex = events.findIndex(queuedEvent => queuedEvent.eventId === event.eventId)
+  const existingIndex = events.findIndex(item => item.eventId === event.eventId && Boolean(item.needsDeviceId) === Boolean(event.needsDeviceId))
   if (existingIndex >= 0)
     events[existingIndex] = { ...events[existingIndex], ...event, attempts: events[existingIndex].attempts }
   else
@@ -855,6 +904,8 @@ async function flushEventQueue(target: NotificationTarget, options: ReplayOption
   if (active)
     return active.promise
 
+  if (target.hasPending)
+    bindPendingEvents(target)
   const events = readQueuedEvents(storageId)
   const now = Date.now()
   const batch = new Map<string, QueuedNotificationEvent>()
@@ -897,6 +948,7 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
         appId,
         event,
         eventId: createEventId(event, input, appId, input.deviceKey || ''),
+        needsDeviceId: !input.eventId && !input.deviceKey,
         occurredAt: input.occurredAt || new Date().toISOString(),
         attempts: 0,
       })
@@ -1215,6 +1267,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   async register(options) {
     const appId = options.appId || state.config?.appId || ''
     const target = selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL)
+    const version = ++state.registrationVersion
     state.externalId = options.externalId
     state.identityProof = options.identityProof
     state.tags = options.tags ?? state.tags
@@ -1222,7 +1275,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
     state.consent = options.consent ?? state.consent
     await ensureBridgeListeners()
     const token = state.token || await requestToken()
-    if (target.storageId !== state.config?.storageId || state.externalId !== options.externalId)
+    if (version !== state.registrationVersion || target.storageId !== state.config?.storageId || state.externalId !== options.externalId)
       throw new Error('Notification configuration changed during registration')
     return registerToken(options, token)
   },
@@ -1235,6 +1288,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
     const pushToken = state.token?.value || registration?.token
     // Clear identity first so a late native token event cannot re-register the
     // previous user while the deactivation request is in flight.
+    state.registrationVersion++
     state.externalId = undefined
     state.identityProof = undefined
     state.lastRegistration = undefined
@@ -1269,6 +1323,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   async setExternalId(externalId, identityProof) {
     if (externalId !== state.externalId && !identityProof)
       throw new Error('Capgo notification identityProof is required when externalId changes')
+    state.registrationVersion++
     state.externalId = externalId
     state.identityProof = identityProof ?? state.identityProof
     if (state.token)
