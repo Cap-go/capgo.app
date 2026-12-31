@@ -160,6 +160,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('rbac_internal.deploy_history_allowed_org_ids()', false),
   ('rbac_internal.deploy_history_channel_candidates()', false),
   ('rbac_internal.deploy_history_denied_channel_ids()', false),
+  ('rbac_internal.is_app_version_in_readable_apps(bigint, character varying[])', true),
   ('rbac_internal.role_binding_principal_allowed_for_org(text, uuid, uuid, text)', false);
 
 CREATE TEMP VIEW secdef_in_scope AS
