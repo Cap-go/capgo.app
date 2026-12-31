@@ -35,9 +35,9 @@ describe('update read cache', () => {
     expect(canServeUpToDateFromCache({ ...body, version_build: 'unknown' }, payload, false)).toBe(false)
   })
 
-  it('rechecks each app, plugin and key after another app warms the same build', () => {
-    expect(canServeUpToDateFromCache(body, payload, false)).toBe(true)
-    const other = { ...body, app_id: 'com.example.other', plugin_version: '8.41.0', key_id: 'new' }
+  it.each(['42', '1.2', '1.2.3', '1.2.3-rc.1+build'])('keeps the channel, plugin and key checks for build %s', (version_build) => {
+    expect(canServeUpToDateFromCache({ ...body, version_build }, payload, false)).toBe(true)
+    const other = { ...body, version_build, app_id: 'com.example.other', plugin_version: '8.41.0', key_id: 'new' }
     expect(canServeUpToDateFromCache(other, { ...payload, versionName: '2.0.0' }, false)).toBe(false)
     expect(canServeUpToDateFromCache(other, { ...payload, keyId: 'old' }, false)).toBe(false)
     expect(canServeUpToDateFromCache({ ...other, plugin_version: '4.0.1' }, payload, false)).toBe(false)

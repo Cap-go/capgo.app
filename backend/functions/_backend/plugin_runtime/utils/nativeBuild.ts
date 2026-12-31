@@ -1,23 +1,28 @@
 import { tryParse } from '@std/semver'
 import { fixSemver } from './utils.ts'
 
-// Per isolate, retain only the fact that a short numeric build parsed.
-// Never keep prerelease/build metadata, request objects or update decisions.
-const validBuilds = new Set<string>()
-const MAX_BUILDS = 128
-const MAX_BUILD_LENGTH = 12
-
-export function isValidNativeBuild(version: string): boolean {
-  const short = version.length <= MAX_BUILD_LENGTH
-  if (short && validBuilds.has(version))
-    return true
-  if (!tryParse(fixSemver(version)))
+// fixSemver pads one or two components with zeroes. With at most 15 ASCII
+// digits, even a single component is below Number.MAX_SAFE_INTEGER.
+function isShortDecimalBuild(version: string): boolean {
+  if (typeof version !== 'string' || version.length > 15)
     return false
 
-  if (short && /^[\d.]+$/.test(version)) {
-    if (validBuilds.size >= MAX_BUILDS)
-      validBuilds.clear()
-    validBuilds.add(version)
+  let start = 0
+  let dots = 0
+  for (let i = 0; i < version.length; i++) {
+    const code = version.charCodeAt(i)
+    if (code === 46) {
+      if (i === start || ++dots > 2)
+        return false
+      start = i + 1
+    }
+    else if (code < 48 || code > 57 || (i === start + 1 && version.charCodeAt(start) === 48)) {
+      return false
+    }
   }
-  return true
+  return start < version.length
+}
+
+export function isValidNativeBuild(version: string): boolean {
+  return isShortDecimalBuild(version) || Boolean(tryParse(fixSemver(version)))
 }
