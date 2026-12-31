@@ -17,7 +17,7 @@ import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconChevronRight from '~/icons/chevron-right.svg?component'
 import IconExternalLink from '~/icons/external-link.svg?component'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
-import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
+import { compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
 import { executeCompatibilityRollbacks, getPermittedRollbackChannelIds } from '~/services/compatibilityRollback'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { formatLocalDateTime } from '~/services/date'
@@ -393,20 +393,23 @@ function openChannel(event: CompatibilityEventRow) {
 // Bundle names are snapshots that outlive purged bundles; only link the ones
 // that still exist (not soft-deleted, matching the bundle pages).
 async function loadExistingVersions() {
-  const versionIds = [...new Set(events.value
-    .flatMap(event => [event.current_version_id, event.previous_version_id])
-    .filter((versionId): versionId is number => versionId !== null))]
+  const loadedEvents = events.value
+  const appId = id.value
+  const { versionIds, includePackages } = compatibilityVersionLookup(loadedEvents)
   if (versionIds.length === 0) {
     existingVersionIds.value = new Set()
     versionNativePackages.value = new Map()
     return
   }
-  const { data, error } = await capgo
-    .from('app_versions')
-    .select('id, native_packages')
-    .eq('app_id', id.value)
+  const versions = capgo.from('app_versions')
+  const query = includePackages ? versions.select('id, native_packages') : versions.select('id')
+  const { data, error } = await query
+    .eq('app_id', appId)
     .eq('deleted', false)
     .in('id', versionIds)
+  // An older ID-only lookup must not clear a newer event's checksum evidence.
+  if (loadedEvents !== events.value || appId !== id.value)
+    return
   if (error) {
     console.error('[Compatibility] Error checking bundles:', error)
     existingVersionIds.value = new Set()
@@ -414,10 +417,14 @@ async function loadExistingVersions() {
     return
   }
   existingVersionIds.value = new Set((data ?? []).map(version => version.id))
-  versionNativePackages.value = new Map((data ?? []).map(version => [
-    version.id,
-    (version.native_packages as unknown as NativePackage[] | null) ?? [],
-  ]))
+  const packages = new Map<number, NativePackage[]>()
+  if (includePackages) {
+    for (const version of data ?? []) {
+      if ('native_packages' in version)
+        packages.set(version.id, (version.native_packages as unknown as NativePackage[] | null) ?? [])
+    }
+  }
+  versionNativePackages.value = packages
 }
 
 function openBundle(versionId: number | null) {
