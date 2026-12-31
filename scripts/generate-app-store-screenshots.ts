@@ -9,6 +9,7 @@ import net from 'node:net'
 import type { Browser, Page } from '@playwright/test'
 import { chromium } from '@playwright/test'
 import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { demoSeedSql, installDemoClock } from './marketing-screenshots/clock'
 import { installMocks, maskIdentities } from './marketing-screenshots/mocks'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
 import { getSupabaseStatus } from './supabase-worktree-status'
@@ -410,7 +411,7 @@ async function withLocalDb<T>(run: (client: Client) => Promise<T>): Promise<T> {
 }
 
 async function seedDemoData() {
-  await withLocalDb(client => runSqlScript(client, readFileSync(resolve(repoRoot, 'scripts/marketing-screenshots/seed.sql'), 'utf8')))
+  await withLocalDb(client => runSqlScript(client, demoSeedSql()))
 }
 
 async function prepareScreenshotData() {
@@ -580,6 +581,7 @@ async function captureRawScreens(browser: Browser, device: ScreenshotDevice) {
     colorScheme: 'light',
     timezoneId: 'UTC',
   })
+  await installDemoClock(context)
   await context.addInitScript(hideScreenshotNoise)
   const page = await context.newPage()
   await installMocks(page)

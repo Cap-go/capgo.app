@@ -389,6 +389,7 @@
     "pixelmatch": "^7.2.0",
     "pngjs": "^7.0.0",
     "postcss-html": "^2.0.1",
+    "sharp": "0.35.5",
     "simple-git-hooks": "^2.14.0",
     "stylelint": "^18.2.0",
     "supabase": "^2.109.1",

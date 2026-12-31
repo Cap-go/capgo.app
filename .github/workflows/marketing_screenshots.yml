@@ -1,10 +1,11 @@
 name: Refresh website console screenshots
 
 # Regenerates the console screenshots shown on capgo.app from a local stack with
-# fake demo data (scripts/marketing-screenshots) and opens a PR on Cap-go/website.
+# fake demo data (scripts/marketing-screenshots) and opens a PR on Cap-go/website with
+# the images that look different. When none does, there is no commit, push, or PR.
 # Uses the PERSONAL_ACCESS_TOKEN secret (shared with release workflows) to push and open
-# pull requests on Cap-go/website. Without it the job captures and uploads the
-# images as an artifact only.
+# pull requests on Cap-go/website. Without it, on any branch but main, or with the
+# dry_run input, the job only captures, compares, and uploads the images as an artifact.
 
 on:
   schedule:
@@ -19,12 +20,17 @@ on:
         description: Also re-record the looping videos (slower; needs ffmpeg)
         type: boolean
         default: false
+      dry_run:
+        description: Capture twice and compare, without commit, push, or PR (always on outside main)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: marketing-screenshots
+  # A dry run must not cancel the real refresh.
+  group: marketing-screenshots-${{ github.ref }}-${{ inputs.dry_run && 'dry' || 'publish' }}
   cancel-in-progress: true
 
 env:
@@ -38,9 +44,9 @@ jobs:
     timeout-minutes: 45
     env:
       SUPABASE_WORKTREE_INSTANCE: marketing-screenshots-${{ github.run_id }}
-      # Only whether the token exists; the token itself goes to the website checkout and PR steps,
-      # so the local backend and capture processes never see it.
-      HAS_WEBSITE_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN != '' }}
+      # Only whether to publish; the token itself goes to the PR step alone, so the local
+      # backend and capture processes never see it.
+      PUBLISH: ${{ github.ref == 'refs/heads/main' && !inputs.dry_run && secrets.PERSONAL_ACCESS_TOKEN != '' }}
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -80,15 +86,14 @@ jobs:
             > "${RUNNER_TEMP}/backend.log" 2>&1 &
       - name: Wait for backend and frontend
         run: bunx wait-on@8.0.1 "file:${{ github.workspace }}/.context/playwright/marketing-backend.ready" http-get://localhost:5173 --timeout 600000 --interval 1000
+      # The website repository is public, so the default read-only token is enough here.
       - name: Checkout website
-        if: env.HAS_WEBSITE_TOKEN == 'true'
         uses: actions/checkout@v6
         with:
           repository: Cap-go/website
-          token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           path: website
-          # Keep the token out of website/.git/config while the capture runs; the PR step sets up git auth.
           persist-credentials: false
+          sparse-checkout: apps/web/public/landing-demos
       - name: Install ffmpeg
         if: inputs.videos
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
@@ -96,7 +101,7 @@ jobs:
         env:
           BASE_URL: http://localhost:5173
           OUT_DIR: ${{ runner.temp }}/marketing-screenshots
-          WEBSITE_DIR: ${{ env.HAS_WEBSITE_TOKEN == 'true' && format('{0}/website', github.workspace) || '' }}
+          WEBSITE_DIR: ${{ github.workspace }}/website
           # Passed through env, not interpolated into the script, so the input cannot inject shell.
           FILTER: ${{ inputs.filter }}
           VIDEOS: ${{ inputs.videos && 'true' || 'false' }}
@@ -105,6 +110,17 @@ jobs:
           if [ -n "$FILTER" ]; then args+=("$FILTER"); fi
           if [ "$VIDEOS" = "true" ]; then args+=(--videos); fi
           bun run screenshots:marketing -- "${args[@]}"
+          if [ "$PUBLISH" = "true" ]; then exit 0; fi
+
+          # Dry run: the website checkout now holds this capture, so a second one must keep every file.
+          git -C website add -A
+          OUT_DIR="$OUT_DIR/second" bun run screenshots:marketing -- "${args[@]}"
+          if ! git -C website diff --quiet; then
+            echo "::error::A second capture of the same UI changed files, so the weekly run would commit noise:"
+            git -C website diff --name-only
+            exit 1
+          fi
+          echo "The second capture changed nothing."
       - name: Upload captures
         if: always()
         uses: actions/upload-artifact@v4
@@ -112,31 +128,24 @@ jobs:
           name: marketing-screenshots
           path: ${{ runner.temp }}/marketing-screenshots
           retention-days: 14
-      - name: Open website pull request
-        if: env.HAS_WEBSITE_TOKEN == 'true'
+      - name: List website changes (dry run)
+        if: env.PUBLISH != 'true'
         env:
+          DRY_RUN: 'true'
+        working-directory: website
+        run: bash ../scripts/marketing-screenshots/publish.sh
+      - name: Open website pull request
+        if: env.PUBLISH == 'true'
+        env:
+          DRY_RUN: 'false'
           GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         working-directory: website
         run: |
-          if git diff --quiet -- apps/web/public/landing-demos && [ -z "$(git status --porcelain -- apps/web/public/landing-demos)" ]; then
-            echo "No screenshot changes."
-            exit 0
-          fi
-          branch=chore/refresh-console-screenshots
           git config user.name "capgo-bot"
           git config user.email "bot@capgo.app"
           gh auth setup-git
-          git switch -C "$branch"
-          git add apps/web/public/landing-demos
-          git commit -m "chore(web): refresh console screenshots" -m "Generated by Cap-go/capgo.app scripts/marketing-screenshots (run ${{ github.run_id }})."
-          git push --force origin "$branch"
-          state="$(gh pr view "$branch" --json state --jq '.state' 2>/dev/null || true)"
-          if [ "$state" != "OPEN" ]; then
-            gh pr create --base main --head "$branch" \
-              --title "chore(web): refresh console screenshots" \
-              --body "Weekly refresh of the console screenshots, captured from the Capgo demo stack with fake data by [scripts/marketing-screenshots](https://github.com/Cap-go/capgo.app/tree/main/scripts/marketing-screenshots). Check the images, then merge. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-              || [ "$(gh pr view "$branch" --json state --jq '.state')" = "OPEN" ] # the lookup above failed but the PR already exists
-          fi
+          bash ../scripts/marketing-screenshots/publish.sh
       - name: Show service logs after failure
         if: failure()
         run: |
