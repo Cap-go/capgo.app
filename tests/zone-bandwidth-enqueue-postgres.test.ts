@@ -573,25 +573,41 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
-  it('still queues today alongside duplicate yesterday jobs and a same-day backfill', async () => {
+  it.each(['01:07', '05:07'])('still queues today alongside duplicate yesterday jobs and a same-day backfill at %s UTC', async (time) => {
     await withTransaction(async (client) => {
-      const { today } = await utcToday(client)
+      // Give only this transaction's copy of the installed producer a fixed clock.
+      const { rows: [producer] } = await client.query<{ definition: string }>(`
+        SELECT pg_catalog.pg_get_functiondef('public.enqueue_zone_bandwidth_jobs(date,date)'::regprocedure) AS definition
+      `)
+      await client.query(producer!.definition
+        .replace('public.enqueue_zone_bandwidth_jobs(', 'pg_temp.enqueue_zone_bandwidth_jobs(test_now timestamptz, ')
+        .replaceAll('pg_catalog.now()', 'test_now'))
+
+      const today = '2026-03-10'
       const yesterday = addDays(today, -1)
+      const enqueue = () => client.query('SELECT pg_temp.enqueue_zone_bandwidth_jobs($1)', [`${today}T${time}:00Z`])
       const appId = `com.test.zonebw.${randomUUID().slice(0, 8)}`
       await createApp(client, await createOrg(client), appId)
-      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2, 1)', [appId, today])
+      // Yesterday's usage makes this app eligible on both days.
+      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2, 1)', [appId, yesterday])
       await client.query(`
         INSERT INTO pgmq.q_cron_bandwidth_zone (vt, message)
         SELECT now(), jsonb_build_object('payload', jsonb_build_object('date', day, 'backfill', day = $1))
         FROM unnest($2::text[]) AS dates(day)
       `, [today, [yesterday, yesterday, today]])
 
-      await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
-      const { rows } = await client.query(`
+      const appJobs = () => client.query(`
         SELECT message->'payload'->>'date' AS day FROM pgmq.q_cron_bandwidth_zone
         WHERE message->'payload'->'apps' @> jsonb_build_array(jsonb_build_object('app_id', $1::text))
+        ORDER BY day
       `, [appId])
-      expect(rows).toEqual([{ day: today }])
+      await enqueue()
+      expect((await appJobs()).rows).toEqual([{ day: today }])
+
+      // Once yesterday drains, only the early run should enqueue it again.
+      await client.query("DELETE FROM pgmq.q_cron_bandwidth_zone WHERE message->'payload'->>'date' = $1", [yesterday])
+      await enqueue()
+      expect((await appJobs()).rows).toEqual(time === '01:07' ? [{ day: yesterday }, { day: today }] : [{ day: today }])
     })
   })
 
