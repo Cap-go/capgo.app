@@ -229,19 +229,40 @@ describe('aiAnalyzeStreamBuild', () => {
     expect(updateCalls).toEqual([{ ai_analyzed: true }])
   })
 
-  it.each(['done', 'error'])('handles the real CLI cancelling after a split %s frame before builder EOF', async (event) => {
+  it('recognizes a builder error coalesced with a large final chunk at EOF', async () => {
+    const { updateCalls } = mockDb()
+    // A truncated generation has partial text followed by the builder's fixed error.
+    const text = '💡'.repeat(1024) + '\nevent: done\ndata: {}\n\n'
+    const wire = `event: chunk\ndata: ${JSON.stringify({ text })}\n\nevent: error\ndata: {"code":"ai_error"}\n\n`
+    vi.mocked(fetch).mockResolvedValue(new Response(sseBody([wire])))
+    const res = await aiAnalyzeStreamBuild(createContext(), jobId, appId, apikey, 'logs')
+    expect(await readAll(res)).toBe(wire)
+    await Promise.all(waitUntilPromises)
+    expect(resultEvents()).toEqual(['mid_stream_error'])
+    expect(updateCalls).toEqual([{ ai_analyzed: true }])
+  })
+
+  it.each([
+    ['split', 'done', 'event: done\r\ndata: {"durationMs":5}\r\n\r\n'],
+    ['split', 'error', 'event: error\r\ndata: {"code":"ai_error"}\r\n\r\n'],
+    // The buffered fallback emits both frames together. Exercise the widest
+    // possible signed difference of two JavaScript Date timestamps.
+    ['buffered', 'done', 'event: done\ndata: {"durationMs":-17280000000000000}\n\n'],
+  ])('handles the real CLI cancelling after a %s %s frame before builder EOF', async (delivery, event, terminal) => {
     const { updateCalls } = mockDb()
     const cancel = vi.fn()
     const text = 'complete 💡'.repeat(100)
     const encoder = new TextEncoder()
-    const chunk = encoder.encode(`event: chunk\ndata: ${JSON.stringify({ text })}\n\n`)
-    const terminal = encoder.encode(`event: ${event}\r\ndata: {}\r\n\r\n`)
+    const chunk = `event: chunk\ndata: ${JSON.stringify({ text })}\n\n`
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        // Split every byte of the final frame, including both CRLFs. Leave
-        // the stream open until the CLI cancels instead of waiting for EOF.
-        controller.enqueue(chunk)
-        for (const byte of terminal)
+        // Leave the stream open until the CLI cancels after the terminal frame.
+        if (delivery === 'buffered') {
+          controller.enqueue(encoder.encode(chunk + terminal))
+          return
+        }
+        controller.enqueue(encoder.encode(chunk))
+        for (const byte of encoder.encode(terminal))
           controller.enqueue(Uint8Array.of(byte))
       },
       cancel,
