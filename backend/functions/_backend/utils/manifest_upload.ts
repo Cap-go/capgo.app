@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
 import { encodeManifestPathSegment, encodeManifestPathSegments } from './manifest_encoding.ts'
 import { MAX_FILE_HASH_LENGTH, MAX_FILE_NAME_LENGTH, MAX_MANIFEST_ENTRIES, MAX_S3_PATH_LENGTH } from './manifest_limits.ts'
 import { createManifestUploadCapabilitySigner, MANIFEST_UPLOAD_CAPABILITY_HEADER, MANIFEST_UPLOAD_CAPABILITY_MAX_LIFETIME_SECONDS } from './manifest_upload_capability.ts'
@@ -103,8 +105,6 @@ const ENTRY_FIELDS = new Set([
 ])
 const LOWERCASE_SHA256 = /^[0-9a-f]{64}$/
 const RSA_V3_HEX = /^[0-9a-f]{512}$/
-const DEFAULT_CRYPTO_CONCURRENCY = 32
-const encoder = new TextEncoder()
 
 export class ManifestUploadRequestError extends Error {
   constructor(
@@ -199,12 +199,8 @@ function hasValidFileHash(value: string, format: ManifestUploadFileHashFormat): 
   return RSA_V3_HEX.test(value)
 }
 
-function bytesToHex(bytes: ArrayBuffer): string {
-  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
 function utf8ToHex(value: string): string {
-  return Array.from(encoder.encode(value), byte => byte.toString(16).padStart(2, '0')).join('')
+  return Buffer.from(value, 'utf8').toString('hex')
 }
 
 function normalizeBaseUrl(value: string): string {
@@ -217,19 +213,6 @@ function normalizeBaseUrl(value: string): string {
   catch {
     return ''
   }
-}
-
-async function mapWithConcurrency<T, U>(values: T[], concurrency: number, mapper: (value: T, index: number) => Promise<U>): Promise<U[]> {
-  const output: U[] = []
-  let nextIndex = 0
-  const workers = Array.from({ length: Math.min(concurrency, values.length) }, async () => {
-    while (nextIndex < values.length) {
-      const index = nextIndex++
-      output[index] = await mapper(values[index]!, index)
-    }
-  })
-  await Promise.all(workers)
-  return output
 }
 
 export function resolveManifestUploadPublicBaseUrl(requestUrl: string, configuredPublicUrl: string): string {
@@ -279,36 +262,32 @@ export async function resolveManifestUploadPaths(
   if (defaultS3PathPrefix.length > MAX_S3_PATH_LENGTH)
     signingUnavailable()
 
-  const encodedFileNames = request.entries.map((entry, index) => {
-    const encodedFileName = encodeManifestPathSegments(entry.file_name)
-    if (defaultS3PathPrefix.length + 64 + 1 + encodedFileName.length > MAX_S3_PATH_LENGTH)
+  const entryCount = request.entries.length
+  const encodedFileNames = new Array<string>(entryCount)
+  const maxEncodedLength = MAX_S3_PATH_LENGTH - defaultS3PathPrefix.length - 65
+  for (let index = 0; index < entryCount; index++) {
+    const encodedFileName = encodeManifestPathSegments(request.entries[index]!.file_name)
+    if (encodedFileName.length > maxEncodedLength)
       invalidEntry(index, 'file_name')
-    return encodedFileName
-  })
+    encodedFileNames[index] = encodedFileName
+  }
 
-  const seenPaths = new Set<string>()
-  const suffixes = await mapWithConcurrency(
-    request.entries,
-    Math.max(1, Math.min(options.concurrency ?? DEFAULT_CRYPTO_CONCURRENCY, DEFAULT_CRYPTO_CONCURRENCY)),
-    async (entry, index) => {
-      const filenameHash = bytesToHex(await crypto.subtle.digest('SHA-256', encoder.encode(entry.file_hash)))
-      const encodedFileName = encodedFileNames[index]!
-      const s3PathSuffix = `${filenameHash}_${encodedFileName}`
-      const normalizedS3Path = `${defaultS3PathPrefix}${s3PathSuffix}`
-      if (seenPaths.has(normalizedS3Path))
-        invalidEntry(index, 'file_name')
-      seenPaths.add(normalizedS3Path)
-
-      return s3PathSuffix
-    },
-  )
-
-  const paths = suffixes.map((suffix, index) => {
-    const path = `${defaultS3PathPrefix}${suffix}`
-    if (path.length > MAX_S3_PATH_LENGTH || !suffix || suffixes.length !== request.entries.length)
+  const seenSuffixes = new Set<string>()
+  const suffixes = new Array<string>(entryCount)
+  const paths = new Array<string>(entryCount)
+  for (let index = 0; index < entryCount; index++) {
+    const filenameHash = createHash('sha256').update(request.entries[index]!.file_hash, 'utf8').digest('hex')
+    const s3PathSuffix = `${filenameHash}_${encodedFileNames[index]!}`
+    if (seenSuffixes.has(s3PathSuffix))
       invalidEntry(index, 'file_name')
-    return path
-  })
+    seenSuffixes.add(s3PathSuffix)
+
+    const path = `${defaultS3PathPrefix}${s3PathSuffix}`
+    if (path.length > MAX_S3_PATH_LENGTH || !s3PathSuffix)
+      invalidEntry(index, 'file_name')
+    suffixes[index] = s3PathSuffix
+    paths[index] = path
+  }
 
   return { defaultS3PathPrefix, suffixes, paths }
 }
@@ -356,16 +335,23 @@ export async function createManifestUploadResponse(
     }
   }
   const defaultAction: 'upload_if_doesnt_exist' | 'upload' = allMissingProven ? 'upload' : 'upload_if_doesnt_exist'
-  const entries = await mapWithConcurrency(suffixes, DEFAULT_CRYPTO_CONCURRENCY, async (suffix, index) => {
+  const checkMissing = defaultAction === 'upload_if_doesnt_exist' && checkedMissing.size > 0
+  const entries: ManifestUploadResponse['entries'] = new Array(suffixes.length)
+  for (let index = 0; index < suffixes.length; index++) {
+    const suffix = suffixes[index]!
     const path = paths[index]!
+    const id = request.entries[index]!.id
     const receipt = reuseReceipts.get(path)
-    if (receipt)
-      return { id: request.entries[index].id, s3_path_suffix: suffix, action: 'reuse' as const, file_size_receipt: receipt }
-    const capability = await capabilitySigner.create(path)
-    if (defaultAction === 'upload_if_doesnt_exist' && checkedMissing.has(path))
-      return { id: request.entries[index].id, s3_path_suffix: suffix, action: 'upload' as const, upload_token: capability.uploadToken }
-    return { id: request.entries[index].id, s3_path_suffix: suffix, upload_token: capability.uploadToken }
-  })
+    if (receipt) {
+      entries[index] = { id, s3_path_suffix: suffix, action: 'reuse', file_size_receipt: receipt }
+      continue
+    }
+    const uploadToken = capabilitySigner.signUploadToken(path)
+    if (checkMissing && checkedMissing.has(path))
+      entries[index] = { id, s3_path_suffix: suffix, action: 'upload', upload_token: uploadToken }
+    else
+      entries[index] = { id, s3_path_suffix: suffix, upload_token: uploadToken }
+  }
 
   return {
     protocol_version: 1,

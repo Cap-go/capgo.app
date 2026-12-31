@@ -467,7 +467,8 @@ export function normalizeDashboardDateRange(startDate?: string, endDate?: string
   }
 }
 
-export async function getAllDashboard(orgId: string, startDate?: string, endDate?: string): Promise<AppUsageGlobalByApp> {
+/** `early`: a request that may end up unused. It fails silently after one attempt; the caller asks again if it needs the answer. */
+export async function getAllDashboard(orgId: string, startDate?: string, endDate?: string, { early = false } = {}): Promise<AppUsageGlobalByApp> {
   try {
     const { start, end } = normalizeDashboardDateRange(startDate, endDate)
     const dateRange = `?from=${start}&to=${end}&breakdown=true&noAccumulate=true`
@@ -475,6 +476,7 @@ export async function getAllDashboard(orgId: string, startDate?: string, endDate
     // 🚀 SUPER OPTIMIZED: Single API call returns both aggregated AND per-app breakdown (with daily values, not accumulated)
     const response = await invokeCapgoApi(`statistics/org/${orgId}${dateRange}`, {
       method: 'GET',
+      retries: early ? 0 : undefined,
     })
 
     if (response.error) {
@@ -493,7 +495,8 @@ export async function getAllDashboard(orgId: string, startDate?: string, endDate
     }
   }
   catch (error) {
-    console.error('Error in getAllDashboard:', error)
+    if (!early)
+      console.error('Error in getAllDashboard:', error)
     throw error
   }
 }
@@ -536,9 +539,9 @@ export async function isPayingOrg(orgId: string): Promise<boolean> {
 // reads the billed amounts); their Json type also exceeds Vue's ref unwrapping depth.
 export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids' | 'price_amounts'>
 
-export async function getPlans(): Promise<Plan[]> {
+export async function getPlans(signal?: AbortSignal): Promise<Plan[]> {
   try {
-    const response = await fetch(`${getConsoleApiHost()}/private/plans`)
+    const response = await fetch(`${getConsoleApiHost()}/private/plans`, { signal })
 
     if (!response.ok) {
       return []

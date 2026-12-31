@@ -360,6 +360,7 @@ const filteredApps = computed(() => {
         v-model:columns="columns"
         v-model:current-page="internalCurrentPage"
         v-model:search="internalSearch"
+        search-on-enter
         :show-add="!isMobile"
         :add-disabled="props.addDisabled"
         add-to="/app/new"

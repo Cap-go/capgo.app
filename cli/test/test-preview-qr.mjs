@@ -25,10 +25,13 @@ async function test(name, fn) {
   }
 }
 
-function createHttpStub({ apps = [], bundles = [], channels = [] }) {
+function createHttpStub({ apps = [], bundles = [], channels = [], failedPage }) {
+  const requests = []
   return {
     apikey: 'test-key',
+    requests,
     async invoke(path) {
+      requests.push(path)
       const url = new URL(path, 'https://example.test/')
       const pathname = url.pathname.replace(/^\//, '')
 
@@ -63,6 +66,8 @@ function createHttpStub({ apps = [], bundles = [], channels = [] }) {
             return { data: null, error: Object.assign(new Error('missing'), { context: { status: 400 } }) }
           return { data: channel, error: null }
         }
+        if (page === failedPage)
+          return { data: null, error: new Error('dropped') }
         return { data: rows.slice(page * 50, page * 50 + 50), error: null }
       }
 
@@ -121,14 +126,76 @@ await test('resolves channel refs by id or name', async () => {
   )
 })
 
+function makeChannels(length) {
+  return Array.from({ length }, (_, index) => ({
+    app_id: 'com.example.app', id: index + 1, name: `channel-${index + 1}`,
+  }))
+}
+
+await test('stops at the first page containing the channel id, including full pages', async () => {
+  const appId = 'com.example.app'
+  const channels = makeChannels(151)
+  for (const [id, pages] of [[7, 1], [50, 1], [51, 2], [150, 3], [151, 4]]) {
+    const http = createHttpStub({ channels })
+    assert.deepEqual(
+      await resolvePreviewQrTarget(http, appId, { channel: String(id) }),
+      { appId, channelId: id, channelName: `channel-${id}`, kind: 'channel' },
+    )
+    assert.deepEqual(http.requests, Array.from({ length: pages }, (_, page) => `channel?app_id=${appId}&page=${page}`))
+  }
+})
+
+await test('checks every id before falling back to the original numeric name', async () => {
+  const appId = 'com.example.app'
+  const channels = makeChannels(50)
+  channels[0].name = '0051'
+  const http = createHttpStub({ channels })
+  assert.deepEqual(
+    await resolvePreviewQrTarget(http, appId, { channel: '0051' }),
+    { appId, channelId: 1, channelName: '0051', kind: 'channel' },
+  )
+  assert.deepEqual(http.requests, [
+    `channel?app_id=${appId}&page=0`,
+    `channel?app_id=${appId}&page=1`,
+    `channel?app_id=${appId}&channel=0051`,
+  ])
+  channels.push({ app_id: appId, id: 51, name: 'beta' })
+  const target = await resolvePreviewQrTarget(createHttpStub({ channels }), appId, { target: '0051', type: 'channel' })
+  assert.equal(target.channelId, 51)
+})
+
+await test('propagates a failed page before the match without trying a name lookup', async () => {
+  const http = createHttpStub({ channels: makeChannels(51), failedPage: 1 })
+  await assert.rejects(
+    () => resolvePreviewQrTarget(http, 'com.example.app', { channel: '51' }),
+    /Cannot load channels for com\.example\.app: dropped/,
+  )
+  assert.deepEqual(http.requests, ['channel?app_id=com.example.app&page=0', 'channel?app_id=com.example.app&page=1'])
+})
+
+await test('reports missing ids and sends non-id refs directly to name lookup', async () => {
+  for (const ref of ['42', '0', '7x', '9007199254740992']) {
+    const http = createHttpStub({ channels: makeChannels(3) })
+    await assert.rejects(() => resolvePreviewQrTarget(http, 'com.example.app', { channel: ref }), /not found/)
+    const expected = [`channel?app_id=com.example.app&channel=${ref}`]
+    if (ref === '42')
+      expected.unshift('channel?app_id=com.example.app&page=0')
+    assert.deepEqual(http.requests, expected)
+  }
+})
+
 await test('requires type when positional target is ambiguous', async () => {
   const http = createHttpStub({
-    bundles: [{ app_id: 'com.example.app', deleted: false, id: 42, name: 'production' }],
+    bundles: [{ app_id: 'com.example.app', deleted: false, id: 7, name: 'production' }],
     channels: [{ app_id: 'com.example.app', id: 7, name: 'production' }],
   })
 
   await assert.rejects(
     () => resolvePreviewQrTarget(http, 'com.example.app', { target: 'production' }),
+    /matches both a bundle and a channel/,
+  )
+  await assert.rejects(
+    () => resolvePreviewQrTarget(http, 'com.example.app', { target: '7' }),
     /matches both a bundle and a channel/,
   )
 })

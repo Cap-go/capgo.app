@@ -28,6 +28,7 @@ export const USER_BENTO_EVENT_NAMES = [
   'cli:command_invoked',
   'cli:login_successful',
   'cli:onboarding_run_started',
+  'user:desktop_handoff_requested',
   'user:login',
 ] as const
 
@@ -53,6 +54,15 @@ const USER_BENTO_EVENT_REGISTRY = {
     bentoEvent: 'user:login',
     delivery: 'every',
     fields: [],
+  },
+  // Phone signups who chose "continue on my computer". The in-app magic link expires after 1 hour,
+  // so a Bento automation sends a durable link to /onboarding/app and a reminder until the first upload.
+  'onboarding_desktop_handoff_email_requested': {
+    bentoEvent: 'user:desktop_handoff_requested',
+    delivery: 'once',
+    fields: [
+      { key: 'status', type: 'string', maxLength: 16 },
+    ],
   },
   'onboarding-run-started': {
     bentoEvent: 'cli:onboarding_run_started',

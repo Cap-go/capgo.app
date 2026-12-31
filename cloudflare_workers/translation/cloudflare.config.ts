@@ -38,7 +38,7 @@ export const modes = {
   },
   preprod: {
     ...preprod,
-    observability: { enabled: true, issues: { enabled: true } },
+    observability: { enabled: true, headSamplingRate: 0.1, issues: { enabled: true } },
     triggers: [
       ...route('capgo.app', 'api.preprod.capgo.app/translation*'),
       ...preprod.triggers,

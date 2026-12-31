@@ -28,7 +28,11 @@ const THINKING_MODEL_PREFIXES = [
 const MAX_BATCH_CHARACTERS = 6_000
 const MAX_BATCH_ITEMS = 60
 const TRANSLATION_ATTEMPTS = 3
+const TRANSLATION_CACHE_ORIGIN = 'https://plugin.eu.capgo.app'
 const TRANSLATION_CACHE_PATH = '/translation/messages-cache'
+const TRANSLATION_ESCAPED_HEADER = 'X-Capgo-Translation-Escaped'
+const TRANSLATION_ESCAPED_HEADER_VALUE = '1'
+const MAX_IN_ISOLATE_READY_CACHE_ENTRIES = 16
 const TRANSLATION_STORE_CLEANUP_INTERVAL_SECONDS = 60
 const TRANSLATION_REQUEUE_AFTER_SECONDS = 60
 const TRANSLATION_BATCH_LEASE_SECONDS = 15 * 60
@@ -214,6 +218,52 @@ const sourceCatalogChecksumPromise = sha256Hex(JSON.stringify({
 })) // NOSONAR: top-level await is disallowed by lint config.
 let translationStoreInitialized = false
 let lastTranslationStoreCleanupAt = 0
+const readyTranslationJsonCache = new Map<string, string>()
+
+function inIsolateReadyCacheKey(checksum: string, targetLanguage: string) {
+  return `${TRANSLATION_CATALOG_VERSION}:${checksum}:${targetLanguage}`
+}
+
+function getInIsolateReadyTranslationJson(checksum: string, targetLanguage: string) {
+  const key = inIsolateReadyCacheKey(checksum, targetLanguage)
+  const cached = readyTranslationJsonCache.get(key)
+  if (cached === undefined)
+    return null
+
+  // Refresh LRU order: Map iterates in insertion order.
+  readyTranslationJsonCache.delete(key)
+  readyTranslationJsonCache.set(key, cached)
+  return cached
+}
+
+function setInIsolateReadyTranslationJson(checksum: string, targetLanguage: string, serializedPayload: string) {
+  const key = inIsolateReadyCacheKey(checksum, targetLanguage)
+  if (readyTranslationJsonCache.has(key)) {
+    readyTranslationJsonCache.delete(key)
+  }
+  else if (readyTranslationJsonCache.size >= MAX_IN_ISOLATE_READY_CACHE_ENTRIES) {
+    const oldestKey = readyTranslationJsonCache.keys().next().value
+    if (oldestKey !== undefined)
+      readyTranslationJsonCache.delete(oldestKey)
+  }
+  readyTranslationJsonCache.set(key, serializedPayload)
+}
+
+function clearInIsolateReadyTranslationCache() {
+  readyTranslationJsonCache.clear()
+}
+
+function resetTranslationCleanupStateForTest() {
+  lastTranslationStoreCleanupAt = 0
+}
+
+async function runInBackgroundOrAwait(ctx: ExecutionContext | undefined, work: () => Promise<unknown>) {
+  if (ctx?.waitUntil) {
+    ctx.waitUntil(work())
+    return
+  }
+  await work()
+}
 
 function fail(status: number, code: string, message: string): never {
   throw new PublicHttpError(status, code, message)
@@ -804,6 +854,9 @@ function messageCatalogOf(value: unknown): Record<string, string> {
 }
 
 function escapeVueI18nAtSigns(message: string) {
+  if (!message.includes('@'))
+    return message
+
   const escapedAtSign = '{\'@\'}'
   let output = ''
 
@@ -826,14 +879,13 @@ function escapeVueI18nAtSigns(message: string) {
 }
 
 function vueI18nMessageCatalog(messages: Record<string, unknown>) {
-  return Object.fromEntries(
-    Object.entries(messages).flatMap(([key, message]) => {
-      const unwrapped = unwrapTranslatedMessage(message)
-      if (unwrapped === null)
-        return []
-      return [[key, escapeVueI18nAtSigns(unwrapped)]]
-    }),
-  )
+  const output: Record<string, string> = {}
+  for (const [key, message] of Object.entries(messages)) {
+    const unwrapped = unwrapTranslatedMessage(message)
+    if (unwrapped !== null)
+      output[key] = escapeVueI18nAtSigns(unwrapped)
+  }
+  return output
 }
 
 function getTranslationStore(env: TranslationWorkerBindings) {
@@ -971,14 +1023,33 @@ function translationBatchClaimMarker(batchIndex: number) {
   return CLAIMED_TRANSLATION_BATCH_INDEX_OFFSET + batchIndex
 }
 
-async function deleteExpiredTranslationStoreEntries(db: D1Database) {
+async function deleteExpiredTranslationStoreEntries(db: D1Database, requestId?: string) {
   const now = nowSeconds()
   if (now - lastTranslationStoreCleanupAt < TRANSLATION_STORE_CLEANUP_INTERVAL_SECONDS)
     return
 
-  await db.prepare(`DELETE FROM ${TRANSLATION_STORE_TABLE} WHERE expires_at <= unixepoch()`).run()
-  await db.prepare(`DELETE FROM ${TRANSLATION_COOLDOWN_TABLE} WHERE retry_after <= unixepoch()`).run()
+  const previousCleanupAt = lastTranslationStoreCleanupAt
   lastTranslationStoreCleanupAt = now
+  try {
+    await db.prepare(`DELETE FROM ${TRANSLATION_STORE_TABLE} WHERE expires_at <= unixepoch()`).run()
+    await db.prepare(`DELETE FROM ${TRANSLATION_COOLDOWN_TABLE} WHERE retry_after <= unixepoch()`).run()
+  }
+  catch (error) {
+    lastTranslationStoreCleanupAt = previousCleanupAt
+    cloudlogErr({
+      requestId,
+      message: 'Unable to clean up expired translation store entries',
+      error: serializeError(error),
+    })
+  }
+}
+
+async function runExpiredTranslationStoreCleanup(db: D1Database, ctx?: ExecutionContext, requestId?: string) {
+  const now = nowSeconds()
+  if (now - lastTranslationStoreCleanupAt < TRANSLATION_STORE_CLEANUP_INTERVAL_SECONDS)
+    return
+
+  await runInBackgroundOrAwait(ctx, () => deleteExpiredTranslationStoreEntries(db, requestId))
 }
 
 // Persist the delay separately from the batch lease: browsers and duplicate queue
@@ -1004,10 +1075,10 @@ async function saveTranslationCooldown(env: TranslationWorkerBindings, body: Tra
   ).bind(body.targetLanguage, body.checksum, delaySeconds).run()
 }
 
-async function readTranslationStoreEntry(env: TranslationWorkerBindings, checksum: string, targetLanguage: string) {
+async function readTranslationStoreEntry(env: TranslationWorkerBindings, checksum: string, targetLanguage: string, ctx?: ExecutionContext, requestId?: string) {
   const db = getTranslationStore(env)
   await ensureTranslationStore(db)
-  await deleteExpiredTranslationStoreEntries(db)
+  await runExpiredTranslationStoreCleanup(db, ctx, requestId)
   const row = await db.prepare(
     `SELECT checksum, messages, model, next_batch_index, status, target_language, updated_at
      FROM ${TRANSLATION_STORE_TABLE}
@@ -1020,10 +1091,10 @@ async function readTranslationStoreEntry(env: TranslationWorkerBindings, checksu
   return parseTranslationStoreEntry(row)
 }
 
-async function readLatestReadyTranslationStoreEntry(env: TranslationWorkerBindings, targetLanguage: string) {
+async function readLatestReadyTranslationStoreEntry(env: TranslationWorkerBindings, targetLanguage: string, ctx?: ExecutionContext, requestId?: string) {
   const db = getTranslationStore(env)
   await ensureTranslationStore(db)
-  await deleteExpiredTranslationStoreEntries(db)
+  await runExpiredTranslationStoreCleanup(db, ctx, requestId)
   const row = await db.prepare(
     `SELECT checksum, messages, model, next_batch_index, status, target_language, updated_at
      FROM ${TRANSLATION_STORE_TABLE}
@@ -1132,6 +1203,20 @@ async function touchTranslationStoreEntry(env: TranslationWorkerBindings, entry:
      WHERE target_language = ?
        AND checksum = ?`,
   ).bind(translationStoreTtlSeconds(entry), entry.targetLanguage, entry.checksum).run()
+}
+
+async function touchTranslationStoreEntrySafe(env: TranslationWorkerBindings, entry: TranslationStoreEntry, requestId?: string) {
+  try {
+    await touchTranslationStoreEntry(env, entry)
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId,
+      message: 'Unable to touch translation store entry',
+      error: serializeError(error),
+      targetLanguage: entry.targetLanguage,
+    })
+  }
 }
 
 async function claimTranslationBatch(env: TranslationWorkerBindings, checksum: string, targetLanguage: string, batchIndex: number) {
@@ -1290,17 +1375,32 @@ function workerCache() {
 }
 
 function buildTranslationCacheRequest(checksum: string, targetLanguage: string) {
-  const url = new URL(TRANSLATION_CACHE_PATH, 'https://translation-cache.capgo.local')
+  const url = new URL(TRANSLATION_CACHE_PATH, TRANSLATION_CACHE_ORIGIN)
   url.searchParams.set('checksum', checksum)
   url.searchParams.set('lang', targetLanguage)
   return new Request(url.toString())
 }
 
-async function matchReadyTranslationPayload(request: Request) {
-  const cached = await workerCache().match(request)
-  if (!cached)
-    return null
+function readyResponseHeaders() {
+  return {
+    ...corsHeaders(),
+    'Cache-Control': `public, max-age=0, s-maxage=${CACHE_TTL_SECONDS}`,
+    'Content-Type': 'application/json',
+  }
+}
 
+function readyJsonStringResponse(serializedPayload: string) {
+  return new Response(serializedPayload, {
+    status: 200,
+    headers: readyResponseHeaders(),
+  })
+}
+
+function serializeReadyPayload(entry: TranslationStoreEntry) {
+  return JSON.stringify(readyPayloadFromStore(entry))
+}
+
+async function parseLegacyCachedReadyPayload(cached: Response) {
   try {
     const payload = await cached.json() as TranslationMessagesResponsePayload
     return { ...payload, messages: vueI18nMessageCatalog(payload.messages) }
@@ -1310,12 +1410,85 @@ async function matchReadyTranslationPayload(request: Request) {
   }
 }
 
-async function cacheReadyTranslationPayload(requestId: string | undefined, readyRequest: Request, payload: TranslationMessagesResponsePayload, targetLanguage: string) {
+async function warmInIsolateCacheFromResponse(response: Response, checksum: string, targetLanguage: string) {
   try {
-    await workerCache().put(readyRequest, new Response(JSON.stringify(payload), {
+    const serialized = await response.text()
+    if (serialized)
+      setInIsolateReadyTranslationJson(checksum, targetLanguage, serialized)
+  }
+  catch {
+    // Ignore background isolate warm failures; the pass-through response still succeeds.
+  }
+}
+
+async function matchReadyTranslationResponse(
+  requestId: string | undefined,
+  readyRequest: Request,
+  checksum: string,
+  targetLanguage: string,
+  ctx?: ExecutionContext,
+) {
+  const cached = await workerCache().match(readyRequest)
+  if (!cached)
+    return null
+
+  if (
+    cached.status === 200
+    && cached.headers.get(TRANSLATION_ESCAPED_HEADER) === TRANSLATION_ESCAPED_HEADER_VALUE
+    && cached.body !== null
+  ) {
+    // Stream already-escaped, already-serialized Cache API responses directly without
+    // re-parsing, re-escaping, or re-stringifying. Warm the in-isolate cache from a clone.
+    const cloneForIsolate = cached.clone()
+    await runInBackgroundOrAwait(ctx, () => warmInIsolateCacheFromResponse(cloneForIsolate, checksum, targetLanguage))
+    return new Response(cached.body, {
+      status: 200,
+      headers: readyResponseHeaders(),
+    })
+  }
+
+  // Legacy Cache API entry written without X-Capgo-Translation-Escaped: unwrap and escape.
+  const payload = await parseLegacyCachedReadyPayload(cached)
+  if (!payload)
+    return null
+
+  const serialized = JSON.stringify(payload)
+  if (payload.checksum === checksum) {
+    setInIsolateReadyTranslationJson(checksum, targetLanguage, serialized)
+    await runInBackgroundOrAwait(ctx, () => cacheReadyTranslationSerializedPayload(requestId, readyRequest, serialized, targetLanguage))
+  }
+  return readyJsonStringResponse(serialized)
+}
+
+async function hasCachedReadyTranslation(checksum: string, targetLanguage: string, readyRequest: Request) {
+  if (getInIsolateReadyTranslationJson(checksum, targetLanguage) !== null)
+    return true
+
+  const cached = await workerCache().match(readyRequest)
+  if (!cached)
+    return false
+
+  try {
+    await cached.body?.cancel()
+  }
+  catch {
+    // Ignore body cancellation errors when only probing cache presence.
+  }
+  return cached.status === 200
+}
+
+async function cacheReadyTranslationSerializedPayload(
+  requestId: string | undefined,
+  readyRequest: Request,
+  serializedPayload: string,
+  targetLanguage: string,
+) {
+  try {
+    await workerCache().put(readyRequest, new Response(serializedPayload, {
       headers: {
         'Cache-Control': `public, max-age=${CACHE_TTL_SECONDS}`,
         'Content-Type': 'application/json',
+        [TRANSLATION_ESCAPED_HEADER]: TRANSLATION_ESCAPED_HEADER_VALUE,
       },
     }))
   }
@@ -1399,12 +1572,17 @@ function pendingTranslationResponse(checksum: string) {
   })
 }
 
-async function readyTranslationResponse(requestId: string | undefined, readyRequest: Request, entry: TranslationStoreEntry, targetLanguage: string) {
-  const payload = readyPayloadFromStore(entry)
-  await cacheReadyTranslationPayload(requestId, readyRequest, payload, targetLanguage)
-  return jsonResponse(payload, 200, {
-    'Cache-Control': `public, max-age=0, s-maxage=${CACHE_TTL_SECONDS}`,
-  })
+async function readyTranslationResponse(
+  requestId: string | undefined,
+  readyRequest: Request,
+  entry: TranslationStoreEntry,
+  targetLanguage: string,
+  ctx?: ExecutionContext,
+) {
+  const serializedPayload = serializeReadyPayload(entry)
+  setInIsolateReadyTranslationJson(entry.checksum, targetLanguage, serializedPayload)
+  await runInBackgroundOrAwait(ctx, () => cacheReadyTranslationSerializedPayload(requestId, readyRequest, serializedPayload, targetLanguage))
+  return readyJsonStringResponse(serializedPayload)
 }
 
 function latestReadyTranslationResponse(entry: TranslationStoreEntry, checksum: string) {
@@ -1415,9 +1593,16 @@ function latestReadyTranslationResponse(entry: TranslationStoreEntry, checksum: 
   })
 }
 
-async function readyOrLatestTranslationResponse(requestId: string | undefined, readyRequest: Request, entry: TranslationStoreEntry, targetLanguage: string, checksum: string) {
+async function readyOrLatestTranslationResponse(
+  requestId: string | undefined,
+  readyRequest: Request,
+  entry: TranslationStoreEntry,
+  targetLanguage: string,
+  checksum: string,
+  ctx?: ExecutionContext,
+) {
   if (entry.checksum === checksum)
-    return readyTranslationResponse(requestId, readyRequest, entry, targetLanguage)
+    return readyTranslationResponse(requestId, readyRequest, entry, targetLanguage, ctx)
 
   return latestReadyTranslationResponse(entry, checksum)
 }
@@ -1451,29 +1636,45 @@ async function requeueStaleTranslation(env: TranslationWorkerBindings, storedEnt
   }
 }
 
-async function currentReadyTranslationResponse(env: TranslationWorkerBindings, requestId: string | undefined, readyRequest: Request, entry: TranslationStoreEntry, targetLanguage: string, checksum: string) {
+async function currentReadyTranslationResponse(
+  env: TranslationWorkerBindings,
+  requestId: string | undefined,
+  readyRequest: Request,
+  entry: TranslationStoreEntry,
+  targetLanguage: string,
+  checksum: string,
+  ctx?: ExecutionContext,
+) {
   if (isReadyTranslationFresh(entry))
-    return readyOrLatestTranslationResponse(requestId, readyRequest, entry, targetLanguage, checksum)
+    return readyOrLatestTranslationResponse(requestId, readyRequest, entry, targetLanguage, checksum, ctx)
 
   if (entry.checksum !== checksum)
     return null
 
-  await touchTranslationStoreEntry(env, entry)
-  return readyTranslationResponse(requestId, readyRequest, entry, targetLanguage)
+  await runInBackgroundOrAwait(ctx, () => touchTranslationStoreEntrySafe(env, entry, requestId))
+  return readyTranslationResponse(requestId, readyRequest, entry, targetLanguage, ctx)
 }
 
-async function queueCurrentTranslationResponse(env: TranslationWorkerBindings, requestId: string, readyRequest: Request, checksum: string, targetLanguage: string, model: string) {
+async function queueCurrentTranslationResponse(
+  env: TranslationWorkerBindings,
+  requestId: string,
+  readyRequest: Request,
+  checksum: string,
+  targetLanguage: string,
+  model: string,
+  ctx?: ExecutionContext,
+) {
   const queuedEntry = await queueTranslationIfNeeded(env, translationQueuePayload(checksum, targetLanguage, model, 0), requestId)
   if (queuedEntry.status === 'ready') {
-    await touchTranslationStoreEntry(env, queuedEntry)
-    return readyTranslationResponse(requestId, readyRequest, queuedEntry, targetLanguage)
+    await runInBackgroundOrAwait(ctx, () => touchTranslationStoreEntrySafe(env, queuedEntry, requestId))
+    return readyTranslationResponse(requestId, readyRequest, queuedEntry, targetLanguage, ctx)
   }
   if (queuedEntry.status === 'pending' && isPendingTranslationStale(queuedEntry))
     await requeueStaleTranslation(env, queuedEntry, checksum, targetLanguage, requestId)
   return null
 }
 
-async function handleTranslationMessages(request: Request, env: TranslationWorkerBindings) {
+async function handleTranslationMessages(request: Request, env: TranslationWorkerBindings, ctx?: ExecutionContext) {
   const requestId = requestIdFrom(request)
   const body = await parseJsonBody<TranslationBody>(request)
   const targetLanguage = typeof body.targetLanguage === 'string' ? body.targetLanguage.trim().toLowerCase() : ''
@@ -1490,27 +1691,43 @@ async function handleTranslationMessages(request: Request, env: TranslationWorke
   if (body.checksum === checksum)
     return jsonResponse({ checksum, status: 'not_modified' }, 200, { 'Cache-Control': 'no-store' })
 
+  const inIsolateJson = getInIsolateReadyTranslationJson(checksum, targetLanguage)
+  if (inIsolateJson !== null)
+    return readyJsonStringResponse(inIsolateJson)
+
   const model = getTranslationModel(env)
   const readyRequest = buildTranslationCacheRequest(checksum, targetLanguage)
 
-  const cached = await matchReadyTranslationPayload(readyRequest)
-  if (cached) {
-    return jsonResponse(cached, 200, {
-      'Cache-Control': `public, max-age=0, s-maxage=${CACHE_TTL_SECONDS}`,
-    })
+  const cachedResponse = await matchReadyTranslationResponse(requestId, readyRequest, checksum, targetLanguage, ctx)
+  if (cachedResponse)
+    return cachedResponse
+
+  // Probe the exact primary key (target_language, checksum) before scanning
+  // historical rows so steady-state D1 reads use a direct point lookup.
+  const currentEntry = await readTranslationStoreEntry(env, checksum, targetLanguage, ctx, requestId)
+  if (currentEntry?.status === 'ready') {
+    if (!isReadyTranslationFresh(currentEntry))
+      await runInBackgroundOrAwait(ctx, () => touchTranslationStoreEntrySafe(env, currentEntry, requestId))
+    return readyTranslationResponse(requestId, readyRequest, currentEntry, targetLanguage, ctx)
   }
 
-  const latestReadyEntry = await readLatestReadyTranslationStoreEntry(env, targetLanguage)
+  const latestReadyEntry = await readLatestReadyTranslationStoreEntry(env, targetLanguage, ctx, requestId)
   if (latestReadyEntry) {
-    const readyResponse = await currentReadyTranslationResponse(env, requestId, readyRequest, latestReadyEntry, targetLanguage, checksum)
+    const readyResponse = await currentReadyTranslationResponse(env, requestId, readyRequest, latestReadyEntry, targetLanguage, checksum, ctx)
     if (readyResponse)
       return readyResponse
   }
 
   try {
-    const queuedResponse = await queueCurrentTranslationResponse(env, requestId, readyRequest, checksum, targetLanguage, model)
-    if (queuedResponse)
-      return queuedResponse
+    if (currentEntry?.status === 'pending') {
+      if (isPendingTranslationStale(currentEntry))
+        await requeueStaleTranslation(env, currentEntry, checksum, targetLanguage, requestId)
+    }
+    else {
+      const queuedResponse = await queueCurrentTranslationResponse(env, requestId, readyRequest, checksum, targetLanguage, model, ctx)
+      if (queuedResponse)
+        return queuedResponse
+    }
   }
   catch (error) {
     cloudlogErr({
@@ -1559,8 +1776,11 @@ function logStaleQueuedMessage(body: TranslationQueuePayload, checksum: string, 
 
 async function cacheReadyStoreEntry(env: TranslationWorkerBindings, checksum: string, targetLanguage: string, requestId: string | undefined, readyRequest: Request) {
   const storedEntry = await readTranslationStoreEntry(env, checksum, targetLanguage)
-  if (storedEntry?.status === 'ready')
-    await cacheReadyTranslationPayload(requestId, readyRequest, readyPayloadFromStore(storedEntry), targetLanguage)
+  if (storedEntry?.status === 'ready') {
+    const serializedPayload = serializeReadyPayload(storedEntry)
+    setInIsolateReadyTranslationJson(checksum, targetLanguage, serializedPayload)
+    await cacheReadyTranslationSerializedPayload(requestId, readyRequest, serializedPayload, targetLanguage)
+  }
   return storedEntry
 }
 
@@ -1608,7 +1828,9 @@ async function writeReadyTranslation(input: ReadyTranslationWriteInput) {
   if (!written)
     return false
 
-  await cacheReadyTranslationPayload(requestId, readyRequest, readyPayloadFromStore(readyEntry), targetLanguage)
+  const serializedPayload = serializeReadyPayload(readyEntry)
+  setInIsolateReadyTranslationJson(checksum, targetLanguage, serializedPayload)
+  await cacheReadyTranslationSerializedPayload(requestId, readyRequest, serializedPayload, targetLanguage)
 
   if (batchCount !== undefined) {
     cloudlog({
@@ -1681,7 +1903,7 @@ async function processTranslationQueueBatch(env: TranslationWorkerBindings, body
     fail(503, 'translation_unavailable', 'Workers AI binding is not configured')
 
   const readyRequest = buildTranslationCacheRequest(checksum, targetLanguage)
-  if (await matchReadyTranslationPayload(readyRequest))
+  if (await hasCachedReadyTranslation(checksum, targetLanguage, readyRequest))
     return
 
   const storedEntry = await cacheReadyStoreEntry(env, checksum, targetLanguage, requestId, readyRequest)
@@ -1763,21 +1985,21 @@ async function processTranslationQueueBatch(env: TranslationWorkerBindings, body
   }
 }
 
-async function fetchHandler(request: Request, env: TranslationWorkerBindings) {
+async function fetchHandler(request: Request, env: TranslationWorkerBindings, ctx?: ExecutionContext) {
   if (request.method === 'OPTIONS')
     return new Response(null, { status: 204, headers: corsHeaders() })
 
   const url = new URL(request.url)
   if (request.method === 'POST' && (url.pathname === '/translation/messages' || url.pathname === '/messages'))
-    return handleTranslationMessages(request, env)
+    return handleTranslationMessages(request, env, ctx)
 
   return errorResponse(404, 'not_found', 'Not found')
 }
 
 export default {
-  async fetch(request: Request, env: TranslationWorkerBindings) {
+  async fetch(request: Request, env: TranslationWorkerBindings, ctx?: ExecutionContext) {
     try {
-      return await fetchHandler(request, env)
+      return await fetchHandler(request, env, ctx)
     }
     catch (error) {
       if (error instanceof PublicHttpError)
@@ -1812,19 +2034,25 @@ export default {
 
 export const __translationWorkerTestUtils__ = {
   buildBatches,
+  buildTranslationCacheRequest,
   claimedTranslationBatchIndex,
+  clearInIsolateReadyTranslationCache,
   currentSourceChecksum,
   escapeVueI18nAtSigns,
+  getInIsolateReadyTranslationJson,
   getTranslationReviewModel,
   getTranslationReviewFallbackModel,
   isReadyTranslationFresh,
   isTranslationBatchLeaseExpired,
   keepTranslation,
+  MAX_IN_ISOLATE_READY_CACHE_ENTRIES,
   modelRequestOptions,
   normalizeBatchIndex,
   parseTranslationObject,
+  resetTranslationCleanupStateForTest,
   reviewPrompt,
   reviewRequest,
+  setInIsolateReadyTranslationJson,
   translateBatch,
   translationBatchPayload,
   translationBatchClaimMarker,
@@ -1834,5 +2062,7 @@ export const __translationWorkerTestUtils__ = {
   translationRequest,
   translationRetryDelay,
   translationStoreTtlSeconds,
+  TRANSLATION_CACHE_ORIGIN,
+  TRANSLATION_ESCAPED_HEADER,
   unwrapTranslatedMessage,
 }

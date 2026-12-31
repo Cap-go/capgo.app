@@ -7,6 +7,7 @@ import {
   evaluateSlotStatus,
   evaluateUpdatesCachePurgeBacklog,
   failedBacklog,
+  isReplicaIdentityDistinct,
   isRoutedToPrimary,
   PLUGIN_STATE_SYNC_STALE_SECONDS,
   REPLICA_FRESHNESS_THRESHOLD_SECONDS,
@@ -201,6 +202,20 @@ describe('replica binding routed to the primary', () => {
     expect(isRoutedToPrimary(null, primary)).toBe(false)
     expect(isRoutedToPrimary(primary, null)).toBe(false)
     expect(isRoutedToPrimary({ ...primary, server_addr: null }, { ...primary, server_addr: null })).toBe(false)
+  })
+
+  it('confirms distinct replica identity only when both servers are known and different', () => {
+    expect(isReplicaIdentityDistinct(standby, primary)).toBe(true)
+    expect(isReplicaIdentityDistinct(subscriber, primary)).toBe(true)
+    expect(isReplicaIdentityDistinct({ ...primary, started_at: '2026-12-01 00:00:00+00' }, primary)).toBe(true)
+    expect(isReplicaIdentityDistinct({ ...standby, server_addr: null }, { ...primary, server_addr: null })).toBe(true)
+
+    expect(isReplicaIdentityDistinct(primary, primary)).toBe(false)
+    expect(isReplicaIdentityDistinct(null, primary)).toBe(false)
+    expect(isReplicaIdentityDistinct(standby, null)).toBe(false)
+    expect(isReplicaIdentityDistinct({ ...standby, started_at: null }, primary)).toBe(false)
+    expect(isReplicaIdentityDistinct({ ...primary, server_addr: null }, { ...primary, server_addr: null })).toBe(false)
+    expect(isReplicaIdentityDistinct({ ...subscriber, server_addr: null }, primary)).toBe(false)
   })
 
   it('skips the subscription check instead of failing with no_subscription', () => {

@@ -290,6 +290,36 @@ describe('router navigation anchor rendering', () => {
     const disabledTab = disabledRoot.querySelector<HTMLButtonElement>('button[aria-label="Events"]')!
     expect(disabledTab.tagName).toBe('BUTTON')
     expect(disabledTab.disabled).toBe(true)
+
+    mounted?.unmount()
+    const badgeTabs: Tab[] = [
+      { key: 'month', label: 'Monthly' },
+      { key: 'year', label: 'Yearly', badge: '2 months free' },
+    ]
+    const defaultBadgeRoot = mountComponent(Tabs, {
+      tabs: badgeTabs,
+      activeTab: 'year',
+      inline: true,
+    })
+    expect(defaultBadgeRoot.querySelector('button[data-tab="year"]')?.textContent).toContain('2 months free')
+    expect(defaultBadgeRoot.querySelector('button[data-tab="month"]')?.textContent).not.toContain('2 months free')
+
+    mounted?.unmount()
+    const CustomBadgeWrapper = defineComponent({
+      render() {
+        return h(Tabs, {
+          tabs: badgeTabs,
+          activeTab: 'year',
+          inline: true,
+        }, {
+          'tab-badge': ({ tab }: { tab: Tab }) => tab.badge
+            ? h('span', { 'data-test': 'custom-tab-badge' }, `promo:${tab.badge}`)
+            : null,
+        })
+      },
+    })
+    const customBadgeRoot = mountComponent(CustomBadgeWrapper, {})
+    expect(customBadgeRoot.querySelector('[data-test="custom-tab-badge"]')?.textContent).toBe('promo:2 months free')
   })
 
   it('renders InfoRow with `to` as an anchor preserving row layout', () => {

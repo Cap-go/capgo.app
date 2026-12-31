@@ -157,6 +157,33 @@ function logTransientPgError(c: Context, functionName: string, e: unknown, kind:
   })
 }
 
+// Finish receiving the chunk so clients can read the rejection without a broken
+// pipe. A 4xx never sends the alert that would need a copy of the request body.
+async function drainRejectedUpload(stream: ReadableStream<Uint8Array>) {
+  let reader: ReadableStreamBYOBReader
+  try {
+    reader = stream.getReader({ mode: 'byob' })
+  }
+  catch {
+    // Streams without byte source support only provide a default reader.
+    return stream.pipeTo(new WritableStream())
+  }
+
+  try {
+    let buffer = new Uint8Array(64 * 1024)
+    while (true) {
+      const { done, value } = await reader.read(buffer)
+      if (done)
+        return
+      // read() transfers the buffer and may return a short view.
+      buffer = new Uint8Array(value.buffer)
+    }
+  }
+  finally {
+    reader.releaseLock()
+  }
+}
+
 export function onError(functionName: string) {
   return async (e: any, c: Context) => {
     if (isRequestCancellationAfterClientAbort(c, e)) {
@@ -176,6 +203,7 @@ export function onError(functionName: string) {
     let body = 'N/A'
     const rawReq = c.req.raw
     const method = c.req.method.toUpperCase()
+    const isHttpException = e && typeof e === 'object' && typeof e.status === 'number' && typeof e.getResponse === 'function'
     const shouldReadBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS'
     // Signing secrets and assistant conversations must never be read here.
     if (shouldReadBody && isSecretBodyRoute(c.req.url)) {
@@ -185,6 +213,14 @@ export function onError(functionName: string) {
       try {
         if (rawReq?.bodyUsed) {
           body = 'Body already consumed'
+        }
+        else if (
+          functionName === 'files' && method === 'PATCH'
+          && isHttpException && e.status >= 400 && e.status < 500
+          && /^\/(?:private\/)?files\/upload\/attachments\/.+/.test(c.req.path)
+          && rawReq.body && !rawReq.body.locked
+        ) {
+          await drainRejectedUpload(rawReq.body)
         }
         else {
           const textBody = await rawReq?.clone().text()
@@ -218,7 +254,6 @@ export function onError(functionName: string) {
       moreInfo: {},
     }
 
-    const isHttpException = e && typeof e === 'object' && typeof e.status === 'number' && typeof e.getResponse === 'function'
     const isDrizzleError = isDrizzleErrorObject(e)
 
     if (isHttpException) {

@@ -512,13 +512,32 @@ export async function payOpenInvoice(orgId: string): Promise<PayInvoiceResult> {
   return { status: 'paid' }
 }
 
+const STRIPE_AMOUNT_FORMATTER_CACHE_LIMIT = 64
+const stripeAmountFormatters = new Map<string, Intl.NumberFormat>()
+
+function getStripeAmountFormatter(locale: string, normalizedCurrency: string): Intl.NumberFormat {
+  const cacheKey = `${locale}|${normalizedCurrency}`
+  let formatter = stripeAmountFormatters.get(cacheKey)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: 'currency', currency: normalizedCurrency })
+    if (stripeAmountFormatters.size >= STRIPE_AMOUNT_FORMATTER_CACHE_LIMIT) {
+      const oldestKey = stripeAmountFormatters.keys().next().value
+      if (oldestKey !== undefined)
+        stripeAmountFormatters.delete(oldestKey)
+    }
+    stripeAmountFormatters.set(cacheKey, formatter)
+  }
+  return formatter
+}
+
 export function formatStripeAmount(amount: number, currency: string) {
   const value = stripeAmountToMajorUnits(amount, currency)
+  const normalizedCurrency = currency.toUpperCase()
   try {
-    return new Intl.NumberFormat(getFormatLocale(), { style: 'currency', currency: currency.toUpperCase() }).format(value)
+    return getStripeAmountFormatter(getFormatLocale(), normalizedCurrency).format(value)
   }
   catch {
-    return `${value} ${currency.toUpperCase()}`
+    return `${value} ${normalizedCurrency}`
   }
 }
 

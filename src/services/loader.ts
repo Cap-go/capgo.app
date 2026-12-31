@@ -4,7 +4,7 @@ import { SplashScreen } from '@capacitor/splash-screen'
 export async function hideLoader() {
   const appLoader = document.querySelector('#app-loader')
   if (appLoader) {
-    appLoader.setAttribute('style', 'visibility: hidden;')
+    appLoader.setAttribute('style', 'display: none; visibility: hidden;')
     if (Capacitor.isNativePlatform())
       SplashScreen.hide()
   }

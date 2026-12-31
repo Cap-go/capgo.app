@@ -270,6 +270,8 @@ export interface IosStepCtx {
   // never returns 'error', so a resume always re-enters the failing phase fresh.
   /** Human-readable error message the error view renders (failing step's message). */
   error?: string
+  /** HTTP status of the failure when it came from an API call. Telemetry only. */
+  errorStatus?: number
   /** The step to re-run when the user picks "Try again" (absent = no retry offered). */
   retryStep?: OnboardingStep
 
@@ -355,6 +357,8 @@ export interface IosEffectDeps {
    * more than the real helper.
    */
   listProfilesForCert?: (certificateId: string) => Promise<AscProfileSummary[]>
+  /** Clear the driver's memoized team-wide profile index cache (e.g. before retrying an identity). */
+  clearProfileIndexCache?: () => void
 
   // ── verify-app (remote App Store Connect verification, PR #2397 port) ─────
   /** List every ASC app visible to the API key (verify-app fetch + Path B re-poll). */
@@ -542,6 +546,10 @@ export interface IosEffectDeps {
      */
     importMatches?: IdentityProfileMatch[]
     importProfiles?: DiscoveredProfile[]
+    /** Per-identity Apple-side availability from `import-validating-all-certs`. */
+    identityAvailability?: Record<string, EnrichedIdentityAvailability>
+    /** Per-identity prefetched Apple profiles from `import-validating-all-certs`. */
+    profilePrefetch?: Record<string, DiscoveredProfile[]>
     /** Resolved cert/profile/team export payloads carried into saving-credentials. */
     certData?: CertificateData
     profileData?: ProfileData
@@ -1987,16 +1995,27 @@ export function applyIosInput(
 // EXIT-sink branches (cert-limit / duplicate-profile / export-warning 'exit'),
 // which are user-initiated exits, not recoverable failures — so the error view
 // offers only Restart / Exit, exactly as the TUI shows no retry without a retryStep.
+//
+// Pass the caught error itself (not its message) when there is one: its HTTP
+// status rides along as transient.errorStatus so the telemetry keeps it even
+// when the message was rewritten into a user-facing one that has no status.
 function iosError(
   progress: OnboardingProgress,
-  message: string,
+  failure: unknown,
   retryStep?: OnboardingStep,
   extraTransient?: Partial<IosStepCtx>,
 ): IosEffectResult {
+  const message = failure instanceof Error ? failure.message : String(failure)
+  const status = (failure as { status?: unknown } | null)?.status
   return {
     progress,
     next: 'error',
-    transient: { error: message, ...(retryStep ? { retryStep } : {}), ...extraTransient },
+    transient: {
+      error: message,
+      ...(typeof status === 'number' ? { errorStatus: status } : {}),
+      ...(retryStep ? { retryStep } : {}),
+      ...extraTransient,
+    },
   }
 }
 
@@ -2171,7 +2190,7 @@ export async function runIosEffect(
         // NO onLog echo — the bespoke TUI (main) routes this to handleError only;
         // the error screen renders the message, so a log echo would paint the
         // multi-line advice twice on the same frame (live e2e catch 2026-06-11).
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2494,7 +2513,7 @@ export async function runIosEffect(
           return { progress, next: 'cert-limit-prompt', transient: { existingCerts } }
         }
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2576,7 +2595,7 @@ export async function runIosEffect(
           }
         }
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2616,7 +2635,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2659,7 +2678,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2709,7 +2728,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2772,7 +2791,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
     // ── import-pick-identity (resolver effect, EPHEMERAL-dep) ─────────────────
@@ -2841,37 +2860,79 @@ export async function runIosEffect(
       const dist = progress.importDistribution
       const matches = deps.carried?.importMatches ?? []
 
+      // Drop this identity's prefetched profiles when routing to recovery so
+      // retrying the same identity (e.g. after creating a profile in Apple's
+      // portal) refetches fresh profiles instead of replaying a stale snapshot.
+      const dropIdentityPrefetch = (): Record<string, DiscoveredProfile[]> | undefined => {
+        const prefetch = deps.carried?.profilePrefetch
+        if (!prefetch || !Object.prototype.hasOwnProperty.call(prefetch, chosenIdentity.sha1))
+          return undefined
+        const { [chosenIdentity.sha1]: _dropped, ...rest } = prefetch
+        return rest
+      }
+
       try {
-        const certId = await deps.findCertIdBySha1!(chosenIdentity.sha1)
+        const cachedAvailability = deps.carried?.identityAvailability?.[chosenIdentity.sha1]
+        const certId = cachedAvailability?.available && cachedAvailability.appleCertId
+          ? cachedAvailability.appleCertId
+          : await deps.findCertIdBySha1!(chosenIdentity.sha1)
         if (!certId) {
           deps.onLog?.(`⚠ Apple lookup returned no match for "${chosenIdentity.name}".`, 'yellow')
-          return { progress, next: 'import-no-match-recovery', transient: { noMatchReason: 'apple-no-cert-match' } }
-        }
-        deps.onLog?.(`✔ Apple recognizes this certificate (ASC id ${certId.slice(0, 8)}…)`)
-
-        // listProfilesForCert returns RAW AscProfileSummary[] — synthesize each
-        // into a DiscoveredProfile here, exactly as the TUI does inline at
-        // app.tsx:1556–1567 (populating profileBase64 ← profileContent and
-        // certificateSha1s ← [chosenIdentity.sha1], teamId ← chosenIdentity.teamId).
-        // The synthesized list is what gets filtered + injected below, so the
-        // import-pick-profile picker / cert-trust validation see ready profiles.
-        const summaries = await deps.listProfilesForCert!(certId)
-        const synthesized = summaries.map(s => synthesizeProfileFromAscSummary(s, chosenIdentity))
-        if (synthesized.length === 0) {
-          deps.onLog?.('ℹ️  Apple has the cert but no profiles linked to it yet.', 'yellow')
+          deps.clearProfileIndexCache?.()
+          const nextProfilePrefetch = dropIdentityPrefetch()
           return {
             progress,
             next: 'import-no-match-recovery',
-            transient: { noMatchReason: 'apple-no-profiles-linked', _appleCertIdForChosen: certId },
+            transient: {
+              noMatchReason: 'apple-no-cert-match',
+              ...(nextProfilePrefetch !== undefined ? { profilePrefetch: nextProfilePrefetch } : {}),
+            },
+          }
+        }
+        deps.onLog?.(`✔ Apple recognizes this certificate (ASC id ${certId.slice(0, 8)}…)`)
+
+        // Reuse the profiles already fetched + synthesized by
+        // `import-validating-all-certs` on the initial check for this identity
+        // instead of paginating the team's profiles on Apple a (K+1)th time.
+        // When no usable profile is found we drop this identity's prefetch entry
+        // and clear the profile index cache so a retry (e.g. after creating a
+        // profile in Apple's portal) fetches fresh profiles from Apple.
+        const hasPrefetchedProfiles = !!deps.carried?.profilePrefetch
+          && Object.prototype.hasOwnProperty.call(deps.carried.profilePrefetch, chosenIdentity.sha1)
+        let synthesized: DiscoveredProfile[]
+        if (hasPrefetchedProfiles) {
+          synthesized = deps.carried!.profilePrefetch![chosenIdentity.sha1]
+        }
+        else {
+          deps.clearProfileIndexCache?.()
+          synthesized = (await deps.listProfilesForCert!(certId)).map(s => synthesizeProfileFromAscSummary(s, chosenIdentity))
+        }
+        if (synthesized.length === 0) {
+          deps.onLog?.('ℹ️  Apple has the cert but no profiles linked to it yet.', 'yellow')
+          deps.clearProfileIndexCache?.()
+          const nextProfilePrefetch = dropIdentityPrefetch()
+          return {
+            progress,
+            next: 'import-no-match-recovery',
+            transient: {
+              noMatchReason: 'apple-no-profiles-linked',
+              _appleCertIdForChosen: certId,
+              ...(nextProfilePrefetch !== undefined ? { profilePrefetch: nextProfilePrefetch } : {}),
+            },
           }
         }
 
         // Inject the synthesized Apple-side profiles into the chosen identity's
         // match so the import-pick-profile picker lists them like on-disk profiles
-        // (app.tsx:1568–1571). Immutable update — a fresh matches array.
-        const injectedMatches = matches.map(m => m.identity.sha1 === chosenIdentity.sha1
-          ? { ...m, profiles: [...m.profiles, ...synthesized] }
-          : m)
+        // (app.tsx:1568–1571). Immutable update — a fresh matches array, deduped
+        // by UUID in case prefetched profiles were already injected.
+        const injectedMatches = matches.map((m) => {
+          if (m.identity.sha1 !== chosenIdentity.sha1)
+            return m
+          const existingUuids = new Set(m.profiles.map(p => p.uuid))
+          const newProfiles = synthesized.filter(p => !existingUuids.has(p.uuid))
+          return { ...m, profiles: [...m.profiles, ...newProfiles] }
+        })
 
         const usableHere = filterProfilesForApp(synthesized, appId, dist)
         if (usableHere.length === 0) {
@@ -2888,10 +2949,17 @@ export async function runIosEffect(
           else
             noMatchReason = 'apple-other'
           deps.onLog?.(`⚠ Apple returned ${synthesized.length} profile${synthesized.length === 1 ? '' : 's'} for this cert but none match this app.`, 'yellow')
+          deps.clearProfileIndexCache?.()
+          const nextProfilePrefetch = dropIdentityPrefetch()
           return {
             progress,
             next: 'import-no-match-recovery',
-            transient: { noMatchReason, _appleCertIdForChosen: certId, importMatches: injectedMatches },
+            transient: {
+              noMatchReason,
+              _appleCertIdForChosen: certId,
+              importMatches: injectedMatches,
+              ...(nextProfilePrefetch !== undefined ? { profilePrefetch: nextProfilePrefetch } : {}),
+            },
           }
         }
 
@@ -2904,7 +2972,7 @@ export async function runIosEffect(
       }
       catch (err) {
         deps.onLog?.(`✖ ${err instanceof Error ? err.message : String(err)}`, 'red')
-        return iosError(progress, err instanceof Error ? err.message : String(err), step)
+        return iosError(progress, err, step)
       }
     }
 
@@ -2983,8 +3051,24 @@ export async function runIosEffect(
       const noMatchReason = deps.carried?.noMatchReason
       const stickyTransient = noMatchReason ? { noMatchReason } : {}
 
-      if (!action || action === 'back')
-        return { progress, next: 'import-pick-identity', transient: stickyTransient }
+      if (!action || action === 'back') {
+        const chosenSha1 = deps.carried?.chosenIdentity?.sha1
+        const prefetch = deps.carried?.profilePrefetch
+        let nextProfilePrefetch: Record<string, DiscoveredProfile[]> | undefined
+        if (chosenSha1 && prefetch && Object.prototype.hasOwnProperty.call(prefetch, chosenSha1)) {
+          const { [chosenSha1]: _dropped, ...rest } = prefetch
+          nextProfilePrefetch = rest
+        }
+        deps.clearProfileIndexCache?.()
+        return {
+          progress,
+          next: 'import-pick-identity',
+          transient: {
+            ...stickyTransient,
+            ...(nextProfilePrefetch !== undefined ? { profilePrefetch: nextProfilePrefetch } : {}),
+          },
+        }
+      }
       if (action === 'browser')
         return { progress, next: 'import-portal-explanation', transient: stickyTransient }
       if (action === 'provide-profile-path')

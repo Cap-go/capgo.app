@@ -5,7 +5,7 @@ import { intro, log, outro } from '@clack/prompts'
 import { Table } from '@sauber/table'
 import { trackEvent } from '../analytics/track'
 import { checkAlerts } from '../api/update'
-import { createCapgoClient, fetchOrganizations, findSavedKey, formatError, getHumanDate, invokeCapgoCliApi, resolveUserIdFromApiKey } from '../utils'
+import { createCapgoClient, fetchOrganizations, findSavedKey, formatError, getHumanDate, invokeCapgoCliApi, isCapgoCloudApiHost, resolveUserIdFromApiKey } from '../utils'
 
 interface AppListOptions extends OptionsBase {
   filterByOrgId?: string
@@ -16,10 +16,15 @@ interface AppListOptions extends OptionsBase {
 
 export const APP_LIST_ORG_FILTER_WARNING = 'You have passed "--filter-by-org-id". You might have access to more apps. Remove the filter to see all apps'
 
-export function getAppListPath(page: number, orgId?: string) {
+const APP_LIST_LIMIT = 1000
+const LEGACY_APP_LIST_LIMIT = 50
+
+export function getAppListPath(page: number, orgId?: string, limit?: number) {
   const query = new URLSearchParams({ page: String(page) })
   if (orgId)
     query.set('org_id', orgId)
+  if (limit !== undefined)
+    query.set('limit', String(limit))
   return `app?${query.toString()}`
 }
 
@@ -74,16 +79,18 @@ function displayApps(data: AppRow[], options: AppListOptions, orgNames: Map<stri
   log.success(table.toString())
 }
 
-async function getActiveApps(
+export async function getActiveApps(
   apikey: string,
   silent: boolean,
-  options: { apiHost?: string, filterByOrgId?: string },
+  options: { apiHost: string, filterByOrgId?: string },
 ) {
   const all: AppRow[] = []
   let page = 0
+  // Self-hosted PostgREST can cap the returned rows without adjusting the page offset.
+  let limit = isCapgoCloudApiHost(options.apiHost) ? APP_LIST_LIMIT : undefined
   while (true) {
     const { data, error } = await invokeCapgoCliApi<AppRow[]>(
-      getAppListPath(page, options.filterByOrgId),
+      getAppListPath(page, options.filterByOrgId, limit),
       {
         apikey,
         method: 'GET',
@@ -92,17 +99,17 @@ async function getActiveApps(
       },
     )
 
-    if (error) {
+    if (error || !Array.isArray(data)) {
       if (!silent)
         log.error('Apps not found')
-      throw new Error(`Apps not found: ${formatError(error)}`)
+      throw new Error(`Apps not found: ${formatError(error ?? 'Invalid app list response')}`)
     }
 
-    const batch = Array.isArray(data) ? data : []
-    if (!batch.length)
-      break
-    all.push(...batch)
-    if (batch.length < 50)
+    all.push(...data)
+    // A server ignoring limit returns 50. Only page zero can safely change page size.
+    if (page === 0 && data.length === LEGACY_APP_LIST_LIMIT)
+      limit = undefined
+    if (data.length < (limit ?? LEGACY_APP_LIST_LIMIT))
       break
     page += 1
   }
@@ -112,10 +119,11 @@ async function getActiveApps(
 
 export async function listAppInternal(options: AppListOptions, silent = false) {
   const outputText = !silent && options.outputText
-  if (!silent && !outputText)
-    intro('List apps in Capgo')
-
-  await checkAlerts(outputText ? { warn: message => stderr.write(`${message}\n`) } : undefined)
+  if (!silent) {
+    if (!outputText)
+      intro('List apps in Capgo')
+    await checkAlerts(outputText ? { warn: message => stderr.write(`${message}\n`) } : undefined)
+  }
 
   if (outputText && options.apikey)
     writePlain('Use provided API key')
@@ -140,7 +148,7 @@ export async function listAppInternal(options: AppListOptions, silent = false) {
 
   // TODO(cli-http): previously scoped via get_orgs_v6; GET app already scopes to key orgs server-side
   const allApps = await getActiveApps(options.apikey!, silent || Boolean(outputText), {
-    apiHost: options.apiHost,
+    apiHost: client.apiHost,
     filterByOrgId: options.filterByOrgId,
   })
 

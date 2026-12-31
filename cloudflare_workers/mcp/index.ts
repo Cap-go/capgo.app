@@ -35,8 +35,16 @@ export const dispatchToApi: McpDispatch = async (request, c) => {
   }
   const source = new URL(request.url)
   const origin = getEnv(c, 'MCP_API_DISPATCH_ORIGIN').trim().replace(/\/+$/, '') || DEFAULT_API_DISPATCH_ORIGIN
-  const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.text()
-  return api.fetch(new Request(new URL(`${source.pathname}${source.search}`, origin), { method: request.method, headers: request.headers, body }))
+  const target = new URL(`${source.pathname}${source.search}`, origin)
+  const init: RequestInit & { duplex?: 'half' } = {
+    method: request.method,
+    headers: request.headers,
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null) {
+    init.body = request.body
+    init.duplex = 'half'
+  }
+  return api.fetch(new Request(target, init))
 }
 
 const functionName = 'mcp'

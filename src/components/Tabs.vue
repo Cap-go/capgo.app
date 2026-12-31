@@ -133,7 +133,7 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
         :href="tabHref(tab)"
         :aria-current="activeTab === tab.key ? 'page' : undefined"
         :data-tab="tab.key"
-        class="d-btn d-btn-sm h-auto min-h-9 shrink-0 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none first-letter:uppercase"
+        class="d-btn d-btn-sm h-auto min-h-9 shrink-0 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none first-letter:uppercase focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         :class="activeTab === tab.key
           ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
           : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
@@ -141,6 +141,14 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
       >
         <component :is="tab.icon" v-if="tab.icon" class="w-4 h-4 shrink-0" aria-hidden="true" />
         <span class="whitespace-nowrap">{{ t(tab.label) }}</span>
+        <slot name="tab-badge" :tab="tab" :active="activeTab === tab.key">
+          <span
+            v-if="tab.badge"
+            class="d-badge d-badge-xs border-0 bg-slate-200 font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200"
+          >
+            {{ t(tab.badge) }}
+          </span>
+        </slot>
       </a>
       <button
         v-else
@@ -148,7 +156,7 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
         :disabled="disabled"
         :aria-pressed="activeTab === tab.key"
         :data-tab="tab.key"
-        class="d-btn d-btn-sm h-auto min-h-9 shrink-0 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none first-letter:uppercase disabled:cursor-not-allowed disabled:opacity-60"
+        class="d-btn d-btn-sm h-auto min-h-9 shrink-0 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none first-letter:uppercase focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
         :class="activeTab === tab.key
           ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
           : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
@@ -156,6 +164,14 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
       >
         <component :is="tab.icon" v-if="tab.icon" class="w-4 h-4 shrink-0" aria-hidden="true" />
         <span class="whitespace-nowrap">{{ t(tab.label) }}</span>
+        <slot name="tab-badge" :tab="tab" :active="activeTab === tab.key">
+          <span
+            v-if="tab.badge"
+            class="d-badge d-badge-xs border-0 bg-slate-200 font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200"
+          >
+            {{ t(tab.badge) }}
+          </span>
+        </slot>
       </button>
     </template>
   </fieldset>

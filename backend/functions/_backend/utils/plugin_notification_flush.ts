@@ -96,9 +96,10 @@ function getPluginNotificationSuppressionTtlSeconds(
     if (itemResult.status === 'settled') {
       if (itemResult.reason === 'already_claimed' || itemResult.reason === 'org_not_found')
         return PLUGIN_NOTIFICATION_THROTTLE_MAX_TTL_SECONDS
-      // Bound no_recipients (and unknown settled reasons from older triggers)
-      // to 24h so newly added or opted-in admins can still receive future
-      // notifications without minute-by-minute KV churn.
+      // Bound no_recipients, below_legacy_threshold, analytics_unavailable
+      // (and unknown settled reasons from older triggers) to 24h so newly added
+      // admins or apps crossing the threshold can be re-evaluated daily without
+      // minute-by-minute KV or Analytics Engine churn.
       return PLUGIN_NOTIFICATION_NO_RECIPIENTS_THROTTLE_TTL_SECONDS
     }
     return null

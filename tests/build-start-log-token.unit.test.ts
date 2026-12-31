@@ -298,6 +298,21 @@ describe('build start direct log token', () => {
     }
   })
 
+  it('keeps a finished build as it is when a late start hits the concurrency limit', async () => {
+    const { HTTPException } = await import('hono/http-exception')
+    mockReserveNativeBuildSlot.mockRejectedValue(new HTTPException(429, {
+      message: 'limit',
+      cause: { error: 'native_build_concurrency_limit_exceeded', message: 'limit' },
+    }))
+    const updates = configureAdmin({ prefetchRow: { ...failedRow, status: 'succeeded' } })
+    const context = { get: (key: string) => key === 'requestId' ? requestId : undefined }
+
+    await expect(startBuild(context as any, jobId, appId, { key: 'cli-api-key', user_id: userId } as any)).rejects.toMatchObject({ status: 429 })
+
+    expect(updates).toHaveLength(0)
+    expect(mockSendEventToTracking).not.toHaveBeenCalled()
+  })
+
   it('marks the build failed when concurrency limit is reached', async () => {
     const { HTTPException } = await import('hono/http-exception')
     const concurrencyMessage = 'Your Solo plan allows 2 concurrent native builds. You already have 2 active. Wait for a build to finish, or upgrade your plan: https://console.capgo.app/settings/organization/plans'

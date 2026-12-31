@@ -1,7 +1,9 @@
 import type { Env } from '../../src/config'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { readConfig } from '../../src/config'
 import worker, { handle } from '../../src/index'
 import { PART } from '../../src/objects'
+import { getAwsClient, getS3Client } from '../../src/s3'
 
 const env: Env = {
   S3_ENDPOINT: 'http://s3.internal:9000',
@@ -308,5 +310,94 @@ describe('listing', () => {
     const s3 = fakeS3(() => new Response(''))
     const response = await call(new Request('http://blobs/?list=&prefix=capgo%2F&max=1001'), s3.fetcher)
     expect(response.status).toBe(400)
+  })
+})
+
+describe('config and S3/AwsClient caching', () => {
+  it('reuses parsed config for identical env values and invalidates when any field changes', () => {
+    const baseEnv: Env = {
+      S3_ENDPOINT: 'http://s3.cache-test:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'cache-key-1',
+      S3_SECRET_ACCESS_KEY: 'cache-secret-1',
+      S3_BUCKETS: 'capgo,other-bucket',
+    }
+    const first = readConfig(baseEnv)
+    const second = readConfig({ ...baseEnv })
+    expect(second).toBe(first)
+
+    // Mutating the same env object in place must invalidate the cache entry.
+    const mutableEnv: Env = { ...baseEnv }
+    expect(readConfig(mutableEnv)).toBe(first)
+    mutableEnv.S3_SECRET_ACCESS_KEY = 'cache-secret-2'
+    const afterMutation = readConfig(mutableEnv)
+    expect(afterMutation).not.toBe(first)
+    expect(afterMutation.secretAccessKey).toBe('cache-secret-2')
+
+    // Distinct configs for each field change.
+    expect(readConfig({ ...baseEnv, S3_ENDPOINT: 'http://s3.cache-test:9001' })).not.toBe(first)
+    expect(readConfig({ ...baseEnv, S3_REGION: 'eu-west-1' })).not.toBe(first)
+    expect(readConfig({ ...baseEnv, S3_ACCESS_KEY_ID: 'cache-key-2' })).not.toBe(first)
+    expect(readConfig({ ...baseEnv, S3_BUCKETS: 'capgo' })).not.toBe(first)
+
+    // Invalid configs throw and do not poison the cache.
+    expect(() => readConfig({ ...baseEnv, S3_ENDPOINT: 'http://s3.cache-test:9000/bad' })).toThrow()
+    expect(readConfig(baseEnv)).toBe(first)
+  })
+
+  it('reuses AwsClient and derived signing keys for identical credentials and separates different ones', async () => {
+    const envA: Env = {
+      S3_ENDPOINT: 'http://s3.sign-test:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'sign-key-a',
+      S3_SECRET_ACCESS_KEY: 'sign-secret-a',
+      S3_BUCKETS: 'capgo',
+    }
+    const envB: Env = { ...envA, S3_SECRET_ACCESS_KEY: 'sign-secret-b' }
+    const envC: Env = { ...envA, S3_REGION: 'eu-west-1' }
+    const envD: Env = { ...envA, S3_ACCESS_KEY_ID: 'sign-key-d' }
+
+    const cfgA = readConfig(envA)
+    const awsA1 = getAwsClient(cfgA)
+    const awsA2 = getAwsClient(readConfig({ ...envA, S3_BUCKETS: 'capgo,extra' }))
+    expect(awsA2).toBe(awsA1)
+    expect(getAwsClient(readConfig(envB))).not.toBe(awsA1)
+    expect(getAwsClient(readConfig(envC))).not.toBe(awsA1)
+    expect(getAwsClient(readConfig(envD))).not.toBe(awsA1)
+
+    // Default S3Client is reused per config; custom fetcher gets its own S3Client while sharing AwsClient.
+    const defaultClient1 = getS3Client(cfgA)
+    const defaultClient2 = getS3Client(cfgA)
+    expect(defaultClient2).toBe(defaultClient1)
+    expect(getS3Client(readConfig(envB))).not.toBe(defaultClient1)
+
+    const s3 = fakeS3(() => new Response('ok', { headers: { etag: '"e"' } }))
+    const customClient = getS3Client(cfgA, s3.fetcher)
+    expect(customClient).not.toBe(defaultClient1)
+
+    // First request derives the daily signing key (5 importKey calls); second request reuses it (1 importKey call).
+    const importKeySpy = vi.spyOn(crypto.subtle, 'importKey')
+    try {
+      const res1 = await handle(new Request(blob('capgo/k1')), envA, s3.fetcher)
+      expect(res1.status).toBe(200)
+      const callsAfterFirst = importKeySpy.mock.calls.length
+      expect(callsAfterFirst).toBe(5)
+
+      const res2 = await handle(new Request(blob('capgo/k2')), envA, s3.fetcher)
+      expect(res2.status).toBe(200)
+      expect(importKeySpy.mock.calls.length - callsAfterFirst).toBe(1)
+
+      // Switching credentials uses the new access key and derives a fresh signing key (5 importKey calls).
+      const beforeEnvB = importKeySpy.mock.calls.length
+      const res3 = await handle(new Request(blob('capgo/k3')), envB, s3.fetcher)
+      expect(res3.status).toBe(200)
+      expect(importKeySpy.mock.calls.length - beforeEnvB).toBe(5)
+      expect(s3.seen[0].headers.get('authorization')).toContain('Credential=sign-key-a/')
+      expect(s3.seen[2].headers.get('authorization')).toContain('Credential=sign-key-a/')
+      expect(s3.seen[2].headers.get('authorization')).not.toBe(s3.seen[0].headers.get('authorization'))
+    }
+    finally {
+      importKeySpy.mockRestore()
+    }
   })
 })

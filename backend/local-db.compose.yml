@@ -26,15 +26,14 @@ services:
       timeout: 5s
       retries: 90
 
-  # Stock GoTrue (cloudflare_workers/gotrue/Dockerfile, the image production runs), set up the way
+  # Stock GoTrue (same version as cloudflare_workers/gotrue/cloudflare.config.ts), set up the way
   # `supabase start` ran Supabase's: on the `auth` schema as supabase_auth_admin, with the Supabase
   # CLI's public local default JWT secret (supabase/cli, pkg/config) and backend/config.toml's
   # [auth] settings. Sessions are ES256 like production; the anon and service_role keys
   # (scripts/local-stack-env.ts) are HS256 JWTs signed with the secret.
   auth:
     profiles: [auth]
-    build: ../cloudflare_workers/gotrue
-    image: capgo-auth:local
+    image: supabase/gotrue:v2.200.0
     depends_on:
       db:
         condition: service_healthy

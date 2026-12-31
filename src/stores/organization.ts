@@ -2,8 +2,8 @@ import type { ComputedRef, Ref } from 'vue'
 import type { AuthChangeEvent } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
-import { stripeEnabled, useConsole } from '~/services/console'
+import { computed, nextTick, ref, watch } from 'vue'
+import { getAllDashboard, stripeEnabled, useConsole } from '~/services/console'
 import { readAllConsoleRows } from '~/services/consoleRows'
 import { addUtcDays, normalizeToUtcStartOfDay } from '~/services/date'
 import { invalidatePermissionCache } from '~/services/permissions'
@@ -58,7 +58,52 @@ type SignedMemberImageCallback = (signedImages: Map<string, string>) => void
 type OrgPermissionFloor = 'org_member' | 'org_billing_admin' | 'org_admin' | 'org_super_admin' | 'owner'
 interface OrganizationFetchOptions {
   loadImages?: boolean
+  /** Reads the auth guard already sent for this user; sent here when absent. */
+  startedRequests?: {
+    organizations?: ReturnType<typeof readOrganizations>
+    platformAdmin?: Promise<boolean>
+  }
 }
+
+const STORAGE_KEY = 'capgo_current_org_id'
+
+/** Last 30 UTC days. The end is the next UTC midnight, to include all of today's UTC data. */
+function dashboardRange() {
+  const todayUtc = normalizeToUtcStartOfDay()
+  return { start: addUtcDays(todayUtc, -29).toISOString(), end: addUtcDays(todayUtc, 1).toISOString() }
+}
+
+/** Usage of the organization selected last time, asked before the list confirms it. */
+function startStoredDashboard() {
+  const orgId = localStorage.getItem(STORAGE_KEY)
+  if (!orgId)
+    return undefined
+  const { start, end } = dashboardRange()
+  const promise = getAllDashboard(orgId, start, end, { early: true })
+  // Often dropped unused (token refused, another organization selected): never report it.
+  promise.catch(() => {})
+  return { orgId, start, end, promise }
+}
+
+/** We have RLS that ensure that we only select rows where we are member or owner. */
+async function listOrganizations() {
+  // Using get_orgs_v7 which includes 2FA and password policy fields
+  return await useConsole().rpc('get_orgs_v7')
+}
+
+/**
+ * The organization list for the auth guard, sent before the session is confirmed, together
+ * with the usage of the stored organization. The store uses that usage only if the list
+ * makes it select the same organization; the guard drops both when the token is refused.
+ */
+export async function readOrganizations() {
+  const list = listOrganizations()
+  // Read from the stored token, without a request: no usage is asked before the second factor.
+  const { data: assurance } = await useConsole().auth.mfa.getAuthenticatorAssuranceLevel()
+  const startedDashboard = assurance && assurance.currentLevel === assurance.nextLevel ? startStoredDashboard() : undefined
+  return { ...await list, startedDashboard }
+}
+
 interface AppOnboardingRefreshOptions {
   appIds: readonly string[]
 }
@@ -189,7 +234,8 @@ export const useOrganizationStore = defineStore('organization', () => {
   const selectionVersion = ref(0)
   const lastSelectedOrgId = ref<string | null>(null)
 
-  const STORAGE_KEY = 'capgo_current_org_id'
+  // Set only while the watcher below reacts to the organization selected by a first load.
+  let startedDashboard: ReturnType<typeof startStoredDashboard>
   let organizationLogoLoadRun = 0
   let organizationAppIconLoadRun = 0
   // Catalog requests have their own generation: an icon load starting while a
@@ -197,7 +243,17 @@ export const useOrganizationStore = defineStore('organization', () => {
   let organizationAppCatalogLoadRun = 0
   let organizationListFetchRun = 0
   let lastAppliedOrganizationListFetchRun = 0
+  let organizationListAuthGeneration = -1
   let organizationInvalidationVersion = 0
+
+  // The previous list stays visible during a refresh and can outlive an auth
+  // change. Only the latest successful read can rule out single-org setup.
+  function hasMultipleCurrentMemberships() {
+    return !!main.auth && main.user?.id === main.auth.id
+      && organizationListAuthGeneration === main.authGeneration
+      && lastAppliedOrganizationListFetchRun === organizationListFetchRun
+      && organizations.value.filter(isSelectableOrganization).length > 1
+  }
 
   const getMemberImageKey = (member: { uid?: string | null, id?: number | string | null, email?: string | null }) => {
     return String(member.uid ?? member.id ?? member.email ?? '')
@@ -429,12 +485,12 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     // Always fetch last 30 UTC days of data and filter client-side for billing period
-    // End date should be next UTC midnight to include all of today's UTC data
-    const todayUtc = normalizeToUtcStartOfDay()
-    const last30DaysEnd = addUtcDays(todayUtc, 1)
-    const last30DaysStart = addUtcDays(todayUtc, -29)
+    const { start, end } = dashboardRange()
+    const started = startedDashboard?.orgId === currentOrganizationId && startedDashboard.start === start && startedDashboard.end === end
+      ? startedDashboard.promise
+      : undefined
     try {
-      await main.updateDashboard(currentOrganizationId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), dashboardPlanFit(currentOrganization.value))
+      await main.updateDashboard(currentOrganizationId, start, end, dashboardPlanFit(currentOrganization.value), started)
     }
     catch (error) {
       // Silently catch dashboard errors - they're logged elsewhere and shouldn't block UI
@@ -904,7 +960,7 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     main.invalidatePlatformAdminStatus()
     // Independent of the organization list: request it alongside get_orgs_v7, not after it.
-    main.resolvePlatformAdminStatus()
+    main.resolvePlatformAdminStatus(options.startedRequests?.platformAdmin)
       .catch((error) => {
         console.error('Failed to resolve platform admin status:', error)
       })
@@ -912,12 +968,11 @@ export const useOrganizationStore = defineStore('organization', () => {
     ensureSignOutListener()
 
     const fetchRun = ++organizationListFetchRun
+    const authGeneration = main.authGeneration
     const invalidationVersion = organizationInvalidationVersion
 
-    // We have RLS that ensure that we only select rows where we are member or owner
-    // Using get_orgs_v7 which includes 2FA and password policy fields
-    const { data, error } = await capgo
-      .rpc('get_orgs_v7')
+    const startedOrganizations = await options.startedRequests?.organizations
+    const { data, error } = startedOrganizations ?? await listOrganizations()
 
     if (error) {
       console.error('Cannot get orgs!', error)
@@ -948,6 +1003,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     // A refreshed org list can carry new roles or bindings (invite accepted,
     // role changed): re-check permissions instead of serving cached results.
     invalidatePermissionCache()
+    organizationListAuthGeneration = authGeneration
     _organizations.value = new Map(mappedData.map(item => [item.gid, item as Organization]))
     if (loadImages)
       void loadOrganizationLogos(mappedData, logoLoadRun)
@@ -973,7 +1029,12 @@ export const useOrganizationStore = defineStore('organization', () => {
       return
     }
 
+    startedDashboard = startedOrganizations?.startedDashboard
     currentOrganization.value = selectOrganizationFromList(selectableOrganizations)
+    // After the watcher, which is queued by the line above.
+    void nextTick(() => {
+      startedDashboard = undefined
+    })
     currentOrganizationFailed.value = computeOrganizationFailed(currentOrganization.value)
   }
 
@@ -1175,6 +1236,7 @@ export const useOrganizationStore = defineStore('organization', () => {
 
   return {
     organizations,
+    hasMultipleCurrentMemberships,
     currentOrganization,
     currentOrganizationFailed,
     currentRole,

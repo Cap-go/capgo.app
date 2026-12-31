@@ -4,6 +4,12 @@ import { buildHttpDispatchRequests, dispatchAllowedOrigins, selfTriggerUrl, spli
 
 const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000
+// While claims keep failing (database down or gone), wait longer between
+// ticks: 1 s for the first failures so a blip costs nothing, then 2, 4, 8 and
+// at most 15 s. The first claim that works goes back to the 1 s tick.
+const CLAIM_FAILURES_BEFORE_BACKOFF = 3
+const MAX_FAILED_TICK_MS = 15_000
+const CLAIM_FAILURES_KEY = 'claim_failures'
 const CLAIM_URL = 'https://api-self.capgo.internal/triggers/http_dispatch/claim'
 const QUEUE_CONSUMER_RUN_URL = 'https://queue-consumer.capgo.internal/run'
 export const QUEUE_DISPATCHER_NAME = 'global'
@@ -53,6 +59,11 @@ function isSlow(request: HttpDispatchRequest) {
   return request.timeoutMs > SLOW_REQUEST_TIMEOUT_MS
 }
 
+export function failedClaimDelayMs(failures: number) {
+  const doublings = Math.max(0, failures - CLAIM_FAILURES_BEFORE_BACKOFF)
+  return Math.min(TICK_MS * 2 ** Math.min(doublings, 10), MAX_FAILED_TICK_MS)
+}
+
 // Like AbortSignal.timeout, but `clear()` stops the timer once the call is
 // done, so no timer outlives the tick (docs/durable-objects.md).
 function timeoutSignal(ms: number) {
@@ -81,6 +92,10 @@ export class QueueDispatcher {
   private readonly pending: HttpDispatchRequest[] = []
   private active = 0
   private activeSlow = 0
+  // Claims that failed in a row. Stored too, but only while claims fail: a long
+  // wait lets this object leave memory, and forgetting the count would restart
+  // the fast retries.
+  private claimFailures: number | undefined
 
   constructor(private readonly ctx: DurableObjectState, private readonly env: Env) {}
 
@@ -102,16 +117,47 @@ export class QueueDispatcher {
     }
     // Schedule the next tick first so a failing claim never stops the loop.
     await this.ctx.storage.setAlarm(Date.now() + TICK_MS)
+    let rows: HttpDispatchRow[]
     try {
-      const rows = await this.claim()
-      if (rows.length > 0)
-        this.dispatch(rows)
+      rows = await this.claim()
     }
     catch (error) {
       // Claimed rows are only lost if the claim response is lost; the next
       // cron tick re-requests the wakeup and pgmq still holds the work.
-      logError('queue_dispatcher_claim_failed', error)
+      await this.backOff(error)
+      return
     }
+    // Send the claimed rows before touching storage, so a storage error can
+    // never lose them.
+    if (rows.length > 0)
+      this.dispatch(rows)
+    await this.resetBackoff()
+  }
+
+  // The next tick is already armed 1 s away, so an error in here never stops
+  // the loop: it only leaves that tick in place.
+  private async backOff(error: unknown) {
+    const failures = await this.loadClaimFailures() + 1
+    this.claimFailures = failures
+    const delayMs = failedClaimDelayMs(failures)
+    logError('queue_dispatcher_claim_failed', error, { failures, retryInMs: delayMs })
+    if (delayMs <= TICK_MS)
+      return
+    await this.ctx.storage.put(CLAIM_FAILURES_KEY, failures)
+    await this.ctx.storage.setAlarm(Date.now() + delayMs)
+  }
+
+  private async resetBackoff() {
+    if (await this.loadClaimFailures() === 0)
+      return
+    this.claimFailures = 0
+    await this.ctx.storage.delete(CLAIM_FAILURES_KEY)
+  }
+
+  // Reads storage once per object start; healthy ticks add no storage work.
+  private async loadClaimFailures() {
+    this.claimFailures ??= await this.ctx.storage.get<number>(CLAIM_FAILURES_KEY) ?? 0
+    return this.claimFailures
   }
 
   private enabled() {
