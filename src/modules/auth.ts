@@ -19,7 +19,7 @@ import { isPendingOrganizationInvite, readOrganizations, useOrganizationStore } 
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboarding'
 import { isCurrentBrowserPhone, needsInitialOnboardingName } from '~/utils/onboardingProfile'
-import { canExploreOnboardingDashboard, getOnboardingResumeRedirect, isNewOnboardingUser } from '~/utils/onboardingRedirect'
+import { canExploreOnboardingDashboard, getOnboardingResumeRedirect, isNewOnboardingUser, isOnboardingRedirectExempt } from '~/utils/onboardingRedirect'
 import { AI_ONBOARDING_PATH, shouldRedirectToAiOnboarding } from '~/utils/onboardingSetupMode'
 import { hasPendingInviteSkip } from '~/utils/pendingInviteSkip'
 import { validateRedirectPath } from '~/utils/safeRedirect'
@@ -348,6 +348,8 @@ async function guard(
 
     const selectableOrganizations = organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org))
     if (selectableOrganizations.length !== 1)
+      return null
+    if (isOnboardingRedirectExempt(to.path, canExploreOnboardingDashboard(sessionUser?.id)))
       return null
 
     const { data: apps, error } = await capgo
