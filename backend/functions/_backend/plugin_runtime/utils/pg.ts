@@ -995,7 +995,7 @@ export async function requestManifestEntriesPostgres(
   if (state)
     return state.manifestEntries(versionId)
   // Cache raw rows by version id (not final download URLs — those embed device_id).
-  // v2 stores gzip bytes so large hits stay inside the 20 ms match timeout.
+  // v2 stores gzip bytes so large hits download faster inside the body timeout.
   // A v2 miss still reads uncompressed v1 entries written before this change.
   const helper = new CacheHelper(c)
   const cacheKey = helper.buildRequest(MANIFEST_ROWS_CACHE_PATH, { version_id: String(versionId) })
