@@ -5,7 +5,7 @@
 DO $$
 BEGIN
   SET LOCAL lock_timeout = '1s';
-  -- Leave invalid builds to the concurrent repair path too.
+  -- The maintenance job verifies existing indexes and reports invalid builds.
   IF pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload') IS NOT NULL THEN
     RETURN;
   END IF;

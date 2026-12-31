@@ -13,10 +13,10 @@
 --   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --
 -- Only missing or invalid indexes are built, so steady-state deploys take zero table locks.
--- Any INVALID index left behind by an earlier interrupted concurrent build is dropped
--- concurrently before retrying. A 90s lock_timeout exceeds the 45s default statement_timeout
--- during WaitForVirtualLocks while bounding stalls; reruns are safe and self-healing.
--- An advisory lock prevents automated deploys and manual reruns from overlapping.
+-- The original index set below repairs invalid builds by dropping them concurrently.
+-- The upload index instead stops for coordinated recovery (see below). A 90s
+-- lock_timeout bounds waits for conflicting transactions. The session advisory
+-- lock prevents automated deploys and cooperating manual runs from overlapping.
 
 SET statement_timeout = 0;
 SET lock_timeout = '90s';
@@ -130,58 +130,33 @@ ORDER BY pairs.old_idx
 
 -- Keep this build separate from the other maintenance budgets. A serial
 -- build limits worker fan-out, not total bytes or IOPS. The table is still
--- scanned twice. A disconnected runner may leave an invalid index, so rerun
--- this script in a fresh session after the conflicting session finishes.
-SELECT NOT EXISTS (
-  SELECT 1 FROM pg_catalog.pg_index
-  WHERE indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
-    AND indisvalid
-) AS build_upload_index
+-- scanned twice. Build only if missing. Never drop or replace an existing
+-- upload index here: a separate name-based DROP can race a replacement even
+-- after checking the OID, validity and active locks.
+--
+-- Manual DDL for this index MUST hold the same session lock as this script.
+-- Recovery after interruption (direct psql session, autocommit, ON_ERROR_STOP):
+--   SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('capgo:top_queries_concurrent_indexes', 0));
+-- Continue ONLY if true. Verify no other builder is active and inspect the row:
+--   SELECT indisvalid, pg_catalog.pg_get_indexdef(indexrelid) FROM pg_catalog.pg_index
+--   WHERE indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload');
+-- Only for an invalid index with the exact intended definition below, run:
+--   SET lock_timeout = '90s';
+--   SET statement_timeout = '20min';
+--   SET client_connection_check_interval = '5s';
+--   SET max_parallel_maintenance_workers = 0;
+--   REINDEX INDEX CONCURRENTLY public.idx_app_versions_unfinished_upload;
+-- Close the session to release the lock, then rerun this script to verify.
+-- Investigate mismatches separately. Never rebuild a valid replacement.
+SELECT pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload') IS NULL AS build_upload_index
 \gset
 
 \if :build_upload_index
 SET client_connection_check_interval = '5s';
-SET statement_timeout = '2min';
-
--- Concurrent builds are invalid until validation finishes. Even a builder
--- outside our advisory lock holds ShareUpdateExclusiveLock on the heap.
--- Never queue a DROP behind it that could remove its newly valid index.
-SELECT COALESCE((
-  SELECT i.indexrelid
-  FROM pg_catalog.pg_index AS i
-  WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
-    AND i.indrelid = 'public.app_versions'::regclass
-    AND NOT i.indisvalid
-    AND NOT EXISTS (
-      SELECT 1 FROM pg_catalog.pg_locks AS l
-      WHERE l.locktype = 'relation'
-        AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
-        AND l.relation = i.indrelid
-        AND l.mode = 'ShareUpdateExclusiveLock'
-        AND l.granted
-    )
-), 0::oid) AS repair_upload_oid
-\gset
-
--- The builder could finish between the catalog snapshot and lock check.
--- Recheck the same OID in a fresh statement before issuing any DROP.
-SELECT 'DROP INDEX CONCURRENTLY public.idx_app_versions_unfinished_upload'
-FROM pg_catalog.pg_index AS i
-WHERE i.indexrelid = :'repair_upload_oid'::oid
-  AND i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
-  AND NOT i.indisvalid
-\gexec
-
--- Bound server work even if the 30-minute CI job disconnects. The existing
--- 90-second lock timeout also applies to waits for writers and snapshots.
 SET statement_timeout = '20min';
 SET max_parallel_maintenance_workers = 0;
--- If repair skipped a busy index, go directly to verification instead of
--- waiting for another table lock even with IF NOT EXISTS.
-SELECT $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload
-ON public.app_versions (app_id) WHERE storage_provider = 'r2-direct' AND deleted = false;$idx$
-WHERE pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload') IS NULL
-\gexec
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload
+ON public.app_versions (app_id) WHERE storage_provider = 'r2-direct' AND deleted = false;
 RESET max_parallel_maintenance_workers;
 RESET client_connection_check_interval;
 SET statement_timeout = 0;
@@ -204,7 +179,8 @@ BEGIN
       AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) =
         $pred$((storage_provider = 'r2-direct'::text) AND (deleted = false))$pred$
   ) THEN
-    RAISE EXCEPTION 'Missing, invalid or unexpected idx_app_versions_unfinished_upload on public.app_versions';
+    RAISE EXCEPTION 'Missing, invalid or unexpected idx_app_versions_unfinished_upload on public.app_versions'
+      USING HINT = 'Follow coordinated recovery in scripts/ops/top_queries_concurrent_indexes.sql';
   END IF;
 END
 $$;
