@@ -2110,11 +2110,13 @@ export async function sendEvent(capgkey: string, payload: SendEventPayload, verb
     }
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 10000) // 10 seconds timeout
-    // Combine the internal timeout with any caller-supplied signal (e.g. the
-    // analytics flush) so in-flight telemetry can be released promptly.
-    const eventSignal = signal
-      ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([controller.signal, signal]) : signal)
-      : controller.signal
+    // Keep the timeout active through body consumption, including on Node 20.0
+    // where AbortSignal.any is unavailable.
+    const onAbort = () => controller.abort(signal?.reason)
+    if (signal?.aborted)
+      onAbort()
+    else
+      signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
       setupDebug('telemetry request started')
@@ -2125,14 +2127,13 @@ export async function sendEvent(capgkey: string, payload: SendEventPayload, verb
           'Content-Type': 'application/json',
           'capgkey': capgkey,
         }),
-        signal: eventSignal,
+        signal: controller.signal,
         redirect,
       })
 
       setupDebug('telemetry response received', { duration_ms: Date.now() - started, status: fetchResponse.status })
-      clearTimeout(timeoutId)
-
       if (!fetchResponse.ok) {
+        controller.abort()
         throw new Error(`HTTP error! status: ${fetchResponse.status}`)
       }
 
@@ -2144,6 +2145,7 @@ export async function sendEvent(capgkey: string, payload: SendEventPayload, verb
     }
     finally {
       clearTimeout(timeoutId)
+      signal?.removeEventListener('abort', onAbort)
     }
   }
   catch (error) {
