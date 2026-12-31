@@ -22,6 +22,11 @@ const MANIFEST_UPDATE_RETRY_ATTEMPTS = 3
 const MANIFEST_UPDATE_RETRY_DELAY_MS = 300
 /** Cloudflare Workers caps simultaneous open connections (including R2 head()) at 6 per request. */
 const R2_SIZE_LOOKUP_CONCURRENCY = 6
+/** List a shared prefix once a group has enough unsized keys that HEAD-per-key loses to paging. */
+const R2_SIZE_LIST_MIN_KEYS = 16
+const R2_SIZE_LIST_PAGE_SIZE = 1_000
+/** Bound listing so a huge historical prefix cannot scan unbounded pages before HEAD fallback. */
+const R2_SIZE_LIST_PAGE_BUDGET = 50
 const PG_BIGINT_MIN = -9223372036854775808n
 const PG_BIGINT_MAX = 9223372036854775807n
 
@@ -49,12 +54,149 @@ export interface ManifestSizeLookupRetryResult {
 }
 
 type R2HeadBucket = Pick<R2Bucket, 'head'>
+type R2ListBucket = Pick<R2Bucket, 'head' | 'list'>
+
+interface ListedR2Size {
+  size: number
+  uploaded?: Date
+}
 
 function getAttachmentBucket(c: Context): R2HeadBucket | null {
   const bucket = (c.env as { ATTACHMENT_BUCKET?: unknown } | undefined)?.ATTACHMENT_BUCKET
   if (bucket && typeof (bucket as { head?: unknown }).head === 'function')
     return bucket as R2HeadBucket
   return null
+}
+
+function getAttachmentListBucket(c: Context): R2ListBucket | null {
+  const bucket = getAttachmentBucket(c)
+  if (bucket && typeof (bucket as { list?: unknown }).list === 'function')
+    return bucket as R2ListBucket
+  return null
+}
+
+/** Shared folder prefix for delta objects; null when the key is not under `/delta/`. */
+function manifestDeltaListPrefix(s3Path: string): string | null {
+  const marker = '/delta/'
+  const idx = s3Path.indexOf(marker)
+  if (idx < 0)
+    return null
+  return s3Path.slice(0, idx + marker.length)
+}
+
+function diagnosticsFromListedR2Object(
+  c: Context,
+  fileId: string,
+  listed: ListedR2Size,
+): StorageSizeDiagnostics {
+  const candidateKeys = getManifestStorageCandidateKeys(fileId)
+  const size = Number.isFinite(listed.size) && listed.size > 0 ? listed.size : 0
+  const lastModified = listed.uploaded instanceof Date && Number.isFinite(listed.uploaded.getTime())
+    ? listed.uploaded.toISOString()
+    : undefined
+  return {
+    bucket: getEnv(c, 'S3_BUCKET') || 'ATTACHMENT_BUCKET',
+    candidateKeys,
+    candidates: [{
+      fileId,
+      finalSize: size,
+      head: { lastModified, rawSize: listed.size, size, success: true },
+      usedFallback: false,
+    }],
+    endpoint: 'r2://ATTACHMENT_BUCKET',
+    fileId,
+    lastModified: lastModified ?? null,
+    selectedCandidateKey: fileId,
+    size,
+  }
+}
+
+/**
+ * Fill sizes for exact keys by listing each shared `/delta/` prefix in pages of 1,000.
+ * Hits with size > 0 skip HEAD. Misses, size 0, truncated leftovers, and list errors
+ * stay on the existing HEAD path, which still tries getManifestStorageCandidateKeys.
+ */
+async function prefetchR2SizesByPrefix(
+  c: Context,
+  bucket: R2ListBucket,
+  s3Paths: string[],
+  limitIo: IoLimiter,
+): Promise<Map<string, ListedR2Size>> {
+  const found = new Map<string, ListedR2Size>()
+  const groups = new Map<string, string[]>()
+  for (const s3Path of s3Paths) {
+    const prefix = manifestDeltaListPrefix(s3Path)
+    if (!prefix)
+      continue
+    const group = groups.get(prefix)
+    if (group)
+      group.push(s3Path)
+    else
+      groups.set(prefix, [s3Path])
+  }
+
+  const listGroups = [...groups.entries()].filter(([, paths]) => paths.length >= R2_SIZE_LIST_MIN_KEYS)
+  if (listGroups.length === 0)
+    return found
+
+  await Promise.all(listGroups.map(([prefix, paths]) => limitIo(async () => {
+    const wanted = new Set(paths)
+    let cursor: string | undefined
+    let pages = 0
+    try {
+      while (pages < R2_SIZE_LIST_PAGE_BUDGET && foundCountFor(wanted, found) < wanted.size) {
+        const listed = await bucket.list({
+          prefix,
+          limit: R2_SIZE_LIST_PAGE_SIZE,
+          cursor,
+        })
+        pages += 1
+        for (const object of listed.objects ?? []) {
+          if (!wanted.has(object.key))
+            continue
+          const size = Number.isFinite(object.size) && object.size > 0 ? object.size : 0
+          if (size <= 0)
+            continue
+          found.set(object.key, {
+            size,
+            uploaded: object.uploaded instanceof Date ? object.uploaded : undefined,
+          })
+        }
+        if (!listed.truncated)
+          break
+        cursor = listed.cursor
+        if (!cursor)
+          break
+      }
+    }
+    catch (error) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'on_manifest_create R2 list failed, falling back to HEAD',
+        prefix,
+        pages,
+        error: serializeR2BindingError(error),
+      })
+    }
+  })))
+
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'on_manifest_create listed R2 sizes by prefix',
+    prefixes: listGroups.length,
+    listedHits: found.size,
+    uniquePaths: s3Paths.length,
+  })
+  return found
+}
+
+function foundCountFor(wanted: Set<string>, found: Map<string, ListedR2Size>): number {
+  let count = 0
+  for (const key of wanted) {
+    if (found.has(key))
+      count += 1
+  }
+  return count
 }
 
 function serializeR2BindingError(error: unknown) {
@@ -349,8 +491,8 @@ function normalizeDeltaFileId(rawId: unknown): number | string | null {
 
 /**
  * Batch-updates unsized `delta_files` rows on one DB connection:
- * 1 batched `SELECT ... WHERE id = ANY($1::bigint[])`, bounded concurrent R2
- * `ATTACHMENT_BUCKET.head()` (or S3 fallback) lookups, and 1 batched
+ * 1 batched `SELECT ... WHERE id = ANY($1::bigint[])`, R2 prefix `list()` when a
+ * group has many unsized keys (HEAD fallback otherwise), and 1 batched
  * `UPDATE ... FROM unnest(...)`. Preserves per-item ack/retry/error semantics.
  */
 export async function updateDeltaFileSizesBatch(
@@ -453,8 +595,22 @@ export async function updateDeltaFileSizesBatch(
     // Cap only active storage I/O calls at lookupConcurrency so retry backoff sleeps
     // happen outside the semaphore instead of holding slots across failing chunks.
     const ioLimiter = createIoLimiter(lookupConcurrency)
+    const listBucket = getAttachmentListBucket(c)
+    const listedSizes = listBucket
+      ? await prefetchR2SizesByPrefix(c, listBucket, uniqueS3Paths, ioLimiter)
+      : new Map<string, ListedR2Size>()
     const lookupResults = await Promise.all(
-      uniqueS3Paths.map(s3Path => getManifestSizeWithRetry(c, s3Path, retryDelayMs, ioLimiter)),
+      uniqueS3Paths.map((s3Path) => {
+        const listed = listedSizes.get(s3Path)
+        if (listed && listed.size > 0) {
+          return Promise.resolve({
+            attempts: 1,
+            diagnostics: diagnosticsFromListedR2Object(c, s3Path, listed),
+            spentSubrequests: 0,
+          } satisfies ManifestSizeLookupRetryResult)
+        }
+        return getManifestSizeWithRetry(c, s3Path, retryDelayMs, ioLimiter)
+      }),
     )
     const lookupByPath = new Map<string, ManifestSizeLookupRetryResult>(
       uniqueS3Paths.map((s3Path, idx) => [s3Path, lookupResults[idx]!]),
@@ -589,6 +745,9 @@ export const onManifestCreateTestUtils = {
   getManifestSizeWithRetry,
   getR2BucketSizeDiagnostics,
   isRetryablePostgrestResult,
+  manifestDeltaListPrefix,
+  r2SizeListMinKeys: R2_SIZE_LIST_MIN_KEYS,
+  r2SizeListPageBudget: R2_SIZE_LIST_PAGE_BUDGET,
   r2SizeLookupConcurrency: R2_SIZE_LOOKUP_CONCURRENCY,
   runManifestUpdateWithRetry,
   sizeRetryAttempts: SIZE_RETRY_ATTEMPTS,
