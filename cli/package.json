@@ -178,7 +178,7 @@
     "test:project-type-detection": "bun test/test-project-type-detection.mjs",
     "test:payload-split": "bun test/test-payload-split.mjs && bun test/test-build-env.mjs",
     "test:macos-signing": "bun test/test-macos-signing.mjs",
-    "test:ios-resign-helper": "bun test test/test-ios-resign-helper.test.ts",
+    "test:ios-resign-helper": "bun test test/test-ios-resign-helper.test.ts test/test-ios-ipa-download.test.ts",
     "test:helper-dce": "bash scripts/check-helper-dce.sh",
     "test:apple-api-import-helpers": "bun test/test-apple-api-import-helpers.mjs",
     "test:apple-api-verify-key": "bun test/test-apple-api-verify-key.mjs",
