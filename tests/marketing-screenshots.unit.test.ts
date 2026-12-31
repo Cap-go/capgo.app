@@ -89,11 +89,16 @@ describe('publishImage', () => {
   })
 
   it('keeps the file when the rendering is only noisy', async () => {
-    expect(await publishOver(await webp(screen()).toBuffer(), await webp(withNoise(screen(), 6)).toBuffer())).toBeNull()
+    expect(await publishOver(await webp(screen()).toBuffer(), await webp(withNoise(screen(), 3)).toBuffer())).toBeNull()
   })
 
   it('replaces the file when one digit changes', async () => {
     expect(await publishOver(await webp(screen()).toBuffer(), await webp(screen(OTHER_DIGIT)).toBuffer())).not.toBeNull()
+  })
+
+  it('replaces the file when a faint 1px divider appears', async () => {
+    const next = screen([[420, 290, 180, 1, [51, 65, 85]]])
+    expect(await publishOver(await webp(screen()).toBuffer(), await webp(next).toBuffer())).not.toBeNull()
   })
 
   it('replaces the file when a surface gets a slightly different colour', async () => {
@@ -129,6 +134,10 @@ describe('videos', () => {
     expect(visibleVideoChange(take([first, 6], [second, 8]), take([first, 6], [other, 8]), 4)).toContain('different picture')
     expect(visibleVideoChange(take([first, 10]), take([first, 6], [second, 4]), 4)).toContain('different picture')
     expect(visibleVideoChange(take([first, 6], [second, 4]), take([first, 10]), 4)).toContain('different picture')
+  })
+
+  it('sees one changed digit', () => {
+    expect(visibleVideoChange(take([first, 10]), take([screen(OTHER_DIGIT), 10]), 4)).toContain('different picture')
   })
 
   it('sees a much longer recording', () => {

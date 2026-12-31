@@ -16,9 +16,11 @@ const TILE = 16
 
 // Judged per small tile, never over the whole image: one changed digit is a tiny share of a
 // 2160px capture but fills its own tile, while compression noise is spread thin everywhere.
-export const IMAGE_TOLERANCE: Tolerance = { pixel: 0.1, tilePixels: 8, tileShift: 4 }
+// Measured on real captures: 0.06 ignores a WebP quality of 90 instead of 80 and random noise of
+// 3 levels per pixel, and still sees a new 1px divider. 0.1 misses the divider, 0.05 sees the noise.
+export const IMAGE_TOLERANCE: Tolerance = { pixel: 0.06, tilePixels: 8, tileShift: 4 }
 // Video frames went through a much lossier codec twice (screencast, then H.264).
-export const VIDEO_TOLERANCE: Tolerance = { pixel: 0.2, tilePixels: 16, tileShift: 8 }
+export const VIDEO_TOLERANCE: Tolerance = { pixel: 0.1, tilePixels: 16, tileShift: 6 }
 
 /** Why `next` is a visible change from `previous`, or null when only noise differs. */
 export function visibleChange(previous: Pixels, next: Pixels, tolerance: Tolerance = IMAGE_TOLERANCE): string | null {
