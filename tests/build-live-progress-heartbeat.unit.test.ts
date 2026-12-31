@@ -18,7 +18,10 @@ vi.mock('~/services/tracking', () => ({ sendEvent: vi.fn() }))
 const sockets: Stream[] = []
 
 class Stream extends EventTarget {
+  static CONNECTING = 0
   static OPEN = 1
+  static CLOSING = 2
+  static CLOSED = 3
   readyState = 0
   sent: unknown[] = []
 
@@ -74,6 +77,7 @@ describe('BuildLiveProgress stream', () => {
     if (container.hasChildNodes())
       app.unmount()
     sockets.length = 0
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
     vi.unstubAllGlobals()
     vi.useRealTimers()
     vi.restoreAllMocks()
@@ -214,6 +218,86 @@ describe('BuildLiveProgress stream', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(invoke).toHaveBeenCalledTimes(6)
     expect(read).toHaveBeenCalledTimes(21)
+    app.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('still sends 49 keepalives over 20 stable minutes when no recovery event fires', async () => {
+    await mount()
+    const ws = sockets[0]
+    ws.open()
+    ws.receive({ type: 'status', id: 1, status: 'running' })
+    await vi.advanceTimersByTimeAsync(1_200_000)
+    expect(ws.sent).toHaveLength(49)
+    app.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('probes the open socket on foreground and network recovery without changing the 25s cadence', async () => {
+    await mount()
+    const ws = sockets[0]
+    ws.open()
+    ws.receive({ type: 'status', id: 7, status: 'running' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(ws.sent).toEqual([replay])
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(ws.sent).toEqual([replay])
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(ws.sent).toEqual([replay, { type: 'heartbeat', lastId: 7 }])
+
+    window.dispatchEvent(new Event('online'))
+    expect(ws.sent).toHaveLength(3)
+    const restored = new Event('pageshow') as PageTransitionEvent
+    Object.defineProperty(restored, 'persisted', { value: true })
+    window.dispatchEvent(restored)
+    expect(ws.sent).toHaveLength(4)
+
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(ws.sent).toHaveLength(5)
+    expect(ws.sent[4]).toEqual({ type: 'heartbeat', lastId: 7 })
+    app.unmount()
+    window.dispatchEvent(new Event('online'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(ws.sent).toHaveLength(5)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('reconnects at once when recovery finds a silent drop that never fired close', async () => {
+    await mount()
+    const first = sockets[0]
+    first.open()
+    first.receive({ type: 'status', id: 2, status: 'running' })
+    first.readyState = 3
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(sockets).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    const second = sockets[1]
+    second.open()
+    expect(second.sent).toEqual([replay])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(second.sent).toEqual([replay, { type: 'heartbeat', lastId: 2 }])
+    app.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('reconnects when a recovery probe send throws on a half-open socket', async () => {
+    await mount()
+    const first = sockets[0]
+    first.open()
+    first.send = () => {
+      throw new Error('socket closed')
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(first.readyState).toBe(3)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(sockets).toHaveLength(2)
+    sockets[1].open()
+    expect(sockets[1].sent).toEqual([replay])
     app.unmount()
     expect(vi.getTimerCount()).toBe(0)
   })

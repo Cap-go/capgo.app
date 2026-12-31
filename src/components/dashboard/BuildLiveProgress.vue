@@ -70,6 +70,9 @@ let heartbeatTimer: ReturnType<typeof setInterval> | undefined
 let keepaliveMs = KEEPALIVE_MS
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 let stopDemo: (() => void) | undefined
+let sendKeepalive: (() => void) | undefined
+let streamJobId: string | undefined
+let streamSynced = false
 // The user saw this build while it was still running: only those builds feed the cancel-rate alert.
 let seenRunning = false
 
@@ -194,9 +197,61 @@ async function loadSavedOutput(jobId: string) {
 function closeSocket() {
   clearInterval(heartbeatTimer)
   clearTimeout(reconnectTimer)
+  sendKeepalive = undefined
+  streamSynced = false
   const ws = socket
   socket = null
   ws?.close()
+}
+
+// A silent drop only surfaces on the next send. Foreground and network recovery
+// already fire in the browser, so probe then instead of waiting out the 25s gap.
+function probeLiveStream() {
+  if (stopped || outcome.value || props.demo)
+    return
+  const ws = socket
+  const jobId = streamJobId
+  if (!ws || !jobId)
+    return
+  if (ws.readyState === WebSocket.OPEN) {
+    sendKeepalive?.()
+    return
+  }
+  if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.CLOSING)
+    return
+  if (streamSynced)
+    keepaliveMs = HEARTBEAT_MS
+  sendKeepalive = undefined
+  streamSynced = false
+  clearInterval(heartbeatTimer)
+  socket = null
+  scheduleReconnect(jobId)
+}
+
+function onVisible() {
+  if (document.visibilityState === 'visible')
+    probeLiveStream()
+}
+
+function onPageShow(event: PageTransitionEvent) {
+  if (event.persisted)
+    probeLiveStream()
+}
+
+function listenForStreamRecovery() {
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('online', probeLiveStream)
+    window.addEventListener('pageshow', onPageShow)
+  }
+  document.addEventListener('visibilitychange', onVisible)
+}
+
+function stopStreamRecovery() {
+  if (typeof window.removeEventListener === 'function') {
+    window.removeEventListener('online', probeLiveStream)
+    window.removeEventListener('pageshow', onPageShow)
+  }
+  document.removeEventListener('visibilitychange', onVisible)
 }
 
 // Token fetch failures and dropped sockets share one bounded backoff, then the page stays status-only.
@@ -238,14 +293,23 @@ async function connectStream(jobId: string) {
   const baseUrl = data.logs_url.endsWith('/') ? data.logs_url.slice(0, -1) : data.logs_url
   const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/stream?token=${encodeURIComponent(data.logs_token)}`)
   socket = ws
+  streamJobId = jobId
   let synced = false
   const heartbeat = () => {
     if (ws.readyState !== WebSocket.OPEN)
       return
     // The first heartbeat asks for the full replay (steps, status, backlog); ids dedupe it.
-    ws.send(JSON.stringify({ type: 'heartbeat', lastId: synced ? live.value.lastId : 0 }))
+    try {
+      ws.send(JSON.stringify({ type: 'heartbeat', lastId: synced ? live.value.lastId : 0 }))
+    }
+    catch {
+      ws.close()
+      return
+    }
     synced = true
+    streamSynced = true
   }
+  sendKeepalive = heartbeat
   ws.addEventListener('open', () => {
     heartbeat()
     heartbeatTimer = setInterval(heartbeat, keepaliveMs)
@@ -270,6 +334,8 @@ async function connectStream(jobId: string) {
     // A proxy may have a shorter idle cutoff. Reuse the old cadence after a dropped stream.
     if (synced)
       keepaliveMs = HEARTBEAT_MS
+    sendKeepalive = undefined
+    streamSynced = false
     clearInterval(heartbeatTimer)
     socket = null
     scheduleReconnect(jobId)
@@ -307,6 +373,7 @@ function track(event: string, tags: Record<string, string> = {}) {
 
 function stop() {
   stopped = true
+  stopStreamRecovery()
   clearInterval(pollTimer)
   clearInterval(clockTimer)
   stopDemo?.()
@@ -346,6 +413,7 @@ onMounted(async () => {
   clockTimer = setInterval(() => {
     now.value = Date.now()
   }, 1000)
+  listenForStreamRecovery()
   if (import.meta.env.DEV && props.demo) {
     const { playBuildDemo } = await import('~/services/buildLiveDemo')
     const createdAt = new Date().toISOString()
