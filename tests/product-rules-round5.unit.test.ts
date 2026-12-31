@@ -722,6 +722,65 @@ describe('TableLog URL sort hydration & fastBackward guard', () => {
 })
 
 describe('AccessTable sorting & error handling', () => {
+  it('restores a filtered page, sorts all bindings and clamps after a refresh', async () => {
+    const { default: AccessTable } = await import('../src/components/tables/AccessTable.vue')
+    const { default: DataTable } = await import('../src/components/DataTable.vue')
+    const appId = ref('first')
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+      id: index,
+      principal_name: `Member ${String(index).padStart(3, '0')}`,
+      role_name: 'app_admin',
+      granted_at: '2026-12-06T00:00:00Z',
+    }))
+    mocks.checkPermissions.mockResolvedValue(false)
+    mocks.from.mockImplementation(() => {
+      const query = {
+        select: () => query,
+        in: () => query,
+        eq: () => query,
+        single: async () => ({ data: { id: appId.value, app_id: appId.value, owner_org: 'org' } }),
+        order: async () => ({ data: [] }),
+      }
+      return query
+    })
+    mocks.rpc.mockImplementation(async () => ({ data: [{ principal_name: 'Other', role_name: 'app_reader' }, ...rows] }))
+    mocks.invokeCapgoApi.mockResolvedValue({ data: [] })
+    window.history.replaceState({}, '', '/?search=Member&page=3&sort_principal_name=desc')
+    const wrapper = defineComponent(() => () => h(AccessTable, { appId: appId.value }))
+    vi.useFakeTimers()
+    try {
+      const { host } = mountWithI18n(wrapper, {}, { DataTable })
+      const range = () => host.querySelector('nav > span')?.textContent?.replaceAll(/\s/g, '')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(range()).toContain('101–101of101')
+      expect(host.querySelector('tbody')?.textContent).toContain('Member 000')
+      rows.pop()
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${messages.reload}"]`)!.click()
+      await flushPromises()
+      expect(range()).toContain('51–100of100')
+      expect(host.querySelectorAll('tbody tr')).toHaveLength(50)
+
+      appId.value = 'second'
+      await flushPromises()
+      expect(range()).toContain('1–50of100')
+      host.querySelectorAll<HTMLButtonElement>('nav button')[2].click()
+      await nextTick()
+      expect(range()).toContain('51–100of100')
+      const input = host.querySelector('input')!
+      input.value = 'Member 099'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(range()).toContain('1–1of1')
+      expect(host.querySelector('tbody')?.textContent).toContain('Member 099')
+      expect(mocks.rpc).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps editor lookups behind permission checks and drops stale access rows', async () => {
     const { default: AccessTable } = await import('../src/components/tables/AccessTable.vue')
     const appId = ref('first')

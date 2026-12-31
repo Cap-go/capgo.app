@@ -74,7 +74,7 @@ const { t } = useI18n()
 const dialogStore = useDialogV2Store()
 const capgo = useConsole()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
-const total = ref(0)
+const pageSize = 50
 const search = ref('')
 const columns: Ref<TableColumn[]> = ref<TableColumn[]>([])
 const elements = ref<Element[]>([])
@@ -297,13 +297,10 @@ async function fetchData(isCurrent: () => boolean = () => true) {
     if (channelBindingsError)
       throw channelBindingsError
 
-    const nextElements = [
+    elements.value = [
       ...normalizeAppBindings((data as any[]) || []),
       ...normalizeChannelBindings((channelBindings as any[]) || []),
     ]
-
-    elements.value = nextElements
-    total.value = nextElements.length
   }
   catch (error: unknown) {
     if (!isCurrent())
@@ -561,7 +558,7 @@ async function refreshData(resetState = false) {
     channels.value = []
     principalOptions.value = []
     elements.value = []
-    total.value = 0
+    currentPage.value = 1
   }
   isLoading.value = true
   try {
@@ -660,6 +657,25 @@ const filteredElements = computed(() => {
   const keyed = result.map(row => ({ row, value: readSortValue(row) }))
   keyed.sort((a, b) => compare(a.value, b.value))
   return keyed.map(item => item.row)
+})
+
+// DataTable restores search before page on mount and repeats the search after debounce.
+function updateSearch(query: string) {
+  if (query !== search.value) {
+    search.value = query
+    currentPage.value = 1
+  }
+}
+
+// Wait for the bindings before clamping a page restored from the URL.
+watch(elements, () => {
+  const lastPage = Math.ceil(filteredElements.value.length / pageSize)
+  currentPage.value = Math.max(1, Math.min(currentPage.value, lastPage))
+})
+
+const paginatedElements = computed(() => {
+  const start = (currentPage.value - 1) * pageSize
+  return filteredElements.value.slice(start, start + pageSize)
 })
 
 // Define columns
@@ -762,14 +778,16 @@ watch(
     <DataTable
       v-model:columns="columns"
       v-model:current-page="currentPage"
-      v-model:search="search"
+      :search="search"
       :total="filteredElements.length"
+      :offset="pageSize"
       :show-add="canUpdateUserRoles"
       add-button-test-id="assign-access-role"
-      :element-list="filteredElements"
+      :element-list="paginatedElements"
       :is-loading="isLoading"
       :search-placeholder="t('search-role-bindings')"
       :auto-reload="false"
+      @update:search="updateSearch"
       @add="openAssignAccessModal()"
       @reload="reload()"
       @reset="refreshData()"
