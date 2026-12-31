@@ -24,7 +24,6 @@
       "vitest",
       "vite/client",
       "vite-plugin-vue-layouts/client",
-      "unplugin-vue-macros/macros-global",
       "vue-router/auto"
     ],
     "allowImportingTsExtensions": true,
@@ -37,11 +36,6 @@
     "forceConsistentCasingInFileNames": true,
     "isolatedModules": true,
     "skipLibCheck": true
-  },
-  "vueCompilerOptions": {
-    "plugins": [
-      "unplugin-vue-macros/volar"
-    ]
   },
   "exclude": [
     "dist",

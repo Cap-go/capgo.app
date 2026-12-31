@@ -1146,6 +1146,7 @@ export type Database = {
           created_at: string
           id: string
           ios_dependency_manager: string | null
+          is_trial: boolean
           last_error: string | null
           owner_org: string
           platform: string
@@ -1173,6 +1174,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org: string
           platform: string
@@ -1199,6 +1201,7 @@ export type Database = {
           created_at?: string
           id?: string
           ios_dependency_manager?: string | null
+          is_trial?: boolean
           last_error?: string | null
           owner_org?: string
           platform?: string
@@ -1231,6 +1234,40 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      build_trial_attempts: {
+        Row: {
+          app_id: string
+          attempts: number
+          created_at: string
+          owner_org: string
+          platform: string
+          succeeded: boolean
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          attempts?: number
+          created_at?: string
+          owner_org: string
+          platform: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          app_id?: string
+          attempts?: number
+          created_at?: string
+          owner_org?: string
+          platform?: string
+          succeeded?: boolean
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       cancel_attempts: {
         Row: {
@@ -3387,6 +3424,7 @@ export type Database = {
       org_stats_refresh_state: {
         Row: {
           manual_refresh_requested_at: string | null
+          manual_refresh_scheduled_until: string | null
           org_id: string
           plan_calculated_at: string | null
           stats_refresh_requested_at: string | null
@@ -3395,6 +3433,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           manual_refresh_requested_at?: string | null
+          manual_refresh_scheduled_until?: string | null
           org_id: string
           plan_calculated_at?: string | null
           stats_refresh_requested_at?: string | null
@@ -3402,6 +3441,7 @@ export type Database = {
         }
         Update: {
           manual_refresh_requested_at?: string | null
+          manual_refresh_scheduled_until?: string | null
           org_id?: string
           plan_calculated_at?: string | null
           stats_refresh_requested_at?: string | null
@@ -4227,6 +4267,7 @@ export type Database = {
           requested_by: string | null
           started_at: string | null
           status: string
+          trial_build_request_id: string | null
           updated_at: string
           url: string | null
         }
@@ -4245,6 +4286,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }
@@ -4262,6 +4304,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }
@@ -5849,6 +5892,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number[]
       }
+      channel_forced_devices_manageable_scopes: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       channel_forced_devices_readable_channel_ids: {
         Args: Record<PropertyKey, never>
         Returns: number[]
@@ -6169,6 +6216,10 @@ export type Database = {
         Returns: string
       }
       delta_files_compact: { Args: { p_batch_size?: number }; Returns: number }
+      delta_files_compact_on_insert_enabled: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       delta_gc_begin_delete: {
         Args: { p_app_id: string; p_lease_ms?: number; p_paths: string[] }
         Returns: string[]
@@ -6474,6 +6525,18 @@ export type Database = {
         Args: { apikey: string; appid: string; name_version: string }
         Returns: number
       }
+      get_build_time_daily_seconds: {
+        Args: {
+          p_app_id?: string
+          p_end: string
+          p_org_id?: string
+          p_start: string
+        }
+        Returns: {
+          billable_seconds: number
+          day_index: number
+        }[]
+      }
       get_bundle_channel_removals: {
         Args: {
           p_app_id: string
@@ -6727,6 +6790,7 @@ export type Database = {
         Args: { p_org_id: string }
         Returns: {
           stats_refresh_requested_at: string
+          stats_refresh_scheduled_until: string
           stats_updated_at: string
         }[]
       }
@@ -8077,6 +8141,7 @@ export type Database = {
           queued_app_ids: string[]
           queued_count: number
           requested_at: string
+          scheduled_until: string
           skipped_count: number
         }[]
       }

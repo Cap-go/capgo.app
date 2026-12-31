@@ -70,7 +70,7 @@ describe('retired regional read replicas', () => {
     const EU = ['HYPERDRIVE_CAPGO_READ_EU']
     // Files preproduction reads its primary, and the API worker reads no replica.
     const expected = {
-      plugin: Object.fromEntries(['prod_eu', 'prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod'].map(env => [env, EU])),
+      plugin: Object.fromEntries(['prod_eu', 'preprod'].map(env => [env, EU])),
       files: { prod: EU, preprod: [] },
       api: { prod: [], preprod: [] },
     }

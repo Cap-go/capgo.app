@@ -110,8 +110,23 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24.x
+      - name: Checkout repository (PR fingerprint)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@v6 # v6
+        with:
+          # pull_request path filtering uses the GitHub API; fingerprinting only needs
+          # HEAD, HEAD^1, the fingerprint script, and the versioned manifests.
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            /package.json
+            /server.json
+            /cli/package.json
+            /packages/capacitor-notifications/package.json
+            /scripts/release-test-fingerprint.ts
+          sparse-checkout-cone-mode: false
       - name: Checkout repository
-        if: (github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == '') || (inputs.run_capgo == true && inputs.capgo_base_sha != '')
+        if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == '') || (inputs.run_capgo == true && inputs.capgo_base_sha != ''))
         uses: actions/checkout@v6 # v6
         with:
           # Keep a stable merge base for paths-filter on long-lived branches and release-base diffs.
@@ -204,6 +219,7 @@ jobs:
               - 'backend/functions/**'
               - 'cloudflare_workers/api/**'
               - 'cloudflare_workers/console/**'
+              - 'cloudflare_workers/gotrue/**'
               - 'cloudflare_workers/.env.local'
             db:
               - '.reylo.yaml'
@@ -247,6 +263,7 @@ jobs:
               - 'scripts/**'
               - 'skills/**'
               - 'vendor/capgo-skills/**'
+              - 'cli/src/ai/sse.ts'
               - 'cli/src/mcp/skill-catalog.ts'
               - 'cli/src/mcp/skills.generated.json'
               - 'src/utils/appOnboardingProgress.ts'
@@ -448,28 +465,15 @@ jobs:
         uses: actions/checkout@v6 # v6
         with:
           fetch-depth: 2
-      - parallel:
-          - name: Setup Node.js
-            uses: actions/setup-node@v6
-            with:
-              node-version: 24.x
-          - name: Set up Docker Buildx
-            uses: docker/setup-buildx-action@v3
-      - parallel:
-          # Wraps stock supabase/gotrue with supabase-ca.crt.
-          - name: Build GoTrue image
-            uses: docker/build-push-action@v6
-            with:
-              context: cloudflare_workers/gotrue
-              load: true
-              tags: capgo-auth:local
-              cache-from: type=gha,scope=capgo-auth
-              cache-to: type=gha,mode=max,scope=capgo-auth
-          - name: Setup bun and install dependencies
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Setup bun and install dependencies
+        run: |
+          bash scripts/setup-bun.sh
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install
       - id: playwright_version
         name: Resolve Playwright version
         run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
@@ -923,28 +927,16 @@ jobs:
           - name: Fetch published CLI tags
             if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
             run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-          - name: Set up Docker Buildx
-            uses: docker/setup-buildx-action@v3
-      - parallel:
-          # Wraps stock supabase/gotrue with supabase-ca.crt.
-          - name: Build GoTrue image
-            uses: docker/build-push-action@v6
-            with:
-              context: cloudflare_workers/gotrue
-              load: true
-              tags: capgo-auth:local
-              cache-from: type=gha,scope=capgo-auth
-              cache-to: type=gha,mode=max,scope=capgo-auth
-          - name: Setup bun and install dependencies
-            env:
-              BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
-              if [ "$BUILD_CLI" = "true" ]; then
-                bun run cli:build
-              fi
+      - name: Setup bun and install dependencies
+        env:
+          BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
+        run: |
+          bash scripts/setup-bun.sh
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install
+          if [ "$BUILD_CLI" = "true" ]; then
+            bun run cli:build
+          fi
       - name: Verify published CLI tag exists
         if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
         run: |
@@ -1346,6 +1338,8 @@ jobs:
     name: CLI POSIX paths (Unix)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      macos_verified: ${{ steps.macos.outputs.verified }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6 # v6
@@ -1379,10 +1373,16 @@ jobs:
           javac ./cli/test/VerifyZip.java
           java -cp ./cli/test VerifyZip build-linux.zip
           java -cp ./cli/test VerifyZip build-windows-2025.zip
+      - name: Check whether macOS already verified these ZIP files
+        id: macos
+        run: node cli/test/macos-zip-check.mjs build-linux.zip build-windows-2025.zip | tee -a "$GITHUB_OUTPUT"
 
+  # Waits for one of the few macOS runners, often for hours, so it only runs for ZIP
+  # files or a Swift test that did not pass here before (cli/test/macos-zip-check.mjs).
+  # A manual run always includes it.
   cli_check_posix_paths_macos:
-    needs: [changes, cli_tests, cli_check_posix_paths_windows]
-    if: needs.changes.outputs.run_cli == 'true'
+    needs: [changes, cli_tests, cli_check_posix_paths_windows, cli_check_posix_paths_unix]
+    if: needs.changes.outputs.run_cli == 'true' && (needs.cli_check_posix_paths_unix.outputs.macos_verified != 'true' || github.event_name == 'workflow_dispatch')
     name: CLI POSIX paths (macOS)
     runs-on: macos-latest
     timeout-minutes: 5
@@ -1412,6 +1412,10 @@ jobs:
         working-directory: ./cli/test/test_zip_swift
       - name: Run the swift test
         run: ./cli/test/test_zip_swift/.build/release/MyCLI --zip-files build-linux.zip build-windows-2025.zip
+      - name: Show how to skip this job for the same files next time
+        run: |
+          fingerprint=$(node cli/test/macos-zip-check.mjs build-linux.zip build-windows-2025.zip 2>&1 >/dev/null)
+          echo "::notice::Passed. To skip it for the same ZIP files, put this in cli/test/macos-zip-check.sha256. $fingerprint"
 
   # Standalone CLI integration + CRITICAL published CLI contract job for CLI-only PRs
   # (when run_backend=true, these steps run on test_cloudflare shard 1/2 to share its Supabase stack).
@@ -1444,23 +1448,12 @@ jobs:
               node-version: 24.x
           - name: Fetch published CLI tags
             run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-          - name: Set up Docker Buildx
-            uses: docker/setup-buildx-action@v3
-      - parallel:
-          - name: Build GoTrue image
-            uses: docker/build-push-action@v6
-            with:
-              context: cloudflare_workers/gotrue
-              load: true
-              tags: capgo-auth:local
-              cache-from: type=gha,scope=capgo-auth
-              cache-to: type=gha,mode=max,scope=capgo-auth
-          - name: Setup bun, install dependencies, and build CLI
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
-              bun run cli:build
+      - name: Setup bun, install dependencies, and build CLI
+        run: |
+          bash scripts/setup-bun.sh
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install
+          bun run cli:build
       - name: Verify published CLI tag exists
         run: |
           if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then

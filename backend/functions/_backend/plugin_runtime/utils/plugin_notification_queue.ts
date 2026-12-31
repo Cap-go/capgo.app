@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { EmailPreferenceKey, NotificationAudience } from './org_email_notifications.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
+import { isAnswerOnly } from './supabase_write_guard.ts'
 
 export const PLUGIN_NOTIFICATION_QUEUE_PREFIX = 'plugin:notif:v1:'
 export const PLUGIN_NOTIFICATION_THROTTLE_PREFIX = 'plugin:notif:throttle:v1:'
@@ -19,7 +20,7 @@ const PLUGIN_NOTIFICATION_MEMORY_TTL_MS = 10 * 60 * 1000
 const PLUGIN_NOTIFICATION_MEMORY_MAX_ENTRIES = 4096
 const queuedNotificationMemory = new Map<string, number>()
 
-function buildMemoryQueueKey(item: PluginNotificationQueueInput) {
+function buildMemoryQueueKey(item: Pick<PluginNotificationQueueInput, 'type' | 'orgId' | 'eventName' | 'uniqId'>) {
   return `${item.type}\0${item.orgId}\0${item.eventName}\0${item.uniqId}`
 }
 
@@ -79,7 +80,7 @@ export type PluginNotificationQueueItem = PluginOrgNotificationQueueItem | Plugi
 export type PluginNotificationQueueInput = PluginOrgNotificationQueueInput | PluginOrgMembersNotificationQueueInput
 
 function getStore(c: Context) {
-  return c.env.PLUGIN_NOTIFICATION_QUEUE ?? null
+  return c.env?.PLUGIN_NOTIFICATION_QUEUE ?? null
 }
 
 async function sha256Hex(value: string) {
@@ -90,7 +91,7 @@ async function sha256Hex(value: string) {
     .join('')
 }
 
-async function buildQueueKey(item: PluginNotificationQueueInput) {
+async function buildQueueKey(item: Pick<PluginNotificationQueueInput, 'type' | 'orgId' | 'eventName' | 'uniqId'>) {
   const uniqHash = await sha256Hex(item.uniqId)
   return `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}${item.type}:${encodeURIComponent(item.orgId)}:${encodeURIComponent(item.eventName)}:${uniqHash}`
 }
@@ -117,7 +118,52 @@ async function getQueueCache(c: Context, key: string) {
   }
 }
 
+export async function isPluginOrgMembersNotificationQueuedOrThrottled(
+  c: Context,
+  item: Pick<PluginOrgMembersNotificationQueueInput, 'orgId' | 'eventName' | 'uniqId'>,
+): Promise<boolean> {
+  const store = getStore(c)
+  if (!store)
+    return false
+
+  const keyInput = { type: 'org_members' as const, orgId: item.orgId, eventName: item.eventName, uniqId: item.uniqId }
+  const memoryKey = buildMemoryQueueKey(keyInput)
+  if (isQueuedInMemory(memoryKey))
+    return true
+
+  const key = await buildQueueKey(keyInput)
+  const queueCache = await getQueueCache(c, key)
+  if (queueCache.hit) {
+    rememberQueuedInMemory(memoryKey)
+    return true
+  }
+
+  try {
+    const throttled = await store.get(buildPluginNotificationThrottleKey(key))
+    if (throttled) {
+      await queueCache.markQueued()
+      rememberQueuedInMemory(memoryKey)
+      return true
+    }
+
+    const existing = await store.get(key)
+    if (existing) {
+      await queueCache.markQueued()
+      rememberQueuedInMemory(memoryKey)
+      return true
+    }
+
+    return false
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification KV dedup check failed', key, type: 'org_members', eventName: item.eventName, orgId: item.orgId, error: serializeError(error) })
+    return false
+  }
+}
+
 async function enqueuePluginNotification(c: Context, item: PluginNotificationQueueInput): Promise<boolean> {
+  if (isAnswerOnly(c))
+    return false
   const store = getStore(c)
   if (!store) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification KV queue missing', type: item.type, eventName: item.eventName, orgId: item.orgId })

@@ -28,7 +28,7 @@
 # Built and tested by .github/workflows/selfhost_images.yml (nothing is published).
 
 # Same Bun version as scripts/setup-bun.sh.
-FROM oven/bun:1.3.11-alpine
+FROM oven/bun:1.5.0-alpine
 
 LABEL org.opencontainers.image.source="https://github.com/Cap-go/capgo.app" \
       org.opencontainers.image.description="Capgo self-host setup: applies database migrations" \

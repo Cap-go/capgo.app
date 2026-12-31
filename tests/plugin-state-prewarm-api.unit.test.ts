@@ -16,6 +16,18 @@ const APP_ID = 'com.example.prewarm'
 // An inherited PLUGIN_REGION_TARGETS would replace the production region list.
 const inheritedTargets = process.env.PLUGIN_REGION_TARGETS
 
+const TEST_MULTI_REGIONS = [
+  { name: 'eu', envName: 'capgo_plugin-eu-prod', url: 'https://plugin.eu.capgo.app/ok' },
+  { name: 'me', envName: 'capgo_plugin-me-prod', url: 'https://plugin.me.capgo.app/ok' },
+  { name: 'hk', envName: 'capgo_plugin-hk-prod', url: 'https://plugin.hk.capgo.app/ok' },
+  { name: 'jp', envName: 'capgo_plugin-jp-prod', url: 'https://plugin.jp.capgo.app/ok' },
+  { name: 'as', envName: 'capgo_plugin-as-prod', url: 'https://plugin.as.capgo.app/ok' },
+  { name: 'na', envName: 'capgo_plugin-na-prod', url: 'https://plugin.na.capgo.app/ok' },
+  { name: 'af', envName: 'capgo_plugin-af-prod', url: 'https://plugin.af.capgo.app/ok' },
+  { name: 'oc', envName: 'capgo_plugin-oc-prod', url: 'https://plugin.oc.capgo.app/ok' },
+  { name: 'sa', envName: 'capgo_plugin-sa-prod', url: 'https://plugin.sa.capgo.app/ok' },
+]
+
 beforeEach(() => {
   delete process.env.PLUGIN_REGION_TARGETS
 })
@@ -59,9 +71,16 @@ describe('POST /app/:id/prewarm', () => {
     expect(checkPermission).not.toHaveBeenCalled()
   })
 
-  it('returns one line per region for the app', async () => {
+  it('returns ok with the default single EU region when PLUGIN_REGION_TARGETS is unset', async () => {
+    expect(PLUGIN_REGIONS).toEqual([
+      { name: 'eu', envName: 'capgo_plugin-eu-prod', url: 'https://plugin.eu.capgo.app/ok' },
+    ])
+  })
+
+  it('returns one line per configured region for the app', async () => {
     vi.mocked(checkPermission).mockResolvedValue(true)
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url.includes('plugin.sa.'))
@@ -78,7 +97,7 @@ describe('POST /app/:id/prewarm', () => {
     const response = await prewarm(context(), APP_ID)
     const body = await response.json() as { app_id: string, regions: Record<string, unknown>[] }
     expect(body.app_id).toBe(APP_ID)
-    expect(body.regions.map(region => region.region)).toEqual(PLUGIN_REGIONS.map(region => region.name))
+    expect(body.regions.map(region => region.region)).toEqual(TEST_MULTI_REGIONS.map(region => region.name))
     expect(body.regions.find(region => region.region === 'na')).toEqual({ region: 'na', status: 200, placement: 'remote-XXX', pinned: true, revision: '7', cached: 3, skipped: null, error: null })
     expect(body.regions.find(region => region.region === 'jp')).toMatchObject({ placement: 'remote-NRT', pinned: true })
     expect(body.regions.find(region => region.region === 'af')).toMatchObject({ skipped: 'disabled', cached: 0 })
@@ -96,6 +115,7 @@ describe('POST /app/:id/prewarm', () => {
     })
     vi.mocked(checkPermission).mockResolvedValue(true)
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
 
     const owner = '00000000-0000-4000-8000-000000000001'
@@ -144,12 +164,12 @@ describe('POST /app/:id/prewarm', () => {
     const response = await prewarm(context(bindings), APP_ID)
     const body = await response.json() as { app_id: string, regions: Record<string, unknown>[] }
     expect(body.app_id).toBe(APP_ID)
-    expect(body.regions).toHaveLength(PLUGIN_REGIONS.length)
+    expect(body.regions).toHaveLength(TEST_MULTI_REGIONS.length)
     expect(body.regions.every(region => region.status === 200 && region.cached === 3 && region.revision === '7' && region.error === null)).toBe(true)
-    // Assembled once in EU (3 pointers + 3 KV values), then pushed gzipped to all 9 regions.
+    // Assembled once in EU (3 pointers + 3 KV values), then pushed gzipped to all configured regions.
     expect(bindings.PLUGIN_STATE_POINTERS.get).toHaveBeenCalledTimes(3)
     expect(bindings.PLUGIN_STATE.get).toHaveBeenCalledTimes(3)
-    expect(receivedBodies).toHaveLength(PLUGIN_REGIONS.length)
+    expect(receivedBodies).toHaveLength(TEST_MULTI_REGIONS.length)
     for (const entry of receivedBodies) {
       expect(entry.encoding).toBe('gzip')
       expect(entry.decoded).toMatchObject({
@@ -282,6 +302,7 @@ describe('POST /app/:id/prewarm', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
 

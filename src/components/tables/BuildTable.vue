@@ -3,11 +3,11 @@ import type { Ref } from 'vue'
 import type { TableColumn } from '../comp_def'
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
-import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import BuilderIntroduction from '~/components/dashboard/BuilderIntroduction.vue'
+import { asyncBuildComponent } from '~/components/dashboard/asyncBuildComponent'
 import BuildLiveProgress from '~/components/dashboard/BuildLiveProgress.vue'
 import Spinner from '~/components/Spinner.vue'
 import IconDownload from '~/icons/download.svg?component'
@@ -110,7 +110,9 @@ function onBuilderStarted(onboarding: unknown) {
 }
 const showSetupFlow = computed(() => showSteps.value || (totalAllBuilds.value === 0 && (hasBuilderChecklist.value || builderAccessReady.value)))
 const isTableLoading = computed(() => isLoading.value || (elements.value.length === 0 && !buildCountsReady.value) || (totalAllBuilds.value === 0 && !builderAccessReady.value))
-const AppOnboardingFlow = defineAsyncComponent(() => import('~/components/dashboard/AppOnboardingFlow.vue'))
+const BuilderIntroduction = asyncBuildComponent(() => import('~/components/dashboard/BuilderIntroduction.vue'))
+const StepsBuild = asyncBuildComponent(() => import('~/components/dashboard/StepsBuild.vue'))
+const AppOnboardingFlow = asyncBuildComponent(() => import('~/components/dashboard/AppOnboardingFlow.vue'))
 const builderEntitlement = computed(() => {
   const org = organizationStore.getOrgByAppId(props.appId)
   return org?.paying ? 'plan' as const : (org?.trial_left ?? 0) > 0 ? 'trial' as const : null
@@ -943,7 +945,6 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
           :columns="columns"
           :element-list="elements"
           :is-loading="isTableLoading"
-          :search-function="(e: Element, s: string) => e.platform.toLowerCase().includes(s.toLowerCase()) || e.status.toLowerCase().includes(s.toLowerCase())"
           :search-placeholder="t('search-builds')"
           :show-add="!isMobile"
           :total="total"

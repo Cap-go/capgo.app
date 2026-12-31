@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import AlertsMenu from '../src/components/dashboard/AlertsMenu.vue'
+import { useDismissedAlertsStore } from '../src/stores/dismissedAlerts'
 
 const mocks = vi.hoisted(() => ({
   refreshDeployment: vi.fn(),
@@ -326,11 +327,21 @@ describe('AlertsMenu refresh behavior', () => {
     errorSpy.mockRestore()
   })
 
-  it('clears every app banner from the header button', async () => {
+  it('persists all app banner dismissals from one snapshot when clearing from the header', async () => {
     await mountAlertsMenu()
 
     container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!.click()
     await nextTick()
+
+    const store = useDismissedAlertsStore()
+    const key = 'capgo-dismissed-alerts-v3'
+    const app = 'com.example.app'
+    const deployed = '2026-12-10T10:00:00Z'
+    // Another tab cleared an older occurrence after this menu mounted.
+    localStorage.setItem(key, JSON.stringify({ 'user-1': { 'compat:com.example.app': '["old"]', 'deploy:other': deployed } }))
+    mocks.dismissCompatibility.mockImplementationOnce(() => store.dismissCompat(app, ['new']))
+    mocks.dismissDeployment.mockImplementationOnce(() => store.dismiss(store.deployKey(app), deployed))
+    mocks.dismissRelease.mockImplementationOnce(() => store.dismiss(store.releaseKey(app, '1', '1.0'), `1.0|1|${deployed}`))
 
     const clearAll = document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!
     expect(clearAll.textContent?.trim()).toBe('Clear all')
@@ -340,6 +351,12 @@ describe('AlertsMenu refresh behavior', () => {
     expect(mocks.dismissCompatibility).toHaveBeenCalledTimes(1)
     expect(mocks.dismissDeployment).toHaveBeenCalledTimes(1)
     expect(mocks.dismissRelease).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(localStorage.getItem(key)!)['user-1']).toEqual({
+      'compat:com.example.app': '["new","old"]',
+      'deploy:com.example.app': deployed,
+      'release:com.example.app:1:1.0': `1.0|1|${deployed}`,
+      'deploy:other': deployed,
+    })
   })
 
   async function mountOrgMenu() {
@@ -363,6 +380,35 @@ describe('AlertsMenu refresh behavior', () => {
     await Promise.resolve()
     await nextTick()
   }
+
+  it('persists every org alert on Clear all when the user already has a marker', async () => {
+    const key = 'capgo-dismissed-alerts-v3'
+    const existing = { 'deploy:com.example.other': '2026-12-01T10:00:00Z' }
+    localStorage.setItem(key, JSON.stringify({ 'user-1': existing }))
+    const alerts = [
+      { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['a@10000000'] },
+      { appId: 'com.example.beta', count: 1, latestAt: '2026-12-10T09:00:00Z', occurrenceIds: ['b@20000000'] },
+    ]
+    mocks.loadOrgProblemOccurrences.mockResolvedValue(alerts)
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    await mountAlertsMenu({ appId: '', organizationApps: alerts.map(alert => ({ app_id: alert.appId })) })
+
+    container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!.click()
+    await Promise.resolve()
+    await nextTick()
+    expect(document.body.querySelectorAll('[data-test="stub-compatibility-banner"]')).toHaveLength(2)
+
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    expect(JSON.parse(localStorage.getItem(key)!)['user-1']).toEqual({
+      ...existing,
+      'compat:com.example.alpha': '["a@10000000"]',
+      'compat:com.example.beta': '["b@20000000"]',
+    })
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
+  })
 
   it('clears org-wide alerts until a newer event arrives', async () => {
     const alert = { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['t@10000000', 't@11000000'] }

@@ -15,7 +15,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({})),
 }))
 
-const { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, checkPermissionInMemberOrgs, getDeniedChannelIdsForPermission } = await import('../backend/functions/_backend/utils/rbac.ts')
+const { callerHoldsAllRolePermissions, callerHoldsAllRolePermissionsBatch, checkPermission, checkPermissionPg, checkPermissionInMemberOrgs, getDeniedChannelIdsForPermission } = await import('../backend/functions/_backend/utils/rbac.ts')
 
 const USER_ID = '00000000-0000-0000-0000-000000000001'
 const ROLE_ID = '00000000-0000-4000-8000-000000000002'
@@ -33,7 +33,7 @@ function executedSql(): string {
 describe('permission checks preserve Hyperdrive query caching', () => {
   beforeEach(() => {
     executeMock.mockReset()
-    executeMock.mockResolvedValue({ rows: [{ allowed: true, missing_permission: false }] })
+    executeMock.mockResolvedValue({ rows: [{ allowed: true, idx: 0, missing_permission: false }] })
   })
 
   it.each([
@@ -44,6 +44,7 @@ describe('permission checks preserve Hyperdrive query caching', () => {
     ['checkPermissionInMemberOrgs', () => checkPermissionInMemberOrgs(context(jwtAuth), 'org.read_members', USER_ID)],
     ['getDeniedChannelIdsForPermission', () => getDeniedChannelIdsForPermission(context(apikeyAuth), 'channel.read_history', 'com.example.app')],
     ['callerHoldsAllRolePermissions', () => callerHoldsAllRolePermissions(mockPgExecutor(executeMock) as any, USER_ID, ROLE_ID, { orgId: USER_ID })],
+    ['callerHoldsAllRolePermissionsBatch', () => callerHoldsAllRolePermissionsBatch(mockPgExecutor(executeMock) as any, USER_ID, [{ roleId: ROLE_ID, scope: { orgId: USER_ID } }])],
   ])('%s', async (_label, run) => {
     await run()
     const query = executedSql()

@@ -14,9 +14,10 @@
 //     because build-setting inheritance / xcconfig is not resolved here.
 import type { PbxTarget } from '../../pbxproj-parser'
 import type { Finding, PrescanCheck, ScanContext } from '../types'
-import { findSignableTargets, readPbxproj } from '../../pbxproj-parser'
+import { findSignableTargets } from '../../pbxproj-parser'
 import { capacitorMajor } from '../capacitor-version'
 import { readBuildConfigs, readMinimumIosDeploymentTarget, readTargetConfigs } from '../ios-pbxsettings'
+import { readPbxprojForScan } from '../pbxproj-cache'
 import { willUploadToAppStore } from '../upload-intent'
 import { parseProvisioningMap } from './ios-profiles'
 
@@ -24,7 +25,7 @@ const APPLICATION_PRODUCT_TYPE = 'com.apple.product-type.application'
 
 /** pbxproj content for the project, or null when no Xcode project is found. */
 function pbxOf(ctx: ScanContext): string | null {
-  return readPbxproj(ctx.projectDir)
+  return readPbxprojForScan(ctx)
 }
 
 /** Application-product-type targets only (extensions/watch apps excluded). */

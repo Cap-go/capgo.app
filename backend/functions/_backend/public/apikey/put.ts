@@ -12,7 +12,7 @@ import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
-import { normalizePgUuid, requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
+import { normalizePgUuid, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { where } from '../../utils/reylo_clauses.ts'
 import { roleBindingsRef } from '../../utils/shared_queries/identity.generated.ts'
@@ -471,7 +471,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
           return appUuid && orgId ? [{ appUuid, orgId }] : []
         })
       : []
-    const targetAppIds = await withServicePg(c, async (pg) => {
+    const targetAppTargets = await withServicePg(c, async (pg) => {
       const bindingsRows = await roleBindingsRef.extend(
         where`${roleBindingsRef.$principal_type} = ${'apikey'}`,
         where`${roleBindingsRef.$principal_id} = ${existingApikey.rbac_id}`,
@@ -489,17 +489,33 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
       if (appUuids.length === 0)
         return []
       const apps = await listAppsByUuids.run(pg, { appUuids })
-      const appIdByUuidAndOrg = new Map(apps.map(app => [`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id]))
-      return [...new Set(appPairs
-        .map(pair => appIdByUuidAndOrg.get(`${pair.appUuid}|${pair.orgId}`))
-        .filter((appId): appId is string => !!appId))]
+      const appByUuidAndOrg = new Map(apps.flatMap((app) => {
+        const appUuid = normalizePgUuid(app.id)
+        const ownerOrg = normalizePgUuid(app.owner_org)
+        return appUuid && ownerOrg && app.app_id
+          ? [[`${appUuid}|${ownerOrg}`, { appId: app.app_id, orgId: ownerOrg }] as const]
+          : []
+      }))
+      const seenAppIds = new Set<string>()
+      const resolvedTargets: Array<{ appId: string, orgId: string }> = []
+      for (const pair of appPairs) {
+        const target = appByUuidAndOrg.get(`${pair.appUuid}|${pair.orgId}`)
+        if (!target || seenAppIds.has(target.appId))
+          continue
+        seenAppIds.add(target.appId)
+        resolvedTargets.push(target)
+      }
+      return resolvedTargets
     })
-    for (const appId of targetAppIds)
-      await requireOrgBillingActive(c, { appId })
     const targetOrgIds = [...new Set((hasBindingUpdates
       ? [...currentBindingOrgIds, ...bindings.map(binding => binding.org_id)]
       : currentBindingOrgIds).map(id => normalizePgUuid(id) ?? id.trim()).filter(Boolean))]
-    await requireOrgsBillingActive(c, targetOrgIds, auth.userId)
+    await requireOrgsBillingActive(
+      c,
+      targetOrgIds,
+      auth.userId,
+      targetAppTargets.length > 0 ? { appTargets: targetAppTargets } : undefined,
+    )
   }
   if (regenerate) {
     await assertApiKeyManagerCanRotateTarget(c, auth, existingApikey.rbac_id)

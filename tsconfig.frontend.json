@@ -1,5 +1,19 @@
 {
   "extends": "./tsconfig.json",
+  "contentMappers": [
+    {
+      "package": "@vue/content-mapper",
+      "extensions": [
+        ".vue"
+      ],
+      "include": [
+        "src/**/*"
+      ],
+      "options": {
+        "target": 3.5
+      }
+    }
+  ],
   "compilerOptions": {
     "types": [
       "@intlify/unplugin-vue-i18n/messages",
@@ -7,7 +21,6 @@
       "vitest",
       "vite/client",
       "vite-plugin-vue-layouts/client",
-      "unplugin-vue-macros/macros-global",
       "vue-router/auto",
       "node"
     ]

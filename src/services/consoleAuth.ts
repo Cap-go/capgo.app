@@ -67,6 +67,9 @@ export function resolveConsoleApiBase(configured: string | undefined) {
   return base.startsWith('/') ? new URL(base, location.origin).href.replace(/\/$/, '') : base
 }
 
+// Preserve a leading BOM so JSON.parse still rejects it, and reject malformed UTF-8.
+const jwtDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 export function decodeJwtPayload(jwt: string): Record<string, any> | null {
   const payload = jwt.split('.')[1]
   if (!payload)
@@ -74,7 +77,10 @@ export function decodeJwtPayload(jwt: string): Record<string, any> | null {
   try {
     const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
     const text = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))
-    return JSON.parse(decodeURIComponent(Array.from(text, char => `%${(char.codePointAt(0) ?? 0).toString(16).padStart(2, '0')}`).join('')))
+    const bytes = new Uint8Array(text.length)
+    for (let i = 0; i < text.length; i++)
+      bytes[i] = text.codePointAt(i) ?? 0
+    return JSON.parse(jwtDecoder.decode(bytes))
   }
   catch {
     return null
@@ -364,7 +370,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     return session
   }
 
-  async function verifyAccessToken(token: string, claims: Record<string, any>): Promise<Result<ClaimsPayload | null>> {
+  async function verifyAccessToken(token: string, claims: Record<string, any>, onVerify?: () => void): Promise<Result<ClaimsPayload | null>> {
     const payload: ClaimsPayload = { claims, header: decodeJwtHeader(token) ?? {}, signature: token.split('.')[2] ?? '' }
     if (verifiedToken === token)
       return { data: payload, error: null }
@@ -392,6 +398,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       }
     })
     verifying = pending
+    onVerify?.()
     return pending
   }
 
@@ -539,11 +546,16 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   return {
     getSession,
     getUser,
-    async getClaims() {
+    /**
+     * `onVerify` runs when this call sends the /user check of a stored token, so the caller
+     * can send reads next to it. Their answers must wait for the claims returned here.
+     */
+    async getClaims(options: { onVerify?: (session: Session) => void } = {}) {
       const { data, error } = await getSession()
       if (error)
         return { data: null, error }
-      const token = data.session?.access_token
+      const session = data.session
+      const token = session?.access_token
       if (!token)
         return { data: null, error: null }
       const claims = decodeJwtPayload(token)
@@ -553,7 +565,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       if (typeof claims.exp === 'number' && claims.exp <= Date.now() / 1000)
         return { data: null, error: new ConsoleAuthError('JWT has expired', 401, 'bad_jwt', 'AuthInvalidJwtError') }
       // Adopted or restored tokens are confirmed once; provider-issued ones are already marked.
-      return verifyAccessToken(token, claims)
+      return verifyAccessToken(token, claims, () => options.onVerify?.(session))
     },
     onAuthStateChange(callback: Listener) {
       listeners.add(callback)

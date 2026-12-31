@@ -45,6 +45,23 @@ export function isResolved(row: Pick<CompatibilityEventRow, 'resolved_at'>): boo
   return row.resolved_at != null
 }
 
+// History links need every surviving ID. Only the checksum tip needs packages,
+// and only for an open pair. Strategy gates are still loading in parallel.
+export function compatibilityVersionLookup(events: readonly CompatibilityEventRow[]) {
+  const ids = new Set<number>()
+  let includePackages = false
+  for (const event of events) {
+    const { current_version_id: current, previous_version_id: previous } = event
+    if (current != null)
+      ids.add(current)
+    if (previous != null)
+      ids.add(previous)
+    if (current != null && previous != null && !isResolved(event))
+      includePackages = true
+  }
+  return { versionIds: [...ids], includePackages }
+}
+
 type StrategyGateEvent = Pick<CompatibilityEventRow, 'id' | 'channel_id' | 'current_version_id' | 'current_version_name' | 'previous_version_name' | 'resolved_at'>
 
 /**

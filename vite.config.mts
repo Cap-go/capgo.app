@@ -10,7 +10,6 @@ import tailwindcss from '@tailwindcss/vite'
 import Vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
-import VueMacros from 'unplugin-vue-macros/vite'
 import { defineConfig } from 'vite'
 import devtoolsJson from 'vite-plugin-devtools-json'
 import EnvironmentPlugin from 'vite-plugin-environment'
@@ -24,6 +23,7 @@ import { branch, getRightKey } from './scripts/utils.mjs'
 import { servingPolicyStatusBaseUrl } from './scripts/serving-policy-status-url'
 import { withConsoleContentSecurityPolicy } from './scripts/console-security-policy'
 import { pageRoutePattern, routeLayouts } from './scripts/console-route-patterns'
+import { shouldDeferRoutePreload } from './src/utils/routePreload'
 import 'vitest/config'
 
 type FrontendConfigKey = 'api_domain' | 'base_domain' | 'captcha_key' | 'plugin_region_targets'
@@ -214,7 +214,7 @@ function routeChunkPreloadPlugin(): Plugin {
         }
         // Escape characters that could end the string or the script when embedded as code.
         const json = JSON.stringify(data).replace(/[<>/\u2028\u2029]/g, char => String.raw`\u` + char.codePointAt(0)!.toString(16).padStart(4, '0'))
-        const source = `(function(){var d=${json},p=location.pathname;function a(i){var l=document.createElement('link');l.rel='modulepreload';l.crossOrigin='';l.href='/'+d.f[i];document.head.appendChild(l)}for(var i=0;i<d.r.length;i++){var r=d.r[i];if(new RegExp(r[0],'i').test(p)){r[1].forEach(function(x){d.l[x].forEach(a)});r[2].forEach(a);return}}})()\n`
+        const source = `(function(){var p=location.pathname;if((${shouldDeferRoutePreload.toString()})(p,location.hash))return;var d=${json};function a(i){var l=document.createElement('link');l.rel='modulepreload';l.crossOrigin='';l.href='/'+d.f[i];document.head.appendChild(l)}for(var i=0;i<d.r.length;i++){var r=d.r[i];if(new RegExp(r[0],'i').test(p)){r[1].forEach(function(x){d.l[x].forEach(a)});r[2].forEach(a);return}}})()\n`
         const fileName = `assets/route-preload-${createHash('sha256').update(source).digest('hex').slice(0, 8)}.js`
         this.emitFile({ type: 'asset', fileName, source })
         html.source = String(html.source).replace(/<script type="module"/, `<script async src="/${fileName}"></script>\n  <script type="module"`)
@@ -357,13 +357,8 @@ export default defineConfig({
     routeChunkPreloadPlugin(),
     tailwindcss(),
     devtoolsJson(),
-    VueMacros({
-      plugins: {
-        vue: Vue({
-          include: [/\.vue$/, /\.md$/],
-        }),
-
-      },
+    Vue({
+      include: [/\.vue$/, /\.md$/],
     }),
     Components({
       extensions: ['vue'],

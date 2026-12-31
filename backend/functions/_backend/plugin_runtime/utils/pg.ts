@@ -51,7 +51,7 @@ import { resolveRolloutDecision } from './rollout.ts'
 import type { ReplicationLagStatus, ReplicationStatus } from './replicaFreshness.ts'
 import { getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReplicaMeasuredCurrent, isReplicaTooFarBehind, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
 import { shouldSkipDirectHyperdriveFallback } from './supabase_write_guard.ts'
-import { getCachedChannelLookup, updatesCacheTags } from './updatesEdgeCache.ts'
+import { getCachedChannelLookup } from './updatesEdgeCache.ts'
 import { completeVersionManifest } from './version_manifest_sql.ts'
 
 /**
@@ -977,6 +977,10 @@ const MANIFEST_ROWS_CACHE_PATH = '/.manifest-rows-v1'
 // sets manifest_count, and never rewrites them. A non-empty row set is final and
 // safe to keep a day; empty sets are not cached because the insert may land later.
 const MANIFEST_ROWS_CACHE_TTL_SECONDS = 86400
+// Mostly manifests too big for the KV state (several MB) reach this cache:
+// inside the default 20 ms their body rarely arrives, and the hit was dropped
+// for another full replica read. Past 150 ms the replica is the faster answer.
+const MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS = 150
 
 interface ManifestRow { file_name: string, file_hash: string, s3_path: string }
 
@@ -992,7 +996,7 @@ export async function requestManifestEntriesPostgres(
   // Cache raw rows by version id (not final download URLs — those embed device_id).
   const helper = new CacheHelper(c)
   const cacheKey = helper.buildRequest(MANIFEST_ROWS_CACHE_PATH, { version_id: String(versionId) })
-  const cached = await helper.matchJson<ManifestRow[]>(cacheKey)
+  const cached = await helper.matchJson<ManifestRow[]>(cacheKey, { bodyTimeoutMs: MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS })
   if (cached)
     return cached
 
@@ -1001,11 +1005,13 @@ export async function requestManifestEntriesPostgres(
     return completeVersionManifest(result.map(row => ({ ...row, s3_path: row.s3_path ?? '' })))
   })
 
-  // Cache API size limits may reject huge manifests; the put fails open.
-  // With the /updates edge cache on, the rows also carry the app's purge tag.
+  // Non-empty manifest rows for a version_id are immutable once persisted
+  // (channel and version entries already carry the app purge tag to stop
+  // serving deleted or replaced versions), so do not evict these on every
+  // app-wide tag purge. Cache API size limits may reject huge manifests; the
+  // put fails open.
   if (rows.length > 0) {
-    const tags = appId ? updatesCacheTags(c, appId) : undefined
-    await backgroundTask(c, helper.putJson(cacheKey, rows, MANIFEST_ROWS_CACHE_TTL_SECONDS, { tags }))
+    await backgroundTask(c, helper.putJson(cacheKey, rows, MANIFEST_ROWS_CACHE_TTL_SECONDS))
   }
   return rows
 }
@@ -1509,6 +1515,7 @@ export async function getChannelDeviceOverridePg(
   appId: string,
   deviceId: string,
   pgDb: ReturnType<typeof getPgExecutor>,
+  options?: { rethrowErrors?: boolean },
 ): Promise<{ app_id: string, device_id: string, channel_id: { id: number, allow_device_self_set: boolean, name: string } } | null> {
   try {
     const state = pluginStateQueriesFor(pgDb, appId)
@@ -1535,7 +1542,7 @@ export async function getChannelDeviceOverridePg(
   }
   catch (e: unknown) {
     logPgError(c, 'getChannelDeviceOverridePg', e)
-    if (isPluginStateMiss(e))
+    if (options?.rethrowErrors || isPluginStateMiss(e))
       throw e
     return null
   }

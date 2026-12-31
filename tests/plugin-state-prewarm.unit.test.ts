@@ -27,6 +27,18 @@ vi.mock('hono/adapter', async (importOriginal) => {
 const APP_ID = 'com.example.prewarm'
 const OWNER = '00000000-0000-4000-8000-000000000001'
 const APP_URL = `https://plugin.na.capgo.app/.plugin-state-app-v2?app_id=${APP_ID}`
+const TEST_MULTI_REGIONS = [
+  { name: 'eu', envName: 'capgo_plugin-eu-prod', url: 'https://plugin.eu.capgo.app/ok' },
+  { name: 'me', envName: 'capgo_plugin-me-prod', url: 'https://plugin.me.capgo.app/ok' },
+  { name: 'hk', envName: 'capgo_plugin-hk-prod', url: 'https://plugin.hk.capgo.app/ok' },
+  { name: 'jp', envName: 'capgo_plugin-jp-prod', url: 'https://plugin.jp.capgo.app/ok' },
+  { name: 'as', envName: 'capgo_plugin-as-prod', url: 'https://plugin.as.capgo.app/ok' },
+  { name: 'na', envName: 'capgo_plugin-na-prod', url: 'https://plugin.na.capgo.app/ok' },
+  { name: 'af', envName: 'capgo_plugin-af-prod', url: 'https://plugin.af.capgo.app/ok' },
+  { name: 'oc', envName: 'capgo_plugin-oc-prod', url: 'https://plugin.oc.capgo.app/ok' },
+  { name: 'sa', envName: 'capgo_plugin-sa-prod', url: 'https://plugin.sa.capgo.app/ok' },
+]
+
 // Region targets come from this file's stubs only, never from the parent environment.
 const inheritedTargets = process.env.PLUGIN_REGION_TARGETS
 
@@ -1011,11 +1023,12 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     stubFakeAbortSignalTimeout()
     try {
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
       vi.stubEnv('API_SECRET', 'prewarm-secret')
       vi.stubEnv('PLUGIN_STATE_KV', 'on')
       const { env: euEnv, publish } = providers()
-      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
-      const stalledRegion = PLUGIN_REGIONS[0]!.name
+      const stalledOrigin = new URL(TEST_MULTI_REGIONS[0]!.url).origin
+      const stalledRegion = TEST_MULTI_REGIONS[0]!.name
       const runs = [0, 1, 2]
       for (const run of runs) {
         for (let i = 0; i < PREWARM_MAX_APPS * 3; i++) {
@@ -1048,7 +1061,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
       const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
       const drain = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-overlap', set: () => {}, executionCtx: undefined } as any
       const appSets = runs.map(run => Array.from({ length: PREWARM_MAX_APPS * 3 }, (_, i) => `com.example.ov${run}.${i}`))
-      const expectedHealthyCalls = (PLUGIN_REGIONS.length - 1) * 3 * runs.length
+      const expectedHealthyCalls = (TEST_MULTI_REGIONS.length - 1) * 3 * runs.length
       const pending = Promise.all(appSets.map(ids => prewarmPluginStateRegions(drain, ids)))
       try {
         await vi.waitFor(() => {
@@ -1071,6 +1084,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
 
   it('posts batches of at most 10 app ids to each regional hostname, three connections at a time', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     vi.stubEnv('PLUGIN_STATE_KV', '')
     let open = 0
@@ -1089,11 +1103,11 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     const appIds = Array.from({ length: 25 }, (_, index) => `com.example.app${index}`)
     const results = await prewarmPluginStateRegions(context(), [...appIds, appIds[0]])
 
-    expect(fetchMock).toHaveBeenCalledTimes(PLUGIN_REGIONS.length * 3)
+    expect(fetchMock).toHaveBeenCalledTimes(TEST_MULTI_REGIONS.length * 3)
     // Half of the six per-invocation connections: the drain keeps the rest.
     expect(maxOpen).toBe(3)
     const urls = new Set(fetchMock.mock.calls.map(([url]) => url))
-    expect([...urls].sort()).toEqual(PLUGIN_REGIONS.map(region => `${new URL(region.url).origin}/plugin_state/prewarm`).sort())
+    expect([...urls].sort()).toEqual(TEST_MULTI_REGIONS.map(region => `${new URL(region.url).origin}/plugin_state/prewarm`).sort())
     const sentByHost = new Map<string, string[]>()
     for (const [url, init] of fetchMock.mock.calls) {
       expect(new Headers(init.headers).get('apisecret')).toBe('prewarm-secret')
@@ -1104,11 +1118,11 @@ describe('plugin state prewarm fan-out (API worker)', () => {
       sentByHost.set(host, [...(sentByHost.get(host) ?? []), ...batch])
     }
     // Every region receives each app exactly once.
-    expect(sentByHost.size).toBe(PLUGIN_REGIONS.length)
+    expect(sentByHost.size).toBe(TEST_MULTI_REGIONS.length)
     for (const ids of sentByHost.values())
       expect([...ids].sort()).toEqual([...appIds].sort())
     // One entry per batch and region, regions in configured order within each batch.
-    expect(results.map(region => region.region)).toEqual([0, 1, 2].flatMap(() => PLUGIN_REGIONS.map(region => region.name)))
+    expect(results.map(region => region.region)).toEqual([0, 1, 2].flatMap(() => TEST_MULTI_REGIONS.map(region => region.name)))
     expect(results.filter(region => region.region === 'jp')).toHaveLength(3)
     expect(results.filter(region => region.region === 'jp').every(region => region.error === 'http_error' && region.status === 503)).toBe(true)
     expect(results.find(region => region.region === 'na')).toMatchObject({ status: 200, placement: 'remote-na', error: null })
@@ -1116,6 +1130,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
 
   it('treats only remote- placements as pinned, in the log as in the API', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     expect(isPinnedPlacement('remote-CMH')).toBe(true)
@@ -1133,6 +1148,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
 
   it('takes the data center from the cf-placement response header Cloudflare adds to placed workers', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const placed = !url.includes('plugin.jp.')
@@ -1145,6 +1161,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
 
   it('falls back to the data center the regional worker measured when Cloudflare sends no cf-placement', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     const answers: Record<string, { body: Record<string, unknown>, header?: string }> = {
       // Moved from where the call entered (LHR) to Tokyo: pinned.
@@ -1175,6 +1192,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
 
   it('shares three connections across overlapping prewarm runs of one invocation', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     let open = 0
     let maxOpen = 0
@@ -1209,6 +1227,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
   it('reports calls it could not start inside the total budget instead of sending them late', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     // Every call takes 7 s: two rounds of three fit before the 12 s last start.
     const fetchMock = vi.fn(async () => {
@@ -1220,9 +1239,9 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     const pending = prewarmPluginStateRegions(context(), appIds)
     await vi.advanceTimersByTimeAsync(30_000)
     const results = await pending
-    expect(results).toHaveLength(PLUGIN_REGIONS.length * 2)
+    expect(results).toHaveLength(TEST_MULTI_REGIONS.length * 2)
     expect(fetchMock).toHaveBeenCalledTimes(6)
-    expect(results.filter(region => region.error === 'budget_exhausted')).toHaveLength(PLUGIN_REGIONS.length * 2 - 6)
+    expect(results.filter(region => region.error === 'budget_exhausted')).toHaveLength(TEST_MULTI_REGIONS.length * 2 - 6)
   })
 
   it('calls nothing without targets, and fails loudly without the API secret', async () => {
@@ -1244,6 +1263,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
 
   it('reports requested apps missing from a 2xx answer, and logs failed calls with their status', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -1344,6 +1364,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
 
   it('logs app-level failures of region calls that answered', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -1359,7 +1380,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     const entry: Record<string, unknown> = {}
     for (let i = 0; i + 1 < call.length; i += 2)
       entry[String(call[i])] = call[i + 1]
-    expect(entry).toMatchObject({ failed: [`na:${APP_ID}:published value timed out`], failed_count: 1, cached: PLUGIN_REGIONS.length - 1 })
+    expect(entry).toMatchObject({ failed: [`na:${APP_ID}:published value timed out`], failed_count: 1, cached: TEST_MULTI_REGIONS.length - 1 })
   })
 
   it('waits for the purge to propagate before refilling', async () => {
@@ -1942,6 +1963,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
 
   it('falls back per-app to { app_ids } when EU assembly fails and per-region when a region returns 400/413', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
     vi.stubEnv('API_SECRET', 'prewarm-secret')
     const { env: euEnv, publish } = providers()
     await publishApp(publish)
@@ -2349,6 +2371,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     stubFakeAbortSignalTimeout()
     try {
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
       vi.stubEnv('API_SECRET', 'prewarm-secret')
       vi.stubEnv('PLUGIN_STATE_KV', 'on')
       vi.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -2357,8 +2380,8 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       for (const id of appIds)
         await publish(await pluginStateAppKey(id), '1', { ...appDoc([], []), app_id: id })
 
-      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
-      const expectedHealthyCalls = (PLUGIN_REGIONS.length - 1) * 4
+      const stalledOrigin = new URL(TEST_MULTI_REGIONS[0]!.url).origin
+      const expectedHealthyCalls = (TEST_MULTI_REGIONS.length - 1) * 4
       let stalledInflight = 0
       let maxStalledInflight = 0
       const batchCalls: Array<{ origin: string, appIds: string[] }> = []
@@ -2399,8 +2422,8 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
 
       await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
       const results = await runPromise
-      expect(results.filter(r => r.region === PLUGIN_REGIONS[0]!.name).every(r => r.status === null)).toBe(true)
-      expect(results.filter(r => r.region !== PLUGIN_REGIONS[0]!.name && r.status === 200)).toHaveLength(expectedHealthyCalls)
+      expect(results.filter(r => r.region === TEST_MULTI_REGIONS[0]!.name).every(r => r.status === null)).toBe(true)
+      expect(results.filter(r => r.region !== TEST_MULTI_REGIONS[0]!.name && r.status === 200)).toHaveLength(expectedHealthyCalls)
     }
     finally {
       vi.useRealTimers()
@@ -2854,12 +2877,13 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
       vi.stubEnv('API_SECRET', 'prewarm-secret')
       vi.stubEnv('PLUGIN_STATE_KV', 'on')
       vi.spyOn(console, 'log').mockImplementation(() => undefined)
       const { env: euEnv, publish } = providers()
       const inflightCapBytes = MAX_PUSH_PREWARM_COMPRESSED_BYTES * 2
-      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const stalledOrigin = new URL(TEST_MULTI_REGIONS[0]!.url).origin
       const runAppIds = (run: number) => [`com.example.cap4r${run}.a`, `com.example.cap4r${run}.b`]
       for (const [run, appId, idx] of [0, 1, 2, 3].flatMap(run => runAppIds(run).map((appId, idx) => [run, appId, idx] as const))) {
         const versionId = 1_100 + run * 10 + idx
@@ -3537,6 +3561,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('PLUGIN_REGION_TARGETS', JSON.stringify(TEST_MULTI_REGIONS))
       vi.stubEnv('API_SECRET', 'prewarm-secret')
       vi.stubEnv('PLUGIN_STATE_KV', 'on')
       vi.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -3589,7 +3614,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const latePullApps: string[] = []
       let releaseFirst!: () => void
       const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve })
-      const firstOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const firstOrigin = new URL(TEST_MULTI_REGIONS[0]!.url).origin
       let heldOnce = false
       vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
         const parsed = await readPrewarmRequestBody(new Request(String(url), init)) as { push?: Array<{ app_id: string }>, app_ids?: string[] }
@@ -3612,7 +3637,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const run1 = prewarmPluginStateRegions(lateContext, [capA, capB])
       await vi.waitFor(() => {
         expect(heldOnce).toBe(true)
-        expect(latePushApps.filter(id => id === capB).length).toBeGreaterThanOrEqual(PLUGIN_REGIONS.length - 1)
+        expect(latePushApps.filter(id => id === capB).length).toBeGreaterThanOrEqual(TEST_MULTI_REGIONS.length - 1)
         expect(pushInflightBytesForTests(lateContext)).toBeGreaterThan(MAX_PUSH_PREWARM_COMPRESSED_BYTES)
       }, { timeout: 5_000, interval: 10 })
 

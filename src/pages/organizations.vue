@@ -96,10 +96,11 @@ const sortedRows = computed(() => {
   const rows = filteredRows.value
   const key = sortKey.value
   const direction = sortDirection.value
-  if (!key || !direction)
+  if (!key || !direction || rows.length < 2)
     return rows
 
   const multiplier = direction === 'asc' ? 1 : -1
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
   return [...rows].sort((a, b) => {
     let diff = 0
     if (key === 'appsCount') {
@@ -113,11 +114,11 @@ const sortedRows = computed(() => {
         diff = a.appsCount - b.appsCount
     }
     else {
-      diff = a[key].localeCompare(b[key], undefined, { sensitivity: 'base', numeric: true })
+      diff = collator.compare(a[key], b[key])
     }
     if (diff !== 0)
       return diff * multiplier
-    const nameTie = a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+    const nameTie = collator.compare(a.name, b.name)
     if (nameTie !== 0)
       return nameTie
     return a.gid.localeCompare(b.gid)

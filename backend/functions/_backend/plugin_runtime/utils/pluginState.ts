@@ -528,6 +528,18 @@ export async function syncPrewarmedAppToRegionDo(
     .catch(() => null)
 }
 
+/** Drop this data center's copies of an app's document and of one device's override: the next request reads their publication again. */
+export async function forgetCachedPluginStateApp(c: AnyContext, appId: string, deviceId: string): Promise<void> {
+  const helper = new CacheHelper(c)
+  const tags = [pluginStateAppCacheTag(appId)]
+  // The pointers first, as in reconcileDocument.
+  await Promise.all([pluginStateAppKey(appId), pluginStateDeviceKey(appId, deviceId)].map(async key => deleteCachedPointer(helper, await key, tags)))
+  await Promise.all([
+    helper.delete(helper.buildRequest(APP_CACHE_PATH, { app_id: appId })),
+    helper.delete(helper.buildRequest(DEVICE_CACHE_PATH, { app_id: appId, device_id: deviceId })),
+  ])
+}
+
 /** True when the generation published now is the stored one, or older. */
 function isCurrentRevision(published: string | null, stored: string | null) {
   if (published === stored)

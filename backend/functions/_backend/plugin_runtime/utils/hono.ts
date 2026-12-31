@@ -53,6 +53,8 @@ export interface MiddlewareKeyVariables {
     rbacEnabled?: boolean
     resolvedOrgId?: string
     skipSupabaseStatsFallback?: boolean
+    /** Only the response matters: another worker records this same request (cloudflare_workers/plugin/near.ts). */
+    answerOnly?: boolean
     skipSupabaseNotificationWrites?: boolean
     queuePluginNotifications?: boolean
     skipChannelSelfPostgresFallback?: boolean
@@ -139,6 +141,11 @@ function getConfiguredCorsAllowedOrigins(c: Context) {
 }
 
 export function getAllowedCorsOrigin(origin: string, c: Context) {
+  // Hono passes '' when there is no Origin header (devices, CLI): nothing can match,
+  // and each failing URL parse below throws.
+  if (!origin)
+    return null
+
   const nativeOrigin = normalizeNativeOrigin(origin)
   if (nativeOrigin)
     return nativeOrigin

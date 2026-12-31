@@ -244,8 +244,8 @@ async function createOrganization() {
 
     // Scope the agent markers to this organization. If this write fails, the backend falls
     // back to accepting any prompt key, which only matters with several AI setups in flight.
-    if (!inviting && !await rememberOnboarding(current => withAiSetupOrganization(current, data.id)))
-      console.warn('Cannot scope AI onboarding progress to the new organization')
+    // Runs beside the reload below.
+    const scoped = inviting || rememberOnboarding(current => withAiSetupOrganization(current, data.id))
 
     sendOnboardingEvent(inviting ? 'onboarding_invite_org_created' : 'onboarding_ai_org_created', {
       org_id: data.id,
@@ -265,6 +265,9 @@ async function createOrganization() {
       // The org exists; the AI page reloads organizations itself.
       console.warn('Cannot refresh organizations after AI onboarding create', refreshError)
     }
+    // Awaited before the next page, which reads the saved onboarding.
+    if (!await scoped)
+      console.warn('Cannot scope AI onboarding progress to the new organization')
     if (inviting) {
       // Lets a refresh return to this organization's invite step.
       if (!await rememberOnboarding(current => withOnboardingFields(current, { invite_setup_org_id: data.id })))

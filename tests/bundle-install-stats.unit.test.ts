@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import dayjs from 'dayjs'
+import utc from 'dayjs/plugin/utc.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bundleInstallStatsTestUtils } from '../backend/functions/_backend/private/bundle_install_stats.ts'
+
+dayjs.extend(utc)
 
 describe('bundle install stats helpers', () => {
   it.concurrent('normalizes supported period days', () => {
@@ -159,5 +163,101 @@ describe('bundle install stats helpers', () => {
     })
     expect(none.legacy_check_failures).toBeNull()
     expect(none.legacy_check_failures_by_bundle).toEqual([])
+  })
+})
+
+describe('install timing day reads', () => {
+  interface PendingDay {
+    day: string
+    signal: AbortSignal
+    reply: (response: Response) => void
+  }
+  let started: PendingDay[]
+
+  // Seven days plus the two hour lookback: 2026-11-30 to 2026-12-07.
+  const days = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07']
+  const read = () => bundleInstallStatsTestUtils.readInstallTimingEventsCFChunked({
+    env: { APP_LOG: {}, CF_ANALYTICS_TOKEN: 'token', CF_ACCOUNT_ANALYTICS_ID: 'account' },
+    get: () => undefined,
+  } as any, {
+    appId: 'com.demo.app',
+    queryStart: dayjs.utc('2026-11-30T22:00:00.000Z'),
+    endExclusive: dayjs.utc('2026-12-08T00:00:00.000Z'),
+  })
+  const rows = (day: string, count = 1) => new Response(JSON.stringify({
+    meta: [{ name: 'device_id', type: 'String' }],
+    data: Array.from({ length: count }, () => ({ device_id: day })),
+  }))
+  const startedDays = () => started.map(query => query.day)
+
+  beforeEach(() => {
+    started = []
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
+      const signal = init.signal!
+      signal.addEventListener('abort', () => reject(signal.reason))
+      started.push({ day: String(init.body).match(/timestamp >= toDateTime\('(\S+) /)![1]!, signal, reply: resolve })
+    })))
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('reads four days at once and keeps them in date order', async () => {
+    const result = read()
+    await vi.waitFor(() => expect(startedDays()).toEqual(days.slice(0, 4)))
+
+    // The newest day in flight always answers first.
+    const inFlight = [...started]
+    for (let answered = 1; answered <= days.length; answered++) {
+      const newest = inFlight.pop()!
+      newest.reply(rows(newest.day))
+      if (answered + 4 <= days.length) {
+        await vi.waitFor(() => expect(started).toHaveLength(answered + 4))
+        inFlight.push(started.at(-1)!)
+      }
+    }
+
+    expect((await result).map(event => event.device_id)).toEqual(days)
+    expect(startedDays()).toEqual(days)
+  })
+
+  it('retries days that are rate limited together', async () => {
+    const result = read()
+    await vi.waitFor(() => expect(started).toHaveLength(4))
+    for (const query of started.slice(0, 4))
+      query.reply(new Response('slow down', { status: 429, headers: { 'retry-after': '0' } }))
+    for (let index = 4; index < days.length + 4; index++) {
+      await vi.waitFor(() => expect(started.length).toBeGreaterThan(index), { timeout: 5_000 })
+      started[index]!.reply(rows(started[index]!.day))
+    }
+    expect((await result).map(event => event.device_id)).toEqual(days)
+    expect(started).toHaveLength(days.length + 4)
+  })
+
+  it('fails at once when a day fails, without waiting for the days in flight', async () => {
+    const result = read()
+    await vi.waitFor(() => expect(started).toHaveLength(4))
+    // The three other days never answer.
+    started[2]!.reply(new Response('bad query', { status: 400 }))
+    await expect(result).rejects.toMatchObject({ status: 400, message: expect.stringContaining('bad query') })
+    expect(started).toHaveLength(4)
+    expect([0, 1, 3].every(index => started[index]!.signal.aborted)).toBe(true)
+  })
+
+  it('fails on a day at the 50,000 row cap and accepts one row less', async () => {
+    const capped = read()
+    await vi.waitFor(() => expect(started).toHaveLength(4))
+    started[1]!.reply(rows(days[1]!, 50_000))
+    await expect(capped).rejects.toMatchObject({ cause: { error: 'fetch_error' } })
+    expect(started).toHaveLength(4)
+
+    started = []
+    const accepted = read()
+    for (let index = 0; index < days.length; index++) {
+      await vi.waitFor(() => expect(started.length).toBeGreaterThan(index))
+      started[index]!.reply(rows(days[index]!, index === 1 ? 49_999 : 1))
+    }
+    await expect(accepted).resolves.toHaveLength(49_999 + days.length - 1)
   })
 })

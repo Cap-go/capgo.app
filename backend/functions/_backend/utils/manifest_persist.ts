@@ -1,7 +1,8 @@
 import type { Context } from 'hono'
 import { cloudlog } from './logging.ts'
 import { isPostgresSafeText, normalizeLegacyEncodedManifestFileName } from './manifest_encoding.ts'
-import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
+import { closeClient, getPgClient, getPgExecutor } from './pg.ts'
+import { readPgErrorCauseMessage, readPgErrorCode, readPgErrorField } from './pg_errors.ts'
 import {
   checkVersionFilesPresent,
   clearAppVersionLegacyManifest,
@@ -98,6 +99,97 @@ async function clearLegacyAppVersionManifest(c: Context, versionId: number) {
   }
 }
 
+const DELTA_FILES_CONCURRENT_UNIQUE_CONSTRAINTS = new Set([
+  'delta_files_entry_key_cover_idx',
+  'delta_files_entry_key_idx',
+])
+const MANIFEST_UNIQUE_CONFLICT_MAX_RETRIES = 2
+const DELTA_FILES_ENTRY_KEY_INDEX_RE = /delta_files_entry_key(?:_cover)?_idx/i
+
+function readPgErrorStringField(error: unknown, key: 'constraint' | 'table', depth = 0): string | undefined {
+  if (!error || depth > 6)
+    return undefined
+  const value = readPgErrorField(error, key)
+  if (typeof value === 'string' && value.length > 0)
+    return value
+  const cause = readPgErrorField(error, 'cause')
+  return cause !== undefined ? readPgErrorStringField(cause, key, depth + 1) : undefined
+}
+
+function isRetryableDeltaFilesUniqueViolation(error: unknown): boolean {
+  if (readPgErrorCode(error) !== '23505')
+    return false
+  const constraint = readPgErrorStringField(error, 'constraint')
+  if (constraint)
+    return DELTA_FILES_CONCURRENT_UNIQUE_CONSTRAINTS.has(constraint)
+  if (readPgErrorStringField(error, 'table') === 'delta_files')
+    return true
+  return DELTA_FILES_ENTRY_KEY_INDEX_RE.test(readPgErrorCauseMessage(error) ?? '')
+}
+
+async function persistVersionManifestOnce(
+  tx: PersistTransaction,
+  record: { id: number, app_id: string },
+  validEntries: Array<{ file_name: string, s3_path: string, file_hash: string, file_size: number }>,
+  options: { clearAppVersionsManifest?: boolean, trustFileSizes?: boolean },
+): Promise<boolean> {
+  // Shared side of the per-app delta GC lock: GC cannot decide to delete
+  // while references are added, and sees this version as in progress.
+  await lockDeltaGcShared.run(tx, { appId: record.app_id })
+  // Acquire app_versions FOR UPDATE before pg_advisory_xact_lock(id) to match
+  // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
+  // upload_in_progress mirrors delta_app_has_upload_in_progress (GC's view).
+  const version = await lockVersionForManifestPersist.run(tx, { versionId: record.id })
+  await advisoryXactLockById.run(tx, { lockId: record.id })
+  // An upload may have passed its route check before deletion started.
+  // Serialize with cleanup and recheck before inserting any references.
+  if (!version || version.deleted || version.deleted_at)
+    throw new Error('Deleted versions cannot receive manifest entries')
+  const existing = await checkVersionFilesPresent.run(tx, { versionId: record.id })
+  const alreadyPresent = existing.present === true
+  // New references are only added while GC treats the upload as in progress.
+  if (!alreadyPresent && (version.storage_provider !== 'r2-direct' || version.upload_in_progress !== true))
+    throw new Error('Only in-progress uploads can receive manifest entries')
+
+  if (!alreadyPresent) {
+    const rows = validEntries.map(({ file_name, s3_path, file_hash, file_size }) => ({ file_name, s3_path, file_hash, file_size }))
+    await persistDeltaStorageRows(tx, record, rows, options.trustFileSizes === true)
+
+    if (options.clearAppVersionsManifest)
+      await updateAppVersionManifestCountAndClearManifest.run(tx, { manifestCount: validEntries.length, versionId: record.id })
+    else
+      await updateAppVersionManifestCount.run(tx, { manifestCount: validEntries.length, versionId: record.id })
+    await incrementAppManifestBundleCount.run(tx, { appId: record.app_id })
+  }
+
+  return alreadyPresent
+}
+
+async function persistVersionManifestWithRetry(
+  c: Context,
+  pgPool: Awaited<ReturnType<typeof getPgClient>>,
+  record: { id: number, app_id: string },
+  validEntries: Array<{ file_name: string, s3_path: string, file_hash: string, file_size: number }>,
+  options: { clearAppVersionsManifest?: boolean, trustFileSizes?: boolean },
+): Promise<boolean> {
+  const maxAttempts = 1 + MANIFEST_UNIQUE_CONFLICT_MAX_RETRIES
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await getPgExecutor(pgPool).transaction(tx => persistVersionManifestOnce(tx, record, validEntries, options))
+    }
+    catch (error) {
+      if (attempt < maxAttempts && isRetryableDeltaFilesUniqueViolation(error)) {
+        // PostgreSQL documents spurious 23505 on INSERT ... ON CONFLICT while
+        // CREATE UNIQUE INDEX CONCURRENTLY builds a second unique index.
+        cloudlog({ requestId: c.get('requestId'), message: 'retrying manifest persist after delta_files unique conflict', id: record.id, attempt })
+        continue
+      }
+      throw error
+    }
+  }
+  throw new Error('Unreachable manifest persist retry state')
+}
+
 /**
  * Inserts manifest rows for a version when none exist yet.
  * Writes receipt-verified sizes directly; legacy callers are queued for R2 lookup.
@@ -137,38 +229,7 @@ export async function persistVersionManifestEntries(
   const pgPool = await getPgClient(c, false)
   let alreadyPresent = false
   try {
-    alreadyPresent = await getPgExecutor(pgPool).transaction(async (tx) => {
-      // Shared side of the per-app delta GC lock: GC cannot decide to delete
-      // while references are added, and sees this version as in progress.
-      await lockDeltaGcShared.run(tx, { appId: record.app_id })
-      // Acquire app_versions FOR UPDATE before pg_advisory_xact_lock(id) to match
-      // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
-      // upload_in_progress mirrors delta_app_has_upload_in_progress (GC's view).
-      const version = await lockVersionForManifestPersist.run(tx, { versionId: record.id })
-      await advisoryXactLockById.run(tx, { lockId: record.id })
-      // An upload may have passed its route check before deletion started.
-      // Serialize with cleanup and recheck before inserting any references.
-      if (!version || version.deleted || version.deleted_at)
-        throw new Error('Deleted versions cannot receive manifest entries')
-      const existing = await checkVersionFilesPresent.run(tx, { versionId: record.id })
-      const alreadyPresent = existing.present === true
-      // New references are only added while GC treats the upload as in progress.
-      if (!alreadyPresent && (version.storage_provider !== 'r2-direct' || version.upload_in_progress !== true))
-        throw new Error('Only in-progress uploads can receive manifest entries')
-
-      if (!alreadyPresent) {
-        const rows = validEntries.map(({ file_name, s3_path, file_hash, file_size }) => ({ file_name, s3_path, file_hash, file_size }))
-        await persistDeltaStorageRows(tx, record, rows, options.trustFileSizes === true)
-
-        if (options.clearAppVersionsManifest)
-          await updateAppVersionManifestCountAndClearManifest.run(tx, { manifestCount: validEntries.length, versionId: record.id })
-        else
-          await updateAppVersionManifestCount.run(tx, { manifestCount: validEntries.length, versionId: record.id })
-        await incrementAppManifestBundleCount.run(tx, { appId: record.app_id })
-      }
-
-      return alreadyPresent
-    })
+    alreadyPresent = await persistVersionManifestWithRetry(c, pgPool, record, validEntries, options)
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'error insert manifest', error, id: record.id })

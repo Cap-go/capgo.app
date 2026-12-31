@@ -35,6 +35,9 @@ function registerPending(promise: Promise<unknown>): void {
 export async function flushAnalytics(timeoutMs = 2000): Promise<void> {
   if (pending.size === 0)
     return
+  // MCP startup can still be flushing when the first tool starts sending events.
+  // Only abort requests included in this flush.
+  const controllers = [...pendingControllers]
   let timer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([
     Promise.allSettled([...pending]),
@@ -48,9 +51,10 @@ export async function flushAnalytics(timeoutMs = 2000): Promise<void> {
     clearTimeout(timer)
   // Abort any still-in-flight telemetry so its sockets/timers can't keep the
   // CLI process alive past the flush window (offline / firewalled users).
-  for (const controller of pendingControllers)
-    controller.abort()
-  pendingControllers.clear()
+  for (const controller of controllers) {
+    if (pendingControllers.delete(controller))
+      controller.abort()
+  }
 }
 
 // --- best-effort app + owner-org context from the local Capacitor config ---
@@ -266,6 +270,10 @@ let currentCommandPath = ''
 // overlapping handlers. The CLI runs one command per process (module-level is
 // safe there); MCP scopes its path per-invocation via this async-local store.
 const mcpCommandPathStore = new AsyncLocalStorage<string>()
+
+export function isMcpToolInvocation(): boolean {
+  return mcpCommandPathStore.getStore() !== undefined
+}
 
 export interface CommandContext {
   flags: string[]

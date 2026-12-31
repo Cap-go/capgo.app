@@ -15,6 +15,8 @@ SELECT
   ch.auto_pause_last_checked_at,
   ch.auto_pause_last_triggered_at,
   ch.rollout_paused_at,
+  (SELECT pg_catalog.current_setting('statement_timeout') = '0'
+       AND COALESCE(pg_catalog.current_setting('transaction_timeout', true), '0') = '0') AS can_batch_stats,
   (SELECT json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = ch.rollout_version) AS rollout_version_info
 FROM public.channels ch
 LEFT JOIN public.channel_auto_pause_attempts attempt ON attempt.channel_id = ch.id

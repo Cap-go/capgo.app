@@ -21,6 +21,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.apps_readable_app_ids()', true),
   ('public.audit_logs_allowed_orgs()', true),
   ('public.channel_forced_devices_denied_channel_ids()', true),
+  ('public.channel_forced_devices_manageable_scopes()', true),
   ('public.channel_forced_devices_readable_channel_ids()', true),
   ('public.channel_permission_override_readable_channel_ids()', false),
   ('public.channel_read_denied_channel_ids()', true),
@@ -153,11 +154,13 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('rbac_internal.channel_override_principal_allowed_for_org(text, uuid, bigint, uuid)', false),
   ('rbac_internal.channel_override_principal_in_org(text, uuid, uuid)', false),
   ('rbac_internal.channel_owner_unchanged_for_org(bigint, uuid)', false),
+  ('rbac_internal.check_permissions_batch(jsonb)', false),
   ('rbac_internal.deploy_history_allowed_app_ids()', false),
   ('rbac_internal.deploy_history_allowed_channel_ids()', false),
   ('rbac_internal.deploy_history_allowed_org_ids()', false),
   ('rbac_internal.deploy_history_channel_candidates()', false),
   ('rbac_internal.deploy_history_denied_channel_ids()', false),
+  ('rbac_internal.is_app_version_in_readable_apps(bigint, character varying[])', true),
   ('rbac_internal.role_binding_principal_allowed_for_org(text, uuid, uuid, text)', false);
 
 CREATE TEMP VIEW secdef_in_scope AS

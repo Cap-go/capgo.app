@@ -34,6 +34,7 @@ import { orgBillingGate } from '../utils/org_billing_gate.ts'
 const ACTIVITY_CACHE_TTL_SECONDS = 60
 const CANDIDATES_CACHE_TTL_SECONDS = 60
 const ADOPTION_CACHE_TTL_SECONDS = 300
+const RELEASE_LIVE_CACHE_MATCH_TIMEOUT_MS = 200
 const ACTIVITY_CACHE_PATH = '/.release-live-activity'
 const CANDIDATES_CACHE_PATH = '/.release-live-candidates'
 const ADOPTION_CACHE_PATH = '/.release-live-adoption'
@@ -551,7 +552,9 @@ function sortDeploymentsNewestFirst(deployments: ResolvedRelease[]): ResolvedRel
 async function loadReleaseCandidates(c: Context<MiddlewareKeyVariables>, appId: string): Promise<ReleaseCandidates> {
   const cache = new CacheHelper(c)
   const cacheKey = cache.buildRequest(CANDIDATES_CACHE_PATH, { appId, v: '4', bucket: cacheBucket(CANDIDATES_CACHE_TTL_SECONDS) })
-  const cached = await cache.matchJson<ReleaseCandidates>(cacheKey)
+  const cached = await cache.matchJson<ReleaseCandidates>(cacheKey, {
+    timeoutMs: RELEASE_LIVE_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return cached
 
@@ -700,7 +703,9 @@ function releaseMarkerAt(candidates: ReleaseCandidates, release: ResolvedRelease
 async function loadNamedBundle(c: Context<MiddlewareKeyVariables>, appId: string, versionName: string, channel: CandidateChannel): Promise<ResolvedRelease | null> {
   const cache = new CacheHelper(c)
   const cacheKey = cache.buildRequest(CANDIDATES_CACHE_PATH, { appId, version: versionName, bucket: cacheBucket(CANDIDATES_CACHE_TTL_SECONDS) })
-  const cached = await cache.matchJson<{ bundle: ResolvedRelease | null }>(cacheKey)
+  const cached = await cache.matchJson<{ bundle: ResolvedRelease | null }>(cacheKey, {
+    timeoutMs: RELEASE_LIVE_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return cached.bundle ? { ...cached.bundle, channel_id: channel.id, channel_name: channel.name } : null
 
@@ -739,7 +744,9 @@ async function readAdoption(c: Context<MiddlewareKeyVariables>, appId: string, c
     channelName: channel.name ?? '',
     bucket: cacheBucket(ADOPTION_CACHE_TTL_SECONDS),
   })
-  const cached = await cache.matchJson<Record<string, number>>(cacheKey)
+  const cached = await cache.matchJson<Record<string, number>>(cacheKey, {
+    timeoutMs: RELEASE_LIVE_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return cached
   try {
@@ -823,7 +830,9 @@ export async function readReleaseLive(
     rollout: rollout ? `${rollout.percentage_bps}:${rollout.paused_at ?? ''}:${fallback?.version_name ?? ''}` : '',
     bucket: cacheBucket(ACTIVITY_CACHE_TTL_SECONDS, now.getTime()),
   })
-  const cached = await cache.matchJson<ReleaseLiveActivity>(cacheKey)
+  const cached = await cache.matchJson<ReleaseLiveActivity>(cacheKey, {
+    timeoutMs: RELEASE_LIVE_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return { ...cached, release, ...context }
 

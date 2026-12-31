@@ -12,6 +12,7 @@ import { useDialogV2Store } from '../src/stores/dialogv2'
 
 const state = vi.hoisted(() => ({
   rows: [] as any[],
+  countChannels: vi.fn(),
   ranges: [] as number[],
   failed: false,
   canCreate: true,
@@ -51,6 +52,13 @@ vi.mock('~/components/dashboard/ChannelIntroduction.vue', async () => {
     ]),
   }) }
 })
+vi.mock('~/components/dashboard/AiAgentTaskCard.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return { default: defineComponent({
+    emits: ['copied'],
+    setup: (_, { emit }) => () => h('button', { 'data-test': 'copy-prompt', 'onClick': () => emit('copied') }),
+  }) }
+})
 vi.mock('~/services/console', () => ({
   useConsole: () => ({
     from(table: string) {
@@ -59,7 +67,9 @@ vi.mock('~/services/console', () => ({
       let start = 0
       let insert: any[] | undefined
       const query: any = {
-        select: () => query,
+        select: (_fields: string, options?: { head?: boolean }) => options?.head
+          ? { eq: (_column: string, id: string) => state.countChannels(id) }
+          : query,
         eq: (column: string, value: string) => { if (column === 'app_id') appId = value; return query },
         order: () => query,
         range: (from: number) => { state.ranges.push(from); start = from; return query },
@@ -121,6 +131,7 @@ async function mountTable(appId = 'com.example.channels', realTable = false) {
 
 beforeEach(() => {
   state.rows = []
+  state.countChannels.mockReset().mockResolvedValue({ count: 0 })
   state.ranges = []
   state.inserts = []
   state.failed = false
@@ -135,6 +146,109 @@ afterEach(() => {
   window.history.replaceState({}, '', '/')
   vi.useRealTimers()
   document.body.innerHTML = ''
+})
+
+async function copyPrompt() {
+  container.querySelector<HTMLButtonElement>('[data-test="create-channel"]')!.click()
+  await settle()
+  document.querySelector<HTMLButtonElement>('[data-test="copy-prompt"]')!.click()
+  await settle()
+  expect(dialog.showDialog).toBe(false)
+}
+
+describe('Channel creation prompt polling', () => {
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    await mountTable()
+  })
+
+  it('keeps one five-second poll budget when the first baseline finishes last', async () => {
+    const first = Promise.withResolvers<{ count: number }>()
+    state.countChannels.mockReturnValueOnce(first.promise)
+    await copyPrompt()
+    await copyPrompt()
+    first.resolve({ count: 0 })
+    await settle()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(state.countChannels).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(state.countChannels).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(610000)
+    expect(state.countChannels).toHaveBeenCalledTimes(122)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ignores a slow poll after another copy and refreshes only for the new watch', async () => {
+    await copyPrompt()
+    const old = Promise.withResolvers<{ count: number }>()
+    state.countChannels.mockReturnValueOnce(old.promise)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(state.countChannels).toHaveBeenCalledTimes(2)
+    await copyPrompt()
+    old.resolve({ count: 1 })
+    await settle()
+    expect(state.ranges).toEqual([0])
+    state.countChannels.mockResolvedValue({ count: 1 })
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(state.ranges).toEqual([0, 0])
+    expect(state.countChannels).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not let a queued expiry callback stop the next interval', async () => {
+    const intervals = vi.spyOn(globalThis, 'setInterval')
+    await copyPrompt()
+    const expire = intervals.mock.calls.at(-1)![0] as () => void
+    intervals.mockRestore()
+    await vi.advanceTimersByTimeAsync(600000)
+    await copyPrompt()
+    expire()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(state.countChannels).toHaveBeenCalledTimes(123)
+  })
+
+  it('counts hidden ticks against the budget and retries a failed poll', async () => {
+    await copyPrompt()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await vi.advanceTimersByTimeAsync(590000)
+    visibility.mockRestore()
+    expect(state.countChannels).toHaveBeenCalledTimes(1)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    state.countChannels.mockResolvedValueOnce({ error: new Error('offline') })
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+    expect(state.countChannels).toHaveBeenCalledTimes(3)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('invalidates pending counts even when navigating away and back', async () => {
+    const first = Promise.withResolvers<{ count: number }>()
+    state.countChannels.mockReturnValueOnce(first.promise)
+    await copyPrompt()
+    currentAppId.value = 'com.example.next'
+    await settle()
+    currentAppId.value = 'com.example.channels'
+    await settle()
+    first.resolve({ count: 0 })
+    await settle()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(state.countChannels).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears polling on unmount despite a dropped request and a late baseline', async () => {
+    const first = Promise.withResolvers<{ count: number }>()
+    state.countChannels.mockReturnValueOnce(first.promise)
+    await copyPrompt()
+    await copyPrompt()
+    state.countChannels.mockReturnValueOnce(new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(10000)
+    app!.unmount()
+    app = undefined
+    first.resolve({ count: 0 })
+    await settle()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(state.countChannels).toHaveBeenCalledTimes(3)
+  })
 })
 
 describe('Channels page empty state', () => {

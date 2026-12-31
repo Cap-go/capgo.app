@@ -54,7 +54,7 @@ const settings = {
 const container = defineContainer({
   // The live application: another name would create a second one.
   name: 'capgo_gotrue-prod-gotrue',
-  image: { dockerfile: './Dockerfile' },
+  image: { reference: 'docker.io/supabase/gotrue:v2.200.0' },
   instanceType: 'basic',
   maxInstances: 1,
   // Close to the primary database in London.

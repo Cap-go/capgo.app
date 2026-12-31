@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { closeClientMock, sendNotifOrgMock, sendNotifToOrgMembersOnceMock } = vi.hoisted(() => ({
+const { closeClientMock, hasNotifOrgClaimMock, sendNotifOrgMock, sendNotifToOrgMembersOnceMock, checkLegacyChannelShutdownEligibilityMock } = vi.hoisted(() => ({
   closeClientMock: vi.fn(),
+  hasNotifOrgClaimMock: vi.fn(),
   sendNotifOrgMock: vi.fn(),
   sendNotifToOrgMembersOnceMock: vi.fn(),
+  checkLegacyChannelShutdownEligibilityMock: vi.fn(),
 }))
 
 vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
@@ -13,7 +15,12 @@ vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
 }))
 
 vi.mock('../backend/functions/_backend/utils/notifications.ts', () => ({
+  hasNotifOrgClaim: hasNotifOrgClaimMock,
   sendNotifOrgWithResult: sendNotifOrgMock,
+}))
+
+vi.mock('../backend/functions/_backend/utils/legacy_channel_shutdown_gate.ts', () => ({
+  checkLegacyChannelShutdownEligibility: checkLegacyChannelShutdownEligibilityMock,
 }))
 
 vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
@@ -56,6 +63,20 @@ function orgMembersQueueItem() {
   }
 }
 
+function legacyChannelShutdownQueueItem(appId = 'com.test.app') {
+  return {
+    type: 'org_members' as const,
+    eventName: 'plugin:legacy_channel_upgrade',
+    preferenceKey: 'channel_self_rejected' as const,
+    eventData: { app_id: appId, channel: 'beta', plugin_version: '7.33.0', stage: '90d' },
+    orgId: 'org-1',
+    uniqId: `legacy-channel-shutdown:2027-03-31:90d:${appId}`,
+    cron: '0 0 * * *',
+    audience: 'admins' as const,
+    enqueuedAt: new Date().toISOString(),
+  }
+}
+
 async function requestPluginNotifications(items: unknown[]) {
   const { app } = await import('../backend/functions/_backend/triggers/plugin_notifications.ts')
   return await app.request('http://local/', {
@@ -72,8 +93,10 @@ describe('plugin notification trigger', () => {
   beforeEach(() => {
     process.env.API_SECRET = API_SECRET
     closeClientMock.mockResolvedValue(undefined)
+    hasNotifOrgClaimMock.mockReset()
     sendNotifOrgMock.mockReset()
     sendNotifToOrgMembersOnceMock.mockReset()
+    checkLegacyChannelShutdownEligibilityMock.mockReset()
   })
 
   afterEach(() => {
@@ -248,5 +271,102 @@ describe('plugin notification trigger', () => {
     expect(result.results[0]).toEqual({ status: 'delivered', lastSendAt: '2026-06-07T00:00:00.000Z' })
     expect(result.results[9]).toEqual({ status: 'delivered', lastSendAt: '2026-06-07T00:00:09.000Z' })
     expect(closeClientMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles legacy channel shutdown notification as already_claimed without querying Analytics Engine', async () => {
+    hasNotifOrgClaimMock.mockResolvedValue(true)
+
+    const response = await requestPluginNotifications([legacyChannelShutdownQueueItem()])
+    const body = await response.json() as { processed: number, failed: number, results: Array<{ status: string, reason?: string }> }
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ processed: 1, failed: 0 })
+    expect(body.results).toEqual([{ status: 'settled', reason: 'already_claimed' }])
+    expect(hasNotifOrgClaimMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ pgClient: { id: 'pg-client' } }),
+      'plugin:legacy_channel_upgrade',
+      'org-1',
+      'legacy-channel-shutdown:2027-03-31:90d',
+    )
+    expect(checkLegacyChannelShutdownEligibilityMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersOnceMock).not.toHaveBeenCalled()
+  })
+
+  it('retries legacy channel shutdown notification when org claim lookup fails', async () => {
+    hasNotifOrgClaimMock.mockResolvedValue(null)
+
+    const response = await requestPluginNotifications([legacyChannelShutdownQueueItem()])
+    expect(response.status).toBe(500)
+    expect(checkLegacyChannelShutdownEligibilityMock).not.toHaveBeenCalled()
+    expect(sendNotifToOrgMembersOnceMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['below_threshold', 'below_legacy_threshold'],
+    ['analytics_unavailable', 'analytics_unavailable'],
+  ] as const)('settles legacy channel shutdown notification when gate returns %s', async (gateStatus, expectedReason) => {
+    hasNotifOrgClaimMock.mockResolvedValue(false)
+    checkLegacyChannelShutdownEligibilityMock.mockResolvedValue(
+      gateStatus === 'below_threshold'
+        ? { status: 'below_threshold', eligible: false, legacyDevices: 20, totalDevices: 100, legacyShare: 0.2, legacySharePct: 20 }
+        : { status: 'analytics_unavailable' },
+    )
+
+    const response = await requestPluginNotifications([legacyChannelShutdownQueueItem()])
+    const body = await response.json() as { processed: number, failed: number, results: Array<{ status: string, reason?: string }> }
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ processed: 1, failed: 0 })
+    expect(body.results).toEqual([{ status: 'settled', reason: expectedReason }])
+    expect(sendNotifToOrgMembersOnceMock).not.toHaveBeenCalled()
+  })
+
+  it('retries legacy channel shutdown notification when Analytics Engine check errors', async () => {
+    hasNotifOrgClaimMock.mockResolvedValue(false)
+    checkLegacyChannelShutdownEligibilityMock.mockResolvedValue({ status: 'error' })
+
+    const response = await requestPluginNotifications([legacyChannelShutdownQueueItem()])
+    expect(response.status).toBe(500)
+    expect(sendNotifToOrgMembersOnceMock).not.toHaveBeenCalled()
+  })
+
+  it('delivers legacy channel shutdown notification under the per-org stage claim key with fleet stats when >=70% eligible', async () => {
+    hasNotifOrgClaimMock.mockResolvedValue(false)
+    checkLegacyChannelShutdownEligibilityMock.mockResolvedValue({
+      status: 'eligible',
+      eligible: true,
+      legacyDevices: 85,
+      totalDevices: 100,
+      legacyShare: 0.85,
+      legacySharePct: 85,
+    })
+    sendNotifToOrgMembersOnceMock.mockResolvedValue('sent')
+
+    const response = await requestPluginNotifications([legacyChannelShutdownQueueItem('com.example.heavy')])
+    const body = await response.json() as { processed: number, failed: number, results: Array<{ status: string }> }
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ processed: 1, failed: 0 })
+    expect(body.results).toEqual([{ status: 'delivered' }])
+    expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'plugin:legacy_channel_upgrade',
+      'channel_self_rejected',
+      {
+        app_id: 'com.example.heavy',
+        channel: 'beta',
+        plugin_version: '7.33.0',
+        stage: '90d',
+        legacy_device_share_pct: 85,
+        legacy_device_count: 85,
+        total_device_count: 100,
+      },
+      'org-1',
+      'legacy-channel-shutdown:2027-03-31:90d',
+      expect.objectContaining({ pgClient: { id: 'pg-client' } }),
+      'admins',
+      { recordDelivery: true },
+    )
   })
 })
