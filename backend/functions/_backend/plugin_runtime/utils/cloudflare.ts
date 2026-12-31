@@ -354,8 +354,9 @@ export async function trackLogsCF(
 }
 
 // app_log_external feeds the global on-prem /updates ('get') and /stats ('stats')
-// totals and per-app OSS usage. Worker cache misses are sampled 1-in-10 via double2;
-// cached edge hits are pre-aggregated per Logpush file with double2 = count.
+// totals and per-app OSS usage. Single-event worker misses are sampled 1-in-10
+// via double2; cached edge hits and coalesced /stats batches write exact counts
+// via double2 = count.
 export const APP_LOG_EXTERNAL_SAMPLE_RATE = 10
 const APP_LOG_EXTERNAL_SAMPLE_THRESHOLD = Math.floor(0x100000000 / APP_LOG_EXTERNAL_SAMPLE_RATE)
 export type ExternalStatsLogAction = Database['public']['Enums']['stats_action'] | 'stats'
@@ -372,6 +373,33 @@ export function trackLogsCFExternal(c: Context, app_id: string, device_id: strin
   writeAnalyticsDataPoint(c.env.APP_LOG_EXTERNAL, {
     blobs: [device_id, action, version_name, serializeStatsMetadata(metadata), ...appLogDimensionBlobs(dimensions)],
     doubles: [durationMs ?? 0, APP_LOG_EXTERNAL_SAMPLE_RATE],
+    indexes: [app_id],
+  }, { requestId: c.get?.('requestId'), source: 'APP_LOG_EXTERNAL' })
+
+  return Promise.resolve()
+}
+
+/**
+ * Writes one weighted Analytics Engine data point for a coalesced batch of
+ * on-prem events using the same `doubles: [0, count]` schema as Logpush
+ * edge-hit aggregation (`snippetEdgeReplay.ts`), keeping per-batch writes well
+ * below Cloudflare's 250 data points per invocation limit.
+ */
+export function trackLogsCFExternalBatch(
+  c: Context,
+  app_id: string,
+  device_id: string,
+  action: ExternalStatsLogAction,
+  count: number,
+  version_name: string,
+  dimensions?: AppLogDimensions,
+) {
+  if (!c.env.APP_LOG_EXTERNAL || count <= 0)
+    return Promise.resolve()
+
+  writeAnalyticsDataPoint(c.env.APP_LOG_EXTERNAL, {
+    blobs: [device_id, action, version_name, '', ...appLogDimensionBlobs(dimensions)],
+    doubles: [0, count],
     indexes: [app_id],
   }, { requestId: c.get?.('requestId'), source: 'APP_LOG_EXTERNAL' })
 
