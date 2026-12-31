@@ -185,10 +185,10 @@ export const useMainStore = defineStore('main', () => {
    */
   const currentPlanLimits = async (orgId: string) => {
     try {
-      const backgroundPlans = pendingPlans.value?.background ? pendingPlans.value.promise : undefined
+      // Trial projections need an independent read if Apps pricing stalls or fails.
       const [planName, allPlans, extraMau] = await Promise.all([
         getCurrentPlanNameOrg(orgId),
-        plans.value.length ? plans.value : backgroundPlans ?? getPlans(),
+        plans.value.length ? plans.value : getPlans(),
         getOrgExtraMau(orgId),
       ])
       const plan = allPlans.find(candidate => candidate.name === planName)

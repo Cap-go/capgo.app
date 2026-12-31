@@ -121,7 +121,7 @@ describe('main store dashboard range normalization', () => {
     expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ storage: 2 * 1024 ** 3 }))
   })
 
-  it('sizes the plan suggestion from the current cycle only, at the given pace', async () => {
+  it.each([false, true])('sizes the plan suggestion at the given pace (failed Apps prefetch: %s)', async (failedPrefetch) => {
     // Ten days of 100 MAU and 600 build seconds: five before the cycle, five in it.
     mockGetAllDashboard.mockResolvedValueOnce({
       byApp: [],
@@ -137,6 +137,9 @@ describe('main store dashboard range normalization', () => {
     })
     const { useMainStore } = await import('../src/stores/main.ts')
     const store = useMainStore()
+
+    if (failedPrefetch)
+      store.pendingPlans = { background: true, promise: Promise.resolve([]) }
 
     // MAU is at its limit and gets projected; build time is at 30% and stays as is.
     mockGetCurrentPlanNameOrg.mockResolvedValueOnce('Solo')
