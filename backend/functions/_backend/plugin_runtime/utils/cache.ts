@@ -362,6 +362,100 @@ export class CacheHelper {
     return true
   }
 
+  /**
+   * Read a gzip Cache API payload as JSON. Same fail-open timeouts as
+   * matchJson. Distinguishes a miss from a corrupt or timed-out entry so
+   * callers can fall back to an older key only on a miss.
+   * `bodyTimeoutMs` keeps the lookup on `timeoutMs` and gives a confirmed hit
+   * its own time to download, gunzip and parse.
+   */
+  async matchGzipJson<T>(key: Request, options?: { timeoutMs?: number, bodyTimeoutMs?: number }): Promise<{ kind: 'hit', value: T } | { kind: 'miss' } | { kind: 'fail' }> {
+    const timeoutMs = options?.timeoutMs ?? CACHE_MATCH_TIMEOUT_MS
+    if (options?.bodyTimeoutMs != null) {
+      const probed = await this.probeResponse(key, timeoutMs)
+      if (probed === undefined)
+        return { kind: 'fail' }
+      if (probed === null)
+        return { kind: 'miss' }
+      const body = this.decodeGzipJson<T>(probed).catch((error: unknown) => {
+        this.logCacheError('Error reading cached gzip response', error)
+        return { kind: 'fail' } as const
+      })
+      const value = await withTimeout(body, options.bodyTimeoutMs)
+      if (value !== TIMEOUT)
+        return value
+      cloudlog({ requestId: this.context.get('requestId'), message: 'cache_body_timeout', path: new URL(key.url).pathname, bodyTimeoutMs: options.bodyTimeoutMs })
+      return { kind: 'fail' }
+    }
+    const result = await withTimeout(this.matchGzipJsonUnbound<T>(key), timeoutMs)
+    if (result === TIMEOUT)
+      return { kind: 'fail' }
+    return result
+  }
+
+  /**
+   * Write gzip JSON bytes to Cache API. Does not set Content-Encoding, so
+   * Cache API match returns the stored gzip bytes unchanged.
+   */
+  async putGzipJson(key: Request, payload: unknown, ttlSeconds: number, options?: CachePutOptions): Promise<boolean> {
+    if (options?.timeoutMs == null)
+      return this.putGzipJsonUnbound(key, payload, ttlSeconds, options?.tags, options?.headers)
+    const result = await withTimeout(this.putGzipJsonUnbound(key, payload, ttlSeconds, options.tags, options.headers), options.timeoutMs)
+    return result !== TIMEOUT && result
+  }
+
+  private async matchGzipJsonUnbound<T>(key: Request): Promise<{ kind: 'hit', value: T } | { kind: 'miss' } | { kind: 'fail' }> {
+    try {
+      const cache = await this.ensureCache()
+      if (!cache)
+        return { kind: 'miss' }
+      const cachedResponse = await cache.match(key)
+      if (!cachedResponse)
+        return { kind: 'miss' }
+      return await this.decodeGzipJson<T>(cachedResponse)
+    }
+    catch (error) {
+      this.logCacheError('Error reading cached gzip response', error)
+      return { kind: 'fail' }
+    }
+  }
+
+  private async decodeGzipJson<T>(cachedResponse: Response): Promise<{ kind: 'hit', value: T } | { kind: 'fail' }> {
+    const bytes = new Uint8Array(await cachedResponse.arrayBuffer())
+    if (bytes.length < 2 || bytes[0] !== 0x1F || bytes[1] !== 0x8B)
+      return { kind: 'fail' }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+    const json = await new Response(stream).text()
+    return { kind: 'hit', value: JSON.parse(json) as T }
+  }
+
+  private async putGzipJsonUnbound(key: Request, payload: unknown, ttlSeconds: number, tags?: string[], extraHeaders?: Record<string, string>): Promise<boolean> {
+    try {
+      const cache = await this.ensureCache()
+      if (!cache)
+        return false
+      const serialized = JSON.stringify(payload)
+      const compressed = await gzipUtf8(serialized)
+      const headers = new Headers({
+        ...extraHeaders,
+        'Content-Type': 'application/gzip',
+        'Cache-Control': this.buildCacheControl(ttlSeconds),
+      })
+      if (tags?.length) {
+        headers.set('Cache-Tag', tags.join(','))
+        if (isLocalCacheEnv(this.context))
+          rememberLocalTaggedKey(tags.map(tag => tag.toLowerCase()), key.url)
+      }
+      const response = new Response(compressed, { headers })
+      await cache.put(key, response.clone())
+      return true
+    }
+    catch (error) {
+      this.logCacheError('Error writing cached gzip response', error)
+      return false
+    }
+  }
+
   /** Resolves false when there is no cache or the delete failed (the error is logged). */
   async delete(key: Request): Promise<boolean> {
     const cache = await this.ensureCache()
@@ -385,4 +479,10 @@ export class CacheHelper {
   private logCacheError(message: string, error: unknown) {
     cloudlogErr({ requestId: this.context.get('requestId'), message, error: serializeError(error) })
   }
+}
+
+async function gzipUtf8(text: string): Promise<Uint8Array> {
+  const input = new TextEncoder().encode(text)
+  const stream = new Blob([input]).stream().pipeThrough(new CompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+  return new Uint8Array(await new Response(stream).arrayBuffer())
 }
