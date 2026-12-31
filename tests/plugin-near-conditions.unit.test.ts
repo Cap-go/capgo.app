@@ -139,18 +139,24 @@ describe('bad conditions', () => {
   ] as const)('stops answering when the EU worker %s', async (_name, faults) => {
     await h.warm()
     await h.faults(faults)
-    const { source } = await h.post(updateBody()).catch(() => ({ source: 'eu' as const }))
+    await h.post(updateBody()).catch(() => undefined)
     // A silent EU worker is noticed after a while.
     await new Promise(resolve => setTimeout(resolve, 'euRequest' in faults && faults.euRequest === 'hang' ? 700 : 100))
-    // The rollout gate reads these.
-    if (source === 'near' && ('euStatus' in faults || 'euRequest' in faults))
-      expect(await outcomes()).toContainEqual(['eu_failed', 'SYD', APP_ID])
     await h.faults({})
     expect((await h.post(updateBody())).source).toBe('eu')
     // After the pause, one healthy EU answer comes first.
     await h.later(PAUSE_MS + 1000)
     expect((await h.post(updateBody())).source).toBe('eu')
     await h.warm()
+  })
+
+  it('counts an EU failure that comes after a near answer', async () => {
+    await h.warm()
+    // Late enough for the near answer to win.
+    await h.faults({ euRequest: EU_MS * 2, euStatus: 503 })
+    expect((await h.post(updateBody())).source).toBe('near')
+    // The rollout gate reads this.
+    await vi.waitFor(async () => expect(await outcomes()).toContainEqual(['eu_failed', 'SYD', APP_ID]), { timeout: 3000 })
   })
 
   it('is not stopped by another app the EU worker answers without the plugin state', async () => {
