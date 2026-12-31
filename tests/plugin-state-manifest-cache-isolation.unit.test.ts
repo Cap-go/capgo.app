@@ -19,8 +19,96 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 }))
 
 afterEach(() => {
+  database.query.mockReset()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
+})
+
+const scopedFile = { file_name: 'a.js', file_hash: 'shared', download_url: 'https://example.com/read?key=42' }
+
+it('skips cache and replica reads when no files survive normalization', async () => {
+  const open = vi.fn()
+  vi.stubGlobal('caches', { open })
+  const app = new Hono()
+  app.get('/', async c => c.json(await getManifestDownloadSize(c, 'com.example.app', '1.0', 42, [null, { file_hash: '' }])))
+
+  const response = await app.request('/')
+  expect(await response.json()).toEqual({ totalSize: 0, knownFiles: 0, unknownFiles: 0, files: [] })
+  expect(open).not.toHaveBeenCalled()
+  expect(database.query).not.toHaveBeenCalled()
+})
+
+it('preserves order, distinct names and unknown hashes on a scoped cache hit', async () => {
+  const match = vi.fn(async () => new Response('{"__proto__":7,"constructor":9,"shared":3}'))
+  vi.stubGlobal('caches', { open: async () => ({ match }) })
+  const files = ['__proto__', 'toString', 'constructor', 'shared', 'shared', 'missing']
+    .map((file_hash, index) => ({ ...scopedFile, file_hash, file_name: `${index}.js` }))
+  const app = new Hono()
+  app.get('/', async c => c.json(await getManifestDownloadSize(c, 'com.example.app', undefined, 99, [files[0], ...files])))
+
+  const response = await app.request('/')
+  expect(await response.json()).toEqual({
+    totalSize: 22,
+    knownFiles: 4,
+    unknownFiles: 2,
+    files: [
+      { ...files[0], size: 7 },
+      { ...files[1], error: 'size_unknown' },
+      { ...files[2], size: 9 },
+      { ...files[3], size: 3 },
+      { ...files[4], size: 3 },
+      { ...files[5], error: 'size_unknown' },
+    ],
+  })
+  expect(match).toHaveBeenCalledOnce()
+  expect(database.query).not.toHaveBeenCalled()
+})
+
+it.each([undefined, '{', '[]', '{"shared":3,"other":0}', '{"shared":3,"other":"5"}'])('uses replica rows for a missing or invalid map (%s)', async (body) => {
+  vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+  const put = vi.fn()
+  vi.stubGlobal('caches', { open: async () => ({ match: async () => body && new Response(body), put }) })
+  database.query.mockResolvedValue({ rows: [{ version_id: 42, file_hash: 'shared', file_size: '11' }] })
+  const app = new Hono()
+  app.get('/', async c => c.json(await getManifestDownloadSize(c, 'com.example.app', undefined, undefined, [scopedFile])))
+
+  const response = await app.request('/')
+  expect(await response.json()).toMatchObject({ totalSize: 11, knownFiles: 1 })
+  expect(database.query).toHaveBeenCalledOnce()
+  expect(put).toHaveBeenCalledOnce()
+})
+
+it('propagates replica errors when a previously warm map disappears', async () => {
+  const match = vi.fn().mockResolvedValueOnce(new Response('{"shared":3}')).mockResolvedValueOnce(undefined)
+  vi.stubGlobal('caches', { open: async () => ({ match }) })
+  const failure = new Error('replica unavailable')
+  database.query.mockRejectedValue(failure)
+  const app = new Hono()
+  app.get('/', async c => c.json(await getManifestDownloadSize(c, 'com.example.app', undefined, undefined, [scopedFile])))
+  const onError = vi.fn(() => new Response(null, { status: 500 }))
+  app.onError(onError)
+
+  const warm = await app.request('/')
+  expect(await warm.json()).toMatchObject({ totalSize: 3 })
+  expect((await app.request('/')).status).toBe(500)
+  expect(onError).toHaveBeenCalledWith(failure, expect.anything())
+  expect(database.query).toHaveBeenCalledOnce()
+})
+
+it('keeps the scoped size and merges fallback rows for unscoped files', async () => {
+  vi.stubGlobal('caches', { open: async () => ({ match: async () => new Response('{"shared":3,"cached":5}') }) })
+  database.query.mockResolvedValue({ rows: [{ version_id: 99, file_hash: 'shared', file_size: '11' }] })
+  const app = new Hono()
+  app.get('/', async c => c.json(await getManifestDownloadSize(c, 'com.example.app', undefined, 99, [
+    scopedFile, { file_hash: 'shared' }, { file_hash: 'cached' },
+  ])))
+
+  const response = await app.request('/')
+  expect(await response.json()).toMatchObject({
+    totalSize: 19,
+    files: [{ size: 3 }, { size: 11 }, { size: 5 }],
+  })
+  expect(database.query).toHaveBeenCalledOnce()
 })
 
 it('keeps KV canary size maps separate from the unchanged DB/control cache', async () => {

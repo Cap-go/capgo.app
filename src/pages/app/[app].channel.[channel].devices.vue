@@ -192,16 +192,20 @@ async function customDeviceOverwritePart5(
   reload()
 }
 
-/** Counts forced devices; applies the result only while `isCurrent()` (same channel, page still open). */
+/** Check for one visible override, ignoring responses after navigation. */
 async function getDeviceIds(isCurrent: () => boolean = () => true) {
   if (!channel.value || !isCurrent())
     return
   try {
-    const { count, error } = await capgo
+    const { data, error } = await capgo
       .from('channel_devices')
-      .select('device_id', { count: 'exact', head: true })
-      .eq('channel_id', id.value)
+      .select('channel_id')
+      // ANY plus ORDER BY favors the channel index. With equality Postgres can
+      // discard the ordering and scan unrelated devices before finding a match.
+      .in('channel_id', [id.value])
       .eq('app_id', channel.value.app_id)
+      .order('channel_id')
+      .limit(1)
     // A failed check must not pretend the channel has no forced devices.
     if (error) {
       console.error('Cannot check forced devices', error)
@@ -213,7 +217,7 @@ async function getDeviceIds(isCurrent: () => boolean = () => true) {
     }
     if (isCurrent()) {
       deviceCountError.value = false
-      hasDevices.value = (count ?? 0) > 0
+      hasDevices.value = (data?.length ?? 0) > 0
     }
   }
   catch (error) {

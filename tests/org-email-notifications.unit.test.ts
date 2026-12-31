@@ -536,6 +536,121 @@ describe('sendNotifToOrgMembersOnce', () => {
         expect.anything(),
       )
     })
+
+    async function expectedRecipientUniqId(uniqId: string, email: string) {
+      const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email.trim().toLowerCase()))
+      const hash = Array.from(new Uint8Array(hashBuffer)).map(byte => byte.toString(16).padStart(2, '0')).join('')
+      return `${uniqId}:${hash}`
+    }
+
+    it('does not backfill the org claim when only some recipients have a delivery marker', async () => {
+      const primaryUniqId = await expectedRecipientUniqId(
+        'retention:app_deletion_warning:2026-01-01T00:00:00Z',
+        'billing@example.com',
+      )
+      hasNotifOrgClaimMock.mockImplementation(async (_c: unknown, _client: unknown, _event: string, _org: string, uniqId: string) => {
+        if (uniqId === 'retention:app_deletion_warning:2026-01-01T00:00:00Z')
+          return false
+        if (uniqId === `${primaryUniqId}:delivered`)
+          return true
+        return !uniqId.endsWith(':delivered')
+      })
+
+      await expect(sendRetentionOnceWithResult(createPgStub())).resolves.toBe('already_claimed')
+
+      expect(sendNotifOrgOnceMock).not.toHaveBeenCalled()
+      expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
+    })
+
+    it('does not write the org claim when another claimed recipient has no delivery marker yet', async () => {
+      const primaryUniqId = await expectedRecipientUniqId(
+        'retention:app_deletion_warning:2026-01-01T00:00:00Z',
+        'billing@example.com',
+      )
+      hasNotifOrgClaimMock.mockImplementation(async (_c: unknown, _client: unknown, _event: string, _org: string, uniqId: string) => {
+        if (uniqId === 'retention:app_deletion_warning:2026-01-01T00:00:00Z')
+          return false
+        if (uniqId === primaryUniqId)
+          return false
+        return !uniqId.endsWith(':delivered')
+      })
+      sendNotifOrgOnceMock.mockResolvedValue({ sent: true, cleanupFailed: false })
+
+      await expect(sendRetentionOnceWithResult(createPgStub())).resolves.toBe('sent')
+
+      expect(sendNotifOrgOnceMock).toHaveBeenCalledTimes(1)
+      expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
+    })
+
+    it('keeps concurrent multi-recipient stage sends retryable when one recipient fails while another app runs', async () => {
+      const stageUniqId = 'legacy-channel-shutdown:2027-03-31:90d'
+      const claims = new Set<string>()
+      let releaseSecondRecipient!: () => void
+      const secondRecipientInFlight = new Promise<void>((resolve) => {
+        releaseSecondRecipient = resolve
+      })
+      let markSecondRecipientStarted!: () => void
+      const secondRecipientStarted = new Promise<void>((resolve) => {
+        markSecondRecipientStarted = resolve
+      })
+      let secondRecipientAttempts = 0
+      const deliveredEmails: string[] = []
+
+      hasNotifOrgClaimMock.mockImplementation(async (_c: unknown, _client: unknown, _event: string, _org: string, uniqId: string) =>
+        claims.has(uniqId))
+      claimNotifOrgOnceMock.mockImplementation(async (_c: unknown, _event: string, _org: string, uniqId: string) => {
+        if (claims.has(uniqId))
+          return false
+        claims.add(uniqId)
+        return true
+      })
+      sendNotifOrgOnceMock.mockImplementation(async (_c: unknown, _event: string, _data: unknown, _org: string, recipientUniqId: string, email: string) => {
+        if (claims.has(recipientUniqId))
+          return { sent: false, cleanupFailed: false }
+        claims.add(recipientUniqId)
+        if (email === 'admin@example.com') {
+          secondRecipientAttempts++
+          if (secondRecipientAttempts === 1) {
+            markSecondRecipientStarted()
+            await secondRecipientInFlight
+            // Simulate failed Bento send: claim cleaned up, no delivery marker written.
+            claims.delete(recipientUniqId)
+            return { sent: false, cleanupFailed: false }
+          }
+        }
+        claims.add(`${recipientUniqId}:delivered`)
+        deliveredEmails.push(email)
+        return { sent: true, cleanupFailed: false }
+      })
+
+      const sendForApp = (appId: string) => sendNotifToOrgMembersOnceWithResult(
+        createContext(),
+        'plugin:legacy_channel_upgrade',
+        'channel_self_rejected',
+        { app_id: appId },
+        ORG_ID,
+        stageUniqId,
+        createPgStub(),
+        'admins',
+        { recordDelivery: true },
+      )
+
+      const appAPromise = sendForApp('com.example.one')
+      await secondRecipientStarted
+
+      // App B races while recipient 1 is delivered and recipient 2 is in-flight without a delivery marker.
+      await expect(sendForApp('com.example.two')).resolves.toBe('already_claimed')
+      expect(claims.has(stageUniqId)).toBe(false)
+
+      releaseSecondRecipient()
+      await expect(appAPromise).resolves.toBe('failed')
+      expect(claims.has(stageUniqId)).toBe(false)
+
+      // Retry skips already-delivered recipient 1, delivers recipient 2, and claims the org stage.
+      await expect(sendForApp('com.example.one')).resolves.toBe('sent')
+      expect(claims.has(stageUniqId)).toBe(true)
+      expect(deliveredEmails.sort()).toEqual(['admin@example.com', 'billing@example.com'])
+    })
   })
 
   it('sends to multiple recipients concurrently with bounded concurrency while preserving order', async () => {

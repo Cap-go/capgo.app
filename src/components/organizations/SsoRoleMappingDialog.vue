@@ -2,10 +2,10 @@
 import { computed, ref, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import SsoRuleAppAccess from '~/components/organizations/SsoRuleAppAccess.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
-import IconXMark from '~/icons/x.svg?component'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { getRbacRoleI18nKey } from '~/stores/organization'
@@ -34,7 +34,6 @@ const emit = defineEmits<{
 
 const DIALOG_ID = 'sso-role-mapping'
 const ORG_ROLES: OrgRole[] = ['org_member', 'org_billing_admin', 'org_admin', 'org_super_admin']
-const APP_ROLES: AppRole[] = ['app_reader', 'app_uploader', 'app_developer', 'app_admin']
 const controlClass = 'd-select d-select-bordered min-h-10 w-full rounded-md bg-white text-sm text-slate-900 dark:bg-slate-900 dark:text-slate-100'
 const inputClass = 'd-input d-input-bordered min-h-10 w-full rounded-md bg-white text-sm text-slate-900 dark:bg-slate-900 dark:text-slate-100'
 
@@ -109,12 +108,6 @@ const attributeSuggestions = computed(() => [...new Set([...rules.value.map(rule
 function addRule() {
   const attribute = rules.value.at(-1)?.attribute ?? 'groups'
   rules.value.push({ attribute, value: '', org_role: 'org_member', apps: [], group_id: null })
-}
-
-function addApp(rule: SsoRoleMapping['rules'][number]) {
-  const unused = apps.value.find(app => !rule.apps.some(entry => entry.app_id === app.id))
-  if (unused)
-    rule.apps.push({ app_id: unused.id, role: 'app_developer' })
 }
 
 function isUntouchedPlaceholderRule(rule: SsoRoleMapping['rules'][number]): boolean {
@@ -312,39 +305,14 @@ defineExpose({ open })
             </div>
           </div>
 
-          <div class="space-y-2">
-            <span class="text-sm text-slate-700 dark:text-slate-200">{{ t('sso-role-mapping-app-access') }}</span>
-            <div v-for="(appEntry, appIndex) in rule.apps" :key="appIndex" class="flex items-center gap-2">
-              <select v-model="appEntry.app_id" :aria-label="t('sso-role-mapping-app')" :class="controlClass">
-                <option v-for="app in apps" :key="app.id" :value="app.id" :disabled="app.id !== appEntry.app_id && rule.apps.some(entry => entry.app_id === app.id)">
-                  {{ app.name || app.app_id }}
-                </option>
-              </select>
-              <select v-model="appEntry.role" :aria-label="t('sso-role-mapping-app-role')" :class="controlClass">
-                <option v-for="role in APP_ROLES" :key="role" :value="role">
-                  {{ roleLabel(role) }}
-                </option>
-              </select>
-              <button type="button" class="d-btn d-btn-ghost d-btn-sm text-slate-500" :aria-label="t('sso-role-mapping-remove-app')" @click="rule.apps.splice(appIndex, 1)">
-                <IconXMark class="h-4 w-4" />
-              </button>
-            </div>
-            <button
-              v-if="rule.apps.length < apps.length"
-              type="button"
-              class="d-btn d-btn-ghost d-btn-sm text-primary"
-              @click="addApp(rule)"
-            >
-              <IconPlus class="h-4 w-4" />
-              {{ t('sso-role-mapping-add-app') }}
-            </button>
-            <p v-else-if="targetsLoading" class="text-xs text-slate-500 dark:text-slate-400">
-              {{ t('loading') }}...
-            </p>
-            <p v-else-if="!targetsError" class="text-xs text-slate-500 dark:text-slate-400">
-              {{ apps.length === 0 ? t('sso-role-mapping-no-apps') : t('sso-role-mapping-all-apps-added') }}
-            </p>
-          </div>
+          <SsoRuleAppAccess
+            v-model="rule.apps"
+            :apps="apps"
+            :targets-loading="targetsLoading"
+            :targets-error="targetsError"
+            :control-class="controlClass"
+            :role-label="roleLabel"
+          />
         </div>
 
         <button type="button" class="d-btn d-btn-outline d-btn-sm w-full border-dashed" @click="addRule">

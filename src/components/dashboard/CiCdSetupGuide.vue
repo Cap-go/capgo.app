@@ -427,6 +427,8 @@ const statusLoading = ref(false)
 const markingDone = ref(false)
 const skipping = ref(false)
 let guideActive = true
+const STATUS_POLL_MS = 15_000
+let nextStatusCheckAt = 0
 let statusTimer: ReturnType<typeof setInterval> | undefined
 let statusGeneration = 0
 let onboardingWrites = 0
@@ -534,9 +536,23 @@ watch([() => props.appId, () => props.ownerOrgId, product], () => {
   setupMethod.value = 'ai'
 })
 
+function pollStatus() {
+  if (!detectedAt.value && !statusLoading.value && document.visibilityState === 'visible')
+    void refreshStatus()
+}
+
+function onVisibilityChange() {
+  if (Date.now() >= nextStatusCheckAt)
+    pollStatus()
+}
+
 async function refreshStatus() {
-  if (onboardingWrites > 0)
+  if (!guideActive || onboardingWrites > 0)
     return
+  // A catch-up or manual read replaces the next tick, even if it finishes quickly.
+  nextStatusCheckAt = Date.now() + STATUS_POLL_MS
+  clearInterval(statusTimer)
+  statusTimer = setInterval(pollStatus, STATUS_POLL_MS)
   const generation = ++statusGeneration
   const appId = props.appId
   statusLoading.value = true
@@ -666,10 +682,7 @@ watch([() => props.appId, () => props.ownerOrgId], () => {
 onMounted(() => {
   void refreshStatus()
   track('onboarding_cicd_guide_opened')
-  statusTimer = setInterval(() => {
-    if (!detectedAt.value && !statusLoading.value && document.visibilityState === 'visible')
-      void refreshStatus()
-  }, 15000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
@@ -678,8 +691,8 @@ onUnmounted(() => {
   channelRequest += 1
   statusGeneration += 1
   methodWriteGeneration += 1
-  if (statusTimer)
-    clearInterval(statusTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  clearInterval(statusTimer)
   if (copiedFeedbackTimer)
     clearTimeout(copiedFeedbackTimer)
 })

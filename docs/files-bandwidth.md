@@ -94,11 +94,24 @@ The bytes of an app and day are the sum over zones and owner orgs of
   retention-settings query per zone first); jobs with unusually large
   owner-pair fan-out can queue across multiple waves and hit the 15-second
   dispatch timeout (triggering the normal queue retry, up to 5 reads).
-- `enqueue_zone_bandwidth_jobs()` staggers message visibility at 10 per minute
-  (`send_batch` delays), while `cron_tasks` `'zone_bandwidth_queue'` runs
-  every minute with `batch_size = 2` (`wake_cron_bandwidth_zone_queue()`
-  dispatches one consumer call, and `queue_consumer.ts` caps
-  `cron_bandwidth_zone` at 2 messages per run with concurrency 1). With one
+- `enqueue_zone_bandwidth_jobs()` serializes tail calculation with a
+  transaction-scoped advisory lock and staggers message visibility at 2 per
+  minute aligned to minute boundaries, matching `cron_tasks`
+  `'zone_bandwidth_queue'` (`batch_size = 2`, where
+  `wake_cron_bandwidth_zone_queue()` dispatches one consumer call and
+  `queue_consumer.ts` caps `cron_bandwidth_zone` at 2 messages per run with
+  concurrency 1). Explicit backfills tag payloads with `backfill: true` and
+  append after overdue unread messages, parked unread messages, and delayed
+  retries that still have more than 150 seconds remaining (so active 120-second
+  consumer leases are never altered). Hourly runs (no arguments) append only
+  behind non-backfill recent days (today/yesterday), currently visible
+  messages, and previously read messages due within 150 seconds (imminent
+  retries or active 120-second leases — capacity is reserved past them without
+  altering their `vt`, so retries due within 150 seconds never release
+  alongside two new hourly messages), while sliding future unread or
+  delayed-retry (> 150s remaining) backfill messages forward so current-day
+  `daily_bandwidth` keeps updating even when an explicit backfill is re-run,
+  without exceeding 2 messages per minute. With one
   configured zone (`capgo.app`), 2 messages a minute issue 8 GraphQL data
   queries a minute (40 per 5 minutes) for standard 40-pair jobs — plus extra
   batches when apps have multiple owner pairs, cold-isolate settings queries,
@@ -149,8 +162,23 @@ roll `capgo_api-prod` back to a pre-retirement revision that still queries
 restore zone access first, and requeue any archived dates via
 `enqueue_zone_bandwidth_jobs`. Running a backfill again is safe either way. At
 2 messages a minute (120 messages an hour, up to 4,800 distinct apps an hour),
-90 days of 2,000–4,000 active apps take roughly 1.5–3 days to drain;
-`pgmq.metrics('cron_bandwidth_zone')` shows progress.
+hourly runs go ahead of parked backfill messages, leaving `120 - hourly_messages`
+backfill messages an hour during hours 03:00–23:59 UTC (hours 00:00–02:59 UTC
+also queue yesterday). At 40 apps per message, a 90-day backfill drains in
+roughly 3 days at 2,000 active apps (~70 backfill messages/h) and roughly 2–3
+weeks at 4,000 active apps (~20 backfill messages/h);
+`pgmq.metrics('cron_bandwidth_zone')` shows progress. Because Cloudflare zone
+analytics keep 90 days and days are queued newest-first, a full 90-day backfill
+taking ~2–3 weeks (~19 days at 4,000 active apps) lets the oldest ~15–20 days
+expire from retention before their jobs run (stored values are never lowered, so
+nothing is erased, but those expired days are not rebuilt); at ~4,800 active
+apps (120 hourly messages/h), hourly runs consume the entire 2/min budget and
+backfills make no progress. On large installs, backfill smaller date ranges (or
+oldest-needed ranges first) rather than all 90 days in one call. Note also that
+pre-migration backfill messages are not tagged with `backfill: true`, so
+untagged messages for today or yesterday still draining at deploy time count as
+hourly work until they drain; check `pgmq.metrics('cron_bandwidth_zone')` shows
+no active backfill backlog before deploying.
 
 ## Accuracy
 

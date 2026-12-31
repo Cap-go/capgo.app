@@ -39,7 +39,10 @@ vi.mock('../src/services/console', () => ({ useConsole: () => ({
     return query
   },
 }) }))
-vi.mock('../src/components/dashboard/BuilderIntroduction.vue', () => ({ default: defineComponent({
+vi.mock('../src/components/dashboard/StepsBuild.vue', () => ({ __esModule: true, default: defineComponent({
+  setup: () => () => h('div', { 'data-test': 'commands' }),
+}) }))
+vi.mock('../src/components/dashboard/BuilderIntroduction.vue', () => ({ __esModule: true, default: defineComponent({
   emits: ['started'],
   setup: (_props, { emit }) => () => h('button', {
     'data-test': 'intro',
@@ -56,7 +59,6 @@ function mount() {
   const appId = ref('com.example.first')
   const host = document.createElement('div')
   const app = createApp(defineComponent({ setup: () => () => h(BuildTable, { appId: appId.value }) }))
-  app.component('StepsBuild', { render: () => h('div', { 'data-test': 'commands' }) })
   app.component('DataTable', defineComponent({
     props: { isLoading: Boolean, elementList: { type: Array, default: () => [] }, total: Number },
     setup: props => () => h('div', { 'data-test': 'table', 'data-loading': String(props.isLoading), 'data-count': props.elementList.length, 'data-total': props.total }),

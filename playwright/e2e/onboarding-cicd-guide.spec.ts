@@ -881,10 +881,51 @@ test.describe('CI/CD setup guide', () => {
           ci_provider: 'GitHub Actions',
         }
       }, source)
-      await page.clock.fastForward(15000)
+      // Let the setup-method write settle before the poll checks for pending writes.
+      await page.clock.runFor(15000)
       await expect(page.locator('[data-test="cicd-detection"]')).toContainText(source === 'ci' ? 'received a build request from Azure Pipelines' : 'received a build request from the CI key created here')
     })
   }
+
+  test('checks overdue CI status on return and spaces subsequent polls from that check', async ({ page }) => {
+    const time = new Date('2026-11-06T12:00:00Z')
+    await page.clock.install({ time: new Date(time.getTime() - 60_000) })
+    await page.clock.pauseAt(time)
+    await page.goto(fixture)
+    const setVisibility = (state: DocumentVisibilityState) => page.evaluate((value) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, state)
+    const reads = async () => (await previewState(page)).cicdStatusRequests
+    await expect.poll(reads).toBe(1)
+
+    await setVisibility('hidden')
+    await page.clock.fastForward(3000)
+    await setVisibility('visible')
+    expect(await reads()).toBe(1)
+    await page.clock.fastForward(12000)
+    await expect.poll(reads).toBe(2)
+
+    await setVisibility('hidden')
+    await page.clock.fastForward(29000)
+    expect(await reads()).toBe(2)
+    await setVisibility('visible')
+    await expect.poll(reads).toBe(3)
+    await setVisibility('hidden')
+    await setVisibility('visible')
+    await page.clock.fastForward(1000)
+    expect(await reads()).toBe(3)
+
+    await page.evaluate(() => {
+      (window as any).onboardingSetupPreview.state.cicdRemoteLedger = { ota_detected_at: '2026-11-06T12:00:50Z' }
+    })
+    await page.clock.fastForward(14000)
+    await expect(page.locator('[data-test="cicd-status-detected"]')).toBeVisible()
+    await setVisibility('hidden')
+    await page.clock.fastForward(16000)
+    await setVisibility('visible')
+    expect(await reads()).toBe(4)
+  })
 
   test('keeps a saved completion when an older status read finishes', async ({ page }) => {
     await page.goto(fixture)

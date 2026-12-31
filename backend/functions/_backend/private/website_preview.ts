@@ -1,3 +1,4 @@
+import { bytesToBase64 } from '../utils/base64.ts'
 import { createHono, parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { fetchPublicUrl, getPublicHostnameValidationError as getPublicHostnameValidationErrorBase } from '../utils/publicUrl.ts'
@@ -218,13 +219,7 @@ async function fetchIconDataUrl(iconUrl: string) {
   if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_ICON_BYTES)
     return null
 
-  const bytes = new Uint8Array(arrayBuffer)
-  let binary = ''
-  const chunkSize = 0x8000
-  for (let index = 0; index < bytes.length; index += chunkSize)
-    binary += String.fromCodePoint(...bytes.subarray(index, index + chunkSize))
-
-  return `data:${contentType};base64,${btoa(binary)}`
+  return `data:${contentType};base64,${bytesToBase64(arrayBuffer)}`
 }
 
 app.post('/', middlewareAuth, async (c) => {

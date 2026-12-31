@@ -20,6 +20,7 @@ on:
       - scripts/**
       - backend/**
       - cloudflare_workers/**
+      - cli/src/ai/sse.ts
       - cli/src/mcp/**
       - cli/src/key/**
       - messages/**

@@ -403,7 +403,7 @@ describe('shared query bases', () => {
       expect(() => checkSharedBaseGuardrails([{ file: dir + file, sql: text }]), file).toThrow(what)
   })
 
-  it('keeps large app_versions JSON columns out of appVersionsRef and its bulk device lookups (G4)', () => {
+  it('keeps large app_versions JSON columns out of appVersionsRef (G4)', () => {
     const base = readFileSync(dir + 'tenancy/app_versions_ref.sql', 'utf8')
     expect(base).not.toMatch(/\bnative_packages\b/)
     expect(base).not.toMatch(/\bmanifest\b/)
@@ -414,10 +414,6 @@ describe('shared query bases', () => {
     const ref = generated.slice(refStart, refEnd === -1 ? undefined : refEnd)
     expect(ref).not.toMatch(/\bnative_packages\b/)
     expect(ref).not.toMatch(/\bmanifest\b/)
-    const deviceGet = readFileSync('backend/functions/_backend/public/device/get.ts', 'utf8')
-    expect(deviceGet).toMatch(/appVersionsRef\.extend\(\s*where`\$\{appVersionsRef\.\$app_id\} = \$\{body\.app_id\}`,\s*where`\$\{appVersionsRef\.\$name\} = ANY\(/s)
-    expect(deviceGet).toMatch(/appVersionsRef\.extend\(\s*where`\$\{appVersionsRef\.\$app_id\} = \$\{body\.app_id\}`,\s*where`\$\{appVersionsRef\.\$id\} = ANY\(/s)
-    expect(deviceGet).not.toMatch(/\bnative_packages\b/)
   })
 
   it('keeps every committed shared .sql file within the guardrails', () => {

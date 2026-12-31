@@ -79,33 +79,90 @@ const linkedProviders = ref<LinkedProvider[]>([])
 const shareProviderTarget = ref<SsoProvider | null>(null)
 const shareOrgId = ref('')
 
+const EMPTY_SHARED_LINKS: readonly SharedLink[] = []
+
+const organizationsById = computed(() => {
+  const map = new Map<string, (typeof organizationStore.organizations)[number]>()
+  for (const org of organizationStore.organizations) {
+    if (!map.has(org.gid))
+      map.set(org.gid, org)
+  }
+  return map
+})
+
+const providersById = computed(() => {
+  const map = new Map<string, SsoProvider>()
+  for (const provider of providers.value) {
+    if (!map.has(provider.id))
+      map.set(provider.id, provider)
+  }
+  return map
+})
+
+const linkedProvidersById = computed(() => {
+  const map = new Map<string, LinkedProvider>()
+  for (const provider of linkedProviders.value) {
+    if (!map.has(provider.provider_id))
+      map.set(provider.provider_id, provider)
+  }
+  return map
+})
+
+const sharedLinksIndex = computed(() => {
+  const byProvider = new Map<string, SharedLink[]>()
+  const orgIdsByProvider = new Map<string, Set<string>>()
+  for (const link of sharedLinks.value) {
+    let links = byProvider.get(link.provider_id)
+    if (!links) {
+      links = []
+      byProvider.set(link.provider_id, links)
+    }
+    links.push(link)
+
+    let orgIds = orgIdsByProvider.get(link.provider_id)
+    if (!orgIds) {
+      orgIds = new Set<string>()
+      orgIdsByProvider.set(link.provider_id, orgIds)
+    }
+    orgIds.add(link.org_id)
+  }
+  return { byProvider, orgIdsByProvider }
+})
+
+const eligibleShareOrgs = computed(() =>
+  organizationStore.organizations.filter(org => org.gid !== props.orgId && isSuperAdminRole(org.role)),
+)
+
 function onRoleMappingSaved(providerId: string, roleMapping: SsoRoleMapping | null, shared: boolean) {
   const provider = shared
-    ? linkedProviders.value.find(p => p.provider_id === providerId)
-    : providers.value.find(p => p.id === providerId)
+    ? linkedProvidersById.value.get(providerId)
+    : providersById.value.get(providerId)
   if (provider)
     provider.role_mapping = roleMapping
 }
 
-const isOrgSuperAdmin = computed(() => isSuperAdminRole(organizationStore.organizations.find(org => org.gid === props.orgId)?.role))
+const isOrgSuperAdmin = computed(() => isSuperAdminRole(organizationsById.value.get(props.orgId)?.role))
 
 // Unsharing is allowed to super admins of either org.
 function canStopSharing(orgId: string) {
-  return isOrgSuperAdmin.value || isSuperAdminRole(organizationStore.organizations.find(org => org.gid === orgId)?.role)
+  return isOrgSuperAdmin.value || isSuperAdminRole(organizationsById.value.get(orgId)?.role)
 }
 
-function sharedWith(providerId: string) {
-  return sharedLinks.value.filter(link => link.provider_id === providerId)
+function sharedWith(providerId: string): readonly SharedLink[] {
+  return sharedLinksIndex.value.byProvider.get(providerId) ?? EMPTY_SHARED_LINKS
 }
 
 // Sharing needs the caller to be super admin of both orgs.
 function shareCandidates(providerId: string) {
-  return organizationStore.organizations.filter(org =>
-    org.gid !== props.orgId
-    && isSuperAdminRole(org.role)
-    && !sharedWith(providerId).some(link => link.org_id === org.gid),
-  )
+  const sharedOrgIds = sharedLinksIndex.value.orgIdsByProvider.get(providerId)
+  if (!sharedOrgIds || sharedOrgIds.size === 0)
+    return eligibleShareOrgs.value
+  return eligibleShareOrgs.value.filter(org => !sharedOrgIds.has(org.gid))
 }
+
+const activeShareCandidates = computed(() =>
+  shareProviderTarget.value ? shareCandidates(shareProviderTarget.value.id) : [],
+)
 const showAddForm = ref(false)
 
 // Form fields
@@ -121,7 +178,7 @@ const recentlyCreatedId = ref<string | null>(null)
 const pendingVerificationProvider = computed(() => {
   // First, check if there's a recently created provider
   if (recentlyCreatedId.value) {
-    const recent = providers.value.find(p => p.id === recentlyCreatedId.value)
+    const recent = providersById.value.get(recentlyCreatedId.value)
     if (recent && recent.status === 'pending_verification' && recent.dns_verification_token)
       return recent
   }
@@ -220,7 +277,7 @@ async function fetchLinks() {
 async function shareProvider(): Promise<boolean> {
   const provider = shareProviderTarget.value
   const ownerOrgId = props.orgId
-  const org = organizationStore.organizations.find(candidate => candidate.gid === shareOrgId.value)
+  const org = organizationsById.value.get(shareOrgId.value)
   if (!provider || !org)
     return false
   try {
@@ -250,14 +307,15 @@ async function shareProvider(): Promise<boolean> {
 
 function openShareDialog(provider: SsoProvider) {
   shareProviderTarget.value = provider
-  shareOrgId.value = shareCandidates(provider.id)[0]?.gid ?? ''
+  const candidates = shareCandidates(provider.id)
+  shareOrgId.value = candidates[0]?.gid ?? ''
   dialogStore.openDialog({
     id: SHARE_DIALOG_ID,
     title: t('sso-share-title', { domain: provider.domain }),
     description: t('sso-share-description'),
     buttons: [
       { text: t('button-cancel'), role: 'cancel' },
-      ...(shareCandidates(provider.id).length > 0
+      ...(candidates.length > 0
         ? [{ text: t('sso-share'), role: 'primary' as const, handler: shareProvider }]
         : []),
     ],
@@ -1077,7 +1135,7 @@ defineExpose({
   </div>
 
   <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === SHARE_DIALOG_ID" defer to="#dialog-v2-content">
-    <div v-if="shareProviderTarget && shareCandidates(shareProviderTarget.id).length > 0" class="form-control">
+    <div v-if="activeShareCandidates.length > 0" class="form-control">
       <label for="sso-share-org" class="label">
         <span class="label-text">{{ t('sso-share-org') }}</span>
       </label>
@@ -1086,7 +1144,7 @@ defineExpose({
         v-model="shareOrgId"
         class="d-select d-select-bordered min-h-10 w-full rounded-md bg-white text-sm text-slate-900 dark:bg-slate-900 dark:text-slate-100"
       >
-        <option v-for="org in shareCandidates(shareProviderTarget.id)" :key="org.gid" :value="org.gid">
+        <option v-for="org in activeShareCandidates" :key="org.gid" :value="org.gid">
           {{ org.name }}
         </option>
       </select>

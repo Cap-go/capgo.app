@@ -1,4 +1,5 @@
 import type { InAppBillingContext } from '../backend/functions/_backend/utils/stripe_in_app'
+import Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
 import { addBillingTaxId, getBillingProfile, parseBillingDetails, removeBillingTaxId, updateBillingDetails } from '../backend/functions/_backend/utils/stripe_billing_profile'
 
@@ -57,6 +58,26 @@ describe('billing profile', () => {
     expect(customers.createTaxId).toHaveBeenCalledWith('cus_example', { type: 'eu_vat', value: 'DE123456789' })
     expect(customers.update).not.toHaveBeenCalled()
   })
+  it.concurrent.each([
+    { code: 'tax_id_invalid' },
+    { param: 'value' },
+    { message: 'Invalid value for no_vat.' },
+  ])('returns a validation error when Stripe rejects the tax ID: %j', async (details) => {
+    const { ctx, customers } = context()
+    customers.createTaxId.mockRejectedValue(new Stripe.errors.StripeInvalidRequestError({ type: 'invalid_request_error', ...details }))
+    await expect(addBillingTaxId(ctx, { type: 'no_vat', value: 'invalid' })).rejects.toMatchObject({
+      status: 400, cause: { error: 'invalid_tax_id', message: 'Enter a supported tax ID type and value' },
+    })
+    expect(customers.deleteTaxId).not.toHaveBeenCalled()
+  })
+
+  it.concurrent('propagates unrelated Stripe request errors', async () => {
+    const { ctx, customers } = context()
+    const error = new Stripe.errors.StripeInvalidRequestError({ type: 'invalid_request_error', code: 'resource_missing', param: 'customer' })
+    customers.createTaxId.mockRejectedValue(error)
+    await expect(addBillingTaxId(ctx, { type: 'no_vat', value: 'invalid' })).rejects.toBe(error)
+  })
+
   it.concurrent('does not remove old tax IDs when Stripe rejects a new one', async () => {
     const { ctx, customers } = context()
     customers.createTaxId.mockRejectedValue(new Error('invalid tax id'))

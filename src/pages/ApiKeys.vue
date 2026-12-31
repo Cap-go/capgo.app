@@ -59,8 +59,6 @@ interface Role {
 }
 
 interface RoleBindingRow {
-  id: string
-  principal_type: 'apikey'
   principal_id: string
   scope_type: string
   org_id: string | null
@@ -86,6 +84,13 @@ interface ApiKeyBindingInput {
   scope_type: 'org' | 'app'
   org_id: string
   app_id?: string
+}
+
+interface AvailableApp {
+  id: string
+  app_id: string
+  name: string | null
+  owner_org: string
 }
 
 interface ApiKeyAppAccessOption {
@@ -183,7 +188,16 @@ const selectedChannelPermissionAppUuid = ref('')
 const channelPermissionAppsLoading = ref(false)
 
 // Available apps for selection (populated when showing app dialog)
-const availableApps = ref<{ id: string, app_id: string, name: string | null, owner_org: string }[]>([])
+const availableApps = ref<AvailableApp[]>([])
+const availableAppsById = computed(() => {
+  const byId = new Map<string, AvailableApp>()
+  for (const app of availableApps.value) {
+    // Keep the first match if an app appears more than once.
+    if (!byId.has(app.id))
+      byId.set(app.id, app)
+  }
+  return byId
+})
 
 // Computed properties for expiration date limits
 const minExpirationDate = computed(() => {
@@ -772,7 +786,7 @@ const appRoleOptions = computed(() =>
 // Per app: roles reserved to role managers are only offered for apps of orgs
 // where the caller manages roles, not for apps they only administer.
 function appRoleOptionsFor(appId: string) {
-  const app = availableApps.value.find(candidate => candidate.id === appId)
+  const app = availableAppsById.value.get(appId)
   if (!app || manageableOrgIds.value.has(app.owner_org))
     return appRoleOptions.value
   return appRoleOptions.value.filter(role => !APP_ROLES_RESERVED_TO_ROLE_MANAGERS.has(role.name))
@@ -799,14 +813,13 @@ const filteredAppsForSelectedOrgs = computed(() => {
   )
 })
 
+const filteredAppIds = computed(() => new Set(filteredAppsForSelectedOrgs.value.map(app => app.id)))
+
 // Prune app bindings when orgs change
 function pruneAppBindings() {
-  const allowedAppIds = new Set(
-    filteredAppsForSelectedOrgs.value.map(app => app.id),
-  )
   const updated = { ...pendingAppBindings.value }
   for (const appId of Object.keys(updated)) {
-    if (!allowedAppIds.has(appId))
+    if (!filteredAppIds.value.has(appId))
       delete updated[appId]
   }
   pendingAppBindings.value = updated
@@ -864,13 +877,16 @@ const visibleOrgsForCreation = computed(() =>
 
 // Apps of the selected organizations, plus already-bound apps outside them (edit mode).
 const appsForAccessList = computed(() => {
-  const apps = [...filteredAppsForSelectedOrgs.value]
+  const apps = filteredAppsForSelectedOrgs.value
+  const extraApps: AvailableApp[] = []
   for (const appId of selectedAppIds.value) {
-    const app = availableApps.value.find(candidate => candidate.id === appId)
-    if (app && !apps.some(candidate => candidate.id === appId))
-      apps.push(app)
+    if (filteredAppIds.value.has(appId))
+      continue
+    const app = availableAppsById.value.get(appId)
+    if (app)
+      extraApps.push(app)
   }
-  return apps
+  return extraApps.length ? [...apps, ...extraApps] : apps
 })
 
 const visibleAppsForAccessList = computed(() =>
@@ -1073,7 +1089,7 @@ async function fetchAllBindings() {
 
   const { data, error } = await capgo
     .from('role_bindings')
-    .select('id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name), apps(id, app_id, name)')
+    .select('principal_id, scope_type, org_id, app_id, roles(name), apps(id, app_id, name)')
     .eq('principal_type', 'apikey')
     .in('principal_id', rbacIds)
 
@@ -1088,8 +1104,6 @@ async function fetchAllBindings() {
   const rows = data ?? []
   cacheAppNames(rows.flatMap(row => row.apps ? [row.apps] : []))
   allBindings.value = rows.map(row => ({
-    id: row.id,
-    principal_type: 'apikey',
     principal_id: row.principal_id,
     scope_type: row.scope_type,
     org_id: row.org_id,
@@ -1114,7 +1128,7 @@ async function loadAllApps() {
       console.error('Cannot load apps:', error)
       return
     }
-    availableApps.value = (apps || []).filter((app): app is { id: string, app_id: string, name: string | null, owner_org: string } =>
+    availableApps.value = (apps || []).filter((app): app is AvailableApp =>
       !!app.id && !!app.app_id,
     )
     cacheAppNames(availableApps.value)
@@ -1306,7 +1320,7 @@ function buildApiKeyBindingsFromForm(): ApiKeyBindingInput[] {
   for (const [appId, roleName] of Object.entries(pendingAppBindings.value)) {
     if (!roleName)
       continue
-    const app = availableApps.value.find(a => a.id === appId)
+    const app = availableAppsById.value.get(appId)
     if (!app)
       continue
     bindings.push({
@@ -1391,7 +1405,7 @@ async function editApiKey(key: Database['public']['Tables']['apikeys']['Row']) {
       allowOrgCreation.value = false
 
     const appBindingOrgIds = appBindings
-      .map(binding => availableApps.value.find(app => app.id === binding.app_id)?.owner_org)
+      .map(binding => availableAppsById.value.get(binding.app_id!)?.owner_org)
       .filter((orgId): orgId is string => !!orgId)
 
     selectedOrgsForCreation.value = Array.from(new Set([

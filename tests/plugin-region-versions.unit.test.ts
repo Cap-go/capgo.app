@@ -3,7 +3,20 @@ import { app, PLUGIN_REGIONS } from '../backend/functions/_backend/public/plugin
 
 const originalFetch = globalThis.fetch
 const originalApiSecret = process.env.API_SECRET
+const originalTargets = process.env.PLUGIN_REGION_TARGETS
 const API_SECRET = 'test-secret'
+
+const TEST_MULTI_REGIONS = [
+  { name: 'eu', envName: 'capgo_plugin-eu-prod', url: 'https://plugin.eu.capgo.app/ok' },
+  { name: 'me', envName: 'capgo_plugin-me-prod', url: 'https://plugin.me.capgo.app/ok' },
+  { name: 'hk', envName: 'capgo_plugin-hk-prod', url: 'https://plugin.hk.capgo.app/ok' },
+  { name: 'jp', envName: 'capgo_plugin-jp-prod', url: 'https://plugin.jp.capgo.app/ok' },
+  { name: 'as', envName: 'capgo_plugin-as-prod', url: 'https://plugin.as.capgo.app/ok' },
+  { name: 'na', envName: 'capgo_plugin-na-prod', url: 'https://plugin.na.capgo.app/ok' },
+  { name: 'af', envName: 'capgo_plugin-af-prod', url: 'https://plugin.af.capgo.app/ok' },
+  { name: 'oc', envName: 'capgo_plugin-oc-prod', url: 'https://plugin.oc.capgo.app/ok' },
+  { name: 'sa', envName: 'capgo_plugin-sa-prod', url: 'https://plugin.sa.capgo.app/ok' },
+] as const
 
 interface PluginRegionVersionsResponse {
   status: string
@@ -30,10 +43,10 @@ function requestPluginRegions(path = '/') {
   })
 }
 
-function mockRegionFetch(versionByRegion: Partial<Record<typeof PLUGIN_REGIONS[number]['name'], string | null>>, failedRegions: Array<typeof PLUGIN_REGIONS[number]['name']> = []) {
+function mockRegionFetch(versionByRegion: Partial<Record<typeof TEST_MULTI_REGIONS[number]['name'], string | null>>, failedRegions: Array<typeof TEST_MULTI_REGIONS[number]['name']> = []) {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = String(input)
-    const region = PLUGIN_REGIONS.find(item => item.url === url)
+    const region = TEST_MULTI_REGIONS.find(item => item.url === url)
 
     if (!region)
       return new Response(null, { status: 404 })
@@ -59,6 +72,7 @@ function mockRegionFetch(versionByRegion: Partial<Record<typeof PLUGIN_REGIONS[n
 describe('plugin region versions', () => {
   beforeEach(() => {
     process.env.API_SECRET = API_SECRET
+    process.env.PLUGIN_REGION_TARGETS = JSON.stringify(TEST_MULTI_REGIONS)
   })
 
   afterEach(() => {
@@ -69,6 +83,17 @@ describe('plugin region versions', () => {
       delete process.env.API_SECRET
     else
       process.env.API_SECRET = originalApiSecret
+
+    if (originalTargets === undefined)
+      delete process.env.PLUGIN_REGION_TARGETS
+    else
+      process.env.PLUGIN_REGION_TARGETS = originalTargets
+  })
+
+  it('defaults PLUGIN_REGIONS to the single EU plugin worker', () => {
+    expect(PLUGIN_REGIONS).toEqual([
+      { name: 'eu', envName: 'capgo_plugin-eu-prod', url: 'https://plugin.eu.capgo.app/ok' },
+    ])
   })
 
   it('requires the API secret header', async () => {
@@ -90,7 +115,7 @@ describe('plugin region versions', () => {
       status: 'ok',
       version: '1.0.0',
     })
-    expect(body.regions).toHaveLength(PLUGIN_REGIONS.length)
+    expect(body.regions).toHaveLength(TEST_MULTI_REGIONS.length)
     expect(body.regions.every(region => region.version === '1.0.0')).toBe(true)
   })
 
@@ -136,7 +161,7 @@ describe('plugin region versions', () => {
       status: 'indeterminate',
       version: null,
     })
-    expect(body.regions).toHaveLength(PLUGIN_REGIONS.length)
+    expect(body.regions).toHaveLength(TEST_MULTI_REGIONS.length)
     expect(body.differences).toBeUndefined()
   })
 

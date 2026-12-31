@@ -77,30 +77,65 @@ export function readAttributeValues(identityData: unknown, attributes: string[])
   }))
 }
 
-function highest<T extends string>(order: readonly T[], roles: T[]): T | null {
-  return roles.reduce<T | null>((best, role) => best === null || order.indexOf(role) > order.indexOf(best) ? role : best, null)
-}
-
-function unique(ids: (string | null)[]): string[] {
-  return [...new Set(ids.filter((id): id is string => id !== null))]
-}
+const ORG_ROLE_RANK = new Map<SsoOrgRole, number>(SSO_MAPPABLE_ORG_ROLES.map((role, index) => [role, index]))
+const APP_ROLE_RANK = new Map<SsoAppRole, number>(SSO_MAPPABLE_APP_ROLES.map((role, index) => [role, index]))
 
 // The user gets the highest org role and, per app, the highest app role
 // granted by any matching rule. Without an org role there is no org access,
 // so no app role or group either.
 export function resolveSsoAccess(mapping: SsoRoleMapping, valuesByAttribute: Record<string, string[]>): SsoAccess {
-  const matching = mapping.rules.filter(rule => valuesByAttribute[rule.attribute]?.includes(rule.value))
-  const orgRole = highest(SSO_MAPPABLE_ORG_ROLES, matching.flatMap(rule => rule.org_role ?? [])) ?? mapping.default_role
-  const managedAppIds = unique(mapping.rules.flatMap(rule => rule.apps.map(app => app.app_id)))
-  const managedGroupIds = unique(mapping.rules.map(rule => rule.group_id))
+  let matchedOrgRole: SsoOrgRole | null = null
+  const managedAppIdSet = new Set<string>()
+  const managedGroupIdSet = new Set<string>()
+  const matchedGroupIdSet = new Set<string>()
+  const highestRoleByApp = new Map<string, SsoAppRole>()
+  const valueSets = new Map<string, Set<string>>()
+
+  for (const rule of mapping.rules) {
+    for (const app of rule.apps)
+      managedAppIdSet.add(app.app_id)
+    if (rule.group_id !== null)
+      managedGroupIdSet.add(rule.group_id)
+
+    const rawValues = Object.hasOwn(valuesByAttribute, rule.attribute) ? valuesByAttribute[rule.attribute] : undefined
+    if (!rawValues || rawValues.length === 0)
+      continue
+    let valueSet = valueSets.get(rule.attribute)
+    if (!valueSet) {
+      valueSet = new Set(rawValues)
+      valueSets.set(rule.attribute, valueSet)
+    }
+    if (!valueSet.has(rule.value))
+      continue
+
+    if (
+      rule.org_role !== null
+      && (matchedOrgRole === null || (ORG_ROLE_RANK.get(rule.org_role) ?? -1) > (ORG_ROLE_RANK.get(matchedOrgRole) ?? -1))
+    ) {
+      matchedOrgRole = rule.org_role
+    }
+
+    if (rule.group_id !== null)
+      matchedGroupIdSet.add(rule.group_id)
+
+    for (const app of rule.apps) {
+      const current = highestRoleByApp.get(app.app_id)
+      if (current === undefined || (APP_ROLE_RANK.get(app.role) ?? -1) > (APP_ROLE_RANK.get(current) ?? -1))
+        highestRoleByApp.set(app.app_id, app.role)
+    }
+  }
+
+  const orgRole = matchedOrgRole ?? mapping.default_role
+  const managedAppIds = [...managedAppIdSet]
+  const managedGroupIds = [...managedGroupIdSet]
   if (orgRole === null)
     return { orgRole, appRoles: {}, groupIds: [], managedAppIds, managedGroupIds }
 
   const appRoles: Record<string, SsoAppRole> = {}
   for (const appId of managedAppIds) {
-    const role = highest(SSO_MAPPABLE_APP_ROLES, matching.flatMap(rule => rule.apps.filter(app => app.app_id === appId).map(app => app.role)))
-    if (role)
+    const role = highestRoleByApp.get(appId)
+    if (role !== undefined)
       appRoles[appId] = role
   }
-  return { orgRole, appRoles, groupIds: unique(matching.map(rule => rule.group_id)), managedAppIds, managedGroupIds }
+  return { orgRole, appRoles, groupIds: [...matchedGroupIdSet], managedAppIds, managedGroupIds }
 }

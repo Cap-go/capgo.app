@@ -654,11 +654,11 @@ export type OrgMembersOnceResult = 'sent' | 'already_claimed' | 'no_recipients' 
 
 export interface OrgMembersOnceOptions {
   /**
-   * Make the org-level `uniqId` claim mean "at least one recipient got the
-   * email". Each successful send writes a delivery marker, the no-recipient
-   * path claims `${uniqId}:no_recipients` instead of `uniqId`, and the org
-   * claim is only backfilled from earlier recipient claims when one of them
-   * has a delivery marker. Used by gates that delete data after a warning.
+   * Make the org-level `uniqId` claim require recorded delivery markers for
+   * every previously claimed recipient before it is written or backfilled.
+   * Each successful send writes a delivery marker, and the no-recipient path
+   * claims `${uniqId}:no_recipients` instead of `uniqId`. Used by gates that
+   * delete data after a warning and by concurrent multi-app org stage alerts.
    */
   recordDelivery?: boolean
 }
@@ -822,21 +822,23 @@ export async function sendNotifToOrgMembersOnceWithResult(
     if (unresolvedResults.length > 0)
       return 'failed'
 
-    if (recordDelivery && sentEmails.length === 0) {
-      // Every recipient was claimed by an earlier run. A claim left behind by a
-      // failed send is not proof of delivery, so only backfill the org claim
-      // when at least one earlier send recorded its delivery marker.
-      let deliveredBefore = false
-      for (const recipient of recipientEntries) {
+    if (recordDelivery && alreadyClaimedBeforeRunEmails.length > 0) {
+      // At least one recipient was already claimed by another run. A claim left
+      // behind by an in-flight or failed send is not proof of delivery, so only
+      // write the org claim once every previously claimed recipient has a
+      // recorded delivery marker.
+      const claimedBeforeRunEntries = recipientEntries.filter(recipient => recipient.wasAlreadyClaimedBeforeRun)
+      let allClaimedDelivered = true
+      for (const recipient of claimedBeforeRunEntries) {
         const delivered = await hasNotifOrgClaim(c, writeClient, eventName, orgId, buildNotifDeliveryUniqId(recipient.recipientUniqId))
         if (delivered === null)
           return 'failed'
-        if (delivered) {
-          deliveredBefore = true
+        if (!delivered) {
+          allClaimedDelivered = false
           break
         }
       }
-      if (!deliveredBefore) {
+      if (!allClaimedDelivered) {
         cloudlog({
           requestId: c.get('requestId'),
           message: 'sendNotifToOrgMembersOnce: recipient claims without delivery marker',
@@ -844,7 +846,7 @@ export async function sendNotifToOrgMembersOnceWithResult(
           preferenceKey,
           orgId,
         })
-        return 'already_claimed'
+        return sentEmails.length > 0 ? 'sent' : 'already_claimed'
       }
     }
 

@@ -2,7 +2,7 @@
 
 import type { App } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, ref, shallowRef } from 'vue'
+import { createApp, defineComponent, h, ref, shallowRef, watch } from 'vue'
 import { useAnchorPlacement, useAnchorPopover } from '../src/composables/useAnchorPopover'
 
 let mounted: App | undefined
@@ -13,12 +13,13 @@ afterEach(() => {
   mounted = undefined
   host?.remove()
   host = undefined
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
 function measurePlacement(anchorTop: number, anchorBottom: number, panelHeight = 460) {
-  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
-  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 720 })
+  vi.stubGlobal('innerWidth', 1280)
+  vi.stubGlobal('innerHeight', 720)
 
   const anchor = document.createElement('button')
   anchor.getBoundingClientRect = () => ({
@@ -37,32 +38,66 @@ function measurePlacement(anchorTop: number, anchorBottom: number, panelHeight =
   Object.defineProperty(panel, 'offsetWidth', { configurable: true, value: 520 })
   Object.defineProperty(panel, 'offsetHeight', { configurable: true, value: panelHeight })
 
-  let placementStyle: Record<string, string> = {}
+  const onPlacement = vi.fn()
+  let placement!: ReturnType<typeof useAnchorPlacement>
   host = document.createElement('div')
   document.body.appendChild(host)
   mounted = createApp(defineComponent({
     setup() {
       const panelRef = ref<HTMLElement | null>(panel)
-      const { style, update } = useAnchorPlacement({
+      placement = useAnchorPlacement({
         anchor: () => anchor,
         panelRef,
         active: () => true,
         align: 'end',
       })
-      update()
-      placementStyle = style.value
+      placement.update()
+      watch(placement.style, onPlacement, { flush: 'sync' })
       return () => null
     },
   }))
   mounted.mount(host)
 
   return {
-    top: Number.parseInt(placementStyle.top, 10),
-    maxHeight: Number.parseInt(placementStyle.maxHeight, 10),
+    anchor,
+    panel,
+    placement,
+    onPlacement,
+    top: Number.parseInt(placement.style.value.top, 10),
+    maxHeight: Number.parseInt(placement.style.value.maxHeight, 10),
   }
 }
 
 describe('useAnchorPlacement', () => {
+  it('keeps an unchanged placement stable and restores the measured height cap', () => {
+    const { anchor, panel, placement, onPlacement } = measurePlacement(240, 260, 500)
+    const rect = anchor.getBoundingClientRect()
+    anchor.getBoundingClientRect = () => ({ ...rect, right: rect.right + 0.25 })
+    window.dispatchEvent(new Event('scroll'))
+    window.dispatchEvent(new Event('resize'))
+    window.dispatchEvent(new Event('capgo:overlay-insets-change'))
+    placement.update()
+    expect(onPlacement).not.toHaveBeenCalled()
+    expect(panel.style.maxHeight).toBe('440px')
+  })
+
+  it('publishes changes to each placement field independently', () => {
+    const { anchor, placement, onPlacement } = measurePlacement(100, 120, 100)
+    const rect = anchor.getBoundingClientRect()
+    anchor.getBoundingClientRect = () => ({ ...rect, top: 110, bottom: 130 })
+    window.dispatchEvent(new Event('scroll'))
+    expect(placement.style.value.top).toBe('138px')
+
+    vi.stubGlobal('innerWidth', 600)
+    window.dispatchEvent(new Event('resize'))
+    expect(placement.style.value.left).toBe('68px')
+
+    vi.stubGlobal('innerHeight', 500)
+    window.dispatchEvent(new Event('capgo:overlay-insets-change'))
+    expect(placement.style.value.maxHeight).toBe('476px')
+    expect(onPlacement).toHaveBeenCalledTimes(3)
+  })
+
   it('places below and caps height within viewport when below has more space', () => {
     // Above: 240 - 12 - 8 = 220px; Below: 708 - 260 - 8 = 440px.
     const { top, maxHeight } = measurePlacement(240, 260, 500)

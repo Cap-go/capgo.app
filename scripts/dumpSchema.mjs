@@ -142,7 +142,31 @@ export function getPgDumpCommand(databaseUrl, caBundle) {
 }
 
 /**
+ * A concurrent build can be absent from pg_dump until it commits. Keep only
+ * the reviewed declaration from main, never replace a live same-name index.
+ * @param {string} dump
+ * @param {string} tracked
+ */
+export function keepUploadIndex(dump, tracked) {
+  if (dump.includes('"idx_app_versions_unfinished_upload"'))
+    return dump
+
+  const declaration = tracked.match(/^CREATE INDEX "idx_app_versions_unfinished_upload" ON "public"\."app_versions" [^;\n]+;$/m)?.[0]
+  if (!declaration)
+    return dump
+
+  const indexes = dump.match(/^CREATE INDEX "idx_app_versions_[^"\n]+" ON "public"\."app_versions" [^\n]+;$/gm)
+  const last = indexes?.findLast(line => line < declaration) ?? indexes?.at(-1)
+  if (!last)
+    return dump
+
+  console.warn('Upload index absent from dump. Keeping its tracked declaration pending concurrent maintenance.')
+  return dump.replace(last, () => `${last}\n\n\n\n${declaration}`)
+}
+
+/**
  * @typedef {object} SchemaDumpDependencies
+ * @property {string} [trackedSchema]
  * @property {(file: string, args: string[], options?: import('node:child_process').ExecFileOptions) => Promise<{ stdout: string, stderr: string }>} [execute]
  * @property {() => Promise<{ url: string, local: boolean }>} [resolveDatabase]
  * @property {(file: string, contents: string) => Promise<void>} [write]
@@ -160,11 +184,15 @@ export async function dumpSchema(dependencies = {}) {
   const { stdout, stderr } = await execute(file, args, options)
   if (!stdout.trim())
     throw new Error(`pg_dump produced no output${stderr ? `: ${stderr}` : ''}${local ? `\n${LOCAL_DB_HINT}` : ''}`)
-  await write(SCHEMA_FILE, stdout)
+  await write(SCHEMA_FILE, dependencies.trackedSchema ? keepUploadIndex(stdout, dependencies.trackedSchema) : stdout)
   if (stderr)
     console.error(stderr)
   console.log(`Schema dumped to ${SCHEMA_FILE} ✅`)
 }
 
-if (import.meta.main)
-  await dumpSchema()
+if (import.meta.main) {
+  const trackedSchema = process.argv.includes('--keep-upload-index')
+    ? (await execFile('git', ['show', `HEAD:${SCHEMA_FILE}`], { maxBuffer: 64 * 1024 * 1024 })).stdout
+    : undefined
+  await dumpSchema({ trackedSchema })
+}

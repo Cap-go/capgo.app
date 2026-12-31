@@ -8,6 +8,7 @@ export type TableCell = string | number | boolean | null | undefined
 export interface FormatTableOptions {
   headers?: TableCell[]
   rows: TableCell[][]
+  measureWidth?: (value: string) => number
 }
 
 function stripAnsi(value: string): string {
@@ -60,30 +61,22 @@ function cellToString(cell: TableCell): string {
   return String(cell)
 }
 
-function padEndVisible(value: string, width: number): string {
-  const padding = width - visibleWidth(value)
-  return padding > 0 ? `${value}${' '.repeat(padding)}` : value
-}
-
 function bold(value: string): string {
   return `\x1B[1m${value}\x1B[0m`
 }
 
-export function formatTable({ headers = [], rows }: FormatTableOptions): string {
+export function formatTable({ headers = [], rows, measureWidth = visibleWidth }: FormatTableOptions): string {
   const normalizedHeaders = headers.map(cellToString)
   const normalizedRows = rows.map(row => row.map(cellToString))
-  const content = [
-    ...(normalizedHeaders.length ? [normalizedHeaders] : []),
-    ...normalizedRows,
-  ]
-
-  if (!content.length)
+  if (!normalizedHeaders.length && !normalizedRows.length)
     return ''
 
-  const columnCount = Math.max(...content.map(row => row.length))
-  const widths = Array.from({ length: columnCount }, (_, index) =>
-    Math.max(...content.map(row => visibleWidth(row[index] ?? ''))),
-  )
+  // Bundle histories can exceed the argument limit of Math.max(...rows).
+  const widths = normalizedHeaders.map(value => measureWidth(value))
+  for (const row of normalizedRows) {
+    for (let index = 0; index < row.length; index++)
+      widths[index] = Math.max(widths[index] ?? 0, measureWidth(row[index] ?? ''))
+  }
 
   const renderLine = (left: string, middle: string, right: string) =>
     `${left}${widths.map(width => '─'.repeat(width)).join(middle)}${right}`
@@ -91,7 +84,8 @@ export function formatTable({ headers = [], rows }: FormatTableOptions): string 
   const renderRow = (row: string[], header = false) =>
     `│ ${widths.map((width, index) => {
       const value = row[index] ?? ''
-      return padEndVisible(header ? bold(value) : value, width)
+      const padding = width - measureWidth(value)
+      return (header ? bold(value) : value) + ' '.repeat(padding)
     }).join(' │ ')} │`
 
   return [

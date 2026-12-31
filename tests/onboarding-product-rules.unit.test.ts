@@ -40,6 +40,8 @@ const mocks = vi.hoisted(() => ({
     applyOnboarding: vi.fn(),
   },
   builderRefreshShouldReject: false,
+  awaitInitialLoad: vi.fn(),
+  setupQuery: vi.fn(),
   versionsCount: 0,
   versionsCountError: false,
   encryptionPolicyError: false,
@@ -94,7 +96,7 @@ vi.mock('../src/stores/dialogv2', () => ({
 vi.mock('../src/stores/organization', () => ({
   useOrganizationStore: () => ({
     currentOrganization: { gid: 'org-1' },
-    awaitInitialLoad: async () => {},
+    awaitInitialLoad: mocks.awaitInitialLoad,
     getAppByAppId: () => undefined,
     updateAppOnboarding: vi.fn(),
   }),
@@ -119,10 +121,8 @@ vi.mock('../src/services/console', () => ({
           return { data: null, error: null }
         },
         then: (resolve: (value: unknown) => void, reject: (error: unknown) => void) => {
-          if (table === 'app_versions')
-            return Promise.resolve(mocks.versionsCountError
-              ? { count: null, data: null, error: { message: 'temporary timeout' } }
-              : { count: mocks.versionsCount, data: [{ id: mocks.latestVersionId }], error: null }).then(resolve, reject)
+          if (table === 'app_versions' || table === 'build_requests')
+            return mocks.setupQuery(table).then(resolve, reject)
           if (table === 'channels')
             return Promise.resolve({ data: [{ name: 'production', public: true, ios: true, android: true, electron: false, current_version: null, rollout_bundle: null }], error: null }).then(resolve, reject)
           return Promise.resolve({ count: 0, data: [], error: null }).then(resolve, reject)
@@ -158,6 +158,14 @@ function mount(component: any, props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mocks.awaitInitialLoad.mockResolvedValue(undefined)
+  mocks.setupQuery.mockImplementation(async (table: string) => {
+    if (table === 'build_requests')
+      return { count: 0, data: [], error: null }
+    return mocks.versionsCountError
+      ? { count: null, data: null, error: { message: 'temporary timeout' } }
+      : { count: mocks.versionsCount, data: [{ id: mocks.latestVersionId }], error: null }
+  })
   mocks.builderRefreshShouldReject = false
   mocks.versionsCount = 0
   mocks.versionsCountError = false
@@ -185,9 +193,13 @@ beforeEach(() => {
   }
 })
 
-afterEach(() => {
-  vi.useRealTimers()
+function unmountAll() {
   cleanups.splice(0).forEach(cleanup => cleanup())
+}
+
+afterEach(() => {
+  unmountAll()
+  vi.useRealTimers()
 })
 
 describe('AppOnboardingSkipStep presets', () => {
@@ -287,6 +299,51 @@ describe('AppOnboardingBuilderChecklist error recovery', () => {
     expect(host.querySelector('[data-test="builder-checklist-command-error"]')).not.toBeNull()
     ;(host.querySelector('[data-test="builder-checklist-command-retry"]') as HTMLButtonElement).click()
     expect(onRetryCommand).toHaveBeenCalledOnce()
+  })
+})
+
+describe.each([
+  { name: 'bundle', component: StepsBundle, props: {} },
+  { name: 'build', component: StepsBuild, props: { platformBuildCounts: { ios: 1, android: 0 } } },
+])('$name setup polling', ({ name, component, props }) => {
+  it.each([
+    { pending: 'organization load', queries: 0 },
+    { pending: 'initial count', queries: 1 },
+    { pending: 'poll count', queries: 2 },
+    { pending: 'latest ID', queries: 3 },
+  ])('ignores a late $pending after unmount', async ({ pending, queries }) => {
+    vi.useFakeTimers()
+    mocks.findUsablePlainApiKey.mockResolvedValue('capgo_test')
+    const late = Promise.withResolvers<unknown>()
+    if (pending === 'organization load') {
+      mocks.awaitInitialLoad.mockReturnValueOnce(late.promise)
+    }
+    else {
+      if (pending !== 'initial count')
+        mocks.setupQuery.mockResolvedValueOnce({ count: 0 })
+      if (pending === 'latest ID')
+        mocks.setupQuery.mockResolvedValueOnce({ count: 1 })
+      mocks.setupQuery.mockReturnValueOnce(late.promise)
+    }
+
+    const host = mount(component, {
+      onboarding: true,
+      appId: 'com.example.setup',
+      ...props,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    host.querySelector<HTMLButtonElement>(`[data-test="steps-${name}-copy-0"]`)!.click()
+    const waitingForPoll = pending === 'poll count' || pending === 'latest ID'
+    await vi.advanceTimersByTimeAsync(waitingForPoll ? 2100 : 130)
+    expect(mocks.awaitInitialLoad).toHaveBeenCalledOnce()
+    expect(mocks.setupQuery).toHaveBeenCalledTimes(queries)
+    unmountAll()
+    mocks.sendOnboardingEvent.mockClear()
+
+    late.resolve({ count: 1, data: [{ id: 'new-id' }] })
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(mocks.setupQuery).toHaveBeenCalledTimes(queries)
+    expect(mocks.sendOnboardingEvent).not.toHaveBeenCalled()
   })
 })
 
