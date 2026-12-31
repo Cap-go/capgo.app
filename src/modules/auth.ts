@@ -272,7 +272,7 @@ async function guard(
     }
   }
 
-  function loadPlansIfNeeded(startedPlans?: ReturnType<typeof getPlans>) {
+  function loadPlansIfNeeded(pricingGeneration: number, startedPlans?: ReturnType<typeof getPlans>) {
     if (main.authGeneration !== pricingGeneration || main.plans.length > 0)
       return
 
@@ -472,7 +472,7 @@ async function guard(
     const fetchOrganizations = () => organizationStore.fetchOrganizations({ ...organizationFetchOptions, startedRequests: started })
     const disabledRequest = isDisabledAccount(capgo, sessionUser.id, { fresh: true, startedCheck: started?.disabled })
     const userRequest = main.user ? Promise.resolve() : updateUser(main, capgo, started?.profile)
-    const plansRequest = loadPlansIfNeeded(started?.plans)
+    const plansRequest = loadPlansIfNeeded(pricingGeneration, started?.plans)
     const organizationsRequest = isSsoUser(sessionUser)
       ? null
       : tryLoadOrganizations(fetchOrganizations)
@@ -565,7 +565,7 @@ async function guard(
 
     if (!main.user)
       await updateUser(main, capgo)
-    await loadPlansIfNeeded()
+    await loadPlansIfNeeded(pricingGeneration)
 
     let organizationsLoaded = await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
     if (shouldRedirectToPendingInviteOnboarding(organizationsLoaded)) {

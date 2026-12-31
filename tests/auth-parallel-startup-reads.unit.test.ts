@@ -35,6 +35,7 @@ function storedSession(id = 'user-1', { expiresIn = 3600, user = {} }: { expires
     expires_in: expiresIn,
     expires_at: Math.floor(Date.now() / 1000) + expiresIn,
     user: {
+      aud: 'authenticated',
       id,
       email: `${id}@example.com`,
       email_confirmed_at: '2026-01-01T00:00:00.000Z',
