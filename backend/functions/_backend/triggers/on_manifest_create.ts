@@ -139,46 +139,7 @@ async function prefetchR2SizesByPrefix(
   if (listGroups.length === 0)
     return found
 
-  await Promise.all(listGroups.map(([prefix, paths]) => limitIo(async () => {
-    const wanted = new Set(paths)
-    let cursor: string | undefined
-    let pages = 0
-    try {
-      while (pages < R2_SIZE_LIST_PAGE_BUDGET && foundCountFor(wanted, found) < wanted.size) {
-        const listed = await bucket.list({
-          prefix,
-          limit: R2_SIZE_LIST_PAGE_SIZE,
-          cursor,
-        })
-        pages += 1
-        for (const object of listed.objects ?? []) {
-          if (!wanted.has(object.key))
-            continue
-          const size = Number.isFinite(object.size) && object.size > 0 ? object.size : 0
-          if (size <= 0)
-            continue
-          found.set(object.key, {
-            size,
-            uploaded: object.uploaded instanceof Date ? object.uploaded : undefined,
-          })
-        }
-        if (!listed.truncated)
-          break
-        cursor = listed.cursor
-        if (!cursor)
-          break
-      }
-    }
-    catch (error) {
-      cloudlogErr({
-        requestId: c.get('requestId'),
-        message: 'on_manifest_create R2 list failed, falling back to HEAD',
-        prefix,
-        pages,
-        error: serializeR2BindingError(error),
-      })
-    }
-  })))
+  await Promise.all(listGroups.map(([prefix, paths]) => limitIo(() => listWantedPrefixSizes(c, bucket, prefix, paths, found))))
 
   cloudlog({
     requestId: c.get('requestId'),
@@ -197,6 +158,63 @@ function foundCountFor(wanted: Set<string>, found: Map<string, ListedR2Size>): n
       count += 1
   }
   return count
+}
+
+function listedObjectSize(object: { size?: unknown }): number {
+  return typeof object.size === 'number' && Number.isFinite(object.size) && object.size > 0 ? object.size : 0
+}
+
+function recordListedHits(
+  wanted: Set<string>,
+  found: Map<string, ListedR2Size>,
+  objects: Array<{ key: string, size?: unknown, uploaded?: Date }> | undefined,
+) {
+  for (const object of objects ?? []) {
+    if (!wanted.has(object.key))
+      continue
+    const size = listedObjectSize(object)
+    if (size <= 0)
+      continue
+    found.set(object.key, {
+      size,
+      uploaded: object.uploaded instanceof Date ? object.uploaded : undefined,
+    })
+  }
+}
+
+async function listWantedPrefixSizes(
+  c: Context,
+  bucket: R2ListBucket,
+  prefix: string,
+  paths: string[],
+  found: Map<string, ListedR2Size>,
+) {
+  const wanted = new Set(paths)
+  let cursor: string | undefined
+  let pages = 0
+  try {
+    while (pages < R2_SIZE_LIST_PAGE_BUDGET && foundCountFor(wanted, found) < wanted.size) {
+      const listed = await bucket.list({
+        prefix,
+        limit: R2_SIZE_LIST_PAGE_SIZE,
+        cursor,
+      })
+      pages += 1
+      recordListedHits(wanted, found, listed.objects)
+      if (!listed.truncated || !listed.cursor)
+        break
+      cursor = listed.cursor
+    }
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'on_manifest_create R2 list failed, falling back to HEAD',
+      prefix,
+      pages,
+      error: serializeR2BindingError(error),
+    })
+  }
 }
 
 function serializeR2BindingError(error: unknown) {
