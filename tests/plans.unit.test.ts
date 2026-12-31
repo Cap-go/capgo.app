@@ -69,8 +69,9 @@ vi.mock('../backend/functions/_backend/utils/credit_auto_top_up.ts', () => ({
 
 vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getPgExecutor: vi.fn(() => mockPgExecutor(async () => ({ rows: [] }))),
+  getPgExecutor: vi.fn(() => replayPgSession),
   getPgClient: getPgClientMock,
+  withPgTransaction: vi.fn(async (client: unknown, run: (tx: unknown) => Promise<unknown>) => await run(client ?? replayPgSession.$client)),
 }))
 
 vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
@@ -449,6 +450,19 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledWith(expect.anything(), 'user:need_onboarding', 'onboarding', expect.anything(), orgId, orgId, expect.anything())
     expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(expect.anything(), 'user:usage_70_percent_of_plan', 'usage_limit', expect.anything(), orgId, orgId, '0 0 1 * *', expect.anything(), 'admins_and_billing')
   })
+
+  it('skips isOnboardingNeeded when the org is already onboarded and calls it when not onboarded', async () => {
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
+    const onboardedOrgId = orgUuid(99)
+    const unonboardedOrgId = onboardingOrgUuid(99)
+
+    isOnboardingNeededMock.mockClear()
+    await handleOrgNotificationsAndEvents(createContext(), payingOrg(), onboardedOrgId, true, ZERO_USAGE, {} as any)
+    expect(isOnboardingNeededMock).not.toHaveBeenCalled()
+
+    await handleOrgNotificationsAndEvents(createContext(), payingOrg(), unonboardedOrgId, true, ZERO_USAGE, {} as any)
+    expect(isOnboardingNeededMock).toHaveBeenCalledWith(expect.anything(), unonboardedOrgId, expect.anything())
+  })
 })
 
 describe('trial usage emails', () => {
@@ -566,13 +580,15 @@ describe('checkPlanStatusOnly failures', () => {
 
     const { checkPlanStatusOnly } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = orgUuid(10)
-    const querySpy = vi.fn(async () => ({ rows: [] }))
+    const querySpy = vi.fn(async (text: string, values?: readonly unknown[]) => ({
+      rows: (await replayOnAdminMock(text, values ? [...values] : [])) as Record<string, unknown>[],
+    }))
     const pgDb = mockPgExecutor(querySpy)
 
     await expect(checkPlanStatusOnly(createContext(), orgId, pgDb as any))
       .rejects
       .toBe(calculationError)
-    expect(querySpy).not.toHaveBeenCalled()
+    expect(querySpy.mock.calls.map(([sql]) => sql)).toEqual([expect.stringContaining('FROM public.orgs')])
     expect(cloudlogErrMock).toHaveBeenCalledWith(expect.objectContaining({
       message: 'calculatePlanStatus failed',
       orgId,
@@ -584,6 +600,9 @@ describe('checkPlanStatusOnly failures', () => {
 describe('plan status refresh after credit purchase', () => {
   function orgAdminMock(orgId: string) {
     return {
+      rpc: vi.fn(() => ({
+        single: vi.fn(async () => ({ data: null, error: null })),
+      })),
       from: vi.fn(() => ({
         select: vi.fn(() => ({
           eq: vi.fn(() => ({
@@ -612,10 +631,9 @@ describe('plan status refresh after credit purchase', () => {
     supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
     maybeAutoTopUpCreditsMock.mockClear()
     maybeAutoTopUpCreditsMock.mockResolvedValueOnce(true)
-    const pgDb = mockPgExecutor(vi.fn(async () => ({ rows: [] })))
 
     const { checkPlanStatusOnly } = await import('../backend/functions/_backend/utils/plans.ts')
-    await checkPlanStatusOnly(createContext(), orgId, pgDb as any)
+    await checkPlanStatusOnly(createContext(), orgId, replayPgSession as any)
 
     expect(maybeAutoTopUpCreditsMock).toHaveBeenCalledTimes(1)
     // Once before the auto top-up, once after it to apply the new credits.
@@ -629,10 +647,9 @@ describe('plan status refresh after credit purchase', () => {
     getPlanUsageAndFitUncachedMock.mockReset()
     getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
     supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
-    const pgDb = mockPgExecutor(vi.fn(async () => ({ rows: [] })))
 
     const { checkPlanStatusOnly } = await import('../backend/functions/_backend/utils/plans.ts')
-    await checkPlanStatusOnly(createContext(), orgId, pgDb as any)
+    await checkPlanStatusOnly(createContext(), orgId, replayPgSession as any)
 
     expect(getPlanUsageAndFitUncachedMock).toHaveBeenCalledTimes(1)
     getPlanUsageAndFitUncachedMock.mockReset()
