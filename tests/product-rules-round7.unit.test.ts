@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
   from: vi.fn(),
+  rpc: vi.fn(),
   channel: vi.fn(),
   removeChannel: vi.fn(),
   getSession: vi.fn(),
@@ -85,6 +86,7 @@ vi.mock('~/services/console', () => ({
   getConsoleApiHost: () => 'https://api.example.test',
   useConsole: () => ({
     from: mocks.from,
+    rpc: mocks.rpc,
     channel: mocks.channel,
     removeChannel: mocks.removeChannel,
     auth: {
@@ -183,7 +185,10 @@ vi.mock('~/components/dashboard/BuildStatsChart.vue', () => ({
   default: defineComponent({ setup: () => () => h('div', { 'data-test': 'build-stats-chart' }) }),
 }))
 vi.mock('~/components/dashboard/BuildTimeChart.vue', () => ({
-  default: defineComponent({ setup: () => () => h('div', { 'data-test': 'build-time-chart' }) }),
+  default: defineComponent({
+    props: { data: Array },
+    setup: props => () => h('div', { 'data-test': 'build-time-chart' }, JSON.stringify(props.data)),
+  }),
 }))
 vi.mock('~/components/dashboard/BuildSuccessRateChart.vue', () => ({
   default: defineComponent({ setup: () => () => h('div', { 'data-test': 'build-success-rate-chart' }) }),
@@ -196,13 +201,17 @@ vi.mock('~/components/dashboard/ChartCard.vue', () => ({
       isLoading: Boolean,
       hasData: Boolean,
       errorMessage: String,
+      total: Number,
+      lastDayEvolution: Number,
     },
-    setup: props => () => h('div', {
+    setup: (props, { slots }) => () => h('div', {
       'data-test': 'chart-card',
+      'data-total': props.total,
+      'data-evolution': props.lastDayEvolution,
       'data-loading': String(props.isLoading),
       'data-has-data': String(props.hasData),
       'data-error': props.errorMessage ?? '',
-    }, props.errorMessage ?? ''),
+    }, props.errorMessage ?? slots.default?.()),
   }),
 }))
 
@@ -469,12 +478,36 @@ describe('product rules round 7 frontend guards', () => {
     })
 
     it.each([
+      [{ appId: 'com.example.app' }, { p_app_id: 'com.example.app' }],
+      [{ orgId: 'org-1', appId: 'com.example.app' }, { p_org_id: 'org-1' }],
+    ])('loads one scoped series for %o and rounds the total from raw seconds', async (props, scope) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-03-30T12:34:56Z'))
+      mocks.rpc.mockResolvedValueOnce({
+        data: [{ day_index: 29, billable_seconds: 16 }, { day_index: 0, billable_seconds: 70 }],
+        error: null,
+      })
+      const { container } = mountComponent(BuildTimeCard, props)
+      await vi.advanceTimersByTimeAsync(301)
+      expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('get_build_time_daily_seconds', {
+        ...scope,
+        p_start: '2026-03-01T00:00:00.000Z',
+        p_end: '2026-03-30T12:34:56.000Z',
+      })
+      const card = container.querySelector('[data-test="chart-card"]')
+      expect(card?.getAttribute('data-total')).toBe('1')
+      expect(Number(card?.getAttribute('data-evolution'))).toBeCloseTo(-75)
+      expect(JSON.parse(container.querySelector('[data-test="build-time-chart"]')!.textContent!)).toEqual([1.2, ...Array.from({ length: 28 }).fill(0), 0.3])
+    })
+
+    it.each([
       ['BuildStatsCard', BuildStatsCard],
       ['BuildTimeCard', BuildTimeCard],
       ['BuildSuccessRateCard', BuildSuccessRateCard],
     ])('passes error-message to ChartCard when %s fails to load', async (_label, CardComponent) => {
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
+        mocks.rpc.mockResolvedValue({ data: null, error: { message: 'query failed' } })
         mocks.from.mockImplementation(() => ({
           select: () => ({
             eq: () => ({
