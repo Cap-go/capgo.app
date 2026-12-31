@@ -41,8 +41,17 @@ unchanged; this does not merge historical invoices between Stripe entities.
 
 The renderer embeds Inter 4.1 (SIL Open Font License; see
 `public/invoice/INTER-LICENSE.txt`) and supports its Latin, Greek and Cyrillic
-glyphs. Additional script fonts are not bundled. PDF regressions cover accented
-names, long descriptions and automatic multi-page layout.
+glyphs. Chinese, Japanese and Korean text uses a Noto Sans CJK SC subset (SIL Open
+Font License; see `public/invoice/NOTO-SANS-CJK-LICENSE.txt`), chosen per run of
+characters, so Latin text on the same line keeps Inter. The console and the email
+sender fetch that 8.5 MB file only when the invoice contains CJK text, and the PDF
+embeds only the glyphs it uses. It is a static console asset, never part of the
+API Worker bundle. Deploy the console before the API Worker: without the file, an
+invoice email with CJK text fails and is retried by its queue. CJK text has one
+weight and uses the Simplified Chinese shape of characters whose form differs by
+region. Other scripts (for example Arabic, Hebrew or Thai) are not bundled. PDF
+regressions cover accented and CJK names, long descriptions and automatic
+multi-page layout.
 
 ## Billing details and country boundaries
 
@@ -72,6 +81,31 @@ never recalculated or rewritten. Adding a VAT number does not retroactively appl
 reverse charge or issue a refund. Future billing profile changes do not change
 these boundaries on historical invoices. A deleted customer retains the issued
 details; a failed profile read returns an error instead of serving stale data.
+
+### Reissuing a past invoice PDF
+
+Nothing is stored: every download builds the PDF again from the issued Stripe
+invoice and the organization's saved billing profile. To reissue one:
+
+1. Check that the organization's saved billing name, address and tax ID are right.
+   The customer edits them in the console billing settings.
+2. Compare the saved country with the country on the issued invoice.
+   - **Same country:** ask a member who can read the organization's invoices and
+     billing to download the invoice again from the billing page. No Stripe change
+     or metadata is needed. This is also how to replace a PDF that showed square
+     boxes instead of Chinese, Japanese or Korean text: download it again once the
+     release with the CJK font is deployed.
+   - **Different country:** a new download keeps the issued address and tax IDs.
+     Printing the new country needs the staff approval proposed in
+     [#4768](https://github.com/Cap-go/capgo.app/pull/4768), which is not part of
+     this version. With it, staff set the metadata key
+     `capgo_approved_billing_country` to the new two-letter country code on that
+     invoice, in the Stripe account that issued it, and the customer downloads the
+     invoice again. The code must match the saved country. The name, address and
+     tax IDs then change together, or not at all.
+
+The invoice number, dates, lines, taxes and amounts stay as issued. A download does
+not send the invoice email again.
 
 ## Comparison
 

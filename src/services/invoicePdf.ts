@@ -1,6 +1,6 @@
 import type { InvoiceDocument } from '../../backend/functions/shared/invoice-document'
 import { downloadBlob } from '~/utils/downloadBlob'
-import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../backend/functions/shared/invoice-pdf'
+import { invoiceAssetFilesFor, invoiceFonts, invoicePdfDefinition } from '../../backend/functions/shared/invoice-pdf'
 
 export { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../backend/functions/shared/invoice-pdf'
 
@@ -9,7 +9,7 @@ export async function downloadInvoicePdf(invoice: InvoiceDocument, orgId: string
     return
   const [{ default: pdfMake }, assets] = await Promise.all([
     import('pdfmake/build/pdfmake'),
-    Promise.all(invoiceAssetFiles.map(async (name) => {
+    Promise.all(invoiceAssetFilesFor(invoice).map(async (name) => {
       const response = await fetch(new URL(`/invoice/${name}`, window.location.origin), { signal: AbortSignal.timeout(30_000) })
       if (!response.ok)
         throw new Error(`Failed to load invoice asset: ${name}`)

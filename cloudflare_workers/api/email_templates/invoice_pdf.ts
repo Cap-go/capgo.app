@@ -1,10 +1,10 @@
 import type { InvoiceDocument } from '../../../backend/functions/shared/invoice-document.ts'
 import { Buffer } from 'node:buffer'
 import pdfMake from 'pdfmake/build/pdfmake'
-import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../../backend/functions/shared/invoice-pdf.ts'
+import { invoiceAssetFilesFor, invoiceFonts, invoicePdfDefinition } from '../../../backend/functions/shared/invoice-pdf.ts'
 
 export async function renderInvoiceAttachment(document: InvoiceDocument, billingUrl: string, assetOrigin: string) {
-  const assets = await Promise.all(invoiceAssetFiles.map(async (name) => {
+  const assets = await Promise.all(invoiceAssetFilesFor(document).map(async (name) => {
     const response = await fetch(new URL(`/invoice/${name}`, assetOrigin), { signal: AbortSignal.timeout(8000) })
     if (!response.ok)
       throw new Error('Invoice asset unavailable')
