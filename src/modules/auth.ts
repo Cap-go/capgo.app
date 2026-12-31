@@ -632,11 +632,13 @@ export const install: UserModule = ({ router }) => {
 
   if (typeof capgo.auth.onAuthStateChange === 'function') {
     capgo.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') {
-        // Cross-tab sign-out can precede the next guard clearing main.auth.
+      if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') {
+        // Another tab can replace the account before the next guard updates main.auth.
         const main = useMainStore()
-        main.authGeneration += 1
-        main.pendingPlans = undefined
+        if (event === 'SIGNED_OUT' || main.auth?.id !== session?.user?.id) {
+          main.authGeneration += 1
+          main.pendingPlans = undefined
+        }
       }
       if (!session) {
         clearWebsitePaidUserCookie()

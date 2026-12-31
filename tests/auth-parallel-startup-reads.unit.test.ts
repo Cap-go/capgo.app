@@ -277,9 +277,9 @@ describe('auth guard startup reads on a full page load', () => {
     }
   })
 
-  it.each(['logout', 'cross-tab logout', 'same user signs back in', 'metadata change'])('drops early pricing across MFA on %s', async (change) => {
+  it.each(['logout', 'cross-tab logout', 'cross-tab switch', 'same user signs back in', 'metadata change'])('drops early pricing across MFA on %s', async (change) => {
     const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/apps') })
-    if (change === 'cross-tab logout')
+    if (change.startsWith('cross-tab'))
       vi.stubGlobal('window', tab)
     answers.verify_mfa = row(true)
     const release = hold('verify_mfa')
@@ -288,8 +288,11 @@ describe('auth guard startup reads on a full page load', () => {
     await vi.waitFor(() => expect(sent('verify_mfa')).toHaveLength(1))
     expect(page.main.pendingPlans).toBeUndefined()
     const user = page.main.auth!
-    if (change === 'cross-tab logout') {
-      storage.removeItem(SESSION_KEY)
+    if (change.startsWith('cross-tab')) {
+      if (change === 'cross-tab switch')
+        storage.setItem(SESSION_KEY, JSON.stringify(storedSession('user-2')))
+      else
+        storage.removeItem(SESSION_KEY)
       tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
     }
     else if (change === 'metadata change') {
@@ -347,6 +350,22 @@ describe('auth guard startup reads on a full page load', () => {
     release()
     await request
     expect(page.main.plans).toEqual([])
+  })
+
+  it('discards pending pricing when another tab replaces the signed-in account', async () => {
+    const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/apps') })
+    vi.stubGlobal('window', tab)
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    expect(request).toBeDefined()
+    storage.setItem(SESSION_KEY, JSON.stringify(storedSession('user-2')))
+    tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
   })
 
   it('ignores a pricing response after logout', async () => {
