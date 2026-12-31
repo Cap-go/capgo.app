@@ -569,29 +569,40 @@ describe('countDevicesCF', () => {
     expect(sql).not.toContain('ignored')
   })
 
-  it('falls back to exact device counts for a full page of version groups and combines search with versions', async () => {
+  const versionNameCompare = { op: 'gt', value: '1.9' } as const
+  const osVersionCompare = { op: 'gte', value: '14' } as const
+  it.each([
+    { columns: 'version_name', options: { versionNameCompare }, count: 2, searchCount: 1 },
+    { columns: 'os_version', options: { osVersionCompare }, count: 2, searchCount: 2 },
+    { columns: 'version_name, os_version', options: { versionNameCompare, osVersionCompare }, count: 1, searchCount: 1 },
+  ])('falls back on a full page of $columns groups and skips grouping for exact search', async ({ columns, options, count, searchCount }) => {
     const queries: string[] = []
     const rows = [
       { device_id: 'a', version_name: '1.2', os_version: '14', custom_id: "a'" },
       { device_id: 'b', version_name: '1.10', os_version: '14', custom_id: "b'" },
-      { device_id: 'c', version_name: '1.11', os_version: '14', custom_id: 'other' },
+      { device_id: 'c', version_name: '1.11', os_version: '13', custom_id: 'other' },
     ]
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
       const sql = String(init?.body)
       queries.push(sql)
-      const data = sql.includes('GROUP BY version_name\n')
-        ? Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({ version_name: String(i), total: 1 }))
+      const data = sql.includes(`GROUP BY ${columns}\n`)
+        ? Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({
+            ...('versionNameCompare' in options && { version_name: String(i) }),
+            ...('osVersionCompare' in options && { os_version: String(i) }),
+            total: 1,
+          }))
         : rows
       return Response.json({ meta: Object.keys(data[0]!).map(name => ({ name, type: 'String' })), data })
     }))
     const ctx = createContextMock() as unknown as Context
-    const options = { versionNameCompare: { op: 'gt', value: '1.9' } } as const
-    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, undefined, options)).toBe(2)
-    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, "'", options)).toBe(1)
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, undefined, options)).toBe(count)
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, "'", options)).toBe(searchCount)
     expect(queries).toHaveLength(3)
+    expect(queries[0]).toContain(`SELECT ${columns}, COUNT() AS total`)
+    expect(queries[0]).toContain(`GROUP BY ${columns}\nLIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`)
     expect(queries[1]).toContain('ORDER BY device_id ASC')
     expect(queries[2]).toContain('ORDER BY device_id ASC')
-    expect(queries[2]).not.toContain('GROUP BY version_name')
+    expect(queries[2]).not.toMatch(/GROUP BY (version_name|os_version)/)
   })
 
 
