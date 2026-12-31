@@ -59,6 +59,7 @@ function channel(id: number, overrides: Record<string, unknown> = {}) {
     id,
     name: `channel-${id}`,
     app_id: `app.${id % 3}`,
+    can_batch_stats: true,
     owner_org: 'org-1',
     rollout_version: 1000 + id,
     rollout_version_info: { name: `1.0.${id}` },
@@ -221,18 +222,21 @@ describe('rollout auto-pause batched evaluation', () => {
     expect(parsePgIntArray(queries[0]!.values[1])).toEqual([1, 2])
   })
 
-  it('treats a failed Postgres fallback read as a failure, not as zero data', async () => {
+  it('keeps individual statement budgets under a short timeout and defers on a later failure', async () => {
     const pgContext = { ...context(), env: {} } as unknown as Context
-    mocks.readStatsVersion.mockRejectedValueOnce(new Error('database unavailable'))
+    const channels = [1, 2, 3].map(id => channel(id, { app_id: 'app.x', can_batch_stats: false }))
+    mocks.readStatsVersion.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('statement timeout'))
     const { pg, queries } = fakePg()
 
-    const result = await __rolloutAutoPauseTestUtils__.evaluateChannels(pgContext, pg as any, [channel(1)] as any, NOW)
+    const result = await __rolloutAutoPauseTestUtils__.evaluateChannels(pgContext, pg as any, channels as any, NOW)
 
-    expect(mocks.readStatsVersion).toHaveBeenCalledTimes(1)
+    expect(mocks.getPgClient).not.toHaveBeenCalled()
+    expect(mocks.readStatsVersion.mock.calls.map(call => call[4].id)).toEqual([1, 2])
     expect(mocks.readStatsVersion.mock.calls[0]![5]).toEqual({ throwOnError: true })
     expect(result).toEqual({ checked: 0, triggered: 0, deferred: 0 })
     expect(queries.map(query => query.text).join('\n')).not.toContain('UPDATE public.channels')
     expect(queries[0]!.text).toContain('INSERT INTO public.channel_auto_pause_attempts')
+    expect(parsePgIntArray(queries[0]!.values[1])).toEqual([1, 2, 3])
   })
 
   it('evaluates through the Postgres fallback when Analytics Engine is not configured', async () => {

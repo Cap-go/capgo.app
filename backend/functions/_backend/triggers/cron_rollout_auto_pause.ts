@@ -19,6 +19,7 @@ import {
 
 interface RolloutAutoPauseChannel {
   app_id: string
+  can_batch_stats: boolean
   auto_pause_action: string
   auto_pause_confidence: number | string
   auto_pause_cooldown_minutes: number
@@ -131,7 +132,7 @@ function evaluatePolicy(channel: RolloutAutoPauseChannel, totals: RolloutChannel
 type AutoPauseWindow = RolloutChannelWindow & { channel: Pick<RolloutAutoPauseChannel, 'id' | 'name'> }
 
 /** Install and fail totals of each channel's rollout version inside its window. */
-async function readChannelTotals(c: Context, windows: AutoPauseWindow[], now: Date): Promise<RolloutChannelTotals[] | null> {
+async function readChannelTotals(c: Context, windows: AutoPauseWindow[], now: Date, canBatchStats: boolean): Promise<RolloutChannelTotals[] | null> {
   if (c.env.VERSION_USAGE) {
     return readRolloutVersionTotalsCF(c, windows, now.toISOString(), {
       signal: AbortSignal.timeout(AUTO_PAUSE_QUERY_TIMEOUT_MS),
@@ -141,8 +142,10 @@ async function readChannelTotals(c: Context, windows: AutoPauseWindow[], now: Da
   if (!first)
     return []
   try {
-    // Each chunk belongs to one app. Keep the existing RPC for a lone channel.
-    if (windows.length > 1) {
+    // The loader and stats use the same admin DB settings. If the statement
+    // timeout is shorter than the 15 s queue deadline, keep the original
+    // per-window budget so a slow batch cannot starve the same channels forever.
+    if (canBatchStats && windows.length > 1) {
       return await readRolloutVersionTotalsSB(c, {
         appId: first.appId,
         channelIds: windows.map(w => w.channel.id),
@@ -152,14 +155,18 @@ async function readChannelTotals(c: Context, windows: AutoPauseWindow[], now: Da
         versionNames: windows.map(w => w.versionName),
       })
     }
-    const stats = await readStatsVersion(c, first.appId, first.start, now.toISOString(), first.channel, { throwOnError: true })
-    return [stats
-      .filter(row => row.version_name === first.versionName)
-      .reduce((acc, row) => {
-        acc.installs += Number(row.install ?? 0)
-        acc.failures += Number(row.fail ?? 0)
-        return acc
-      }, { installs: 0, failures: 0 })]
+    const totals: RolloutChannelTotals[] = []
+    for (const window of windows) {
+      const stats = await readStatsVersion(c, window.appId, window.start, now.toISOString(), window.channel, { throwOnError: true })
+      totals.push(stats
+        .filter(row => row.version_name === window.versionName)
+        .reduce((acc, row) => {
+          acc.installs += Number(row.install ?? 0)
+          acc.failures += Number(row.fail ?? 0)
+          return acc
+        }, { installs: 0, failures: 0 }))
+    }
+    return totals
   }
   catch (error) {
     // Defer the whole chunk. A failed read is not a zero count.
@@ -268,7 +275,7 @@ async function evaluateChannelChunk(c: Context, pg: PgClient, channels: RolloutA
     versionName,
     start: getWindowStart(channel.auto_pause_window_minutes, now),
   }))
-  const totals = await readChannelTotals(c, windows, now)
+  const totals = await readChannelTotals(c, windows, now, channels[0]!.can_batch_stats)
   if (!totals) {
     // The stats read failed or timed out: do not evaluate these channels and
     // keep auto_pause_last_checked_at (no check happened). Record the attempt

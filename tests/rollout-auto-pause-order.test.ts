@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { __rolloutAutoPauseTestUtils__ } from '../backend/functions/_backend/triggers/cron_rollout_auto_pause.ts'
+import { listAutoPauseChannels } from '../backend/functions/_backend/triggers/queries.generated.ts'
+import { withPgTransaction } from '../backend/functions/_backend/utils/pg.ts'
 import { readRolloutVersionTotals } from '../backend/functions/_backend/utils/queries.generated.ts'
 import { executeSQL, getPostgresClient, ORG_ID, resetAndSeedAppData, resetAppData, USER_ID } from './test-utils.ts'
 
@@ -49,6 +51,16 @@ describe('rollout auto-pause run order', () => {
     const order = (result.data ?? []).filter(channel => channel.app_id === appId).map(channel => channel.name)
     expect(order).toEqual(['never-checked', 'checked-long-ago', 'checked-recently', 'failed-recently'])
     expect(names.every(name => order.includes(name))).toBe(true)
+  })
+
+  it('batches only when the statement timeout cannot cut the queue deadline short', async () => {
+    await withPgTransaction(await getPostgresClient(), async (client) => {
+      for (const [timeout, canBatch] of [['0', true], ['14999ms', false], ['15s', true]] as const) {
+        await client.query("SELECT pg_catalog.set_config('statement_timeout', $1, true)", [timeout])
+        const [row] = await listAutoPauseChannels.run(client, { limit: 1 })
+        expect(row?.can_batch_stats).toBe(canBatch)
+      }
+    })
   })
 
   it('keeps the attempts table away from API roles', async () => {
