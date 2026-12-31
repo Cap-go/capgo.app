@@ -578,7 +578,9 @@ function buildOrgAlerts(byApp: OrgEventsByApp): OrgCompatibilityAlert[] {
 function nextOrgCursor(events: readonly OrgEvent[], cursorId: number | null) {
   if (events.length < ORG_COMPATIBILITY_PAGE_SIZE)
     return null
-  const nextCursor = events[events.length - 1].id
+  const nextCursor = events.at(-1)?.id
+  if (nextCursor === undefined)
+    return null
   if (cursorId !== null && nextCursor >= cursorId)
     return null
   return nextCursor
