@@ -1,6 +1,5 @@
 import type { InvoiceDocument } from '../../../backend/functions/shared/invoice-document.ts'
 import { Buffer } from 'node:buffer'
-import pdfMake from 'pdfmake/build/pdfmake'
 import { hasInvoiceCjkFont, invoiceAssetFilesFor, invoiceCjkFontFile, invoiceFontsFor, invoicePdfDefinition } from '../../../backend/functions/shared/invoice-pdf.ts'
 
 interface CjkFontOptions {
@@ -24,6 +23,8 @@ export async function renderInvoiceAttachment(document: InvoiceDocument, billing
     name === invoiceCjkFontFile ? loadAsset(name).catch(() => [name, '']) : loadAsset(name))))
   if (files.includes(invoiceCjkFontFile) && !hasInvoiceCjkFont(assets))
     onMissing?.()
+  // Loaded on first use: at the top it ran at every start of the API Worker.
+  const { default: pdfMake } = await import('pdfmake/build/pdfmake')
   const stream = pdfMake.createPdf(invoicePdfDefinition(document, billingUrl), undefined, invoiceFontsFor(assets), assets).getStream()
   return await new Promise<string>((resolve, reject) => {
     const chunks: Uint8Array[] = []
@@ -43,4 +44,3 @@ export async function renderInvoiceAttachment(document: InvoiceDocument, billing
     stream.end()
   })
 }
-
