@@ -1,4 +1,6 @@
 import type { Context } from 'hono'
+import { Buffer } from 'node:buffer'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { getEnv } from './utils.ts'
 
 export const MANIFEST_UPLOAD_CAPABILITY_HEADER = 'X-Capgo-Upload-Token'
@@ -11,8 +13,6 @@ export const MANIFEST_UPLOAD_CAPABILITY_CLOCK_SKEW_SECONDS = 60
 const CAPABILITY_VERSION = 'v1'
 const CAPABILITY_SCOPE = 'tus-write'
 const MIN_SECRET_BYTES = 32
-const encoder = new TextEncoder()
-const hmacAlgorithm = { name: 'HMAC', hash: 'SHA-256' } as const
 const keyIdPattern = /^[A-Za-z0-9_-]{1,64}$/
 const signaturePattern = /^[A-Za-z0-9_-]{43}$/
 const positiveIntegerPattern = /^[1-9]\d*$/
@@ -41,6 +41,7 @@ export interface ManifestUploadCapabilityToken {
 export interface ManifestUploadCapabilitySigner {
   tokenPrefix: string
   create: (path: string) => Promise<ManifestUploadCapabilityToken>
+  signUploadToken: (path: string) => string
 }
 
 export type ManifestUploadCapabilityVerification =
@@ -49,49 +50,15 @@ export type ManifestUploadCapabilityVerification =
   | { ok: false, reason: 'invalid' | 'unavailable' }
 
 function isValidSecret(secret: string): boolean {
-  return encoder.encode(secret).byteLength >= MIN_SECRET_BYTES
+  return Buffer.byteLength(secret, 'utf8') >= MIN_SECRET_BYTES
 }
 
 function isPositiveSafeInteger(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0
 }
 
-function buildPayload(claims: ManifestUploadCapabilityClaims, path: string): ArrayBuffer {
-  return encoder.encode([
-    'capgo-manifest-upload:v1',
-    claims.keyId,
-    claims.expiresAt.toString(),
-    claims.versionId.toString(),
-    claims.manifestUploadAutoEnabled ? '1' : '0',
-    CAPABILITY_SCOPE,
-    path,
-  ].join('\n')).buffer as ArrayBuffer
-}
-
-function encodeBase64Url(value: ArrayBuffer): string {
-  return btoa(String.fromCodePoint(...new Uint8Array(value)))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replaceAll('=', '')
-}
-
-function decodeBase64Url(value: string): ArrayBuffer | null {
-  if (!signaturePattern.test(value))
-    return null
-
-  try {
-    return Uint8Array.from(
-      atob(value.replaceAll('-', '+').replaceAll('_', '/').padEnd(44, '=')),
-      char => char.codePointAt(0) ?? 0,
-    ).buffer as ArrayBuffer
-  }
-  catch {
-    return null
-  }
-}
-
-async function importHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
-  return await crypto.subtle.importKey('raw', encoder.encode(secret), hmacAlgorithm, false, [usage])
+function buildPayloadPrefix(claims: ManifestUploadCapabilityClaims): string {
+  return `capgo-manifest-upload:v1\n${claims.keyId}\n${claims.expiresAt}\n${claims.versionId}\n${claims.manifestUploadAutoEnabled ? '1' : '0'}\n${CAPABILITY_SCOPE}\n`
 }
 
 function parseCanonicalPositiveInteger(rawValue: string): number | null {
@@ -102,22 +69,23 @@ function parseCanonicalPositiveInteger(rawValue: string): number | null {
   return isPositiveSafeInteger(value) && value.toString() === rawValue ? value : null
 }
 
-function parseToken(token: string): { claims: ManifestUploadCapabilityClaims, signature: ArrayBuffer } | null {
+function parseToken(token: string): { claims: ManifestUploadCapabilityClaims, signature: string } | null {
   if (token.length > 512)
     return null
 
   const [version, keyId, rawExpiresAt, rawVersionId, rawAutoEnabled, rawSignature, extra] = token.split('.')
   const expiresAt = parseCanonicalPositiveInteger(rawExpiresAt ?? '')
   const versionId = parseCanonicalPositiveInteger(rawVersionId ?? '')
-  const signature = decodeBase64Url(rawSignature ?? '')
 
   if (
     version !== CAPABILITY_VERSION
-    || !keyIdPattern.test(keyId ?? '')
+    || !keyId
+    || !keyIdPattern.test(keyId)
     || expiresAt == null
     || versionId == null
     || (rawAutoEnabled !== '0' && rawAutoEnabled !== '1')
-    || signature == null
+    || !rawSignature
+    || !signaturePattern.test(rawSignature)
     || extra != null
   ) {
     return null
@@ -130,7 +98,7 @@ function parseToken(token: string): { claims: ManifestUploadCapabilityClaims, si
       manifestUploadAutoEnabled: rawAutoEnabled === '1',
       versionId,
     },
-    signature,
+    signature: rawSignature,
   }
 }
 
@@ -196,7 +164,7 @@ function getManifestUploadCapabilityVerificationKey(c: Context, keyId: string): 
 }
 
 /**
- * Prepare a signer once and reuse its imported HMAC key for every path in a manifest.
+ * Prepare a signer once and reuse its encoded secret and payload prefix for every path in a manifest.
  */
 export async function createManifestUploadCapabilitySigner(
   input: ManifestUploadCapabilitySigningInput,
@@ -211,15 +179,22 @@ export async function createManifestUploadCapabilitySigner(
     versionId: input.versionId,
   }
   const tokenPrefix = `${CAPABILITY_VERSION}.${claims.keyId}.${claims.expiresAt}.${claims.versionId}.${claims.manifestUploadAutoEnabled ? '1' : '0'}.`
-  const hmacKey = await importHmacKey(input.secret, 'sign')
+  const secretBuf = Buffer.from(input.secret, 'utf8')
+  const payloadPrefix = buildPayloadPrefix(claims)
+  const signUploadToken = (path: string): string => {
+    if (!path)
+      throw new Error('Cannot sign invalid manifest upload capability')
+
+    return createHmac('sha256', secretBuf)
+      .update(`${payloadPrefix}${path}`, 'utf8')
+      .digest('base64url')
+  }
+
   return {
     tokenPrefix,
+    signUploadToken,
     create: async (path) => {
-      if (!path)
-        throw new Error('Cannot sign invalid manifest upload capability')
-
-      const signature = await crypto.subtle.sign(hmacAlgorithm, hmacKey, buildPayload(claims, path))
-      const uploadToken = encodeBase64Url(signature)
+      const uploadToken = signUploadToken(path)
       return {
         token: `${tokenPrefix}${uploadToken}`,
         tokenPrefix,
@@ -251,13 +226,12 @@ export async function verifyManifestUploadCapability(
   if (!verificationKey.secret)
     return { ok: false, reason: verificationKey.configured ? 'invalid' : 'unavailable' }
 
-  const signatureIsValid = await crypto.subtle.verify(
-    hmacAlgorithm,
-    await importHmacKey(verificationKey.secret, 'verify'),
-    parsedToken.signature,
-    buildPayload(parsedToken.claims, path),
-  )
-  if (!signatureIsValid)
+  const expectedSignature = createHmac('sha256', Buffer.from(verificationKey.secret, 'utf8'))
+    .update(`${buildPayloadPrefix(parsedToken.claims)}${path}`, 'utf8')
+    .digest('base64url')
+  const providedBuf = Buffer.from(parsedToken.signature, 'utf8')
+  const expectedBuf = Buffer.from(expectedSignature, 'utf8')
+  if (providedBuf.byteLength !== expectedBuf.byteLength || !timingSafeEqual(providedBuf, expectedBuf))
     return { ok: false, reason: 'invalid' }
 
   // Issuance enforces the ten-minute lifetime. This grace only prevents small

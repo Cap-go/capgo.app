@@ -1005,17 +1005,17 @@ export declare namespace getOrgSuperAdminRoleId {
 }
 
 export const getOwnedSimulatorSession = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, app_id, platform, status, url, emulator_id, started_at, device_stopped_at, requested_by, max_duration_minutes\nFROM public.simulator_sessions\nWHERE id = :sessionId::uuid AND owner_org = :orgId AND app_id = :appId\n",
+  sql: "SELECT id, app_id, platform, status, url, emulator_id, started_at, device_stopped_at, requested_by, max_duration_minutes, trial_build_request_id\nFROM public.simulator_sessions\nWHERE id = :sessionId::uuid AND owner_org = :orgId AND app_id = :appId\n",
   params: ["sessionId","orgId","appId"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "SELECT id, app_id, platform, status, url, emulator_id, started_at, device_stopped_at, requested_by, max_duration_minutes\nFROM public.simulator_sessions\nWHERE id = $1::uuid AND owner_org = $2 AND app_id = $3",
+  text: "SELECT id, app_id, platform, status, url, emulator_id, started_at, device_stopped_at, requested_by, max_duration_minutes, trial_build_request_id\nFROM public.simulator_sessions\nWHERE id = $1::uuid AND owner_org = $2 AND app_id = $3",
   order: ["sessionId","orgId","appId"],
-  marks: [[163,165],[188,190],[204,206]],
+  marks: [[187,189],[212,214],[228,230]],
   inputs: {"sessionId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["app_id","text"],["platform","text"],["status","text"],["url","text"],["emulator_id","text"],["started_at","timestamptz"],["device_stopped_at","timestamptz"],["requested_by","text"],["max_duration_minutes","int"]],
+  columns: [["id","text"],["app_id","text"],["platform","text"],["status","text"],["url","text"],["emulator_id","text"],["started_at","timestamptz"],["device_stopped_at","timestamptz"],["requested_by","text"],["max_duration_minutes","int"],["trial_build_request_id","text"]],
   readers: { int: reylo.readNumber, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "app_id": v[1], "platform": v[2], "status": v[3], "url": v[4], "emulator_id": v[5], "started_at": v[6], "device_stopped_at": v[7], "requested_by": v[8], "max_duration_minutes": v[9] }),
+  row: (v) => ({ "id": v[0], "app_id": v[1], "platform": v[2], "status": v[3], "url": v[4], "emulator_id": v[5], "started_at": v[6], "device_stopped_at": v[7], "requested_by": v[8], "max_duration_minutes": v[9], "trial_build_request_id": v[10] }),
   outer: {},
   source: "backend/functions/_backend/public/queries/builds/get_owned_simulator_session.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -1025,9 +1025,22 @@ export const getOwnedSimulatorSession = /*#__PURE__*/ reylo.definePostgresQuery(
 };
 export declare namespace getOwnedSimulatorSession {
   type Params = { sessionId: string; orgId: string; appId: string };
-  type Row = { id: string; app_id: string; platform: "ios" | "android"; status: "new" | "queued" | "starting" | "in-progress" | "stopped" | "errored"; url: string | null; emulator_id: string | null; started_at: string | null; device_stopped_at: string | null; requested_by: string | null; max_duration_minutes: number };
+  type Row = {
+    id: string;
+    app_id: string;
+    platform: "ios" | "android";
+    status: "new" | "queued" | "starting" | "in-progress" | "stopped" | "errored";
+    url: string | null;
+    emulator_id: string | null;
+    started_at: string | null;
+    device_stopped_at: string | null;
+    requested_by: string | null;
+    max_duration_minutes: number;
+    /** Set when the session is the free one of a trial build: it is not billed. Set by the backend only. */
+    trial_build_request_id: string | null;
+  };
   type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "status"; decode(value: string): "new" | "queued" | "starting" | "in-progress" | "stopped" | "errored" }, { readonly name: "url"; decode(value: string): string }, { readonly name: "emulator_id"; decode(value: string): string }, { readonly name: "started_at"; decode(value: string): string }, { readonly name: "device_stopped_at"; decode(value: string): string }, { readonly name: "requested_by"; decode(value: string): string }, { readonly name: "max_duration_minutes"; decode(value: string): number }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "status"; decode(value: string): "new" | "queued" | "starting" | "in-progress" | "stopped" | "errored" }, { readonly name: "url"; decode(value: string): string }, { readonly name: "emulator_id"; decode(value: string): string }, { readonly name: "started_at"; decode(value: string): string }, { readonly name: "device_stopped_at"; decode(value: string): string }, { readonly name: "requested_by"; decode(value: string): string }, { readonly name: "max_duration_minutes"; decode(value: string): number }, { readonly name: "trial_build_request_id"; decode(value: string): string }] } }
 }
 
 export const getPluginStateSyncBacklog = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1548,13 +1561,13 @@ export declare namespace insertPendingStripeInfo {
 }
 
 export const insertSimulatorSession = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes\n)\nVALUES (:orgId, :appId, :platform, :name::nullable(text), 'starting', :userId, 40)\nRETURNING id\n",
-  params: ["orgId","appId","platform","name","userId"],
+  sql: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes, trial_build_request_id\n)\nVALUES (\n  :orgId, :appId, :platform, :name::nullable(text), 'starting', :userId,\n  :maxDurationMinutes::int,\n  :trialBuildRequestId::nullable(uuid)\n)\nRETURNING id\n",
+  params: ["orgId","appId","platform","name","userId","maxDurationMinutes","trialBuildRequestId"],
   cardinality: "one",
-  text: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes\n)\nVALUES ($1, $2, $3, $4::text, 'starting', $5, 40)\nRETURNING id",
-  order: ["orgId","appId","platform","name","userId"],
-  marks: [[130,132],[134,136],[138,140],[142,144],[164,166]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"platform":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"ios"},{"value":"android"}]},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
+  text: "INSERT INTO public.simulator_sessions (\n  owner_org, app_id, platform, name, status, requested_by, max_duration_minutes, trial_build_request_id\n)\nVALUES (\n  $1, $2, $3, $4::text, 'starting', $5,\n  $6::int,\n  $7::uuid\n)\nRETURNING id",
+  order: ["orgId","appId","platform","name","userId","maxDurationMinutes","trialBuildRequestId"],
+  marks: [[157,159],[161,163],[165,167],[169,171],[191,193],[197,199],[208,210]],
+  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"platform":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"ios"},{"value":"android"}]},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"maxDurationMinutes":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"trialBuildRequestId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [["id","text"]],
   row: (v) => ({ "id": v[0] }),
   source: "backend/functions/_backend/public/queries/builds/insert_simulator_session.sql",
@@ -1564,12 +1577,21 @@ export const insertSimulatorSession = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": insertSimulatorSession.StandardQuery;
 };
 export declare namespace insertSimulatorSession {
-  type Params = { orgId: string; appId: string; platform: "ios" | "android"; name?: string | null; userId?: string | null };
+  type Params = {
+    orgId: string;
+    appId: string;
+    platform: "ios" | "android";
+    name?: string | null;
+    userId?: string | null;
+    maxDurationMinutes: number;
+    /** Set when the session is the free one of a trial build: it is not billed. Set by the backend only. */
+    trialBuildRequestId?: string | null;
+  };
   type Row = { id: string };
   type QueryError = import("reylo").PostgresQueryError<{
     "23502": { column: "app_id" | "created_at" | "id" | "max_duration_minutes" | "owner_org" | "platform" | "status" | "updated_at"; table: "simulator_sessions" };
     "23503": { constraint: "simulator_sessions_app_id_fkey" | "simulator_sessions_owner_org_fkey" | "simulator_sessions_requested_by_fkey"; table: "apps" | "orgs" | "simulator_sessions" | "users" };
-    "23505": { constraint: "simulator_sessions_pkey"; table: "simulator_sessions" };
+    "23505": { constraint: "simulator_sessions_one_per_trial_build" | "simulator_sessions_pkey"; table: "simulator_sessions" };
     "23514": { constraint: "simulator_sessions_max_duration_minutes_check" | "simulator_sessions_platform_check" | "simulator_sessions_status_check"; table: "simulator_sessions" };
   }>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
@@ -1720,6 +1742,39 @@ export declare namespace listAppBuildCredentials {
   };
   type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "ciphertext"; decode(value: string): string }, { readonly name: "key_version"; decode(value: string): string }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }] } }
+}
+
+export const listAppBuildCredentialsSummary = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[114,116]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["platform","text"],["summary","json"],["created_at","timestamptz"],["updated_at","timestamptz"]],
+  readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "platform": v[0], "summary": v[1], "created_at": v[2], "updated_at": v[3] }),
+  key: ["platform"],
+  outer: {},
+  source: "backend/functions/_backend/public/queries/builds/list_app_build_credentials_summary.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listAppBuildCredentialsSummary.Params, listAppBuildCredentialsSummary.Row, "many", "postgres", listAppBuildCredentialsSummary.QueryError> & QueryColumns<listAppBuildCredentialsSummary.Row> & {
+  readonly source: string;
+  readonly "~standard": listAppBuildCredentialsSummary.StandardQuery;
+};
+export declare namespace listAppBuildCredentialsSummary {
+  type Params = { appId: string };
+  type Row = {
+    platform: "ios" | "android";
+    /** Non-secret facts only: credential key names, iOS distribution, team id, upload method. Never secret values. */
+    summary: Json;
+    created_at: string;
+    updated_at: string;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
 }
 
 export const listAppSimulatorSessions = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2039,15 +2094,16 @@ export declare namespace listOrgWebhooksPublic {
 }
 
 export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT queue_name\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
+  sql: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
   params: [],
   cardinality: "many",
-  text: "SELECT queue_name\nFROM pgmq.list_queues()\nORDER BY queue_name",
+  text: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name",
   order: [],
   marks: [],
   inputs: {},
-  columns: [["queue_name","text"]],
-  row: (v) => ({ "queue_name": v[0] }),
+  columns: [["queue_name","text"],["queue_table_exists","bool"],["archive_table_exists","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "queue_name": v[0], "queue_table_exists": v[1], "archive_table_exists": v[2] }),
   outer: {"order":true},
   source: "backend/functions/_backend/public/queries/queue_health/list_pgmq_queues.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -2057,9 +2113,9 @@ export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace listPgmqQueues {
   type Params = Record<string, never>;
-  type Row = { queue_name: string | null };
+  type Row = { queue_name: string | null; queue_table_exists: boolean; archive_table_exists: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "queue_name"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "queue_name"; decode(value: string): string }, { readonly name: "queue_table_exists"; decode(value: string): boolean }, { readonly name: "archive_table_exists"; decode(value: string): boolean }] } }
 }
 
 export const listStatsAppsAccess = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2537,7 +2593,7 @@ export declare namespace recordSimulatorDeviceStop {
   type QueryError = import("reylo").PostgresQueryError<{
     "23502": { column: "app_id" | "created_at" | "id" | "max_duration_minutes" | "owner_org" | "platform" | "status" | "updated_at"; table: "simulator_sessions" };
     "23503": { constraint: "simulator_sessions_app_id_fkey" | "simulator_sessions_owner_org_fkey" | "simulator_sessions_requested_by_fkey"; table: "apps" | "orgs" | "simulator_sessions" | "users" };
-    "23505": { constraint: "simulator_sessions_pkey"; table: "simulator_sessions" };
+    "23505": { constraint: "simulator_sessions_one_per_trial_build" | "simulator_sessions_pkey"; table: "simulator_sessions" };
     "23514": { constraint: "simulator_sessions_max_duration_minutes_check" | "simulator_sessions_platform_check" | "simulator_sessions_status_check"; table: "simulator_sessions" };
   }>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "device_stopped_at"; decode(value: string): string }] } }
@@ -2729,6 +2785,32 @@ export declare namespace setTestWebhookDeliveryAttemptCount {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const trialSimulatorSessionUsed = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT EXISTS (\n  SELECT 1 FROM public.simulator_sessions\n  WHERE trial_build_request_id = :trialBuildRequestId::uuid AND status <> 'errored'\n) AS used\n",
+  params: ["trialBuildRequestId"],
+  cardinality: "one",
+  readOnly: true,
+  text: "SELECT EXISTS (\n  SELECT 1 FROM public.simulator_sessions\n  WHERE trial_build_request_id = $1::uuid AND status <> 'errored'\n) AS used",
+  order: ["trialBuildRequestId"],
+  marks: [[91,93]],
+  inputs: {"trialBuildRequestId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["used","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "used": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/queries/builds/trial_simulator_session_used.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<trialSimulatorSessionUsed.Params, trialSimulatorSessionUsed.Row, "one", "postgres", trialSimulatorSessionUsed.QueryError> & QueryColumns<trialSimulatorSessionUsed.Row> & {
+  readonly source: string;
+  readonly "~standard": trialSimulatorSessionUsed.StandardQuery;
+};
+export declare namespace trialSimulatorSessionUsed {
+  type Params = { trialBuildRequestId: string };
+  type Row = { used: boolean };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "used"; decode(value: string): boolean }] } }
+}
+
 export const updateAppCodeSyncBranch = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.app_code_sync\nSET branch = :branch,\n    account_login = :accountLogin,\n    updated_by = :updatedBy,\n    updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')\nWHERE app_id = :appId\n  AND owner_org = :ownerOrg\n  AND repository = :repository\n  AND updated_at = :expectedUpdatedAt::timestamptz\nRETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at\n",
   params: ["branch","accountLogin","updatedBy","appId","ownerOrg","repository","expectedUpdatedAt"],
@@ -2828,7 +2910,7 @@ export declare namespace updateSimulatorSessionStatus {
   type QueryError = import("reylo").PostgresQueryError<{
     "23502": { column: "app_id" | "created_at" | "id" | "max_duration_minutes" | "owner_org" | "platform" | "status" | "updated_at"; table: "simulator_sessions" };
     "23503": { constraint: "simulator_sessions_app_id_fkey" | "simulator_sessions_owner_org_fkey" | "simulator_sessions_requested_by_fkey"; table: "apps" | "orgs" | "simulator_sessions" | "users" };
-    "23505": { constraint: "simulator_sessions_pkey"; table: "simulator_sessions" };
+    "23505": { constraint: "simulator_sessions_one_per_trial_build" | "simulator_sessions_pkey"; table: "simulator_sessions" };
     "23514": { constraint: "simulator_sessions_max_duration_minutes_check" | "simulator_sessions_platform_check" | "simulator_sessions_status_check"; table: "simulator_sessions" };
   }>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }

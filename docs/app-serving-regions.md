@@ -367,6 +367,9 @@ no deployment, provider mutation or automatic production activation.
    per-app policy fails closed before app data; a missing document reads as
    the legacy all/Route default (restrictive policies are always published).
    The DB policy and cache gates all use the same request policy.
+   If the [near worker](plugin-near-worker.md) has its route, run
+   `bun scripts/plugin-near.ts answer off` first, then deploy this artifact to it
+   too: an enforcing build answers nothing there.
 4. Verify every deployed ingress has the enforcing build, correct bindings and
    key, and initialized policies. Drain old publisher builds too: every
    `plugin_state_sync` drain must run a build that settles with the

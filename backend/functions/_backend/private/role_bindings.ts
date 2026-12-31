@@ -9,7 +9,7 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
+import { callerHoldsAllRolePermissions, callerHoldsAllRolePermissionsBatch, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacApikeyPrincipal } from '../public/queries.generated.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
@@ -28,7 +28,9 @@ import {
   findPendingOrgUserInvite,
   getApikeyMaxPriorityRank,
   getUserMaxPriorityRank,
+  getUserMaxPriorityRanksBatch,
   insertRoleBinding,
+  insertRoleBindingsBatch,
   listAppChannelRoleBindings,
   listOrgAssignablePrincipals,
   listOrgRoleBindings,
@@ -38,8 +40,11 @@ import {
   activeUserOrgRoleBinding,
   appByUuid,
   appByUuidInOrg,
+  appsByUuids,
   channelByLegacyIdInApp,
   channelByRbacIdInApp,
+  channelsByLegacyIds,
+  channelsByRbacIds,
   groupInOrg,
   roleBindingById,
   roleById,
@@ -241,6 +246,69 @@ function validateScope(
   return { ok: true, data: null }
 }
 
+async function resolveAppInOrg(
+  pgSession: ReturnType<typeof getPgExecutor>,
+  normalizedAppUuid: string,
+  orgId: string,
+  batchCache?: RoleBindingBatchCache,
+): Promise<{ id: string, publicAppId: string } | null> {
+  const appCacheKey = `${normalizedAppUuid}|${orgId.toLowerCase()}`
+  if (batchCache?.apps) {
+    const cached = batchCache.apps.get(appCacheKey)
+    if (cached !== undefined)
+      return cached
+    if (batchCache.prefetchedAppUuids?.has(normalizedAppUuid))
+      return null
+  }
+  const [appRow] = await appByUuidInOrg(normalizedAppUuid, orgId).run(pgSession)
+  const resolved = appRow?.id ? { id: appRow.id, publicAppId: appRow.app_id } : null
+  if (resolved && batchCache?.apps)
+    batchCache.apps.set(appCacheKey, resolved)
+  return resolved
+}
+
+async function resolveChannelInApp(
+  pgSession: ReturnType<typeof getPgExecutor>,
+  channelId: string | number,
+  publicAppId: string,
+  orgId: string,
+  batchCache?: RoleBindingBatchCache,
+): Promise<{ rbacId: string, legacyId: number } | null> {
+  const legacyChannelRowId = getLegacyChannelRowId(channelId)
+  const normalizedOrgId = orgId.toLowerCase()
+  if (legacyChannelRowId !== null) {
+    const cacheKey = `${legacyChannelRowId}|${publicAppId}|${normalizedOrgId}`
+    if (batchCache?.channelsByLegacyId) {
+      const cached = batchCache.channelsByLegacyId.get(cacheKey)
+      if (cached !== undefined)
+        return cached
+      if (batchCache.prefetchedLegacyChannelIds?.has(legacyChannelRowId))
+        return null
+    }
+    const [channel] = await channelByLegacyIdInApp(legacyChannelRowId, publicAppId, orgId).run(pgSession)
+    const resolved = channel ? { rbacId: channel.rbac_id, legacyId: Number(channel.id) } : null
+    if (resolved && batchCache?.channelsByLegacyId)
+      batchCache.channelsByLegacyId.set(cacheKey, resolved)
+    return resolved
+  }
+
+  const normalizedChannelId = typeof channelId === 'string' ? channelId.trim() : `${channelId}`
+  const lowerChannelId = normalizedChannelId.toLowerCase()
+  const cacheKey = `${lowerChannelId}|${publicAppId}|${normalizedOrgId}`
+  if (batchCache?.channelsByRbacId) {
+    const cached = batchCache.channelsByRbacId.get(cacheKey)
+    if (cached !== undefined)
+      return cached
+    if (batchCache.prefetchedChannelRbacIds?.has(lowerChannelId))
+      return null
+  }
+  const [channel] = await channelByRbacIdInApp(normalizedChannelId, publicAppId, orgId).run(pgSession)
+  const resolved = channel ? { rbacId: channel.rbac_id, legacyId: Number(channel.id) } : null
+  if (resolved && batchCache?.channelsByRbacId)
+    batchCache.channelsByRbacId.set(cacheKey, resolved)
+  return resolved
+}
+
 async function validateScopedAppOwnership(
   pgSession: ReturnType<typeof getPgExecutor>,
   scopeType: RoleBindingBody['scope_type'],
@@ -248,6 +316,7 @@ async function validateScopedAppOwnership(
   appId?: string | null,
   channelId?: RoleBindingBody['channel_id'],
   bundleId?: number | null,
+  batchCache?: RoleBindingBatchCache,
 ): Promise<ValidationResult<{
   channelRbacId: string | null
   publicAppId: string | null
@@ -263,11 +332,11 @@ async function validateScopedAppOwnership(
     if (!normalizedAppUuid || bundleId == null) {
       return { ok: false, status: 400, error: 'app_id and bundle_id required for bundle scope' }
     }
-    const [appRow] = await appByUuidInOrg(normalizedAppUuid, orgId).run(pgSession)
-    if (!appRow) {
+    const app = await resolveAppInOrg(pgSession, normalizedAppUuid, orgId, batchCache)
+    if (!app) {
       return { ok: false, status: 404, error: 'App not found in this org' }
     }
-    const [version] = await appVersionById(appRow.app_id, bundleId).run(pgSession)
+    const [version] = await appVersionById(app.publicAppId, bundleId).run(pgSession)
     if (!version || version.owner_org.toLowerCase() !== orgId.toLowerCase()) {
       return { ok: false, status: 404, error: 'Bundle not found in this org' }
     }
@@ -275,14 +344,13 @@ async function validateScopedAppOwnership(
       ok: true,
       data: {
         channelRbacId: null,
-        publicAppId: appRow.app_id,
+        publicAppId: app.publicAppId,
         legacyChannelId: null,
       },
     }
   }
 
-  const [appRow] = await appByUuidInOrg(normalizedAppUuid!, orgId).run(pgSession)
-  const app = appRow ? { id: appRow.id, publicAppId: appRow.app_id } : null
+  const app = await resolveAppInOrg(pgSession, normalizedAppUuid!, orgId, batchCache)
 
   if (!app) {
     return { ok: false, status: 404, error: 'App not found in this org' }
@@ -293,11 +361,7 @@ async function validateScopedAppOwnership(
       return { ok: false, status: 400, error: 'app_id and channel_id required for channel scope' }
     }
 
-    const legacyChannelRowId = getLegacyChannelRowId(channelId)
-    const normalizedChannelId = typeof channelId === 'string' ? channelId.trim() : `${channelId}`
-    const [channel] = legacyChannelRowId !== null
-      ? await channelByLegacyIdInApp(legacyChannelRowId, app.publicAppId, orgId).run(pgSession)
-      : await channelByRbacIdInApp(normalizedChannelId, app.publicAppId, orgId).run(pgSession)
+    const channel = await resolveChannelInApp(pgSession, channelId, app.publicAppId, orgId, batchCache)
 
     if (!channel) {
       return { ok: false, status: 404, error: 'Channel not found in this app/org' }
@@ -306,9 +370,9 @@ async function validateScopedAppOwnership(
     return {
       ok: true,
       data: {
-        channelRbacId: channel.rbac_id,
+        channelRbacId: channel.rbacId,
         publicAppId: app.publicAppId,
-        legacyChannelId: Number(channel.id),
+        legacyChannelId: channel.legacyId,
       },
     }
   }
@@ -415,6 +479,7 @@ export async function validatePrincipalAccess(
   principalType: RoleBindingBody['principal_type'],
   principalId: string,
   orgId: string,
+  batchCache?: RoleBindingBatchCache,
 ): Promise<ValidationResult<null>> {
   if (principalType === 'user') {
     return validateUserPrincipalAccess(pgSession, principalId, orgId)
@@ -425,7 +490,13 @@ export async function validatePrincipalAccess(
   }
 
   if (principalType === 'apikey') {
-    return validateApiKeyPrincipalAccess(pgSession, principalId, orgId)
+    const cacheKey = `${principalId.toLowerCase()}|${orgId.toLowerCase()}`
+    const cached = batchCache?.apiKeyPrincipalAccess?.get(cacheKey)
+    if (cached !== undefined)
+      return cached
+    const result = await validateApiKeyPrincipalAccess(pgSession, principalId, orgId)
+    batchCache?.apiKeyPrincipalAccess?.set(cacheKey, result)
+    return result
   }
 
   return { ok: true, data: null }
@@ -614,16 +685,54 @@ export function roleBindingGrantKey(roleName: string, orgId: string, appId?: str
 }
 
 /**
- * Per-request lookups shared by createRoleBindingForPrincipal calls that write
- * a set of bindings in one transaction (API key create / update).
+ * Per-request lookups shared by createRoleBindingForPrincipal /
+ * createRoleBindingsForPrincipalBatch calls that write a set of bindings in one
+ * transaction (API key create / update).
  */
 export interface RoleBindingBatchCache {
   roles: Map<string, RoleRecord | null>
   callerMaxRank: Map<string, number>
+  apps?: Map<string, { id: string, publicAppId: string }>
+  prefetchedAppUuids?: Set<string>
+  channelsByLegacyId?: Map<string, { rbacId: string, legacyId: number }>
+  prefetchedLegacyChannelIds?: Set<number>
+  channelsByRbacId?: Map<string, { rbacId: string, legacyId: number }>
+  prefetchedChannelRbacIds?: Set<string>
+  apiKeyPrincipalAccess?: Map<string, ValidationResult<null>>
+  callerRolePermissions?: Map<string, boolean>
 }
 
 export function createRoleBindingBatchCache(): RoleBindingBatchCache {
-  return { roles: new Map(), callerMaxRank: new Map() }
+  return {
+    roles: new Map(),
+    callerMaxRank: new Map(),
+    apps: new Map(),
+    prefetchedAppUuids: new Set(),
+    channelsByLegacyId: new Map(),
+    prefetchedLegacyChannelIds: new Set(),
+    channelsByRbacId: new Map(),
+    prefetchedChannelRbacIds: new Set(),
+    apiKeyPrincipalAccess: new Map(),
+    callerRolePermissions: new Map(),
+  }
+}
+
+function callerRolePermissionCacheKey(
+  callerUserId: string,
+  callerApikey: string | null,
+  roleId: string,
+  orgId: string,
+  publicAppId: string | null,
+  channelId: number | null,
+): string {
+  return [
+    callerUserId.toLowerCase(),
+    callerApikey ?? '',
+    roleId.toLowerCase(),
+    orgId.toLowerCase(),
+    publicAppId ?? '',
+    channelId == null ? '' : String(channelId),
+  ].join('|')
 }
 
 /**
@@ -642,6 +751,218 @@ export async function prefetchRolesForBindings(
     cache.roles.set(name, rows.find(row => row.name === name) ?? null)
 }
 
+/**
+ * Batch-prefetch apps and channels referenced by a set of role bindings into
+ * `cache`, using `= ANY($1)` queries instead of 1-2 queries per binding.
+ * Only syntactically valid UUIDs / positive integer channel IDs are prefetched
+ * so invalid inputs still fail in exact binding order during validation.
+ */
+export async function prefetchAppsAndChannelsForBindings(
+  pgSession: ReturnType<typeof getPgExecutor>,
+  cache: RoleBindingBatchCache,
+  bindings: ReadonlyArray<Pick<CreateBindingParams, 'scope_type' | 'app_id' | 'channel_id'>>,
+): Promise<void> {
+  cache.apps ??= new Map()
+  cache.prefetchedAppUuids ??= new Set()
+  cache.channelsByLegacyId ??= new Map()
+  cache.prefetchedLegacyChannelIds ??= new Set()
+  cache.channelsByRbacId ??= new Map()
+  cache.prefetchedChannelRbacIds ??= new Set()
+
+  const missingAppUuids = [...new Set(
+    bindings
+      .filter(b => b.scope_type === 'app' || b.scope_type === 'channel' || b.scope_type === 'bundle')
+      .map(b => b.app_id?.trim().toLowerCase() ?? '')
+      .filter(id => CANONICAL_UUID.test(id) && !cache.prefetchedAppUuids!.has(id)),
+  )]
+
+  if (missingAppUuids.length > 0) {
+    const appRows = await appsByUuids(missingAppUuids).run(pgSession)
+    for (const uuid of missingAppUuids)
+      cache.prefetchedAppUuids.add(uuid)
+    for (const row of appRows) {
+      if (row.id && row.owner_org) {
+        cache.apps.set(`${row.id.toLowerCase()}|${row.owner_org.toLowerCase()}`, {
+          id: row.id,
+          publicAppId: row.app_id,
+        })
+      }
+    }
+  }
+
+  const missingLegacyChannelIds = new Set<number>()
+  const missingChannelRbacIds = new Set<string>()
+  for (const binding of bindings) {
+    if (binding.scope_type !== 'channel' || !isSupportedChannelId(binding.channel_id))
+      continue
+    const legacyId = getLegacyChannelRowId(binding.channel_id)
+    if (legacyId !== null) {
+      if (!cache.prefetchedLegacyChannelIds.has(legacyId))
+        missingLegacyChannelIds.add(legacyId)
+    }
+    else if (typeof binding.channel_id === 'string') {
+      const normalized = binding.channel_id.trim().toLowerCase()
+      if (CANONICAL_UUID.test(normalized) && !cache.prefetchedChannelRbacIds.has(normalized))
+        missingChannelRbacIds.add(normalized)
+    }
+  }
+
+  if (missingLegacyChannelIds.size > 0) {
+    const ids = [...missingLegacyChannelIds]
+    const channelRows = await channelsByLegacyIds(ids).run(pgSession)
+    for (const id of ids)
+      cache.prefetchedLegacyChannelIds.add(id)
+    for (const ch of channelRows) {
+      if (ch.rbac_id && ch.app_id && ch.owner_org) {
+        cache.channelsByLegacyId.set(`${Number(ch.id)}|${ch.app_id}|${ch.owner_org.toLowerCase()}`, {
+          rbacId: ch.rbac_id,
+          legacyId: Number(ch.id),
+        })
+      }
+    }
+  }
+
+  if (missingChannelRbacIds.size > 0) {
+    const rbacIds = [...missingChannelRbacIds]
+    const channelRows = await channelsByRbacIds(rbacIds).run(pgSession)
+    for (const rbacId of rbacIds)
+      cache.prefetchedChannelRbacIds.add(rbacId)
+    for (const ch of channelRows) {
+      if (ch.rbac_id && ch.app_id && ch.owner_org) {
+        cache.channelsByRbacId.set(`${ch.rbac_id.toLowerCase()}|${ch.app_id}|${ch.owner_org.toLowerCase()}`, {
+          rbacId: ch.rbac_id,
+          legacyId: Number(ch.id),
+        })
+      }
+    }
+  }
+}
+
+async function prefetchCallerMaxPriorityRanks(
+  pgSession: ReturnType<typeof getPgExecutor>,
+  cache: RoleBindingBatchCache,
+  authType: 'jwt' | 'apikey',
+  callerPrincipalId: string,
+  orgIds: string[],
+): Promise<void> {
+  const missingOrgIds = [...new Set(orgIds)]
+    .filter(orgId => CANONICAL_UUID.test(orgId) && !cache.callerMaxRank.has(`${authType}|${callerPrincipalId}|${orgId}`))
+  if (missingOrgIds.length === 0)
+    return
+
+  if (authType === 'jwt' && missingOrgIds.length > 1) {
+    const rows = await getUserMaxPriorityRanksBatch.run(pgSession, {
+      principalId: callerPrincipalId,
+      orgIds: missingOrgIds,
+    })
+    const rankByOrg = new Map<string, number>()
+    for (const row of rows)
+      rankByOrg.set(row.org_id.toLowerCase(), row.max_rank ?? 0)
+    for (const orgId of missingOrgIds)
+      cache.callerMaxRank.set(`${authType}|${callerPrincipalId}|${orgId}`, rankByOrg.get(orgId.toLowerCase()) ?? 0)
+    return
+  }
+
+  for (const orgId of missingOrgIds) {
+    const rank = await getCallerMaxPriorityRank(pgSession, authType, callerPrincipalId, orgId)
+    cache.callerMaxRank.set(`${authType}|${callerPrincipalId}|${orgId}`, rank)
+  }
+}
+
+async function prefetchCallerRolePermissionsForBindings(
+  pgSession: ReturnType<typeof getPgExecutor>,
+  cache: RoleBindingBatchCache,
+  bindings: ReadonlyArray<CreateBindingParams>,
+  callerPrincipalId: string,
+  options?: CreateBindingOptions,
+): Promise<void> {
+  cache.callerRolePermissions ??= new Map()
+  const callerApikey = options?.callerApikey ?? null
+  const unchangedGrantAllowed = options?.allowUnchangedGrantContainmentSkip !== false
+
+  const checks: Array<{
+    cacheKey: string
+    roleId: string
+    scope: { orgId: string, publicAppId: string | null, channelId: number | null }
+  }> = []
+  const seenKeys = new Set<string>()
+
+  for (const binding of bindings) {
+    if (!CANONICAL_UUID.test(binding.org_id))
+      continue
+    const role = cache.roles.get(binding.role_name)
+    if (!role || !role.is_assignable || role.scope_type !== binding.scope_type)
+      continue
+    if (!validateScope(binding.scope_type, binding.app_id, binding.channel_id, binding.bundle_id).ok)
+      continue
+
+    let publicAppId: string | null = null
+    let normalizedChannelId: string | null = null
+    let legacyChannelId: number | null = null
+
+    if (binding.scope_type === 'app' || binding.scope_type === 'channel' || binding.scope_type === 'bundle') {
+      const normalizedAppUuid = binding.app_id?.trim().toLowerCase() ?? ''
+      const app = cache.apps?.get(`${normalizedAppUuid}|${binding.org_id.toLowerCase()}`)
+      if (!app)
+        continue
+      publicAppId = app.publicAppId
+
+      if (binding.scope_type === 'channel') {
+        if (!isSupportedChannelId(binding.channel_id))
+          continue
+        const legacyId = getLegacyChannelRowId(binding.channel_id)
+        const channel = legacyId !== null
+          ? cache.channelsByLegacyId?.get(`${legacyId}|${publicAppId}|${binding.org_id.toLowerCase()}`)
+          : typeof binding.channel_id === 'string'
+            ? cache.channelsByRbacId?.get(`${binding.channel_id.trim().toLowerCase()}|${publicAppId}|${binding.org_id.toLowerCase()}`)
+            : undefined
+        if (!channel)
+          continue
+        normalizedChannelId = channel.rbacId
+        legacyChannelId = channel.legacyId
+      }
+    }
+
+    const isUnchangedGrant = unchangedGrantAllowed
+      && options?.unchangedGrantKeys?.has(roleBindingGrantKey(binding.role_name, binding.org_id, binding.app_id, normalizedChannelId)) === true
+    if (isUnchangedGrant)
+      continue
+
+    const cacheKey = callerRolePermissionCacheKey(
+      callerPrincipalId,
+      callerApikey,
+      role.id,
+      binding.org_id,
+      publicAppId,
+      legacyChannelId,
+    )
+    if (cache.callerRolePermissions.has(cacheKey) || seenKeys.has(cacheKey))
+      continue
+    seenKeys.add(cacheKey)
+    checks.push({
+      cacheKey,
+      roleId: role.id,
+      scope: {
+        orgId: binding.org_id,
+        publicAppId,
+        channelId: legacyChannelId,
+      },
+    })
+  }
+
+  if (checks.length === 0)
+    return
+
+  const results = await callerHoldsAllRolePermissionsBatch(
+    pgSession,
+    callerPrincipalId,
+    checks.map(check => ({ roleId: check.roleId, scope: check.scope })),
+    callerApikey,
+  )
+  for (let index = 0; index < checks.length; index++)
+    cache.callerRolePermissions.set(checks[index]!.cacheKey, results[index] === true)
+}
+
 async function resolveRoleByName(
   pgSession: ReturnType<typeof getPgExecutor>,
   roleName: string,
@@ -654,14 +975,26 @@ async function resolveRoleByName(
   return role ?? null
 }
 
-export async function createRoleBindingForPrincipal(
+interface PreparedRoleBindingInsert {
+  principalType: PrincipalType
+  principalId: string
+  roleId: string
+  scopeType: ScopeType
+  orgId: string
+  appId: string | null
+  bundleId: number | null
+  channelId: string | null
+  reason: string | null
+}
+
+async function prepareRoleBindingForPrincipal(
   pgSession: ReturnType<typeof getPgExecutor>,
   params: CreateBindingParams,
-  grantedBy: string,
   authType: 'jwt' | 'apikey',
   callerPrincipalId: string,
-  options?: CreateBindingOptions,
-): Promise<CreateBindingResult> {
+  options: CreateBindingOptions | undefined,
+  assumeNoInterveningWrites: boolean,
+): Promise<ValidationResult<PreparedRoleBindingInsert>> {
   const {
     principal_type,
     principal_id,
@@ -673,10 +1006,6 @@ export async function createRoleBindingForPrincipal(
     bundle_id,
     reason,
   } = params
-
-  if (!options?.skipOrgLock) {
-    await lockRbacOrgs(pgSession, [org_id])
-  }
 
   const batchCache = options?.batchCache
 
@@ -698,8 +1027,8 @@ export async function createRoleBindingForPrincipal(
 
   // 3. Anti-escalation: caller's max priority rank must be >= role.priority_rank
   // The rank is cached per org only when the new binding cannot change it
-  // (it targets another principal than the caller).
-  const rankCacheable = !!batchCache && principal_id !== callerPrincipalId
+  // (it targets another principal than the caller, or no writes have run yet in a batch).
+  const rankCacheable = !!batchCache && (assumeNoInterveningWrites || principal_id !== callerPrincipalId)
   const rankKey = `${authType}|${callerPrincipalId}|${org_id}`
   let callerMaxRank = rankCacheable ? batchCache.callerMaxRank.get(rankKey) : undefined
   if (callerMaxRank === undefined) {
@@ -718,7 +1047,15 @@ export async function createRoleBindingForPrincipal(
   }
 
   // 5. App/channel ownership check; also normalises channel_id -> rbac_id
-  const scopedAppValidation = await validateScopedAppOwnership(pgSession, scope_type, org_id, app_id, channel_id, bundle_id)
+  const scopedAppValidation = await validateScopedAppOwnership(
+    pgSession,
+    scope_type,
+    org_id,
+    app_id,
+    channel_id,
+    bundle_id,
+    batchCache,
+  )
   if (!scopedAppValidation.ok) {
     return { ok: false, status: scopedAppValidation.status, error: scopedAppValidation.error }
   }
@@ -732,17 +1069,34 @@ export async function createRoleBindingForPrincipal(
   const isUnchangedGrant = unchangedGrantAllowed
     && options?.unchangedGrantKeys?.has(roleBindingGrantKey(role_name, org_id, app_id, normalizedChannelId)) === true
   if (!isUnchangedGrant) {
-    const holdsAllPermissions = await callerHoldsAllRolePermissions(
-      pgSession,
+    const callerApikey = options?.callerApikey ?? null
+    const permissionCacheable = !!batchCache?.callerRolePermissions && (assumeNoInterveningWrites || principal_id !== callerPrincipalId)
+    const permCacheKey = callerRolePermissionCacheKey(
       callerPrincipalId,
+      callerApikey,
       role.id,
-      {
-        orgId: org_id,
-        publicAppId,
-        channelId: legacyChannelId,
-      },
-      options?.callerApikey ?? null,
+      org_id,
+      publicAppId,
+      legacyChannelId,
     )
+    let holdsAllPermissions = permissionCacheable
+      ? batchCache.callerRolePermissions!.get(permCacheKey)
+      : undefined
+    if (holdsAllPermissions === undefined) {
+      holdsAllPermissions = await callerHoldsAllRolePermissions(
+        pgSession,
+        callerPrincipalId,
+        role.id,
+        {
+          orgId: org_id,
+          publicAppId,
+          channelId: legacyChannelId,
+        },
+        callerApikey,
+      )
+      if (permissionCacheable)
+        batchCache.callerRolePermissions!.set(permCacheKey, holdsAllPermissions)
+    }
     if (!holdsAllPermissions) {
       return { ok: false, status: 403, error: 'Cannot assign a role whose permissions exceed your own' }
     }
@@ -750,27 +1104,148 @@ export async function createRoleBindingForPrincipal(
 
   // 6. Principal existence & org-membership check
   if (!options?.skipPrincipalValidation) {
-    const principalValidation = await validatePrincipalAccess(pgSession, principal_type, principal_id, org_id)
+    const principalValidation = await validatePrincipalAccess(pgSession, principal_type, principal_id, org_id, batchCache)
     if (!principalValidation.ok) {
       return { ok: false, status: principalValidation.status, error: principalValidation.error }
     }
   }
 
+  return {
+    ok: true,
+    data: {
+      principalType: principal_type,
+      principalId: principal_id,
+      roleId: role.id,
+      scopeType: scope_type,
+      orgId: org_id,
+      appId: app_id || null,
+      bundleId: scope_type === 'bundle' ? (bundle_id ?? null) : null,
+      channelId: normalizedChannelId,
+      reason: reason || null,
+    },
+  }
+}
+
+export async function createRoleBindingForPrincipal(
+  pgSession: ReturnType<typeof getPgExecutor>,
+  params: CreateBindingParams,
+  grantedBy: string,
+  authType: 'jwt' | 'apikey',
+  callerPrincipalId: string,
+  options?: CreateBindingOptions,
+): Promise<CreateBindingResult> {
+  if (!options?.skipOrgLock) {
+    await lockRbacOrgs(pgSession, [params.org_id])
+  }
+
+  const prepared = await prepareRoleBindingForPrincipal(
+    pgSession,
+    params,
+    authType,
+    callerPrincipalId,
+    options,
+    false,
+  )
+  if (!prepared.ok) {
+    return prepared
+  }
+
   // 7. Create the binding
   const binding = await insertRoleBinding.run(pgSession, {
-    principalType: principal_type,
-    principalId: principal_id,
-    roleId: role.id,
-    scopeType: scope_type,
-    orgId: org_id,
-    appId: app_id || null,
-    bundleId: scope_type === 'bundle' ? (bundle_id ?? null) : null,
-    channelId: normalizedChannelId,
+    ...prepared.data,
     grantedBy,
-    reason: reason || null,
   })
 
   return { ok: true, data: binding! }
+}
+
+export type CreateBindingsBatchResult = {
+  ok: true
+  data: RoleBindingRecord[]
+} | {
+  ok: false
+  status: number
+  error: string
+  failedBinding: CreateBindingParams
+}
+
+/**
+ * Validate and insert a batch of role bindings inside a single transaction,
+ * prefetching roles, apps, channels, caller max ranks, and role-permission
+ * containment checks in O(1) queries and inserting all validated bindings in a
+ * single multi-row statement while preserving exact per-binding validation
+ * order and first-error behavior.
+ */
+export async function createRoleBindingsForPrincipalBatch(
+  pgSession: ReturnType<typeof getPgExecutor>,
+  bindings: ReadonlyArray<CreateBindingParams>,
+  grantedBy: string,
+  authType: 'jwt' | 'apikey',
+  callerPrincipalId: string,
+  options?: CreateBindingOptions,
+): Promise<CreateBindingsBatchResult> {
+  if (bindings.length === 0) {
+    return { ok: true, data: [] }
+  }
+
+  if (!options?.skipOrgLock) {
+    await lockRbacOrgs(pgSession, bindings.map(binding => binding.org_id))
+  }
+
+  const batchCache = options?.batchCache ?? createRoleBindingBatchCache()
+  const effectiveOptions: CreateBindingOptions = {
+    ...options,
+    skipOrgLock: true,
+    batchCache,
+  }
+
+  await prefetchRolesForBindings(pgSession, batchCache, bindings.map(binding => binding.role_name))
+  await prefetchAppsAndChannelsForBindings(pgSession, batchCache, bindings)
+  await prefetchCallerMaxPriorityRanks(pgSession, batchCache, authType, callerPrincipalId, bindings.map(binding => binding.org_id))
+  await prefetchCallerRolePermissionsForBindings(pgSession, batchCache, bindings, callerPrincipalId, effectiveOptions)
+
+  const preparedRows: PreparedRoleBindingInsert[] = []
+  for (const binding of bindings) {
+    const prepared = await prepareRoleBindingForPrincipal(
+      pgSession,
+      binding,
+      authType,
+      callerPrincipalId,
+      effectiveOptions,
+      true,
+    )
+    if (!prepared.ok) {
+      return {
+        ok: false,
+        status: prepared.status,
+        error: prepared.error,
+        failedBinding: binding,
+      }
+    }
+    preparedRows.push(prepared.data)
+  }
+
+  const inserted = await insertRoleBindingsBatch.run(pgSession, {
+    bindings: preparedRows.map(row => ({
+      principal_type: row.principalType,
+      principal_id: row.principalId,
+      role_id: row.roleId,
+      scope_type: row.scopeType,
+      org_id: row.orgId,
+      app_id: row.appId,
+      bundle_id: row.bundleId,
+      channel_id: row.channelId,
+      granted_by: grantedBy,
+      reason: row.reason,
+    })),
+  })
+
+  if (bindings.some(binding => binding.principal_id === callerPrincipalId)) {
+    batchCache.callerMaxRank.clear()
+    batchCache.callerRolePermissions?.clear()
+  }
+
+  return { ok: true, data: inserted }
 }
 
 export async function updateRoleBindingRole(

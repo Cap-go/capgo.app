@@ -200,8 +200,8 @@ app.post('/', middlewareAuth, async (c) => {
     if (!readableAppIds.length)
       return c.json({ apps: [] })
 
-    // One bounded index seek per app and legacy minor. Minors 0–33 are below
-    // the x.34.0 cutoff, so a current 5.40.x fleet is never scanned.
+    // One bounded seek per readable app, then exact minor seeks only for
+    // ranges that could contain a production device.
     const versions = await runLegacyChannelSelfRead(c, pgSession => findLegacyPluginVersionsForApps.run(pgSession, {
       appIds: readableAppIds,
     }))

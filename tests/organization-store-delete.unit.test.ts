@@ -265,6 +265,40 @@ describe('organization store request fan-out', () => {
     }
   }
 
+  it('only counts confirmed memberships from the latest list for this session, before apps arrive', async () => {
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    mainStore.user = mainStore.auth
+    mainStore.authGeneration = 1
+    const second = { ...baseOrganization, gid: 'org-second' }
+    const both = { data: [baseOrganization, second], error: null }
+    mockRpc.mockResolvedValue(both)
+    mockIn.mockReturnValue(new Promise(() => {}))
+    expect(store.hasMultipleCurrentMemberships()).toBe(false)
+    await store.fetchOrganizations()
+    expect(store.appsCatalogLoading).toBe(true)
+    expect(store.hasMultipleCurrentMemberships()).toBe(true)
+
+    mockRpc.mockResolvedValueOnce({ data: [baseOrganization, { ...second, is_invite: true }], error: null })
+    const refresh = store.fetchOrganizations()
+    expect(store.hasMultipleCurrentMemberships()).toBe(false)
+    await refresh
+    expect(store.hasMultipleCurrentMemberships()).toBe(false)
+
+    const oldSession = store.fetchOrganizations()
+    // A replacement session can have the same user ID.
+    mainStore.authGeneration++
+    await oldSession
+    expect(store.hasMultipleCurrentMemberships()).toBe(false)
+    await store.fetchOrganizations()
+    expect(store.hasMultipleCurrentMemberships()).toBe(true)
+    mainStore.user = { id: 'previous-user' }
+    expect(store.hasMultipleCurrentMemberships()).toBe(false)
+    mainStore.user = mainStore.auth
+    store.evictOrganization(second.gid)
+    expect(store.hasMultipleCurrentMemberships()).toBe(false)
+  })
+
   it('refreshes the dashboard on an organization switch, not when a refetch replaces the same organization', async () => {
     mockRpc.mockResolvedValue({ data: [{ ...baseOrganization }], error: null })
     mockIn.mockResolvedValueOnce({ data: appRows, error: null })

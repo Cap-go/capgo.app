@@ -31,13 +31,60 @@ export function splitObjectPath(path: string, buckets: ReadonlySet<string>, pref
   return { bucket, key }
 }
 
+function utf8ByteLength(value: string): number {
+  let bytes = 0
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    }
+    else if (code < 0x800) {
+      bytes += 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1)
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          bytes += 4
+          i++
+          continue
+        }
+      }
+      bytes += 3
+    }
+    else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+function hasDotSegment(key: string): boolean {
+  if (!key.includes('.'))
+    return false
+  let start = 0
+  while (start <= key.length) {
+    const slash = key.indexOf('/', start)
+    const end = slash === -1 ? key.length : slash
+    const len = end - start
+    if ((len === 1 && key.charCodeAt(start) === 46)
+      || (len === 2 && key.charCodeAt(start) === 46 && key.charCodeAt(start + 1) === 46)) {
+      return true
+    }
+    if (slash === -1)
+      break
+    start = slash + 1
+  }
+  return false
+}
+
 /** Refuses keys S3 or a proxy could resolve outside the bucket, or that name the bucket itself. */
 export function checkKey(key: string): void {
   if (key === '')
     throw new ShimError(400, 'InvalidObjectName', 'An object key cannot be empty.')
-  if (new TextEncoder().encode(key).byteLength > MAX_KEY_BYTES)
+  if (key.length > MAX_KEY_BYTES || (key.length * 3 > MAX_KEY_BYTES && utf8ByteLength(key) > MAX_KEY_BYTES))
     throw new ShimError(400, 'InvalidObjectName', 'The object key is too long.')
-  if (key.split('/').some(segment => segment === '.' || segment === '..'))
+  if (hasDotSegment(key))
     throw new ShimError(400, 'InvalidObjectName', 'An object key cannot have a "." or ".." segment.')
 }
 

@@ -15,7 +15,7 @@ import BundleChannelsPopover from '~/components/tables/BundleChannelsPopover.vue
 import IconSettings from '~/icons/settings.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
-import { fetchLinkedChannelsForVersion, formatBundleListChannels, formatLinkedChannel, mergeBundleListChannels, unlinkLinkedChannels } from '~/services/bundleLinkedChannels'
+import { fetchLinkedChannelsForVersion, fetchLinkedChannelsForVersions, formatBundleListChannels, formatLinkedChannel, mergeBundleListChannels, unlinkLinkedChannels } from '~/services/bundleLinkedChannels'
 import { findChannelsWithoutPromotionPermission, formatChannelPromotionTargets } from '~/services/channelPromotion'
 import { useConsole } from '~/services/console'
 import { formatBytes } from '~/services/conversion'
@@ -517,6 +517,48 @@ bundleUploadedEvent.on((appId) => {
     void reload()
 })
 
+async function prepareBulkUnlink(appId: string, selection: Element[], selectionChanged: () => boolean): Promise<LinkedChannel[] | null> {
+  let linkedChannelsList: LinkedChannel[][]
+  try {
+    linkedChannelsList = (await fetchLinkedChannelsForVersions(appId, selection)).filter(channels => channels.length)
+  }
+  catch (error) {
+    console.error('Error checking channels:', error)
+    if (!selectionChanged())
+      toast.error(t('error-checking-channels'))
+    return null
+  }
+  if (selectionChanged())
+    return null
+
+  if (!linkedChannelsList.length)
+    return []
+
+  const selectedVersionIds = new Set(selection.map(bundle => bundle.id))
+  const unlink = linkedChannelsList.flatMap(channels => channels.map(channel => ({
+    ...channel,
+    stable_linked: channel.version != null && selectedVersionIds.has(channel.version),
+    rollout_linked: channel.rollout_version != null && selectedVersionIds.has(channel.rollout_version),
+  })))
+  const deniedChannels = await findChannelsWithoutPromotionPermission(appId, unlink)
+  if (selectionChanged())
+    return null
+  if (deniedChannels.length > 0) {
+    showChannelUnlinkPermissionError(deniedChannels)
+    return null
+  }
+
+  const channelsList = linkedChannelsList
+    .map(channels => channels.map(formatLinkedChannel).join(', '))
+    .join(', ')
+  const message = t('channel-bundle-linked', { channels: channelsList })
+  if (!await showUnlinkDialog(message)) {
+    toast.error(t('canceled-delete'))
+    return null
+  }
+  return unlink
+}
+
 async function massDelete() {
   console.log('massDelete')
   if (!canDeleteBundle.value) {
@@ -524,58 +566,23 @@ async function massDelete() {
     return
   }
 
-  if (selectedElements.value.length > 0 && (selectedElements.value as any).some((val: Element) => val.name === 'unknown' || val.name === 'builtin')) {
+  const appId = props.appId
+  const selection = selectedElements.value
+  const selectionChanged = () => props.appId !== appId || selectedElements.value !== selection || !selection.length
+  if (!selection.length)
+    return
+  if (selection.some(bundle => bundle.name === 'unknown' || bundle.name === 'builtin')) {
     toast.error(t('cannot-delete-unknown-or-builtin'))
     return
   }
 
   const didCancelRes = await didCancel(t('version'), true, !filters.value.deleted)
-  if (typeof didCancelRes === 'boolean' && didCancelRes === true)
+  if (didCancelRes === true || selectionChanged())
     return
 
-  const linkedChannels = (await Promise.all((selectedElements.value as any).map(async (element: Element) => {
-    return {
-      data: await fetchLinkedChannelsForVersion(element.app_id, element.id),
-      element,
-    }
-  }))).map(({ data: { data, error }, element }) => {
-    if (error) {
-      throw new Error('Cannot find channel')
-    }
-    return {
-      element,
-      channelFound: (data?.length ?? 0) > 0,
-      rawChannel: data,
-    }
-  })
-  const linkedChannelsList = linkedChannels.filter(({ channelFound }) => channelFound)
-  let unlink = [] as LinkedChannel[]
-
-  if (linkedChannelsList.length > 0) {
-    const selectedVersionIds = new Set((selectedElements.value as any).map((val: Element) => val.id))
-    unlink = linkedChannelsList.flatMap(val => ((val.rawChannel ?? []) as LinkedChannel[]).map(channel => ({
-      ...channel,
-      stable_linked: selectedVersionIds.has(channel.version),
-      rollout_linked: selectedVersionIds.has(channel.rollout_version),
-    })))
-    const deniedChannels = await findChannelsWithoutPromotionPermission(props.appId, unlink)
-    if (deniedChannels.length > 0) {
-      showChannelUnlinkPermissionError(deniedChannels)
-      return
-    }
-
-    const channelsList = linkedChannelsList
-      .map(val => val.rawChannel?.map((ch: LinkedChannel) => formatLinkedChannel(ch)).join(', '))
-      .join(', ')
-    const message = t('channel-bundle-linked', { channels: channelsList })
-    const shouldUnlink = await showUnlinkDialog(message)
-
-    if (!shouldUnlink) {
-      toast.error(t('canceled-delete'))
-      return
-    }
-  }
-
+  const unlink = await prepareBulkUnlink(appId, selection, selectionChanged)
+  if (unlink === null || selectionChanged())
+    return
   try {
     await unlinkChannels(props.appId, unlink)
   }
@@ -583,7 +590,12 @@ async function massDelete() {
     return
   }
 
-  const selectedIds = (selectedElements.value as any).map((val: Element) => val.id)
+  if (selectionChanged()) {
+    if (unlink.length)
+      toast.error(t('cannot-delete-bundles'), { description: t('channels-unlinked-successfully') })
+    return
+  }
+  const selectedIds = selection.map(bundle => bundle.id)
   const { data: deletedRows, error: delAppError } = await (didCancelRes === 'normal'
     ? capgo
         .from('app_versions')

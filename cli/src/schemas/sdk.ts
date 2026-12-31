@@ -460,7 +460,7 @@ export const zipBundleOptionsSchema = z.object({
   key: z.boolean().optional(),
   packageJson: z.string().optional(),
   nodeModules: z.string().optional(),
-  // Produce exactly what `bundle upload` would send (encryption, checksum, native packages).
+  // Prepare an uploadable ZIP and its metadata without the server's custom size limit.
   forUpload: z.boolean().optional(),
   // Also write a delta pack zip at this path (implies forUpload).
   deltaPack: z.string().optional(),

@@ -3,10 +3,13 @@ import type { AppVersionRow } from '../types/api'
 import process from 'node:process'
 import { confirm as confirmC, intro, log, outro, spinner } from '@clack/prompts'
 import { CliUserError } from '../shared/cli-user-error'
+import { runWorkerPool } from '../shared/worker-pool'
 import { formatTable, visibleWidth } from '../terminal-table'
 import type { NativePackage } from '../schemas/common'
 import { fetchCliChannels } from './cli-data'
 import { formatCapgoCliInvokeError, formatError, getCapgoCliHttpStatus, invokeCapgoCliApi, readCapgoCliApiErrorPayload } from '../utils'
+
+const CHANNEL_UNLINK_CONCURRENCY = 10
 
 interface CheckVersionOptions {
   silent?: boolean
@@ -135,37 +138,49 @@ export async function checkVersionNotUsedInChannel(
     throw new Error(`Version ${appid}@${versionData.name} is still linked to channel(s)`) // Stop command
   }
 
-  for (const channel of channelFound) {
-    const s = silent ? null : spinner()
-    s?.start(`Unlinking channel ${channel.name}`)
+  const singleChannel = channelFound.length === 1
+  const batchSpinner = !silent && !singleChannel ? spinner() : null
+  batchSpinner?.start(`Unlinking ${channelFound.length} channels`)
 
-    const body: Record<string, unknown> = {
-      app_id: appid,
-      channel: channel.name,
-    }
-    if (channel.version === versionData.id)
-      body.version = null
-    if (channel.rollout_version === versionData.id) {
-      body.rollout_version = null
-      body.rollout_enabled = false
-      body.rollout_percentage_bps = 0
-      body.rollout_paused_at = null
-      body.rollout_pause_reason = null
-    }
+  try {
+    await runWorkerPool(channelFound.length, CHANNEL_UNLINK_CONCURRENCY, async (index) => {
+      const channel = channelFound[index]
+      const s = !silent && singleChannel ? spinner() : null
+      s?.start(`Unlinking channel ${channel.name}`)
 
-    const { error: errorChannelUpdate } = await invokeCapgoCliApi('channel', {
-      apikey,
-      method: 'POST',
-      body,
-      apiHost,
+      const body: Record<string, unknown> = {
+        app_id: appid,
+        channel: channel.name,
+      }
+      if (channel.version === versionData.id)
+        body.version = null
+      if (channel.rollout_version === versionData.id) {
+        body.rollout_version = null
+        body.rollout_enabled = false
+        body.rollout_percentage_bps = 0
+        body.rollout_paused_at = null
+        body.rollout_pause_reason = null
+      }
+
+      const { error: errorChannelUpdate } = await invokeCapgoCliApi('channel', {
+        apikey,
+        method: 'POST',
+        body,
+        apiHost,
+      })
+
+      if (errorChannelUpdate) {
+        s?.stop(`Cannot update channel ${channel.name} ${formatError(errorChannelUpdate)}`)
+        throw new Error(`Cannot update channel ${channel.name}: ${formatError(errorChannelUpdate)}`)
+      }
+
+      s?.stop(`✅ Channel ${channel.name} unlinked`)
     })
-
-    if (errorChannelUpdate) {
-      s?.stop(`Cannot update channel ${channel.name} ${formatError(errorChannelUpdate)}`)
-      throw new Error(`Cannot update channel ${channel.name}: ${formatError(errorChannelUpdate)}`)
-    }
-
-    s?.stop(`✅ Channel ${channel.name} unlinked`)
+    batchSpinner?.stop(`✅ Unlinked ${channelFound.length} channels`)
+  }
+  catch (error) {
+    batchSpinner?.stop(formatError(error))
+    throw error
   }
 
   if (!silent)

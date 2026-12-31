@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   checkPermissionPg: vi.fn(),
   statObject: vi.fn(async (_c: unknown, _key: string) => null as null | { size: number, etag: string | null, lastModified: number | null }),
   versionRows: [] as Array<Record<string, unknown>>,
+  ownershipQuery: vi.fn(),
 }))
 
 vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', async (importOriginal) => {
@@ -102,7 +103,14 @@ describe('request_manifest_upload', () => {
       storageProvider: 'r2-direct',
       sessionKey: null,
     }]
-    mocks.getPgExecutor.mockReturnValue(mockPgExecutor(async () => ({ rows: mocks.versionRows })))
+    mocks.getPgExecutor.mockReturnValue(mockPgExecutor(async (text, values) => {
+      if (text.includes('set_config'))
+        return { rows: [{ headers: values![0] }] }
+      if (text.includes('current_app_preview_apikey_rbac_id'))
+        return { rows: [{ allowed: await mocks.ownershipQuery(values![0]) }] }
+      return { rows: mocks.versionRows }
+    }))
+    mocks.ownershipQuery.mockResolvedValue(true)
     mocks.checkPermissionPg.mockResolvedValue(true)
     mocks.getAppPlanStatePg.mockResolvedValue({
       kind: 'ok',
@@ -315,6 +323,26 @@ describe('request_manifest_upload', () => {
     expect(payload.entries[0].s3_path_suffix).not.toContain('.htaccess')
   })
 
+  it('returns 403 without upload tokens when a preview key does not own the version', async () => {
+    mocks.ownershipQuery.mockResolvedValue(false)
+    const response = await postRequest(validRequestBody())
+
+    expect(response.status).toBe(403)
+    const body = await response.json()
+    expect(body).toMatchObject({ error: 'preview_version_not_owned', moreInfo: { version_id: 123 } })
+    expect(body).not.toHaveProperty('entries')
+    expect(mocks.ownershipQuery).toHaveBeenCalledExactlyOnceWith(123)
+    expect(mocks.closeClient).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns no upload tokens when the ownership lookup fails', async () => {
+    mocks.ownershipQuery.mockRejectedValue(new Error('lookup failed'))
+    const response = await postRequest(validRequestBody())
+
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.not.toHaveProperty('entries')
+  })
+
   it('fails closed when dedicated signing configuration is unavailable', async () => {
     vi.stubEnv('MANIFEST_UPLOAD_CAPABILITY_SECRET', '')
     const response = await postRequest(validRequestBody())
@@ -367,5 +395,28 @@ describe('request_manifest_upload', () => {
     expect(response.status).toBe(200)
     expect(body.entries[0].action).toBeUndefined()
     expect(body.entries[0].upload_token).toMatch(/^[\w-]{43}$/)
+  })
+
+  it('serializes the manifest upload response JSON only once and returns application/json', async () => {
+    const originalStringify = JSON.stringify
+    let responseStringifyCalls = 0
+    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
+      const value = args[0] as { default_upload_target?: unknown } | null | undefined
+      if (value && typeof value === 'object' && value.default_upload_target === 'capgo_tus_v1')
+        responseStringifyCalls++
+      return originalStringify(...args)
+    })
+    try {
+      const response = await postRequest(validRequestBody())
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe('application/json')
+      expect(responseStringifyCalls).toBe(1)
+      const body = await response.json() as any
+      expect(body.default_upload_target).toBe('capgo_tus_v1')
+      expect(body.entries).toHaveLength(1)
+    }
+    finally {
+      stringifySpy.mockRestore()
+    }
   })
 })

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
 import type { TableColumn } from '../comp_def'
-import { useDebounceFn } from '@vueuse/core'
-import { computed, h, onMounted, ref, watch } from 'vue'
+import { useTimeoutFn } from '@vueuse/core'
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -84,6 +84,7 @@ const filterShortcuts = [
   { label: 'filter-shortcut-observe', filters: observeActionFilterKeys },
 ]
 let latestDataRequest = 0
+let activeRead: AbortController | undefined
 const actionFilters = ref<Record<string, boolean>>(createActionFilterState())
 function formatAction(elem: Element): string {
   const filterKey = actionToFilter[elem.action]
@@ -136,16 +137,20 @@ const paginatedRange = computed(() => {
 async function getData(options: { append?: boolean } = {}) {
   const append = options.append ?? true
   const requestId = ++latestDataRequest
+  activeRead?.abort()
+  const controller = new AbortController()
+  activeRead = controller
   isLoading.value = true
   try {
     const { data: currentSession } = await capgo.auth.getSession()!
-    if (!currentSession.session)
+    if (requestId !== latestDataRequest || !currentSession.session)
       return
     const currentJwt = currentSession.session.access_token
 
     try {
       const response = await fetch(`${getConsoleApiHost()}/private/stats`, {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           'authorization': `Bearer ${currentJwt ?? ''}`,
@@ -193,8 +198,10 @@ async function getData(options: { append?: boolean } = {}) {
     toast.error(t('something-went-wrong-try-again-later'))
   }
   finally {
-    if (requestId === latestDataRequest)
+    if (requestId === latestDataRequest) {
+      activeRead = undefined
       isLoading.value = false
+    }
   }
 }
 
@@ -279,9 +286,13 @@ async function refreshData() {
     console.error(error)
   }
 }
-const debouncedRefreshData = useDebounceFn(() => {
-  void refreshData()
-}, 700)
+const { start: debouncedRefreshData } = useTimeoutFn(refreshData, 700, { immediate: false })
+
+onBeforeUnmount(() => {
+  latestDataRequest += 1
+  activeRead?.abort()
+})
+
 columns.value = [
   {
     label: t('created-at'),

@@ -143,6 +143,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: Apply concurrent production indexes
+    outputs:
+      changed: ${{ steps.indexes.outputs.changed }}
     permissions:
       contents: read
     steps:
@@ -161,6 +163,7 @@ jobs:
           bash .github/scripts/fetch-deploy-tags.sh
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
       - name: Apply concurrent production indexes
+        id: indexes
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
           PGSSLROOTCERT: system
@@ -170,7 +173,32 @@ jobs:
             exit 1
           fi
           command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
-          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
+          # Only standalone DDL emitted by the guarded psql script changes the dump.
+          # Capture stdout after a successful exit, leaving errors on stderr.
+          result="$(psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql)"
+          printf '%s\n' "$result"
+          if grep -Eq '^(CREATE|DROP) INDEX$' <<< "$result"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The first dump may predate a concurrent build. Reuse the serialized sync
+  # workflow and its current-tag checks. A retry can be a no-op when the
+  # prior run committed DDL but failed before reporting its output.
+  dispatch_index_schema_sync:
+    needs: [changes, apply_concurrent_indexes]
+    if: ${{ !cancelled() && needs.apply_concurrent_indexes.result == 'success' && (needs.apply_concurrent_indexes.outputs.changed == 'true' || github.run_attempt > 1) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Refresh schema after concurrent index changes
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch production schema and types sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run sync_schema_types.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f deploy_tag="${{ needs.changes.outputs.deploy_tag }}"
 
   # Build the web app while the backend deploys; only publishing waits for it.
   build_webapp:
@@ -552,6 +580,23 @@ jobs:
         run: bun install
       - name: Deploy CF Worker Plugin
         run: bun run deploy:cloudflare:${{ matrix.cf_target }}:prod
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Off until the repository variable is set (docs/plugin-near-worker.md). It has no
+      # route or domain in its config: a deploy only updates its code.
+      - name: Deploy CF Worker Plugin near devices
+        id: deploy_near
+        if: ${{ vars.PLUGIN_NEAR_DEPLOY == 'true' }}
+        run: bun run deploy:cloudflare:plugin_near:prod
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Deletes the route, if there is one, when this release broke it. Also after a
+      # failed or cancelled deploy, which may have published its code already.
+      - name: Guard the route of the near worker
+        if: ${{ always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.deploy_near.outcome) }}
+        run: bun scripts/plugin-near.ts guard
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

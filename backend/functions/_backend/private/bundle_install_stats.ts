@@ -36,6 +36,7 @@ const INSTALL_TIMING_DAY_CONCURRENCY = 4
 const maxInstallMs = 7_200_000
 const pairingLookbackMs = 2 * 60 * 60 * 1000
 const BUNDLE_INSTALL_STATS_CACHE_TTL_SECONDS = 300
+const BUNDLE_INSTALL_STATS_CACHE_MATCH_TIMEOUT_MS = 200
 const BUNDLE_INSTALL_STATS_CACHE_PATH = '/.bundle-install-stats'
 const supportedPeriodDays = [1, 3, 7, 30] as const
 type BundleInstallPeriodDays = typeof supportedPeriodDays[number]
@@ -675,7 +676,9 @@ async function readBundleInstallStats(
       ? { bucket: String(Math.floor(Date.now() / (BUNDLE_INSTALL_STATS_CACHE_TTL_SECONDS * 1000))) }
       : {}),
   })
-  const cached = await cache.matchJson<BundleInstallStatsResponse>(cacheKey)
+  const cached = await cache.matchJson<BundleInstallStatsResponse>(cacheKey, {
+    timeoutMs: BUNDLE_INSTALL_STATS_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return filterResponseByVersionName(cached, versionName)
 

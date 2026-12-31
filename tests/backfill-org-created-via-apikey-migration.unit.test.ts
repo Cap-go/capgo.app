@@ -8,7 +8,7 @@ function backfillBlock(path: string) {
 
 describe('org created_via_apikey_rbac_id backfill', () => {
   it('is tested by pgTAP with the exact block the migration runs', () => {
-    const migration = backfillBlock('../backend/migrations/20261230080700_backfill_org_created_via_apikey.sql')
+    const migration = backfillBlock('../backend/migrations/20261231186700_backfill_org_created_via_apikey.sql')
     expect(migration).toBeDefined()
     expect(backfillBlock('../backend/tests/135_test_backfill_org_created_via_apikey.sql')).toBe(migration)
   })

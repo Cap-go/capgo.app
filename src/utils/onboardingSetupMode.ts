@@ -1,4 +1,5 @@
 import type { Json } from '~/types/database.types'
+import { isOnboardingRedirectExempt } from '~/utils/onboardingRedirect'
 import { parseUserOnboardingProgress } from '~/utils/userOnboardingProgress'
 
 /**
@@ -68,11 +69,12 @@ export function shouldRedirectToAiOnboarding(options: {
 }) {
   if (readOnboardingSetupMode(options.onboarding) !== 'ai')
     return false
-  if (options.organizationCount !== 1 || options.appCount !== 0 || options.canExploreDashboard)
+  if (options.organizationCount !== 1 || options.appCount !== 0)
     return false
-  // Account, organization and billing settings stay reachable; so does the manual wizard,
-  // and the native More page (help and log out; its links keep their own guards).
-  return options.path !== AI_ONBOARDING_PATH && options.path !== '/app/new' && options.path !== '/more' && options.path !== '/apikeys' && !options.path.startsWith('/settings')
+  if (isOnboardingRedirectExempt(options.path, options.canExploreDashboard))
+    return false
+  // AI setup also allows the manual wizard and all settings.
+  return options.path !== AI_ONBOARDING_PATH && options.path !== '/app/new' && !options.path.startsWith('/settings')
 }
 
 const PRIVATE_RELAY_EMAIL_DOMAINS = new Set([

@@ -183,6 +183,7 @@ async function loadApps(orgIds: string[]): Promise<void> {
 }
 
 async function signIcons(rows: Array<{ id: string | null, icon_url?: string | null }>, run: number): Promise<void> {
+  let firstIndexById: Map<string, number> | undefined
   await Promise.all(rows.map(async (row) => {
     if (!row.id)
       return
@@ -198,8 +199,16 @@ async function signIcons(rows: Array<{ id: string | null, icon_url?: string | nu
     }
     if (run !== appLoadRun || !url)
       return
-    const idx = apps.value.findIndex(a => a.id === row.id)
-    if (idx >= 0)
+    // Rows stay in order for this load. Index only once an icon is ready.
+    if (!firstIndexById) {
+      firstIndexById = new Map()
+      for (const [index, app] of apps.value.entries()) {
+        if (!firstIndexById.has(app.id))
+          firstIndexById.set(app.id, index)
+      }
+    }
+    const idx = firstIndexById.get(row.id)
+    if (idx !== undefined)
       apps.value[idx] = { ...apps.value[idx], icon: url }
   }))
 }

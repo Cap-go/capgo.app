@@ -3,16 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledBackend, orgEmailNotificationTestUtils as backendOrgEmailTestUtils } from '../backend/functions/_backend/utils/org_email_notifications.ts'
 
-const { isBentoConfiguredMock, trackBentoEventMock, closeClientMock, getPgClientMock } = vi.hoisted(() => ({
+const { isBentoConfiguredMock, trackBentoEventBatchMock, closeClientMock, getPgClientMock } = vi.hoisted(() => ({
   isBentoConfiguredMock: vi.fn(),
-  trackBentoEventMock: vi.fn(),
+  trackBentoEventBatchMock: vi.fn(),
   closeClientMock: vi.fn(),
   getPgClientMock: vi.fn(),
 }))
 
 vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: isBentoConfiguredMock,
-  trackBentoEvent: trackBentoEventMock,
+  trackBentoEventBatch: trackBentoEventBatchMock,
 }))
 
 vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
@@ -99,7 +99,7 @@ describe('security_updates org recipient selection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     isBentoConfiguredMock.mockReturnValue(true)
-    trackBentoEventMock.mockResolvedValue(undefined)
+    trackBentoEventBatchMock.mockResolvedValue(true)
     closeClientMock.mockResolvedValue(undefined)
     getPgClientMock.mockReturnValue({ id: 'pg-client' })
   })
@@ -132,7 +132,9 @@ describe('security_updates org recipient selection', () => {
       pgSession,
     )
     expect(sent).toBe(1)
-    expect(trackBentoEventMock).toHaveBeenCalledTimes(1)
-    expect(trackBentoEventMock.mock.calls[0]?.[1]).toBe('opted-in@example.com')
+    expect(trackBentoEventBatchMock).toHaveBeenCalledTimes(1)
+    expect(trackBentoEventBatchMock.mock.calls[0]?.[1]).toEqual([
+      { email: 'opted-in@example.com', event: 'user:security_update', data: { org_id: 'org-123' } },
+    ])
   })
 })

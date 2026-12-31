@@ -475,9 +475,11 @@ async function showAddModal() {
 const AGENT_CHANNEL_POLL_MS = 5000
 const AGENT_CHANNEL_MAX_POLLS = 120
 let agentChannelTimer: ReturnType<typeof setInterval> | undefined
-let isUnmounted = false
+// Invalidate pending baselines and in-flight polls as well as the interval.
+let agentChannelGeneration = 0
 
 function stopWatchingAgentChannel() {
+  agentChannelGeneration += 1
   clearInterval(agentChannelTimer)
   agentChannelTimer = undefined
 }
@@ -495,6 +497,7 @@ async function countChannels(appId: string) {
 async function watchForAgentChannel() {
   dialogStore.closeDialog()
   stopWatchingAgentChannel()
+  const generation = agentChannelGeneration
   const appId = props.appId
   let countBefore: number
   try {
@@ -504,13 +507,15 @@ async function watchForAgentChannel() {
     console.warn('Cannot count channels before the AI agent creates one', error)
     return
   }
-  if (isUnmounted)
+  if (generation !== agentChannelGeneration)
     return
   let polls = 0
   let checking = false
-  const timer = setInterval(async () => {
+  agentChannelTimer = setInterval(async () => {
+    if (generation !== agentChannelGeneration)
+      return
     polls += 1
-    if (polls > AGENT_CHANNEL_MAX_POLLS || props.appId !== appId) {
+    if (polls > AGENT_CHANNEL_MAX_POLLS) {
       stopWatchingAgentChannel()
       return
     }
@@ -518,7 +523,7 @@ async function watchForAgentChannel() {
       return
     checking = true
     try {
-      if (await countChannels(appId) > countBefore && agentChannelTimer === timer) {
+      if (await countChannels(appId) > countBefore && generation === agentChannelGeneration) {
         stopWatchingAgentChannel()
         await refreshData(true)
       }
@@ -530,13 +535,10 @@ async function watchForAgentChannel() {
       checking = false
     }
   }, AGENT_CHANNEL_POLL_MS)
-  agentChannelTimer = timer
 }
 
-onBeforeUnmount(() => {
-  isUnmounted = true
-  stopWatchingAgentChannel()
-})
+watch(() => props.appId, stopWatchingAgentChannel, { flush: 'sync' })
+onBeforeUnmount(stopWatchingAgentChannel)
 
 function servedBundlePath(one: Element): string | null {
   const servingRollout = !!one.rollout_enabled

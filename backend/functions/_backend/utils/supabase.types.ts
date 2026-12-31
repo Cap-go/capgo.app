@@ -4270,6 +4270,7 @@ export type Database = {
           requested_by: string | null
           started_at: string | null
           status: string
+          trial_build_request_id: string | null
           updated_at: string
           url: string | null
         }
@@ -4288,6 +4289,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }
@@ -4305,6 +4307,7 @@ export type Database = {
           requested_by?: string | null
           started_at?: string | null
           status?: string
+          trial_build_request_id?: string | null
           updated_at?: string
           url?: string | null
         }
@@ -6525,6 +6528,18 @@ export type Database = {
         Args: { apikey: string; appid: string; name_version: string }
         Returns: number
       }
+      get_build_time_daily_seconds: {
+        Args: {
+          p_app_id?: string
+          p_end: string
+          p_org_id?: string
+          p_start: string
+        }
+        Returns: {
+          billable_seconds: number
+          day_index: number
+        }[]
+      }
       get_bundle_channel_removals: {
         Args: {
           p_app_id: string
@@ -8399,6 +8414,7 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
+      wake_org_stats_refresh: { Args: { p_app_id: string }; Returns: undefined }
       wake_plugin_state_sync: {
         Args: Record<PropertyKey, never>
         Returns: undefined

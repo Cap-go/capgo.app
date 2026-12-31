@@ -8,7 +8,7 @@ import { buildWorker, runInWorker } from './cloudflare.ts'
 import { readWorkerConfig, writeWranglerConfig } from './lib/cloudflare-config.ts'
 
 const MODE = 'prod_eu'
-const CAPGO_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
+export const CAPGO_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
 const CAPGO_ZONE_NAME = 'capgo.app'
 
 interface CloudflareDomainRecord {

@@ -84,7 +84,10 @@ jobs:
 
             git checkout --detach "$main_sha"
             bun install --frozen-lockfile
-            bun run schemas
+            # Keep only the separately managed upload index if its build races
+            # this dump. Other changes must publish even if a newer tag later
+            # supersedes the post-build refresh.
+            bun run schemas --keep-upload-index
             bun types
 
             if git diff --quiet -- "${generated_files[@]}"; then

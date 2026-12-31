@@ -1812,6 +1812,32 @@ export declare namespace listDeviceChannelOverride {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "channel_id"; decode(value: string): bigint }, { readonly name: "channel_name"; decode(value: string): string }] } }
 }
 
+export const listDeviceVersions = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, name\nFROM public.app_versions\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "many",
+  text: "SELECT id, name\nFROM public.app_versions\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[56,58]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["name","text"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "name": v[1] }),
+  key: ["id"],
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/device/list_device_versions.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listDeviceVersions.Params, listDeviceVersions.Row, "many", "postgres", listDeviceVersions.QueryError> & QueryColumns<listDeviceVersions.Row> & {
+  readonly source: string;
+  readonly "~standard": listDeviceVersions.StandardQuery;
+};
+export declare namespace listDeviceVersions {
+  type Params = { appId: string };
+  type Row = { id: bigint; name: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }] } }
+}
+
 export const listDevicesChannelOverrides = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT\n  cd.device_id,\n  cd.channel_id,\n  (SELECT ch.name FROM public.channels ch WHERE ch.id = cd.channel_id) AS channel_name\nFROM public.channel_devices cd\nWHERE cd.device_id = ANY(:deviceIds::text[]) AND cd.app_id = :appId\n",
   params: ["deviceIds","appId"],

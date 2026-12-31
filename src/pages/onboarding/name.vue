@@ -129,30 +129,20 @@ async function continueAfterName() {
   const usedFastProfile = Boolean(profileForm.value.isFastProfileMode ?? isPhone)
   isSaving.value = true
   try {
-    if (!await profileForm.value.save())
-      return
-    let confirmed = false
-    try {
+    // One write saves the names, clears the draft and completes the profile.
+    const saved = await profileForm.value.save((current) => {
       // Keep the wizard's saved answer in sync, or resuming the wizard restores the previous one.
-      confirmed = await persistProfileProgress((current) => {
-        const { development_environment: _previous, profile_fast_mode: _previousFastMode, ...rest } = current && typeof current === 'object' && !Array.isArray(current) ? current : {}
-        return {
-          ...rest,
-          profile_completed_at: new Date().toISOString(),
-          ...(usedFastProfile ? { profile_fast_mode: true } : {}),
-          profile_development_environment: developmentEnvironment.value,
-          ...(developmentEnvironment.value ? { development_environment: developmentEnvironment.value } : {}),
-        }
-      })
-    }
-    catch (error) {
-      console.warn('Cannot confirm profile onboarding', error)
-    }
-    if (!confirmed) {
-      tracker?.trackStepEvent('onboarding_profile_save_failed', 'name')
-      toast.error(t('account-error'))
+      const { development_environment: _previous, profile_fast_mode: _previousFastMode, ...rest } = current && typeof current === 'object' && !Array.isArray(current) ? current : {}
+      return {
+        ...rest,
+        profile_completed_at: new Date().toISOString(),
+        ...(usedFastProfile ? { profile_fast_mode: true } : {}),
+        profile_development_environment: developmentEnvironment.value,
+        ...(developmentEnvironment.value ? { development_environment: developmentEnvironment.value } : {}),
+      }
+    })
+    if (!saved)
       return
-    }
     fields.dispose()
     tracker?.trackStepEvent('onboarding_profile_saved', 'name')
     const completedDevelopmentEnvironment = developmentEnvironment.value ?? (showsMobileChoiceNext.value ? undefined : 'skipped')
@@ -160,6 +150,9 @@ async function continueAfterName() {
       ...(completedDevelopmentEnvironment ? { developmentEnvironment: completedDevelopmentEnvironment } : {}),
       nextStep: targetPath.value.startsWith('/onboarding/organization') ? 'organization' : 'intent',
     })
+    // The user left while the profile was saving: it is saved, but do not pull them back.
+    if (disposed)
+      return
     const destination = router.resolve(targetPath.value)
     await router.replace({ path: destination.path, query: destination.query, hash: destination.hash, state: { [PROFILE_ONBOARDING_HANDOFF_KEY]: { attemptId: identity.attemptId, runId: identity.runId } } })
   }

@@ -5,7 +5,7 @@ export interface GroupAppBindingRow {
 }
 
 export interface GroupAppBindingOps<T extends GroupAppBindingRow = GroupAppBindingRow> {
-  upsert: (appId: string, roleName: string) => Promise<void>
+  upsert: (appId: string, roleName: string, existing: T | undefined) => Promise<void>
   remove: (binding: T) => Promise<void>
 }
 
@@ -30,19 +30,15 @@ function pendingRoleForApp(appId: string, pending: Readonly<Record<string, strin
   return appId in pending ? pending[appId] : ''
 }
 
-function snapshotRoleForApp(
-  appId: string,
-  snapshot: readonly GroupAppBindingRow[],
-): string {
-  return snapshot.find(binding => binding.app_id === appId)?.role_name ?? ''
-}
-
-function intendedAppRoleChange(
-  appId: string,
-  snapshot: readonly GroupAppBindingRow[],
-  pending: Readonly<Record<string, string>>,
-): boolean {
-  return pendingRoleForApp(appId, pending) !== snapshotRoleForApp(appId, snapshot)
+// Match Array.find on duplicates. Removals still visit every original row.
+function firstBindingsByApp<T extends GroupAppBindingRow>(bindings: readonly T[]): Map<string, T> {
+  const byApp = new Map<string, T>()
+  for (const binding of bindings) {
+    const appId = binding.app_id
+    if (appId !== null && !byApp.has(appId))
+      byApp.set(appId, binding)
+  }
+  return byApp
 }
 
 /**
@@ -71,17 +67,15 @@ export function hasConcurrentGroupBindingDrift(params: {
   if (!intendedOrgChange && refreshedOrgRole !== snapshotOrgRole)
     return true
 
-  const snapshotAppIds = new Set(
-    snapshotApps.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
-  )
+  const snapshotByApp = firstBindingsByApp(snapshotApps)
   const refreshedAppIds = new Set(
     refreshedApps.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
   )
 
-  for (const snapshotAppId of snapshotAppIds) {
-    if (intendedAppRoleChange(snapshotAppId, snapshotApps, pending))
+  for (const [appId, binding] of snapshotByApp) {
+    if (pendingRoleForApp(appId, pending) !== (binding.role_name ?? ''))
       continue
-    if (!refreshedAppIds.has(snapshotAppId))
+    if (!refreshedAppIds.has(appId))
       return true
   }
 
@@ -89,14 +83,15 @@ export function hasConcurrentGroupBindingDrift(params: {
     if (!binding.app_id)
       continue
     const appId = binding.app_id
-    if (!intendedAppRoleChange(appId, snapshotApps, pending)) {
+    const snapshotRole = snapshotByApp.get(appId)?.role_name ?? ''
+    if (pendingRoleForApp(appId, pending) === snapshotRole) {
       const refreshedRole = binding.role_name ?? ''
-      if (refreshedRole !== snapshotRoleForApp(appId, snapshotApps))
+      if (refreshedRole !== snapshotRole)
         return true
     }
     if (appId in pending)
       continue
-    if (snapshotAppIds.has(appId))
+    if (snapshotByApp.has(appId))
       continue
     return true
   }
@@ -129,9 +124,10 @@ export async function syncGroupAppBindingChanges<T extends GroupAppBindingRow>(
   pending: Readonly<Record<string, string>>,
   ops: GroupAppBindingOps<T>,
 ): Promise<void> {
+  const existingByApp = firstBindingsByApp(existing)
   for (const [appId, roleName] of Object.entries(pending)) {
     if (roleName)
-      await ops.upsert(appId, roleName)
+      await ops.upsert(appId, roleName, existingByApp.get(appId))
   }
   for (const binding of existing) {
     if (!binding.app_id)

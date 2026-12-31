@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { AuthInfo, JWTClaims, MiddlewareKeyVariables } from './hono.ts'
 import { quickError } from './hono.ts'
 import { closeClient, getPgClient } from './pg.ts'
+import { isTimestampAfterNow } from './pg_auth_lookup.ts'
 import { checkActivePlatformImpersonation, checkUserHasVerifiedMfa } from './queries.generated.ts'
 
 const SESSION_ID_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -48,8 +49,9 @@ async function isActivePlatformImpersonation(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c, true)
+    // No now() in SQL so Hyperdrive caches this lookup; expiry is checked here.
     const row = await checkActivePlatformImpersonation.run(pgClient, { userId, sessionId })
-    return row.is_active === true
+    return isTimestampAfterNow(row?.expires_at)
   }
   finally {
     if (pgClient) {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
-import { computed, onMounted, ref, unref, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, unref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -25,6 +25,7 @@ import { isSuperAdminRole, useOrganizationStore } from '~/stores/organization'
 import { addMinutes } from '~/utils/dateMath'
 import { rules, validateField } from '~/utils/formValidation'
 import { allowsBlankAccountFirstName, allowsBlankAccountLastName } from '~/utils/onboardingProfile'
+import { mapWithConcurrency } from '~/utils/promise'
 import { safeResetTurnstile } from '~/utils/turnstile'
 // tabs handled by settings layout
 
@@ -119,9 +120,23 @@ async function ensureRecentEmailVerification() {
   return false
 }
 
+const ORG_IMPACT_CHECK_CONCURRENCY = 12
+const unmountController = new AbortController()
+onBeforeUnmount(() => {
+  unmountController.abort()
+})
+
+interface OrgImpactResult {
+  orgName: string
+  paidOrg?: { name: string, planName: string, orgId: string }
+}
+
 async function checkOrganizationImpact() {
   // Dashboard statistics never load for accounts without organizations.
   await organizationStore.awaitInitialLoad()
+  if (unmountController.signal.aborted) {
+    return { orgsToBeDeleted: [], paidOrgsToBeDeleted: [], canProceed: false }
+  }
 
   // Get all organizations where user is super_admin
   const superAdminOrgs = organizationStore.organizations.filter(org => isSuperAdminRole(org.role))
@@ -130,52 +145,91 @@ async function checkOrganizationImpact() {
     return { orgsToBeDeleted: [], paidOrgsToBeDeleted: [], canProceed: true }
   }
 
-  const orgsToBeDeleted: string[] = []
-  const paidOrgsToBeDeleted: Array<{ name: string, planName: string, orgId: string }> = []
+  const plansByName = new Map(main.plans.map(plan => [plan.name, plan]))
+  const signal = unmountController.signal
 
-  // Check each organization to see if user is the only super_admin
-  for (const org of superAdminOrgs) {
-    try {
-      const { data: members, error } = await capgo
-        .rpc('get_org_members_rbac', { p_org_id: org.gid })
+  // Check each organization with bounded concurrency while preserving deterministic org order.
+  const impactResults = await mapWithConcurrency<typeof superAdminOrgs[number], OrgImpactResult | null>(
+    superAdminOrgs,
+    ORG_IMPACT_CHECK_CONCURRENCY,
+    async (org) => {
+      if (signal.aborted)
+        return null
 
-      if (error) {
-        console.error('Error getting RBAC org members:', error)
-        continue
-      }
+      try {
+        const membersQuery = capgo.rpc('get_org_members_rbac', { p_org_id: org.gid })
+        if (membersQuery && typeof (membersQuery as { abortSignal?: unknown }).abortSignal === 'function')
+          (membersQuery as { abortSignal: (value: AbortSignal) => unknown }).abortSignal(signal)
+        const { data: members, error } = await membersQuery
 
-      const superAdminCount = members.filter(member =>
-        !member.is_invite && !member.is_tmp && isSuperAdminRole(member.role_name),
-      ).length
+        if (signal.aborted)
+          return null
 
-      // If user is the only super_admin, this org will be deleted
-      if (superAdminCount === 1) {
-        orgsToBeDeleted.push(org.name)
+        if (error) {
+          console.error('Error getting RBAC org members:', error)
+          return null
+        }
+
+        const superAdminCount = members.filter(member =>
+          !member.is_invite && !member.is_tmp && isSuperAdminRole(member.role_name),
+        ).length
+
+        // If user is the only super_admin, this org will be deleted
+        if (superAdminCount !== 1)
+          return null
+
+        const entry: OrgImpactResult = { orgName: org.name }
 
         // Check if this organization has a paid subscription
         try {
           const isPaying = await isPayingOrg(org.gid)
+          if (signal.aborted)
+            return null
+
           if (isPaying) {
             const planNameFromDb = await getCurrentPlanNameOrg(org.gid)
+            if (signal.aborted)
+              return null
+
             // Get the actual plan object to get the real plan name
-            const actualPlan = main.plans.find(p => p.name === planNameFromDb)
+            const actualPlan = plansByName.get(planNameFromDb)
             const planName = actualPlan?.name || planNameFromDb || t('unknown-plan')
 
-            paidOrgsToBeDeleted.push({
+            entry.paidOrg = {
               name: org.name,
               planName,
               orgId: org.gid,
-            })
+            }
           }
         }
         catch (error) {
-          console.error('Error checking payment status for org:', org.name, error)
+          if (!signal.aborted)
+            console.error('Error checking payment status for org:', org.name, error)
         }
+
+        return entry
       }
-    }
-    catch (error) {
-      console.error('Error checking organization:', org.name, error)
-    }
+      catch (error) {
+        if (!signal.aborted)
+          console.error('Error checking organization:', org.name, error)
+        return null
+      }
+    },
+    signal,
+  )
+
+  if (signal.aborted) {
+    return { orgsToBeDeleted: [], paidOrgsToBeDeleted: [], canProceed: false }
+  }
+
+  const orgsToBeDeleted: string[] = []
+  const paidOrgsToBeDeleted: Array<{ name: string, planName: string, orgId: string }> = []
+  for (const result of impactResults) {
+    if (!result)
+      continue
+    orgsToBeDeleted.push(result.orgName)
+    if (result.paidOrg)
+      paidOrgsToBeDeleted.push(result.paidOrg)
   }
 
   return { orgsToBeDeleted, paidOrgsToBeDeleted, canProceed: true }
@@ -191,14 +245,19 @@ async function deleteAccount() {
   let paidOrgsToBeDeleted: Array<{ name: string, planName: string, orgId: string }>
   let canProceed: boolean
   try {
-    if (!await ensureRecentEmailVerification()) {
+    if (!await ensureRecentEmailVerification() || unmountController.signal.aborted) {
       return
     }
 
     // First, check organization impact
     ;({ orgsToBeDeleted, paidOrgsToBeDeleted, canProceed } = await checkOrganizationImpact())
+    if (unmountController.signal.aborted) {
+      return
+    }
   }
   catch (error) {
+    if (unmountController.signal.aborted)
+      return
     console.error('Failed to prepare account deletion', error)
     toast.error(t('something-went-wrong-try-again-later'))
     return
