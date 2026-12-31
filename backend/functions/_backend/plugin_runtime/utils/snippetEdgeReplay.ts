@@ -110,11 +110,18 @@ export interface SnippetEdgeStatRecord {
   t?: number
 }
 
+const edgeStatDecoder = new TextDecoder()
+
 function base64UrlDecode(value: string) {
+  // Keep the same alphabet and padding rules for both native and legacy decoders.
   const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
-  const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4))
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+  if (typeof Uint8Array.fromBase64 === 'function')
+    return edgeStatDecoder.decode(Uint8Array.fromBase64(padded))
+
+  const binary = atob(padded)
   const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
-  return new TextDecoder().decode(bytes)
+  return edgeStatDecoder.decode(bytes)
 }
 
 /** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n?, a?, k?, ci?, cn? }), written by the snippet. */
