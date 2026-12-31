@@ -58,7 +58,7 @@ export const useMainStore = defineStore('main', () => {
   const path = ref('')
   const user = ref<Database['public']['Tables']['users']['Row']>()
   const plans = ref<Plan[]>([])
-  const pendingPlans = shallowRef<Promise<Plan[]>>()
+  const pendingPlans = shallowRef<{ promise: Promise<Plan[]>, background: boolean }>()
   const totalStats = ref<TotalStats>({
     mau: 0,
     storage: 0,
@@ -185,9 +185,10 @@ export const useMainStore = defineStore('main', () => {
    */
   const currentPlanLimits = async (orgId: string) => {
     try {
+      const backgroundPlans = pendingPlans.value?.background ? pendingPlans.value.promise : undefined
       const [planName, allPlans, extraMau] = await Promise.all([
         getCurrentPlanNameOrg(orgId),
-        plans.value.length ? plans.value : pendingPlans.value ?? getPlans(),
+        plans.value.length ? plans.value : backgroundPlans ?? getPlans(),
         getOrgExtraMau(orgId),
       ])
       const plan = allPlans.find(candidate => candidate.name === planName)

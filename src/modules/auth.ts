@@ -275,23 +275,26 @@ async function guard(
     if (main.plans.length > 0)
       return
 
-    if (!main.pendingPlans) {
+    // Only the bounded Apps read is reusable. A new navigation must be able to
+    // retry independently if an earlier foreground request never settles.
+    const background = to.path === '/apps'
+    if (!main.pendingPlans?.background) {
       // Logout or a user change detaches this request before it can populate the next session.
       const request = (startedPlans ?? requestPlans(to.path)).then((plans) => {
-        if (main.pendingPlans === request)
+        if (main.pendingPlans?.promise === request)
           main.plans = plans
         return plans
       }).finally(() => {
-        if (main.pendingPlans === request)
+        if (main.pendingPlans?.promise === request)
           main.pendingPlans = undefined
       })
-      main.pendingPlans = request
+      main.pendingPlans = { promise: request, background }
     }
 
     // The app list uses organization permissions, not the pricing catalog.
     // Other routes (including billing and onboarding) still wait for the same read.
-    if (to.path !== '/apps')
-      return main.pendingPlans
+    if (!background)
+      return main.pendingPlans.promise
   }
 
   async function resolvePlatformAdminStatus() {

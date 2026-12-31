@@ -171,6 +171,30 @@ describe('auth guard startup reads on a full page load', () => {
     expect(sent('plans')).toEqual(['plans'])
   })
 
+  it.each([true, false])('retries stalled foreground pricing before billing (via apps: %s)', async (viaApps) => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    const first = page.navigate(DASHBOARD)
+    await settle()
+    expect(sent('plans')).toHaveLength(1)
+    expect(page.next).not.toHaveBeenCalled()
+
+    answers.plans = () => json([{ name: 'Team' }])
+    if (viaApps)
+      await page.navigate(APPS)
+    const billing = page.navigate(BILLING)
+    try {
+      await vi.waitFor(() => expect(page.next).toHaveBeenCalledTimes(viaApps ? 2 : 1))
+      expect(sent('plans')).toHaveLength(2)
+      expect(page.main.plans).toEqual([{ name: 'Team' }])
+    }
+    finally {
+      release()
+      await Promise.all([first, billing])
+    }
+    expect(page.main.plans).toEqual([{ name: 'Team' }])
+  })
+
   it('retries a dropped pricing request on the next route', async () => {
     answers.plans = () => Promise.reject(new Error('offline'))
     const page = await load(storedSession())
@@ -212,7 +236,7 @@ describe('auth guard startup reads on a full page load', () => {
     const release = hold('plans')
     const page = await load(storedSession())
     await page.navigate(APPS)
-    const request = page.main.pendingPlans
+    const request = page.main.pendingPlans?.promise
     expect(request).toBeDefined()
     await page.main.logout()
     expect(page.main.pendingPlans).toBeUndefined()
