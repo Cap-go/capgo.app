@@ -14,7 +14,7 @@ SELECT gen_random_uuid() AS org_id, r.id AS role_id, r.scope_type, kind, expiry,
     row_number() OVER (ORDER BY r.name, kind, expiry) AS n
 FROM public.roles r
 CROSS JOIN unnest(ARRAY['user', 'group']) AS kind
-CROSS JOIN unnest(ARRAY['permanent', 'future', 'past']) AS expiry;
+CROSS JOIN unnest(ARRAY['permanent', 'future', 'now', 'past']) AS expiry;
 
 -- The key must cover both owners so it cannot hide a change on either side of a transfer.
 CREATE TEMP TABLE membership_orgs AS
@@ -47,7 +47,12 @@ SELECT kind, CASE WHEN kind = 'group' THEN pg_temp.id('team-' || label) ELSE pg_
     CASE WHEN scope_type = 'channel' THEN pg_temp.id('channel-' || label) END,
     CASE WHEN scope_type = 'bundle' THEN 940000 + n END,
     pg_temp.id('owner'),
-    CASE expiry WHEN 'future' THEN now() + interval '1 day' WHEN 'past' THEN now() - interval '1 day' END
+    -- now() is fixed for the transaction, so equality tests the exact expiry boundary.
+    CASE expiry
+        WHEN 'future' THEN now() + interval '1 day'
+        WHEN 'now' THEN now()
+        WHEN 'past' THEN now() - interval '1 day'
+    END
 FROM membership_cases;
 
 -- Keep key scope constant across membership changes. This makes differences
@@ -77,7 +82,7 @@ SELECT bag_eq(
 SELECT bag_eq(
     'SELECT pg_temp.case_label(gid) FROM public.get_app_list_org_ids()',
     'SELECT pg_temp.case_label(gid) FROM public.get_orgs_v6()',
-    'all direct and group roles match v6 with permanent, future and past expiry'
+    'all direct and group roles match v6 for permanent grants and before, at and after expiry'
 );
 
 -- Leave bindings at the old org. A group grant contributes both its

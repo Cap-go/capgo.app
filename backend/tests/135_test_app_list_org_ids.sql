@@ -12,7 +12,7 @@ INSERT INTO public.orgs (id, created_by, name, management_email, enforcing_2fa, 
 SELECT pg_temp.id(label), pg_temp.id('actor'), label, label || '@example.test',
     label = 'direct', CASE WHEN label = 'app' THEN '{"enabled":true}'::jsonb END
 FROM unnest(ARRAY[
-    'direct', 'invited', 'app-invite', 'metadata', 'hidden', 'group', 'group-hidden', 'expired', 'expired-group',
+    'direct', 'invited', 'app-invite', 'channel-invite', 'metadata', 'hidden', 'group', 'group-hidden', 'expired', 'expired-group',
     'actor-only', 'key-only', 'expired-key-role', 'old-owner', 'overlap',
     'app', 'channel-app', 'channel', 'group-app', 'group-channel-app', 'group-channel'
 ]) AS label;
@@ -27,13 +27,16 @@ INSERT INTO public.group_members (group_id, user_id) VALUES (pg_temp.id('team'),
 
 INSERT INTO public.apps (id, app_id, icon_url, user_id, name, owner_org)
 SELECT pg_temp.id('app-' || label), 'test.list.' || replace(label, '-', ''), '', pg_temp.id('actor'), label, pg_temp.id(label)
-FROM unnest(ARRAY['overlap', 'app-invite', 'app', 'channel-app', 'channel', 'group-app', 'group-channel-app', 'group-channel']) AS label;
--- An app-scoped invitation alone must contribute its org just like an org invitation.
-INSERT INTO public.org_users (user_id, org_id, app_id, is_invite)
-SELECT pg_temp.id('actor'), owner_org, app_id, true FROM public.apps WHERE id = pg_temp.id('app-app-invite');
+FROM unnest(ARRAY['overlap', 'app-invite', 'channel-invite', 'app', 'channel-app', 'channel', 'group-app', 'group-channel-app', 'group-channel']) AS label;
 INSERT INTO public.channels (rbac_id, name, app_id, version, owner_org, created_by)
 SELECT pg_temp.id('ch-' || name), 'test', app_id, 1, owner_org, user_id
-FROM public.apps WHERE id IN (pg_temp.id('app-channel'), pg_temp.id('app-group-channel'));
+FROM public.apps WHERE id IN (pg_temp.id('app-channel'), pg_temp.id('app-group-channel'), pg_temp.id('app-channel-invite'));
+
+-- Each scoped invitation is the actor's only membership in its organization.
+INSERT INTO public.org_users (user_id, org_id, app_id, channel_id, is_invite)
+SELECT pg_temp.id('actor'), owner_org, app_id, NULL, true FROM public.apps WHERE id = pg_temp.id('app-app-invite')
+UNION ALL
+SELECT pg_temp.id('actor'), owner_org, app_id, id, true FROM public.channels WHERE rbac_id = pg_temp.id('ch-channel-invite');
 
 INSERT INTO public.apikeys (id, user_id, key, key_hash, name, rbac_id, expires_at) VALUES
 (94135, pg_temp.id('actor'), NULL, encode(extensions.digest('list-test', 'sha256'), 'hex'), 'hashed', pg_temp.id('key'), NULL),
@@ -88,7 +91,8 @@ SELECT results_eq(
 );
 SELECT set_eq(
     'SELECT gid FROM public.get_app_list_org_ids()',
-    ARRAY[pg_temp.id('direct'), pg_temp.id('invited'), pg_temp.id('app-invite'), pg_temp.id('group'), pg_temp.id('group-hidden'),
+    ARRAY[pg_temp.id('direct'), pg_temp.id('invited'), pg_temp.id('app-invite'), pg_temp.id('channel-invite'),
+          pg_temp.id('group'), pg_temp.id('group-hidden'),
           pg_temp.id('overlap'), pg_temp.id('app'), pg_temp.id('channel-app'), pg_temp.id('channel'),
           pg_temp.id('group-app'), pg_temp.id('group-channel-app'), pg_temp.id('group-channel')],
     'includes invites and current owners, excludes metadata, hidden direct roles, expired and one-sided grants'
