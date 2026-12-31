@@ -38,6 +38,60 @@ function parseOccurrences(cleared: string | undefined): string[] {
   }
 }
 
+// Match isSameOccurrence's last separator and numeric timestamp rules.
+function parseOccurrenceTime(id: string) {
+  const split = id.lastIndexOf('@')
+  if (split < 0)
+    return
+  const time = Number(id.slice(split + 1))
+  if (Number.isFinite(time))
+    return { transition: id.slice(0, split), time }
+}
+
+// Exact ids are checked separately. For shifted platform rows, find a
+// matching time within the same transition, even if it recurred many times.
+function indexClearedTimes(cleared: string[]) {
+  const groups = new Map<string, { id: string, time: number }[]>()
+  for (const id of cleared) {
+    const parsed = parseOccurrenceTime(id)
+    if (!parsed)
+      continue
+    const { transition, time } = parsed
+    const group = groups.get(transition)
+    if (group)
+      group.push({ id, time })
+    else
+      groups.set(transition, [{ id, time }])
+  }
+
+  // Keep every timestamp: a match within the grouping gap is not transitive.
+  for (const group of groups.values()) {
+    if (group.length > 1)
+      group.sort((a, b) => a.time - b.time)
+  }
+
+  return (id: string) => {
+    const parsed = parseOccurrenceTime(id)
+    if (!parsed)
+      return false
+    const group = groups.get(parsed.transition)
+    if (!group)
+      return false
+    let low = 0
+    let high = group.length - 1
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2)
+      if (isSameOccurrence(group[mid].id, id))
+        return true
+      if (group[mid].time < parsed.time)
+        low = mid + 1
+      else
+        high = mid - 1
+    }
+    return false
+  }
+}
+
 /**
  * Bell-menu notifications are derived from live state (open compatibility
  * events, a bundle waiting to be deployed, a recent release), so "clear" cannot
@@ -107,7 +161,20 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     const cleared = parseOccurrences(markers.value[compatKey(appId)])
     if (cleared.length === 0)
       return false
-    return occurrenceIds.every(id => cleared.some(clearedId => isSameOccurrence(clearedId, id)))
+
+    // Newest first: avoid building an index for a new alert or a single id.
+    let exact: Set<string> | undefined
+    let matchesShifted: ((id: string) => boolean) | undefined
+    return occurrenceIds.every((id, index) => {
+      if (index === 0)
+        return cleared.some(other => isSameOccurrence(other, id))
+      exact ??= new Set(cleared)
+      if (exact.has(id))
+        return true
+
+      matchesShifted ??= indexClearedTimes(cleared)
+      return matchesShifted(id)
+    })
   }
 
   // Adds to what was cleared before, so earlier cleared occurrences stay hidden.
