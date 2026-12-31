@@ -154,6 +154,10 @@ function canStart(run: GcRun) {
   return !run.stalled && Date.now() < run.deadline
 }
 
+function countCopies(run: GcRun) {
+  return run.copies.copied + run.copies.failed + run.copies.timedOut
+}
+
 async function forEachBounded<T>(items: T[], concurrency: number, shouldStart: () => boolean, worker: (item: T) => Promise<void>) {
   let next = 0
   const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -450,12 +454,14 @@ async function pageClaimedApp(c: Context, db: GcDb, claimedApp: ClaimedApp, run:
     return
   }
   try {
+    const priorCopies = countCopies(run)
     const { nextCursor, ...page } = await collectAppPage(c, db, claimedApp, run)
     await db.write(async (tx) => {
       await deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: nextCursor ?? null, errorMessage: null, pageDone: page.pageDone })
       // Allow the first retry immediately. Back off if even the retry
-      // cannot advance the cursor, even when later keys were deleted.
-      if (!page.pageDone && nextCursor === claimedApp.list_cursor)
+      // cannot advance the cursor, even when later keys were deleted. A run
+      // that ended before its first copy tried nothing: no reason to wait.
+      if (!page.pageDone && nextCursor === claimedApp.list_cursor && countCopies(run) > priorCopies)
         await deltaGcDeferApp.run(tx, { appId: claimedApp.app_id })
     })
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc page done', appId: claimedApp.app_id, ...page })

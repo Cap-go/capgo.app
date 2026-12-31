@@ -245,8 +245,8 @@ that the bucket expires the entire `deleted-after-7-days/` prefix after seven
 days, including on self-hosted S3. Without that rule, abandoned copies persist.
 Keep the storage cost hold until lifecycle coverage and retry volume are checked.
 Each successful attempt creates one object. Interrupted, refused and retried
-copies can also consume space until expiry. An unchanged app cursor or blocked orphan
-page waits a day even when other deletes succeeded. Healthy orphan pages
+copies can also consume space until expiry. An unchanged app cursor after at least
+one copy, or a blocked orphan page, waits a day even when other deletes succeeded. Healthy orphan pages
 that ran out of time resume normally even if all processed keys were retained.
 The orphan cursor saves the first unfinished key with the page token, just
 like the app cursor. A missing key restarts that page, which can repeat copies.

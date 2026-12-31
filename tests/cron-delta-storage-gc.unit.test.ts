@@ -963,6 +963,32 @@ describe('delta storage GC page cursor', () => {
     expect(mocks.execute.mock.calls.some(([query]) => query.sql.includes('SET next_run_at'))).toBe(true)
   })
 
+  it('does not postpone a resumed app the run had no time to work on', async () => {
+    const state = fakeApp(keyList(2))
+    state.cursor = partialPageCursor(key(0), null)
+    const list = mocks.listObjectPage.getMockImplementation()!
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      mocks.listObjectPage.mockImplementationOnce(async (...args: unknown[]) => {
+        const page = await list(...args)
+        vi.setSystemTime(Date.now() + DELTA_GC_BUDGET_MS)
+        return page
+      })
+      await state.run()
+    }
+    finally {
+      vi.useRealTimers()
+    }
+    expect(state.copies).toEqual([])
+    expect(state.cursor).toBe(partialPageCursor(key(0), null))
+    const deferred = () => mocks.execute.mock.calls.some(([query]) => query.sql.includes('SET next_run_at'))
+    expect(deferred()).toBe(false)
+    // The next run finds the app due at once and finishes it.
+    await state.run()
+    expect(state.bucket).toEqual([])
+    expect(deferred()).toBe(false)
+  })
+
   it('uses a fresh backup on retry and backs off when deletes keep failing', async () => {
     const state = fakeApp([key(0)])
     mocks.deleteObjectKeysBounded.mockResolvedValue(null)
