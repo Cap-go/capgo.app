@@ -209,7 +209,17 @@ export const useOrganizationStore = defineStore('organization', () => {
   let organizationAppCatalogLoadRun = 0
   let organizationListFetchRun = 0
   let lastAppliedOrganizationListFetchRun = 0
+  let organizationListAuthGeneration = -1
   let organizationInvalidationVersion = 0
+
+  // The previous list stays visible during a refresh and can outlive an auth
+  // change. Only the latest successful read can rule out single-org setup.
+  function hasMultipleCurrentMemberships() {
+    return !!main.auth && main.user?.id === main.auth.id
+      && organizationListAuthGeneration === main.authGeneration
+      && lastAppliedOrganizationListFetchRun === organizationListFetchRun
+      && organizations.value.filter(isSelectableOrganization).length > 1
+  }
 
   const getMemberImageKey = (member: { uid?: string | null, id?: number | string | null, email?: string | null }) => {
     return String(member.uid ?? member.id ?? member.email ?? '')
@@ -924,6 +934,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     ensureSignOutListener()
 
     const fetchRun = ++organizationListFetchRun
+    const authGeneration = main.authGeneration
     const invalidationVersion = organizationInvalidationVersion
 
     const { data, error } = await (options.startedRequests?.organizations ?? readOrganizations())
@@ -957,6 +968,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     // A refreshed org list can carry new roles or bindings (invite accepted,
     // role changed): re-check permissions instead of serving cached results.
     invalidatePermissionCache()
+    organizationListAuthGeneration = authGeneration
     _organizations.value = new Map(mappedData.map(item => [item.gid, item as Organization]))
     if (loadImages)
       void loadOrganizationLogos(mappedData, logoLoadRun)
@@ -1184,6 +1196,7 @@ export const useOrganizationStore = defineStore('organization', () => {
 
   return {
     organizations,
+    hasMultipleCurrentMemberships,
     currentOrganization,
     currentOrganizationFailed,
     currentRole,
