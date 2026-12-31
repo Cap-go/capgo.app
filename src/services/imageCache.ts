@@ -274,12 +274,13 @@ export function getCachedImageSrc(url?: string | null): string {
 function invalidateImageCacheLocal(pathOrUrl?: string | null) {
   if (!pathOrUrl)
     return
-  const normalizedTarget = normalizeImageKey(pathOrUrl)
+  const normalizedTarget = normalizeImageKey(extractConsoleImagePath(pathOrUrl) || pathOrUrl)
   if (!normalizedTarget)
     return
 
+  const matchesTarget = (key: string) => key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget
   for (const [key, pending] of Array.from(pendingCommits.entries())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
+    if (matchesTarget(key)) {
       if (!rawBlobUrlCache.has(key))
         pendingAdditions -= 1
       pendingCommits.delete(key)
@@ -290,16 +291,16 @@ function invalidateImageCacheLocal(pathOrUrl?: string | null) {
     cancelScheduledCommitFlush()
 
   for (const key of Array.from(inFlight.keys())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
+    if (matchesTarget(key))
       inFlight.delete(key)
   }
   for (const key of Array.from(failedUrls.keys())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
+    if (matchesTarget(key))
       failedUrls.delete(key)
   }
   pathGenerations.set(normalizedTarget, getPathGeneration(normalizedTarget) + 1)
   for (const [key, entry] of Array.from(rawBlobUrlCache.entries())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
+    if (matchesTarget(key)) {
       blobUrlCache.delete(key)
       URL.revokeObjectURL(entry.blobUrl)
     }

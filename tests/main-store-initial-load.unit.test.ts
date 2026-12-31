@@ -150,6 +150,17 @@ describe('main store initial load lifecycle', () => {
     const { loadOrgProblemOccurrences } = await import('../src/services/compatibilityEvents.ts')
     const store = useMainStore()
 
+    const event = {
+      id: 1,
+      app_id: 'com.example.app',
+      platform: 'ios',
+      source: 'default_channel_version_changed',
+      current_version_id: null,
+      channel_id: null,
+      created_at: '2026-06-03T00:00:00Z',
+      change_occurred_at: '2026-06-03T00:00:00Z',
+      resolved_at: null,
+    }
     let queries = 0
     const releases: Array<() => void> = []
     const client = {
@@ -167,7 +178,7 @@ describe('main store initial load lifecycle', () => {
               return new Promise<void>((release) => {
                 releases.push(release)
               })
-                .then(() => ({ data: [], error: null }))
+                .then(() => ({ data: [event], error: null }))
                 .then(resolve, reject)
             }
             return Promise.resolve({ data: [], error: null }).then(resolve, reject)
@@ -184,22 +195,30 @@ describe('main store initial load lifecycle', () => {
     await Promise.resolve()
     expect(queries).toBe(1)
 
+    store.auth = { id: 'user-1', email_confirmed_at: '2026-06-03T00:00:00Z' } as any
+    expect(loadOrgProblemOccurrences(client, ['com.example.app'])).toBe(req1)
+    releases.shift()!()
+    await expect(req1).resolves.toMatchObject([{ appId: 'com.example.app', count: 1 }])
+    const pending = loadOrgProblemOccurrences(client, ['com.example.app'])
+
     // Account switch synchronously clears in-flight dedup so a new sign-in never shares user-1's pending request.
     store.auth = { id: 'user-2' } as any
     const req2 = loadOrgProblemOccurrences(client, ['com.example.app'])
-    expect(req2).not.toBe(req1)
+    expect(req2).not.toBe(pending)
     await Promise.resolve()
-    expect(queries).toBe(2)
+    expect(queries).toBe(3)
 
     // Logout clears in-flight dedup as well.
     await store.logout()
     const req3 = loadOrgProblemOccurrences(client, ['com.example.app'])
     expect(req3).not.toBe(req2)
     await Promise.resolve()
-    expect(queries).toBe(3)
+    expect(queries).toBe(4)
 
     for (const release of releases)
       release()
-    await Promise.all([req1, req2, req3])
+    await expect(pending).resolves.toEqual([])
+    await expect(req2).resolves.toEqual([])
+    await req3
   })
 })

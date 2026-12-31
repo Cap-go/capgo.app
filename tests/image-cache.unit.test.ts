@@ -327,7 +327,7 @@ describe('imageCache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(252)
   })
 
-  it('refreshes a mounted image invalidated before its first frame commit', async () => {
+  it.each(['org-1/logo.png', CONSOLE_IMAGE_URL])('refreshes a mounted image invalidated before its first frame commit by %s', async (target) => {
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
     vi.stubGlobal('cancelAnimationFrame', vi.fn())
@@ -337,7 +337,7 @@ describe('imageCache', () => {
     })
     try {
       await vi.waitFor(() => expect(frames).toHaveLength(1))
-      invalidateImageCache('org-1/logo.png')
+      invalidateImageCache(target)
       await vi.waitFor(() => expect(frames).toHaveLength(2))
       frames[1](16)
       await nextTick()
