@@ -59,8 +59,6 @@ interface Role {
 }
 
 interface RoleBindingRow {
-  id: string
-  principal_type: 'apikey'
   principal_id: string
   scope_type: string
   org_id: string | null
@@ -1073,7 +1071,7 @@ async function fetchAllBindings() {
 
   const { data, error } = await capgo
     .from('role_bindings')
-    .select('id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name), apps(id, app_id, name)')
+    .select('principal_id, scope_type, org_id, app_id, roles(name), apps(id, app_id, name)')
     .eq('principal_type', 'apikey')
     .in('principal_id', rbacIds)
 
@@ -1088,8 +1086,6 @@ async function fetchAllBindings() {
   const rows = data ?? []
   cacheAppNames(rows.flatMap(row => row.apps ? [row.apps] : []))
   allBindings.value = rows.map(row => ({
-    id: row.id,
-    principal_type: 'apikey',
     principal_id: row.principal_id,
     scope_type: row.scope_type,
     org_id: row.org_id,

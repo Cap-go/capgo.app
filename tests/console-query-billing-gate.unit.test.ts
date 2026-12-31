@@ -109,6 +109,11 @@ describe('classifyConsoleQueryBilling', () => {
 
   it('keeps read-only apikey role_bindings scope-label queries open while gating user/group reads, mutations, and operational embeds', () => {
     expect(classifyConsoleQueryBilling(table('role_bindings', [
+      ['select', 'principal_id, scope_type, org_id, app_id, roles(name), apps(id, app_id, name)'],
+      ['eq', 'principal_type', 'apikey'],
+      ['in', 'principal_id', [USER_ID]],
+    ]))).toEqual({ gated: false, targets: [], versionIds: [] })
+    expect(classifyConsoleQueryBilling(table('role_bindings', [
       ['select', 'id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name), apps(id, app_id, name)'],
       ['eq', 'principal_type', 'apikey'],
       ['in', 'principal_id', [USER_ID]],
