@@ -583,6 +583,23 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Off until the repository variable is set (docs/plugin-near-worker.md). It has no
+      # route or domain in its config: a deploy only updates its code.
+      - name: Deploy CF Worker Plugin near devices
+        id: deploy_near
+        if: ${{ vars.PLUGIN_NEAR_DEPLOY == 'true' }}
+        run: bun run deploy:cloudflare:plugin_near:prod
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Deletes the route, if there is one, when this release broke it. Also after a
+      # failed or cancelled deploy, which may have published its code already.
+      - name: Guard the route of the near worker
+        if: ${{ always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.deploy_near.outcome) }}
+        run: bun scripts/plugin-near.ts guard
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
   # Reconcile every stable release so a missed/failed snippet rollout is retried
   # even when the next release only changes another component.
