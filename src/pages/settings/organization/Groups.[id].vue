@@ -13,6 +13,7 @@ import EmptyState from '~/components/EmptyState.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import GroupFields from '~/components/TableSearchContainer'
 import IconArrowLeft from '~/icons/arrow-left.svg?component'
 import IconLock from '~/icons/lock.svg?component'
 import IconPlus from '~/icons/plus.svg?component'
@@ -128,6 +129,8 @@ interface SaveTarget {
 const group = ref<Group | null>(null)
 const editName = ref('')
 const editDescription = ref('')
+// GroupFields renders both inputs separately. Only a change in validity needs to update the page.
+const canSave = computed(() => !isSaving.value && !!editName.value.trim())
 
 const roles = ref<Role[]>([])
 const roleBindings = ref<RoleBinding[]>([])
@@ -1397,7 +1400,7 @@ async function removeMemberFromGroup(userId: string) {
             <h2 class="mb-4 text-sm font-semibold uppercase text-slate-500">
               {{ t('group-information') }}
             </h2>
-            <div class="space-y-4 max-w-lg">
+            <GroupFields class="space-y-4 max-w-lg">
               <div>
                 <label for="group-edit-name" class="block mb-1 text-sm font-medium dark:text-white text-slate-800">
                   {{ t('name') }} *
@@ -1426,7 +1429,7 @@ async function removeMemberFromGroup(userId: string) {
                   :disabled="isSaving"
                 >
               </div>
-            </div>
+            </GroupFields>
           </section>
 
           <!-- Organization role -->
@@ -1625,7 +1628,7 @@ async function removeMemberFromGroup(userId: string) {
             <button
               type="button"
               class="d-btn d-btn-primary"
-              :disabled="isSaving || !editName.trim()"
+              :disabled="!canSave"
               @click="isCreateMode ? createGroup() : saveGroup()"
             >
               <Spinner v-if="isSaving" inline class="size-4" />

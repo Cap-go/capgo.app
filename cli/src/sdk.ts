@@ -703,6 +703,7 @@ export class CapgoSDK {
       const versions = await getActiveAppVersions(apikey, appId, {
         apikey,
         apiHost: this.apiHost,
+        sdkList: true,
       })
 
       const bundles: BundleInfo[] = versions.map(bundle => ({
@@ -710,7 +711,7 @@ export class CapgoSDK {
         version: bundle.name,
         uploadedAt: new Date(bundle.created_at || ''),
         size: 0, // Size not available in current schema
-        encrypted: bundle.session_key !== null,
+        encrypted: 'encrypted' in bundle ? bundle.encrypted : bundle.session_key !== null,
       }))
 
       return {

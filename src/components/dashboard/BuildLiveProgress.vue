@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { BuildLiveState, BuildPlatform } from '~/services/buildLiveStream'
+import type { BuildPlatform } from '~/services/buildLiveStream'
 import type { Database } from '~/types/database.types'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowReactive, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconAlert from '~/icons/alert-circle.svg?component'
@@ -42,13 +42,15 @@ const CANCELLED_POLL_MS = 60_000
 const CANCELLED_FAST_FOLLOW_UPS = 2
 const HEARTBEAT_MS = 2000
 const MAX_RECONNECTS = 5
+// Only the first heartbeat syncs the reader. The builder pushes updates after that.
+const KEEPALIVE_MS = 25_000
 
 const { t } = useI18n()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
 const localCommand = buildChinaConsoleCliApiHostArg()
 const row = ref<BuildRow | null>(null)
-const live = ref<BuildLiveState>(createBuildLiveState())
+const live = shallowReactive(createBuildLiveState())
 const now = ref(Date.now())
 const endedAt = ref<number | null>(null)
 // The last status read failed: the progress shown may be stale.
@@ -61,6 +63,7 @@ const outputsUnknown = ref(false)
 let stopped = false
 // One status read at a time, so an older response can never overwrite a newer (final) row.
 let fetching = false
+let connectingStream = false
 let streamGeneration = 0
 let socket: WebSocket | null = null
 let reconnects = 0
@@ -69,14 +72,18 @@ let pollIntervalMs = 0
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+let keepaliveMs = KEEPALIVE_MS
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 let stopDemo: (() => void) | undefined
+let sendKeepalive: (() => void) | undefined
+let streamJobId: string | undefined
+let streamSynced = false
 // The user saw this build while it was still running: only those builds feed the cancel-rate alert.
 let seenRunning = false
 
-const outcome = computed(() => resolveBuildOutcome(live.value.status, row.value?.status))
+const outcome = computed(() => resolveBuildOutcome(live.status, row.value?.status))
 const timeline = computed(() => buildTimeline({
-  live: live.value,
+  live,
   dbStatus: row.value?.status,
   machineStarted: !!row.value?.started_at,
   platform: props.platform,
@@ -88,8 +95,8 @@ const percent = computed(() => Math.round(timeline.value.progress * 100))
 const currentRow = computed(() => timeline.value.rows[timeline.value.current])
 const currentLabel = computed(() => currentRow.value ? rowLabel(currentRow.value.key) : '')
 const queued = computed(() => !outcome.value && (currentRow.value?.key === 'upload' || currentRow.value?.key === 'machine'))
-const errorText = computed(() => row.value?.last_error || live.value.statusMessage || t('build-live-failed-no-error'))
-const downloadUrl = computed(() => live.value.downloadUrl || savedDownloadUrl.value)
+const errorText = computed(() => row.value?.last_error || live.statusMessage || t('build-live-failed-no-error'))
+const downloadUrl = computed(() => live.downloadUrl || savedDownloadUrl.value)
 const qrCode = computed(() => downloadUrl.value ? buildPreviewQrCodeDataUrl(downloadUrl.value) : '')
 const terminalCommand = computed(() => buildRequestCliCommand(props.appId, props.platform, localCommand))
 const jobShort = computed(() => row.value?.builder_job_id ? `${row.value.builder_job_id.slice(0, 12)}…` : '')
@@ -205,9 +212,80 @@ async function loadSavedOutput(jobId: string) {
 function closeSocket() {
   clearInterval(heartbeatTimer)
   clearTimeout(reconnectTimer)
+  sendKeepalive = undefined
+  streamSynced = false
+  connectingStream = false
   const ws = socket
   socket = null
   ws?.close()
+}
+
+// Only invalidate the fields a view reads. Log lines advance lastId for replay
+// without changing the steps or status used by the timeline.
+function applyMessage(message: unknown) {
+  const current = toRaw(live)
+  const next = applyBuildStreamMessage(current, message)
+  if (next !== current)
+    Object.assign(live, next)
+}
+
+// A silent drop only surfaces on the next send. Foreground and network recovery
+// already fire in the browser, so probe then instead of waiting out the 25s gap.
+function probeLiveStream() {
+  if (stopped || outcome.value || props.demo)
+    return
+  const ws = socket
+  const jobId = streamJobId
+  if (!jobId)
+    return
+  // After the retry budget is spent, socket stays null. A later online or
+  // foreground event should start a fresh bounded reconnect, not stay frozen.
+  if (!ws) {
+    if (!connectingStream && !reconnectTimer && reconnects >= MAX_RECONNECTS) {
+      reconnects = 0
+      void connectStream(jobId, streamGeneration)
+    }
+    return
+  }
+  if (ws.readyState === WebSocket.OPEN) {
+    sendKeepalive?.()
+    return
+  }
+  if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.CLOSING)
+    return
+  if (streamSynced)
+    keepaliveMs = HEARTBEAT_MS
+  sendKeepalive = undefined
+  streamSynced = false
+  clearInterval(heartbeatTimer)
+  socket = null
+  scheduleReconnect(jobId, streamGeneration)
+}
+
+function onVisible() {
+  if (document.visibilityState === 'visible')
+    probeLiveStream()
+}
+
+function onPageShow(event: PageTransitionEvent) {
+  if (event.persisted)
+    probeLiveStream()
+}
+
+function listenForStreamRecovery() {
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('online', probeLiveStream)
+    window.addEventListener('pageshow', onPageShow)
+  }
+  document.addEventListener('visibilitychange', onVisible)
+}
+
+function stopStreamRecovery() {
+  if (typeof window.removeEventListener === 'function') {
+    window.removeEventListener('online', probeLiveStream)
+    window.removeEventListener('pageshow', onPageShow)
+  }
+  document.removeEventListener('visibilitychange', onVisible)
 }
 
 // Token fetch failures and dropped sockets share one bounded backoff, then the page stays status-only.
@@ -215,23 +293,32 @@ function scheduleReconnect(jobId: string, generation: number) {
   if (generation !== streamGeneration || stopped || outcome.value || reconnects >= MAX_RECONNECTS)
     return
   reconnects += 1
-  reconnectTimer = setTimeout(() => void connectStream(jobId, generation), HEARTBEAT_MS * reconnects)
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined
+    void connectStream(jobId, generation)
+  }, HEARTBEAT_MS * reconnects)
 }
 
 // Read-only follower of the builder log stream (same protocol as the CLI). It
 // never acks messages and never calls /start: the CLI owns the session.
 async function connectStream(jobId: string, generation: number) {
-  if (generation !== streamGeneration || stopped || outcome.value || socket)
+  if (generation !== streamGeneration || stopped || outcome.value || socket || connectingStream)
     return
+  streamJobId = jobId
+  connectingStream = true
   let tokenResponse: { data?: { logs_url?: string, logs_token?: string } | null, error?: { message?: string } | null }
   try {
     tokenResponse = await invokeCapgoApi<{ logs_url?: string, logs_token?: string }>(`build/logs_token/${encodeURIComponent(jobId)}`, { method: 'GET', retries: 0 })
   }
   catch (error) {
     console.info('Live build stream unavailable, showing status only', error)
+    if (generation === streamGeneration)
+      connectingStream = false
     scheduleReconnect(jobId, generation)
     return
   }
+  if (generation === streamGeneration)
+    connectingStream = false
   if (generation !== streamGeneration || stopped || outcome.value || socket)
     return
   const { data, error } = tokenResponse
@@ -244,17 +331,29 @@ async function connectStream(jobId: string, generation: number) {
   const baseUrl = data.logs_url.endsWith('/') ? data.logs_url.slice(0, -1) : data.logs_url
   const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/stream?token=${encodeURIComponent(data.logs_token)}`)
   socket = ws
+  let synced = false
   const heartbeat = () => {
     if (socket !== ws || ws.readyState !== WebSocket.OPEN)
       return
-    // The builder only syncs on the first heartbeat. A fresh job starts at zero.
-    ws.send(JSON.stringify({ type: 'heartbeat', lastId: live.value.lastId }))
+    // The builder only syncs on the first heartbeat. Resume from the last applied event.
+    try {
+      ws.send(JSON.stringify({ type: 'heartbeat', lastId: live.lastId }))
+    }
+    catch {
+      ws.close()
+      return
+    }
+    synced = true
+    streamSynced = true
   }
+  sendKeepalive = heartbeat
   ws.addEventListener('open', () => {
     if (socket !== ws)
       return
     heartbeat()
-    heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS)
+    if (socket !== ws || ws.readyState !== WebSocket.OPEN)
+      return
+    heartbeatTimer = setInterval(heartbeat, keepaliveMs)
   })
   ws.addEventListener('message', (event: MessageEvent) => {
     if (socket !== ws || typeof event.data !== 'string')
@@ -268,11 +367,16 @@ async function connectStream(jobId: string, generation: number) {
     }
     // Only a connection that delivers data resets the backoff, so open-then-close loops stay bounded.
     reconnects = 0
-    live.value = applyBuildStreamMessage(live.value, parsed)
+    applyMessage(parsed)
   })
   ws.addEventListener('close', () => {
     if (socket !== ws)
       return
+    // A proxy may have a shorter idle cutoff. Reuse the old cadence after a dropped stream.
+    if (synced)
+      keepaliveMs = HEARTBEAT_MS
+    sendKeepalive = undefined
+    streamSynced = false
     clearInterval(heartbeatTimer)
     socket = null
     scheduleReconnect(jobId, generation)
@@ -310,6 +414,7 @@ function track(event: string, tags: Record<string, string> = {}) {
 
 function stop() {
   stopped = true
+  stopStreamRecovery()
   clearInterval(pollTimer)
   clearInterval(clockTimer)
   stopDemo?.()
@@ -323,7 +428,8 @@ watch(() => row.value?.builder_job_id, (jobId) => {
   streamGeneration += 1
   closeSocket()
   reconnects = 0
-  live.value = createBuildLiveState()
+  streamJobId = jobId
+  Object.assign(live, createBuildLiveState())
   if (jobId)
     void connectStream(jobId, streamGeneration)
 })
@@ -334,13 +440,13 @@ watch(outcome, (value) => {
   emit('finished', value)
   endedAt.value ??= Date.now()
   if (seenRunning) {
-    const cancelled = [live.value.status, row.value?.status].some(s => /^cancel/i.test(s ?? ''))
+    const cancelled = [live.status, row.value?.status].some(s => /^cancel/i.test(s ?? ''))
     track('Build Live Ended', { result: cancelled ? 'cancelled' : value === 'success' ? 'succeeded' : 'failed' })
   }
   clearInterval(clockTimer)
   closeSocket()
   const jobId = row.value?.builder_job_id
-  if (value === 'success' && !live.value.downloadUrl && jobId && !props.demo)
+  if (value === 'success' && !live.downloadUrl && jobId && !props.demo)
     void loadSavedOutput(jobId)
   else
     outputsChecked.value = true
@@ -356,12 +462,11 @@ onMounted(async () => {
   clockTimer = setInterval(() => {
     now.value = Date.now()
   }, 1000)
+  listenForStreamRecovery()
   if (import.meta.env.DEV && props.demo) {
     const { playBuildDemo } = await import('~/services/buildLiveDemo')
     const createdAt = new Date().toISOString()
-    stopDemo = playBuildDemo(props.demo, props.platform, (message) => {
-      live.value = applyBuildStreamMessage(live.value, message)
-    }, (demoRow) => {
+    stopDemo = playBuildDemo(props.demo, props.platform, applyMessage, (demoRow) => {
       row.value = { ...demoRow, created_at: createdAt, completed_at: null, last_error: null, builder_job_id: 'job_demo0000000000000000000000000' }
     })
     return
