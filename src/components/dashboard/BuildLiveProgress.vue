@@ -295,6 +295,7 @@ function scheduleReconnect(jobId: string, generation: number) {
 async function connectStream(jobId: string, generation: number) {
   if (generation !== streamGeneration || stopped || outcome.value || socket || connectingStream)
     return
+  streamJobId = jobId
   connectingStream = true
   let tokenResponse: { data?: { logs_url?: string, logs_token?: string } | null, error?: { message?: string } | null }
   try {
@@ -321,7 +322,6 @@ async function connectStream(jobId: string, generation: number) {
   const baseUrl = data.logs_url.endsWith('/') ? data.logs_url.slice(0, -1) : data.logs_url
   const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/stream?token=${encodeURIComponent(data.logs_token)}`)
   socket = ws
-  streamJobId = jobId
   let synced = false
   const heartbeat = () => {
     if (socket !== ws || ws.readyState !== WebSocket.OPEN)
@@ -342,6 +342,8 @@ async function connectStream(jobId: string, generation: number) {
     if (socket !== ws)
       return
     heartbeat()
+    if (socket !== ws || ws.readyState !== WebSocket.OPEN)
+      return
     heartbeatTimer = setInterval(heartbeat, keepaliveMs)
   })
   ws.addEventListener('message', (event: MessageEvent) => {
@@ -417,6 +419,7 @@ watch(() => row.value?.builder_job_id, (jobId) => {
   streamGeneration += 1
   closeSocket()
   reconnects = 0
+  streamJobId = jobId
   live.value = createBuildLiveState()
   if (jobId)
     void connectStream(jobId, streamGeneration)

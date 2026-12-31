@@ -298,6 +298,39 @@ describe('BuildLiveProgress stream', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('retries after token failures spend the reconnect budget and the network returns', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    invoke.mockRejectedValue(new Error('offline'))
+    await mount()
+    for (const delay of [2000, 4000, 6000, 8000, 10_000])
+      await vi.advanceTimersByTimeAsync(delay)
+    expect(invoke).toHaveBeenCalledTimes(6)
+    expect(sockets).toHaveLength(0)
+    invoke.mockResolvedValue(token)
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(invoke).toHaveBeenCalledTimes(7)
+    expect(sockets).toHaveLength(1)
+    app.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not start keepalives when the first open heartbeat throws', async () => {
+    await mount()
+    const first = sockets[0]
+    first.send = () => {
+      throw new Error('socket closed')
+    }
+    first.open()
+    expect(first.readyState).toBe(3)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(sockets).toHaveLength(2)
+    sockets[1].open()
+    expect(sockets[1].sent).toEqual([replay])
+    app.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('reconnects when a recovery probe send throws on a half-open socket', async () => {
     await mount()
     const first = sockets[0]
