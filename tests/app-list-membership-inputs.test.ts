@@ -1,7 +1,8 @@
 import type { Node } from 'libpg-query'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { parse, parsePlPgSQL } from 'libpg-query'
 import { afterAll, expect, it } from 'vitest'
-import { cleanupPostgresClient, executeSQL, getPostgresClient, withAnonymousCapgkey, withAuthenticatedUser } from './test-utils.ts'
+import { cleanupPostgresClient, executeSQL, getPostgresClient } from './test-utils.ts'
 
 afterAll(cleanupPostgresClient)
 
@@ -272,31 +273,60 @@ function hasIds(outcome: LookupOutcome) {
   return 'ids' in outcome && outcome.ids.length > 0
 }
 
-// Each lookup needs its own checked-out client. Pool.query releases after every
-// statement, and that release rolls back an open transaction, so BEGIN through
-// executeSQL never reaches the next call.
-async function lookupAsUser(userId: string) {
+// Both lookups share one snapshot. The SQL suite runs files in parallel, so
+// separate transactions can see a membership change between the two calls.
+async function lookupPair(setup: (client: PoolClient) => Promise<void>) {
   const db = await getPostgresClient()
-  const run = (sql: string) => withAuthenticatedUser(db, userId, async (client) => {
-    const result = await client.query<{ gid: string }>(sql)
-    return result.rows.map(row => row.gid)
-  })
-  return {
-    fast: await callLookup(run, 'SELECT gid FROM public.get_app_list_org_ids() ORDER BY gid'),
-    legacy: await callLookup(run, 'SELECT gid FROM public.get_orgs_v6() ORDER BY gid'),
+  const client = await db.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query('SELECT set_config($1, $2, true)', ['request.headers', '{}'])
+    await setup(client)
+    const run = async (sql: string) => {
+      await client.query('SAVEPOINT lookup')
+      try {
+        const result = await client.query<{ gid: string }>(sql)
+        await client.query('RELEASE SAVEPOINT lookup')
+        return result.rows.map(row => row.gid)
+      }
+      catch (error) {
+        await client.query('ROLLBACK TO SAVEPOINT lookup')
+        throw error
+      }
+    }
+    return {
+      fast: await callLookup(run, 'SELECT gid FROM public.get_app_list_org_ids() ORDER BY gid'),
+      legacy: await callLookup(run, 'SELECT gid FROM public.get_orgs_v6() ORDER BY gid'),
+    }
+  }
+  finally {
+    try {
+      await client.query('ROLLBACK')
+    }
+    catch {
+      // The connection is released either way.
+    }
+    client.release()
   }
 }
 
-async function lookupAsKey(capgkey: string) {
-  const db = await getPostgresClient()
-  const run = (sql: string) => withAnonymousCapgkey(db, capgkey, async (client) => {
-    const result = await client.query<{ gid: string }>(sql)
-    return result.rows.map(row => row.gid)
+async function lookupAsUser(userId: string) {
+  return lookupPair(async (client) => {
+    await client.query('SET LOCAL ROLE authenticated')
+    await client.query('SELECT set_config($1, $2, true)', ['request.jwt.claim.sub', userId])
+    await client.query('SELECT set_config($1, $2, true)', [
+      'request.jwt.claims',
+      JSON.stringify({ sub: userId, role: 'authenticated', aud: 'authenticated' }),
+    ])
   })
-  return {
-    fast: await callLookup(run, 'SELECT gid FROM public.get_app_list_org_ids() ORDER BY gid'),
-    legacy: await callLookup(run, 'SELECT gid FROM public.get_orgs_v6() ORDER BY gid'),
-  }
+}
+
+async function lookupAsKey(capgkey: string) {
+  return lookupPair(async (client) => {
+    await client.query('SET LOCAL ROLE anon')
+    await client.query('SELECT set_config($1, $2, true)', ['request.jwt.claim.sub', ''])
+    await client.query('SELECT set_config($1, $2, true)', ['request.headers', JSON.stringify({ capgkey })])
+  })
 }
 
 // Compare the installed actor filters. pgTAP checks the actual IDs, including
