@@ -204,6 +204,128 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
       const failRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
       expect(failRes.status).toBe(502)
       expect(failingFetcher).toHaveBeenCalledTimes(1)
+
+      // 5. Small (<= 4 KiB) /updates/manifest_size uses full JSON.parse and enforces
+      // stored serving policies at the edge; > 4 KiB payloads skip JSON.parse and
+      // forward untouched to the worker for authoritative enforcement.
+      const makeManifestReq = (path: string, colo: string, bodyText: string) => {
+        const req = new Request(`https://plugin.capgo.app${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+          body: bodyText,
+        })
+        Object.defineProperty(req, 'cf', { value: { colo } })
+        return req
+      }
+
+      const smallManifestPayload = JSON.stringify({
+        app_id: 'com.colo.restricted.eu',
+        device_id: '00000000-0000-4000-8000-000000000001',
+        platform: 'ios',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        plugin_version: '7.40.0',
+        is_emulator: false,
+        is_prod: true,
+        manifest: [{ file_name: 'index.html', file_hash: 'a'.repeat(64) }],
+      })
+      expect(Buffer.byteLength(smallManifestPayload, 'utf8')).toBeLessThanOrEqual(4096)
+
+      const manifestBlockedFetcher = vi.fn(async () => Response.json({ ok: true }))
+      vi.stubGlobal('fetch', manifestBlockedFetcher)
+      const parseSpy = vi.spyOn(JSON, 'parse')
+      const deniedSmallManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'JFK', smallManifestPayload))
+      expect(deniedSmallManifest.status).toBe(403)
+      expect(manifestBlockedFetcher).not.toHaveBeenCalled()
+
+      const deniedSmallAliasManifest = await builtEpochSnippet.fetch(makeManifestReq('/plugin/updates/manifest_size', 'JFK', smallManifestPayload))
+      expect(deniedSmallAliasManifest.status).toBe(403)
+      expect(manifestBlockedFetcher).not.toHaveBeenCalled()
+
+      const allowedSmallManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'CDG', smallManifestPayload))
+      expect(allowedSmallManifest.status).toBe(200)
+      expect(manifestBlockedFetcher).toHaveBeenCalledTimes(1)
+
+      const largeManifest = Array.from({ length: 10_000 }, (_, i) => ({
+        file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
+        file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
+        download_url: `https://plugin.eu.capgo.app/files/read/attachments/orgs/org-1/apps/com.colo.restricted.eu/delta/file-${i}.js?key=42`,
+      }))
+      const largePayload = JSON.stringify({
+        app_id: 'com.colo.restricted.eu',
+        device_id: '00000000-0000-4000-8000-000000000001',
+        platform: 'ios',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        plugin_version: '7.40.0',
+        is_emulator: false,
+        is_prod: true,
+        manifest: largeManifest,
+      })
+      expect(Buffer.byteLength(largePayload, 'utf8')).toBeGreaterThan(2 * 1024 * 1024)
+
+      // Large (> 4 KiB) body skips edge policy decision and streams untouched to the worker.
+      let receivedManifestBody = ''
+      const manifestWorkerFetcher = vi.fn(async (input: Request) => {
+        receivedManifestBody = await input.text()
+        return Response.json({ error: 'serving_region_blocked' }, { status: 403 })
+      })
+      vi.stubGlobal('fetch', manifestWorkerFetcher)
+      parseSpy.mockClear()
+      const forwardedLargeManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'JFK', largePayload))
+      expect(forwardedLargeManifest.status).toBe(403)
+      expect(manifestWorkerFetcher).toHaveBeenCalledTimes(1)
+      expect(receivedManifestBody).toBe(largePayload)
+      expect(parseSpy.mock.calls.some(([arg]) => arg === largePayload || String(arg).length > 4096)).toBe(false)
+
+      // Allowed CDG request streams the full 2 MB body through to the worker untouched.
+      const manifestAllowedFetcher = vi.fn(async (input: Request) => {
+        receivedManifestBody = await input.text()
+        return Response.json({ totalSize: 123, knownFiles: 10_000, unknownFiles: 0 })
+      })
+      vi.stubGlobal('fetch', manifestAllowedFetcher)
+      parseSpy.mockClear()
+      const allowedManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'CDG', largePayload))
+      expect(allowedManifest.status).toBe(200)
+      expect(manifestAllowedFetcher).toHaveBeenCalledTimes(1)
+      expect(receivedManifestBody).toBe(largePayload)
+      expect(parseSpy.mock.calls.some(([arg]) => arg === largePayload || String(arg).length > 4096)).toBe(false)
+
+      // 6. Duplicate app_id past 4 KiB:
+      // - Prefix has restricted app, tail has unrestricted app: JFK must reach worker and get 200 (never rejected on unverified prefix).
+      const duplicateTailUnrestricted = `{"app_id":"com.colo.restricted.eu","platform":"ios","manifest":[${Array.from({ length: 80 }, (_, i) => `{"file_name":"assets/pad-${i}.js","file_hash":"${'a'.repeat(64)}"}`).join(',')}],"app_id":"com.colo.unrestricted.victim"}`
+      expect(Buffer.byteLength(duplicateTailUnrestricted, 'utf8')).toBeGreaterThan(4096)
+      const tailUnrestrictedFetcher = vi.fn(async () => Response.json({ totalSize: 10, knownFiles: 80, unknownFiles: 0 }))
+      vi.stubGlobal('fetch', tailUnrestrictedFetcher)
+      const tailRes = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'JFK', duplicateTailUnrestricted))
+      expect(tailRes.status).toBe(200)
+      expect(tailUnrestrictedFetcher).toHaveBeenCalledTimes(1)
+
+      // - Prefix has unrestricted app, tail has restricted app: worker's policy header must never poison the unrelated app's edge entry.
+      const duplicateAppIdPayload = `{"app_id":"com.colo.unrestricted.victim","platform":"ios","manifest":[${Array.from({ length: 80 }, (_, i) => `{"file_name":"assets/pad-${i}.js","file_hash":"${'a'.repeat(64)}"}`).join(',')}],"app_id":"com.colo.restricted.eu"}`
+      expect(Buffer.byteLength(duplicateAppIdPayload, 'utf8')).toBeGreaterThan(4096)
+
+      const duplicateFetcher = vi.fn(async () => new Response(JSON.stringify({ totalSize: 10, knownFiles: 1, unknownFiles: 0 }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Serving-Regions': 'EU',
+          'X-Serving-Policy-Generation': '1',
+        },
+      }))
+      vi.stubGlobal('fetch', duplicateFetcher)
+      const duplicateRes = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'CDG', duplicateAppIdPayload))
+      expect(duplicateRes.status).toBe(200)
+      expect(duplicateFetcher).toHaveBeenCalledTimes(1)
+
+      // Normal /updates for the unrelated app from JFK must still reach the worker (not 403).
+      const victimFetcher = vi.fn(async () => Response.json({ status: 'ok' }))
+      vi.stubGlobal('fetch', victimFetcher)
+      const victimRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'JFK' }, 'com.colo.unrestricted.victim'))
+      expect(victimRes.status).toBe(200)
+      expect(victimFetcher).toHaveBeenCalledTimes(1)
+
+      parseSpy.mockRestore()
     }
     finally {
       rmSync(tempDir, { recursive: true, force: true })
