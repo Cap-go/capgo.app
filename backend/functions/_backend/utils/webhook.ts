@@ -2,6 +2,9 @@ import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
 import type { PgClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
+import { Buffer } from 'node:buffer'
+import { createHmac } from 'node:crypto'
+import { getOrSetBoundedCache } from './bounded_cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
 import { getPublicHostnameValidationError, getPublicUrlSyntaxValidationError } from './publicUrl.ts'
@@ -292,6 +295,16 @@ export async function createDeliveryRecord(
   }
 }
 
+const WEBHOOK_SECRET_CACHE_MAX = 16
+const legacyWebhookSecretCache = new Map<string, Buffer>()
+const standardWebhookSecretCache = new Map<string, Buffer>()
+
+function getLegacyWebhookSecretKey(secret: string): Buffer {
+  if (!secret)
+    throw new DOMException('Zero-length key is not supported', 'DataError')
+  return getOrSetBoundedCache(legacyWebhookSecretCache, secret, WEBHOOK_SECRET_CACHE_MAX, () => Buffer.from(secret, 'utf8'))
+}
+
 /**
  * Generate the legacy Capgo HMAC-SHA256 signature for webhook payload
  * The signature format is: v1={timestamp}.{hmac}
@@ -302,64 +315,28 @@ export async function generateWebhookSignature(
   timestamp: string,
   payload: string,
 ): Promise<string> {
-  const signaturePayload = `${timestamp}.${payload}`
-
-  const encoder = new TextEncoder()
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
-
-  const signature = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    encoder.encode(signaturePayload),
-  )
-
-  const hexSignature = Array.from(new Uint8Array(signature))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')
+  const hexSignature = createHmac('sha256', getLegacyWebhookSecretKey(secret))
+    .update(`${timestamp}.${payload}`, 'utf8')
+    .digest('hex')
 
   return `v1=${timestamp}.${hexSignature}`
 }
 
-function base64Encode(bytes: ArrayBuffer): string {
-  const byteArray = new Uint8Array(bytes)
-  const binary = Array.from(byteArray, byte => String.fromCodePoint(byte)).join('')
-  return btoa(binary)
-}
+function decodeSerializedWebhookSecret(secret: string): Buffer {
+  return getOrSetBoundedCache(standardWebhookSecretCache, secret, WEBHOOK_SECRET_CACHE_MAX, () => {
+    if (secret.startsWith('whsec_')) {
+      try {
+        const decoded = atob(secret.slice('whsec_'.length))
+        if (decoded.length >= 24 && decoded.length <= 64)
+          return Buffer.from(decoded, 'latin1')
+      }
+      catch {
+        // Malformed historical secrets use the raw UTF-8 key.
+      }
+    }
 
-function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength)
-  copy.set(bytes)
-  return copy.buffer
-}
-
-function decodeSerializedWebhookSecret(secret: string): ArrayBuffer {
-  const encoder = new TextEncoder()
-  if (!secret.startsWith('whsec_'))
-    return bytesToArrayBuffer(encoder.encode(secret))
-
-  try {
-    const decoded = atob(secret.slice('whsec_'.length))
-    const bytes = new Uint8Array(decoded.length)
-    for (let i = 0; i < decoded.length; i++)
-      bytes[i] = decoded.codePointAt(i) ?? 0
-
-    // Standard Webhooks symmetric keys are 24-64 random bytes. Existing Capgo
-    // whsec hex strings decode to 24 bytes, so they can verify through standard
-    // libraries without rotating customer secrets.
-    if (bytes.length >= 24 && bytes.length <= 64)
-      return bytesToArrayBuffer(bytes)
-  }
-  catch {
-    // Fall through to legacy raw-text signing for malformed historical secrets.
-  }
-
-  return bytesToArrayBuffer(encoder.encode(secret))
+    return getLegacyWebhookSecretKey(secret)
+  })
 }
 
 /**
@@ -372,23 +349,11 @@ export async function generateStandardWebhookSignature(
   timestamp: string,
   payload: string,
 ): Promise<string> {
-  const signaturePayload = `${messageId}.${timestamp}.${payload}`
-  const encoder = new TextEncoder()
-  const key = await crypto.subtle.importKey(
-    'raw',
-    decodeSerializedWebhookSecret(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
+  const signature = createHmac('sha256', decodeSerializedWebhookSecret(secret))
+    .update(`${messageId}.${timestamp}.${payload}`, 'utf8')
+    .digest('base64')
 
-  const signature = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    encoder.encode(signaturePayload),
-  )
-
-  return `v1,${base64Encode(signature)}`
+  return `v1,${signature}`
 }
 
 export function parseRetryAfterSeconds(retryAfter: string | null | undefined, now = new Date()): number | null {

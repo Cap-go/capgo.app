@@ -1,5 +1,8 @@
 import type { Context } from 'hono'
-import { fromBase64Url, getBuildCredentialsUploadSecret, toBase64Url } from './build_credentials_crypto.ts'
+import { Buffer } from 'node:buffer'
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import { getOrSetBoundedCache } from './bounded_cache.ts'
+import { fromBase64Url, getBuildCredentialsUploadSecret } from './build_credentials_crypto.ts'
 
 /**
  * Stateless signed links for pages opened on a phone without a Capgo login: the iOS device
@@ -10,22 +13,21 @@ import { fromBase64Url, getBuildCredentialsUploadSecret, toBase64Url } from './b
 
 export type SignedLinkPurpose = 'ios_device_registration' | 'build_install'
 
-const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const MAX_LINK_LENGTH = 2048
+const HMAC_KEY_CACHE_MAX = 16
+const hmacKeyCache = new Map<string, Buffer>()
 
-async function sign(secret: string, purpose: SignedLinkPurpose, payload: string): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  return new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`capgo-signed-link:v1:${purpose}.${payload}`)))
+function hmacKey(secret: string): Buffer {
+  if (!secret)
+    throw new DOMException('Zero-length key is not supported', 'DataError')
+  return getOrSetBoundedCache(hmacKeyCache, secret, HMAC_KEY_CACHE_MAX, () => Buffer.from(secret, 'utf8'))
 }
 
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length)
-    return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++)
-    diff |= a[i]! ^ b[i]!
-  return diff === 0
+function sign(secret: string, purpose: SignedLinkPurpose, payload: string): Buffer {
+  return createHmac('sha256', hmacKey(secret))
+    .update(`capgo-signed-link:v1:${purpose}.${payload}`, 'utf8')
+    .digest()
 }
 
 export function signedLinkSecret(c: Context): string {
@@ -33,8 +35,8 @@ export function signedLinkSecret(c: Context): string {
 }
 
 export async function createSignedLinkToken<T extends Record<string, unknown>>(secret: string, purpose: SignedLinkPurpose, claims: T, exp: number): Promise<string> {
-  const payload = toBase64Url(encoder.encode(JSON.stringify({ ...claims, purpose, exp })))
-  return `${payload}.${toBase64Url(await sign(secret, purpose, payload))}`
+  const payload = Buffer.from(JSON.stringify({ ...claims, purpose, exp }), 'utf8').toString('base64url')
+  return `${payload}.${sign(secret, purpose, payload).toString('base64url')}`
 }
 
 export type SignedLinkVerification<T> =
@@ -57,7 +59,8 @@ export async function verifySignedLinkToken<T extends Record<string, unknown>>(
   let claims: T & { purpose?: unknown, exp?: unknown }
   try {
     provided = fromBase64Url(signature)
-    if (!constantTimeEqual(provided, await sign(secret, purpose, payload)))
+    const expected = sign(secret, purpose, payload)
+    if (provided.byteLength !== expected.byteLength || !timingSafeEqual(provided, expected))
       return { ok: false, reason: 'invalid' }
     claims = JSON.parse(decoder.decode(fromBase64Url(payload)))
   }
