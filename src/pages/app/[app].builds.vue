@@ -68,14 +68,17 @@ const hasBuilds = ref<boolean | null>(null)
 
 async function loadHasBuilds(appId: string, generation: number) {
   try {
-    const { count, error } = await capgo
+    const { data, error } = await capgo
       .from('build_requests')
-      .select('id', { count: 'exact', head: true })
+      .select('app_id')
       .eq('app_id', appId)
+      // Follow the (app_id, created_at) index even when this app dominates the table.
+      .order('created_at', { ascending: false })
+      .limit(1)
     if (generation !== loadGeneration || appId !== id.value)
       return
     // On a lookup error keep the charts: they show their own empty state.
-    hasBuilds.value = error ? true : (count ?? 0) > 0
+    hasBuilds.value = error ? true : data.length > 0
   }
   catch (error) {
     if (generation !== loadGeneration || appId !== id.value)
