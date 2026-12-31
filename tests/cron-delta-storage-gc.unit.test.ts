@@ -386,13 +386,17 @@ describe('delta storage GC worker', () => {
       key: `${prefix}delta/${i}.js`, lastModified: new Date(),
     }))
     mocks.listObjectPage.mockResolvedValue({ objects, nextToken: null })
+    let cursor = 'same-page'
+    const lastKey = objects[DELTA_GC_DELETE_BATCH].key
     const start = Date.now()
     const now = vi.spyOn(Date, 'now').mockReturnValue(start)
     try {
       mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
         if (query.sql.includes('delta_gc_claim_orphan_prefixes'))
-          return { rows: [{ prefix, list_cursor: 'same-page' }] }
+          return { rows: [{ prefix, list_cursor: cursor }] }
         if (query.sql.includes('delta_gc_begin_orphan_delete')) {
+          if (mocks.copyObjectToTrash.mock.calls.at(-1)?.[1] === lastKey)
+            return { rows: [{ paths: [lastKey] }] }
           now.mockReturnValue(start + DELTA_GC_BUDGET_MS)
           return { rows: [{ paths: [] }] }
         }
@@ -402,8 +406,14 @@ describe('delta storage GC worker', () => {
       expect(mocks.copyObjectToTrash).toHaveBeenCalledTimes(DELTA_GC_DELETE_BATCH)
       expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
       const queries = mocks.execute.mock.calls.map(([query]) => query)
-      expect(queries.find(query => query.sql.includes('delta_gc_finish_orphan_prefix'))?.params).toEqual([prefix, 'same-page', false])
+      cursor = queries.find(query => query.sql.includes('delta_gc_finish_orphan_prefix'))?.params[1] as string
+      expect(cursor).toBe(partialPageCursor(lastKey, 'same-page'))
       expect(queries.some(query => query.sql.includes('SET claimed_until'))).toBe(false)
+      await app.request('/', { method: 'POST' })
+      expect(mocks.listObjectPage).toHaveBeenLastCalledWith(expect.anything(), prefix, 'same-page', DELTA_GC_LIST_PAGE_SIZE)
+      expect(mocks.copyObjectToTrash).toHaveBeenCalledTimes(objects.length)
+      expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledWith(expect.anything(), [lastKey], expect.anything())
+      expect(mocks.execute.mock.calls.filter(([query]) => query.sql.includes('delta_gc_finish_orphan_prefix')).at(-1)?.[0].params).toEqual([prefix, null, true])
     }
     finally {
       now.mockRestore()

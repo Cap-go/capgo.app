@@ -404,31 +404,35 @@ type OrphanPrefix = { prefix: string, list_cursor: string | null }
  * recreated. Objects need no minimum age: the app that wrote them is gone.
  */
 async function drainOrphanPrefix(c: Context, db: GcDb, orphan: OrphanPrefix, run: GcRun) {
-  const { objects, nextToken } = await withDeadline(s3.listObjectPage(c, orphan.prefix, orphan.list_cursor, DELTA_GC_LIST_PAGE_SIZE), DELTA_GC_STORAGE_TIMEOUT_MS, 'R2 listing')
+  const cursor = parsePageCursor(orphan.list_cursor)
+  const { objects, nextToken } = await withDeadline(s3.listObjectPage(c, orphan.prefix, cursor.token, DELTA_GC_LIST_PAGE_SIZE), DELTA_GC_STORAGE_TIMEOUT_MS, 'R2 listing')
   const keys = objects.map(object => object.key)
+  // Restart the page if the resume key disappeared between listings.
+  let position = cursor.from == null ? 0 : Math.max(0, keys.indexOf(cursor.from))
   let deleted = 0
-  let processed = 0
-  let allDeleted = true
   const priorFailures = run.copies.failed + run.copies.timedOut
   let blocked = false
-  while (processed < keys.length && canStart(run)) {
-    const batch = await trashBatch(c, db, orphanTarget(orphan.prefix), keys.slice(processed, processed + DELTA_GC_DELETE_BATCH), run)
+  while (position < keys.length && canStart(run)) {
+    const paths = keys.slice(position, position + DELTA_GC_DELETE_BATCH)
+    const batch = await trashBatch(c, db, orphanTarget(orphan.prefix), paths, run)
     deleted += batch.deleted
-    allDeleted &&= batch.resumeAt == null
-    processed += DELTA_GC_DELETE_BATCH
     if (batch.resumeAt != null) {
-      // A healthy page cut short only by the time budget can resume promptly.
+      position += Math.max(0, paths.indexOf(batch.resumeAt))
       blocked = batch.stop || run.copies.failed + run.copies.timedOut > priorFailures
       break
     }
+    position += paths.length
   }
-  // A page cut short is listed again from the same token; the task is only
-  // removed once its last page was fully processed.
-  const pageDone = processed >= keys.length && allDeleted
-  const nextCursor = pageDone ? nextToken : orphan.list_cursor
+  // Retained objects remain in the listing even after a complete batch.
+  const pageDone = position >= keys.length
+  let nextCursor = cursor.token
+  if (pageDone)
+    nextCursor = nextToken ?? null
+  else if (position > 0)
+    nextCursor = partialPageCursor(keys[position], cursor.token)
   await db.write(async (tx) => {
     await deltaGcFinishOrphanPrefix.run(tx, { prefix: orphan.prefix, nextCursor: nextCursor ?? null, pageDone })
-    // An orphan has no resume key. A blocked page would otherwise produce a
+    // A blocked page would otherwise produce a
     // new set of abandoned backups every minute for the full lifecycle.
     if (blocked)
       await deltaGcDeferOrphan.run(tx, { prefix: orphan.prefix })

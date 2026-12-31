@@ -248,7 +248,10 @@ Each successful attempt creates one object. Interrupted, refused and retried
 copies can also consume space until expiry. An unchanged app cursor or blocked orphan
 page waits a day even when other deletes succeeded. Healthy orphan pages
 that ran out of time resume normally even if all processed keys were retained.
-Relisting can copy those retained keys again. A crash before
+The orphan cursor saves the first unfinished key with the page token, just
+like the app cursor. A missing key restarts that page, which can repeat copies.
+Before rolling back to a worker that only accepts opaque orphan tokens, pause
+GC and reset partial orphan cursors to NULL to restart those listings. A crash before
 the progress transaction commits can still bypass this delay. There is no
 hard byte cap. Repair still runs on its own schedule.
 
