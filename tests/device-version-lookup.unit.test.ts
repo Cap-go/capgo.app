@@ -51,6 +51,42 @@ it('only reads id and name for this app, batching unique names then unresolved i
   expect(versions[1][1][1]).toEqual([22])
 })
 
+it('returns a numeric version for a single device matched by name', async () => {
+  const device = { device_id: 'a', version_name: '1.0.0' }
+  readDevices.mockResolvedValueOnce({ data: [device], hasMore: false })
+  query.mockImplementation((sql: string) => {
+    if (sql.includes('FROM public.app_versions'))
+      return { rows: [{ id: 11n, name: '1.0.0' }] }
+    return { rows: [] }
+  })
+
+  const response = await router.request('/device?device_id=a')
+  expect(await response.json()).toEqual({ ...device, version: 11 })
+})
+
+it('matches a version returned by ID to its name when the name lookup fails', async () => {
+  const data = [
+    { device_id: 'a', version_name: '2.0.0' },
+    { device_id: 'b', version_name: null, version: 22 },
+    { device_id: 'c', version_name: 'unknown' },
+  ]
+  readDevices.mockResolvedValueOnce({ data, hasMore: false })
+  query.mockImplementation((sql: string) => {
+    if (sql.includes('"name" = ANY'))
+      throw new Error('name lookup failed')
+    if (sql.includes('"id" = ANY'))
+      return { rows: [{ id: 22n, name: '2.0.0' }] }
+    return { rows: [] }
+  })
+
+  const response = await router.request('/device')
+  expect(query).toHaveBeenCalledWith(expect.stringContaining('"id" = ANY($2)'), [appId, [22]])
+  expect(await response.json()).toEqual({
+    data: [{ ...data[0], version: 22 }, data[1], data[2]],
+    hasMore: false,
+  })
+})
+
 it('still returns the channel if a single-device version lookup fails', async () => {
   const device = { device_id: 'a', version_name: '1.0.0' }
   readDevices.mockResolvedValueOnce({ data: [device], hasMore: false })
