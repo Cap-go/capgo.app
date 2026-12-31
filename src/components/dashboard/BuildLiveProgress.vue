@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { BuildLiveState, BuildPlatform } from '~/services/buildLiveStream'
+import type { BuildPlatform } from '~/services/buildLiveStream'
 import type { Database } from '~/types/database.types'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowReactive, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconAlert from '~/icons/alert-circle.svg?component'
@@ -50,7 +50,7 @@ const capgo = useConsole()
 const organizationStore = useOrganizationStore()
 const localCommand = buildChinaConsoleCliApiHostArg()
 const row = ref<BuildRow | null>(null)
-const live = ref<BuildLiveState>(createBuildLiveState())
+const live = shallowReactive(createBuildLiveState())
 const now = ref(Date.now())
 const endedAt = ref<number | null>(null)
 // The last status read failed: the progress shown may be stale.
@@ -81,9 +81,9 @@ let streamSynced = false
 // The user saw this build while it was still running: only those builds feed the cancel-rate alert.
 let seenRunning = false
 
-const outcome = computed(() => resolveBuildOutcome(live.value.status, row.value?.status))
+const outcome = computed(() => resolveBuildOutcome(live.status, row.value?.status))
 const timeline = computed(() => buildTimeline({
-  live: live.value,
+  live,
   dbStatus: row.value?.status,
   machineStarted: !!row.value?.started_at,
   platform: props.platform,
@@ -95,8 +95,8 @@ const percent = computed(() => Math.round(timeline.value.progress * 100))
 const currentRow = computed(() => timeline.value.rows[timeline.value.current])
 const currentLabel = computed(() => currentRow.value ? rowLabel(currentRow.value.key) : '')
 const queued = computed(() => !outcome.value && (currentRow.value?.key === 'upload' || currentRow.value?.key === 'machine'))
-const errorText = computed(() => row.value?.last_error || live.value.statusMessage || t('build-live-failed-no-error'))
-const downloadUrl = computed(() => live.value.downloadUrl || savedDownloadUrl.value)
+const errorText = computed(() => row.value?.last_error || live.statusMessage || t('build-live-failed-no-error'))
+const downloadUrl = computed(() => live.downloadUrl || savedDownloadUrl.value)
 const qrCode = computed(() => downloadUrl.value ? buildPreviewQrCodeDataUrl(downloadUrl.value) : '')
 const terminalCommand = computed(() => buildRequestCliCommand(props.appId, props.platform, localCommand))
 const jobShort = computed(() => row.value?.builder_job_id ? `${row.value.builder_job_id.slice(0, 12)}…` : '')
@@ -220,6 +220,15 @@ function closeSocket() {
   ws?.close()
 }
 
+// Only invalidate the fields a view reads. Log lines advance lastId for replay
+// without changing the steps or status used by the timeline.
+function applyMessage(message: unknown) {
+  const current = toRaw(live)
+  const next = applyBuildStreamMessage(current, message)
+  if (next !== current)
+    Object.assign(live, next)
+}
+
 // A silent drop only surfaces on the next send. Foreground and network recovery
 // already fire in the browser, so probe then instead of waiting out the 25s gap.
 function probeLiveStream() {
@@ -328,7 +337,7 @@ async function connectStream(jobId: string, generation: number) {
       return
     // The builder only syncs on the first heartbeat. Resume from the last applied event.
     try {
-      ws.send(JSON.stringify({ type: 'heartbeat', lastId: live.value.lastId }))
+      ws.send(JSON.stringify({ type: 'heartbeat', lastId: live.lastId }))
     }
     catch {
       ws.close()
@@ -358,7 +367,7 @@ async function connectStream(jobId: string, generation: number) {
     }
     // Only a connection that delivers data resets the backoff, so open-then-close loops stay bounded.
     reconnects = 0
-    live.value = applyBuildStreamMessage(live.value, parsed)
+    applyMessage(parsed)
   })
   ws.addEventListener('close', () => {
     if (socket !== ws)
@@ -420,7 +429,7 @@ watch(() => row.value?.builder_job_id, (jobId) => {
   closeSocket()
   reconnects = 0
   streamJobId = jobId
-  live.value = createBuildLiveState()
+  Object.assign(live, createBuildLiveState())
   if (jobId)
     void connectStream(jobId, streamGeneration)
 })
@@ -431,13 +440,13 @@ watch(outcome, (value) => {
   emit('finished', value)
   endedAt.value ??= Date.now()
   if (seenRunning) {
-    const cancelled = [live.value.status, row.value?.status].some(s => /^cancel/i.test(s ?? ''))
+    const cancelled = [live.status, row.value?.status].some(s => /^cancel/i.test(s ?? ''))
     track('Build Live Ended', { result: cancelled ? 'cancelled' : value === 'success' ? 'succeeded' : 'failed' })
   }
   clearInterval(clockTimer)
   closeSocket()
   const jobId = row.value?.builder_job_id
-  if (value === 'success' && !live.value.downloadUrl && jobId && !props.demo)
+  if (value === 'success' && !live.downloadUrl && jobId && !props.demo)
     void loadSavedOutput(jobId)
   else
     outputsChecked.value = true
@@ -457,9 +466,7 @@ onMounted(async () => {
   if (import.meta.env.DEV && props.demo) {
     const { playBuildDemo } = await import('~/services/buildLiveDemo')
     const createdAt = new Date().toISOString()
-    stopDemo = playBuildDemo(props.demo, props.platform, (message) => {
-      live.value = applyBuildStreamMessage(live.value, message)
-    }, (demoRow) => {
+    stopDemo = playBuildDemo(props.demo, props.platform, applyMessage, (demoRow) => {
       row.value = { ...demoRow, created_at: createdAt, completed_at: null, last_error: null, builder_job_id: 'job_demo0000000000000000000000000' }
     })
     return
