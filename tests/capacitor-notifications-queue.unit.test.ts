@@ -79,6 +79,7 @@ beforeEach(async () => {
   respond = ok
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
+    removeItem: (key: string) => storage.delete(key),
     setItem: (key: string, value: string) => storage.set(key, value),
   })
   vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
@@ -902,5 +903,118 @@ describe('notification event replay', () => {
       expect(events).toMatchObject([{ recipientKey: 'recipient', eventProof: 'proof' }])
     else
       expect(events).toEqual([])
+  })
+
+  describe('badge ownership during registration refresh', () => {
+    const options = { ...config, externalId: 'external', identityProof: 'identity' }
+    const refreshed = { ...registration, eventProof: 'rotated' }
+
+    beforeEach(async () => {
+      await plugin.configure(config)
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      await plugin.register(options)
+      respond = id => id === 'register' ? Response.json(refreshed) : ok()
+    })
+
+    async function refresh(method: string) {
+      if (method === 'register')
+        await plugin.register(options)
+      else if (method === 'setTags')
+        await plugin.setTags(['new'])
+      else {
+        const count = calls.length
+        native.listeners.get('registration')!({ value: 'refreshed-token' })
+        await vi.waitFor(() => expect(calls.slice(count)).toEqual(['register', 'sync']))
+      }
+    }
+
+    describe.each(['register', 'setTags', 'token refresh'])('%s for the same recipient', (method) => {
+      it.each(['push', 'setBadge', 'clearBadge'])('acknowledges a pending %s once with the current proof', async (source) => {
+        const gate = Promise.withResolvers<void>()
+        native.setBadge.mockReturnValueOnce(gate.promise)
+        const badge = source === 'clearBadge' ? 0 : 4
+        const write = source === 'push'
+          ? native.listeners.get('notificationReceived')!({ badge, data: { capgoBadgeRevision: 20 } })
+          : source === 'setBadge' ? plugin.setBadge(badge) : plugin.clearBadge()
+        expect(native.setBadge).toHaveBeenCalledOnce()
+        await refresh(method)
+        native.getBadge.mockResolvedValue({ count: badge })
+        gate.resolve()
+        await write
+        // The pushed badge listener returns void.
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
+          { badge, recipientKey: 'recipient', deviceKey: 'device', eventProof: 'rotated' },
+        ])
+      })
+
+      it('keeps an explicit sync response and acknowledges it with the current proof', async () => {
+        const gate = Promise.withResolvers<Response>()
+        respond = () => gate.promise
+        const syncing = plugin.sync()
+        await vi.waitFor(() => expect(calls).toEqual(['register', 'sync', 'sync']))
+        respond = id => id === 'register' ? Response.json(refreshed) : ok()
+        await refresh(method)
+        gate.resolve(Response.json({ badge: 4, badgeRevision: 20 }))
+        expect(await syncing).toMatchObject({ appliedBadge: true, badge: 4, badgeRevision: 20 })
+        expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
+          { badge: 4, recipientKey: 'recipient', deviceKey: 'device', eventProof: 'rotated' },
+        ])
+      })
+    })
+
+    it('sends the refreshed proof when the native read delays an explicit sync', async () => {
+      const gate = Promise.withResolvers<{ count: number }>()
+      native.getBadge.mockReturnValueOnce(gate.promise)
+      const syncing = plugin.sync()
+      await refresh('setTags')
+      gate.resolve({ count: 0 })
+      await syncing
+      expect(calls.slice(-3)).toEqual(['register', 'sync', 'sync'])
+      expect(requests.at(-1)).toMatchObject({ eventProof: 'rotated' })
+    })
+
+    it('refreshes the proof while applying an explicit sync badge natively', async () => {
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      respond = () => Response.json({ badge: 4, badgeRevision: 20 })
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(native.setBadge).toHaveBeenCalledOnce())
+      respond = id => id === 'register' ? Response.json(refreshed) : ok()
+      await refresh('setTags')
+      gate.resolve()
+      expect(await syncing).toMatchObject({ appliedBadge: true })
+      expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
+        { badge: 4, eventProof: 'rotated' },
+      ])
+    })
+
+    it.each(['recipientKey', 'deviceKey'])('rejects a changed %s returned during manual badge reporting', async (key) => {
+      respond = id => id === 'register' ? Response.json({ ...refreshed, [key]: 'other' }) : ok()
+      await plugin.setBadge(4)
+      expect(requests.filter(request => request.event === 'badge_applied')).toEqual([])
+    })
+
+    it.each(['recipientKey', 'deviceKey', 'externalId', 'unregister'])('invalidates an old sync across %s changes and restoration', async (change) => {
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(calls).toEqual(['register', 'sync', 'sync']))
+      if (change === 'unregister') {
+        respond = ok
+        await plugin.unregister()
+        native.listeners.get('registration')!({ value: 'next' })
+      }
+      else {
+        respond = id => id === 'register' ? Response.json({ ...registration, [change]: 'other' }) : ok()
+        await plugin.register({ ...options, externalId: change === 'externalId' ? 'other' : options.externalId })
+      }
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      await plugin.register(options)
+      gate.resolve(Response.json({ badge: 99, badgeRevision: 990 }))
+      expect(await syncing).toEqual({ pendingEvents: 0 })
+      expect(native.setBadge).not.toHaveBeenCalled()
+    })
   })
 })

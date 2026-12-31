@@ -98,6 +98,7 @@ interface ListenerState {
 interface RuntimeState {
   config?: NotificationTarget
   registrationVersion: number
+  recipientVersion: number
   targets: Map<string, NotificationTarget>
   legacyOrigins: Map<string, string>
   unsavedQueues: Map<string, QueuedNotificationEvent[]>
@@ -131,6 +132,7 @@ interface RuntimeState {
 
 const state: RuntimeState = {
   registrationVersion: 0,
+  recipientVersion: 0,
   tags: [],
   attributes: {},
   consent: true,
@@ -194,12 +196,27 @@ function notificationTarget(appId: string, serverUrl: string): NotificationTarge
   return { appId, serverUrl, storageId }
 }
 
+// Every explicit registration change invalidates older registration writes.
+// Badge work only expires on a change of identity, including logout and return.
+function beginRegistrationChange(externalId?: string) {
+  if (externalId === undefined || state.externalId !== externalId)
+    state.recipientVersion++
+  state.externalId = externalId
+  return ++state.registrationVersion
+}
+
+function rememberRegistration(registration: StoredNotificationRegistration) {
+  const current = state.lastRegistration
+  if (current?.recipientKey !== registration.recipientKey || current.deviceKey !== registration.deviceKey || current.externalId !== registration.externalId)
+    state.recipientVersion++
+  state.lastRegistration = registration
+}
+
 function selectTarget(appId: string, serverUrl: string) {
   const target = notificationTarget(appId, serverUrl)
   if (state.config && state.config !== target) {
-    state.registrationVersion++
+    beginRegistrationChange()
     state.lastRegistration = undefined
-    state.externalId = undefined
     state.identityProof = undefined
     state.tags = []
     state.attributes = {}
@@ -313,7 +330,7 @@ function hydrateStoredRegistration(target = state.config): StoredNotificationReg
     return state.lastRegistration
   const storedRegistration = readStoredRegistration(target)
   if (storedRegistration) {
-    state.lastRegistration = storedRegistration
+    rememberRegistration(storedRegistration)
     state.externalId = state.externalId || storedRegistration.externalId
     if (storedRegistration.identityProof)
       state.identityProof = state.identityProof || storedRegistration.identityProof
@@ -679,8 +696,9 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token: C
     return registration
   if (typeof registration.badgeRevision === 'number')
     state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(registration.badgeRevision))
-  state.lastRegistration = { ...registration, appId, externalId: options.externalId, identityProof }
-  writeStoredRegistration(target, state.lastRegistration)
+  const stored = { ...registration, appId, externalId: options.externalId, identityProof }
+  rememberRegistration(stored)
+  writeStoredRegistration(target, stored)
   writeStoredBadgeState(target)
   await syncBadgeWithServer(true).catch(() => undefined)
   return registration
@@ -1011,15 +1029,15 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
 
 // A native badge write can outlive the account that requested it.
 function registrationGuard() {
-  const { config, lastRegistration, registrationVersion } = state
-  return () => state.config === config && state.lastRegistration === lastRegistration && state.registrationVersion === registrationVersion
+  const { config, recipientVersion } = state
+  return () => state.config === config && state.recipientVersion === recipientVersion
 }
 
 async function reportManualBadge() {
-  const version = state.registrationVersion
+  const isCurrent = registrationGuard()
   if (state.token && state.externalId)
     await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
-  if (state.registrationVersion === version)
+  if (isCurrent())
     await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
 }
 
@@ -1073,8 +1091,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
     replay.retryId = await flushEventQueue(target, replay)
   if (state.config !== target)
     return pending()
-  const registration = hydrateStoredRegistration(target)
-  if (!registration)
+  if (!hydrateStoredRegistration(target))
     return { pendingEvents: 0 }
 
   const isCurrent = registrationGuard()
@@ -1085,7 +1102,8 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
     replay.retryId = await flushEventQueue(target, { ...replay, probe: startup ? undefined : 'before' })
 
   const nativeInstallId = await getInstallId()
-  if (!isCurrent())
+  const registration = state.lastRegistration
+  if (!isCurrent() || !registration)
     return pending()
   const response = await postJson(serverUrl, '/notifications/sync', {
     appId,
@@ -1100,10 +1118,10 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
 
   if (!isCurrent())
     return pending()
-  return applySyncResponse(target, registration, response, { ...replay, probe: 'after' })
+  return applySyncResponse(target, response, { ...replay, probe: 'after' })
 }
 
-async function applySyncResponse(target: NotificationTarget, registration: StoredNotificationRegistration, response: Record<string, unknown>, replay: ReplayOptions): Promise<CapgoNotificationSyncResult> {
+async function applySyncResponse(target: NotificationTarget, response: Record<string, unknown>, replay: ReplayOptions): Promise<CapgoNotificationSyncResult> {
   const { appId, storageId } = target
   const badge = typeof response.badge === 'number' ? Math.max(0, Math.trunc(response.badge)) : undefined
   const badgeRevision = typeof response.badgeRevision === 'number' ? Math.max(0, Math.trunc(response.badgeRevision)) : undefined
@@ -1114,15 +1132,8 @@ async function applySyncResponse(target: NotificationTarget, registration: Store
     await applyBadge(badge ?? 0, badgeRevision ?? 0)
     if (!isCurrent())
       return { pendingEvents: readQueuedEvents(storageId).length }
-    dropped = await trackEvent('badge_applied', {
-      appId,
-      recipientKey: registration.recipientKey,
-      deviceKey: registration.deviceKey,
-      eventProof: registration.eventProof,
-      platform: registration.platform,
-      badge,
-      badgeRevision,
-    }, replay).catch(() => undefined)
+    // A refresh during sync can rotate the event proof for this same device.
+    dropped = await trackEvent('badge_applied', { appId, badge, badgeRevision }, replay).catch(() => undefined)
     appliedBadge = true
   }
   if (!dropped && state.config === target)
@@ -1305,8 +1316,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   async register(options) {
     const appId = options.appId || state.config?.appId || ''
     const target = selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL)
-    const version = ++state.registrationVersion
-    state.externalId = options.externalId
+    const version = beginRegistrationChange(options.externalId)
     state.identityProof = options.identityProof
     state.tags = options.tags ?? state.tags
     state.attributes = options.attributes ?? state.attributes
@@ -1326,8 +1336,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
     const pushToken = state.token?.value || registration?.token
     // Clear identity first so a late native token event cannot re-register the
     // previous user while the deactivation request is in flight.
-    state.registrationVersion++
-    state.externalId = undefined
+    beginRegistrationChange()
     state.identityProof = undefined
     state.lastRegistration = undefined
     state.token = undefined
@@ -1361,8 +1370,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   async setExternalId(externalId, identityProof) {
     if (externalId !== state.externalId && !identityProof)
       throw new Error('Capgo notification identityProof is required when externalId changes')
-    state.registrationVersion++
-    state.externalId = externalId
+    beginRegistrationChange(externalId)
     state.identityProof = identityProof ?? state.identityProof
     if (state.token)
       await registerToken({ externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
