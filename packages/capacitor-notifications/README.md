@@ -86,7 +86,9 @@ Mint `identityProof` from your backend with `POST /notifications/recipients/proo
 
 ## Event delivery and upgrades
 
-The plugin keeps up to 512 queued events and replays up to 50 per pass. Events tracked with an app ID before configuration wait for `configure()` or `register()` to select the server. On upgrade, select the original server first. Legacy storage has no server identifier, so the first selected origin for each app keeps those records.
+The plugin keeps up to 512 queued events and replays up to 50 per pass. Events tracked with an app ID before configuration wait for `configure()` or `register()` to select the server. On upgrade, select the original server first. Legacy storage has no server identifier, so the first selected origin for each app keeps those records. If the origin marker cannot be read, new events stay in memory until the same app and server are configured or registered again with readable storage.
+
+For early delivery events, pass the recipient and device keys from the notification along with its event proof. The plugin fills missing keys from a compatible cached registration on the selected server. Without any identity fields it cannot distinguish accounts from the proof alone.
 
 Delivery stops after **five failed attempts per event**, including transport failures. The previous limit was twelve. The plugin preserves the attempt count on upgrade and retires entries already at five or more without sending them again. HTTP 4xx responses retire the event immediately.
 

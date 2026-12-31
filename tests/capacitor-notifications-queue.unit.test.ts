@@ -6,6 +6,7 @@ const native = vi.hoisted(() => ({
   registrationListeners: new Set<(payload: unknown) => void>(),
   registerPush: vi.fn(async () => {}),
   requestPermissions: vi.fn(async () => ({ receive: 'denied' })),
+  getNativeInstallId: vi.fn(async () => ({ nativeInstallId: 'install' })),
   getBadge: vi.fn(async () => ({ count: 0 })),
   setBadge: vi.fn(async () => {}),
 }))
@@ -22,7 +23,7 @@ vi.mock('@capacitor/core', () => ({
     getBadge: native.getBadge,
     setBadge: native.setBadge,
     clearBadge: native.setBadge,
-    getNativeInstallId: async () => ({ nativeInstallId: 'install' }),
+    getNativeInstallId: native.getNativeInstallId,
     getAppInfo: async () => ({ version: '1' }),
     checkPermissions: async () => ({ receive: 'granted' }),
     requestPermissions: native.requestPermissions,
@@ -627,6 +628,253 @@ describe('notification event replay', () => {
     expect(pending()).toEqual([])
   })
 
+  describe('origin marker recovery', () => {
+    const marker = `capgo.notifications.origin.v1.${config.appId}`
+    const other = { ...config, serverUrl: 'https://other.example.test' }
+
+    function blockStorage() {
+      const reads = vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('unavailable') })
+      const writes = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('unavailable') })
+      return () => {
+        reads.mockRestore()
+        writes.mockRestore()
+      }
+    }
+
+    it.each([false, true])('merges with the legacy queue without bypassing the retry delay (marker present: %s)', async (saved) => {
+      seed(1)
+      if (saved)
+        storage.set(marker, config.serverUrl)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      const recover = blockStorage()
+      await plugin.configure(config)
+      respond = offline
+      await plugin.trackOpened(event('provisional'))
+      recover()
+      respond = ok
+      await plugin.configure(config)
+      expect(calls).toEqual(['provisional', '0', 'sync'])
+      expect(pending()).toMatchObject([{ eventId: 'provisional', attempts: 1, retryAfter: 130_000 }])
+      now.mockReturnValue(130_001)
+      await plugin.configure(config)
+      expect(calls).toEqual(['provisional', '0', 'sync', 'provisional', 'sync'])
+      expect(pending()).toEqual([])
+      await reloadPlugin()
+      await plugin.configure(config)
+      expect(calls.at(-1)).toBe('sync')
+      expect(calls.filter(id => id === 'provisional')).toHaveLength(2)
+    })
+
+    it('never sends a provisional queue on a different origin', async () => {
+      seed(1)
+      storage.set(marker, config.serverUrl)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      const recover = blockStorage()
+      await plugin.configure(other)
+      respond = offline
+      await plugin.trackOpened(event('other'))
+      recover()
+      now.mockReturnValue(130_001)
+      respond = ok
+      await plugin.configure(config)
+      expect(calls).toEqual(['other', '0', 'sync'])
+      await plugin.configure(other)
+      expect(calls).toEqual(['other', '0', 'sync', 'other'])
+    })
+
+    it.each(['success', 'failure'])('keeps one in-flight request across recovery and %s', async (outcome) => {
+      seed(1)
+      const recover = blockStorage()
+      await plugin.configure(config)
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const writing = plugin.trackOpened(event('held'))
+      await vi.waitFor(() => expect(calls).toEqual(['held']))
+      recover()
+      respond = ok
+      const configuring = plugin.configure(config)
+      const same = plugin.trackOpened(event('held'))
+      const another = plugin.trackReceived(event('another'))
+      if (outcome === 'failure')
+        gate.reject(new Error('offline'))
+      else
+        gate.resolve(ok())
+      await Promise.all([configuring, writing, same, another])
+      expect(calls.filter(id => id === 'held')).toHaveLength(1)
+      expect(calls.filter(id => id === 'another')).toHaveLength(1)
+      expect(calls.filter(id => id === '0')).toHaveLength(1)
+      expect(pending()).toMatchObject(outcome === 'failure' ? [{ eventId: 'held', attempts: 1 }] : [])
+    })
+
+    it('does not replace legacy events if the marker recovers before the queue', async () => {
+      seed(1)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      const recover = blockStorage()
+      await plugin.configure(config)
+      respond = offline
+      await plugin.trackOpened(event('provisional'))
+      recover()
+      const read = localStorage.getItem
+      const delay = vi.spyOn(localStorage, 'getItem').mockImplementation((key) => {
+        if (key === `capgo.notifications.events.v1.${config.appId}`)
+          throw new Error('unavailable')
+        return read(key)
+      })
+      await plugin.configure(config)
+      expect(pending()).toMatchObject([{ eventId: '0' }])
+      delay.mockRestore()
+      now.mockReturnValue(130_001)
+      respond = ok
+      await plugin.configure(config)
+      expect(calls.filter(id => id !== 'sync')).toEqual(['provisional', '0', 'provisional'])
+      expect(pending()).toEqual([])
+    })
+
+    it('finishes an enqueue that was waiting for the native install ID during recovery', async () => {
+      const recover = blockStorage()
+      await plugin.configure(config)
+      const gate = Promise.withResolvers<{ nativeInstallId: string }>()
+      native.getNativeInstallId.mockReturnValueOnce(gate.promise)
+      const writing = plugin.trackOpened({ ...event('deferred'), nativeInstallId: undefined })
+      recover()
+      await plugin.configure(config)
+      respond = offline
+      gate.resolve({ nativeInstallId: 'install' })
+      await writing
+      expect(pending()).toMatchObject([{ eventId: 'deferred', attempts: 1 }])
+    })
+
+    it('counts an in-flight failure against the recovered retry budget', async () => {
+      seed(1, config.appId, 4)
+      const recover = blockStorage()
+      await plugin.configure(config)
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const writing = plugin.trackOpened(event('0'))
+      await vi.waitFor(() => expect(calls).toEqual(['0']))
+      recover()
+      respond = offline
+      const configuring = plugin.configure(config)
+      gate.reject(new Error('offline'))
+      await Promise.all([configuring, writing])
+      expect(calls).toEqual(['0', 'sync'])
+      expect(pending()).toEqual([])
+    })
+
+    it('drains a full legacy queue and a provisional event without eviction', async () => {
+      seed(512)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      const recover = blockStorage()
+      await plugin.configure(config)
+      respond = offline
+      await plugin.trackOpened(event('extra'))
+      recover()
+      calls.length = 0
+      now.mockReturnValue(130_001)
+      respond = ok
+      await plugin.configure(config)
+      expect(pending().length).toBeLessThanOrEqual(512)
+      await reloadPlugin()
+      for (let i = 0; i < 4; i++)
+        await plugin.configure(config)
+      const ids = calls.filter(id => id !== 'sync')
+      expect(new Set(ids)).toEqual(new Set([...Array.from({ length: 512 }, (_, index) => String(index)), 'extra']))
+      expect(ids).toHaveLength(513)
+      expect(pending()).toEqual([])
+    })
+
+    it.each([2, 4])('counts the provisional failure alongside %i previous attempts for the same ID', async (attempts) => {
+      seed(1, config.appId, attempts)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      const recover = blockStorage()
+      await plugin.configure(config)
+      respond = offline
+      await plugin.trackOpened(event('0'))
+      recover()
+      await plugin.configure(config)
+      expect(calls).toEqual(['0', 'sync'])
+      if (attempts === 2)
+        expect(pending()).toMatchObject([{ attempts: 3, retryAfter: 130_000 }])
+      now.mockReturnValue(130_001)
+      await plugin.configure(config)
+      if (attempts === 4) {
+        expect(calls).toEqual(['0', 'sync', 'sync'])
+        expect(pending()).toEqual([])
+      }
+      else {
+        expect(calls).toEqual(['0', 'sync', '0', 'sync'])
+        expect(pending()).toMatchObject([{ attempts: 4 }])
+      }
+    })
+  })
+
+  describe('cached identity for early events', () => {
+    const other = { externalId: 'next', recipientKey: 'next-recipient', deviceKey: 'next-device', eventProof: 'next-registration-proof' }
+    const input = { appId: config.appId, campaignId: 'campaign', notificationId: 'early', eventProof: 'delivery-proof' }
+    const registrationKey = `capgo.notifications.registration.v1.${config.appId}`
+
+    beforeEach(async () => {
+      seed(0)
+      await plugin.addListener('registrationChanged', () => {})
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = id => id === 'register' ? Response.json(other) : ok()
+    })
+
+    async function replace() {
+      await plugin.register({ ...config, externalId: other.externalId, identityProof: 'identity' })
+    }
+
+    describe.each(['trackOpened', 'trackReceived'] as const)('%s', (method) => {
+      const name = method === 'trackOpened' ? 'opened' : 'received'
+      it.each(['none', 'deviceKey', 'recipientKey', 'externalId'] as const)('uses compatible cached keys with supplied %s', async (field) => {
+        await plugin[method]({ ...input, ...(field === 'none' ? {} : { [field]: registration[field] }) })
+        await replace()
+        expect(requests.filter(r => r.event)).toMatchObject([{
+          ...input, deviceKey: registration.deviceKey, recipientKey: registration.recipientKey, externalId: registration.externalId,
+          eventId: `notification:${name}:${config.appId}:campaign:early:device`,
+        }])
+      })
+
+      it.each(['deviceKey', 'recipientKey', 'externalId'] as const)('waits for registration on conflicting %s', async (field) => {
+        await plugin[method]({ ...input, [field]: other[field] })
+        await plugin.configure(config)
+        expect(requests.filter(r => r.event)).toEqual([])
+        await replace()
+        expect(requests.filter(r => r.event)).toMatchObject([{
+          ...input, deviceKey: other.deviceKey, recipientKey: other.recipientKey, externalId: other.externalId,
+          eventId: `notification:${name}:${config.appId}:campaign:early:next-device`,
+        }])
+      })
+    })
+
+    it('uses the cached account when its registration becomes readable during registration', async () => {
+      await plugin.trackOpened({ ...input, eventId: 'explicit' })
+      const read = localStorage.getItem
+      const blocked = vi.spyOn(localStorage, 'getItem').mockImplementation((key) => {
+        if (key === registrationKey)
+          throw new Error('unavailable')
+        return read(key)
+      })
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === 'register' ? gate.promise : ok()
+      const registering = replace()
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      blocked.mockRestore()
+      gate.resolve(Response.json(other))
+      await registering
+      expect(requests.filter(r => r.event)).toMatchObject([{
+        ...input, eventId: 'explicit', recipientKey: registration.recipientKey, deviceKey: registration.deviceKey,
+      }])
+    })
+
+    it('does not use a cached registration from another origin', async () => {
+      storage.set(`capgo.notifications.origin.v1.${config.appId}`, 'https://other.example.test')
+      await plugin.trackReceived(input)
+      await replace()
+      expect(requests.filter(r => r.event)).toMatchObject([{ ...input, recipientKey: other.recipientKey, deviceKey: other.deviceKey }])
+    })
+  })
+
   it('hydrates an early event only after registering its app on the selected server', async () => {
     await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
     native.listeners.get('registration')!({ value: 'token' })
@@ -886,7 +1134,7 @@ describe('notification event replay', () => {
     await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
     native.listeners.get('registration')!({ value: 'token' })
     seed(0)
-    await plugin.trackOpened({ ...event('early'), eventId: undefined, recipientKey: undefined, deviceKey: undefined })
+    await plugin.trackOpened({ ...event('early'), externalId: 'new', eventId: undefined, recipientKey: undefined, deviceKey: undefined })
     respond = id => id === 'register' ? Response.json({ ...registration, deviceKey: 'next', recipientKey: 'updated' }) : ok()
     await plugin.register({ ...config, externalId: 'new', identityProof: 'new-proof' })
     expect(calls).toEqual(['register', `notification:opened:${config.appId}:campaign:early:next`, 'sync'])
