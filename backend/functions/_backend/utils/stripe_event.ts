@@ -186,16 +186,13 @@ export function extractDataEvent(c: Context, event: Stripe.Event): StripeData {
   let previousPriceId: string | undefined
   let previousProductId: string | undefined
 
-  // Keep the log's JSON string format without serializing invoice lines or customer details.
-  cloudlog({
-    requestId: c.get('requestId'),
-    message: 'event',
-    event: JSON.stringify({
-      id: typeof event?.id === 'string' ? event.id.slice(0, 255) : undefined,
-      type: typeof event?.type === 'string' ? event.type.slice(0, 255) : undefined,
-      livemode: typeof event?.livemode === 'boolean' ? event.livemode : undefined,
-    }),
-  })
+  // Preserve the string and object log formats without including customer or invoice data.
+  const eventMetadata = {
+    id: typeof event?.id === 'string' ? event.id.slice(0, 255) : undefined,
+    type: typeof event?.type === 'string' ? event.type.slice(0, 255) : undefined,
+    livemode: typeof event?.livemode === 'boolean' ? event.livemode : undefined,
+  }
+  cloudlog({ requestId: c.get('requestId'), message: 'event', event: JSON.stringify(eventMetadata) })
   if (!event?.data?.object) {
     return { data, isUpgrade, previousPriceId, previousProductId }
   }
@@ -261,7 +258,7 @@ export function extractDataEvent(c: Context, event: Stripe.Event): StripeData {
     data.status = 'updated'
   }
   else {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Other event', event })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Other event', event: eventMetadata })
   }
   return { data, isUpgrade, previousPriceId, previousProductId }
 }
