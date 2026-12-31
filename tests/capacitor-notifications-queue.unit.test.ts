@@ -453,6 +453,46 @@ describe('notification event replay', () => {
     expect(pending()).toEqual([])
   })
 
+  it.each([false, true])('keeps zero during a pending native clear with token: %s', async (token) => {
+    seed(0)
+    native.getBadge.mockResolvedValue({ count: 9 })
+    await plugin.configure(config)
+    if (token) {
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      await plugin.register({ ...config, externalId: registration.externalId, identityProof: 'identity' })
+    }
+    requests.length = 0
+    const gate = Promise.withResolvers<void>()
+    native.setBadge.mockReturnValueOnce(gate.promise)
+    const clearing = plugin.clearBadge()
+    expect(native.setBadge).toHaveBeenCalledWith()
+    await plugin.sync()
+    native.getBadge.mockResolvedValue({ count: 0 })
+    gate.resolve()
+    await clearing
+    const stored = JSON.parse(storage.get(`capgo.notifications.badge.v1.${config.appId}`)!)
+    expect(stored.badge).toBe(0)
+    expect(requests[0]).toMatchObject({ badge: 0, badgeRevision: stored.badgeRevision })
+    expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
+      { badge: 0, badgeRevision: stored.badgeRevision, eventProof: registration.eventProof },
+    ])
+    native.getBadge.mockResolvedValue({ count: 7 })
+    await plugin.sync()
+    expect(requests.at(-1)?.badge).toBe(7)
+  })
+
+  it('resumes native reads after a failed clear without acknowledging it', async () => {
+    seed(0)
+    await plugin.configure(config)
+    native.setBadge.mockRejectedValueOnce(new Error('clear failed'))
+    await expect(plugin.clearBadge()).rejects.toThrow('clear failed')
+    native.getBadge.mockResolvedValue({ count: 7 })
+    await plugin.sync()
+    expect(requests.at(-1)?.badge).toBe(7)
+    expect(calls).toEqual(['sync', 'sync'])
+  })
+
   it('keeps a pending badge revision across registration on the same target', async () => {
     seed(0)
     storage.set(`capgo.notifications.badge.v1.${config.appId}`, JSON.stringify({ appId: config.appId, badge: 1, badgeRevision: 10 }))
@@ -1070,12 +1110,17 @@ describe('notification event replay', () => {
 
     describe.each([false, true])('concurrent registration with previous user cached: %s', (cached) => {
       it.each([
-        ['setBadge', 'manual'],
-        ['setBadge', 'retry'],
-        ['clearBadge', 'manual'],
-        ['clearBadge', 'retry'],
-      ])('acknowledges %s once when the %s request completes first', async (method, first) => {
+        ['setBadge', 'manual', 'success'],
+        ['setBadge', 'retry', 'success'],
+        ['clearBadge', 'manual', 'success'],
+        ['clearBadge', 'retry', 'success'],
+        ['setBadge', 'manual', 'failure'],
+        ['setBadge', 'retry', 'failure'],
+        ['clearBadge', 'manual', 'failure'],
+        ['clearBadge', 'retry', 'failure'],
+      ])('acknowledges %s once when %s settles first with manual %s', async (method, first, outcome) => {
         const { manual, writing, badge } = await startManualRegistration(cached, method)
+        const revision = requests.at(-1)?.badgeRevision
         const key = `capgo.notifications.registration.v1.${config.appId}`
         const previous = storage.get(key)
         const retry = Promise.withResolvers<Response>()
@@ -1087,17 +1132,90 @@ describe('notification event replay', () => {
           retry.resolve(Response.json(newer))
           await registering
         }
-        manual.resolve(Response.json(selected))
-        await writing
+        if (outcome === 'failure') {
+          const failure = new Error('manual registration failed')
+          manual.reject(failure)
+          await expect(writing).rejects.toBe(failure)
+        }
+        else {
+          manual.resolve(Response.json(selected))
+          await writing
+        }
         if (first === 'manual') {
           expect(storage.get(key)).toBe(previous)
-          expectAcknowledgement(badge)
+          if (outcome === 'failure')
+            expect(requests.some(r => r.event)).toBe(false)
+          else
+            expectAcknowledgement(badge)
           retry.resolve(Response.json(newer))
           await registering
         }
-        expectAcknowledgement(badge, first === 'retry' ? newer.eventProof : selected.eventProof)
+        const proof = first === 'manual' && outcome === 'success' ? selected.eventProof : newer.eventProof
+        await vi.waitFor(() => expectAcknowledgement(badge, proof))
+        expect(requests.find(r => r.event)?.badgeRevision).toBe(revision)
+        expect(calls.filter(id => id === 'register')).toHaveLength(3)
         expect(JSON.parse(storage.get(key)!)).toMatchObject({ externalId: selected.externalId, identityProof: 'newer', eventProof: newer.eventProof })
       })
+    })
+
+    it('reports the original write once while the successful registration is still syncing', async () => {
+      const { manual, writing, badge } = await startManualRegistration(false, 'setBadge')
+      const revision = requests.at(-1)?.badgeRevision
+      const retry = Promise.withResolvers<Response>()
+      const sync = Promise.withResolvers<Response>()
+      respond = id => id === 'register' ? retry.promise : id === 'sync' ? sync.promise : offline()
+      const registering = plugin.register(options)
+      await vi.waitFor(() => expect(calls.filter(id => id === 'register')).toHaveLength(3))
+      manual.reject(new Error('manual failure'))
+      await expect(writing).rejects.toThrow('manual failure')
+      retry.resolve(Response.json({ ...selected, badgeRevision: Number(revision) + 10 }))
+      await vi.waitFor(() => expectAcknowledgement(badge))
+      sync.resolve(ok())
+      await registering
+      expectAcknowledgement(badge)
+      expect(pending()).toMatchObject([{ attempts: 1, badge, badgeRevision: revision, eventProof: selected.eventProof }])
+    })
+
+    it('does not use a cached registration for the same account after a failed manual request', async () => {
+      await prepare(false)
+      respond = online
+      await plugin.register(options)
+      respond = offline
+      await expect(plugin.setBadge(4)).rejects.toThrow('Failed to fetch')
+      respond = online
+      await plugin.register(options)
+      expect(requests.filter(r => r.event)).toEqual([])
+    })
+
+    it.each(['none', 'failed', 'account', 'origin', 'logout'])('does not recover a failed manual request after %s overlap', async (change) => {
+      const { manual, writing } = await startManualRegistration(true, 'setBadge')
+      const retry = Promise.withResolvers<Response>()
+      respond = () => retry.promise
+      const registering = change === 'none' ? undefined : plugin.register(options)
+      if (registering)
+        await vi.waitFor(() => expect(calls.filter(id => id === 'register')).toHaveLength(3))
+      manual.reject(new Error('manual failure'))
+      await expect(writing).rejects.toThrow('manual failure')
+      respond = online
+      if (change === 'failed') {
+        retry.reject(new Error('retry failure'))
+        await expect(registering).rejects.toThrow('retry failure')
+      }
+      else if (registering) {
+        if (change === 'account')
+          await plugin.register({ ...options, externalId: 'other' })
+        else if (change === 'origin')
+          await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+        else {
+          await plugin.unregister()
+          native.listeners.get('registration')!({ value: 'next' })
+        }
+        await plugin.register(options)
+        retry.resolve(Response.json(selected))
+        await registering
+      }
+      await plugin.register(options)
+      expect(requests.filter(r => r.event)).toEqual([])
     })
 
     it('never fills an empty proof in the manual response from the previous account', async () => {
