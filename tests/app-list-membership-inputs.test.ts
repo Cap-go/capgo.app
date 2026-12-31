@@ -133,12 +133,220 @@ async function membershipPaths(definition: string, actor: string) {
     .sort()
 }
 
+async function plpgsqlTree(definition: string) {
+  return parsePlPgSQL(definition)
+}
+
+function returnQueries(tree: unknown) {
+  const queries: string[] = []
+  function readBody(value: unknown) {
+    if (!value || typeof value !== 'object')
+      return
+    const node = value as {
+      PLpgSQL_stmt_return_query?: { query?: { PLpgSQL_expr: { query: string } } }
+    }
+    if (node.PLpgSQL_stmt_return_query)
+      queries.push(node.PLpgSQL_stmt_return_query.query?.PLpgSQL_expr.query ?? '')
+    Object.values(value).forEach(readBody)
+  }
+  readBody(tree)
+  return queries
+}
+
+// Pin the installed control flow. A new guard before RETURN QUERY, such as
+// an account-disabled early return, changes these counts or conditions.
+function controlFlow(tree: unknown) {
+  const stmts: Record<string, number> = {}
+  const ifs: string[] = []
+  const raises: string[] = []
+  function walk(value: unknown) {
+    if (!value || typeof value !== 'object')
+      return
+    const node = value as {
+      PLpgSQL_stmt_if?: { cond?: { PLpgSQL_expr?: { query?: string } }, else_body?: unknown }
+      PLpgSQL_stmt_raise?: { message?: string }
+    }
+    if (node.PLpgSQL_stmt_if) {
+      if (node.PLpgSQL_stmt_if.else_body)
+        throw new Error('Review new membership ELSE branch')
+      ifs.push(node.PLpgSQL_stmt_if.cond?.PLpgSQL_expr?.query ?? '')
+    }
+    if (node.PLpgSQL_stmt_raise)
+      raises.push(node.PLpgSQL_stmt_raise.message ?? '')
+    for (const [key, child] of Object.entries(value)) {
+      if (key.startsWith('PLpgSQL_stmt_'))
+        stmts[key] = (stmts[key] ?? 0) + 1
+      walk(child)
+    }
+  }
+  walk(tree)
+  return { stmts, ifs, raises }
+}
+
+function fnName(node?: Node) {
+  if (node && 'FuncCall' in node)
+    return node.FuncCall.funcname?.map(part => 'String' in part ? part.String.sval : '').join('.') ?? ''
+  return ''
+}
+
+function rangeFn(node?: Node) {
+  if (!node || !('RangeFunction' in node))
+    return ''
+  const functions = node.RangeFunction.functions
+  const fn = functions?.length === 1 && functions[0]
+  if (fn && 'List' in fn)
+    return fnName(fn.List.items?.[0])
+  return ''
+}
+
+// v6 must stay a thin wrapper: v7 IDs inner-joined to get_user_org_ids(),
+// with no extra WHERE.
+async function wrapperIntersection(definition: string, actor: string) {
+  const queries = returnQueries(await plpgsqlTree(definition))
+  expect(queries, 'Revisit the wrapper check if the function changes shape').toHaveLength(1)
+  const stmt = (await parse(queries[0])).stmts?.[0].stmt
+  if (!stmt || !('SelectStmt' in stmt))
+    throw new Error('Expected a static wrapper SELECT')
+  const select = stmt.SelectStmt
+  if (select.whereClause || select.havingClause || select.limitCount || select.limitOffset || select.withClause)
+    throw new Error('Review new wrapper restriction')
+  const from = select.fromClause?.[0]
+  if (!from || !('JoinExpr' in from) || from.JoinExpr.jointype !== 'JOIN_INNER' || !from.JoinExpr.quals)
+    throw new Error('Expected the v6 inner join to get_user_org_ids()')
+  const left = rangeFn(from.JoinExpr.larg)
+  const right = rangeFn(from.JoinExpr.rarg)
+  if (left !== 'public.get_orgs_v7')
+    throw new Error(`Review wrapper source: ${left}`)
+  if (right !== 'public.get_user_org_ids')
+    throw new Error(`Review wrapper scope: ${right}`)
+  const quals = from.JoinExpr.quals
+  if (!('A_Expr' in quals) || quals.A_Expr.kind !== 'AEXPR_OP')
+    throw new Error('Review wrapper join predicate')
+  const sides = [quals.A_Expr.lexpr, quals.A_Expr.rexpr].map((side) => {
+    if (!side || !('ColumnRef' in side))
+      throw new Error('Review wrapper join columns')
+    return side.ColumnRef.fields?.map(part => 'String' in part ? part.String.sval : '').at(-1) ?? ''
+  }).sort()
+  expect(sides).toEqual(['gid', 'org_id'])
+  const call = from.JoinExpr.larg && 'RangeFunction' in from.JoinExpr.larg
+    ? from.JoinExpr.larg.RangeFunction.functions?.[0]
+    : undefined
+  const arg = call && 'List' in call ? call.List.items?.[0] : undefined
+  const argName = arg && 'FuncCall' in arg && arg.FuncCall.args?.[0] && 'ColumnRef' in arg.FuncCall.args[0]
+    ? arg.FuncCall.args[0].ColumnRef.fields?.map(part => 'String' in part ? part.String.sval : '').at(-1)
+    : ''
+  expect(argName).toBe(actor)
+}
+
+// The ID lookup still intersects actor membership with get_user_org_ids().
+async function keepsKeyScope(definition: string) {
+  const queries = returnQueries(await plpgsqlTree(definition))
+  expect(queries).toHaveLength(1)
+  const stmt = (await parse(queries[0])).stmts?.[0].stmt
+  if (!stmt || !('SelectStmt' in stmt))
+    throw new Error('Expected a static membership SELECT')
+  let found = false
+  function walk(node?: Node) {
+    if (!node || typeof node !== 'object')
+      return
+    if ('JoinExpr' in node && node.JoinExpr.jointype === 'JOIN_INNER' && rangeFn(node.JoinExpr.rarg) === 'public.get_user_org_ids')
+      found = true
+    Object.values(node).forEach(child => Array.isArray(child) ? child.forEach(walk) : walk(child as Node))
+  }
+  walk(stmt)
+  expect(found, 'GET /app org lookup must keep the get_user_org_ids() intersection').toBe(true)
+}
+
+async function callLookup(sql: string) {
+  try {
+    const rows = await executeSQL<{ gid: string }>(sql)
+    return { ids: rows.map(row => row.gid) }
+  }
+  catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+async function lookupOutcome() {
+  return {
+    fast: await callLookup('SELECT gid FROM public.get_app_list_org_ids() ORDER BY gid'),
+    legacy: await callLookup('SELECT gid FROM public.get_orgs_v6() ORDER BY gid'),
+  }
+}
+
+async function withRequest(setup: () => Promise<void>) {
+  await executeSQL('BEGIN')
+  try {
+    await setup()
+    return await lookupOutcome()
+  }
+  finally {
+    await executeSQL('ROLLBACK')
+  }
+}
+
 // Compare the installed actor filters. pgTAP checks the actual IDs, including
 // projections, duplicate elimination, revocations and key scope.
 it('keeps GET /app and get_orgs_v7 membership filters aligned on every path', async () => {
-  const [row] = await executeSQL<{ fast: string, legacy: string }>(`
+  const [row] = await executeSQL<{ fast: string, legacy: string, wrapper: string }>(`
     SELECT pg_catalog.pg_get_functiondef('public.get_app_list_org_ids()'::regprocedure) AS fast,
-           pg_catalog.pg_get_functiondef('public.get_orgs_v7(uuid)'::regprocedure) AS legacy
+           pg_catalog.pg_get_functiondef('public.get_orgs_v7(uuid)'::regprocedure) AS legacy,
+           pg_catalog.pg_get_functiondef('public.get_orgs_v6()'::regprocedure) AS wrapper
   `)
   expect(await membershipPaths(row.fast, 'v_user_id')).toEqual(await membershipPaths(row.legacy, 'userid'))
+
+  const fastFlow = controlFlow(await plpgsqlTree(row.fast))
+  const v7Flow = controlFlow(await plpgsqlTree(row.legacy))
+  const v6Flow = controlFlow(await plpgsqlTree(row.wrapper))
+  expect(v7Flow).toEqual({
+    stmts: { PLpgSQL_stmt_block: 1, PLpgSQL_stmt_return_query: 1, PLpgSQL_stmt_return: 1 },
+    ifs: [],
+    raises: [],
+  })
+  expect(fastFlow.ifs).toEqual(['v_user_id IS NULL', 'public.get_apikey_header() IS NOT NULL'])
+  expect(fastFlow.raises).toEqual([
+    'Invalid API key provided',
+    'No authentication provided - API key or valid session required',
+  ])
+  expect(fastFlow.stmts).toEqual({
+    PLpgSQL_stmt_block: 1,
+    PLpgSQL_stmt_if: 2,
+    PLpgSQL_stmt_raise: 2,
+    PLpgSQL_stmt_return_query: 1,
+    PLpgSQL_stmt_return: 1,
+  })
+  expect(v6Flow.ifs).toEqual(['v_apikey IS NOT NULL AND v_user_id IS NULL', 'v_user_id IS NULL'])
+  expect(v6Flow.raises).toEqual(fastFlow.raises)
+  expect(v6Flow.stmts.PLpgSQL_stmt_if).toBe(2)
+  expect(v6Flow.stmts.PLpgSQL_stmt_return_query).toBe(1)
+
+  await wrapperIntersection(row.wrapper, 'v_user_id')
+  await keepsKeyScope(row.fast)
+})
+
+// Live catalog parity: every seeded user and plaintext key, including expired
+// keys. This does not depend on the dedicated app-list fixtures.
+it('matches get_orgs_v6 organization IDs for every seeded actor and key', async () => {
+  const users = await executeSQL<{ id: string }>('SELECT id FROM public.users ORDER BY id')
+  const keys = await executeSQL<{ key: string }>('SELECT key FROM public.apikeys WHERE key IS NOT NULL ORDER BY id')
+  expect(users.length).toBeGreaterThan(0)
+  expect(keys.length).toBeGreaterThan(0)
+
+  for (const user of users) {
+    const outcome = await withRequest(async () => {
+      await executeSQL('SET LOCAL ROLE authenticated')
+      await executeSQL('SELECT set_config($1, $2, true)', ['request.jwt.claim.sub', user.id])
+      await executeSQL('SELECT set_config($1, $2, true)', ['request.headers', '{}'])
+    })
+    expect(outcome.fast, `JWT ${user.id}`).toEqual(outcome.legacy)
+  }
+
+  for (const key of keys) {
+    const outcome = await withRequest(async () => {
+      await executeSQL('SET LOCAL ROLE anon')
+      await executeSQL('SELECT set_config($1, $2, true)', ['request.jwt.claim.sub', ''])
+      await executeSQL('SELECT set_config($1, $2, true)', ['request.headers', JSON.stringify({ capgkey: key.key })])
+    })
+    expect(outcome.fast, `key ${key.key}`).toEqual(outcome.legacy)
+  }
 })
