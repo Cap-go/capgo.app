@@ -1,16 +1,21 @@
 import type { InvoiceDocument } from '../backend/functions/shared/invoice-document'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoiceAssetFilesFor, invoicePdfDefinition } from '../backend/functions/shared/invoice-pdf'
 import { renderInvoiceAttachment } from '../cloudflare_workers/api/email_templates/invoice_pdf'
+import wranglerConfig from '../cloudflare_workers/api/wrangler.config'
+import { readWorkerConfigs } from '../scripts/lib/cloudflare-config'
 import { downloadInvoicePdf } from '../src/services/invoicePdf'
 
 const saved = vi.hoisted(() => ({ blob: undefined as Blob | undefined }))
 vi.mock('../src/utils/downloadBlob', () => ({ downloadBlob: (blob: Blob) => { saved.blob = blob } }))
 
+const CONSOLE = 'https://console.example.com'
+const API = 'https://api.example.com'
 const CJK_FONT = '/invoice/NotoSansCJKsc-Regular-subset.otf'
+const API_ASSETS = 'cloudflare_workers/api/assets'
 const latin: InvoiceDocument = {
   number: 'EXAMPLE1-00042',
   issued: 'November 1, 2026',
@@ -26,6 +31,15 @@ const latin: InvoiceDocument = {
   notes: ['Thank you'],
 }
 const requested: string[] = []
+// Like Cloudflare: the console and the API worker each serve only their own files.
+async function serve(origin: string, directory: string, url: URL) {
+  requested.push(`${origin}${url.pathname}`)
+  if (url.pathname === CJK_FONT && cjkFontResponse)
+    return await cjkFontResponse()
+  const file = `${directory}${url.pathname}`
+  return existsSync(file) ? new Response(readFileSync(file)) : new Response('', { status: 404 })
+}
+const workerAssets = { fetch: async (url: URL) => await serve('ASSETS', API_ASSETS, url) }
 let cjkFontResponse: (() => Promise<Response>) | undefined
 
 const renderers = {
@@ -34,7 +48,7 @@ const renderers = {
     return new Uint8Array(await saved.blob!.arrayBuffer())
   },
   'email attachment': async (invoice: InvoiceDocument) =>
-    new Uint8Array(Buffer.from(await renderInvoiceAttachment(invoice, 'https://console.example.com/settings/organization/billing?oid=org_example', 'https://console.example.com'), 'base64')),
+    new Uint8Array(Buffer.from(await renderInvoiceAttachment(invoice, `${CONSOLE}/settings/organization/billing?oid=org_example`, CONSOLE, { workerAssets }), 'base64')),
 }
 
 // Every glyph drawn on every page: its text, its glyph ID in the embedded font and that font's name.
@@ -69,20 +83,17 @@ beforeEach(() => {
   requested.length = 0
   cjkFontResponse = undefined
   vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 10, 1) })
-  vi.stubGlobal('window', { location: { origin: 'https://console.example.com' } })
-  vi.stubGlobal('fetch', vi.fn(async (url: URL) => {
-    requested.push(url.pathname)
-    if (url.pathname === CJK_FONT && cjkFontResponse)
-      return await cjkFontResponse()
-    return new Response(readFileSync(`public${url.pathname}`))
-  }))
+  vi.stubEnv('VITE_API_HOST', API)
+  vi.stubGlobal('window', { location: { origin: CONSOLE, hostname: 'console.example.com' } })
+  vi.stubGlobal('fetch', vi.fn(async (url: URL) => await serve(url.origin, url.origin === API ? API_ASSETS : 'public', url)))
 })
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
-describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) => {
+describe.each(Object.entries(renderers))('invoice fonts in the %s', (name, render) => {
   it('draws Chinese, Japanese and Korean customer text with real glyphs', async () => {
     const values = {
       customer: ['示例科技有限公司 (Example Tech)', '範例科技股份有限公司', '株式会社サンプル', '예시 주식회사', '100000 北京市朝阳区示例路1号'],
@@ -107,7 +118,7 @@ describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) 
     expect(new Set(glyphs.filter(glyph => /[\u3000-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/.test(glyph.text)).map(glyph => glyph.font.replace(/^[A-Z]+\+/, '')))).toEqual(new Set(['NotoSansCJKsc-Regular']))
     // Latin text beside CJK text keeps Inter.
     expect(glyphs.filter(glyph => /[a-z]/i.test(glyph.text)).every(glyph => glyph.font.includes('Inter-'))).toBe(true)
-    expect(requested.filter(path => path === CJK_FONT)).toHaveLength(1)
+    expect(requested.filter(url => url.endsWith(CJK_FONT))).toEqual([`${name === 'console download' ? API : 'ASSETS'}${CJK_FONT}`])
   })
 
   it('draws decomposed, rare and variation-selector characters without boxes', async () => {
@@ -144,8 +155,8 @@ describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) 
   it('keeps Latin, Greek and Cyrillic invoices byte-for-byte unchanged and does not load the CJK font', async () => {
     const pdf = await render(latin)
     expect(createHash('sha256').update(pdf).digest('hex')).toBe('f3a4f7a09453646a7cabd434444a1cf209374a33cb26dcd379368bc1a68f19cc')
-    expect(requested).not.toContain(CJK_FONT)
     expect(requested).toHaveLength(4)
+    expect(requested.every(url => url.startsWith(`${CONSOLE}/invoice/`) && !url.endsWith(CJK_FONT))).toBe(true)
   })
 })
 
@@ -158,7 +169,7 @@ describe('missing CJK font reports', () => {
     expect(await downloadInvoicePdf(cjk, 'org_example')).toBe(true)
   })
   it('tells the email sender, which can refuse to send the invoice', async () => {
-    const attachment = (invoice: InvoiceDocument, onMissing: () => void) => renderInvoiceAttachment(invoice, 'https://console.example.com', 'https://console.example.com', onMissing)
+    const attachment = (invoice: InvoiceDocument, onMissing: () => void) => renderInvoiceAttachment(invoice, CONSOLE, CONSOLE, { workerAssets, onMissing })
     const onMissing = vi.fn()
     const cjk = { ...latin, customer: ['示例'] }
     await attachment(latin, onMissing)
@@ -171,9 +182,34 @@ describe('missing CJK font reports', () => {
   })
 })
 
+describe('where the CJK font is deployed', () => {
+  // public/ is copied into dist, which is also the mobile app and its live update bundle.
+  it('is not part of the console build or the mobile apps', () => {
+    expect(readdirSync('public', { recursive: true }).filter(file => /CJK|\.otf$/i.test(String(file)))).toEqual([])
+  })
+  it('ships with each API worker version on Cloudflare, readable from the console origin', async () => {
+    const configs = await readWorkerConfigs('api')
+    const assetsDirectory = (mode: string) => (wranglerConfig as (ctx: { mode: string }) => { assetsDirectory?: string })({ mode }).assetsDirectory
+    for (const mode of ['prod', 'preprod']) {
+      expect(configs[mode].assets).toEqual({ binding: 'ASSETS', not_found_handling: 'none' })
+      expect(assetsDirectory(mode)).toBe('./assets')
+    }
+    for (const mode of ['local', 'selfhost', 'local_gotrue']) {
+      expect(configs[mode].assets).toBeUndefined()
+      expect(assetsDirectory(mode)).toBeUndefined()
+    }
+    expect(existsSync(`${API_ASSETS}${CJK_FONT}`)).toBe(true)
+    expect(readFileSync(`${API_ASSETS}/_headers`, 'utf8')).toBe('/invoice/*\n  Access-Control-Allow-Origin: *\n')
+  })
+  it('comes from the console origin when the worker has no static files (self-host)', async () => {
+    await renderInvoiceAttachment({ ...latin, customer: ['示例'] }, CONSOLE, CONSOLE)
+    expect(requested).toContain(`${CONSOLE}${CJK_FONT}`)
+  })
+})
+
 // Code points of a font, from the 32-bit (format 12) subtable of its cmap.
-function fontCharacters(file: string) {
-  const data = readFileSync(`public/invoice/${file}`)
+function fontCharacters(path: string) {
+  const data = readFileSync(path)
   const tables = Array.from({ length: data.readUInt16BE(4) }, (_, i) => 12 + i * 16)
   const cmap = data.readUInt32BE(tables.find(at => data.toString('latin1', at, at + 4) === 'cmap')! + 8)
   const subtables = Array.from({ length: data.readUInt16BE(cmap + 2) }, (_, i) => cmap + data.readUInt32BE(cmap + 8 + i * 8))
@@ -188,8 +224,8 @@ function fontCharacters(file: string) {
 }
 
 describe('CJK font coverage', () => {
-  const cjk = fontCharacters('NotoSansCJKsc-Regular-subset.otf')
-  const inter = ['Regular', 'Medium', 'SemiBold'].map(weight => fontCharacters(`Inter-${weight}.ttf`))
+  const cjk = fontCharacters(`${API_ASSETS}${CJK_FONT}`)
+  const inter = ['Regular', 'Medium', 'SemiBold'].map(weight => fontCharacters(`public/invoice/Inter-${weight}.ttf`))
   // Whether the renderer sends this character to the CJK font.
   const isCjkText = (code: number) => invoiceAssetFilesFor({ ...latin, customer: [String.fromCodePoint(code)] }).length > 4
 

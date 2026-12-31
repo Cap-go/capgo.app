@@ -59,6 +59,8 @@ function posthogQueue(environment: string) {
 /** What every API Worker running on Cloudflare has, whatever its environment. */
 function cloud(environment: 'prod' | 'preprod') {
   return {
+    // Files of ./assets (wrangler.config.ts), served before the Worker runs. Every other path reaches the Worker.
+    assets: { notFoundHandling: 'none' as const },
     triggers: [
       everyMinute,
       consume(`capgo-native-notifications-${environment}`),
@@ -71,6 +73,7 @@ function cloud(environment: 'prod' | 'preprod') {
       ...posthogQueue(environment),
       ...storeAppsDatabase,
       ENV_NAME: bindings.text(`capgo_api-${environment}`),
+      ASSETS: bindings.assets(),
       AI: bindings.ai({}),
       AUTH_EMAIL: bindings.sendEmail({ allowedSenderAddresses: ['noreply@capgo.app'] }),
       NOTIFICATION_QUEUE: bindings.queue({ name: `capgo-native-notifications-${environment}` }),
@@ -88,6 +91,7 @@ export const modes = {
     name: 'capgo_api-prod',
     observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
     domains: ['api.capgo.app'],
+    assets: prod.assets,
     triggers: [...route('capgo.app', 'api.capgo.com.cn/*'), ...prod.triggers],
     env: {
       ...prod.env,
@@ -109,6 +113,7 @@ export const modes = {
     name: 'capgo_api-preprod',
     observability: { enabled: true, headSamplingRate: 0.1, issues: { enabled: true } },
     domains: ['api.preprod.capgo.app'],
+    assets: preprod.assets,
     triggers: preprod.triggers,
     env: {
       ...preprod.env,

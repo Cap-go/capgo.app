@@ -1,4 +1,4 @@
-"""Builds public/invoice/NotoSansCJKsc-Regular-subset.otf.
+"""Builds cloudflare_workers/api/assets/invoice/NotoSansCJKsc-Regular-subset.otf.
 
 Usage: uv run --with fonttools==4.60.1 python scripts/build-invoice-cjk-font.py <NotoSansCJKsc-Regular.otf>
 
@@ -10,7 +10,7 @@ import sys
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
-OUTPUT = 'public/invoice/NotoSansCJKsc-Regular-subset.otf'
+OUTPUT = 'cloudflare_workers/api/assets/invoice/NotoSansCJKsc-Regular-subset.otf'
 # CJK_TEXT in backend/functions/shared/invoice-pdf.ts must match every character kept here.
 # tests/invoice-pdf-cjk.unit.test.ts checks it.
 RANGES = [

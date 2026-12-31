@@ -105,6 +105,8 @@ export type Bindings = {
   ENV_NAME?: string
   NOTIFICATION_QUEUE?: Queue
   AUTH_EMAIL?: SendEmail
+  // Static files of the API worker (cloudflare_workers/api/assets); bound on Capgo Cloud only.
+  ASSETS?: Fetcher
   CONSOLE_EVENTS?: DurableObjectNamespace
   // Self-hosted GoTrue (cloudflare_workers/gotrue); bound only in the local_gotrue API env.
   GOTRUE?: Fetcher

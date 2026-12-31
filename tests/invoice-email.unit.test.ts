@@ -141,12 +141,19 @@ describe('invoice delivery retries', () => {
     await Promise.resolve()
     expect(mocks.send).not.toHaveBeenCalled()
   })
+  it('renders with the static files deployed with this worker', async () => {
+    returnDelivery()
+    const ASSETS = { fetch: vi.fn() }
+    await sendInvoiceEmail({ ...c, env: { ...c.env, ASSETS } } as unknown as Context, delivery.id)
+    expect(mocks.pdf.mock.lastCall?.[2]).toBe('https://console.example.com')
+    expect(mocks.pdf.mock.lastCall?.[3]).toMatchObject({ workerAssets: ASSETS })
+  })
   describe('when the CJK font did not load', () => {
     const queued = (headers: Record<string, string>) => ({ ...c, req: { header: (name: string) => headers[name] } }) as unknown as Context
     beforeEach(() => {
       returnDelivery()
-      mocks.pdf.mockImplementation(async (_document, _billingUrl, _origin, onMissingCjkFont: () => void) => {
-        onMissingCjkFont()
+      mocks.pdf.mockImplementation(async (_document, _billingUrl, _origin, { onMissing }: { onMissing: () => void }) => {
+        onMissing()
         return 'JVBERi0='
       })
     })

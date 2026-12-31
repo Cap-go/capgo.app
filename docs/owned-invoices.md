@@ -43,7 +43,7 @@ The renderer embeds Inter 4.1 (SIL Open Font License; see
 `public/invoice/INTER-LICENSE.txt`) and supports its Latin, Greek and Cyrillic
 glyphs. Chinese, Japanese and Korean text and common CJK symbols that Inter lacks
 use a Noto Sans CJK SC subset (SIL Open Font License; see
-`public/invoice/NOTO-SANS-CJK-LICENSE.txt`), chosen per run of characters, so Latin
+`cloudflare_workers/api/assets/invoice/NOTO-SANS-CJK-LICENSE.txt`), chosen per run of characters, so Latin
 text on the same line keeps Inter. CJK text has one weight and uses the Simplified
 Chinese shape of characters whose form differs by region. Rare ideographs that Noto
 Sans CJK does not include, mostly from U+20000 up, still print as boxes. Other
@@ -51,19 +51,28 @@ scripts (for example Arabic, Hebrew or Thai) are not bundled. PDF regressions co
 accented and CJK names, long descriptions and automatic multi-page layout.
 
 The console and the email sender fetch that 8.5 MB file only when the invoice
-contains CJK text, and the PDF embeds only the glyphs it uses. It is a static console
-asset, never part of the API Worker bundle. It is part of the web build, so it also
-ships in the mobile app builds and the live update bundle, although the mobile apps
-do not open the billing page.
+contains CJK text, and the PDF embeds only the glyphs it uses. On Capgo Cloud it is a
+static asset of the API Worker (`cloudflare_workers/api/assets`), not part of the
+Worker script. It is not in the web build, so the mobile apps and the live update
+bundle do not carry it. The email sender reads it through the Worker's `ASSETS`
+binding and the console from `<API host>/invoice/`, which allows any origin. The Inter
+files and the logo stay in the console build (`public/invoice`).
+
+Cloudflare publishes a Worker version and its assets together, so the email sender
+always has the font its version needs, whichever of the API Worker and the console is
+deployed first. If the console with this feature goes live before the API Worker, a
+CJK download in between shows boxes and the warning below.
+
+A self-hosted install has no `ASSETS` binding: the capgo-proxy image contains the font
+and serves it at `/invoice/` for the email sender and `/api/invoice/` for the console.
+The local API Worker does not serve it, so local CJK invoices show boxes.
 
 When the font cannot be loaded, the console allows it 3 minutes, then saves the PDF
 with boxes instead of CJK text and warns the user to download again. The email sender
 allows 8 seconds, then fails so that the queue retries. On the last of the five queue
 reads it sends the PDF with boxes and logs `invoice email rendered without the CJK
-font` with the delivery ID. The release workflow does not make the API Worker wait for
-the console, so CJK invoice emails can be delayed until the console with this font is
-live, and have boxes if that takes longer than the retries. A sent email is not sent
-again: the customer can download the invoice from the billing page.
+font` with the delivery ID. A sent email is not sent again: the customer can download
+the invoice from the billing page.
 
 ## Billing details and country boundaries
 
@@ -105,8 +114,8 @@ invoice and the organization's saved billing profile. To reissue one:
    - **Same country:** ask a member who can read the organization's invoices and
      billing to download the invoice again from the billing page. No Stripe change
      or metadata is needed. This is also how to replace a PDF that showed square
-     boxes instead of Chinese, Japanese or Korean text: download it again once the
-     release with the CJK font is deployed.
+     boxes instead of Chinese, Japanese or Korean text: download it again once both
+     the API Worker and the console with the CJK font are deployed.
    - **Different country:** do not reissue yet. A new download prints the saved name
      with the issued address, so it mixes the two identities. Tax IDs do not depend on
      the saved address country: they follow the tax type and country rules above, so
@@ -199,7 +208,7 @@ a provider timeout is an uncertain outcome and may duplicate on retry. Delivery 
 queue and its maximum five attempts, without a new cron or queue.
 
 Deploy the migration before the API Worker and console. The Worker uses the
-existing Cloudflare `AUTH_EMAIL` binding and fetches bundled invoice fonts from
+existing Cloudflare `AUTH_EMAIL` binding and fetches the Inter fonts and logo from
 `WEBAPP_URL`; deploy those console assets before enabling the new sender. After
 verifying a paid invoice delivery in each Stripe entity, disable Stripe's
 successful-payment/invoice emails to avoid duplicate customer messages. This PR

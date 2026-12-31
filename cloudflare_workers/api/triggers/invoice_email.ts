@@ -57,7 +57,10 @@ async function prepareEmail(c: Context, delivery: Delivery) {
     throw new Error('Invoice is not paid')
   const billingUrl = new URL('/settings/organization/billing', getEnv(c, 'WEBAPP_URL'))
   billingUrl.searchParams.set('oid', delivery.org_id)
-  const content = await renderInvoiceAttachment(document, billingUrl.toString(), billingUrl.origin, () => handleMissingCjkFont(c, delivery))
+  const content = await renderInvoiceAttachment(document, billingUrl.toString(), billingUrl.origin, {
+    workerAssets: c.env.ASSETS,
+    onMissing: () => handleMissingCjkFont(c, delivery),
+  })
   return { document, billingUrl, content }
 }
 
