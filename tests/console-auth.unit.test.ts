@@ -1,6 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createConsoleAuthClient, SESSION_STORAGE_KEY } from '../src/services/consoleAuth'
+import { createConsoleAuthClient, decodeJwtPayload, SESSION_STORAGE_KEY } from '../src/services/consoleAuth'
 import { fakeJwt, memoryStorage } from './console-auth-fixtures'
+
+describe('decodeJwtPayload', () => {
+  function token(bytes: Buffer) {
+    return `header.${bytes.toString('base64url')}.signature`
+  }
+
+  it('decodes multilingual claims with unpadded base64url', () => {
+    const claims = { name: '测试✨🌍 عربي 日本語 👋🏿' }
+    expect(decodeJwtPayload(token(Buffer.from(JSON.stringify(claims))))).toEqual(claims)
+  })
+
+  it('rejects invalid UTF-8 without affecting the next decode', () => {
+    const malformed = Buffer.concat([Buffer.from('{"name":"'), Buffer.from([0xC0, 0xAF]), Buffer.from('"}')])
+    expect(decodeJwtPayload(token(malformed))).toBeNull()
+    expect(decodeJwtPayload(token(Buffer.from('{"exp":42}')))).toEqual({ exp: 42 })
+  })
+
+  it('rejects a leading UTF-8 BOM, invalid JSON and invalid base64', () => {
+    expect(decodeJwtPayload(token(Buffer.from('\uFEFF{}')))).toBeNull()
+    expect(decodeJwtPayload(token(Buffer.from('{')))).toBeNull()
+    expect(decodeJwtPayload('header.!.signature')).toBeNull()
+    expect(decodeJwtPayload('header..signature')).toBeNull()
+  })
+})
 
 const fetchMock = vi.fn()
 const BASE = 'https://api.example.com'
