@@ -718,6 +718,27 @@ describe('notification event replay', () => {
       expect(requests.at(-1)).toMatchObject({ eventProof: newResult.eventProof, badgeRevision: 20 })
     })
 
+    it.each(['deviceKey', 'recipientKey'])('keeps a token waiter when the bridge rotates the same account’s %s', async (key) => {
+      seed(0)
+      await plugin.configure(config)
+      const rotated = { ...registration, [key]: 'rotated', eventProof: 'rotated-proof' }
+      respond = id => id === 'register' ? Response.json(rotated) : ok()
+      const first = plugin.register(options)
+      await vi.waitFor(() => expect(native.registerPush).toHaveBeenCalledOnce())
+      const permission = Promise.withResolvers<{ receive: string }>()
+      native.requestPermissions.mockReturnValueOnce(permission.promise)
+      const second = plugin.register(options)
+      await vi.waitFor(() => expect(native.requestPermissions).toHaveBeenCalledTimes(2))
+      await deliverToken(1)
+      await expect(first).resolves.toMatchObject({ [key]: 'rotated' })
+      await vi.waitFor(() => expect(requests.at(-1)).toMatchObject({ [key]: 'rotated', eventProof: rotated.eventProof }))
+      permission.resolve({ receive: 'granted' })
+      await deliverToken(2)
+      await expect(second).resolves.toMatchObject({ [key]: 'rotated' })
+      await plugin.sync()
+      expect(requests.at(-1)).toMatchObject({ [key]: 'rotated', eventProof: rotated.eventProof })
+    })
+
     describe.each([false, true])('restore original selection: %s', (restore) => {
       it.each(['account', 'app', 'origin', 'logout'])('rejects the original waiter after %s', async (change) => {
         const waiting = plugin.register({ ...options, identityProof: 'previous' })
@@ -1224,6 +1245,113 @@ describe('notification event replay', () => {
       native.listeners.get('registration')!({ value: 'token' })
     }
 
+    describe.each([false, true])('overlapping registrations with previous user cached: %s', (cached) => {
+      it.each([
+        ['older', 'offline'],
+        ['newer', 'offline'],
+        ['older', '503'],
+        ['newer', '503'],
+        ['older', 'success'],
+        ['newer', 'success'],
+      ])('uses the latest success when %s finishes first and the newer result is %s', async (first, outcome) => {
+        await prepare(cached)
+        requests.length = 0
+        calls.length = 0
+        const older = Promise.withResolvers<Response>()
+        const newer = Promise.withResolvers<Response>()
+        respond = id => id === 'register' ? older.promise : ok()
+        const oldCall = plugin.register(options)
+        await vi.waitFor(() => expect(calls).toEqual(['register']))
+        respond = id => id === 'register' ? newer.promise : ok()
+        const newCall = plugin.register({ ...options, identityProof: 'newer' })
+        await vi.waitFor(() => expect(calls).toEqual(['register', 'register']))
+        const prior = { ...selected, badgeRevision: 990 }
+        const next = { ...selected, eventProof: 'newer-proof', badgeRevision: 20 }
+        const key = `capgo.notifications.registration.v1.${config.appId}`
+        if (first === 'older') {
+          older.resolve(Response.json(prior))
+          await oldCall
+          expect(JSON.parse(storage.get(key) ?? 'null')).toMatchObject({ ...prior, identityProof: options.identityProof })
+        }
+        if (outcome === 'success') {
+          newer.resolve(Response.json(next))
+          await newCall
+        }
+        else {
+          if (outcome === 'offline')
+            newer.reject(new TypeError('offline'))
+          else
+            newer.resolve(new Response('503', { status: 503 }))
+          await expect(newCall).rejects.toThrow(outcome)
+        }
+        if (first === 'newer') {
+          older.resolve(Response.json(prior))
+          await oldCall
+        }
+        const winner = outcome === 'success' ? next : prior
+        const identityProof = outcome === 'success' ? 'newer' : options.identityProof
+        expect(JSON.parse(storage.get(key) ?? 'null')).toMatchObject({ ...winner, identityProof })
+        await vi.waitFor(() => expect(calls).toEqual(['register', 'register', 'sync']))
+        const sync = { eventProof: winner.eventProof, recipientKey: selected.recipientKey, deviceKey: selected.deviceKey, badgeRevision: winner.badgeRevision }
+        const opened = { externalId: selected.externalId, recipientKey: selected.recipientKey, deviceKey: selected.deviceKey, event: 'opened' }
+        await plugin.sync()
+        await plugin.trackOpened({ eventId: 'live', campaignId: 'campaign', notificationId: 'live', eventProof: 'open' })
+        await reloadPlugin()
+        await plugin.configure(config)
+        await plugin.trackOpened({ eventId: 'reload', campaignId: 'campaign', notificationId: 'reload', eventProof: 'open' })
+        expect(calls.slice(2)).toEqual(['sync', 'sync', 'live', 'sync', 'reload'])
+        expect(requests.slice(2)).toMatchObject([sync, sync, opened, sync, opened])
+      })
+    })
+
+    it('keeps the middle success when the newest fails and the oldest returns late', async () => {
+      await prepare(false)
+      const older = Promise.withResolvers<Response>()
+      const middle = Promise.withResolvers<Response>()
+      const latest = Promise.withResolvers<Response>()
+      respond = id => id === 'register' ? older.promise : ok()
+      const first = plugin.register({ ...options, identityProof: 'first' })
+      await vi.waitFor(() => expect(calls).toHaveLength(1))
+      respond = id => id === 'register' ? middle.promise : ok()
+      const second = plugin.register(options)
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      respond = id => id === 'register' ? latest.promise : ok()
+      const third = plugin.register({ ...options, identityProof: 'third' })
+      await vi.waitFor(() => expect(calls).toHaveLength(3))
+      middle.resolve(Response.json({ ...selected, badgeRevision: 10 }))
+      await second
+      latest.reject(new Error('offline'))
+      await expect(third).rejects.toThrow('offline')
+      await vi.waitFor(() => expect(calls).toContain('sync'))
+      older.resolve(Response.json({ ...selected, eventProof: 'obsolete', badgeRevision: 990 }))
+      await first
+      expect(calls).toEqual(['register', 'register', 'register', 'sync'])
+      expect(requests.at(-1)).toMatchObject({ eventProof: selected.eventProof, badgeRevision: 10 })
+      respond = online
+      await plugin.setTags(['check'])
+      expect(requests.at(-2)).toMatchObject({ identityProof: options.identityProof, badgeRevision: 10 })
+    })
+
+    it('drops the deferred sync if the account changes before the newer failure', async () => {
+      await prepare(false)
+      const older = Promise.withResolvers<Response>()
+      const newer = Promise.withResolvers<Response>()
+      respond = id => id === 'register' ? older.promise : ok()
+      const first = plugin.register(options)
+      await vi.waitFor(() => expect(calls).toHaveLength(1))
+      respond = id => id === 'register' ? newer.promise : ok()
+      const second = plugin.register({ ...options, identityProof: 'newer' })
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      older.resolve(Response.json({ ...selected, badgeRevision: 990 }))
+      await first
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      await plugin.register({ ...options, externalId: registration.externalId })
+      newer.reject(new Error('offline'))
+      await expect(second).rejects.toThrow('offline')
+      expect(calls).toEqual(['register', 'register', 'register', 'sync'])
+      expect(requests.at(-1)).toMatchObject({ recipientKey: registration.recipientKey, badgeRevision: 0 })
+    })
+
     function expectAcknowledgement(badge: number, eventProof = selected.eventProof) {
       expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
         { badge, externalId: selected.externalId, recipientKey: selected.recipientKey, deviceKey: selected.deviceKey, eventProof },
@@ -1298,11 +1426,14 @@ describe('notification event replay', () => {
           await writing
         }
         if (first === 'manual') {
-          expect(storage.get(key)).toBe(previous)
-          if (outcome === 'failure')
+          if (outcome === 'failure') {
+            expect(storage.get(key)).toBe(previous)
             expect(requests.some(r => r.event)).toBe(false)
-          else
+          }
+          else {
+            expect(JSON.parse(storage.get(key)!)).toMatchObject({ ...selected, identityProof: options.identityProof, badgeRevision: revision })
             expectAcknowledgement(badge)
+          }
           retry.resolve(Response.json(newer))
           await registering
         }

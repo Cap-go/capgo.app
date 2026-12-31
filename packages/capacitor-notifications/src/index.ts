@@ -100,7 +100,9 @@ type BadgeReports = Set<() => void>
 interface RuntimeState {
   config?: NotificationTarget
   registrationVersion: number
-  pendingRegistrations: Set<BadgeReports>
+  savedRegistrationVersion: number
+  registrationSyncPending: boolean
+  pendingRegistrations: Map<BadgeReports, number>
   recipientVersion: number
   targets: Map<string, NotificationTarget>
   legacyOrigins: Map<string, string>
@@ -136,7 +138,9 @@ interface RuntimeState {
 
 const state: RuntimeState = {
   registrationVersion: 0,
-  pendingRegistrations: new Set(),
+  savedRegistrationVersion: 0,
+  registrationSyncPending: false,
+  pendingRegistrations: new Map(),
   recipientVersion: 0,
   tags: [],
   attributes: {},
@@ -202,13 +206,15 @@ function notificationTarget(appId: string, serverUrl: string): NotificationTarge
   return { appId, serverUrl, storageId }
 }
 
-// Every explicit registration change invalidates older registration writes.
-// Badge work only expires on a change of identity, including logout and return.
+// Membership survives same-account key rotation, but not a change of
+// selection, even if the original account or server is restored.
 function beginRegistrationChange(externalId?: string) {
-  if (externalId === undefined || (state.externalId !== undefined && state.externalId !== externalId))
+  if (externalId === undefined || (state.externalId !== undefined && state.externalId !== externalId)) {
     state.recipientVersion++
+    state.pendingRegistrations.clear()
+    state.registrationSyncPending = false
+  }
   state.externalId = externalId
-  state.pendingRegistrations.clear()
   state.registrationVersion++
 }
 
@@ -645,24 +651,43 @@ async function hydrateNativeBadge(target: NotificationTarget) {
 }
 
 async function registerToken(options: CapgoNotificationRegisterOptions, token?: CapgoNotificationToken) {
-  // Same-user callers can share a token, but only the latest registration
-  // may save its response. Capture the write version before any wait.
+  // A later attempt only supersedes these credentials once it succeeds.
   const version = state.registrationVersion
   const reports: BadgeReports = new Set()
-  state.pendingRegistrations.add(reports)
+  state.pendingRegistrations.set(reports, version)
   try {
     if (!token) {
-      const isCurrent = registrationGuard()
       await ensureBridgeListeners()
       token = state.token || await requestToken()
-      if (!isCurrent() || state.externalId !== options.externalId)
+      if (!state.pendingRegistrations.has(reports) || state.externalId !== options.externalId)
         throw new Error('Notification configuration changed during registration')
     }
     return await sendRegistration(options, token, reports, version)
   }
   finally {
-    state.pendingRegistrations.delete(reports)
+    // A failed newer request can unblock a saved success. Preserve its error
+    // without waiting for the follow-up sync.
+    if (state.pendingRegistrations.delete(reports))
+      void syncSavedRegistration()
   }
+}
+
+// Save credentials immediately, but apply only the winning revision and
+// run one startup sync when no newer attempt is outstanding.
+function syncSavedRegistration() {
+  const { config, lastRegistration } = state
+  if (!state.registrationSyncPending || !config || !lastRegistration)
+    return
+  for (const version of state.pendingRegistrations.values()) {
+    if (version > state.savedRegistrationVersion)
+      return
+  }
+  state.registrationSyncPending = false
+  state.identityProof = lastRegistration.identityProof
+  if (typeof lastRegistration.badgeRevision === 'number')
+    state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(lastRegistration.badgeRevision))
+  writeStoredBadgeState(config)
+  return syncBadgeWithServer(true).catch(() => undefined)
 }
 
 async function sendRegistration(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken, reports: BadgeReports, version: number): Promise<CapgoNotificationRegistration> {
@@ -726,20 +751,18 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
     eventProof: String(response.eventProof),
     badgeRevision: typeof response.badgeRevision === 'number' ? response.badgeRevision : badgeRevision,
   }
-  if (state.registrationVersion !== version || state.config?.storageId !== target.storageId || state.externalId !== options.externalId)
+  if (!state.pendingRegistrations.delete(reports) || version < state.savedRegistrationVersion)
     return registration
-  if (typeof registration.badgeRevision === 'number')
-    state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(registration.badgeRevision))
+  state.savedRegistrationVersion = version
+  state.registrationSyncPending = true
   const stored = { ...registration, appId, externalId: options.externalId, identityProof }
   rememberRegistration(stored)
   writeStoredRegistration(target, stored)
-  writeStoredBadgeState(target)
   // Release reports as soon as credentials are saved, before a slow sync.
-  state.pendingRegistrations.delete(reports)
   for (const report of reports)
     report()
   reports.clear()
-  await syncBadgeWithServer(true).catch(() => undefined)
+  await syncSavedRegistration()
   return registration
 }
 
@@ -1078,11 +1101,11 @@ function registrationGuard(registeredUser?: string) {
 // successful save claims the report, including when several refreshes overlap.
 function deferBadgeReport(acknowledge: () => void) {
   function report() {
-    for (const pending of state.pendingRegistrations)
+    for (const pending of state.pendingRegistrations.keys())
       pending.delete(report)
     acknowledge()
   }
-  for (const pending of state.pendingRegistrations)
+  for (const pending of state.pendingRegistrations.keys())
     pending.add(report)
 }
 
@@ -1094,20 +1117,18 @@ async function writeManualBadge(count: number | 'clear') {
   if (!isCurrent() || !externalId)
     return
 
-  function acknowledge(completed?: CapgoNotificationRegistration) {
-    // A concurrent register can supersede this write before saving its own
-    // response. Use the completed credentials only for this acknowledgement.
-    const registration = state.lastRegistration?.externalId === externalId ? state.lastRegistration : completed
-    if (!isCurrent() || !registration?.recipientKey || !registration.deviceKey || !registration.eventProof)
+  function acknowledge() {
+    // Even an earlier success is saved until a newer request succeeds.
+    const registration = state.lastRegistration
+    if (!isCurrent() || !registration?.recipientKey || !registration.deviceKey || !registration.eventProof || registration.externalId !== externalId)
       return
     const { recipientKey, deviceKey, eventProof } = registration
     return trackEvent('badge_applied', { externalId, recipientKey, deviceKey, eventProof, ...applied }).catch(() => undefined)
   }
 
-  let completed
   try {
     if (token)
-      completed = await registerToken({ externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, token)
+      await registerToken({ externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, token)
   }
   catch (error) {
     // Reject promptly. Only a registration that succeeded during this write
@@ -1118,7 +1139,7 @@ async function writeManualBadge(count: number | 'clear') {
       deferBadgeReport(acknowledge)
     throw error
   }
-  await acknowledge(completed)
+  await acknowledge()
 }
 
 async function applyBadge(count: number | 'clear', badgeRevision = Date.now()) {
