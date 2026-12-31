@@ -3161,4 +3161,165 @@ describe('notification event replay', () => {
       expect(requests.at(-2)).toMatchObject({ ...next, ...previous })
     })
   })
+
+  describe('badge recovery without a scoped registration', () => {
+    const marker = `capgo.notifications.origin.v1.${config.appId}`
+    const key = `capgo.notifications.badge.v1.${config.appId}`
+    const scoped = `${key}:${config.serverUrl}`
+    const credentials = `capgo.notifications.registration.v1.${config.appId}`
+
+    async function blockMarker(revision = 50) {
+      seed(0)
+      storage.set(marker, config.serverUrl)
+      storage.set(key, JSON.stringify({ appId: config.appId, badge: 9, badgeRevision: revision }))
+      const read = localStorage.getItem
+      const blocked = vi.spyOn(localStorage, 'getItem').mockImplementation((name) => {
+        if (name === marker)
+          throw new Error('marker unavailable')
+        return read(name)
+      })
+      await plugin.configure(config)
+      return () => blocked.mockRestore()
+    }
+
+    it.each([false, true])('keeps a saved clear over an older server response (restart: %s)', async (restart) => {
+      const restore = await blockMarker()
+      const original = storage.get(credentials)
+      vi.spyOn(Date, 'now').mockReturnValue(1000)
+      await plugin.clearBadge()
+      expect(JSON.parse(storage.get(scoped)!)).toMatchObject({ badge: 0, badgeRevision: 1000 })
+      expect(storage.has(`${credentials}:${config.serverUrl}`)).toBe(false)
+      restore()
+      if (restart)
+        await reloadPlugin()
+      respond = id => id === 'sync' ? Response.json({ badge: 9, badgeRevision: 60 }) : ok()
+      await plugin.configure(config)
+      expect(requests).toMatchObject([{ recipientKey: registration.recipientKey, badge: 0, badgeRevision: 1000 }])
+      expect(storage.get(credentials)).toBe(original)
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 0, badgeRevision: 1000 })
+      expect(storage.has(scoped)).toBe(false)
+      expect(native.setBadge).toHaveBeenCalledOnce()
+    })
+
+    it.each(['newer', 'missing', 'default', 'other origin'])('preserves the destination badge when the scenario is %s', async (scenario) => {
+      if (scenario === 'missing')
+        native.getBadge.mockRejectedValue(new Error('unavailable'))
+      const restore = await blockMarker(2000)
+      if (scenario === 'other origin')
+        storage.set(`${key}:https://other.example.test`, JSON.stringify({ appId: config.appId, badge: 7, badgeRevision: 3000 }))
+      if (scenario === 'newer') {
+        vi.spyOn(Date, 'now').mockReturnValue(1000)
+        await plugin.clearBadge()
+      }
+      restore()
+      await reloadPlugin()
+      native.getBadge.mockRejectedValue(new Error('unavailable'))
+      await plugin.configure(config)
+      expect(requests).toMatchObject([{ recipientKey: registration.recipientKey, badge: 9, badgeRevision: 2000 }])
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 9, badgeRevision: 2000 })
+      expect(storage.has(scoped)).toBe(false)
+      if (scenario === 'other origin')
+        expect(storage.has(`${key}:https://other.example.test`)).toBe(true)
+    })
+  })
+
+  describe('native failure after badge adoption', () => {
+    const key = `capgo.notifications.badge.v1.${config.appId}`
+    const next = { ...config, externalId: 'next', identityProof: 'next-identity' }
+    const keys = { recipientKey: 'next-recipient', deviceKey: 'next-device', eventProof: 'next-proof' }
+    const online = (id: string) => id === 'register' ? Response.json(keys) : ok()
+
+    async function adopt(clear = false, sync?: Promise<Response>) {
+      seed(0)
+      storage.set(key, JSON.stringify({ appId: config.appId, badge: 9, badgeRevision: 50 }))
+      native.getBadge.mockResolvedValue({ count: 9 })
+      vi.spyOn(Date, 'now').mockReturnValue(1000)
+      await plugin.addListener('notificationReceived', () => {})
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      const rejected = expect(clear ? plugin.clearBadge() : plugin.setBadge(4)).rejects.toThrow('native failure')
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = id => id === 'sync' && sync ? sync : online(id)
+      const registering = plugin.register(next)
+      await vi.waitFor(() => expect(calls).toEqual(['register', 'sync']))
+      expect(requests[1]).toMatchObject({ ...keys, badge: clear ? 0 : 4 })
+      native.getBadge.mockClear()
+      return { gate, rejected, registering }
+    }
+
+    it.each([false, true])('reconciles persisted and runtime count without acknowledging the failed write (clear: %s)', async (clear) => {
+      const { gate, rejected, registering } = await adopt(clear)
+      await registering
+      gate.reject(new Error('native failure'))
+      await rejected
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 9 })
+      await plugin.trackOpened(event('after'))
+      expect(requests.at(-1)).toMatchObject({ badge: 9 })
+      expect(requests.some(r => r.event === 'badge_applied')).toBe(false)
+      await plugin.sync()
+      expect(requests.at(-1)).toMatchObject({ ...keys, badge: 9 })
+    })
+
+    it('ignores a delayed response for the rejected value but accepts a fresh sync', async () => {
+      const sync = Promise.withResolvers<Response>()
+      const { gate, rejected, registering } = await adopt(false, sync.promise)
+      gate.reject(new Error('native failure'))
+      await rejected
+      sync.resolve(Response.json({ badge: 4, badgeRevision: 1100 }))
+      await registering
+      expect(native.setBadge).toHaveBeenCalledOnce()
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 9 })
+      respond = id => id === 'sync' ? Response.json({ badge: 6, badgeRevision: 1200 }) : ok()
+      await plugin.sync()
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 6, badgeRevision: 1200 })
+    })
+
+    it.each(['set', 'clear'])('keeps a newer %s when the first write and its sync finish late', async (change) => {
+      const sync = Promise.withResolvers<Response>()
+      const { gate, rejected, registering } = await adopt(false, sync.promise)
+      respond = online
+      const badge = change === 'clear' ? 0 : 8
+      native.getBadge.mockResolvedValue({ count: badge })
+      if (change === 'clear')
+        await plugin.clearBadge()
+      else
+        await plugin.setBadge(badge)
+      native.getBadge.mockClear()
+      gate.reject(new Error('native failure'))
+      await rejected
+      sync.resolve(Response.json({ badge: 4, badgeRevision: 1100 }))
+      await registering
+      expect(native.getBadge).not.toHaveBeenCalled()
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge })
+      expect(requests.filter(r => r.event)).toMatchObject([{ ...keys, badge, event: 'badge_applied' }])
+    })
+
+    it.each(['set', 'clear', 'account', 'app', 'origin', 'logout'])('discards a delayed reconciliation after a newer %s', async (change) => {
+      const { gate, rejected, registering } = await adopt()
+      await registering
+      const read = Promise.withResolvers<{ count: number }>()
+      native.getBadge.mockReturnValueOnce(read.promise)
+      gate.reject(new Error('native failure'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      native.getBadge.mockReset().mockResolvedValue({ count: change === 'clear' ? 0 : 8 })
+      if (change === 'set')
+        await plugin.setBadge(8)
+      else if (change === 'clear')
+        await plugin.clearBadge()
+      else if (change === 'account')
+        await plugin.register({ externalId: 'third', identityProof: 'third-proof' })
+      else if (change === 'app')
+        await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
+      else if (change === 'origin')
+        await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+      else
+        await plugin.unregister()
+      const before = new Map(storage)
+      read.resolve({ count: 9 })
+      await rejected
+      expect(storage).toEqual(before)
+      if (change === 'set' || change === 'clear' || change === 'account')
+        expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: change === 'clear' ? 0 : 8 })
+    })
+  })
 })

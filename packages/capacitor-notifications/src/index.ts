@@ -154,6 +154,7 @@ interface RuntimeState {
   badge: number
   badgeRevision: number
   badgeWriteVersion: number
+  manualBadgeVersion: number
   pendingBadge?: PendingBadge
   unregisteredBadge?: UnregisteredBadge
   token?: CapgoNotificationToken
@@ -194,6 +195,7 @@ const state: RuntimeState = {
   badge: 0,
   badgeRevision: 0,
   badgeWriteVersion: 0,
+  manualBadgeVersion: 0,
   bridgeListenersReady: false,
   eventFlushes: new Map(),
   targets: new Map(),
@@ -369,6 +371,22 @@ function getLocalStorage(): Storage | undefined {
   }
 }
 
+// A provisional clear can outlive the process without a registration.
+// Keep the destination account and ignore the native startup default (revision 0).
+function recoverBadgeOnly(storage: Storage, { appId, cacheId }: NotificationTarget, destination: string) {
+  const key = badgeStorageKey(cacheId)
+  const raw = storage.getItem(key)
+  if (raw === null)
+    return
+  const badge = parseStoredBadgeState(appId, raw)
+  if (badge?.badgeRevision) {
+    const current = parseStoredBadgeState(appId, storage.getItem(badgeStorageKey(destination)))
+    if (!current || badge.badgeRevision > current.badgeRevision)
+      storage.setItem(badgeStorageKey(destination), raw)
+  }
+  storage.removeItem(key)
+}
+
 // Only the confirmed owner can move its scoped cache into the legacy keys.
 // A restart may leave only the scoped copy. If migration fails, keep using
 // that copy until the next selection instead of falling back to an old user.
@@ -380,8 +398,10 @@ function recoverOriginCache(target: NotificationTarget, destination: string) {
     return cacheId
   try {
     const registration = saved === undefined ? storage.getItem(registrationStorageKey(cacheId)) : JSON.stringify(saved)
-    if (registration === null)
+    if (registration === null) {
+      recoverBadgeOnly(storage, target, destination)
       return destination
+    }
     const badge = target === state.config && state.pendingBadge?.target !== target
       ? JSON.stringify({ appId, badge: state.badge, badgeRevision: state.badgeRevision })
       : storage.getItem(badgeStorageKey(cacheId))
@@ -452,7 +472,16 @@ function readStoredBadgeState({ appId, cacheId }: NotificationTarget): StoredBad
   if (!storage)
     return undefined
   try {
-    const parsed = JSON.parse(storage.getItem(badgeStorageKey(cacheId)) || 'null') as Partial<StoredBadgeState> | null
+    return parseStoredBadgeState(appId, storage.getItem(badgeStorageKey(cacheId)))
+  }
+  catch {
+    return undefined
+  }
+}
+
+function parseStoredBadgeState(appId: string, raw: string | null): StoredBadgeState | undefined {
+  try {
+    const parsed = JSON.parse(raw || 'null') as Partial<StoredBadgeState> | null
     if (parsed?.appId !== appId || !Number.isFinite(parsed.badge) || !Number.isFinite(parsed.badgeRevision))
       return undefined
     return {
@@ -847,9 +876,9 @@ async function hydrateNativeBadge(target: NotificationTarget) {
   if (state.unregisteredBadge || state.pendingBadge?.target === target)
     return
   // A local write can keep the same revision when the clock hasn't advanced.
-  const { badgeRevision, badgeWriteVersion } = state
+  const { badgeRevision, badgeWriteVersion, recipientVersion } = state
   const nativeBadge = await NativeCapgoNotifications.getBadge().catch(() => undefined)
-  if (state.config !== target || badgeRevision !== state.badgeRevision || badgeWriteVersion !== state.badgeWriteVersion)
+  if (state.config !== target || recipientVersion !== state.recipientVersion || badgeRevision !== state.badgeRevision || badgeWriteVersion !== state.badgeWriteVersion)
     return
   if (!nativeBadge || !Number.isFinite(nativeBadge.count))
     return
@@ -1597,6 +1626,8 @@ async function applyBadge(count: number | 'clear', badgeRevision?: number, push?
     state.badgeRevision = applied.badgeRevision
   }
   const pending: PendingBadge = { target: state.config, push, applied }
+  if (badgeRevision === undefined)
+    state.manualBadgeVersion++
   state.badgeWriteVersion++
   const version = state.badgeWriteVersion
   state.pendingBadge = pending
@@ -1612,6 +1643,13 @@ async function applyBadge(count: number | 'clear', badgeRevision?: number, push?
   catch (error) {
     if (state.unregisteredBadge === applied)
       state.unregisteredBadge = previous
+    else if ((pending.firstRegistration || separate) && state.pendingBadge === pending && pending.target && isCurrent()) {
+      // Registration already adopted this count. Read the actual native
+      // value and retire sync responses sent with the rejected write.
+      state.pendingBadge = undefined
+      state.manualBadgeVersion++
+      await hydrateNativeBadge(pending.target)
+    }
     throw error
   }
   finally {
@@ -1674,6 +1712,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   const registration = state.lastRegistration
   if (!isCurrent() || !registration)
     return pending()
+  const { manualBadgeVersion } = state
   const response = await postJson(serverUrl, '/notifications/sync', {
     appId,
     nativeInstallId,
@@ -1687,7 +1726,8 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
 
   if (!isCurrent())
     return pending()
-  return applySyncResponse(target, response, { ...replay, probe: 'after' })
+  // A stale badge response can still serve as the event replay probe.
+  return applySyncResponse(target, manualBadgeVersion === state.manualBadgeVersion ? response : {}, { ...replay, probe: 'after' })
 }
 
 async function applySyncResponse(target: NotificationTarget, response: Record<string, unknown>, replay: ReplayOptions): Promise<CapgoNotificationSyncResult> {
