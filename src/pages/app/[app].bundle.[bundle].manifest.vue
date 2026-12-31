@@ -365,8 +365,9 @@ const canSumManifestSizes = computed(() => {
   const names = new Set<string>()
   const sizes = new Map<string, number>()
   let sum = 0
-  for (const { app_version_id, file_name, file_hash, file_size } of entries) {
-    if (app_version_id !== bundle.id || typeof file_name !== 'string' || !file_name.trim() || names.has(file_name))
+  // The query already limits the rows to this version, so they do not carry its ID.
+  for (const { file_name, file_hash, file_size } of entries) {
+    if (typeof file_name !== 'string' || !file_name.trim() || names.has(file_name))
       return false
     if (typeof file_hash !== 'string' || !file_hash.trim())
       return false

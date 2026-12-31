@@ -264,6 +264,41 @@ CROSS JOIN pg_catalog.generate_series(1, 50) AS n;
 
 ALTER TABLE public.usage_credit_transactions ENABLE TRIGGER USER;
 
+-- Two usage_overage_events indexes start with org_id. With a few events per org
+-- they read the same number of pages, so their costs tie and either can win.
+-- With a longer history, idx_usage_overage_events_org_time reads fewer pages
+-- than the wider org/metric/cycle index. These events have no transactions, so
+-- they add no ledger rows.
+INSERT INTO
+    public.usage_overage_events (
+        org_id,
+        metric,
+        overage_amount,
+        credits_estimated,
+        credits_debited,
+        billing_cycle_start,
+        billing_cycle_end,
+        created_at
+    )
+SELECT
+    o.org_id,
+    'mau'::public.credit_metric_type AS metric,
+    500 AS overage_amount,
+    5 AS credits_estimated,
+    5 AS credits_debited,
+    current_date - interval '1 month' AS billing_cycle_start,
+    current_date AS billing_cycle_end,
+    pg_catalog.now() - (e || ' hours')::interval AS created_at
+FROM test_ledger_orgs AS o
+CROSS JOIN pg_catalog.generate_series(21, 1020) AS e;
+
+-- Index sizes feed the cost estimate: drop what random UUID page splits and
+-- rolled back runs leave behind, or a bloated index can lose to a seq scan.
+REINDEX TABLE public.usage_overage_events;
+REINDEX TABLE public.usage_credit_consumptions;
+REINDEX TABLE public.usage_credit_grants;
+REINDEX TABLE public.usage_credit_transactions;
+
 ANALYZE public.usage_overage_events;
 ANALYZE public.usage_credit_consumptions;
 ANALYZE public.usage_credit_grants;

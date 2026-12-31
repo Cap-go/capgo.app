@@ -694,7 +694,9 @@ describe('bundle manifest viewer client-side pagination', () => {
           return readSummary()
         const rows = filters.app_version_id === 20 ? previous : current
         const [from, to] = range!
-        return { data: rows.slice(from, to + 1), error: null }
+        // Like the API, answer only the selected columns.
+        const columns = String(filters.select).split(', ') as (keyof MockManifestRow)[]
+        return { data: rows.slice(from, to + 1).map(row => Object.fromEntries(columns.map(column => [column, row[column]]))), error: null }
       }))
       mountManifestPage()
       await settle()
@@ -734,7 +736,6 @@ describe('bundle manifest viewer client-side pagination', () => {
       ['different app', { app_id: 'com.example.other' }, {}],
       ['partial manifest', { manifest_count: 4 }, {}],
       ['missing count', { manifest_count: null }, {}],
-      ['mixed versions', {}, { app_version_id: 11 }],
       ['blank filename', {}, { file_name: ' ' }],
       ['empty hash', {}, { file_hash: '' }],
       ['unknown size', {}, { file_size: null }],

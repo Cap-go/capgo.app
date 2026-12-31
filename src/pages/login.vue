@@ -231,11 +231,14 @@ async function sendMagicLinkFallback() {
   }
 }
 
-async function nextLogin() {
-  const redirectTarget = typeof route.query.to === 'string'
+function loginRedirectTarget() {
+  return typeof route.query.to === 'string'
     ? validateRedirectPath(route.query.to)
     : '/dashboard'
-  await router.replace(redirectTarget)
+}
+
+async function nextLogin() {
+  await router.replace(loginRedirectTarget())
   setTimeout(async () => {
     isLoading.value = false
   }, 500)
@@ -395,7 +398,7 @@ async function login(form: { email: string, password: string }) {
     await checkReviewAccount(form)
   }
 
-  await withSignInReads(checkMfa)
+  await withSignInReads(checkMfa, router.resolve(loginRedirectTarget()).name === '/apps')
 }
 
 async function checkDomain(email: string): Promise<{ has_sso: boolean, enforce_sso?: boolean, provider_id?: string, org_id?: string }> {

@@ -137,14 +137,14 @@ describe('reads sent beside the /user check of a password sign-in', () => {
     }
 
     /** What login.vue does: password, then /user (checkMfa), then the navigation. */
-    async function signIn(afterUserCheck: () => Promise<unknown> = navigate) {
+    async function signIn(afterUserCheck: () => Promise<unknown> = navigate, background = false) {
       await client.auth.signInWithPassword({ email: 'user-1@example.com', password: 'secret' })
       let result: unknown = 'stayed on /login'
       await auth.withSignInReads(async () => {
         const factors = await client.auth.mfa.listFactors()
         if (!factors.error && !factors.data.all.length)
           result = await afterUserCheck()
-      })
+      }, background)
       return result
     }
     return { client, navigate, signIn, main: useMainStore(), organizations: useOrganizationStore() }
@@ -174,6 +174,19 @@ describe('reads sent beside the /user check of a password sign-in', () => {
     expect(page.main.user?.id).toBe('user-1')
     expect(page.organizations.currentOrganization?.gid).toBe('org-1')
     expect(JSON.parse(session.getItem(SSO_MARK)!).cachedUserId).toBe('user-1')
+  })
+
+  it.each([
+    ['the apps list', { ...DASHBOARD, name: '/apps', path: '/apps', fullPath: '/apps' }, true],
+    ['another page', DASHBOARD, false],
+  ])('bounds the plans read only for %s', async (_name, to, bounded) => {
+    const page = await openConsole()
+    expect(await page.signIn(() => page.navigate(to), bounded)).toBe(to.path)
+    await settle()
+    const plans = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith('/private/plans'))
+    expect(plans).toHaveLength(1)
+    expect(plans[0]![1]?.signal instanceof AbortSignal).toBe(bounded)
+    expect(page.main.plans).toHaveLength(1)
   })
 
   it.each([
