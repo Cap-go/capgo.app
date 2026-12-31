@@ -202,6 +202,11 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     })
   }
 
+  // Memberships load before apps. Only a single membership can require setup.
+  function canSkipSetupCatalogWait() {
+    return organizationStore.appsCatalogLoading && organizationStore.hasMultipleCurrentMemberships()
+  }
+
   // The app still in setup, under the same conditions as the setup redirect (new
   // user, one organization, one app). Used only to ask before leaving setup, never
   // to grant dashboard exploration.
@@ -209,8 +214,7 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     if (!isNewOnboardingUser(main.auth?.created_at ?? main.user?.created_at))
       return null
 
-    // Memberships load before apps. Only a single membership can require setup.
-    if (organizationStore.appsCatalogLoading && organizationStore.hasMultipleCurrentMemberships())
+    if (canSkipSetupCatalogWait())
       return null
 
     const catalogReady = await awaitBoundedCatalogReady()
