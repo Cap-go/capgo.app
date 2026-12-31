@@ -308,6 +308,7 @@ export const checkPermissionsBatch = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT idx, allowed\nFROM public.rbac_check_permissions(:payload::jsonb)\n",
   params: ["payload"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT idx, allowed\nFROM public.rbac_check_permissions($1::jsonb)",
   order: ["payload"],
   marks: [[55,57]],
