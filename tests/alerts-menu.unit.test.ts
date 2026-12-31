@@ -364,6 +364,35 @@ describe('AlertsMenu refresh behavior', () => {
     await nextTick()
   }
 
+  it('persists every org alert on Clear all when the user already has a marker', async () => {
+    const key = 'capgo-dismissed-alerts-v3'
+    const existing = { 'deploy:com.example.other': '2026-12-01T10:00:00Z' }
+    localStorage.setItem(key, JSON.stringify({ 'user-1': existing }))
+    const alerts = [
+      { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['a@10000000'] },
+      { appId: 'com.example.beta', count: 1, latestAt: '2026-12-10T09:00:00Z', occurrenceIds: ['b@20000000'] },
+    ]
+    mocks.loadOrgProblemOccurrences.mockResolvedValue(alerts)
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    await mountAlertsMenu({ appId: '', organizationApps: alerts.map(alert => ({ app_id: alert.appId })) })
+
+    container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!.click()
+    await Promise.resolve()
+    await nextTick()
+    expect(document.body.querySelectorAll('[data-test="stub-compatibility-banner"]')).toHaveLength(2)
+
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    expect(JSON.parse(localStorage.getItem(key)!)['user-1']).toEqual({
+      ...existing,
+      'compat:com.example.alpha': '["a@10000000"]',
+      'compat:com.example.beta': '["b@20000000"]',
+    })
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
+  })
+
   it('clears org-wide alerts until a newer event arrives', async () => {
     const alert = { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['t@10000000', 't@11000000'] }
     mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
