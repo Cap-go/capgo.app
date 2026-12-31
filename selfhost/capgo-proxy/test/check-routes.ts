@@ -187,6 +187,13 @@ async function checkConsole() {
   await missing.arrayBuffer()
   check('A missing asset is a 404, not index.html', missing.status === 404, String(missing.status))
 
+  // The API worker reads the font from /invoice, the console from its API host.
+  for (const path of ['/invoice', '/api/invoice']) {
+    const font = await fetch(`${proxyUrl}${path}/NotoSansCJKsc-Regular-subset.otf`)
+    const start = new TextDecoder().decode((await font.arrayBuffer()).slice(0, 4))
+    check(`${path} serves the CJK invoice font`, font.status === 200 && start === 'OTTO', `${font.status} ${start}`)
+  }
+
   const version = await fetch(`${proxyUrl}/version.json`)
   await version.arrayBuffer()
   check('/version.json is not stored', version.status === 200 && version.headers.get('cache-control') === 'no-store', `${version.status} ${version.headers.get('cache-control')}`)
