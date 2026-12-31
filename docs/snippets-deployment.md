@@ -35,6 +35,22 @@ no production database inventory or Supabase credential. No new secret or
 third-party deployment action is required. Builds use Bun without installing
 project dependencies.
 
+After the snippets deploy, the **Smoke test files routing** job runs
+`bun scripts/smoke-files-routing.ts`. It reads the first bytes of a real demo app
+bundle through `plugin.capgo.app` and `updater.capgo.com.cn`, and fails the run
+unless `capgo_files-prod` serves it (200 or 206) twice in a row. It is read-only,
+needs no secret and does not roll anything back.
+
+The bundle path is fixed in the script. That bundle has outlived the app's
+retention, most likely because a channel points at it. If it is ever deleted, the
+job fails on every release until the path is updated.
+
+`plugin.capgo.app` has its own files Worker route; `updater.capgo.com.cn` needs the
+snippet's `/files` rewrite. That host is selected by the owned rule
+(`scripts/snippet/owned-expression.ts`), so the check covers the rewrite customer
+custom domains also use, but not the rule that selects those domains
+(`scripts/snippet/custom-domains.ts`).
+
 ## New snippets
 
 A catalog snippet that declares a `rule` may be new: the release uploads it,
