@@ -87,10 +87,10 @@ function firstStatusByUserId<T extends { user_id: string }>(statuses: T[] | null
 }
 
 export async function listMembersInternal(orgId: string, options: OptionsBase, silent = false) {
-  if (!silent)
+  if (!silent) {
     intro('List organization members')
-
-  await checkAlerts()
+    await checkAlerts()
+  }
 
   const enrichedOptions: OptionsBase = {
     ...options,

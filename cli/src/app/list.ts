@@ -112,10 +112,11 @@ async function getActiveApps(
 
 export async function listAppInternal(options: AppListOptions, silent = false) {
   const outputText = !silent && options.outputText
-  if (!silent && !outputText)
-    intro('List apps in Capgo')
-
-  await checkAlerts(outputText ? { warn: message => stderr.write(`${message}\n`) } : undefined)
+  if (!silent) {
+    if (!outputText)
+      intro('List apps in Capgo')
+    await checkAlerts(outputText ? { warn: message => stderr.write(`${message}\n`) } : undefined)
+  }
 
   if (outputText && options.apikey)
     writePlain('Use provided API key')
