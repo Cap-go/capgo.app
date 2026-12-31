@@ -186,12 +186,17 @@ function notificationTarget(appId: string, serverUrl: string): NotificationTarge
     // A readable v1 queue keeps its owner in memory while writes are blocked.
   }
   const storageId = owner === origin ? appId : `${appId}:${origin}`
+  // Only an uninterrupted selection shares in-flight work. Switching away
+  // and back must still invalidate responses from the previous selection.
+  const current = state.config
+  if (current?.storageId === storageId && current.appId === appId && new URL(current.serverUrl).origin === origin)
+    return current
   return { appId, serverUrl, storageId }
 }
 
 function selectTarget(appId: string, serverUrl: string) {
   const target = notificationTarget(appId, serverUrl)
-  if (state.config && state.config.storageId !== target.storageId) {
+  if (state.config && state.config !== target) {
     state.registrationVersion++
     state.lastRegistration = undefined
     state.externalId = undefined
@@ -1004,6 +1009,20 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
   return flushEventQueue(target, options)
 }
 
+// A native badge write can outlive the account that requested it.
+function registrationGuard() {
+  const { config, lastRegistration, registrationVersion } = state
+  return () => state.config === config && state.lastRegistration === lastRegistration && state.registrationVersion === registrationVersion
+}
+
+async function reportManualBadge() {
+  const version = state.registrationVersion
+  if (state.token && state.externalId)
+    await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
+  if (state.registrationVersion === version)
+    await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
+}
+
 async function applyBadge(count: number, badgeRevision = Date.now()) {
   const target = state.config
   state.badge = Math.max(0, Math.trunc(count))
@@ -1012,7 +1031,7 @@ async function applyBadge(count: number, badgeRevision = Date.now()) {
   state.pendingBadge = pending
   try {
     await NativeCapgoNotifications.setBadge({ count: state.badge })
-    if (target && state.config?.storageId === target.storageId)
+    if (target && state.config === target)
       writeStoredBadgeState(target)
   }
   finally {
@@ -1027,9 +1046,9 @@ async function applyBadgeFromNotification(notification?: CapgoPushNotificationSc
     return
   if ((badgeRevision ?? 0) < state.badgeRevision)
     return
-  const target = state.config
+  const isCurrent = registrationGuard()
   await applyBadge(badge ?? 0, badgeRevision)
-  if (state.config !== target)
+  if (!isCurrent())
     return
   const event = eventFromNotification(notification)
   await trackEvent('badge_applied', {
@@ -1058,14 +1077,15 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   if (!registration)
     return { pendingEvents: 0 }
 
+  const isCurrent = registrationGuard()
   await hydrateNativeBadge(target)
-  if (state.config !== target)
+  if (!isCurrent())
     return pending()
   if (!replay.retryId)
     replay.retryId = await flushEventQueue(target, { ...replay, probe: startup ? undefined : 'before' })
 
   const nativeInstallId = await getInstallId()
-  if (state.config !== target || state.lastRegistration !== registration)
+  if (!isCurrent())
     return pending()
   const response = await postJson(serverUrl, '/notifications/sync', {
     appId,
@@ -1078,7 +1098,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
     badgeRevision: state.badgeRevision,
   })
 
-  if (state.config !== target || state.lastRegistration !== registration)
+  if (!isCurrent())
     return pending()
   return applySyncResponse(target, registration, response, { ...replay, probe: 'after' })
 }
@@ -1090,8 +1110,9 @@ async function applySyncResponse(target: NotificationTarget, registration: Store
   let appliedBadge = false
   let dropped: string | undefined
   if (Number.isFinite(badge) && Number.isFinite(badgeRevision) && (badgeRevision ?? 0) > state.badgeRevision) {
+    const isCurrent = registrationGuard()
     await applyBadge(badge ?? 0, badgeRevision ?? 0)
-    if (state.config !== target)
+    if (!isCurrent())
       return { pendingEvents: readQueuedEvents(storageId).length }
     dropped = await trackEvent('badge_applied', {
       appId,
@@ -1354,21 +1375,22 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   },
 
   async setBadge(count) {
+    const isCurrent = registrationGuard()
     await applyBadge(count)
-    if (state.token && state.externalId)
-      await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
-    await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
+    if (isCurrent())
+      await reportManualBadge()
   },
 
   async clearBadge() {
+    const isCurrent = registrationGuard()
     state.badgeRevision = Math.max(state.badgeRevision, Date.now())
     state.badge = 0
     await NativeCapgoNotifications.clearBadge()
+    if (!isCurrent())
+      return
     if (state.config?.appId)
       writeStoredBadgeState(state.config)
-    if (state.token && state.externalId)
-      await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
-    await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
+    await reportManualBadge()
   },
 
   async incrementBadge(by = 1) {

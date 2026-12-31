@@ -16,9 +16,11 @@ vi.mock('@capacitor/core', () => ({
     },
     getBadge: native.getBadge,
     setBadge: native.setBadge,
+    clearBadge: native.setBadge,
     getNativeInstallId: async () => ({ nativeInstallId: 'install' }),
     getAppInfo: async () => ({ version: '1' }),
     checkPermissions: async () => ({ receive: 'granted' }),
+    requestPermissions: async () => ({ receive: 'denied' }),
   }),
 }))
 
@@ -789,5 +791,116 @@ describe('notification event replay', () => {
     storage.set(`capgo.notifications.registration.v1.${config.appId}`, JSON.stringify({ ...registration, appId: config.appId }))
     await plugin.configure(config)
     expect(calls).toEqual([eventId, `${eventId}device`, 'sync'])
+  })
+
+  it('finishes configure replay when concurrent registration is denied on the same target', async () => {
+    seed(2)
+    const startup = plugin.configure(config)
+    const registering = plugin.register({ ...config, externalId: 'external', identityProof: 'identity' })
+    await expect(registering).rejects.toThrow('Push notification permission was not granted')
+    await startup
+    expect(calls).toEqual(['0', '1', 'sync'])
+    expect(pending()).toEqual([])
+  })
+
+  it('applies the explicit sync response when a concurrent same-origin configure goes offline', async () => {
+    seed(0)
+    await plugin.configure(config)
+    const gate = Promise.withResolvers<Response>()
+    respond = id => id !== 'sync' ? ok() : calls.length === 2 ? gate.promise : offline()
+    const syncing = plugin.sync()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    await plugin.configure({ ...config, serverUrl: `${config.serverUrl}/` })
+    gate.resolve(Response.json({ badge: 4, badgeRevision: 20 }))
+    expect(await syncing).toMatchObject({ appliedBadge: true, badge: 4, badgeRevision: 20 })
+    expect(native.setBadge).toHaveBeenCalledWith({ count: 4 })
+    expect(calls).toEqual(['sync', 'sync', 'sync', `badge:badge_applied:${config.appId}:device:20:4`])
+  })
+
+  it.each(['configure', 'switch back', 'new recipient'])('handles %s during a pushed native badge write', async (overlap) => {
+    seed(0)
+    await plugin.configure(config)
+    const gate = Promise.withResolvers<void>()
+    native.setBadge.mockReturnValueOnce(gate.promise)
+    native.listeners.get('notificationReceived')!({ badge: 4, data: { capgoBadgeRevision: 20 } })
+    expect(native.setBadge).toHaveBeenCalledWith({ count: 4 })
+    if (overlap === 'new recipient') {
+      native.listeners.get('registration')!({ value: 'token' })
+      respond = id => id === 'register' ? Response.json({ ...registration, recipientKey: 'next', eventProof: 'next-proof' }) : ok()
+      await plugin.register({ ...config, externalId: 'next', identityProof: 'identity' })
+    }
+    else {
+      if (overlap === 'switch back')
+        await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+      await plugin.configure(config)
+    }
+    gate.resolve()
+    // The native listener returns void. Let its pending promise chain drain.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const events = requests.filter(request => request.event === 'badge_applied')
+    if (overlap === 'configure')
+      expect(events).toMatchObject([{ badge: 4, badgeRevision: 20, recipientKey: 'recipient', eventProof: 'proof' }])
+    else
+      expect(events).toEqual([])
+    expect(pending()).toEqual([])
+  })
+
+  it('discards an old explicit sync after switching away and back to the same origin', async () => {
+    seed(0)
+    await plugin.configure(config)
+    const gate = Promise.withResolvers<Response>()
+    respond = () => calls.length === 2 ? gate.promise : ok()
+    const syncing = plugin.sync()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+    await plugin.configure(config)
+    gate.resolve(Response.json({ badge: 99, badgeRevision: 990 }))
+    expect(await syncing).toEqual({ pendingEvents: 0 })
+    expect(native.setBadge).not.toHaveBeenCalled()
+  })
+
+  it('does not send an old sync badge to a new recipient during the native write', async () => {
+    seed(0)
+    await plugin.configure(config)
+    native.listeners.get('registration')!({ value: 'token' })
+    const gate = Promise.withResolvers<void>()
+    native.setBadge.mockReturnValueOnce(gate.promise)
+    respond = () => Response.json({ badge: 4, badgeRevision: 20 })
+    const syncing = plugin.sync()
+    await vi.waitFor(() => expect(native.setBadge).toHaveBeenCalledWith({ count: 4 }))
+    respond = id => id === 'register' ? Response.json({ ...registration, recipientKey: 'next', eventProof: 'next-proof' }) : ok()
+    await plugin.register({ ...config, externalId: 'next', identityProof: 'identity' })
+    gate.resolve()
+    await syncing
+    expect(requests.filter(request => request.event === 'badge_applied')).toEqual([])
+  })
+
+  it.each([
+    ['setBadge', 'configure'],
+    ['clearBadge', 'configure'],
+    ['setBadge', 'new recipient'],
+    ['clearBadge', 'new recipient'],
+  ])('checks the recipient of %s after %s during the native write', async (method, overlap) => {
+    seed(0)
+    await plugin.configure(config)
+    native.listeners.get('registration')!({ value: 'token' })
+    respond = id => id === 'register' ? Response.json(registration) : ok()
+    await plugin.register({ ...config, externalId: 'external', identityProof: 'identity' })
+    const gate = Promise.withResolvers<void>()
+    native.setBadge.mockReturnValueOnce(gate.promise)
+    const applying = method === 'setBadge' ? plugin.setBadge(4) : plugin.clearBadge()
+    if (overlap === 'new recipient') {
+      respond = id => id === 'register' ? Response.json({ ...registration, recipientKey: 'next', eventProof: 'next-proof' }) : ok()
+      await plugin.register({ ...config, externalId: 'next', identityProof: 'identity' })
+    }
+    else
+      await plugin.configure(config)
+    gate.resolve()
+    await applying
+    const events = requests.filter(request => request.event === 'badge_applied')
+    if (overlap === 'configure')
+      expect(events).toMatchObject([{ recipientKey: 'recipient', eventProof: 'proof' }])
+    else
+      expect(events).toEqual([])
   })
 })
