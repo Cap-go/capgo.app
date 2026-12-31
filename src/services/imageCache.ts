@@ -37,6 +37,8 @@ interface PendingCommitEntry {
 const blobUrlCache = reactive(new Map<string, CachedImageEntry>())
 const rawBlobUrlCache = toRaw(blobUrlCache)
 const pendingCommits = new Map<string, PendingCommitEntry>()
+// Pending replacements already occupy a slot in the committed cache.
+let pendingAdditions = 0
 const inFlight = new Map<string, Promise<void>>()
 const failedUrls = new Map<string, number>()
 const pathGenerations = new Map<string, number>()
@@ -62,6 +64,7 @@ function flushPendingCommits() {
     return
   const batch = Array.from(pendingCommits.entries())
   pendingCommits.clear()
+  pendingAdditions = 0
   for (const [key, pending] of batch) {
     if (pending.clearGen !== clearGeneration || getPathGeneration(pending.normalizedPath) !== pending.pathGen) {
       URL.revokeObjectURL(pending.entry.blobUrl)
@@ -96,14 +99,7 @@ function schedulePendingCommitFlush() {
 }
 
 function getCommittedAndPendingCount(): number {
-  let count = rawBlobUrlCache.size
-  if (pendingCommits.size === 0)
-    return count
-  for (const key of pendingCommits.keys()) {
-    if (!rawBlobUrlCache.has(key))
-      count += 1
-  }
-  return count
+  return rawBlobUrlCache.size + pendingAdditions
 }
 
 function isConsoleImageReadUrl(rawUrl: string): boolean {
@@ -229,6 +225,8 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
       const objectUrl = URL.createObjectURL(blob)
       if (prevPending && prevPending.blobUrl !== objectUrl)
         URL.revokeObjectURL(prevPending.blobUrl)
+      if (!prevPending && !prevCommitted)
+        pendingAdditions += 1
       pendingCommits.set(url, {
         entry: {
           blobUrl: objectUrl,
@@ -280,6 +278,8 @@ function invalidateImageCacheLocal(pathOrUrl?: string | null) {
 
   for (const [key, pending] of Array.from(pendingCommits.entries())) {
     if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
+      if (!rawBlobUrlCache.has(key))
+        pendingAdditions -= 1
       pendingCommits.delete(key)
       URL.revokeObjectURL(pending.entry.blobUrl)
     }
@@ -321,6 +321,7 @@ function clearImageCacheLocal() {
   for (const pending of pendingCommits.values())
     URL.revokeObjectURL(pending.entry.blobUrl)
   pendingCommits.clear()
+  pendingAdditions = 0
   for (const entry of rawBlobUrlCache.values())
     URL.revokeObjectURL(entry.blobUrl)
   blobUrlCache.clear()

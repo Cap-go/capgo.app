@@ -304,6 +304,29 @@ describe('imageCache', () => {
     scope.stop()
   })
 
+  it('counts pending additions but not replacements against the 250 image limit', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    const urls = Array.from({ length: 252 }, (_, i) => CONSOLE_IMAGE_URL.replace('logo', `logo-${i}`))
+    preloadImage(urls[0])
+    await vi.waitFor(() => expect(frames).toHaveLength(1))
+    frames[0](0)
+
+    preloadImage(urls[0], { revalidate: true })
+    await vi.waitFor(() => expect(createObjectURLMock).toHaveBeenCalledTimes(2))
+    for (const url of urls.slice(1))
+      preloadImage(url)
+    await vi.waitFor(() => expect(createObjectURLMock).toHaveBeenCalledTimes(251))
+    invalidateImageCache(urls[1])
+    preloadImage(urls[250])
+    preloadImage(urls[251])
+    await vi.waitFor(() => expect(createObjectURLMock).toHaveBeenCalledTimes(252))
+    frames[1](0)
+    expect(getCachedImageSrc(urls[250])).toMatch(/^blob:cached-/)
+    expect(getCachedImageSrc(urls[251])).toBe(urls[251])
+    expect(fetchMock).toHaveBeenCalledTimes(252)
+  })
+
   it('coalesces multiple completed preloads into a single animation-frame commit', async () => {
     const rafCallbacks: FrameRequestCallback[] = []
     const rafMock = vi.fn((cb: FrameRequestCallback) => {
