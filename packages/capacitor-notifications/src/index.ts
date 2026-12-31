@@ -1791,7 +1791,8 @@ function canApplyManualBadgeSync(captured: number, response: Record<string, unkn
   const pending = state.pendingBadge
   if (pending?.manualVersion && pending.recipientVersion === state.recipientVersion)
     return false
-  if (started?.outcome !== 'failed' || started.manualVersion !== captured || captured <= state.manualBadgeVersion)
+  // A committed manual write stays until a later sync reports a settled count.
+  if (started?.outcome !== 'failed' || started.manualVersion !== captured || state.manualBadgeVersion !== 0)
     return false
   const badge = typeof response.badge === 'number' ? Math.max(0, Math.trunc(response.badge)) : undefined
   // The in-flight request already reported the rejected count. Ignore an echo

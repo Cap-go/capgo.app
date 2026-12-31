@@ -3543,6 +3543,31 @@ describe('notification event replay', () => {
       expect(await syncing).toMatchObject({ appliedBadge: true, badge: 6, badgeRevision: 60 })
     })
 
+    it.each(['set', 'clear'])('preserves a successful %s when a sync starts during a later rejected write', async (method) => {
+      seed(0)
+      vi.spyOn(Date, 'now').mockReturnValue(1000)
+      storage.set(key, JSON.stringify({ ...initial, appId: config.appId }))
+      native.getBadge.mockResolvedValue({ count: 9 })
+      await plugin.configure(config)
+      if (method === 'set')
+        await plugin.setBadge(8)
+      else
+        await plugin.clearBadge()
+      const badge = method === 'set' ? 8 : 0
+      const write = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(write.promise)
+      const writing = plugin.setBadge(4)
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === 'sync' ? gate.promise : ok()
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(calls.filter(id => id === 'sync').length).toBeGreaterThan(1))
+      write.reject(new Error('native failure'))
+      await expect(writing).rejects.toThrow('native failure')
+      gate.resolve(Response.json(server))
+      expect(await syncing).toMatchObject({ appliedBadge: false, badge })
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge })
+    })
+
     it.each(['set', 'clear'])('preserves a successful %s when a subsequent write fails', async (method) => {
       const { gate, syncing } = await holdSync()
       const badge = method === 'set' ? 8 : 0
