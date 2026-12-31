@@ -7,7 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { intro, log, outro, spinner } from '@clack/prompts'
 import { parse } from '@std/semver'
 import pack from '../../package.json'
-import { checkAlerts } from '../api/update'
+import { startUpdateCheck } from '../api/update'
 import { getChecksum } from '../checksum'
 import {
   baseKeyV2,
@@ -36,7 +36,7 @@ import { parsePackageJsonOptionPaths, resolveAppIdWithRecovery } from '../recove
 import { withStdoutOnStderr } from '../shared/json-stdout'
 import { checkIndexPosition, searchInDirectory } from './check'
 import { writeDeltaPack } from './delta-pack'
-import { runWithUploadReporter } from './reporter'
+import { getUploadReporter, runWithUploadReporter } from './reporter'
 import { checkValidOptions } from './upload'
 import { buildNativePackagesPayload, prepareBundleArtifact } from './upload-artifact'
 import { assertKeyVaultOptions, loadPrivateKeyFromVault } from '../key/vault'
@@ -85,11 +85,25 @@ export async function zipBundleInternal(appId: string, options: BundleZipOptions
   const { json } = options
   try {
     const reporter = silent ? silentReporter : json ? jsonReporter : undefined
-    const run = () => runWithUploadReporter(reporter, () => zipBundleCore(appId, options, silent))
+    const run = () => runWithUploadReporter(reporter, async () => {
+      // Only a normal local zip checks npm. Upload packs must remain offline.
+      const updateCheck = !silent && !json && !isForUpload(options) && !options.keyVault
+        ? startUpdateCheck(getUploadReporter())
+        : undefined
+      try {
+        return await zipBundleCore(appId, options, silent)
+      }
+      finally {
+        updateCheck?.stop()
+        updateCheck?.report()
+      }
+    })
     // --json prints exactly one JSON document on stdout; route stray logs to stderr.
     const result = json && !silent ? await withStdoutOnStderr(run) : await run()
     if (!silent && json)
       emitJson(result)
+    if (!silent && !json)
+      outro('Done ✅')
     return result
   }
   catch (error) {
@@ -149,10 +163,6 @@ async function zipBundleCore(appId: string, options: BundleZipOptions, silent: b
       throw new CliUserError('--key-vault requires --for-upload')
     assertKeyVaultOptions(uploadOptions)
   }
-
-  // The upload packer is documented as fully offline: skip the npm "new CLI version" check.
-  if (shouldShowPrompts && !forUpload)
-    await checkAlerts()
 
   const extConfig = await getConfig()
   const interactive = canPromptInteractively({ silent: json || silent })
@@ -357,9 +367,6 @@ async function zipBundleCore(appId: string, options: BundleZipOptions, silent: b
     if (shouldShowPrompts)
       log.info(`Delta pack with ${deltaPack.manifest.entries.length} files saved to ${deltaPack.filename}`)
   }
-
-  if (shouldShowPrompts)
-    outro('Done ✅')
 
   return {
     bundle,

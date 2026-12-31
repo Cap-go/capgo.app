@@ -8,7 +8,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
+import { spyOn } from 'bun:test'
+import { log } from '@clack/prompts'
 import AdmZip from 'adm-zip'
+import * as versions from '../src/utils/latest-version.ts'
 
 process.env.CAPGO_DISABLE_TELEMETRY = 'true'
 process.env.CAPGO_TOKEN = ''
@@ -92,6 +95,42 @@ await t('offline commands disable telemetry', () => {
   assert.equal(env.CAPGO_DISABLE_TELEMETRY, 'true')
   assert.equal(applyCommandAnalyticsOptOut('build zip', {}, {}), true)
   assert.equal(applyCommandAnalyticsOptOut('bundle upload', {}, {}), false)
+})
+
+await t('local zip cancels pending npm checks on success and failure and reports a ready notice once', async () => {
+  const { root } = makeWebProject()
+  const signals = []
+  const latest = spyOn(versions, 'getLatestVersion').mockImplementation((_name, signal) => {
+    // The request only settles when the command cancels it.
+    signals.push(signal)
+    return new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
+  })
+  const warning = spyOn(log, 'warn').mockImplementation(() => {})
+  try {
+    await inDir(root, async () => {
+      await zipBundleInternal('', { path: 'dist' })
+      assert.equal(signals[0].aborted, true)
+      await assert.rejects(zipBundleInternal('', { path: 'missing' }), /does not exist/)
+      assert.equal(signals[1].aborted, true)
+      assert.equal(warning.mock.calls.length, 0)
+
+      latest.mockResolvedValue('999.0.0')
+      await zipBundleInternal('', { path: 'dist' })
+      assert.equal(warning.mock.calls.length, 1)
+      assert.match(warning.mock.calls[0][0], /Update available for @capgo\/cli/)
+
+      await zipBundleInternal('', { path: 'dist' }, true)
+      await zipBundleInternal('', { path: 'dist', json: true })
+      await zipBundleInternal('', { path: 'dist', forUpload: true })
+      await zipBundleInternal('', { path: 'dist', deltaPack: 'delta.zip' })
+      assert.equal(latest.mock.calls.length, 3)
+    })
+  }
+  finally {
+    warning.mockRestore()
+    latest.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 await t('legacy bundle zip never encrypts and keeps bundle/filename/checksum', async () => {
