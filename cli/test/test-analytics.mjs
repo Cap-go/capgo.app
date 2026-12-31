@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { deferCommandInvocation, extractCommandContext, flushAnalytics, flushDeferredCommandInvocation, getGlobalAnalyticsProps, setInvocationSource, trackCommandFailed, trackCommandInvoked, trackCommandSucceeded, trackEvent } from '../src/analytics/track.ts'
+import { deferCommandInvocation, extractCommandContext, flushAnalytics, flushDeferredCommandInvocation, getGlobalAnalyticsProps, setInvocationSource, trackCommandFailed, trackCommandInvoked, trackCommandSucceeded, trackEvent, trackLogin } from '../src/analytics/track.ts'
 import { sendEvent } from '../src/utils.ts'
 
 console.log('🧪 Testing analytics track.ts...\n')
@@ -209,6 +209,16 @@ try {
   assert.ok(capturedSignal, 'in-flight telemetry fetch received an abort signal')
   assert.equal(capturedSignal.aborted, true, 'flush aborts in-flight telemetry past its window')
   await hung.catch(() => {})
+
+  // SDK and MCP logins don't necessarily have a shutdown flush.
+  capturedSignal = undefined
+  trackLogin('sdk-key', 'https://login.example.com')
+  assert.equal(capturedSignal.aborted, false)
+  let deadline
+  await new Promise((resolve, reject) => {
+    deadline = setTimeout(() => reject(new Error('login telemetry outlived its budget')), 5000)
+    capturedSignal.addEventListener('abort', resolve, { once: true })
+  }).finally(() => clearTimeout(deadline))
 
   console.log('✅ analytics track.ts tests passed')
 }

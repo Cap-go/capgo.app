@@ -24,6 +24,7 @@ export function isTelemetryDisabled(): boolean {
 }
 
 // --- flush registry: keep in-flight telemetry alive until the process drains ---
+const FLUSH_TIMEOUT_MS = 2000
 const pending = new Set<Promise<unknown>>()
 const pendingControllers = new Set<AbortController>()
 
@@ -32,7 +33,30 @@ function registerPending(promise: Promise<unknown>): void {
   void promise.finally(() => pending.delete(promise))
 }
 
-export async function flushAnalytics(timeoutMs = 2000): Promise<void> {
+// Login is user-scoped. Use the validated host directly, without looking up
+// project context. SDK and MCP callers may never run the CLI shutdown flush.
+export function trackLogin(apikey: string, apiHost: string): void {
+  if (isTelemetryDisabled())
+    return
+
+  const controller = new AbortController()
+  pendingControllers.add(controller)
+  const timer = setTimeout(() => controller.abort(), FLUSH_TIMEOUT_MS)
+  timer.unref?.()
+  const work = sendEvent(apikey, {
+    channel: 'user-login',
+    event: 'User CLI login',
+    tracking_version: 2,
+  }, false, controller.signal, apiHost).catch(() => {}).finally(() => {
+    clearTimeout(timer)
+    pendingControllers.delete(controller)
+    // Release any unread error response body as well.
+    controller.abort()
+  })
+  registerPending(work)
+}
+
+export async function flushAnalytics(timeoutMs = FLUSH_TIMEOUT_MS): Promise<void> {
   if (pending.size === 0)
     return
   let timer: ReturnType<typeof setTimeout> | undefined
