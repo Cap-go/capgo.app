@@ -26,6 +26,7 @@ function matches(rawExpression: string, request: Request, rawHost = new URL(requ
     'not': '!',
     'lower': 'lower',
     'ends_with': 'endsWith',
+    'starts_with': 'startsWith',
     'trim_end': 'trimEnd',
     'has_header': 'hasHeader',
   }
@@ -55,6 +56,7 @@ function matches(rawExpression: string, request: Request, rawHost = new URL(requ
       return new RegExp(`^${escaped}$`, 'i').test(value)
     },
     endsWith: (value: string, suffix: string) => value.endsWith(suffix),
+    startsWith: (value: string, prefix: string) => value.startsWith(prefix),
     hasHeader: (name: string) => request.headers.has(name),
   }) === true
 }
@@ -97,7 +99,7 @@ describe('stable custom-domain snippet routing', () => {
   it.concurrent.each([
     '/', '/app', '/dashboard', '/org/custom_domains', '/private/custom_domains', '/triggers/queue',
     '/serving_policy/com.example.fake', '/cache_purge_local', '/__internal__/edge-v4/fake',
-    '/files/read', '/auth/v1/token', '/ok', '/latency', '/plugin/ok', '/plugin/latency',
+    '/filesX', '/private/files/read/attachments/x', '/plugin/files/read', '/auth/v1/token', '/ok', '/latency', '/plugin/ok', '/plugin/latency',
     '/api/stats', '/functions/v1/updates', '/updates_history', '/stats_extra', '/channel_selfish',
     '/updates/', '/stats/', '/channel_self/', '/updates/nested', '/stats/nested',
     '/updates/manifest_size/nested', '/plugin/updates/', '/plugin/stats/nested', '/plugin/channel_self/nested',
@@ -105,6 +107,16 @@ describe('stable custom-domain snippet routing', () => {
   ])('does not add routing for unrelated rule-phase path %s', (path) => {
     for (const method of methods)
       expect(matches(CUSTOM_DOMAIN_PLUGIN_EXPRESSION, new Request(`https://new-api.example.org${path}`, { method }))).toBe(false)
+  })
+
+  // A custom hostname's Worker route is the plugin worker, which has no /files:
+  // without the snippet every bundle download on a custom domain is a 404.
+  it.concurrent.each(['/files', '/files/read/attachments/orgs/o/apps/a/x.js?key=1&device_id=d'])('routes %s on every custom domain, never on Capgo files hosts', (path) => {
+    for (const host of ['updates.example.com', 'updater.example.net', 'custom.example.org', 'updater.capgo.com.cn'])
+      expect(matches(PLUGIN_ROUTING_EXPRESSION, new Request(`https://${host}${path}`))).toBe(true)
+    // plugin.eu.capgo.app is where the snippet sends them: selecting it would loop.
+    for (const host of ['plugin.eu.capgo.app', 'api.capgo.app', 'api.capgo.com.cn', 'files.capgo.app'])
+      expect(matches(PLUGIN_ROUTING_EXPRESSION, new Request(`https://${host}${path}`))).toBe(false)
   })
 
   it.concurrent.each([

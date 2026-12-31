@@ -106,6 +106,12 @@ const CACHE_HOSTS = {
   'plugin.af.capgo.app': 'plugin.capgo.app',
   'plugin.me.capgo.app': 'plugin.capgo.app',
 }
+// Only Capgo's own hosts have a capgo_files-prod route (files/cloudflare.config.ts).
+// Every other host here (customer custom domains, updater.capgo.com.cn) routes to
+// the plugin worker, which has no /files: send those reads to a files-routed host
+// whose /files paths this snippet's rule never selects, so it cannot loop.
+const FILES_ORIGIN = 'https://plugin.eu.capgo.app'
+const FILES_ROUTED_HOST_RE = /^(?:.+\.capgo\.app|api\.capgo\.com\.cn)$/
 // Set on every request this snippet sends. The rule for direct calls to a
 // regional worker host (plugin.eu.capgo.app) skips requests carrying it, so a
 // forward to that host never runs this snippet again.
@@ -331,6 +337,13 @@ function getEndpointName(pathname) {
 
 function isCacheableEndpoint(pathname) {
   return ONPREM_CACHEABLE_ENDPOINTS.some(ep => matchesEndpoint(policyEndpointPath(pathname), ep))
+}
+
+/** Where a /files request must go when its own host has no files route, else null. */
+function filesOriginUrl(url) {
+  return /^\/files(?:\/|$)/.test(url.pathname) && !FILES_ROUTED_HOST_RE.test(url.hostname)
+    ? `${FILES_ORIGIN}${url.pathname}${url.search}`
+    : null
 }
 
 function nonNegFloor(value) {
@@ -1315,8 +1328,11 @@ export default {
     forwardedHeaders.set(SNIPPET_FORWARD_HEADER, '1')
 
     const isManifestSize = matchesEndpoint(url.pathname.replace(/^\/plugin(?=\/)/, ''), '/updates/manifest_size')
-    if (!isManifestSize && !isCacheableEndpoint(url.pathname))
-      return stripEdgeHintHeaders(await fetch(new Request(request, { headers: forwardedHeaders })))
+    if (!isManifestSize && !isCacheableEndpoint(url.pathname)) {
+      const forwarded = new Request(request, { headers: forwardedHeaders })
+      const filesUrl = filesOriginUrl(url)
+      return stripEdgeHintHeaders(await fetch(filesUrl ? new Request(filesUrl, forwarded) : forwarded))
+    }
 
     // Cache API entries of hosts that reach the single EU plugin worker are shared.
     const hostname = cacheHost(url.hostname)
