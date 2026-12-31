@@ -17,7 +17,7 @@ import { pluginStateImmutableKey, type PluginStateAppDoc } from '../backend/func
 
 (globalThis as any).EdgeRuntime = undefined
 
-const runtimeKeyOverride = { current: null as string | null }
+const runtimeKeyOverride = vi.hoisted(() => ({ current: null as string | null }))
 vi.mock('hono/adapter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('hono/adapter')>()
   return {
