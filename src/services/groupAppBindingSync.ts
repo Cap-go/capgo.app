@@ -91,11 +91,15 @@ export function hasConcurrentGroupBindingDrift(params: {
     const onApp = (binding: GroupAppBindingRow) => binding.app_id === appId
     const original = snapshotApps.find(onApp) ?? snapshotStaleApps.find(onApp)
     const current = refreshedApps.find(onApp)
-    if (original && current && isSameAppGrant(original, current) && original.role_name === current.role_name)
-      continue
-
     const requestedRole = pendingRoleForApp(appId, pending)
     const intendedChange = requestedRole !== snapshotRoleForApp(appId, snapshotApps)
+    if (original && current && isSameAppGrant(original, current) && original.role_name === current.role_name) {
+      // Every duplicate row counts on an app this save leaves unchanged.
+      if (!intendedChange && refreshedApps.some(row => onApp(row) && row.role_name !== original.role_name))
+        return true
+      continue
+    }
+
     if (intendedChange && (current?.role_name ?? '') === requestedRole)
       continue
     return true
