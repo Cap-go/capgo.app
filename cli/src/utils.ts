@@ -1911,22 +1911,22 @@ export async function generateManifest(path: string): Promise<{ file: string, ha
 export type manifestType = Awaited<ReturnType<typeof generateManifest>>
 
 // Zip contents are the user's responsibility, not Capgo's; Capgo packages the user-provided files as-is.
-export async function zipFile(filePath: string): Promise<Buffer> {
+export async function zipFile(filePath: string, videoStoreLimit?: number): Promise<Buffer> {
   if (osPlatform() === 'win32') {
-    return zipFileWindows(filePath)
+    return zipFileWindows(filePath, videoStoreLimit)
   }
   else {
-    return zipFileUnix(filePath)
+    return zipFileUnix(filePath, videoStoreLimit)
   }
 }
 
-export async function zipFileUnix(filePath: string): Promise<Buffer> {
-  return zipFolderParallel(filePath)
+export async function zipFileUnix(filePath: string, videoStoreLimit?: number): Promise<Buffer> {
+  return zipFolderParallel(filePath, { videoStoreLimit })
 }
 
-export async function zipFileWindows(filePath: string): Promise<Buffer> {
+export async function zipFileWindows(filePath: string, videoStoreLimit?: number): Promise<Buffer> {
   log.info('Zipping file windows mode')
-  return zipFolderParallel(filePath)
+  return zipFolderParallel(filePath, { videoStoreLimit })
 }
 
 export function appAddHintMessage(appId: string): string {

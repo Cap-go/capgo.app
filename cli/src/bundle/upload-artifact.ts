@@ -1,9 +1,8 @@
 /**
  * Bundle artifact preparation shared by `bundle upload` and the offline
  * `bundle zip` packer. Everything here is local (no API key, no network): the
- * online upload wires its analytics through the optional hooks, so both
- * commands produce byte-for-byte the same zip, checksum, encryption metadata,
- * native package list and delta encryption settings.
+ * online upload also supplies the server's size limit. A smaller custom
+ * limit can require DEFLATE where the offline packer would store video.
  */
 import type { Buffer } from 'node:buffer'
 import type { getLocalDependencies } from '../utils'
@@ -34,6 +33,8 @@ function artifactFail(message: string): never {
 export type BundleArtifactOptions = Pick<OptionsUpload, 'mode' | 'keyV2' | 'keyDataV2' | 'key' | 'oldEncryption' | 'forceCrc32Checksum' | 'packageJson' | 'displayIvSession' | 'verbose'>
 
 export interface BundleArtifactHooks {
+  /** Server-provided size limit, unavailable to the offline packer. */
+  maxUploadLength?: number
   /** Called right before v2 encryption starts (the online upload sends its analytics event here). */
   onEncryptV2?: () => Promise<void>
 }
@@ -68,9 +69,9 @@ export async function resolveUpdaterForUpload(options: Pick<OptionsUpload, 'mode
 
 
 /**
- * Zip the web assets, compute the checksum and apply v2 encryption exactly as
- * `bundle upload` does (sha256/crc32 selection, .capgo_key_v2 default,
- * --key-v2/--key-data-v2/--no-key, V3 hex vs V2 base64 checksum signature).
+ * Both commands use the same checksum selection and v2 encryption rules.
+ * A custom upload limit can change video compression before checksumming,
+ * so ZIP bytes and checksums can differ even without encryption.
  */
 export async function prepareBundleArtifact(path: string, options: BundleArtifactOptions, publicKeyFromConfig?: string, hooks: BundleArtifactHooks = {}) {
   let ivSessionKey
@@ -86,7 +87,10 @@ export async function prepareBundleArtifact(path: string, options: BundleArtifac
 
   const s = getUploadReporter().spinner()
   s.start(`Zipping bundle from ${path}`)
-  zipped = await zipFile(path)
+  // Reserve one full AES-CBC padding block even if encryption is disabled.
+  // The uploader still checks the final bytes against the original limit.
+  const videoStoreLimit = hooks.maxUploadLength === undefined ? undefined : hooks.maxUploadLength - 16
+  zipped = await zipFile(path, videoStoreLimit)
   s.message(`Calculating checksum`)
   const root = findProjectRoot()
   const resolvedUpdater = await resolveUpdaterForUpload(options, root)

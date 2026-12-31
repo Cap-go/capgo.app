@@ -123,9 +123,9 @@ export async function zipBundleInternal(appId: string, options: BundleZipOptions
 }
 
 /**
- * `--for-upload` (implied by `--delta-pack`): produce exactly what `bundle upload`
- * would send, using the same helpers (zip, checksum, v2 encryption, native packages,
- * delta entries). Without it, `bundle zip` keeps its historical behavior.
+ * `--for-upload` (implied by `--delta-pack`) uses the upload helpers for the
+ * ZIP, checksum, v2 encryption, native packages and delta entries. Offline
+ * packing has no server size limit to guide video compression.
  */
 function isForUpload(options: BundleZipOptions): boolean {
   return options.forUpload === true || !!options.deltaPack
@@ -322,7 +322,7 @@ async function zipBundleCore(appId: string, options: BundleZipOptions, silent: b
   }
   else {
     await ensureUpdaterInstalled(options, interactive, silent)
-    // Same zip, checksum and v2 encryption as `bundle upload` (no analytics: offline).
+    // Keep this ZIP paired with its own checksum, even when encryption is off.
     const publicKeyFromConfig = extConfig?.config?.plugins?.CapacitorUpdater?.publicKey
     artifact = await prepareBundleArtifact(path, uploadOptions, publicKeyFromConfig)
     zipped = artifact.zipped
