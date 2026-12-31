@@ -55,18 +55,23 @@ function memoryBucket(initial: Record<string, BodyInit> = {}) {
 describe('snippet edge logpush poison handling', () => {
   const stat = { e: 'updates' as const, b: '{"app_id":"com.edge.app"}', n: '1.0.0' }
 
-  it.each(['default', 'legacy'])('decodes each header independently with the %s decoder', (mode) => {
+  it.each(['native', 'legacy'])('decodes each header independently with the %s decoder', (mode) => {
     const native = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64')
-    if (mode === 'legacy' && native)
-      Reflect.deleteProperty(Uint8Array, 'fromBase64')
+    // Node 24 lacks fromBase64. Use atob for strict input validation in the stand-in.
+    const decoder = mode === 'native'
+      ? vi.fn(Uint8Array.fromBase64 ?? ((value: string) => Buffer.from(atob(value), 'latin1')))
+      : vi.spyOn(globalThis, 'atob')
     try {
+      Object.defineProperty(Uint8Array, 'fromBase64', { configurable: true, value: mode === 'native' ? decoder : undefined })
       // Exercises both URL-safe characters and two omitted padding bytes.
       const record = { e: 'stats', b: '🚀東京ÿÿ' }
       const header = encodeStat(record)
       const bom = Buffer.from(`\uFEFF${JSON.stringify(record)}`).toString('base64url')
+      const padded = Buffer.from(JSON.stringify(record)).toString('base64')
       expect(decodeSnippetEdgeStat(header)).toEqual(record)
+      expect(decoder).toHaveBeenCalledWith(padded)
       expect(decodeSnippetEdgeStat(`${header}=`)).toEqual(record)
-      expect(decodeSnippetEdgeStat(Buffer.from(JSON.stringify(record)).toString('base64'))).toEqual(record)
+      expect(decodeSnippetEdgeStat(padded)).toEqual(record)
       expect(decodeSnippetEdgeStat(` \t\r\n${header}`)).toEqual(record)
       expect(decodeSnippetEdgeStat(bom)).toEqual(record)
       for (const invalid of ['', 'a', `${header}===`, `!${header}`, header.slice(0, -1), ` ${header}`])
@@ -74,8 +79,11 @@ describe('snippet edge logpush poison handling', () => {
       expect(decodeSnippetEdgeStat(bom)).toEqual(record)
     }
     finally {
-      if (mode === 'legacy' && native)
+      decoder.mockRestore()
+      if (native)
         Object.defineProperty(Uint8Array, 'fromBase64', native)
+      else
+        Reflect.deleteProperty(Uint8Array, 'fromBase64')
     }
   })
 
