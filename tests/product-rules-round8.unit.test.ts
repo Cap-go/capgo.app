@@ -639,7 +639,9 @@ describe('product rules round 8 frontend regressions', () => {
       ],
     }
     const selects = (key: 'sso-role-mapping-app' | 'sso-role-mapping-app-role') =>
-      Array.from(teleportTarget.querySelectorAll<HTMLSelectElement>(`select[aria-label="${messages[key]}"]`))
+      Array.from(teleportTarget.querySelectorAll('select')).filter(select => select.getAttribute('aria-label') === messages[key])
+    const buttons = (key: 'sso-role-mapping-remove-rule' | 'sso-role-mapping-remove-app') =>
+      Array.from(teleportTarget.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === messages[key])
     const apps = () => selects('sso-role-mapping-app')
     const disabled = () => apps().map(select => Array.from(select.options).filter(option => option.disabled).map(option => option.value))
     const change = async (select: HTMLSelectElement, value: string) => {
@@ -654,13 +656,13 @@ describe('product rules round 8 frontend regressions', () => {
     await flushUi()
     expect(apps().map(select => select.value)).toEqual(['c', 'a', 'a'])
     expect(disabled()).toEqual([[], [], []])
-    teleportTarget.querySelector<HTMLButtonElement>(`button[aria-label="${messages['sso-role-mapping-remove-rule']}"]`)!.click()
+    buttons('sso-role-mapping-remove-rule')[0]!.click()
     await nextTick()
     expect(apps().map(select => select.value)).toEqual(['a', 'a'])
     await change(apps()[0]!, 'c')
     expect(disabled()).toEqual([['a'], ['c']])
     await change(selects('sso-role-mapping-app-role')[0]!, 'app_admin')
-    teleportTarget.querySelectorAll<HTMLButtonElement>(`button[aria-label="${messages['sso-role-mapping-remove-app']}"]`)[1]!.click()
+    buttons('sso-role-mapping-remove-app')[1]!.click()
     await nextTick()
     expect(disabled()).toEqual([[]])
     Array.from(teleportTarget.querySelectorAll('button')).find(button => button.textContent?.includes(messages['sso-role-mapping-add-app']))!.click()
@@ -668,7 +670,7 @@ describe('product rules round 8 frontend regressions', () => {
     expect(apps().map(select => select.value)).toEqual(['c', 'a'])
     expect(disabled()).toEqual([['a'], ['c']])
 
-    const input = teleportTarget.querySelector<HTMLInputElement>('#sso-rule-value-0')!
+    const input = Array.from(teleportTarget.querySelectorAll('input')).find(field => field.id === 'sso-rule-value-0')!
     expect(readName).toHaveBeenCalled()
     readName.mockClear()
     input.value = ' edited '
