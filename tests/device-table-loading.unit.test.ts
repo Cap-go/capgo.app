@@ -92,13 +92,20 @@ it('clamps a restored page past the end without a second page read', async () =>
   expect(host.textContent).toContain('second-device')
 })
 
-it.each(['small', 'success', 'failure', 'timeout'])('downloads device JSON once on worker path %s', async (mode) => {
+it.each(['small', 'success', 'constructor failure', 'failure', 'timeout'])('downloads device JSON once on worker path %s', async (mode) => {
+  const construct = vi.fn()
   const postMessage = vi.fn()
   const terminate = vi.fn()
   vi.stubGlobal('Worker', class {
     terminate = terminate
     onmessage!: (event: { data: unknown }) => void
     onerror!: () => void
+
+    constructor(url: string | URL) {
+      construct(String(url))
+      if (mode === 'constructor failure')
+        throw new DOMException('Worker blocked', 'SecurityError')
+    }
 
     postMessage(body: Blob) {
       postMessage(body)
@@ -109,6 +116,7 @@ it.each(['small', 'success', 'failure', 'timeout'])('downloads device JSON once 
     }
   })
   const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:example')
+  const revokeUrl = vi.spyOn(URL, 'revokeObjectURL')
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   try {
     app.mount(host)
@@ -118,11 +126,17 @@ it.each(['small', 'success', 'failure', 'timeout'])('downloads device JSON once 
     const request = vi.fn(async () => ({ ok: true, blob: async () => body }))
     vi.stubGlobal('fetch', request)
     host.querySelector<HTMLButtonElement>('[data-test="data-table-export-json"]')!.click()
-    await vi.advanceTimersByTimeAsync(5100)
+    await vi.advanceTimersByTimeAsync(1100)
     expect(request).toHaveBeenCalledTimes(1)
+    expect(construct).toHaveBeenCalledTimes(mode === 'small' ? 0 : 1)
     if (mode !== 'small')
+      expect(construct).toHaveBeenCalledWith(expect.stringContaining('deviceExport.worker'))
+    const started = mode !== 'small' && mode !== 'constructor failure'
+    if (started)
       expect(postMessage).toHaveBeenCalledWith(body)
-    expect(terminate).toHaveBeenCalledTimes(mode === 'small' ? 0 : 1)
+    expect(terminate).toHaveBeenCalledTimes(started ? 1 : 0)
+    expect(createUrl).toHaveBeenCalledTimes(1)
+    expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:example')
     expect(click).toHaveBeenCalledTimes(1)
     const anchor = click.mock.contexts[0]
     if (!(anchor instanceof HTMLAnchorElement))
@@ -132,6 +146,7 @@ it.each(['small', 'success', 'failure', 'timeout'])('downloads device JSON once 
     expect(await output.text()).toBe(mode === 'success' ? 'worker output' : `${JSON.stringify(data, null, 2)}\n`)
   }
   finally {
+    revokeUrl.mockRestore()
     createUrl.mockRestore()
     click.mockRestore()
   }

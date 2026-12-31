@@ -22,7 +22,7 @@ import {
 import { DEFAULT_DEVICE_DATA_COLLECTION } from '~/services/deviceDataCollection'
 import { DeviceCountCache, planDevicePageFetch, plannedDevicePage } from '~/services/devicePagination'
 import { formatDeviceJson } from '~/utils/deviceExport'
-import DeviceExportWorker from '~/utils/deviceExport.worker?worker&inline'
+import DeviceExportWorker from '~/utils/deviceExport.worker?worker'
 import BundleMultiFilter from './BundleMultiFilter.vue'
 import VersionCompareField from './VersionCompareField.vue'
 
@@ -853,7 +853,8 @@ async function prepareDeviceJson(body: Blob) {
       worker = new DeviceExportWorker()
       worker.onmessage = ({ data }) => data ? resolve(data) : reject(new Error('Invalid device export'))
       worker.onerror = worker.onmessageerror = reject
-      timeout = setTimeout(reject, 5000)
+      // Bound the wait for a cold worker asset on slow or offline connections.
+      timeout = setTimeout(reject, 1000)
       worker.postMessage(body)
     })
     return result
