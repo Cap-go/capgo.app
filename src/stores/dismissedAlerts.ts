@@ -120,14 +120,22 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
       // Another tab may already have cleared a newer bundle for this app.
       if (key.startsWith('deploy:') && Date.parse(draft[key]) > Date.parse(marker))
         return
-      // A stale tab can still show an earlier deployment of the same version.
-      // Keep the newer marker and remember exactly what this tab dismissed.
-      if (key.startsWith('release:') && draft[key] !== marker && releaseTime(draft[key]) >= releaseTime(marker)) {
-        const earlierKey = `earlier:${key}`
-        const cleared = new Set(parseOccurrences(draft[earlierKey]))
-        cleared.add(marker)
-        draft[earlierKey] = JSON.stringify([...cleared])
-        return
+      // Tabs can clear the same version in either order. Keep the latest
+      // release as primary and remember the other exact dismissal.
+      const previous = draft[key]
+      if (key.startsWith('release:') && previous && previous !== marker) {
+        const previousTime = releaseTime(previous)
+        const incomingTime = releaseTime(marker)
+        if (Number.isFinite(previousTime) && Number.isFinite(incomingTime)) {
+          const [primary, earlier] = previousTime >= incomingTime ? [previous, marker] : [marker, previous]
+          const earlierKey = `earlier:${key}`
+          const cleared = new Set(parseOccurrences(draft[earlierKey]))
+          cleared.add(earlier)
+          cleared.delete(primary)
+          draft[key] = primary
+          draft[earlierKey] = JSON.stringify([...cleared])
+          return
+        }
       }
       draft[key] = marker
     })

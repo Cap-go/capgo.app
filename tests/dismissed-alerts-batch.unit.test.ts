@@ -71,15 +71,20 @@ describe('batch alert dismissals', () => {
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)['user-1'][key]).toBe('2026-12-11')
   })
 
-  it('keeps both releases cleared when a stale tab dismisses the same version on the same channel', async () => {
+  it.each(['older', 'newer'])('keeps both releases cleared when another tab dismissed the %s release first', async (first) => {
     const store = useDismissedAlertsStore()
     const key = store.releaseKey('a', '1', '1.0')
     const newer = '1.0|1|2026-12-10T09:50:00Z'
     const older = '1.0|1|2026-12-10T09:30:00Z'
     const rollout = '1.0|1|2026-12-10T09:00:00Z'
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'user-1': { [key]: newer } }))
+    const next = '1.0|1|2026-12-10T10:00:00Z'
+    const other = { [key]: next }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      'user-1': { [key]: first === 'older' ? older : newer },
+      'user-2': other,
+    }))
 
-    store.batchDismiss(() => store.dismiss(key, older))
+    store.batchDismiss(() => store.dismiss(key, first === 'older' ? newer : older))
     await nextTick()
 
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)['user-1'][key]).toBe(newer)
@@ -92,7 +97,22 @@ describe('batch alert dismissals', () => {
     expect(store.isDismissed(key, rollout)).toBe(true)
     expect(store.isDismissed(key, older)).toBe(true)
     expect(store.isDismissed(key, newer)).toBe(true)
-    expect(store.isDismissed(key, '1.0|1|2026-12-10T10:00:00Z')).toBe(false)
+    expect(store.isDismissed(key, next)).toBe(false)
+    store.dismiss(key, next)
+    await nextTick()
+    expect(store.isDismissed(key, newer)).toBe(true)
+    expect(store.isDismissed(key, next)).toBe(true)
+
+    // Repeated dismissals must not duplicate history or the primary marker.
+    store.batchDismiss(() => {
+      for (const marker of [older, newer, rollout, next])
+        store.dismiss(key, marker)
+    })
+    await nextTick()
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY)!)
+    expect(stored['user-1'][key]).toBe(next)
+    expect(JSON.parse(stored['user-1'][`earlier:${key}`]).sort()).toEqual([rollout, older, newer])
+    expect(stored['user-2']).toEqual(other)
   })
 
   it('skips empty batches and empty occurrences', async () => {
