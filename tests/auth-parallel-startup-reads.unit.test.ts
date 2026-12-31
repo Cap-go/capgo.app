@@ -23,7 +23,7 @@ vi.mock('~/services/websiteAuthCookie', () => ({
 const SESSION_KEY = 'capgo.console.auth'
 const EARLY_READS = ['get_orgs_v7', 'is_account_disabled', 'is_platform_admin', 'plans', 'users']
 const DASHBOARD = { path: '/dashboard', fullPath: '/dashboard', meta: { middleware: 'auth' }, query: {} }
-const APPS = { ...DASHBOARD, path: '/apps', fullPath: '/apps' }
+const APPS = { ...DASHBOARD, name: '/apps', path: '/apps', fullPath: '/apps' }
 const BILLING = { ...DASHBOARD, path: '/settings/organization/plans', fullPath: '/settings/organization/plans' }
 const LOGIN = { path: '/login', query: { to: '/dashboard' } }
 
@@ -151,6 +151,26 @@ describe('auth guard startup reads on a full page load', () => {
     expect(unhandled).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('opens the trailing-slash Apps route while pricing is pending', async () => {
+    const { createMemoryHistory, createRouter } = await import('vue-router')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/apps', name: '/apps', component: {}, meta: APPS.meta }],
+    })
+    const release = hold('plans')
+    const page = await load(storedSession())
+    const navigation = page.navigate(router.resolve('/apps/'))
+    try {
+      await settle()
+      expect(page.next).toHaveBeenCalledTimes(1)
+      expect(page.main.pendingPlans?.background).toBe(true)
+    }
+    finally {
+      release()
+      await navigation
+    }
   })
 
   it('opens apps while pricing is pending but makes billing wait for the same read', async () => {

@@ -30,8 +30,8 @@ async function readProfile(capgo: ConsoleClient, userId: string) {
 }
 
 // A stalled background request must not strand a later billing navigation.
-function requestPlans(path: string) {
-  if (path !== '/apps')
+function requestPlans(background: boolean) {
+  if (!background)
     return getPlans()
 
   const controller = new AbortController()
@@ -43,7 +43,7 @@ function requestPlans(path: string) {
  * Sends the startup reads next to the /user check of a full page load. They only return
  * raw answers: the guard applies them once the token is confirmed, or drops them.
  */
-function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainStore>, user: User, path: string) {
+function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainStore>, user: User, background: boolean) {
   const platformAdmin = isPlatformAdmin()
   // Dropped with the rest when the token is refused; a used answer still reports its error.
   platformAdmin.catch(() => {})
@@ -51,7 +51,7 @@ function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainSt
     userId: user.id,
     disabled: fetchDisabledAccount(capgo, user.id),
     profile: main.user ? undefined : readProfile(capgo, user.id),
-    plans: main.plans.length > 0 ? undefined : requestPlans(path),
+    plans: main.plans.length > 0 ? undefined : requestPlans(background),
     // SSO users must be provisioned into their organization before it is listed.
     organizations: isSsoUser(user) ? undefined : readOrganizations(),
     platformAdmin,
@@ -243,11 +243,12 @@ async function guard(
   const capgo = useConsole()
   const main = useMainStore()
   const organizationStore = useOrganizationStore()
+  const background = to.name === '/apps'
   let earlyReads: ReturnType<typeof startEarlyReads> | undefined
   const { data: claimsData } = await capgo.auth.getClaims({
     onVerify: (session) => {
       if (!main.auth)
-        earlyReads = startEarlyReads(capgo, main, session.user, to.path)
+        earlyReads = startEarlyReads(capgo, main, session.user, background)
     },
   })
   const { data: sessionData } = await capgo.auth.getSession()
@@ -277,14 +278,13 @@ async function guard(
 
     // Only the bounded Apps read is reusable. A new navigation must be able to
     // retry independently if an earlier foreground request never settles.
-    const background = to.path === '/apps'
     if (main.pendingPlans?.background) {
       if (!background)
         main.pendingPlans.retryOnEmpty = true
     }
     else {
       // Logout or a user change detaches this request before it can populate the next session.
-      const request = (startedPlans ?? requestPlans(to.path)).then(async (result) => {
+      const request = (startedPlans ?? requestPlans(background)).then(async (result) => {
         let plans = result
         // A waiting route still gets its own attempt if the Apps prefetch failed.
         const pending = main.pendingPlans
