@@ -13,59 +13,39 @@
     },
     "api": {
       "success": {
-        "tag": "capgo-32.8.2",
-        "sha": "c26e2954376b0d89534d0bfc906c44e7ae1b6321",
-        "runId": "52942579353",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.8.4",
         "sha": "2b42885fe63fdce4d6f1e3055aa1e3992341f8f5",
         "runId": "52960340561",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "files": {
       "success": {
-        "tag": "capgo-32.8.2",
-        "sha": "c26e2954376b0d89534d0bfc906c44e7ae1b6321",
-        "runId": "52942579353",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.8.4",
         "sha": "2b42885fe63fdce4d6f1e3055aa1e3992341f8f5",
         "runId": "52960340561",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "translation": {
       "success": {
-        "tag": "capgo-32.8.2",
-        "sha": "c26e2954376b0d89534d0bfc906c44e7ae1b6321",
-        "runId": "52942579353",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.8.4",
         "sha": "2b42885fe63fdce4d6f1e3055aa1e3992341f8f5",
         "runId": "52960340561",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_eu": {
       "success": {
-        "tag": "capgo-32.8.2",
-        "sha": "c26e2954376b0d89534d0bfc906c44e7ae1b6321",
-        "runId": "52942579353",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.8.4",
         "sha": "2b42885fe63fdce4d6f1e3055aa1e3992341f8f5",
         "runId": "52960340561",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "gotrue": {
       "success": {
@@ -78,17 +58,12 @@
     },
     "terminal": {
       "success": {
-        "tag": "capgo-32.8.2",
-        "sha": "c26e2954376b0d89534d0bfc906c44e7ae1b6321",
-        "runId": "52942579353",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.8.4",
         "sha": "2b42885fe63fdce4d6f1e3055aa1e3992341f8f5",
         "runId": "52960340561",
         "attempt": 1
-      }
+      },
+      "pending": null
     }
   }
 }
