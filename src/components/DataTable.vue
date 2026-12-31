@@ -35,6 +35,8 @@ import { buildTableColumnLinkMap, getOptionalRouter, handleNavigationClick, isPl
 
 interface Props {
   isLoading?: boolean
+  /** Rows are readable while the full dataset and its total are still pending. */
+  preview?: boolean
   filterText?: string
   filters?: { [key: string]: boolean }
   filterLabels?: { [key: string]: string }
@@ -215,7 +217,7 @@ function clearViewFilters() {
 }
 
 function sortClick(key: number) {
-  if (!props.columns[key].sortable)
+  if (props.preview || !props.columns[key].sortable)
     return
   let sortable = props.columns[key].sortable
   if (sortable === 'asc')
@@ -247,6 +249,8 @@ function sameValues(a: string[], b: string[]) {
 }
 
 function updateUrlParams() {
+  if (props.preview)
+    return
   if (tablePath !== window.location.pathname) {
     tableWrites.clear()
     tablePath = window.location.pathname
@@ -346,7 +350,13 @@ onUnmounted(() => {
 })
 
 onMounted(() => {
-  loadFromUrlParams()
+  if (!props.preview)
+    loadFromUrlParams()
+})
+
+watch(() => props.preview, (preview) => {
+  if (!preview)
+    loadFromUrlParams()
 })
 
 // Restart on changes and cancel on scope disposal so an old table cannot rewrite the next route.
@@ -619,7 +629,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
           size="sm"
           hide-label-on-mobile
           :label="t('reload')"
-          :loading="isReloading"
+          :loading="isReloading || preview"
           @click="handleResetClick"
         />
         <div
@@ -803,7 +813,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
             :id="searchInputId"
             v-model="searchVal" :placeholder="searchPlaceholder" :prefix-icon="IconSearch"
             :aria-label="searchAriaLabel"
-            :disabled="isLoading" enterkeyhint="send" outer-class="mb-0! w-full sm:w-52 md:w-56 lg:w-64 xl:w-80"
+            :disabled="isLoading || preview" enterkeyhint="send" outer-class="mb-0! w-full sm:w-52 md:w-56 lg:w-64 xl:w-80"
           />
         </TableSearchContainer>
       </div>
@@ -816,13 +826,13 @@ const paginationClass = computed(() => props.mobileFixedPagination
             <th v-if="props.massSelect" class="px-4 md:px-6" />
             <th
               v-for="(col, i) in columns" :key="i" scope="col" class="px-4 py-2.5 md:px-6 font-semibold md:whitespace-nowrap" :class="{
-                'cursor-pointer select-none hover:text-slate-900 dark:hover:text-white transition-colors': col.sortable,
+                'cursor-pointer select-none hover:text-slate-900 dark:hover:text-white transition-colors': col.sortable && !preview,
                 'hidden md:table-cell': !col.mobile,
               }" @click="sortClick(i)"
             >
               <div class="flex items-center gap-1 first-letter:uppercase">
                 {{ col.label }}
-                <div v-if="col.sortable" class="shrink-0">
+                <div v-if="col.sortable && !preview" class="shrink-0">
                   <IconSortUp v-if="col.sortable === 'asc'" class="w-3.5 h-3.5 text-blue-600 dark:text-azure-400" />
                   <IconSortDown v-else-if="col.sortable === 'desc'" class="w-3.5 h-3.5 text-blue-600 dark:text-azure-400" />
                   <IconSort v-else class="w-3.5 h-3.5 opacity-50" />
@@ -1035,7 +1045,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
       </table>
     </div>
 
-    <nav :class="paginationClass" aria-label="Table navigation">
+    <nav v-if="!preview" :class="paginationClass" aria-label="Table navigation">
       <span class="text-sm text-slate-500 dark:text-slate-400">
         <span class="hidden mr-1 md:inline-block">
           {{ t("showing") }}
