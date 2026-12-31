@@ -1,0 +1,36 @@
+name: destroy capgo-terminal Boat VMs
+
+# Lists the cloud terminal's Boat VMs, and destroys them only when `destroy` is checked.
+# When to use it: docs/terminal-git-sync-deploy-gates.md.
+on:
+  workflow_dispatch:
+    inputs:
+      destroy:
+        description: Destroy the listed VMs. Unpushed work on them is lost.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: destroy-capgo-terminal-boat-vms
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    if: ${{ github.repository == 'Cap-go/capgo.app' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: List VMs, and destroy them if asked
+        env:
+          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+          DESTROY: ${{ inputs.destroy }}
+        run: bun scripts/destroy_terminal_boat_vms.ts

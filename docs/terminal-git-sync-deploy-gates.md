@@ -110,6 +110,11 @@ let two worker versions serve the same VM.
 **Destroying a VM loses all unpushed work on it**, including git metadata that
 exists only on that disk. If the new worker still works, ask users to push first.
 
+The manual GitHub workflow **destroy capgo-terminal Boat VMs** does steps 1 and 2.
+It only lists the VMs unless `destroy` is checked. It checks the label of every
+VM on every page before the first delete, and stops if anything is unexpected.
+Boat deletes in the background, so run it again without `destroy` to check.
+
 1. List all `app=capgo-terminal` VMs (no version filter), as above.
 2. Destroy each one. The header must repeat the id:
 
@@ -134,16 +139,19 @@ After the rollback, a new session gets a new VM with an empty git metadata root.
 
 ## Deploy gates
 
-| Gate                                                 | Status                                                                    |
-| ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| Version id available for the VM inventory            | Done for new VMs (labels above); fallback query for older ones             |
-| New sessions get a fresh VM                          | Verified in code                                                          |
-| `CAPGO_SYNC_NONCE` is passed out of band             | Our side verified in code; Boat side observed, not provable from this repo |
-| Sync output is a stream, not a tty                   | Our side verified in code; Boat side observed, not provable from this repo |
-| `runuser` gives a separate process group on Boat     | **Open**: not checked here                                                |
+The numbers follow the order of the deploy gates in the #4740 description.
 
-### New sessions get a fresh VM
+| Gate | What                                                                       | Status                                                                |
+| ---- | -------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| 1    | No older worker serves a VM the new layout touched                         | Procedure: follow the [rollback rule](#rollback-rule) at each rollback |
+| 2    | Version id available for the VM inventory                                  | Done for new VMs (labels above); fallback query for older ones        |
+| 3    | New sessions get a fresh VM                                                | Pass: verified in code and live                                       |
+| 4    | Process group of `runuser` commands on Boat                                | Accepted: same `pgid` as root, see below                              |
+| 5    | `CAPGO_SYNC_NONCE` is passed out of band, and sync output is not a tty      | Pass: verified in code and live                                       |
 
+### Gate 3: new sessions get a fresh VM
+
+- Verified live: new sessions got fresh VMs, not reused disks.
 - `startTerminal()` in `backend/functions/_backend/public/build/terminal.ts`
   makes the session id with `crypto.randomUUID()`. Clients that call the
   terminal worker directly choose their own id, but a key that already ended is
@@ -153,29 +161,38 @@ After the rollback, a new session gets a new VM with an empty git metadata root.
 - `createBoatSandbox()` in `cloudflare_workers/terminal/lib/boat.ts` sends
   `snapshots: false` and no source snapshot, so no earlier disk is restored.
 
-### The nonce is passed out of band
+### Gate 4: `runuser` process group
+
+On a Boat VM, a command started with `runuser -u capgo` has the **same** `pgid`
+as the root shell that started it. #4740 asked for a different one. The shared
+`pgid` is accepted:
+
+- `capgo` is not root, so it cannot signal root's processes, whatever their
+  process group is.
+- The command timeout kills the whole process group (`buildRunCommandScript()`
+  in `cloudflare_workers/terminal/lib/run_command.ts`). With a shared `pgid`,
+  that kill also reaches the git children that run as `capgo`.
+
+To look at it again, run this as root on a Boat VM:
+
+```bash
+ps -o pid,pgid,sid -p $$
+runuser -u capgo -- ps -o pid,pgid,sid
+```
+
+### Gate 5: the nonce is passed out of band
 
 - `runGitSyncExclusive()` passes `gitSyncNonceEnv(syncNonce)` in `env`, and
   `commandBody()` sends it in the `env` field of the request body. The nonce is
   not in the command text.
 - Boat documents that `env` is
   [not saved in the command history](https://docs.boat.dev/api/reference/agent/execute-sandbox-command.md).
-- Observed on a Boat VM, not checked from this repo: Boat's command wrapper reads
-  the variables from `ASCII_COMMAND_ENV`.
+- Verified live: Boat's command wrapper gets the variables through its own
+  environment (`ASCII_COMMAND_ENV`), not through the command text.
 
-### Output is a stream, not a tty
+### Gate 5: sync output is not a tty
 
 - `execBoatCommand()` gets `stdout` and `stderr` as separate fields, and
   `commandBody()` never asks for a terminal.
-- Observed on a Boat VM, not checked from this repo: the command's stdout and
-  stderr are sockets, not a tty.
-
-### `runuser` process group
-
-Run this as root on a Boat VM. The `pgid` must differ from the one of the root
-shell:
-
-```bash
-ps -o pid,pgid,sid -p $$
-runuser -u capgo -- ps -o pid,pgid,sid
-```
+- Verified live: the command's stdout and stderr are sockets, not a tty that the
+  sandbox user could share.
