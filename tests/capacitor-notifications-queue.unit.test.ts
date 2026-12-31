@@ -3,6 +3,9 @@ import type { CapgoNotificationsPlugin } from '../packages/capacitor-notificatio
 
 const native = vi.hoisted(() => ({
   listeners: new Map<string, (payload: unknown) => void>(),
+  registrationListeners: new Set<(payload: unknown) => void>(),
+  registerPush: vi.fn(async () => {}),
+  requestPermissions: vi.fn(async () => ({ receive: 'denied' })),
   getBadge: vi.fn(async () => ({ count: 0 })),
   setBadge: vi.fn(async () => {}),
 }))
@@ -12,7 +15,9 @@ vi.mock('@capacitor/core', () => ({
   registerPlugin: () => ({
     addListener: async (name: string, handler: (payload: unknown) => void) => {
       native.listeners.set(name, handler)
-      return { remove: async () => {} }
+      if (name === 'registration')
+        native.registrationListeners.add(handler)
+      return { remove: async () => { native.registrationListeners.delete(handler) } }
     },
     getBadge: native.getBadge,
     setBadge: native.setBadge,
@@ -20,7 +25,8 @@ vi.mock('@capacitor/core', () => ({
     getNativeInstallId: async () => ({ nativeInstallId: 'install' }),
     getAppInfo: async () => ({ version: '1' }),
     checkPermissions: async () => ({ receive: 'granted' }),
-    requestPermissions: async () => ({ receive: 'denied' }),
+    requestPermissions: native.requestPermissions,
+    registerPush: native.registerPush,
   }),
 }))
 
@@ -70,6 +76,9 @@ function blockQueueGrowth() {
 beforeEach(async () => {
   vi.resetModules()
   native.listeners.clear()
+  native.registrationListeners.clear()
+  native.registerPush.mockClear()
+  native.requestPermissions.mockReset()
   native.setBadge.mockClear()
   native.getBadge.mockResolvedValue({ count: 0 })
   requests.length = 0
@@ -645,6 +654,93 @@ describe('notification event replay', () => {
     expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
       { badge: 5, recipientKey: 'recipient', deviceKey: 'device', eventProof: 'proof' },
     ])
+  })
+
+  describe('registration while waiting for the first push token', () => {
+    const options = { ...config, externalId: registration.externalId, identityProof: 'current' }
+
+    async function deliverToken(waiters: number) {
+      await vi.waitFor(() => expect(native.registerPush).toHaveBeenCalledTimes(waiters))
+      // The permanent bridge listener and all token waiters see the same event.
+      const token = { value: 'shared-token' }
+      for (const receive of native.registrationListeners)
+        receive(token)
+    }
+
+    beforeEach(() => {
+      native.requestPermissions.mockResolvedValue({ receive: 'granted' })
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+    })
+
+    it('resolves both identical calls from one token event', async () => {
+      const both = Promise.all([plugin.register(options), plugin.register(options)])
+      await deliverToken(2)
+      const expected = { token: 'shared-token', eventProof: registration.eventProof }
+      await expect(both).resolves.toMatchObject([expected, expected])
+      expect(native.registrationListeners.size).toBe(1)
+    })
+
+    it.each(['older', 'newer'])('only saves the newer credentials when the %s request finishes first', async (first) => {
+      const older = Promise.withResolvers<Response>()
+      const newer = Promise.withResolvers<Response>()
+      respond = (id) => {
+        if (id !== 'register')
+          return ok()
+        const request = requests.at(-1)!
+        if (request.appVersion === '1')
+          return Response.json(registration)
+        return request.identityProof === 'previous' ? older.promise : newer.promise
+      }
+      const oldCall = plugin.register({ ...options, appVersion: '2', identityProof: 'previous' })
+      const newCall = plugin.register({ ...options, appVersion: '2' })
+      const results = Promise.allSettled([oldCall, newCall])
+      await deliverToken(2)
+      await vi.waitFor(() => expect(calls).toContain('sync'))
+      const oldResult = { ...registration, eventProof: 'old-proof', badgeRevision: 990 }
+      const newResult = { ...registration, eventProof: 'new-proof', badgeRevision: 20 }
+      const key = `capgo.notifications.registration.v1.${config.appId}`
+      if (first === 'older') {
+        older.resolve(Response.json(oldResult))
+        await oldCall
+        expect(JSON.parse(storage.get(key)!)).toMatchObject({ eventProof: registration.eventProof })
+      }
+      newer.resolve(Response.json(newResult))
+      await newCall
+      if (first === 'newer')
+        older.resolve(Response.json(oldResult))
+      expect(await results).toMatchObject([
+        { status: 'fulfilled', value: { token: 'shared-token', eventProof: oldResult.eventProof } },
+        { status: 'fulfilled', value: { token: 'shared-token', eventProof: newResult.eventProof } },
+      ])
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ identityProof: 'current', eventProof: newResult.eventProof })
+      expect(calls.filter(id => id === 'sync')).toHaveLength(2)
+      await plugin.sync()
+      expect(requests.at(-1)).toMatchObject({ eventProof: newResult.eventProof, badgeRevision: 20 })
+    })
+
+    describe.each([false, true])('restore original selection: %s', (restore) => {
+      it.each(['account', 'app', 'origin', 'logout'])('rejects the original waiter after %s', async (change) => {
+        const waiting = plugin.register({ ...options, identityProof: 'previous' })
+        await vi.waitFor(() => expect(native.registerPush).toHaveBeenCalledOnce())
+        if (change === 'account')
+          await plugin.setExternalId('other', 'other-proof')
+        else if (change === 'logout')
+          await plugin.unregister()
+        else if (change === 'app')
+          await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
+        else
+          await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+        if (restore) {
+          await plugin.configure(config)
+          await plugin.setExternalId(options.externalId, options.identityProof)
+        }
+        await deliverToken(1)
+        await expect(waiting).rejects.toThrow('Notification configuration changed during registration')
+        if (restore || change === 'account')
+          await vi.waitFor(() => expect(calls).toContain('sync'))
+        expect(requests.some(r => r.identityProof === 'previous')).toBe(false)
+      })
+    })
   })
 
   it.each(['register', 'setExternalId'])('ignores obsolete credentials after %s for the same app, server and external ID', async (method) => {

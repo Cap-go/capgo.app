@@ -216,7 +216,7 @@ function rememberRegistration(registration: StoredNotificationRegistration) {
   const current = state.lastRegistration
   // Selecting a different external ID already invalidated earlier work. Its
   // first successful registration can replace a cached user's keys.
-  if (current && current.externalId === registration.externalId
+  if (current?.externalId === registration.externalId
     && (current.recipientKey !== registration.recipientKey || current.deviceKey !== registration.deviceKey))
     state.recipientVersion++
   state.lastRegistration = registration
@@ -645,24 +645,27 @@ async function hydrateNativeBadge(target: NotificationTarget) {
 }
 
 async function registerToken(options: CapgoNotificationRegisterOptions, token?: CapgoNotificationToken) {
+  // Same-user callers can share a token, but only the latest registration
+  // may save its response. Capture the write version before any wait.
+  const version = state.registrationVersion
   const reports: BadgeReports = new Set()
   state.pendingRegistrations.add(reports)
   try {
     if (!token) {
-      const { registrationVersion, config } = state
+      const isCurrent = registrationGuard()
       await ensureBridgeListeners()
       token = state.token || await requestToken()
-      if (registrationVersion !== state.registrationVersion || config !== state.config || state.externalId !== options.externalId)
+      if (!isCurrent() || state.externalId !== options.externalId)
         throw new Error('Notification configuration changed during registration')
     }
-    return await sendRegistration(options, token, reports)
+    return await sendRegistration(options, token, reports, version)
   }
   finally {
     state.pendingRegistrations.delete(reports)
   }
 }
 
-async function sendRegistration(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken, reports: BadgeReports): Promise<CapgoNotificationRegistration> {
+async function sendRegistration(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken, reports: BadgeReports, version: number): Promise<CapgoNotificationRegistration> {
   const target = state.config
   if (!target?.appId)
     throw new Error('Capgo notification appId is required')
@@ -672,8 +675,6 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
   if (!identityProof)
     throw new Error('Capgo notification identityProof is required')
   hydrateStoredBadgeState(target)
-  // Reconfiguring the same origin does not supersede a pending registration.
-  const version = state.registrationVersion
   const previousRegistration = hydrateStoredRegistration(target)
   const previousBadge = { badge: state.badge, badgeRevision: state.badgeRevision }
   const tags = options.tags ?? state.tags
