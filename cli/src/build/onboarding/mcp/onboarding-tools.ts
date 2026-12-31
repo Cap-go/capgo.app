@@ -37,7 +37,7 @@ import { inviteServiceAccount } from '../android/play-api.js'
 import { deleteAndroidProgress, loadAndroidProgress, saveAndroidProgress } from '../android/progress.js'
 import { validateServiceAccountJson } from '../android/service-account-validation.js'
 import type { AscDistributionCert } from '../apple-api.js'
-import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, listProfilesForCert, revokeCertificate, verifyApiKey } from '../apple-api.js'
+import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, createProfileIndexCache, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, revokeCertificate, verifyApiKey } from '../apple-api.js'
 import { exportP12FromKeychain, listSigningIdentities, scanProvisioningProfiles } from '../macos-signing.js'
 import { parseMobileprovisionBufferDetailed } from '../../mobileprovision-parser.js'
 import { createP12, generateCsr } from '../csr.js'
@@ -284,18 +284,30 @@ function buildIosEffectDeps(cwd: string, getAppIdFn: () => Promise<string | unde
     return certIndexCache.promise
   }
 
+  // Mirror certIndexCache for team-wide provisioning profile fetches: one
+  // paginated /profiles sweep indexed by certId, shared across all K parallel
+  // prefetches and follow-up lookups within the 5-minute window (evicted on
+  // error or profile mutations so transient failures and stale data never stick).
+  const profileIndexCache = createProfileIndexCache(getFreshToken, { ttlMs: 5 * 60_000 })
+
   return {
     // ── apple-api (token-adapted, mirrors ui/app.tsx's engine-driver wiring) ──
     verifyApiKey: async () => {
+      profileIndexCache.clear()
       const r = await verifyApiKey(await getFreshToken())
       return { teamId: r.teamId }
     },
     createCertificate: async ({ csr }) => createCertificate(await getFreshToken(), csr),
     createProfile: async ({ bundleId, certificateId }) => {
-      const token = await getFreshToken()
-      const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
-      const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
-      return { profileId: p.profileId, profileName: p.profileName, profileBase64: p.profileContent }
+      try {
+        const token = await getFreshToken()
+        const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
+        const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+        return { profileId: p.profileId, profileName: p.profileName, profileBase64: p.profileContent }
+      }
+      finally {
+        profileIndexCache.clear()
+      }
     },
     // Scoped to the DISTRIBUTION pool — same reasoning as the TUI's cert-limit
     // recovery: only same-type revocations free a slot.
@@ -305,7 +317,12 @@ function buildIosEffectDeps(cwd: string, getAppIdFn: () => Promise<string | unde
       await revokeCertificate(await getFreshToken(), certificateId)
     },
     deleteProfile: async (profileId) => {
-      await deleteProfile(await getFreshToken(), profileId)
+      try {
+        await deleteProfile(await getFreshToken(), profileId)
+      }
+      finally {
+        profileIndexCache.clear()
+      }
     },
 
     // ── verify-app (remote App Store verification, PR #2397) ──
@@ -373,7 +390,8 @@ function buildIosEffectDeps(cwd: string, getAppIdFn: () => Promise<string | unde
           : {}),
       }
     },
-    listProfilesForCert: async certId => listProfilesForCert(await getFreshToken(), certId),
+    listProfilesForCert: async certId => profileIndexCache.getForCert(certId),
+    clearProfileIndexCache: () => profileIndexCache.clear(),
     findCertIdBySha1: async sha1 => findCertIdBySha1(await getFreshToken(), sha1),
     // The engine reads the .mobileprovision bytes via deps.readFile then parses
     // them here — wire the BUFFER variant (the path-based parser re-reads the

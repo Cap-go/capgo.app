@@ -2466,7 +2466,7 @@ async function maybePromptStarCapgoRepo() {
   if (!canPromptInteractively())
     return
 
-  const status = getRepoStarStatus()
+  const status = await getRepoStarStatus()
   if (isRepoStarredInSession(status.repository) || !status.ghInstalled || !status.ghLoggedIn || !status.repositoryExists || status.starred)
     return
 
@@ -2480,7 +2480,7 @@ async function maybePromptStarCapgoRepo() {
   }
 
   try {
-    const result = starRepository(status.repository)
+    const result = await starRepository(status.repository)
     if (result.alreadyStarred) {
       log.info(`🫶 ${result.repository} is already starred`)
     }
