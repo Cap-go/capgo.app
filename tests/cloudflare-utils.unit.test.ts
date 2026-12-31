@@ -502,6 +502,73 @@ describe('buildReadDevicesCFQuery', () => {
 })
 
 describe('countDevicesCF', () => {
+  it('groups only by OS after filtering the latest device fields, including exact bundle names', async () => {
+    const queries: string[] = []
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      queries.push(String(init?.body))
+      return Response.json({
+        meta: [{ name: 'os_version', type: 'String' }, { name: 'total', type: 'UInt64' }],
+        data: [
+          { os_version: 'Android 14', total: '2' },
+          { os_version: '14.1', total: '1' },
+          { os_version: '13', total: '1' },
+          { os_version: 'unknown', total: '1' },
+        ],
+      })
+    })
+    const ctx = createContextMock() as unknown as Context
+    const count = await countDevicesCF(ctx, 'com.example.app', true, ['a', 'b', 'c', 'd', 'e'], ['1.2', '1.3'], 'Team', {
+      osVersionCompare: { op: 'gte', value: '14' },
+      defaultChannel: 'beta',
+      platform: 'android',
+      updatedAt: { gt: '2026-04-01T00:00:00Z', lte: '2026-04-02T00:00:00Z' },
+    })
+    expect(count).toBe(3)
+    expect(queries).toHaveLength(1)
+    const sql = queries[0]!
+    expect(lintAnalyticsEngineSql(sql)).toEqual([])
+    expect(sql).toMatch(/^SELECT os_version, COUNT\(\) AS total\n/)
+    expect(sql).toContain(`GROUP BY os_version\nLIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`)
+    const [inner, outer] = sql.split('GROUP BY blob1')
+    expect(inner).toContain("blob1 IN ('a', 'b', 'c', 'd', 'e')")
+    expect(inner).toContain("timestamp > toDateTime('2026-04-01 00:00:00')")
+    expect(inner).toContain("timestamp <= toDateTime('2026-04-02 00:00:00')")
+    expect(inner).toContain('argMax(blob2, timestamp) AS version_name')
+    expect(outer).toContain("custom_id != ''")
+    expect(outer).toContain("version_name IN ('1.2', '1.3')")
+    expect(outer).toContain('platform = 0')
+    expect(outer).toContain("default_channel = 'beta'")
+    expect(outer).toContain("position('team' IN toLower(version_name))")
+    expect(outer).toContain("position('team' IN toLower(custom_id))")
+    expect(outer).not.toContain('toLower(device_id)')
+  })
+
+  it('sums only matching bundle groups below the page limit without requiring OS values', async () => {
+    const queries: string[] = []
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      queries.push(String(init?.body))
+      return Response.json({
+        meta: [{ name: 'version_name', type: 'String' }, { name: 'total', type: 'UInt64' }],
+        data: [
+          { version_name: '1.10.2', total: '13' },
+          { version_name: 'v1.10-beta', total: '9' },
+          { version_name: '', total: '17' },
+          { version_name: 'invalid', total: '11' },
+          ...Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE - 5 }, (_, i) => ({ version_name: `1.9.${i}`, total: '1' })),
+        ],
+      })
+    })
+    const ctx = createContextMock() as unknown as Context
+    const options = { versionNameCompare: { op: 'gt', value: '1.9' } } as const
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], 'ignored', undefined, options)).toBe(22)
+    expect(queries).toHaveLength(1)
+    const sql = queries[0]!
+    expect(lintAnalyticsEngineSql(sql)).toEqual([])
+    expect(sql).toMatch(/^SELECT version_name, COUNT\(\) AS total\n/)
+    expect(sql).toContain(`GROUP BY version_name\nLIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`)
+    expect(sql).not.toContain('ignored')
+  })
+
   it('falls back to exact device counts for a full page of version groups and combines search with versions', async () => {
     const queries: string[] = []
     const rows = [
@@ -512,8 +579,8 @@ describe('countDevicesCF', () => {
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
       const sql = String(init?.body)
       queries.push(sql)
-      const data = sql.includes('GROUP BY version_name, os_version')
-        ? Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({ version_name: String(i), os_version: '14', total: 1 }))
+      const data = sql.includes('GROUP BY version_name\n')
+        ? Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({ version_name: String(i), total: 1 }))
         : rows
       return Response.json({ meta: Object.keys(data[0]!).map(name => ({ name, type: 'String' })), data })
     }))
@@ -523,7 +590,8 @@ describe('countDevicesCF', () => {
     expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, "'", options)).toBe(1)
     expect(queries).toHaveLength(3)
     expect(queries[1]).toContain('ORDER BY device_id ASC')
-    expect(queries[2]).not.toContain('GROUP BY version_name, os_version')
+    expect(queries[2]).toContain('ORDER BY device_id ASC')
+    expect(queries[2]).not.toContain('GROUP BY version_name')
   })
 
 
