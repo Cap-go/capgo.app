@@ -204,8 +204,10 @@ export const useMainStore = defineStore('main', () => {
    * `planFit` sizes the plan suggestion (see dashboardPlanFit): MAU and build time
    * count only the days from `cycleStart` (the range also covers the previous
    * cycle), then scale by `paceFactor` so a trial is sized for its whole cycle.
+   *
+   * `started` is an early request for this same org and range; if it failed, it is sent again.
    */
-  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planFit: DashboardPlanFit = {}) => {
+  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planFit: DashboardPlanFit = {}, started?: ReturnType<typeof getAllDashboard>) => {
     const { start, end } = normalizeDashboardDateRange(rangeStart, rangeEnd)
     const generation = authGeneration.value
     // A request sized for other billing inputs (a trial that just started paying) is not reused.
@@ -222,7 +224,10 @@ export const useMainStore = defineStore('main', () => {
     const isCurrent = () => loadId === dashboardLoadId && generation === authGeneration.value
     const request = (async () => {
       try {
-        const dashboardRes = await getAllDashboard(currentOrgId, start, end)
+        const startedRes = started && await started.catch(() => undefined)
+        if (!isCurrent())
+          return
+        const dashboardRes = startedRes ?? await getAllDashboard(currentOrgId, start, end)
         if (!isCurrent())
           return
         dashboardOrgId.value = currentOrgId
