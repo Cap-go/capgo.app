@@ -92,6 +92,41 @@ try {
   assert.equal(doctor.data.appId, 'com.example.mobile')
   assert.equal(doctor.data.appVersion, '1.2.3')
   assert.equal(doctor.data.installedDependencies['@capgo/capacitor-updater'], '8.4.0')
+  assert.deepEqual(doctor.data.installCommands, [])
+  assert.equal(doctor.data.installedDependencies['@capacitor/core'], undefined)
+
+  const registry = globalThis.fetch
+  globalThis.fetch = async () => Response.json({ 'dist-tags': { latest: '999.0.0' } })
+  const launcherOnly = await sdk.doctor({ packageJson: join(other, 'package.json') })
+  assert.equal(launcherOnly.success, true, launcherOnly.error)
+  assert.deepEqual(launcherOnly.data.installedDependencies, { '@capgo/cli': cliPackage.version })
+  assert.deepEqual(launcherOnly.data.installCommands, [])
+
+  const extra = join(workspace, 'extra', 'package.json')
+  writeJson(extra, {
+    dependencies: { '@capgo/capacitor-updater': '^6.0.0', 'capacitor-example': '^1.0.0', unrelated: '^1.0.0' },
+    devDependencies: { '@capgo/cli': '~2.0.0', '@capawesome/example': '^3.0.0', 'capacitor-example': '~4.0.0' },
+  })
+  const packageJson = [join(app, 'package.json'), extra].join(', ')
+  const multi = await sdk.doctor({ packageJson })
+  assert.equal(multi.success, true, multi.error)
+  assert.deepEqual(multi.data.installedDependencies, {
+    '@capgo/cli': '2.0.0', '@capgo/capacitor-updater': '7.0.0', '@capawesome/example': '3.0.0', 'capacitor-example': '4.0.0',
+  })
+  assert.deepEqual(multi.data.installCommands.filter(step => step.command.includes('@capgo/cli')).map(step => step.cwd), [dirname(extra)])
+  globalThis.fetch = async () => { throw new Error('registry offline') }
+  const offline = await sdk.doctor({ packageJson })
+  assert.equal(offline.success, true, offline.error)
+  assert.deepEqual(offline.data.installedDependencies, multi.data.installedDependencies)
+  assert.deepEqual(offline.data.installCommands, [])
+  writeJson(extra, { dependencies: { unrelated: null } })
+  assert.equal((await sdk.doctor({ packageJson })).success, false)
+  writeFileSync(extra, '{')
+  assert.equal((await sdk.doctor({ packageJson })).success, false)
+  rmSync(extra)
+  assert.equal((await sdk.doctor({ packageJson })).success, false)
+  globalThis.fetch = registry
+
   const zipped = await sdk.zipBundle({ appId: 'com.example.mobile', path: 'dist', name: 'mobile.zip', forUpload: true, codeCheck: false, key: false })
   assert.equal(zipped.success, true, zipped.error)
   assert.equal(zipped.data.bundle, '1.2.3')
