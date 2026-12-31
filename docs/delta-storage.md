@@ -245,9 +245,11 @@ that the bucket expires the entire `deleted-after-7-days/` prefix after seven
 days, including on self-hosted S3. Without that rule, abandoned copies persist.
 Keep the storage cost hold until lifecycle coverage and retry volume are checked.
 Each successful attempt creates one object. Interrupted, refused and retried
-copies can also consume space until expiry. A retry that makes no progress
-on the same app cursor waits a day, as does a stalled orphan page with no
-deletes. Repair still runs on its own schedule.
+copies can also consume space until expiry. An unchanged app cursor or blocked orphan
+page waits a day even when other deletes succeeded. Healthy orphan pages
+that made progress and ran out of time can resume normally. A crash before
+the progress transaction commits can still bypass this delay. There is no
+hard byte cap. Repair still runs on its own schedule.
 
 The lease statement saves the UUID in `delta_gc_unsettled_deletes.backup_id`
 for each authorized path. Confirm and settle match both fields. Only legacy

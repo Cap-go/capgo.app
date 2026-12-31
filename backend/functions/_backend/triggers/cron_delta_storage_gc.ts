@@ -409,13 +409,18 @@ async function drainOrphanPrefix(c: Context, db: GcDb, orphan: OrphanPrefix, run
   let deleted = 0
   let processed = 0
   let allDeleted = true
+  const priorFailures = run.copies.failed + run.copies.timedOut
+  let blocked = false
   while (processed < keys.length && canStart(run)) {
     const batch = await trashBatch(c, db, orphanTarget(orphan.prefix), keys.slice(processed, processed + DELTA_GC_DELETE_BATCH), run)
     deleted += batch.deleted
     allDeleted &&= batch.resumeAt == null
     processed += DELTA_GC_DELETE_BATCH
-    if (batch.resumeAt != null)
+    if (batch.resumeAt != null) {
+      // A healthy page cut short only by the time budget can resume promptly.
+      blocked = batch.stop || run.copies.failed + run.copies.timedOut > priorFailures
       break
+    }
   }
   // A page cut short is listed again from the same token; the task is only
   // removed once its last page was fully processed.
@@ -425,7 +430,7 @@ async function drainOrphanPrefix(c: Context, db: GcDb, orphan: OrphanPrefix, run
     await deltaGcFinishOrphanPrefix.run(tx, { prefix: orphan.prefix, nextCursor: nextCursor ?? null, pageDone })
     // An orphan has no resume key. A blocked page would otherwise produce a
     // new set of abandoned backups every minute for the full lifecycle.
-    if (!pageDone && processed > 0 && deleted === 0)
+    if (blocked || (!pageDone && processed > 0 && deleted === 0))
       await deltaGcDeferOrphan.run(tx, { prefix: orphan.prefix })
   })
   return { listed: objects.length, deleted, pageDone }
@@ -442,8 +447,8 @@ async function pageClaimedApp(c: Context, db: GcDb, claimedApp: ClaimedApp, run:
     await db.write(async (tx) => {
       await deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: nextCursor ?? null, errorMessage: null, pageDone: page.pageDone })
       // Allow the first retry immediately. Back off if even the retry
-      // cannot advance the cursor or delete anything.
-      if (!page.pageDone && page.deleted === 0 && nextCursor === claimedApp.list_cursor)
+      // cannot advance the cursor, even when later keys were deleted.
+      if (!page.pageDone && nextCursor === claimedApp.list_cursor)
         await deltaGcDeferApp.run(tx, { appId: claimedApp.app_id })
     })
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc page done', appId: claimedApp.app_id, ...page })

@@ -380,6 +380,25 @@ describe('delta storage GC worker', () => {
     expect(finish?.params).toEqual(['com.example.gc', partialPageCursor(`${prefix}a.js`, 'token'), null, false])
   })
 
+  it('defers a blocked orphan even when another delete succeeds', async () => {
+    const prefix = 'orgs/former-org/apps/com.example.gone/'
+    const paths = ['a', 'b'].map(name => `${prefix}delta/${name}.js`)
+    mocks.listObjectPage.mockResolvedValue({ objects: paths.map(key => ({ key, lastModified: new Date() })), nextToken: null })
+    mocks.copyObjectToTrash.mockResolvedValue('copied')
+    mocks.deleteObjectKeysBounded.mockResolvedValue({ failed: [paths[0]] })
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
+      if (query.sql.includes('delta_gc_claim_orphan_prefixes'))
+        return { rows: [{ prefix, list_cursor: null }] }
+      if (query.sql.includes('delta_gc_begin_orphan_delete'))
+        return { rows: [{ paths }] }
+      return { rows: [] }
+    })
+
+    await app.request('/', { method: 'POST' })
+    expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledTimes(1)
+    expect(mocks.execute.mock.calls.some(([query]) => query.sql.includes('SET claimed_until') && query.params[0] === prefix)).toBe(true)
+  })
+
   it('keeps an orphan prefix task when a delete of its page fails', async () => {
     const orphanPrefix = 'orgs/former-org/apps/com.example.gone/'
     mocks.listObjectPage.mockResolvedValue({ objects: [{ key: `${orphanPrefix}delta/a.js`, lastModified: new Date() }], nextToken: null })
@@ -889,6 +908,15 @@ describe('delta storage GC page cursor', () => {
     }
     expect(state.passDone).toBe(true)
     expect(state.bucket).toEqual(kept)
+  })
+
+  it('defers a repeated cursor even when another key is deleted', async () => {
+    const state = fakeApp(keyList(2))
+    state.cursor = partialPageCursor(key(0), null)
+    mocks.deleteObjectKeysBounded.mockResolvedValue({ failed: [key(0)] })
+    await state.run()
+    expect(state.cursor).toBe(partialPageCursor(key(0), null))
+    expect(mocks.execute.mock.calls.some(([query]) => query.sql.includes('SET next_run_at'))).toBe(true)
   })
 
   it('uses a fresh backup on retry and backs off when deletes keep failing', async () => {
