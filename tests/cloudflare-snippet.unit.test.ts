@@ -1576,14 +1576,13 @@ describe('cloudflare snippet on a regional worker host', () => {
 describe('cloudflare snippet /files on hosts without a files worker route', () => {
   const FILE_PATH = '/files/read/attachments/orgs/org-1/apps/com.edge.app/1.0.0/www%2Fmain.js?key=abc&device_id=dev-1&sg=grant%3D1'
   let cache: Cache
-  let fetchMock: ReturnType<typeof vi.fn>
+  let fetchMock: ReturnType<typeof vi.fn<(...args: any[]) => Promise<Response>>>
 
   beforeEach(() => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     cache = buildCache()
     vi.stubGlobal('caches', { default: cache })
-    fetchMock = vi.fn()
-    fetchMock.mockImplementation(async () => new Response('file', { status: 200 }))
+    fetchMock = vi.fn(async () => new Response('file', { status: 200 }))
     installFetch(fetchMock)
   })
 
