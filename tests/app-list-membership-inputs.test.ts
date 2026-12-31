@@ -273,13 +273,13 @@ function hasIds(outcome: LookupOutcome) {
   return 'ids' in outcome && outcome.ids.length > 0
 }
 
-// Both lookups share one snapshot. The SQL suite runs files in parallel, so
-// separate transactions can see a membership change between the two calls.
+// Both lookups share one snapshot. READ COMMITTED can see a later commit on the
+// next statement, and test:all runs files in parallel.
 async function lookupPair(setup: (client: PoolClient) => Promise<void>) {
   const db = await getPostgresClient()
   const client = await db.connect()
   try {
-    await client.query('BEGIN')
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
     await client.query('SELECT set_config($1, $2, true)', ['request.headers', '{}'])
     await setup(client)
     const run = async (sql: string) => {
