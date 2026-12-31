@@ -24,8 +24,8 @@ describe('compatibility alert matching', () => {
   })
 
   it('keeps every cleared timestamp without extending the gap through live rows', () => {
-    const store = setup(JSON.stringify(['a@1', 't@10000', 't@14000']))
-    const live = reactive(['a@1', 't@5000', 't@19000'])
+    const store = setup(JSON.stringify(['a@1', 'b@2', 't@10000', 't@14000']))
+    const live = reactive(['a@1', 'b@2', 't@5000', 't@19000'])
     expect(store.isCompatDismissed('demo', live)).toBe(true)
     live.push('t@19001')
     expect(store.isCompatDismissed('demo', live)).toBe(false)
@@ -38,7 +38,8 @@ describe('compatibility alert matching', () => {
     const cleared = ['first', 'a@b@10000', 'a@c@20000', 'plain', '@0', 'bad@NaN', 'empty@', 't@1e4']
     const store = setup(JSON.stringify([...cleared, null, 123]))
     for (const id of [...cleared, 'a@b@5000', 'a@b@20000', 'a@10000', '@1', 'plain@0', 'bad@1', 'empty@1', 't@12000', '123']) {
-      expect(store.isCompatDismissed('demo', ['first', id]), id).toBe(cleared.some(other => isSameOccurrence(other, id)))
+      // Include enough exact matches to exercise the index on the final id.
+      expect(store.isCompatDismissed('demo', ['first', 'plain', '@0', id]), id).toBe(cleared.some(other => isSameOccurrence(other, id)))
     }
   })
 

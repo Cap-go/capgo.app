@@ -162,11 +162,13 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     if (cleared.length === 0)
       return false
 
-    // Newest first: avoid building an index for a new alert or a single id.
+    // Scanning up to three shifted ids costs less than indexing a long history.
+    // For longer lists, try the newest id first so a new alert still exits early.
+    const scanOnly = occurrenceIds.length <= 3
     let exact: Set<string> | undefined
     let matchesShifted: ((id: string) => boolean) | undefined
     return occurrenceIds.every((id, index) => {
-      if (index === 0)
+      if (scanOnly || index === 0)
         return cleared.some(other => isSameOccurrence(other, id))
       exact ??= new Set(cleared)
       if (exact.has(id))
