@@ -43,6 +43,8 @@ interface Props {
   /** Extra active filters contributed by the filter-extras slot (e.g. selects). */
   extraFilterCount?: number
   searchPlaceholder?: string
+  /** Submit pending text on plain Enter for tables that fetch on update:search. */
+  searchOnEnter?: boolean
   showAdd?: boolean
   addTo?: NavigationTarget
   addDisabled?: boolean
@@ -209,7 +211,7 @@ function clearAllFilters() {
 
 function clearViewFilters() {
   searchVal.value = ''
-  emit('update:search', '')
+  submitSearch()
   emit('update:currentPage', 1)
   clearAllFilters()
   if (props.autoReload !== false)
@@ -297,7 +299,7 @@ function loadFromUrlParams() {
   const searchParam = params.get('search')
   if (searchParam && searchParam !== searchVal.value) {
     searchVal.value = searchParam
-    emit('update:search', searchVal.value)
+    submitSearch()
   }
   const pageParam = params.get('page')
   if (pageParam && pageParam !== props.currentPage.toString()) {
@@ -362,9 +364,46 @@ watch(() => props.preview, (preview) => {
 // Restart on changes and cancel on scope disposal so an old table cannot rewrite the next route.
 const { start: debouncedUpdateUrlParams } = useTimeoutFn(updateUrlParams, 1000, { immediate: false })
 
-const debouncedSearch = useDebounceFn(() => {
-  emit('update:search', searchVal.value)
-}, 1000)
+const searchTimer = useTimeoutFn(submitSearch, 1000, { immediate: false })
+let submittedSearch = searchVal.value
+let composingSearch = false
+let ignoreEnterUntil = 0
+
+function startSearchComposition() {
+  if (!props.searchOnEnter)
+    return
+  composingSearch = true
+  searchTimer.stop()
+}
+
+function endSearchComposition(event: Event) {
+  if (!composingSearch)
+    return
+  composingSearch = false
+  // WebKit can deliver the confirming keydown just after compositionend.
+  // Release on keyup or after a short grace period for IMEs without keyup.
+  ignoreEnterUntil = event.timeStamp + 50
+  if (searchVal.value !== submittedSearch)
+    searchTimer.start()
+}
+
+function submitSearch() {
+  if (props.searchOnEnter && submittedSearch === searchVal.value)
+    return
+  submittedSearch = searchVal.value
+  emit('update:search', submittedSearch)
+}
+
+function onSearchEnter(event: KeyboardEvent) {
+  if (!props.searchOnEnter || event.defaultPrevented || event.repeat || event.isComposing)
+    return
+  if (composingSearch || event.timeStamp < ignoreEnterUntil)
+    return
+  if (!(event.target instanceof HTMLInputElement) || event.target.form || event.target.disabled)
+    return
+  searchTimer.stop()
+  submitSearch()
+}
 
 const hasRunInitialFilterSync = ref(false)
 const hasLoadingCycleCompleted = ref(false)
@@ -409,7 +448,8 @@ watch(
 )
 
 watch(searchVal, () => {
-  debouncedSearch()
+  if (!composingSearch)
+    searchTimer.start()
   debouncedUpdateUrlParams()
   if (props.autoReload === false)
     return
@@ -807,7 +847,14 @@ const paginationClass = computed(() => props.mobileFixedPagination
         <div v-if="$slots['toolbar-extras']" class="flex h-10 shrink-0 items-center self-end sm:self-auto">
           <slot name="toolbar-extras" />
         </div>
-        <TableSearchContainer class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs">
+        <TableSearchContainer
+          class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs"
+          @compositionstart="startSearchComposition"
+          @compositionend="endSearchComposition"
+          @focusout="endSearchComposition"
+          @keydown.enter.exact="onSearchEnter"
+          @keyup.enter="ignoreEnterUntil = 0"
+        >
           <label :for="searchInputId" class="sr-only">{{ searchAriaLabel }}</label>
           <FormField
             :id="searchInputId"
