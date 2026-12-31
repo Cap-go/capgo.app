@@ -253,7 +253,30 @@ describe('simulator card refresh', () => {
     app.unmount()
   })
 
-  it('recovers on the next poll if both lists hang', async () => {
+  it('keeps the original list through the poll when foreground schedules a backup just before it', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(Response.json({ data: [{ id: gone, status: 'in-progress' }] })), 31_000)
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(29_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(runningSimulators(appId).map(session => session.id)).toEqual([gone])
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      app.unmount()
+    }
+  })
+
+  it('bounds a hung pair at the poll plus grace despite repeated foreground events', async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn()
       .mockImplementationOnce(() => new Promise(() => {}))
@@ -263,7 +286,12 @@ describe('simulator card refresh', () => {
     const app = createApp(SimulatorSessionCard, { appId })
     app.mount(document.createElement('div'))
     document.dispatchEvent(new Event('visibilitychange'))
-    await vi.advanceTimersByTimeAsync(30_000)
+    for (let second = 1; second <= 33; second++) {
+      await vi.advanceTimersByTimeAsync(1_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1_000)
     expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(runningSimulators(appId).map(session => session.id)).toEqual([gone])
     app.unmount()

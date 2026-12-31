@@ -22,6 +22,7 @@ const error = ref('')
 const stoppedHere = new Set<string>()
 // While a simulator runs, check every 30 seconds: one that stopped by itself leaves the list.
 const REFRESH_MS = 30_000
+const BACKUP_DELAY_MS = 4_000
 let timer: ReturnType<typeof setInterval> | undefined
 // Only the latest list request may update the card: an older answer can still say running.
 let unmounted = false
@@ -165,22 +166,34 @@ function onVisible() {
   if (!shouldRefresh())
     return
   const read = activeRead
-  // A new session needs a fresh list. Give a stalled pair or stalled detail
-  // lookup a new chance after a full poll period, even if neither settles.
-  if (!read?.current() || (!read.hadSessions && sessions.value.length) || Date.now() - read.started >= REFRESH_MS) {
+  if (!read?.current() || (!read.hadSessions && sessions.value.length)) {
     refresh()
     return
   }
-  if (read.retried || !read.pending)
+  // Neither polling nor foreground bursts may move an outstanding deadline.
+  if (retry !== undefined)
     return
+  if (read.retried || !read.pending) {
+    if (Date.now() - read.started >= REFRESH_MS)
+      refresh()
+    return
+  }
   // Keep the original request eligible if the backup stalls or fails.
-  retry ??= setTimeout(() => {
+  retry = setTimeout(() => {
     retry = undefined
     if (read.current() && read.pending && shouldRefresh()) {
       read.retried = true
       void runRead(read)
+      // Bound the pair at one poll plus grace. A late backup still gets
+      // its own grace period before both requests can be retired.
+      const remaining = REFRESH_MS - (Date.now() - read.started)
+      retry = setTimeout(() => {
+        retry = undefined
+        if (read.current() && shouldRefresh())
+          refresh()
+      }, Math.max(0, remaining) + BACKUP_DELAY_MS)
     }
-  }, 4_000)
+  }, BACKUP_DELAY_MS)
 }
 
 onMounted(() => {
