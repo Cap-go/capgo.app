@@ -1404,6 +1404,21 @@ async function updateWithPluginState(
   }
 }
 
+/**
+ * /updates answered from the plugin state alone, or null: never reads the
+ * database, and never answers what only the EU worker may decide (an app the
+ * state does not hold, or an old plugin whose channel lives in the
+ * CHANNEL_SELF_STORE KV, which is only current next to the EU worker).
+ */
+export async function answerUpdateFromPluginState(c: Context, body: AppInfos) {
+  if (usesLegacyChannelSelfStoreVersion(parse(body.plugin_version || '2.3.3')))
+    return null
+  const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
+  if (!pluginState?.exists)
+    return null
+  return updateWithPluginState(c, body, defaultAppStatusMiss(), pluginState, performance.now())
+}
+
 async function updateWithDatabase(
   c: Context,
   body: AppInfos,
