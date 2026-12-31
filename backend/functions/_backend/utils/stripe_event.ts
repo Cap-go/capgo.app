@@ -186,7 +186,16 @@ export function extractDataEvent(c: Context, event: Stripe.Event): StripeData {
   let previousPriceId: string | undefined
   let previousProductId: string | undefined
 
-  cloudlog({ requestId: c.get('requestId'), message: 'event', event: JSON.stringify(event, null, 2) })
+  // Keep the log's JSON string format without serializing invoice lines or customer details.
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'event',
+    event: JSON.stringify({
+      id: typeof event?.id === 'string' ? event.id.slice(0, 255) : undefined,
+      type: typeof event?.type === 'string' ? event.type.slice(0, 255) : undefined,
+      livemode: typeof event?.livemode === 'boolean' ? event.livemode : undefined,
+    }),
+  })
   if (!event?.data?.object) {
     return { data, isUpgrade, previousPriceId, previousProductId }
   }
