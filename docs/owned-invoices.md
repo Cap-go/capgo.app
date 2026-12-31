@@ -41,17 +41,28 @@ unchanged; this does not merge historical invoices between Stripe entities.
 
 The renderer embeds Inter 4.1 (SIL Open Font License; see
 `public/invoice/INTER-LICENSE.txt`) and supports its Latin, Greek and Cyrillic
-glyphs. Chinese, Japanese and Korean text uses a Noto Sans CJK SC subset (SIL Open
-Font License; see `public/invoice/NOTO-SANS-CJK-LICENSE.txt`), chosen per run of
-characters, so Latin text on the same line keeps Inter. The console and the email
-sender fetch that 8.5 MB file only when the invoice contains CJK text, and the PDF
-embeds only the glyphs it uses. It is a static console asset, never part of the
-API Worker bundle. Deploy the console before the API Worker: without the file, an
-invoice email with CJK text fails and is retried by its queue. CJK text has one
-weight and uses the Simplified Chinese shape of characters whose form differs by
-region. Other scripts (for example Arabic, Hebrew or Thai) are not bundled. PDF
-regressions cover accented and CJK names, long descriptions and automatic
-multi-page layout.
+glyphs. Chinese, Japanese and Korean text and common CJK symbols that Inter lacks
+use a Noto Sans CJK SC subset (SIL Open Font License; see
+`public/invoice/NOTO-SANS-CJK-LICENSE.txt`), chosen per run of characters, so Latin
+text on the same line keeps Inter. CJK text has one weight and uses the Simplified
+Chinese shape of characters whose form differs by region. Rare ideographs that Noto
+Sans CJK does not include, mostly from U+20000 up, still print as boxes. Other
+scripts (for example Arabic, Hebrew or Thai) are not bundled. PDF regressions cover
+accented and CJK names, long descriptions and automatic multi-page layout.
+
+The console and the email sender fetch that 8.5 MB file only when the invoice
+contains CJK text, and the PDF embeds only the glyphs it uses. It is a static console
+asset, never part of the API Worker bundle. It is part of the web build, so it also
+ships in the mobile app builds and the live update bundle, although the mobile apps
+do not open the billing page.
+
+When the font cannot be loaded, the invoice is still produced, with boxes instead of
+CJK text. The console allows 3 minutes for the font and then warns the user to
+download again. The email sender allows 8 seconds, logs `invoice email rendered
+without the CJK font` and sends the email. The release workflow does not make the API
+Worker wait for the console, so an email sent between the two deployments of the
+first release with this font can have boxes. Emails are not sent again: the customer
+can download the invoice from the billing page.
 
 ## Billing details and country boundaries
 
@@ -95,8 +106,8 @@ invoice and the organization's saved billing profile. To reissue one:
      or metadata is needed. This is also how to replace a PDF that showed square
      boxes instead of Chinese, Japanese or Korean text: download it again once the
      release with the CJK font is deployed.
-   - **Different country:** a new download keeps the issued address and tax IDs.
-     Printing the new country needs the staff approval proposed in
+   - **Different country:** do not reissue yet. A new download prints the saved name
+     with the issued address and tax IDs, so it mixes the two identities. Printing the new country needs the staff approval proposed in
      [#4768](https://github.com/Cap-go/capgo.app/pull/4768), which is not part of
      this version. With it, staff set the metadata key
      `capgo_approved_billing_country` to the new two-letter country code on that

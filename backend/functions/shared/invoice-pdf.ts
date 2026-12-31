@@ -2,7 +2,7 @@ import type { Content, TableCell, TDocumentDefinitions } from 'pdfmake/interface
 import type { InvoiceDocument } from './invoice-document'
 
 export const invoiceAssetFiles = ['Inter-Regular.ttf', 'Inter-Medium.ttf', 'Inter-SemiBold.ttf', 'capgo.png']
-const invoiceCjkFontFile = 'NotoSansCJKsc-Regular-subset.otf'
+export const invoiceCjkFontFile = 'NotoSansCJKsc-Regular-subset.otf'
 export const invoiceFonts = {
   Inter: { normal: 'Inter-Regular.ttf', bold: 'Inter-SemiBold.ttf', italics: 'Inter-Regular.ttf', bolditalics: 'Inter-SemiBold.ttf' },
   InterMedium: { normal: 'Inter-Medium.ttf', bold: 'Inter-SemiBold.ttf', italics: 'Inter-Medium.ttf', bolditalics: 'Inter-SemiBold.ttf' },
@@ -10,15 +10,33 @@ export const invoiceFonts = {
   NotoSansCJK: { normal: invoiceCjkFontFile, bold: invoiceCjkFontFile, italics: invoiceCjkFontFile, bolditalics: invoiceCjkFontFile },
 }
 
-// Scripts that Inter has no glyphs for and the Noto subset covers: Han, kana, bopomofo,
-// Hangul and their punctuation. Keep in sync with scripts/build-invoice-cjk-font.py.
-const CJK_TEXT = /[\u1100-\u11FF\u2E80-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{3FFFF}]+/u
+// CJK scripts, plus the symbols of common CJK character sets that Inter does not draw.
+// It must match every character of the font built by scripts/build-invoice-cjk-font.py
+// and none that Inter draws, so Latin output stays identical. The script blocks also hold
+// rare ideographs the font lacks (most of U+20000 and up): those still print as boxes.
+const CJK_SCRIPTS = String.raw`\u1100-\u11FF\u2E80-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{3FFFF}`
+const CJK_SYMBOLS = String.raw`\u2200\u2203\u2207-\u220B\u2213\u2215\u221D\u221F-\u2220\u2223\u2225-\u222A\u222C-\u222E\u2234-\u2235\u2237\u223D\u2243\u2245\u224C\u2261-\u2262\u2266-\u2267\u226A-\u226B\u226E-\u226F\u2272-\u2273\u2276-\u2277\u2282-\u2287\u228A-\u228B\u2299\u22A0\u22A5\u22BF\u22DA-\u22DB\u22EF\u2312\u2469-\u24B5\u24D0-\u24E9\u24EB-\u259F\u25A3-\u25A9\u25AB\u25B1\u25C9\u25CC\u25CE\u25D0-\u25D3\u25E2-\u25E5\u2601-\u2603\u2609\u260E-\u260F\u2616-\u2617\u261C-\u261F\u262F\u2640-\u2642\u2660\u2662-\u2664\u2666-\u2669\u266C-\u266F\u2672-\u267D\u26BD-\u26BE\u2776-\u277F\u2789-\u2793\uFE10-\uFE19\uFE50-\uFE52\uFE54-\uFE66\uFE68-\uFE6B`
+const CJK_TEXT = new RegExp(`[${CJK_SCRIPTS}${CJK_SYMBOLS}]+`, 'u')
 const CJK_RUNS = new RegExp(`(${CJK_TEXT.source})`, 'u')
 const VARIATION_SELECTORS = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu
+// The font has a distinct glyph for each of these compatibility ideographs, which can be
+// part of a legal name. NFC would replace them with the ordinary form.
+const NOT_COMPATIBILITY_IDEOGRAPHS = /[^\uF900-\uFA6D]+/gu
 
 // The CJK font is several MB, so only invoices that contain CJK text load it.
 export function invoiceAssetFilesFor(invoice: InvoiceDocument) {
   return CJK_TEXT.test(JSON.stringify(invoice)) ? [...invoiceAssetFiles, invoiceCjkFontFile] : invoiceAssetFiles
+}
+
+// Whether the CJK font really loaded: a console without the file answers with its HTML page
+// and status 200. OpenType CFF files start with "OTTO", which is T1RUT in base64.
+export function hasInvoiceCjkFont(assets: Record<string, string>) {
+  return !!assets[invoiceCjkFontFile]?.startsWith('T1RUT')
+}
+
+// Without the CJK font, Inter draws boxes for CJK text but the invoice still renders.
+export function invoiceFontsFor(assets: Record<string, string>) {
+  return hasInvoiceCjkFont(assets) ? invoiceFonts : { ...invoiceFonts, NotoSansCJK: invoiceFonts.Inter }
 }
 
 // Draws the CJK runs of a text in the CJK font. Any other text is returned
@@ -26,8 +44,8 @@ export function invoiceAssetFilesFor(invoice: InvoiceDocument) {
 function scriptText(text: string): string | Content[] {
   if (!CJK_TEXT.test(text))
     return text
-  // Compose split Hangul and drop glyph variant selectors: the font has neither.
-  return text.normalize('NFC').replace(VARIATION_SELECTORS, '').split(CJK_RUNS).filter(Boolean)
+  // Compose split Hangul and kana, and drop glyph variant selectors: the font has no glyphs for them.
+  return text.replace(NOT_COMPATIBILITY_IDEOGRAPHS, part => part.normalize('NFC')).replace(VARIATION_SELECTORS, '').split(CJK_RUNS).filter(Boolean)
     .map(run => CJK_TEXT.test(run) ? { text: run, font: 'NotoSansCJK' } : { text: run })
 }
 

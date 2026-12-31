@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { invoiceAssetFilesFor } from '../backend/functions/shared/invoice-pdf'
 import { renderInvoiceAttachment } from '../cloudflare_workers/api/email_templates/invoice_pdf'
 import { downloadInvoicePdf } from '../src/services/invoicePdf'
 
@@ -25,6 +26,7 @@ const latin: InvoiceDocument = {
   notes: ['Thank you'],
 }
 const requested: string[] = []
+let cjkFontResponse: (() => Promise<Response>) | undefined
 
 const renderers = {
   'console download': async (invoice: InvoiceDocument) => {
@@ -65,10 +67,13 @@ async function drawnGlyphs(data: Uint8Array) {
 
 beforeEach(() => {
   requested.length = 0
+  cjkFontResponse = undefined
   vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 10, 1) })
   vi.stubGlobal('window', { location: { origin: 'https://console.example.com' } })
   vi.stubGlobal('fetch', vi.fn(async (url: URL) => {
     requested.push(url.pathname)
+    if (url.pathname === CJK_FONT && cjkFontResponse)
+      return await cjkFontResponse()
     return new Response(readFileSync(`public${url.pathname}`))
   }))
 })
@@ -113,6 +118,28 @@ describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) 
       expect(text).toContain(value)
   })
 
+  it('draws common CJK symbols and keeps compatibility ideographs of legal names', async () => {
+    // U+FA19 and U+FA10 are escaped: an editor could normalize them.
+    const values = ['⑩⑴⒈∥─◎①', '\uFA19\uFA10', 'か゛', 'が']
+    const glyphs = await drawnGlyphs(await render({ ...latin, customer: [...values.slice(0, 3), 'が'.normalize('NFD')] }))
+    expect(glyphs.filter(glyph => glyph.id === 0)).toEqual([])
+    const text = glyphs.map(glyph => glyph.text).join('')
+    for (const value of values)
+      expect(text).toContain(value)
+  })
+
+  it.each([
+    ['is missing', async () => new Response('', { status: 404 })],
+    ['is answered with the console page', async () => new Response('<!DOCTYPE html><html></html>', { headers: { 'content-type': 'text/html' } })],
+    ['cannot be fetched', async () => { throw new DOMException('Timed out', 'TimeoutError') }],
+  ])('still renders the invoice when the CJK font %s', async (_case, response) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    cjkFontResponse = response
+    const glyphs = await drawnGlyphs(await render({ ...latin, customer: ['示例 Example Tech'] }))
+    expect(glyphs.map(glyph => glyph.text).join('')).toContain('Example Tech')
+    expect(glyphs.filter(glyph => glyph.id === 0)).toHaveLength(2)
+  })
+
   // The hash was recorded before the CJK font existed. Update it only for an
   // intended layout, Inter or pdfmake change.
   it('keeps Latin, Greek and Cyrillic invoices byte-for-byte unchanged and does not load the CJK font', async () => {
@@ -120,5 +147,66 @@ describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) 
     expect(createHash('sha256').update(pdf).digest('hex')).toBe('34c340a4f5202efec365069e70dd7e0f150f241541c799a0e8fbd007481d1976')
     expect(requested).not.toContain(CJK_FONT)
     expect(requested).toHaveLength(4)
+  })
+})
+
+describe('missing CJK font reports', () => {
+  it('tells the console that characters are missing only when the font did not load', async () => {
+    const cjk = { ...latin, customer: ['示例'] }
+    expect(await downloadInvoicePdf(latin, 'org_example')).toBe(false)
+    expect(await downloadInvoicePdf(cjk, 'org_example')).toBe(false)
+    cjkFontResponse = async () => new Response('', { status: 404 })
+    expect(await downloadInvoicePdf(cjk, 'org_example')).toBe(true)
+  })
+  it('logs an email rendered without the font', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    cjkFontResponse = async () => new Response('', { status: 404 })
+    await renderInvoiceAttachment({ ...latin, customer: ['示例'] }, 'https://console.example.com', 'https://console.example.com')
+    expect(error.mock.calls.flat()).toContain('invoice email rendered without the CJK font')
+  })
+})
+
+// Code points of a font, from the 32-bit (format 12) subtable of its cmap.
+function fontCharacters(file: string) {
+  const data = readFileSync(`public/invoice/${file}`)
+  const tables = Array.from({ length: data.readUInt16BE(4) }, (_, i) => 12 + i * 16)
+  const cmap = data.readUInt32BE(tables.find(at => data.toString('latin1', at, at + 4) === 'cmap')! + 8)
+  const subtables = Array.from({ length: data.readUInt16BE(cmap + 2) }, (_, i) => cmap + data.readUInt32BE(cmap + 8 + i * 8))
+  const table = subtables.find(at => data.readUInt16BE(at) === 12)!
+  const characters = new Set<number>()
+  for (let i = 0; i < data.readUInt32BE(table + 12); i++) {
+    const group = table + 16 + i * 12
+    for (let code = data.readUInt32BE(group); code <= data.readUInt32BE(group + 4); code++)
+      characters.add(code)
+  }
+  return characters
+}
+
+describe('CJK font coverage', () => {
+  const cjk = fontCharacters('NotoSansCJKsc-Regular-subset.otf')
+  const inter = ['Regular', 'Medium', 'SemiBold'].map(weight => fontCharacters(`Inter-${weight}.ttf`))
+  // Whether the renderer sends this character to the CJK font.
+  const isCjkText = (code: number) => invoiceAssetFilesFor({ ...latin, customer: [String.fromCodePoint(code)] }).length > 4
+
+  it('sends every character of the CJK font to it, and none that Inter draws', () => {
+    expect(cjk.size).toBeGreaterThan(43_000)
+    expect([...cjk].filter(code => !isCjkText(code))).toEqual([])
+    for (const characters of inter)
+      expect([...characters].filter(isCjkText)).toEqual([])
+  })
+  it('draws every GB2312 character', () => {
+    const decoder = new TextDecoder('gb2312')
+    const missing: string[] = []
+    // Rows 1 to 9 are symbols, 16 to 87 are ideographs; the rest is unassigned.
+    for (let row = 0xA1; row <= 0xF7; row++) {
+      for (let cell = 0xA1; cell <= 0xFE; cell++) {
+        const character = decoder.decode(Uint8Array.of(row, cell))
+        const code = character.codePointAt(0)!
+        const assigned = [...character].length === 1 && code !== 0xFFFD && !(code >= 0xE000 && code <= 0xF8FF)
+        if (assigned && !cjk.has(code) && !inter[0].has(code))
+          missing.push(character)
+      }
+    }
+    expect(missing).toEqual([])
   })
 })

@@ -91,6 +91,7 @@
   "signing-add-title": "Add or update signing credentials",
   "signing-add-hint": "Only the fields you fill in are changed. Other stored values are kept.",
   "billing-invoice-download-failed": "Could not download the invoice. Please try again.",
+  "billing-invoice-missing-characters": "The invoice was downloaded, but some characters could not be drawn because a font did not load. Please download it again.",
   "$schema": "https://inlang.com/schema/inlang-message-format",
   "2fa": "Manage 2FA",
   "2fa-all-members-compliant": "All organization members have 2FA enabled.",

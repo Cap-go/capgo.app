@@ -7,7 +7,7 @@ import messages from '../messages/en.json'
 import BillingInvoices from '../src/components/billing/BillingInvoices.vue'
 import BillingProfileSection from '../src/components/billing/BillingProfileSection.vue'
 
-const mocks = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), addTax: vi.fn(), removeTax: vi.fn(), invoice: vi.fn(), download: vi.fn(), error: vi.fn() }))
+const mocks = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), addTax: vi.fn(), removeTax: vi.fn(), invoice: vi.fn(), download: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 vi.mock('~/services/stripe', () => ({
   getBillingCurrencyState: vi.fn().mockResolvedValue({ currency: 'eur', currencies: ['eur', 'usd'], subscriptionId: 'sub_example', endsAt: null, pendingCurrency: null, regionalDiscountEligible: false }),
   getBillingProfile: mocks.load, updateBillingDetails: mocks.save, getInvoiceDocument: mocks.invoice,
@@ -16,7 +16,7 @@ vi.mock('~/services/stripe', () => ({
 vi.mock('~/services/permissions', () => ({ checkPermissions: vi.fn().mockResolvedValue(true) }))
 vi.mock('~/services/date', () => ({ formatLocalDate: (date: string) => date }))
 vi.mock('~/services/invoicePdf', () => ({ downloadInvoicePdf: mocks.download }))
-vi.mock('vue-sonner', () => ({ toast: { error: mocks.error } }))
+vi.mock('vue-sonner', () => ({ toast: { error: mocks.error, warning: mocks.warning } }))
 const details = {
   name: 'Example Studio', email: 'billing@example.com', phone: '',
   address: { line1: '123 Example Street', line2: '', city: 'Rome', state: '', postal_code: '00100', country: 'IT' },
@@ -109,6 +109,17 @@ describe('automatic invoice downloads', () => {
     await click('[data-test="billing-invoice-link"]')
     await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledWith({ number: invoice.number, customer: [newTaxId.value] }, 'org_example', expect.any(Function)))
     expect(mocks.invoice).toHaveBeenCalledWith('org_example', invoice.id)
+  })
+  it('warns only when the PDF was saved without some characters', async () => {
+    mocks.download.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    await mount()
+    await click('[data-test="billing-download-invoice"]')
+    await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1))
+    await settle()
+    expect(mocks.warning).not.toHaveBeenCalled()
+    await click('[data-test="billing-download-invoice"]')
+    await vi.waitFor(() => expect(mocks.warning).toHaveBeenCalledWith(messages['billing-invoice-missing-characters']))
+    expect(mocks.error).not.toHaveBeenCalled()
   })
   it('does not download unsaved details after a rejected save', async () => {
     mocks.save.mockRejectedValueOnce(new Error('save failed'))
