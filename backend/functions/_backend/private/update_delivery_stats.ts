@@ -29,6 +29,7 @@ const pairingLookbackMs = 2 * 60 * 60 * 1000
 const DELIVERY_CF_CHUNK_CONCURRENCY = 4
 const MAX_DELIVERY_CHUNK_PAGES = 20
 const UPDATE_DELIVERY_STATS_CACHE_TTL_SECONDS = 300
+const UPDATE_DELIVERY_STATS_CACHE_MATCH_TIMEOUT_MS = 200
 const UPDATE_DELIVERY_STATS_CACHE_PATH = '/.update-delivery-stats'
 type UpdateDeliveryPeriodDays = number
 type UpdateDeliveryScope = 'app' | 'org'
@@ -643,7 +644,9 @@ async function readUpdateDeliveryStats(
     scopeId: scopeId ?? '',
     days: String(days),
   })
-  const cached = await cache.matchJson<ReturnType<typeof buildUpdateDeliveryResponse>>(cacheKey)
+  const cached = await cache.matchJson<ReturnType<typeof buildUpdateDeliveryResponse>>(cacheKey, {
+    timeoutMs: UPDATE_DELIVERY_STATS_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return cached
 
