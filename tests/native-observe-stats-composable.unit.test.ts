@@ -197,6 +197,40 @@ describe('useNativeObserveStats and native observe page error state', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
+  it('asks again without the view when an older API rejects it, and only then', async () => {
+    let composable!: ReturnType<typeof useNativeObserveStats<{ total: number }>>
+    const Host = defineComponent({
+      setup() {
+        composable = useNativeObserveStats<{ total: number }>('com.example.a', () => ({ days: 7, view: 'issues' }), 'test', () => ({ days: 7, version_group: 'version' }))
+        return () => null
+      },
+    })
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(Host)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.mount('#app')
+    const sentBodies = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
+
+    fetchMock.mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'invalid_view' }) })
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ total: 42 }) })
+    await composable.fetchStats()
+    expect(sentBodies()).toEqual([
+      { app_id: 'com.example.a', days: 7, view: 'issues' },
+      { app_id: 'com.example.a', days: 7, version_group: 'version' },
+    ])
+    expect(composable.stats.value).toEqual({ total: 42 })
+    expect(composable.statsError.value).toBeNull()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+
+    // Any other error is reported once, without a second request.
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'fetch_error' }) })
+    await composable.fetchStats()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(composable.statsError.value).toBe(messages['failed-to-fetch-native-observe-stats'])
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+  })
+
   it('renders inline error alert with Retry instead of fake no-data empty state in [app].observe.native.vue', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: false,
