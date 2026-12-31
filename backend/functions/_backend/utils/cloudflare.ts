@@ -1466,6 +1466,9 @@ function buildVersionNameSqlCondition(versionName: string | string[] | undefined
 }
 
 type DeviceCountCandidate = Pick<DeviceInfoCF, 'device_id' | 'version_name' | 'custom_id' | 'os_version'>
+type DeviceVersionGroup =
+  | { version_name: string, os_version?: string }
+  | { version_name?: string, os_version: string }
 
 // Analytics Engine rejects splitByChar and array indexing. Compare the latest
 // aggregated versions before applying offsets, while paging over raw candidates.
@@ -1478,7 +1481,7 @@ function deviceVersionMatcher(bundle: ReadDevicesParams['version_name_compare'],
   let saturated = false
   const rejectedBundles = new Set<string>()
   const rejectedOs = new Set<string>()
-  function matches(value: string, filter: typeof bundle, rejected: Set<string>) {
+  function matches(value: string | undefined, filter: typeof bundle, rejected: Set<string>) {
     if (!filter || compareVersionPrefix(value, filter))
       return true
     // Bound the extra SQL even for high-cardinality or malformed versions.
@@ -1494,7 +1497,7 @@ function deviceVersionMatcher(bundle: ReadDevicesParams['version_name_compare'],
     return false
   }
   return {
-    matchesRow: (row: Pick<DeviceInfoCF, 'version_name' | 'os_version'>) =>
+    matchesRow: (row: DeviceVersionGroup) =>
       matches(row.version_name, bundle, rejectedBundles) && matches(row.os_version, os, rejectedOs),
     get saturated() { return saturated },
     exclusions() {
@@ -1572,8 +1575,14 @@ export async function countDevicesCF(
       let selectClause = 'SELECT COUNT() AS total'
       let tailClause = ''
       if (groupVersions) {
-        selectClause = 'SELECT version_name, os_version, COUNT() AS total'
-        tailClause = `\nGROUP BY version_name, os_version\nLIMIT ${candidatePageSize}`
+        // All other filters already apply to the latest rows. An unrelated
+        // version can multiply the groups enough to force a full device scan.
+        const columns = [
+          options?.versionNameCompare && 'version_name',
+          options?.osVersionCompare && 'os_version',
+        ].filter(Boolean).join(', ')
+        selectClause = `SELECT ${columns}, COUNT() AS total`
+        tailClause = `\nGROUP BY ${columns}\nLIMIT ${candidatePageSize}`
       }
       else if (needsPostFilter) {
         selectClause = 'SELECT device_id, version_name, custom_id, os_version'
@@ -1595,14 +1604,14 @@ FROM (
 ${whereClause}${tailClause}`
     }
 
-    // Count version pairs in SQL so large fleets with few versions need one query.
+    // Count compared versions in SQL so large fleets with few versions need one query.
     // A full result may be truncated, so fall back to bounded device pagination.
     const groupVersions = !!versionMatcher && !needsAnalyticsEngineSearchPostFilter(search)
     let lastQuery = buildCountQuery(undefined, groupVersions)
     cloudlog({ requestId: c.get('requestId'), message: 'countDevicesCF query', query: lastQuery })
     try {
       if (groupVersions && versionMatcher) {
-        const groups = await runQueryToCFA<Pick<DeviceInfoCF, 'version_name' | 'os_version'> & { total: number }>(c, lastQuery)
+        const groups = await runQueryToCFA<DeviceVersionGroup & { total: number }>(c, lastQuery)
         if (groups.length < candidatePageSize)
           return groups.reduce((sum, row) => versionMatcher.matchesRow(row) ? sum + Number(row.total) : sum, 0)
       }
