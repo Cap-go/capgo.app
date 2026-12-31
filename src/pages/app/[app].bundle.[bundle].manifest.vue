@@ -25,6 +25,7 @@ type ManifestViewRow = Pick<Database['public']['Views']['version_manifest']['Row
 type ManifestEntry = { [K in keyof ManifestViewRow]: K extends 'file_size' ? ManifestViewRow[K] : NonNullable<ManifestViewRow[K]> }
 
 type VersionRow = Pick<Database['public']['Tables']['app_versions']['Row'], 'id' | 'name' | 'created_at' | 'manifest_count' | 'app_id'>
+type ManifestVersion = Pick<BundleSummaryRow, 'id' | 'app_id' | 'name'> & Partial<Pick<BundleSummaryRow, 'deleted' | 'manifest_count'>>
 
 interface ManifestDownloadSizeResult {
   totalSize: number
@@ -48,7 +49,7 @@ const packageId = ref<string>('')
 const id = ref<number>(0)
 const loading = ref(true)
 const tableLoading = ref(false)
-const version = ref<BundleSummaryRow>()
+const version = shallowRef<ManifestVersion>()
 // Loaded manifests are snapshots. Replace the array on refresh instead of
 // tracking every file property read during search, sorting and comparison.
 const manifestEntries = shallowRef<ManifestEntry[]>([])
@@ -350,6 +351,36 @@ async function fetchManifestEntries(versionId: number, isCurrent: () => boolean,
   return allEntries
 }
 
+// The size endpoint deduplicates filename/hash pairs and takes MAX(size) by
+// hash over the whole version, including unchanged files. Validate once per
+// snapshot so every diff can use formatSizeLabel without another round trip.
+const canSumManifestSizes = computed(() => {
+  const bundle = version.value
+  const entries = manifestEntries.value
+  if (!bundle?.name || bundle.deleted !== false || !packageId.value || bundle.app_id !== packageId.value)
+    return false
+  if (!Number.isSafeInteger(id.value) || id.value <= 0 || bundle.id !== id.value || bundle.manifest_count !== entries.length)
+    return false
+
+  const names = new Set<string>()
+  const sizes = new Map<string, number>()
+  let sum = 0
+  for (const { app_version_id, file_name, file_hash, file_size } of entries) {
+    if (app_version_id !== bundle.id || typeof file_name !== 'string' || !file_name.trim() || names.has(file_name))
+      return false
+    if (typeof file_hash !== 'string' || !file_hash.trim())
+      return false
+    if (typeof file_size !== 'number' || !Number.isSafeInteger(file_size) || file_size <= 0)
+      return false
+    if (sizes.has(file_hash) && sizes.get(file_hash) !== file_size)
+      return false
+    names.add(file_name)
+    sizes.set(file_hash, file_size)
+    sum += file_size
+  }
+  return Number.isSafeInteger(sum)
+})
+
 function isManifestDownloadSizeResult(value: unknown): value is ManifestDownloadSizeResult {
   if (!value || typeof value !== 'object')
     return false
@@ -503,6 +534,30 @@ async function retryCompareManifest() {
   await loadCompareManifest(compareVersionId.value, { bypassCache: true })
 }
 
+async function refreshManifestSummary() {
+  if (!version.value)
+    return
+
+  // Keep the identity for the server fallback, but never pair reloaded rows
+  // with the old deletion flag or count if the summary read fails.
+  const { id: versionId, app_id, name } = version.value
+  const pending = { id: versionId, app_id, name }
+  version.value = pending
+  try {
+    const { data, error } = await capgo.from('app_versions')
+      .select('deleted, manifest_count')
+      .eq('app_id', app_id)
+      .eq('id', versionId)
+      .maybeSingle()
+    // Navigation and subsequent reloads both replace this object.
+    if (version.value === pending && !error && data)
+      version.value = { ...pending, deleted: data.deleted, manifest_count: data.manifest_count }
+  }
+  catch (error) {
+    console.error('Failed to refresh manifest summary', error)
+  }
+}
+
 async function reloadManifest() {
   const targetVersionId = id.value
   if (!targetVersionId)
@@ -511,7 +566,7 @@ async function reloadManifest() {
   const reloadToken = ++compareRequestId.value
   tableLoading.value = true
   try {
-    await loadManifest(pageReqId)
+    await Promise.all([loadManifest(pageReqId), refreshManifestSummary()])
     if (reloadToken !== compareRequestId.value || pageReqId !== pageLoadRequestId.value || id.value !== targetVersionId)
       return
     if (!manifestLoadError.value && compareVersionId.value) {
@@ -553,17 +608,7 @@ watch(compareVersionId, async (value) => {
 watch([diffEntries, compareVersionId, tableLoading, compareLoadError], async ([entries, compareId, isTableLoading, isCompareError]) => {
   const requestId = ++diffDownloadSizeRequestId.value
   diffDownloadSize.value = null
-  if (!compareId || isTableLoading || isCompareError) {
-    diffDownloadSizeLoading.value = false
-    return
-  }
-  if (entries.length === 0) {
-    diffDownloadSize.value = {
-      totalSize: 0,
-      knownFiles: 0,
-      unknownFiles: 0,
-      files: [],
-    }
+  if (!compareId || isTableLoading || isCompareError || entries.length === 0 || canSumManifestSizes.value) {
     diffDownloadSizeLoading.value = false
     return
   }
