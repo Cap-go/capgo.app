@@ -7,11 +7,13 @@ import {
   DEFAULT_ARCHIVE_RECENT_THRESHOLD,
   DEFAULT_NEVER_READ_STALE_SECONDS,
   DEFAULT_QUEUE_DEPTH_THRESHOLD,
+  fetchAllQueueMetrics,
   fetchQueueMetrics,
   MIN_NEVER_READ_STALE_SECONDS,
   NEVER_READ_INTERVAL_MULTIPLIER,
   STUCK_READ_CT_THRESHOLD,
 } from '../backend/functions/_backend/public/queue_health.ts'
+import { listPgmqQueues } from '../backend/functions/_backend/public/queries.generated.ts'
 import { cleanupPostgresClient, executeSQL, getPostgresClient } from './test-utils.ts'
 
 const thresholds: QueueHealthThresholds = {
@@ -55,5 +57,32 @@ describe('fetchQueueMetrics never-read staleness', () => {
     expect(metrics.queue_count).toBe(4)
     expect(metrics.never_read_count).toBe(3)
     expect(metrics.never_read_stale_count).toBe(1)
+
+    const listed = await listPgmqQueues.run(client as never, {})
+    const listedRow = listed.find(row => row.queue_name === queueName)
+    expect(listedRow).toEqual({
+      queue_name: queueName,
+      queue_table_exists: true,
+      archive_table_exists: true,
+    })
+
+    const batched = await fetchAllQueueMetrics(
+      client as never,
+      [{ queue_name: queueName, queue_table_exists: true, archive_table_exists: true }],
+      new Map([[queueName, 60]]),
+      thresholds,
+    )
+    expect(batched).toHaveLength(1)
+    expect({
+      ...batched[0],
+      oldest_message_age_seconds: null,
+      oldest_archive_age_seconds: null,
+    }).toEqual({
+      ...metrics,
+      oldest_message_age_seconds: null,
+      oldest_archive_age_seconds: null,
+    })
+    expect(batched[0].oldest_message_age_seconds).not.toBeNull()
+    expect(batched[0].oldest_archive_age_seconds).toBeNull()
   })
 })
