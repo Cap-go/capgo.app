@@ -18,7 +18,7 @@ const latin: InvoiceDocument = {
   status: 'paid',
   summary: '€14.64 paid November 1, 2026',
   seller: ['Capgo', 'Digital shift OU', 'sepapaja tn 6', '15551 Tallinn', 'Estonia'],
-  customer: ['Société Exemple', 'Łódź 1', 'Αθήνα', 'Москва', 'Italy', 'billing@example.com', 'IT VAT IT00000000000'],
+  customer: ['Société Example', 'Łódź 1', 'Αθήνα', 'Москва', 'Italy', 'billing@example.com', 'IT VAT IT00000000000'],
   fields: [{ name: 'PO number', value: 'PO-1' }],
   description: 'Example description',
   lines: [{ description: 'Solo (monthly)', period: 'Nov 1, 2026', quantity: '1', unitPrice: '€12.00', amount: '€12.00', tax: '22%' }],
@@ -143,7 +143,7 @@ describe.each(Object.entries(renderers))('invoice fonts in the %s', (_, render) 
   // intended layout, Inter or pdfmake change.
   it('keeps Latin, Greek and Cyrillic invoices byte-for-byte unchanged and does not load the CJK font', async () => {
     const pdf = await render(latin)
-    expect(createHash('sha256').update(pdf).digest('hex')).toBe('34c340a4f5202efec365069e70dd7e0f150f241541c799a0e8fbd007481d1976')
+    expect(createHash('sha256').update(pdf).digest('hex')).toBe('f3a4f7a09453646a7cabd434444a1cf209374a33cb26dcd379368bc1a68f19cc')
     expect(requested).not.toContain(CJK_FONT)
     expect(requested).toHaveLength(4)
   })
