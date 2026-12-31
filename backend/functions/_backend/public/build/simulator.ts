@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
+import { bytesToBase64 } from '../../utils/base64.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
 import type { EmulatorSessionData } from './simulator_host.ts'
@@ -516,13 +517,6 @@ async function settleIfDeviceStopped(c: Context, orgId: string, row: SimulatorRo
     cloudlogErr({ requestId: c.get('requestId'), message: 'Simulator settlement failed', sessionId: row.id, error })
   }
   return true
-}
-
-function bytesToBase64(bytes: Uint8Array) {
-  let binary = ''
-  for (let index = 0; index < bytes.length; index += 0x8000)
-    binary += String.fromCodePoint(...bytes.subarray(index, index + 0x8000))
-  return btoa(binary)
 }
 
 const SIMULATOR_COMMAND_TIMEOUT_MESSAGE = 'The simulator did not answer in time. If it just started, wait a moment and try again.'
