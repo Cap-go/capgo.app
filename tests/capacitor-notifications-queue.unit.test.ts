@@ -36,6 +36,7 @@ vi.mock('@capacitor/core', () => ({
 const config = { appId: 'com.example.a', serverUrl: 'https://a.example.test' }
 const registration = { recipientKey: 'recipient', deviceKey: 'device', eventProof: 'proof', externalId: 'external', platform: 'ios' as const }
 const storage = new Map<string, string>()
+const session = new Map<string, string>()
 const calls: string[] = []
 const requests: Record<string, unknown>[] = []
 const misrouted: string[] = []
@@ -89,11 +90,17 @@ beforeEach(async () => {
   calls.length = 0
   misrouted.length = 0
   storage.clear()
+  session.clear()
   respond = ok
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
     removeItem: (key: string) => storage.delete(key),
     setItem: (key: string, value: string) => storage.set(key, value),
+  })
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => session.get(key) ?? null,
+    removeItem: (key: string) => session.delete(key),
+    setItem: (key: string, value: string) => session.set(key, value),
   })
   vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
     const body = JSON.parse(String(options.body))
@@ -3695,6 +3702,84 @@ describe('notification event replay', () => {
       expect(native.setBadge).toHaveBeenCalledOnce()
       expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 4, badgeRevision: 1000 })
       expect(requests.filter(r => r.event === 'badge_applied')).toMatchObject([{ badge: 4 }])
+    })
+  })
+
+  describe('stalled registration and durable event backups', () => {
+    const first = { externalId: registration.externalId, identityProof: 'first-proof' }
+    const next = { externalId: 'second', identityProof: 'second-proof' }
+    const backupKey = `capgo.notifications.events.backup.v1.${config.appId}`
+
+    async function holdFirst() {
+      await plugin.configure(config)
+      native.listeners.get('registration')!({ value: 'token' })
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const registering = plugin.register(first)
+      await vi.waitFor(() => expect(requests.at(-1)).toMatchObject({ ...first, active: true }))
+      return { gate, registering }
+    }
+
+    it.each(['account switch', 'sign-out'])('releases a stalled registration before %s', async (action) => {
+      const { gate, registering } = await holdFirst()
+      vi.useFakeTimers()
+      try {
+        respond = id => id === 'register' ? Response.json({ ...registration, externalId: next.externalId, recipientKey: 'next-recipient' }) : ok()
+        const following = action === 'sign-out' ? plugin.unregister() : plugin.register(next)
+        if (action === 'account switch')
+          await vi.waitFor(() => expect(native.getBadge).toHaveBeenCalled())
+        else
+          await Promise.resolve()
+        expect(requests).toHaveLength(1)
+        await vi.advanceTimersByTimeAsync(15_000)
+        await following
+        expect(requests.length).toBeGreaterThan(1)
+        if (action === 'sign-out')
+          expect(requests.some(r => r.active === false && r.externalId === first.externalId)).toBe(true)
+        else
+          expect(requests.some(r => r.active === true && r.externalId === next.externalId)).toBe(true)
+        vi.useRealTimers()
+        gate.resolve(Response.json(registration))
+        await registering.catch(() => undefined)
+        await vi.waitFor(() => expect(requests.some(r => r.active === false && r.externalId === first.externalId)).toBe(true))
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('recovers an unsaved event after a JavaScript restart when the primary write is blocked', async () => {
+      seed(1)
+      const blocked = blockQueueGrowth()
+      respond = offline
+      await plugin.configure(config)
+      await plugin.trackOpened(event('unsaved'))
+      expect(storage.get(backupKey) || session.get(backupKey)).toBeTruthy()
+      await reloadPlugin()
+      blocked.mockRestore()
+      calls.length = 0
+      respond = ok
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+      await plugin.configure(config)
+      expect(calls.filter(id => id === 'unsaved')).toHaveLength(1)
+      expect(pending()).toEqual([])
+    })
+
+    it('recovers an unsaved event from session storage after a restart', async () => {
+      seed(0)
+      await plugin.configure(config)
+      const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+      respond = offline
+      await plugin.trackOpened(event('session-only'))
+      expect(session.get(backupKey)).toBeTruthy()
+      await reloadPlugin()
+      blocked.mockRestore()
+      calls.length = 0
+      respond = ok
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+      await plugin.configure(config)
+      expect(calls.filter(id => id === 'session-only')).toHaveLength(1)
+      expect(pending()).toEqual([])
     })
   })
 })

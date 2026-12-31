@@ -28,6 +28,7 @@ const MAX_EVENT_QUEUE_SIZE = 512
 const MAX_EVENT_FLUSH_ATTEMPTS = 5
 const EVENT_QUEUE_FLUSH_LIMIT = 50
 const EVENT_RETRY_DELAY_MS = 30_000
+const REGISTRATION_REQUEST_TIMEOUT_MS = 15_000
 const NATIVE_UPDATE_CHECK_KEY = 'capgoNativeUpdateCheck'
 
 interface UpdaterTriggerResult {
@@ -140,9 +141,10 @@ interface RuntimeState {
   registrationSyncPending: boolean
   pendingRegistrations: Map<BadgeReports, number>
   tokenClaims: number
-  registrationWrites: Map<Promise<unknown>, { scoped: string, externalId: string }>
+  registrationWrites: Map<Promise<unknown>, { scoped: string, externalId: string, identityProof: string, pushToken: string, target: NotificationTarget }>
   predecessors: Map<string, RegistrationPredecessor>
   deactivations: Map<string, Promise<void>>
+  releasedWrites: WeakSet<Promise<unknown>>
   unsavedRegistrations: Map<string, StoredNotificationRegistration | null>
   recipientVersion: number
   targets: Map<string, NotificationTarget>
@@ -192,6 +194,7 @@ const state: RuntimeState = {
   registrationWrites: new Map(),
   predecessors: new Map(),
   deactivations: new Map(),
+  releasedWrites: new WeakSet(),
   unsavedRegistrations: new Map(),
   recipientVersion: 0,
   tags: [],
@@ -374,6 +377,103 @@ function getLocalStorage(): Storage | undefined {
   catch {
     return undefined
   }
+}
+
+function getSessionStorage(): Storage | undefined {
+  try {
+    return globalThis.sessionStorage ?? undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
+function queueBackupKey(key: string) {
+  return `capgo.notifications.events.backup.v1.${key}`
+}
+
+function parseQueuedEvents(raw: string | null | undefined) {
+  try {
+    const parsed = JSON.parse(raw || '[]') as Partial<QueuedNotificationEvent>[]
+    if (!Array.isArray(parsed))
+      return []
+    return parsed
+      .filter((event): event is QueuedNotificationEvent => Boolean(event?.event && event.eventId && event.occurredAt))
+      .slice(-MAX_EVENT_QUEUE_SIZE)
+      .map(event => ({
+        ...event,
+        attempts: Math.max(0, Math.trunc(event.attempts ?? 0)),
+      }))
+  }
+  catch {
+    // A readable but corrupt payload can be replaced by the next enqueue.
+    return []
+  }
+}
+
+function readQueueBackup(key: string) {
+  for (const storage of [getLocalStorage(), getSessionStorage()]) {
+    try {
+      const raw = storage?.getItem(queueBackupKey(key))
+      if (!raw)
+        continue
+      const parsed = JSON.parse(raw) as { complete?: boolean, events?: unknown } | unknown[]
+      if (Array.isArray(parsed))
+        return { complete: true, events: parseQueuedEvents(raw) }
+      if (parsed && Array.isArray(parsed.events))
+        return { complete: parsed.complete !== false, events: parseQueuedEvents(JSON.stringify(parsed.events)) }
+    }
+    catch {
+      // Try the other store. A JavaScript restart can still recover the copy.
+    }
+  }
+}
+
+function writeQueueBackup(key: string, queue: QueuedNotificationEvent[], complete = true) {
+  const payload = JSON.stringify({ complete, events: queue.slice(-MAX_EVENT_QUEUE_SIZE) })
+  for (const storage of [getLocalStorage(), getSessionStorage()]) {
+    try {
+      if (!storage)
+        continue
+      storage.setItem(queueBackupKey(key), payload)
+      return true
+    }
+    catch {
+      // Keep trying the remaining store before falling back to memory.
+    }
+  }
+  return false
+}
+
+function clearQueueBackup(key: string) {
+  for (const storage of [getLocalStorage(), getSessionStorage()]) {
+    try {
+      storage?.removeItem(queueBackupKey(key))
+    }
+    catch {
+      // A leftover backup is merged on the next successful read.
+    }
+  }
+}
+
+function mergeUnreadBackup(saved: QueuedNotificationEvent[], unread: QueuedNotificationEvent[]) {
+  const events = new Map(saved.map(event => [queueIdentity(event), event]))
+  for (const event of unread) {
+    const id = queueIdentity(event)
+    if (events.has(id))
+      continue
+    if (events.size < MAX_EVENT_QUEUE_SIZE)
+      events.set(id, event)
+  }
+  return [...events.values()]
+}
+
+function latestQueuedEvents(saved: QueuedNotificationEvent[], backup?: { complete: boolean, events: QueuedNotificationEvent[] }) {
+  if (!backup)
+    return saved
+  // A complete backup is the last full queue that the primary key rejected.
+  // An unread backup only holds IDs that arrived while the saved queue was hidden.
+  return backup.complete ? backup.events : mergeUnreadBackup(saved, backup.events)
 }
 
 // Only the confirmed owner can move its scoped cache into the legacy keys.
@@ -597,8 +697,14 @@ function recoverUnreadQueue(key: string, saved: QueuedNotificationEvent[], unrea
 
 function readQueuedEvents(key: string): QueuedNotificationEvent[] | undefined {
   const provisional = state.provisionalQueues.get(key)
-  if (provisional)
+  if (provisional) {
+    if (!provisional.events.length) {
+      const backup = readQueueBackup(key)
+      if (backup?.events.length)
+        provisional.events = backup.events
+    }
     return provisional.events.slice()
+  }
   const unsaved = state.unsavedQueues.get(key)
   const events = unsaved?.slice() ?? readStoredEvents(key)
   if (!events)
@@ -620,22 +726,7 @@ function readStoredEvents(appId: string) {
     // The saved queue may still be intact. Wait for a successful read.
     return undefined
   }
-  try {
-    const parsed = JSON.parse(raw || '[]') as Partial<QueuedNotificationEvent>[]
-    if (!Array.isArray(parsed))
-      return []
-    return parsed
-      .filter((event): event is QueuedNotificationEvent => Boolean(event?.event && event.eventId && event.occurredAt))
-      .slice(-MAX_EVENT_QUEUE_SIZE)
-      .map(event => ({
-        ...event,
-        attempts: Math.max(0, Math.trunc(event.attempts ?? 0)),
-      }))
-  }
-  catch {
-    // A readable but corrupt payload can be replaced by the next enqueue.
-    return []
-  }
+  return latestQueuedEvents(parseQueuedEvents(raw), readQueueBackup(appId))
 }
 
 function persistQueue(key: string, queue: QueuedNotificationEvent[]) {
@@ -657,13 +748,20 @@ function writeQueuedEvents(key: string, events: QueuedNotificationEvent[]) {
   const provisional = state.provisionalQueues.get(key)
   if (provisional) {
     provisional.events = queue
+    writeQueueBackup(key, queue)
     return false
   }
   const stored = persistQueue(key, queue)
-  if (stored)
+  if (stored) {
     state.unsavedQueues.delete(key)
-  else
+    clearQueueBackup(key)
+    if (readQueueBackup(key))
+      writeQueueBackup(key, queue, true)
+  }
+  else {
     state.unsavedQueues.set(key, queue)
+    writeQueueBackup(key, queue)
+  }
   return stored
 }
 
@@ -873,20 +971,30 @@ class EventTransportError extends Error {}
 
 async function postJson(serverUrl: string, route: string, body: Record<string, unknown>) {
   const url = new URL(route, serverUrl)
-  const response = await fetch(url.href, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }).catch((error) => {
-    if (route === '/notifications/events')
-      throw new EventTransportError('Event request failed', { cause: error })
-    throw error
-  })
-  if (!response.ok) {
-    const error = await response.text().catch(() => '')
-    throw new CapgoNotificationRequestError(response.status, error || 'Capgo notification request failed')
+  const timeout = route === '/notifications/register' ? REGISTRATION_REQUEST_TIMEOUT_MS : 0
+  const controller = timeout ? new AbortController() : undefined
+  const timer = timeout ? setTimeout(() => controller!.abort(), timeout) : undefined
+  try {
+    const response = await fetch(url.href, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller?.signal,
+    }).catch((error) => {
+      if (route === '/notifications/events')
+        throw new EventTransportError('Event request failed', { cause: error })
+      throw error
+    })
+    if (!response.ok) {
+      const error = await response.text().catch(() => '')
+      throw new CapgoNotificationRequestError(response.status, error || 'Capgo notification request failed')
+    }
+    return response.json() as Promise<Record<string, unknown>>
   }
-  return response.json() as Promise<Record<string, unknown>>
+  finally {
+    if (timer)
+      clearTimeout(timer)
+  }
 }
 
 async function hydrateNativeBadge(target: NotificationTarget) {
@@ -952,13 +1060,45 @@ function syncSavedRegistration() {
 function priorWrites(scoped: string, concurrentAccount?: string) {
   const pending: Promise<unknown>[] = []
   for (const [write, owner] of state.registrationWrites) {
-    if (owner.scoped === scoped && owner.externalId !== concurrentAccount)
+    if (owner.scoped === scoped && owner.externalId !== concurrentAccount && !state.releasedWrites.has(write))
       pending.push(write)
   }
   const logout = state.deactivations.get(scoped)
-  if (logout)
+  if (logout && !state.releasedWrites.has(logout))
     pending.push(logout)
   return pending
+}
+
+async function settlePriorWrites(pending: Promise<unknown>[]) {
+  if (!pending.length)
+    return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const settled = await Promise.race([
+      Promise.allSettled(pending).then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), REGISTRATION_REQUEST_TIMEOUT_MS)
+      }),
+    ])
+    if (!settled) {
+      for (const write of pending)
+        state.releasedWrites.add(write)
+    }
+  }
+  finally {
+    if (timer)
+      clearTimeout(timer)
+  }
+}
+
+function registrationStillCurrent(target: NotificationTarget, externalId: string) {
+  return state.config?.scoped === target.scoped && state.externalId === externalId && Boolean(state.identityProof)
+}
+
+async function retireSupersededRegistration(target: NotificationTarget, externalId: string, identityProof: string, pushToken: string) {
+  if (!identityProof || !pushToken || registrationStillCurrent(target, externalId))
+    return
+  await deactivate(target, externalId, identityProof, pushToken).catch(() => undefined)
 }
 
 function previousIdentity(externalId: string, previous?: RegistrationPredecessor) {
@@ -972,9 +1112,7 @@ function previousIdentity(externalId: string, previous?: RegistrationPredecessor
 }
 
 async function postRegistration(target: NotificationTarget, externalId: string, reports: BadgeReports, body: Record<string, unknown>) {
-  const pending = priorWrites(target.scoped, externalId)
-  if (pending.length)
-    await Promise.allSettled(pending)
+  await settlePriorWrites(priorWrites(target.scoped, externalId))
   if (!state.pendingRegistrations.has(reports))
     throw new Error('Notification configuration changed during registration')
 
@@ -985,12 +1123,16 @@ async function postRegistration(target: NotificationTarget, externalId: string, 
     ...body,
     ...previousIdentity(externalId, previous),
   })
-  state.registrationWrites.set(write, { scoped: target.scoped, externalId })
+  const identityProof = String(body.identityProof || '')
+  const pushToken = String(body.pushToken || '')
+  state.registrationWrites.set(write, { scoped: target.scoped, externalId, identityProof, pushToken, target })
   try {
     const response = await write
     const { recipientKey, deviceKey, eventProof } = response
     if (typeof recipientKey === 'string' && typeof deviceKey === 'string' && typeof eventProof === 'string')
       state.predecessors.set(target.scoped, { externalId, recipientKey, deviceKey, eventProof })
+    if (state.releasedWrites.has(write))
+      await retireSupersededRegistration(target, externalId, identityProof, pushToken)
     return response
   }
   finally {
@@ -1002,7 +1144,7 @@ async function deactivate(target: NotificationTarget, externalId: string, identi
   const { scoped } = target
   const { badge, badgeRevision } = state
   const pending = priorWrites(scoped)
-  const logout = Promise.allSettled(pending).then(async () => {
+  const logout = settlePriorWrites(pending).then(async () => {
     await postJson(target.serverUrl, '/notifications/register', {
       appId: target.appId,
       externalId,
@@ -1339,6 +1481,11 @@ function bufferEvents(key: string, additions: QueuedNotificationEvent[]) {
     if (events.size > MAX_EVENT_QUEUE_SIZE)
       events.delete(events.keys().next().value!)
   }
+  const existing = readQueueBackup(key)
+  if (existing?.complete)
+    writeQueueBackup(key, mergeUnreadBackup(existing.events, [...events.values()]), true)
+  else
+    writeQueueBackup(key, [...events.values()], false)
 }
 
 function queueEvent(storageId: string, event: QueuedNotificationEvent) {
