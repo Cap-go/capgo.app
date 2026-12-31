@@ -8,7 +8,7 @@ import { BRES, middlewareAPISecret, parseBody, triggerValidator } from '../utils
 import { removeImageFolder } from '../utils/image_storage.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
-import { s3 } from '../utils/s3.ts'
+import { deleteObjectsWithPrefixFast } from '../utils/r2_prefix_delete.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { finalizeDeletedAppStorageHourly } from './cron_stat_app.ts'
 import {
@@ -153,7 +153,7 @@ export async function cleanupDeletedAppResources(
 
     let done = imagesDone
     try {
-      const result = await s3.deleteObjectsWithPrefix(c, `orgs/${record.owner_org}/apps/${record.app_id}/`, { deadline })
+      const result = await deleteObjectsWithPrefixFast(c, `orgs/${record.owner_org}/apps/${record.app_id}/`, { deadline })
       done = imagesDone && result.done
       cloudlog({ requestId: c.get('requestId'), message: 'deleted app storage objects', count: result.deleted, failed: result.failed, done, pass, app_id: record.app_id })
     }
