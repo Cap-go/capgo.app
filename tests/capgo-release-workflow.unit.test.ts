@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
 interface WorkflowStep {
+  id?: string
   if?: string
   env?: Record<string, string>
   name?: string
@@ -15,6 +16,7 @@ interface WorkflowStep {
 }
 
 interface WorkflowJob {
+  outputs?: Record<string, string>
   name?: string
   if?: string
   needs?: string[] | string
@@ -402,13 +404,71 @@ describe('native-aware Capgo release workflow', () => {
     expect(indexStep?.run).toContain('psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql')
     expect(indexStep?.env?.PGSSLROOTCERT).toBe('system')
     expect(supabaseSteps.some(step => step.name === 'Apply concurrent production indexes')).toBe(false)
-    for (const [name, job] of Object.entries(deploy.jobs ?? {}))
-      expect(job.needs ?? [], `${name} must not wait for concurrent index maintenance`).not.toContain('apply_concurrent_indexes')
+    for (const [name, job] of Object.entries(deploy.jobs ?? {})) {
+      if (name !== 'dispatch_index_schema_sync')
+        expect(job.needs ?? [], `${name} must not wait for concurrent index maintenance`).not.toContain('apply_concurrent_indexes')
+      expect(job.needs ?? [], `${name} must not wait for the refresh`).not.toContain('dispatch_index_schema_sync')
+    }
     expect(concurrentIndexSql).toContain('SET statement_timeout = 0;')
     expect(concurrentIndexSql).toContain('SET lock_timeout = \'90s\';')
     expect(concurrentIndexSql).toContain('pg_try_advisory_lock')
     expect(concurrentIndexSql).toContain('pg_catalog.pg_stats')
     expect(concurrentIndexSql).toContain('DO $an$')
     expect(concurrentIndexSql).toContain('WHERE NOT EXISTS (')
+  })
+
+  it.concurrent('refreshes the serialized schema sync only after successful index DDL, including migration-skipped retries', async () => {
+    const { jobs } = parseWorkflow(await readWorkflow(workflowPaths.deploy))
+    const maintenance = jobs?.apply_concurrent_indexes
+    const refresh = jobs?.dispatch_index_schema_sync
+    expect(maintenance?.permissions).toEqual({ contents: 'read' })
+    expect(maintenance?.outputs?.changed).toBe('${{ steps.indexes.outputs.changed }}')
+    expect(refresh?.needs).toEqual(['changes', 'apply_concurrent_indexes'])
+    expect(refresh?.if).toBe("${{ !cancelled() && needs.apply_concurrent_indexes.result == 'success' && needs.apply_concurrent_indexes.outputs.changed == 'true' }}")
+    expect(refresh?.permissions).toEqual({ actions: 'write' })
+    expect(refresh?.steps).toEqual(jobs?.dispatch_schema_types_sync?.steps)
+
+    const script = maintenance?.steps?.find(step => step.id === 'indexes')?.run
+    expect(script).toBeTruthy()
+    const run = (tags: string, exit: number) => spawnSync('bash', ['-ec', `
+      GITHUB_OUTPUT="$(mktemp)"
+      trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT"' EXIT
+      psql() { printf '%s\\n' "$TAGS"; return "$STATUS"; }
+      ${script}
+    `], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, DATABASE_URL: 'unused', TAGS: tags, STATUS: String(exit) },
+    })
+    for (const tags of ['CREATE INDEX', 'DROP INDEX\nCREATE INDEX', 'DROP INDEX']) {
+      const result = run(tags, 0)
+      expect(result.status).toBe(0)
+      expect(result.stdout.match(/changed=true/g)).toHaveLength(1)
+    }
+    const noop = run('SET\nDO\nDO', 0)
+    expect(noop.status).toBe(0)
+    expect(noop.stdout).not.toContain('changed=true')
+    const failure = run('CREATE INDEX', 3)
+    expect(failure.status).toBe(3)
+    expect(failure.stdout).not.toContain('changed=true')
+  })
+
+  it.concurrent('defers a raced dump before publication and preserves tag checks on refresh', async () => {
+    const workflow = parseWorkflow(await readWorkflow(workflowPaths.schemaSync))
+    expect(workflow.concurrency).toEqual({ 'group': 'sync-schema-types', 'cancel-in-progress': false })
+    const script = workflow.jobs?.sync_schema_types?.steps?.find(step => step.name === 'Sync generated schema and types')?.run ?? ''
+    expect(script.match(/--assert-current/g)).toHaveLength(2)
+    const guard = script.slice(script.indexOf('upload_index='), script.indexOf('bun types'))
+    expect(guard).toContain('idx_app_versions_unfinished_upload')
+    expect(script.indexOf('bun run schemas')).toBeLessThan(script.indexOf('upload_index='))
+    for (const [tracked, dumped, publish] of [[0, 1, false], [0, 0, true], [1, 1, true]] as const) {
+      const result = spawnSync('bash', ['-ec', `
+        git() { return ${tracked}; }
+        grep() { return ${dumped}; }
+        ${guard}
+        echo publish
+      `], { encoding: 'utf8' })
+      expect(result.status).toBe(0)
+      expect(result.stdout.includes('publish')).toBe(publish)
+    }
   })
 })

@@ -85,6 +85,16 @@ jobs:
             git checkout --detach "$main_sha"
             bun install --frozen-lockfile
             bun run schemas
+
+            # A parallel dump can race the deferred upload index. Never publish
+            # its removal while the build is pending or after a failed build.
+            # Successful index DDL dispatches a fresh serialized sync.
+            upload_index='CREATE INDEX "idx_app_versions_unfinished_upload" ON "public"."app_versions"'
+            if git grep -Fq "$upload_index" HEAD -- backend/schemas/prod.sql &&
+               ! grep -Fq "$upload_index" backend/schemas/prod.sql; then
+              echo "Schema/types sync deferred: the unfinished upload index is missing from the dump."
+              exit 0
+            fi
             bun types
 
             if git diff --quiet -- "${generated_files[@]}"; then
