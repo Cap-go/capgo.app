@@ -90,6 +90,7 @@ interface ProvisionalQueue {
 }
 
 type EventIdentity = Pick<StoredNotificationRegistration, 'externalId' | 'recipientKey' | 'deviceKey'>
+type RegistrationPredecessor = EventIdentity & Pick<StoredNotificationRegistration, 'eventProof'>
 
 interface UnreadQueue {
   events: Map<string, QueuedNotificationEvent>
@@ -135,6 +136,7 @@ interface RuntimeState {
   pendingRegistrations: Map<BadgeReports, number>
   tokenClaims: number
   registrationWrites: Map<Promise<unknown>, { scoped: string, externalId: string }>
+  predecessors: Map<string, RegistrationPredecessor>
   deactivations: Map<string, Promise<void>>
   unsavedRegistrations: Map<string, StoredNotificationRegistration | null>
   recipientVersion: number
@@ -182,6 +184,7 @@ const state: RuntimeState = {
   pendingRegistrations: new Map(),
   tokenClaims: 0,
   registrationWrites: new Map(),
+  predecessors: new Map(),
   deactivations: new Map(),
   unsavedRegistrations: new Map(),
   recipientVersion: 0,
@@ -563,13 +566,16 @@ function readQueuedEvents(key: string): QueuedNotificationEvent[] | undefined {
 }
 
 function readStoredEvents(appId: string) {
+  let raw: string | null | undefined
   try {
-    // Accessing the property itself can throw. Only a genuinely absent
-    // storage API should use the in-memory-only path.
-    const storage = globalThis.localStorage
-    if (!storage)
-      return []
-    const parsed = JSON.parse(storage.getItem(eventQueueStorageKey(appId)) || '[]') as Partial<QueuedNotificationEvent>[]
+    raw = globalThis.localStorage?.getItem(eventQueueStorageKey(appId))
+  }
+  catch {
+    // The saved queue may still be intact. Wait for a successful read.
+    return undefined
+  }
+  try {
+    const parsed = JSON.parse(raw || '[]') as Partial<QueuedNotificationEvent>[]
     if (!Array.isArray(parsed))
       return []
     return parsed
@@ -581,7 +587,8 @@ function readStoredEvents(appId: string) {
       }))
   }
   catch {
-    return undefined
+    // A readable but corrupt payload can be replaced by the next enqueue.
+    return []
   }
 }
 
@@ -893,7 +900,7 @@ function syncSavedRegistration() {
   return syncBadgeWithServer(true).catch(() => undefined)
 }
 
-// The registry selects the latest row per installation across accounts.
+// Recipient lookups can still find the old row until the switch retires it.
 // Only wait for dispatched writes and previously reserved logouts. Never
 // include a waiting registration, its badge sync, or another server.
 function priorWrites(scoped: string, concurrentAccount?: string) {
@@ -908,6 +915,16 @@ function priorWrites(scoped: string, concurrentAccount?: string) {
   return pending
 }
 
+function previousIdentity(externalId: string, previous?: RegistrationPredecessor) {
+  if (!previous || previous.externalId === externalId)
+    return {}
+  return {
+    previousRecipientKey: previous.recipientKey,
+    previousDeviceKey: previous.deviceKey,
+    previousEventProof: previous.eventProof,
+  }
+}
+
 async function postRegistration(target: NotificationTarget, externalId: string, reports: BadgeReports, body: Record<string, unknown>) {
   const pending = priorWrites(target.scoped, externalId)
   if (pending.length)
@@ -915,10 +932,20 @@ async function postRegistration(target: NotificationTarget, externalId: string, 
   if (!state.pendingRegistrations.has(reports))
     throw new Error('Notification configuration changed during registration')
 
-  const write = postJson(target.serverUrl, '/notifications/register', body)
+  // A superseded request may have succeeded during native preflight or
+  // the wait above. Its keys can retire the old row, never restore a session.
+  const previous = state.predecessors.get(target.scoped) ?? state.lastRegistration
+  const write = postJson(target.serverUrl, '/notifications/register', {
+    ...body,
+    ...previousIdentity(externalId, previous),
+  })
   state.registrationWrites.set(write, { scoped: target.scoped, externalId })
   try {
-    return await write
+    const response = await write
+    const { recipientKey, deviceKey, eventProof } = response
+    if (typeof recipientKey === 'string' && typeof deviceKey === 'string' && typeof eventProof === 'string')
+      state.predecessors.set(target.scoped, { externalId, recipientKey, deviceKey, eventProof })
+    return response
   }
   finally {
     state.registrationWrites.delete(write)
@@ -943,7 +970,9 @@ async function deactivate(target: NotificationTarget, externalId: string, identi
       pluginVersion: PLUGIN_VERSION,
       active: false,
       consent: false,
+      ...previousIdentity(externalId, state.predecessors.get(scoped)),
     })
+    state.predecessors.delete(scoped)
   })
   state.deactivations.set(scoped, logout)
   try {
@@ -1003,14 +1032,6 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
     await hydrateNativeBadge(target)
   const manual = state.config === target && state.externalId === options.externalId ? state.unregisteredBadge : undefined
   const { badge, badgeRevision } = manual ?? (state.config === target ? state : previousBadge)
-  const previousIdentity = previousRegistration && previousRegistration.externalId !== options.externalId
-    ? {
-        previousRecipientKey: previousRegistration.recipientKey,
-        previousDeviceKey: previousRegistration.deviceKey,
-        previousEventProof: previousRegistration.eventProof,
-      }
-    : {}
-
   const response = await postRegistration(target, options.externalId, reports, {
     appId,
     externalId: options.externalId,
@@ -1030,7 +1051,6 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
     active: true,
     consent,
     previousPermission: previousRegistration?.permission,
-    ...previousIdentity,
   })
 
   const registration: CapgoNotificationRegistration = {

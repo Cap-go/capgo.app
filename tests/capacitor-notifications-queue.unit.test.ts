@@ -3030,4 +3030,135 @@ describe('notification event replay', () => {
       expect(new Set(ids)).toEqual(new Set([...Array.from({ length: 512 }, (_, i) => String(i)), ...Array.from({ length: 512 }, (_, i) => `new-${i + 3}`)]))
     })
   })
+
+  describe('corrupt queues and registration predecessors', () => {
+    it.each(['main', 'pending'])('repairs malformed JSON in the %s queue across a restart', async (queue) => {
+      const storageId = queue === 'main' ? config.appId : `pending:${config.appId}`
+      storage.set(`capgo.notifications.events.v1.${storageId}`, '[{"eventId":')
+      if (queue === 'main')
+        await plugin.configure(config)
+      await plugin.trackOpened(event('first'))
+      if (queue === 'pending')
+        await plugin.configure(config)
+      expect(pending(storageId)).toEqual([])
+      await plugin.trackReceived(event('second'))
+      await reloadPlugin()
+      await plugin.configure(config)
+      await plugin.trackOpened(event('third'))
+      expect(calls).toEqual(['first', 'second', 'third'])
+      expect(pending()).toEqual([])
+    })
+
+    const first = { externalId: 'first', identityProof: 'first-identity' }
+    const next = { externalId: 'next', identityProof: 'next-identity' }
+    const keys = { recipientKey: 'first-recipient', deviceKey: 'first-device', eventProof: 'first-proof' }
+    const replacement = { recipientKey: 'next-recipient', deviceKey: 'next-device', eventProof: 'next-proof' }
+    const previous = { previousRecipientKey: keys.recipientKey, previousDeviceKey: keys.deviceKey, previousEventProof: keys.eventProof }
+    const saved = `capgo.notifications.registration.v1.${config.appId}`
+
+    async function holdFirst() {
+      await plugin.configure(config)
+      native.listeners.get('registration')!({ value: 'token' })
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const registering = plugin.register(first)
+      await vi.waitFor(() => expect(requests.at(-1)).toMatchObject({ ...first, active: true }))
+      native.getBadge.mockClear()
+      respond = id => id === 'register' ? Response.json(replacement) : ok()
+      return { gate, registering }
+    }
+
+    it.each(['network wait', 'native preflight'])('hands off the first successful identity during the next account’s %s', async (phase) => {
+      const { gate, registering } = await holdFirst()
+      const read = Promise.withResolvers<{ count: number }>()
+      if (phase === 'native preflight')
+        native.getBadge.mockReturnValueOnce(read.promise)
+      const second = Promise.withResolvers<Response>()
+      respond = id => id === 'register' ? second.promise : ok()
+      const changing = plugin.register(next)
+      await vi.waitFor(() => expect(native.getBadge).toHaveBeenCalledOnce())
+      expect(calls).toEqual(['register'])
+      gate.resolve(Response.json(keys))
+      await registering
+      expect(storage.has(saved)).toBe(false)
+      read.resolve({ count: 0 })
+      await vi.waitFor(() => expect(calls).toEqual(['register', 'register']))
+      expect(requests[1]).toMatchObject({ ...next, ...previous, active: true })
+      await plugin.sync()
+      expect(calls).toEqual(['register', 'register'])
+      second.resolve(Response.json(replacement))
+      await changing
+      expect(JSON.parse(storage.get(saved)!)).toMatchObject({ ...next, ...replacement })
+      expect(requests.at(-1)).toMatchObject(replacement)
+    })
+
+    it('passes the superseded identity to deactivation when logout cancels the waiting account', async () => {
+      const { gate, registering } = await holdFirst()
+      const changing = plugin.register(next)
+      const cancelled = expect(changing).rejects.toThrow('configuration changed')
+      await vi.waitFor(() => expect(native.getBadge).toHaveBeenCalledOnce())
+      const logout = plugin.unregister()
+      gate.resolve(Response.json(keys))
+      await Promise.all([registering, cancelled, logout])
+      expect(requests).toMatchObject([{ ...first, active: true }, { ...next, ...previous, active: false }])
+      expect(storage.has(saved)).toBe(false)
+      native.listeners.get('registration')!({ value: 'new-token' })
+      await plugin.register({ externalId: 'third', identityProof: 'third-identity' })
+      expect(requests.at(-2)).not.toHaveProperty('previousRecipientKey')
+    })
+
+    it.each([false, true])('ignores a failed predecessor (cached registration: %s)', async (cached) => {
+      if (cached)
+        seed(0)
+      const { gate, registering } = await holdFirst()
+      const changing = plugin.register(next)
+      await vi.waitFor(() => expect(native.getBadge).toHaveBeenCalledOnce())
+      gate.resolve(new Response('unavailable', { status: 503 }))
+      await expect(registering).rejects.toThrow('unavailable')
+      await changing
+      const sent = requests.find(r => r.externalId === next.externalId)!
+      expect(sent).toMatchObject(next)
+      if (cached) {
+        expect(sent).toMatchObject({
+          previousRecipientKey: registration.recipientKey,
+          previousDeviceKey: registration.deviceKey,
+          previousEventProof: registration.eventProof,
+        })
+      }
+      else {
+        expect(sent).not.toHaveProperty('previousRecipientKey')
+      }
+    })
+
+    it('uses the last completed success when overlapping first registrations finish in reverse order', async () => {
+      const { gate, registering } = await holdFirst()
+      const refresh = Promise.withResolvers<Response>()
+      respond = () => refresh.promise
+      const retry = plugin.register(first)
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      respond = id => id === 'register' ? Response.json(replacement) : ok()
+      const changing = plugin.register(next)
+      refresh.resolve(Response.json({ ...keys, eventProof: 'earlier-success' }))
+      await retry
+      gate.resolve(Response.json(keys))
+      await Promise.all([registering, changing])
+      expect(requests.filter(r => r.active)).toMatchObject([first, first, { ...next, ...previous }])
+      expect(JSON.parse(storage.get(saved)!)).toMatchObject({ ...next, ...replacement })
+    })
+
+    it.each([{ ...config, serverUrl: 'https://other.example.test' }, { appId: 'com.example.b', serverUrl: 'https://b.example.test' }])('keeps predecessor keys isolated from $serverUrl', async (other) => {
+      const { gate, registering } = await holdFirst()
+      const remote = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(replacement))
+      await plugin.configure(other)
+      gate.resolve(Response.json(keys))
+      await registering
+      await plugin.register(next)
+      const [url, init] = remote.mock.calls[0]
+      expect(new URL(String(url)).origin).toBe(other.serverUrl)
+      expect(JSON.parse(String(init?.body))).not.toHaveProperty('previousRecipientKey')
+      remote.mockRestore()
+      await plugin.register({ ...config, ...next })
+      expect(requests.at(-2)).toMatchObject({ ...next, ...previous })
+    })
+  })
 })

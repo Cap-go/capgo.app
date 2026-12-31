@@ -88,7 +88,7 @@ Mint `identityProof` from your backend with `POST /notifications/recipients/proo
 
 The plugin keeps up to 512 queued events and replays up to 50 per pass. Events tracked with an app ID before configuration wait for `configure()` or `register()` to select the server. On upgrade, select the original server first. Legacy storage has no server identifier, so the first selected origin for each app keeps those records. If the origin marker cannot be read, new events stay in memory until the same app and server are configured or registered again with readable storage.
 
-If a queue read throws, the plugin keeps up to 512 new IDs in memory for that queue. A later successful read merges them as space becomes available, preserving stored retry counts. Early events stay assigned to the first selected server during recovery. Restarting before recovery can lose buffered events and unsaved assignments.
+If the stored queue contains invalid JSON, the plugin treats it as empty. If storage access throws, the plugin keeps up to 512 new IDs in memory for that queue. A later successful read merges them as space becomes available, preserving stored retry counts. Early events stay assigned to the first selected server during recovery. Restarting before recovery can lose buffered events and unsaved assignments.
 
 For early delivery events, pass the recipient and device keys from the notification along with its event proof. The plugin fills missing keys from a compatible cached registration on the selected server. Without any identity fields it cannot distinguish accounts from the proof alone.
 
@@ -100,7 +100,7 @@ Automatic retries normally wait 30 seconds for a later trigger. There is no back
 
 Pass `serverUrl` explicitly when switching servers. If omitted on `register()`, a previously selected app keeps its server and a new app inherits the currently configured server. Switching alone leaves the old server registration active.
 
-On one app and server, the registry uses the latest write for the installation across accounts. Switching accounts waits for earlier registration requests from other accounts and for sign-out to finish. Refreshes for the same account can still overlap. A stalled request can delay the switch. Another app or server can register independently.
+On the same app and server, switching accounts waits for earlier registration requests from other accounts and for sign-out to finish. If an earlier registration succeeds during the switch, the plugin keeps its keys in memory so the next registration or sign-out can deactivate that account on this installation. Refreshes for the same account can still overlap. A stalled request can delay the switch. Another app or server can register independently.
 
 Before leaving a server where you no longer want pushes, use the current plugin while online and with storage available.
 
