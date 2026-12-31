@@ -138,7 +138,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   files: [
     ...workerDependencyMatchers,
     ...backendUtilityMatchers,
-    /^backend\/functions\/_backend\/plugin_runtime\/utils\/analyticsEngineWrite\.ts$/,
+    /^backend\/functions\/_backend\/plugin_runtime\/utils\/(analyticsEngineWrite|cache)\.ts$/,
     /^cloudflare_workers\/files\//,
     /^backend\/functions\/_backend\/files\//,
     /^backend\/functions\/_backend\/private\/(download_link|upload_link)\.ts$/,
