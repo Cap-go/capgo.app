@@ -35,6 +35,12 @@
 			import worker {$CAPGO_PLUGIN_UPSTREAM}
 		}
 
+		# The API worker's static files (cloudflare_workers/api/assets), which workerd does not serve.
+		handle /invoice/* {
+			root * /srv/console
+			file_server
+		}
+
 		handle {
 			import worker {$CAPGO_API_UPSTREAM}
 		}
