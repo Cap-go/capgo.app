@@ -80,6 +80,7 @@ interface NotificationTarget {
   storageId: string
   // Credentials can recover even while the event queue is still unreadable.
   cacheId: string
+  badgeReadFailed?: boolean
   scoped: string
   hasPending?: boolean
 }
@@ -126,6 +127,10 @@ interface PendingBadge {
   push?: CapgoNotificationEvent
   applied: UnregisteredBadge
   firstRegistration?: boolean
+  manualVersion?: number
+  rollback?: { badge: number, badgeRevision: number, pending?: PendingBadge }
+  outcome?: 'saved' | 'failed'
+  recipientVersion: number
 }
 
 interface RuntimeState {
@@ -371,22 +376,6 @@ function getLocalStorage(): Storage | undefined {
   }
 }
 
-// A provisional clear can outlive the process without a registration.
-// Keep the destination account and ignore the native startup default (revision 0).
-function recoverBadgeOnly(storage: Storage, { appId, cacheId }: NotificationTarget, destination: string) {
-  const key = badgeStorageKey(cacheId)
-  const raw = storage.getItem(key)
-  if (raw === null)
-    return
-  const badge = parseStoredBadgeState(appId, raw)
-  if (badge?.badgeRevision) {
-    const current = parseStoredBadgeState(appId, storage.getItem(badgeStorageKey(destination)))
-    if (!current || badge.badgeRevision > current.badgeRevision)
-      storage.setItem(badgeStorageKey(destination), raw)
-  }
-  storage.removeItem(key)
-}
-
 // Only the confirmed owner can move its scoped cache into the legacy keys.
 // A restart may leave only the scoped copy. If migration fails, keep using
 // that copy until the next selection instead of falling back to an old user.
@@ -398,10 +387,8 @@ function recoverOriginCache(target: NotificationTarget, destination: string) {
     return cacheId
   try {
     const registration = saved === undefined ? storage.getItem(registrationStorageKey(cacheId)) : JSON.stringify(saved)
-    if (registration === null) {
-      recoverBadgeOnly(storage, target, destination)
+    if (registration === null)
       return destination
-    }
     const badge = target === state.config && state.pendingBadge?.target !== target
       ? JSON.stringify({ appId, badge: state.badge, badgeRevision: state.badgeRevision })
       : storage.getItem(badgeStorageKey(cacheId))
@@ -467,16 +454,44 @@ function writeStoredRegistration({ appId, cacheId, serverUrl, scoped }: Notifica
   }
 }
 
-function readStoredBadgeState({ appId, cacheId }: NotificationTarget): StoredBadgeState | undefined {
+function readBadgeCache(storage: Storage, id: string) {
+  try {
+    return storage.getItem(badgeStorageKey(id))
+  }
+  catch {
+    // Distinguish an unreadable revision from an absent key.
+    return undefined
+  }
+}
+
+function readStoredBadgeState(target: NotificationTarget): StoredBadgeState | undefined {
   const storage = getLocalStorage()
   if (!storage)
     return undefined
+  const { appId, cacheId, scoped } = target
+  // Only the confirmed owner can inherit a provisional clear. Badge
+  // storage failures must never change where we look up credentials.
+  const destination = readBadgeCache(storage, cacheId)
+  const raw = cacheId === appId ? readBadgeCache(storage, scoped) : null
+  target.badgeReadFailed = raw === undefined || (raw !== null && destination === undefined)
+  let current = parseStoredBadgeState(appId, destination ?? null)
+  if (raw == null)
+    return current
+
+  const badge = parseStoredBadgeState(appId, raw)
+  if (destination === undefined)
+    return badge
   try {
-    return parseStoredBadgeState(appId, storage.getItem(badgeStorageKey(cacheId)))
+    if (badge && badge.badgeRevision > (current?.badgeRevision ?? 0)) {
+      current = badge
+      storage.setItem(badgeStorageKey(cacheId), raw)
+    }
+    storage.removeItem(badgeStorageKey(scoped))
   }
   catch {
-    return undefined
+    // Keep using the newer revision. The next read retries the migration.
   }
+  return current
 }
 
 function parseStoredBadgeState(appId: string, raw: string | null): StoredBadgeState | undefined {
@@ -495,7 +510,9 @@ function parseStoredBadgeState(appId: string, raw: string | null): StoredBadgeSt
   }
 }
 
-function writeStoredBadgeState({ appId, cacheId }: NotificationTarget) {
+function writeStoredBadgeState({ appId, cacheId, badgeReadFailed }: NotificationTarget) {
+  if (badgeReadFailed)
+    return
   const storage = getLocalStorage()
   if (!storage)
     return
@@ -1609,47 +1626,97 @@ async function writeManualBadge(count: number | 'clear') {
   await acknowledge()
 }
 
+// A sync sent during a pending write belongs to that write. If it fails,
+// earlier syncs can still apply and responses for the rejected value cannot.
+function currentManualBadgeVersion() {
+  const pending = state.pendingBadge
+  if (pending?.manualVersion && pending.recipientVersion === state.recipientVersion)
+    return pending.manualVersion
+  return state.manualBadgeVersion
+}
+
+function badgeBeforeWrite() {
+  const prior = state.pendingBadge
+  const pending = prior?.rollback && prior.recipientVersion === state.recipientVersion ? prior : undefined
+  return { badge: state.badge, badgeRevision: state.badgeRevision, pending }
+}
+
+function commitBadge(pending: PendingBadge, staged: boolean) {
+  pending.outcome = 'saved'
+  if (pending.manualVersion)
+    state.manualBadgeVersion = Math.max(state.manualBadgeVersion, pending.manualVersion)
+  if (state.config && state.pendingBadge === pending && !pending.firstRegistration && !staged)
+    writeStoredBadgeState(state.config)
+}
+
+async function restoreRejectedBadge(pending: PendingBadge, previousStaged?: UnregisteredBadge) {
+  pending.outcome = 'failed'
+  if (state.unregisteredBadge === pending.applied) {
+    state.unregisteredBadge = previousStaged
+    return
+  }
+  if (state.pendingBadge !== pending || !pending.target)
+    return
+  // Overlapping writes can reject in either order. Skip failed values and
+  // let an earlier native write that is still running finish normally.
+  let previousBadge = pending.rollback
+  while (previousBadge?.pending?.outcome === 'failed')
+    previousBadge = previousBadge.pending.rollback
+  if (!previousBadge) {
+    // Selection or registration adopted the count before the write rejected.
+    state.pendingBadge = undefined
+    await hydrateNativeBadge(pending.target)
+  }
+  else if (state.badgeRevision === pending.applied.badgeRevision) {
+    state.badge = previousBadge.badge
+    state.badgeRevision = previousBadge.badgeRevision
+    if (previousBadge.pending && !previousBadge.pending.outcome)
+      state.pendingBadge = previousBadge.pending
+    else
+      writeStoredBadgeState(pending.target)
+  }
+}
+
 async function applyBadge(count: number | 'clear', badgeRevision?: number, push?: CapgoNotificationEvent) {
   const isCurrent = registrationGuard()
-  const previous = state.unregisteredBadge
+  const previousStaged = state.unregisteredBadge
   const applied: UnregisteredBadge = {
     badge: count === 'clear' ? 0 : Math.max(0, Math.trunc(count)),
-    badgeRevision: Math.max(previous?.badgeRevision ?? state.badgeRevision, Math.trunc(badgeRevision ?? Date.now())),
+    badgeRevision: Math.max(previousStaged?.badgeRevision ?? state.badgeRevision, Math.trunc(badgeRevision ?? Date.now())),
   }
   // Keep the cached registration's count separate until the selected account
   // has credentials of its own. A newer manual write supersedes the last.
   const separate = badgeRevision === undefined && state.lastRegistration && state.lastRegistration.externalId !== state.externalId
+  const rollback = state.config && !separate && badgeRevision === undefined ? badgeBeforeWrite() : undefined
   if (separate)
     state.unregisteredBadge = applied
   else {
     state.badge = applied.badge
     state.badgeRevision = applied.badgeRevision
   }
-  const pending: PendingBadge = { target: state.config, push, applied }
-  if (badgeRevision === undefined)
-    state.manualBadgeVersion++
   state.badgeWriteVersion++
   const version = state.badgeWriteVersion
+  const pending: PendingBadge = {
+    target: state.config,
+    recipientVersion: state.recipientVersion,
+    manualVersion: badgeRevision === undefined ? version : undefined,
+    push,
+    applied,
+    rollback,
+  }
   state.pendingBadge = pending
   try {
     if (count === 'clear')
       await NativeCapgoNotifications.clearBadge()
     else
       await NativeCapgoNotifications.setBadge({ count: applied.badge })
-    if (state.config && isCurrent() && !pending.firstRegistration && !separate)
-      writeStoredBadgeState(state.config)
+    if (isCurrent())
+      commitBadge(pending, Boolean(separate))
     return { applied, firstRegistration: pending.firstRegistration, version }
   }
   catch (error) {
-    if (state.unregisteredBadge === applied)
-      state.unregisteredBadge = previous
-    else if ((pending.firstRegistration || separate) && state.pendingBadge === pending && pending.target && isCurrent()) {
-      // Registration already adopted this count. Read the actual native
-      // value and retire sync responses sent with the rejected write.
-      state.pendingBadge = undefined
-      state.manualBadgeVersion++
-      await hydrateNativeBadge(pending.target)
-    }
+    if (pending.manualVersion && isCurrent())
+      await restoreRejectedBadge(pending, previousStaged)
     throw error
   }
   finally {
@@ -1702,6 +1769,8 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
     return { pendingEvents: 0 }
 
   const isCurrent = registrationGuard(state.lastRegistration?.externalId)
+  if (target.badgeReadFailed)
+    hydrateStoredBadgeState(target)
   await hydrateNativeBadge(target)
   if (!isCurrent())
     return pending()
@@ -1712,7 +1781,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   const registration = state.lastRegistration
   if (!isCurrent() || !registration)
     return pending()
-  const { manualBadgeVersion } = state
+  const manualBadgeVersion = currentManualBadgeVersion()
   const response = await postJson(serverUrl, '/notifications/sync', {
     appId,
     nativeInstallId,
@@ -1726,8 +1795,9 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
 
   if (!isCurrent())
     return pending()
-  // A stale badge response can still serve as the event replay probe.
-  return applySyncResponse(target, manualBadgeVersion === state.manualBadgeVersion ? response : {}, { ...replay, probe: 'after' })
+  // Keep the replay probe even if we cannot compare badge revisions yet.
+  const canApply = !target.badgeReadFailed && manualBadgeVersion === currentManualBadgeVersion()
+  return applySyncResponse(target, canApply ? response : {}, { ...replay, probe: 'after' })
 }
 
 async function applySyncResponse(target: NotificationTarget, response: Record<string, unknown>, replay: ReplayOptions): Promise<CapgoNotificationSyncResult> {

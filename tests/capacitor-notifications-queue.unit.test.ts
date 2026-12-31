@@ -3322,4 +3322,261 @@ describe('notification event replay', () => {
         expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: change === 'clear' ? 0 : 8 })
     })
   })
+
+  describe('badge migration storage failures', () => {
+    const marker = `capgo.notifications.origin.v1.${config.appId}`
+    const credentials = `capgo.notifications.registration.v1.${config.appId}`
+    const key = `capgo.notifications.badge.v1.${config.appId}`
+    const scoped = `${key}:${config.serverUrl}`
+    const saved = { ...registration, appId: config.appId, identityProof: 'first-identity', token: 'first-token' }
+    const cleared = { badge: 0, badgeRevision: 1000 }
+
+    async function stageClear() {
+      storage.set(credentials, JSON.stringify(saved))
+      storage.set(marker, config.serverUrl)
+      const read = localStorage.getItem
+      const blocked = vi.spyOn(localStorage, 'getItem').mockImplementation((name) => {
+        if (name === marker)
+          throw new Error('marker unavailable')
+        return read(name)
+      })
+      await plugin.configure(config)
+      vi.spyOn(Date, 'now').mockReturnValue(1000)
+      await plugin.clearBadge()
+      blocked.mockRestore()
+      expect(JSON.parse(storage.get(scoped)!)).toMatchObject(cleared)
+      expect(storage.has(key)).toBe(false)
+      expect(storage.has(`${credentials}:${config.serverUrl}`)).toBe(false)
+      await reloadPlugin()
+    }
+
+    function blockMigration(failure: string) {
+      const { getItem, setItem, removeItem } = localStorage
+      if (failure === 'quota') {
+        return vi.spyOn(localStorage, 'setItem').mockImplementation((name, value) => {
+          if (value.length > (storage.get(name)?.length ?? 0))
+            throw new Error('quota')
+          setItem(name, value)
+        })
+      }
+      if (failure === 'remove') {
+        return vi.spyOn(localStorage, 'removeItem').mockImplementation((name) => {
+          if (name === scoped)
+            throw new Error('remove failed')
+          removeItem(name)
+        })
+      }
+      return vi.spyOn(localStorage, 'getItem').mockImplementation((name) => {
+        if (name === (failure === 'source read' ? scoped : key))
+          throw new Error('read failed')
+        return getItem(name)
+      })
+    }
+
+    describe.each(['quota', 'source read', 'destination read', 'remove'])('%s', (failure) => {
+      beforeEach(stageClear)
+
+      it('keeps startup sync and the clear across a failed migration, then retries', async () => {
+        const blocked = blockMigration(failure)
+        respond = id => id === 'sync' ? Response.json({ badge: 9, badgeRevision: 60 }) : ok()
+        await plugin.configure(config)
+        expect(requests).toMatchObject([{ recipientKey: saved.recipientKey, eventProof: saved.eventProof }])
+        if (failure !== 'source read')
+          expect(requests[0]).toMatchObject(cleared)
+        expect(native.setBadge).toHaveBeenCalledOnce()
+        expect(JSON.parse(storage.get(scoped)!)).toMatchObject(cleared)
+        expect(JSON.parse(storage.get(credentials)!)).toEqual(saved)
+        blocked.mockRestore()
+        await plugin.configure(config)
+        expect(requests.at(-1)).toMatchObject({ ...cleared, recipientKey: saved.recipientKey })
+        expect(JSON.parse(storage.get(key)!)).toMatchObject(cleared)
+        expect(storage.has(scoped)).toBe(false)
+      })
+
+      it('deactivates the saved account on logout and leaves it signed out', async () => {
+        const blocked = blockMigration(failure)
+        await plugin.configure(config)
+        await plugin.unregister()
+        expect(requests.filter(r => r.pushToken)).toMatchObject([{
+          externalId: saved.externalId, identityProof: saved.identityProof, pushToken: saved.token, active: false, consent: false,
+        }])
+        expect(storage.has(credentials)).toBe(false)
+        blocked.mockRestore()
+        await reloadPlugin()
+        calls.length = 0
+        await plugin.configure(config)
+        expect(calls).toEqual([])
+        expect(JSON.parse(storage.get(key)!)).toMatchObject(cleared)
+      })
+
+      it('passes the saved keys when switching accounts', async () => {
+        blockMigration(failure)
+        await plugin.configure(config)
+        native.listeners.get('registration')!({ value: 'token' })
+        respond = id => id === 'register' ? Response.json({ recipientKey: 'second', deviceKey: 'new-device', eventProof: 'new-proof' }) : ok()
+        await plugin.register({ externalId: 'second', identityProof: 'second-identity' })
+        expect(requests.find(r => r.externalId === 'second')).toMatchObject({
+          previousRecipientKey: saved.recipientKey, previousDeviceKey: saved.deviceKey, previousEventProof: saved.eventProof,
+        })
+      })
+    })
+
+    it.each(['source read', 'destination read'])('retries a failed %s on sync without replacing a newer destination', async (failure) => {
+      await stageClear()
+      storage.set(key, JSON.stringify({ appId: config.appId, badge: 7, badgeRevision: 2000 }))
+      const blocked = blockMigration(failure)
+      await plugin.configure(config)
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge: 7, badgeRevision: 2000 })
+      blocked.mockRestore()
+      native.getBadge.mockResolvedValue({ count: 7 })
+      await plugin.sync()
+      expect(requests.at(-1)).toMatchObject({ recipientKey: saved.recipientKey, badge: 7, badgeRevision: 2000 })
+      expect(storage.has(scoped)).toBe(false)
+    })
+
+    it('never sends the saved account or migrates its badge on another origin', async () => {
+      await stageClear()
+      const blocked = blockMigration('quota')
+      await plugin.configure(config)
+      calls.length = 0
+      await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+      await plugin.unregister()
+      expect(calls).toEqual([])
+      expect(JSON.parse(storage.get(credentials)!)).toEqual(saved)
+      expect(JSON.parse(storage.get(scoped)!)).toMatchObject(cleared)
+      blocked.mockRestore()
+      await reloadPlugin()
+      await plugin.configure(config)
+      expect(requests.at(-1)).toMatchObject({ ...cleared, recipientKey: saved.recipientKey })
+    })
+  })
+
+  describe('sync before a rejected manual write', () => {
+    const key = `capgo.notifications.badge.v1.${config.appId}`
+    const initial = { badge: 9, badgeRevision: 50 }
+    const server = { badge: 6, badgeRevision: 2000 }
+
+    async function holdSync() {
+      seed(0)
+      vi.spyOn(Date, 'now').mockReturnValue(1000)
+      storage.set(key, JSON.stringify({ ...initial, appId: config.appId }))
+      native.getBadge.mockResolvedValue({ count: 9 })
+      await plugin.configure(config)
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === 'sync' ? gate.promise : ok()
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(calls).toEqual(['sync', 'sync']))
+      respond = ok
+      return { gate, syncing }
+    }
+
+    it.each(['set', 'clear'])('applies the valid response after a failed %s', async (method) => {
+      const { gate, syncing } = await holdSync()
+      native.setBadge.mockRejectedValueOnce(new Error('native failure'))
+      await expect(method === 'set' ? plugin.setBadge(4) : plugin.clearBadge()).rejects.toThrow('native failure')
+      gate.resolve(Response.json(server))
+      expect(await syncing).toMatchObject({ ...server, appliedBadge: true })
+      expect(native.setBadge).toHaveBeenLastCalledWith({ count: 6 })
+      expect(JSON.parse(storage.get(key)!)).toMatchObject(server)
+      expect(requests.filter(r => r.event)).toMatchObject([{ ...server, event: 'badge_applied' }])
+    })
+
+    it('does not report a rejected count or suppress a revision between the saved and rejected values', async () => {
+      const { gate, syncing } = await holdSync()
+      native.setBadge.mockRejectedValueOnce(new Error('native failure'))
+      await expect(plugin.setBadge(4)).rejects.toThrow('native failure')
+      await plugin.trackOpened(event('after'))
+      expect(requests.at(-1)).toMatchObject(initial)
+      gate.resolve(Response.json({ badge: 6, badgeRevision: 60 }))
+      expect(await syncing).toMatchObject({ appliedBadge: true, badge: 6, badgeRevision: 60 })
+    })
+
+    it.each(['set', 'clear'])('preserves a successful %s when a subsequent write fails', async (method) => {
+      const { gate, syncing } = await holdSync()
+      const badge = method === 'set' ? 8 : 0
+      if (method === 'set')
+        await plugin.setBadge(8)
+      else
+        await plugin.clearBadge()
+      native.setBadge.mockRejectedValueOnce(new Error('native failure'))
+      await expect(plugin.setBadge(4)).rejects.toThrow('native failure')
+      gate.resolve(Response.json(server))
+      expect(await syncing).toMatchObject({ appliedBadge: false, badge, badgeRevision: 1000 })
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge })
+    })
+
+    it.each(['app', 'origin', 'logout'])('abandons rejection and response after a change of %s', async (change) => {
+      const { gate, syncing } = await holdSync()
+      const failing = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(failing.promise)
+      const rejected = expect(plugin.setBadge(4)).rejects.toThrow('native failure')
+      if (change === 'app')
+        await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
+      else if (change === 'origin')
+        await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+      else
+        await plugin.unregister()
+      const before = new Map(storage)
+      failing.reject(new Error('native failure'))
+      await rejected
+      gate.resolve(Response.json(server))
+      await syncing
+      expect(native.setBadge).toHaveBeenCalledOnce()
+      expect(storage).toEqual(before)
+    })
+
+    it('does not invalidate the next app’s startup sync when the old write rejects', async () => {
+      seed(0)
+      await plugin.configure(config)
+      const failing = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(failing.promise)
+      const rejected = expect(plugin.setBadge(4)).rejects.toThrow('native failure')
+      const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
+      seed(0, other.appId)
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === 'sync' ? gate.promise : ok()
+      const configuring = plugin.configure(other)
+      await vi.waitFor(() => expect(calls).toEqual(['sync', 'sync']))
+      failing.reject(new Error('native failure'))
+      await rejected
+      gate.resolve(Response.json(server))
+      await configuring
+      expect(requests.at(-1)).toMatchObject({ ...server, appId: other.appId, event: 'badge_applied' })
+    })
+
+    it.each(['older', 'newer'])('restores the original revision after two native rejections with %s first', async (first) => {
+      const { gate, syncing } = await holdSync()
+      const older = Promise.withResolvers<void>()
+      const newer = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+      const set = expect(plugin.setBadge(4)).rejects.toThrow('failed')
+      const clear = expect(plugin.clearBadge()).rejects.toThrow('failed')
+      const order = first === 'older' ? [older, newer] : [newer, older]
+      for (const write of order) {
+        write.reject(new Error('failed'))
+        await (write === older ? set : clear)
+      }
+      expect(JSON.parse(storage.get(key)!)).toMatchObject(initial)
+      gate.resolve(Response.json({ badge: 6, badgeRevision: 60 }))
+      expect(await syncing).toMatchObject({ appliedBadge: true, badge: 6, badgeRevision: 60 })
+    })
+
+    it.each(['set', 'clear'])('ignores a stale sync after a newer %s settles before the rejection', async (method) => {
+      const { gate, syncing } = await holdSync()
+      const failing = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(failing.promise)
+      const rejected = expect(plugin.setBadge(4)).rejects.toThrow('native failure')
+      const badge = method === 'set' ? 8 : 0
+      if (method === 'set')
+        await plugin.setBadge(8)
+      else
+        await plugin.clearBadge()
+      failing.reject(new Error('native failure'))
+      await rejected
+      gate.resolve(Response.json(server))
+      expect(await syncing).toMatchObject({ appliedBadge: false, badge, badgeRevision: 1000 })
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ badge })
+      expect(requests.filter(r => r.event)).toMatchObject([{ badge, event: 'badge_applied' }])
+    })
+  })
 })
