@@ -80,13 +80,13 @@ interface NotificationTarget {
   storageId: string
   // Credentials can recover even while the event queue is still unreadable.
   cacheId: string
+  scoped: string
   hasPending?: boolean
 }
 
 interface ProvisionalQueue {
   events: QueuedNotificationEvent[]
   resolved?: NotificationTarget
-  registration?: StoredNotificationRegistration | null
 }
 
 interface ReplayOptions {
@@ -125,6 +125,9 @@ interface RuntimeState {
   savedRegistrationVersion: number
   registrationSyncPending: boolean
   pendingRegistrations: Map<BadgeReports, number>
+  registrationWrites: Map<Promise<unknown>, string>
+  deactivations: Map<string, Promise<void>>
+  unsavedRegistrations: Map<string, StoredNotificationRegistration | null>
   recipientVersion: number
   targets: Map<string, NotificationTarget>
   legacyOrigins: Map<string, string>
@@ -166,6 +169,9 @@ const state: RuntimeState = {
   savedRegistrationVersion: 0,
   registrationSyncPending: false,
   pendingRegistrations: new Map(),
+  registrationWrites: new Map(),
+  deactivations: new Map(),
+  unsavedRegistrations: new Map(),
   recipientVersion: 0,
   tags: [],
   attributes: {},
@@ -202,8 +208,10 @@ function assertNativePlatform(): CapgoNotificationPlatform {
   throw new Error('Capgo notifications are only available on iOS and Android')
 }
 
-function getServerUrl(options?: { serverUrl?: string }) {
-  return options?.serverUrl || state.config?.serverUrl || DEFAULT_SERVER_URL
+function registrationServer(appId: string, serverUrl?: string) {
+  // A new app inherits the configured server. Returning apps retain the
+  // origin they selected, even if a different app was configured since.
+  return serverUrl || state.targets.get(appId)?.serverUrl || state.config?.serverUrl || DEFAULT_SERVER_URL
 }
 
 function legacyOrigin(appId: string, origin: string) {
@@ -242,10 +250,10 @@ function notificationTarget(appId: string, serverUrl: string) {
   const target = current?.appId === appId && new URL(current.serverUrl).origin === origin
     && (current.storageId === storageId || provisional)
     ? current
-    : { appId, serverUrl, storageId, cacheId: scoped }
+    : { appId, serverUrl, storageId, cacheId: scoped, scoped }
   target.storageId = storageId
-  if (owner && target.cacheId === scoped)
-    target.cacheId = recoverOriginCache(target, destination, provisional)
+  if (owner)
+    target.cacheId = recoverOriginCache(target, destination)
   if (provisional && stored)
     recoverEventQueue(target, scoped, provisional, stored)
   return target
@@ -347,13 +355,13 @@ function getLocalStorage(): Storage | undefined {
 // Only the confirmed owner can move its scoped cache into the legacy keys.
 // A restart may leave only the scoped copy. If migration fails, keep using
 // that copy until the next selection instead of falling back to an old user.
-function recoverOriginCache(target: NotificationTarget, destination: string, provisional?: ProvisionalQueue) {
-  const { cacheId, appId } = target
+function recoverOriginCache(target: NotificationTarget, destination: string) {
+  const { cacheId, appId, scoped } = target
+  const saved = state.unsavedRegistrations.get(scoped)
   const storage = getLocalStorage()
-  if (!storage || (cacheId === destination && provisional?.registration === undefined))
+  if (!storage || (cacheId === destination && saved === undefined))
     return cacheId
   try {
-    const saved = provisional?.registration
     const registration = saved === undefined ? storage.getItem(registrationStorageKey(cacheId)) : JSON.stringify(saved)
     if (registration === null)
       return destination
@@ -370,9 +378,7 @@ function recoverOriginCache(target: NotificationTarget, destination: string, pro
       storage.removeItem(badgeStorageKey(cacheId))
       storage.removeItem(registrationStorageKey(cacheId))
     }
-    // Queue recovery can finish later, after a new registration or logout.
-    if (provisional)
-      provisional.registration = undefined
+    state.unsavedRegistrations.delete(scoped)
     return destination
   }
   catch {
@@ -380,8 +386,8 @@ function recoverOriginCache(target: NotificationTarget, destination: string, pro
   }
 }
 
-function readStoredRegistration({ appId, cacheId }: NotificationTarget): StoredNotificationRegistration | undefined {
-  const saved = state.provisionalQueues.get(cacheId)?.registration
+function readStoredRegistration({ appId, cacheId, scoped }: NotificationTarget): StoredNotificationRegistration | undefined {
+  const saved = state.unsavedRegistrations.get(scoped)
   if (saved !== undefined)
     return saved ?? undefined
   const storage = getLocalStorage()
@@ -398,24 +404,26 @@ function readStoredRegistration({ appId, cacheId }: NotificationTarget): StoredN
   }
 }
 
-function writeStoredRegistration({ appId, cacheId, serverUrl }: NotificationTarget, registration: StoredNotificationRegistration | null) {
-  const provisional = state.provisionalQueues.get(cacheId)
-  if (provisional)
-    provisional.registration = registration
+function writeStoredRegistration({ appId, cacheId, serverUrl, scoped }: NotificationTarget, registration: StoredNotificationRegistration | null) {
+  // Reads and queue writes can recover before credential writes. Keep even a
+  // logout authoritative until the selected origin's cache accepts it.
+  state.unsavedRegistrations.set(scoped, registration)
   const storage = getLocalStorage()
   if (!storage)
     return
   try {
     // A provisional logout must also invalidate any hidden legacy user
     // once the marker confirms that this origin owns those credentials.
-    if (registration || provisional) {
+    if (registration || !state.legacyOrigins.has(appId)) {
       storage.setItem(registrationStorageKey(cacheId), JSON.stringify(registration))
-      return
     }
-    // A failed migration can leave both copies. Clear the hidden one first.
-    if (cacheId !== appId && state.legacyOrigins.get(appId) === new URL(serverUrl).origin)
-      storage.removeItem(registrationStorageKey(appId))
-    storage.removeItem(registrationStorageKey(cacheId))
+    else {
+      // A failed migration can leave both copies. Clear the hidden one first.
+      if (cacheId !== appId && state.legacyOrigins.get(appId) === new URL(serverUrl).origin)
+        storage.removeItem(registrationStorageKey(appId))
+      storage.removeItem(registrationStorageKey(cacheId))
+    }
+    state.unsavedRegistrations.delete(scoped)
   }
   catch {
     // Best effort cache for cold-start notification event tracking.
@@ -822,11 +830,94 @@ function syncSavedRegistration() {
   return syncBadgeWithServer(true).catch(() => undefined)
 }
 
+function registrationKey(target: NotificationTarget, externalId: string) {
+  return JSON.stringify([target.scoped, externalId])
+}
+
+// A logout orders only the registration POSTs for this server, app and
+// recipient. Never wait for native token acquisition, badge sync or replay.
+async function postRegistration(target: NotificationTarget, externalId: string, reports: BadgeReports, body: Record<string, unknown>) {
+  const key = registrationKey(target, externalId)
+  const logout = state.deactivations.get(key)
+  if (logout)
+    await logout.catch(() => undefined)
+  if (!state.pendingRegistrations.has(reports))
+    throw new Error('Notification configuration changed during registration')
+
+  const write = postJson(target.serverUrl, '/notifications/register', body)
+  state.registrationWrites.set(write, key)
+  try {
+    return await write
+  }
+  finally {
+    state.registrationWrites.delete(write)
+  }
+}
+
+async function deactivate(target: NotificationTarget, externalId: string, identityProof: string, pushToken: string, previousPermission?: CapgoNotificationPermission) {
+  const key = registrationKey(target, externalId)
+  const { badge, badgeRevision } = state
+  const pending = Array.from(state.registrationWrites).filter(([, owner]) => owner === key).map(([write]) => write)
+  const previous = state.deactivations.get(key)
+  if (previous)
+    pending.push(previous)
+  const logout = Promise.allSettled(pending).then(async () => {
+    await postJson(target.serverUrl, '/notifications/register', {
+      appId: target.appId,
+      externalId,
+      nativeInstallId: await getInstallId(),
+      pushToken,
+      platform: assertNativePlatform(),
+      identityProof,
+      permission: await getPermissionState().catch(() => previousPermission),
+      badge,
+      badgeRevision,
+      pluginVersion: PLUGIN_VERSION,
+      active: false,
+      consent: false,
+    })
+  })
+  state.deactivations.set(key, logout)
+  try {
+    await logout
+  }
+  finally {
+    if (state.deactivations.get(key) === logout)
+      state.deactivations.delete(key)
+  }
+}
+
+// A token refresh can already be writing the selected account while the
+// last saved registration still belongs to another. Keep proofs paired.
+async function deactivateRegistrations(target: NotificationTarget, saved?: StoredNotificationRegistration) {
+  const { externalId, identityProof, token } = state
+  const pushToken = token?.value || saved?.token
+  if (!pushToken)
+    return
+  const requests: Promise<void>[] = []
+  if (saved && saved.externalId !== externalId) {
+    if (saved.identityProof)
+      requests.push(deactivate(target, saved.externalId, saved.identityProof, saved.token || pushToken, saved.permission))
+    if (externalId && identityProof && Array.from(state.registrationWrites.values()).includes(registrationKey(target, externalId)))
+      requests.push(deactivate(target, externalId, identityProof, pushToken))
+  }
+  else if (externalId) {
+    const proof = saved?.identityProof || identityProof
+    if (proof)
+      requests.push(deactivate(target, externalId, proof, pushToken, saved?.permission))
+  }
+  const results = await Promise.allSettled(requests)
+  for (const result of results) {
+    if (result.status === 'rejected')
+      throw result.reason
+  }
+}
+
 async function sendRegistration(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken, reports: BadgeReports, version: number): Promise<CapgoNotificationRegistration> {
   const target = state.config
   if (!target?.appId)
     throw new Error('Capgo notification appId is required')
-  const { appId, serverUrl } = target
+  const { appId } = target
   const platform = assertNativePlatform()
   const identityProof = options.identityProof || state.identityProof
   if (!identityProof)
@@ -852,7 +943,7 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
       }
     : {}
 
-  const response = await postJson(serverUrl, '/notifications/register', {
+  const response = await postRegistration(target, options.externalId, reports, {
     appId,
     externalId: options.externalId,
     nativeInstallId,
@@ -1560,7 +1651,7 @@ async function ensureBridgeListeners() {
             tags: state.tags,
             attributes: state.attributes,
             consent: state.consent,
-          }, token)
+          }, token).catch(() => undefined)
         }
         notifyListeners(state.listeners.registrationChanged, token)
       }))
@@ -1657,7 +1748,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
 
   async register(options) {
     const appId = options.appId || state.config?.appId || ''
-    selectTarget(appId, options.serverUrl || state.targets.get(appId)?.serverUrl || DEFAULT_SERVER_URL, options.externalId)
+    selectTarget(appId, registrationServer(appId, options.serverUrl), options.externalId)
     beginRegistrationChange(options.externalId)
     state.identityProof = options.identityProof
     state.tags = options.tags ?? state.tags
@@ -1667,40 +1758,23 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   },
 
   async unregister(options: { dropToken?: boolean } = {}) {
-    const appId = state.config?.appId
+    const target = state.config
     const registration = hydrateStoredRegistration()
-    const externalId = registration?.externalId || state.externalId
-    const identityProof = registration?.identityProof || state.identityProof
-    const pushToken = state.token?.value || registration?.token
-    // Clear identity first so a late native token event cannot re-register the
-    // previous user while the deactivation request is in flight.
+    // Reserve the write order synchronously, then invalidate pre-send
+    // registrations and clear identity before the first await.
+    const logout = target?.appId ? deactivateRegistrations(target, registration) : undefined
     beginRegistrationChange()
     state.identityProof = undefined
     state.lastRegistration = undefined
     state.token = undefined
-    if (state.config)
-      writeStoredRegistration(state.config, null)
+    if (target)
+      writeStoredRegistration(target, null)
+    const version = state.registrationVersion
     try {
-      if (appId && externalId && identityProof && pushToken) {
-        const platform = assertNativePlatform()
-        await postJson(getServerUrl(), '/notifications/register', {
-          appId,
-          externalId,
-          nativeInstallId: await getInstallId(),
-          pushToken,
-          platform,
-          identityProof,
-          permission: await getPermissionState().catch(() => registration?.permission),
-          badge: state.badge,
-          badgeRevision: state.badgeRevision,
-          pluginVersion: PLUGIN_VERSION,
-          active: false,
-          consent: false,
-        })
-      }
+      await logout
     }
     finally {
-      if (options.dropToken)
+      if (options.dropToken && version === state.registrationVersion)
         await NativeCapgoNotifications.unregisterPush().catch(() => undefined)
     }
   },

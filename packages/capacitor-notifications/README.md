@@ -94,6 +94,18 @@ Delivery stops after **five failed attempts per event**, including transport fai
 
 Automatic retries normally wait 30 seconds for a later trigger. There is no background timer. A successful badge sync can allow one earlier retry. If that retry also fails, repeated calls to `sync()` respect the delay. When storage writes fail, unsaved changes can only survive for the current JavaScript session.
 
+### Switching servers and downgrading
+
+Pass `serverUrl` explicitly when switching servers. If omitted on `register()`, a previously selected app keeps its server and a new app inherits the currently configured server. Switching alone leaves the old server registration active.
+
+Before leaving a server where you no longer want pushes, use the current plugin while online and with storage available.
+
+1. Select the exact app and server with `await CapgoNotifications.configure({ appId, serverUrl })`. Pause new registration calls for that account.
+2. Run `await CapgoNotifications.unregister()` on that server. Leave `dropToken` off when another registration needs the shared native token. Sign-out waits for outstanding registration requests for that app, origin and account. A stalled request can delay it.
+3. Verify that the server accepted `POST /notifications/register` with `active: false` and `consent: false` for the intended account and installation. A resolved call alone cannot confirm deactivation if cached credentials were missing. If the request failed or was skipped, stay on this version, restore that account's registration on the same origin with a valid identity proof, then repeat and verify sign-out. Local credentials are cleared even on failure.
+
+**Before downgrading**, repeat this procedure for every active alternate origin on each affected device. Return to the original server and configure it explicitly before installing the older version. Older versions only read the original app keys. They cannot manage alternate registrations or replay their queues. Do not copy credentials between origins or downgrade with unverified alternate registrations.
+
 ## Silent Update Checks
 
 When Capgo sends a silent notification with `capgoAction=update_check`, the native plugin calls the native update pipeline of `@capgo/capacitor-updater` (`triggerUpdateCheck`, updater 8.52 or newer, or 7.53 or newer on Capacitor 7). No JavaScript runs: the update works while the WebView is suspended or a preview bundle is loaded. The updater downloads the bundle for the device's own channel and installs it with its own `autoUpdate` / `directUpdate` policy. The outcome is added to the payload as `capgoNativeUpdateCheck` (`queued`, `already_running`, `unavailable`, `preview_session`, `failed`).

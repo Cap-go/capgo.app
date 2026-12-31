@@ -4,6 +4,7 @@ import type { CapgoNotificationsPlugin } from '../packages/capacitor-notificatio
 const native = vi.hoisted(() => ({
   listeners: new Map<string, (payload: unknown) => void>(),
   registrationListeners: new Set<(payload: unknown) => void>(),
+  unregisterPush: vi.fn(async () => {}),
   registerPush: vi.fn(async () => {}),
   requestPermissions: vi.fn(async () => ({ receive: 'denied' })),
   getNativeInstallId: vi.fn(async () => ({ nativeInstallId: 'install' })),
@@ -27,6 +28,7 @@ vi.mock('@capacitor/core', () => ({
     getAppInfo: async () => ({ version: '1' }),
     checkPermissions: async () => ({ receive: 'granted' }),
     requestPermissions: native.requestPermissions,
+    unregisterPush: native.unregisterPush,
     registerPush: native.registerPush,
   }),
 }))
@@ -79,6 +81,7 @@ beforeEach(async () => {
   native.listeners.clear()
   native.registrationListeners.clear()
   native.registerPush.mockClear()
+  native.unregisterPush.mockClear()
   native.requestPermissions.mockReset()
   native.setBadge.mockClear()
   native.getBadge.mockResolvedValue({ count: 0 })
@@ -1643,17 +1646,18 @@ describe('notification event replay', () => {
       it.each(['app', 'server', 'recipient', 'logout'])('discards the manual write after a later %s switch', async (change) => {
         const { gate, registering, finish, badgeRevision } = await startRegistration()
         respond = id => id === 'register' ? Response.json(registration) : ok()
+        const logout = change === 'logout' ? plugin.unregister() : undefined
         if (change === 'app')
           await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
         else if (change === 'server')
           await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
         else if (change === 'recipient')
           await plugin.setExternalId(registration.externalId, 'other-proof')
-        else
-          await plugin.unregister()
         await plugin.configure(config)
         gate.resolve(Response.json(keys))
-        await registering
+        await Promise.all([registering, logout])
+        if (logout)
+          expect(requests.at(-1)).toMatchObject({ active: false, externalId: next.externalId })
         await finish()
         expect(requests.filter(r => r.event)).toEqual([])
         expect(requests.slice(1).some(r => r.badgeRevision === badgeRevision)).toBe(false)
@@ -2147,12 +2151,21 @@ describe('notification event replay', () => {
         else if (change === 'origin')
           await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
         else {
-          await plugin.unregister()
+          const logout = plugin.unregister()
           native.listeners.get('registration')!({ value: 'next' })
+          const successor = plugin.register(options)
+          retry.resolve(Response.json(selected))
+          await Promise.all([registering, logout, successor])
+          expect(requests.filter(r => r.pushToken).slice(-2)).toMatchObject([
+            { active: false, externalId: options.externalId },
+            { active: true, pushToken: 'next' },
+          ])
         }
-        await plugin.register(options)
-        retry.resolve(Response.json(selected))
-        await registering
+        if (change !== 'logout') {
+          await plugin.register(options)
+          retry.resolve(Response.json(selected))
+          await registering
+        }
       }
       await plugin.register(options)
       expect(requests.filter(r => r.event)).toEqual([])
@@ -2174,16 +2187,27 @@ describe('notification event replay', () => {
     it.each(['account', 'origin', 'logout'])('rejects a late manual response after switching away and back via %s', async (change) => {
       const { manual, writing } = await startManualRegistration(false, 'setBadge')
       respond = online
-      if (change === 'account')
-        await plugin.register({ ...options, externalId: 'other' })
-      else if (change === 'origin')
-        await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
-      else {
-        await plugin.unregister()
+      if (change === 'logout') {
+        // Start the successor before the old response arrives. The logout
+        // now has to wait for that write, and the successor for logout.
+        const logout = plugin.unregister()
         native.listeners.get('registration')!({ value: 'next' })
+        const successor = plugin.register(options)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(requests.map(r => r.active)).toEqual([true, true])
+        manual.resolve(Response.json(selected))
+        await Promise.all([logout, successor])
+        expect(requests.filter(r => r.pushToken).map(r => r.active)).toEqual([true, true, false, true])
+        expect(requests.at(-2)).toMatchObject({ pushToken: 'next', active: true })
       }
-      await plugin.register(options)
-      manual.resolve(Response.json(selected))
+      else {
+        if (change === 'account')
+          await plugin.register({ ...options, externalId: 'other' })
+        else
+          await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+        await plugin.register(options)
+        manual.resolve(Response.json(selected))
+      }
       await writing
       expect(requests.filter(request => request.event === 'badge_applied')).toEqual([])
     })
@@ -2464,6 +2488,263 @@ describe('notification event replay', () => {
       await plugin.sync()
       expect(requests.at(-1)).toMatchObject({ recipientKey: registration.recipientKey })
       expect(requests.some(r => r.recipientKey === keys.recipientKey)).toBe(false)
+    })
+  })
+
+  describe('logout and origin compatibility', () => {
+    const options = { externalId: registration.externalId, identityProof: 'identity' }
+    const key = `capgo.notifications.registration.v1.${config.appId}`
+
+    function refresh(value = 'refresh') {
+      native.listeners.get('registration')!({ value })
+    }
+
+    async function prepare() {
+      await plugin.configure(config)
+      refresh('first')
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      await plugin.register(options)
+      requests.length = 0
+      calls.length = 0
+    }
+
+    it('cancels a native refresh before send without waiting for its badge read', async () => {
+      await prepare()
+      const read = Promise.withResolvers<{ count: number }>()
+      native.getBadge.mockClear().mockReturnValueOnce(read.promise)
+      refresh()
+      await vi.waitFor(() => expect(native.getBadge).toHaveBeenCalledOnce())
+      await plugin.unregister()
+      read.resolve({ count: 0 })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(requests).toMatchObject([{ ...options, active: false, pushToken: 'refresh' }])
+      expect(storage.has(key)).toBe(false)
+    })
+
+    it.each(['success', 'failure'])('deactivates after both outstanding refreshes finish with %s', async (outcome) => {
+      await prepare()
+      const first = Promise.withResolvers<Response>()
+      const second = Promise.withResolvers<Response>()
+      respond = () => first.promise
+      refresh()
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      respond = () => second.promise
+      refresh('latest')
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      respond = ok
+      const logout = plugin.unregister()
+      second.resolve(Response.json(registration))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(requests.map(r => r.active)).toEqual([true, true])
+      first.resolve(outcome === 'success' ? Response.json(registration) : new Response('unavailable', { status: 503 }))
+      await logout
+      expect(requests.map(r => r.active)).toEqual([true, true, false])
+      expect(requests.at(-1)).toMatchObject({ ...options, pushToken: 'latest', consent: false })
+      expect(storage.has(key)).toBe(false)
+      refresh()
+      await plugin.sync()
+      expect(calls).toHaveLength(3)
+    })
+
+    it.each([false, true])('orders a successor after a pending deactivation (logout fails: %s)', async (failed) => {
+      await prepare()
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const logout = plugin.unregister({ dropToken: true })
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      refresh('next')
+      const successor = plugin.register({ ...options, identityProof: 'new' })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(requests).toMatchObject([{ ...options, active: false }])
+      gate.resolve(failed ? new Response('unavailable', { status: 503 }) : ok())
+      if (failed)
+        await expect(logout).rejects.toThrow('unavailable')
+      else
+        await logout
+      await successor
+      expect(requests.filter(r => r.pushToken)).toMatchObject([
+        { active: false, pushToken: 'first' },
+        { active: true, pushToken: 'next', identityProof: 'new' },
+      ])
+      expect(native.unregisterPush).not.toHaveBeenCalled()
+      expect(JSON.parse(storage.get(key)!)).toMatchObject({ identityProof: 'new', token: 'next' })
+    })
+
+    it('deactivates the refreshing account even when a different account is cached', async () => {
+      await prepare()
+      respond = offline
+      await expect(plugin.register({ externalId: 'other', identityProof: 'other-proof' })).rejects.toThrow('Failed to fetch')
+      requests.length = 0
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      refresh()
+      await vi.waitFor(() => expect(requests).toMatchObject([{ active: true, externalId: 'other' }]))
+      respond = ok
+      const logout = plugin.unregister()
+      gate.resolve(Response.json({ ...registration, recipientKey: 'other-recipient' }))
+      await logout
+      expect(requests.filter(r => r.active === false)).toEqual(expect.arrayContaining([
+        expect.objectContaining(options),
+        expect.objectContaining({ externalId: 'other', identityProof: 'other-proof' }),
+      ]))
+      expect(storage.has(key)).toBe(false)
+    })
+
+    it('does not wait for badge sync after the registration write', async () => {
+      await prepare()
+      const gate = Promise.withResolvers<Response>()
+      respond = id => id === 'sync' ? gate.promise : Response.json(registration)
+      refresh()
+      await vi.waitFor(() => expect(calls).toEqual(['register', 'sync']))
+      await plugin.unregister()
+      expect(requests.at(-1)).toMatchObject({ active: false })
+      gate.resolve(ok())
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(storage.has(key)).toBe(false)
+    })
+
+    it('keeps another app independent while the old server has an outstanding refresh', async () => {
+      await prepare()
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      refresh()
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      const logout = plugin.unregister()
+      const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
+      await plugin.configure(other)
+      refresh('next')
+      await plugin.register(options)
+      expect(requests.at(-1)).toMatchObject({ appId: other.appId, recipientKey: registration.recipientKey })
+      gate.resolve(Response.json(registration))
+      await logout
+      expect(requests.at(-1)).toMatchObject({ appId: config.appId, active: false })
+    })
+
+    it('inherits the configured private server for an app that has never been selected', async () => {
+      const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
+      await plugin.configure({ ...config, serverUrl: other.serverUrl })
+      refresh()
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      await plugin.register({ ...options, appId: other.appId })
+      expect(requests.filter(r => r.active)).toMatchObject([{ appId: other.appId }])
+    })
+
+    it('retains the selected server when returning to a previously configured app', async () => {
+      const other = { appId: 'com.example.b', serverUrl: 'https://b.example.test' }
+      await plugin.configure(other)
+      await plugin.configure(config)
+      refresh()
+      respond = id => id === 'register' ? Response.json(registration) : ok()
+      await plugin.register({ ...options, appId: other.appId })
+      expect(requests.filter(r => r.active)).toMatchObject([{ appId: other.appId }])
+    })
+
+    it('deactivates an alternate server before returning to the legacy registration and downgrading', async () => {
+      const alternate = { ...config, serverUrl: 'https://alternate.example.test' }
+      const writes: unknown[] = []
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        const body = JSON.parse(String(init?.body))
+        const origin = new URL(String(url)).origin
+        if (body.pushToken)
+          writes.push({ origin, ...body })
+        return Response.json({ ...registration, recipientKey: origin })
+      })
+      await plugin.configure(config)
+      refresh('first')
+      await plugin.register(options)
+      const legacy = storage.get(key)
+      await plugin.register({ ...alternate, ...options, identityProof: 'alternate' })
+      await reloadPlugin()
+      await plugin.configure(alternate)
+      await plugin.unregister()
+      await plugin.configure(config)
+      expect(writes).toMatchObject([
+        { origin: config.serverUrl, identityProof: 'identity', active: true },
+        { origin: alternate.serverUrl, identityProof: 'alternate', active: true },
+        { origin: alternate.serverUrl, identityProof: 'alternate', active: false, consent: false },
+      ])
+      expect(storage.has(`${key}:${alternate.serverUrl}`)).toBe(false)
+      expect(storage.get(key)).toBe(legacy)
+      expect(JSON.parse(legacy!)).toMatchObject({ ...options, recipientKey: config.serverUrl })
+    })
+
+    it('keeps a full queue with an early duplicate of its oldest ID and a new ID across reload', async () => {
+      seed(512)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+      await plugin.trackOpened(event('0'))
+      await plugin.trackOpened(event('extra'))
+      respond = offline
+      await plugin.configure(config)
+      expect(calls).toEqual(['0', 'sync'])
+      expect(pending()).toHaveLength(512)
+      expect(pending().filter(e => e.eventId === '0')).toMatchObject([{ attempts: 1 }])
+      expect(pending(`pending:${config.appId}`)).toMatchObject([{ eventId: 'extra', attempts: 0 }])
+      await reloadPlugin()
+      calls.length = 0
+      now.mockReturnValue(130_001)
+      respond = ok
+      for (let i = 0; i < 4; i++)
+        await plugin.configure(config)
+      const ids = calls.filter(id => id !== 'sync')
+      expect(new Set(ids)).toEqual(new Set([...Array.from({ length: 512 }, (_, index) => String(index)), 'extra']))
+      expect(ids).toHaveLength(513)
+      expect(pending()).toEqual([])
+      expect(pending(`pending:${config.appId}`)).toEqual([])
+    })
+
+    describe.each([false, true])('writes recover on the second configure: %s', (recovered) => {
+      it.each(['logout', 'register'])('retains an unsaved %s when queue recovery finishes first', async (action) => {
+        const marker = `capgo.notifications.origin.v1.${config.appId}`
+        storage.set(marker, config.serverUrl)
+        storage.set(key, JSON.stringify({ ...registration, ...config, ...options, token: 'old' }))
+        const read = localStorage.getItem
+        const reads = vi.spyOn(localStorage, 'getItem').mockImplementation((name) => {
+          if (name === marker)
+            throw new Error('marker unavailable')
+          return read(name)
+        })
+        const writes = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+        const removes = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => { throw new Error('blocked') })
+        const next = { ...registration, externalId: 'new', recipientKey: 'new-recipient' }
+        respond = id => id === 'register' ? Response.json(next) : ok()
+        await plugin.configure(config)
+        if (action === 'logout')
+          await plugin.unregister()
+        else {
+          refresh()
+          await plugin.register({ externalId: next.externalId, identityProof: 'new-proof' })
+        }
+        reads.mockRestore()
+        await plugin.configure(config)
+        if (recovered) {
+          writes.mockRestore()
+          removes.mockRestore()
+        }
+        await plugin.configure(config)
+        refresh('later')
+        await new Promise(resolve => setTimeout(resolve, 0))
+        if (!recovered) {
+          writes.mockRestore()
+          removes.mockRestore()
+        }
+        await plugin.configure(config)
+        await reloadPlugin()
+        await plugin.configure(config)
+        if (action === 'logout') {
+          expect(requests).toEqual([])
+          expect(storage.has(key)).toBe(false)
+        }
+        else {
+          expect(requests.filter(r => r.active)).toMatchObject([
+            { externalId: 'new', identityProof: 'new-proof' },
+            { externalId: 'new', identityProof: 'new-proof', pushToken: 'later' },
+          ])
+          expect(requests.filter(r => r.recipientKey).every(r => r.recipientKey === next.recipientKey)).toBe(true)
+          expect(JSON.parse(storage.get(key)!)).toMatchObject({ ...next, token: 'later' })
+        }
+      })
     })
   })
 })
