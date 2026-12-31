@@ -340,15 +340,29 @@ function test(cfg: LocalDbConfig): number {
   }
   psql(cfg, 'postgres', 'CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;', 'pgtap install', [])
 
-  const testsDir = resolve(cfg.repoRoot, 'backend/tests')
+  const backendDir = resolve(cfg.repoRoot, 'backend')
+  const testsDir = resolve(backendDir, 'tests')
+  const migrationsDir = resolve(backendDir, 'migrations')
   const files = readdirSync(testsDir).filter(file => file.endsWith('.sql')).sort()
+  const migrationFiles = readdirSync(migrationsDir).filter(file => file.endsWith('.sql')).sort()
 
-  const tar = spawnSync('tar', ['-cf', '-', '-C', testsDir, ...files], {
-    maxBuffer: 64 * 1024 * 1024,
-  })
+  const tar = spawnSync(
+    'tar',
+    [
+      '-cf',
+      '-',
+      '-C',
+      backendDir,
+      ...files.map(file => `tests/${file}`),
+      ...migrationFiles.map(file => `migrations/${file}`),
+    ],
+    {
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  )
   if (tar.status !== 0) {
     const stderrText = typeof tar.stderr === 'string' ? tar.stderr : new TextDecoder().decode(tar.stderr ?? new Uint8Array())
-    console.error(`Failed to archive backend/tests: ${stderrText}`)
+    console.error(`Failed to archive backend/tests and backend/migrations: ${stderrText}`)
     return 1
   }
 
@@ -359,7 +373,7 @@ function test(cfg: LocalDbConfig): number {
     'dir=$(mktemp -d)',
     'trap "rm -rf \\"$dir\\"" EXIT',
     'tar -xf - -C "$dir"',
-    'for f in $(LC_ALL=C ls "$dir"/*.sql | sort); do',
+    'for f in $(LC_ALL=C ls "$dir"/tests/*.sql | sort); do',
     '  base=$(basename "$f")',
     `  printf '${markerPrefix}%s\\n' "$base"`,
     '  psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -A -t -f "$f" 2>&1',
