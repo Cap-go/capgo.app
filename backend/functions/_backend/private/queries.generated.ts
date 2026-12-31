@@ -1866,6 +1866,39 @@ export declare namespace listNativeObserveReleaseMarkers {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "version_name"; decode(value: string): string }, { readonly name: "channel_name"; decode(value: string): string }, { readonly name: "deployed_at"; decode(value: string): string }] } }
 }
 
+export const listOnboardingBillingSummaries = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  o.id AS org_id,\n  o.created_at,\n  o.has_usage_credits,\n  o.created_by,\n  (\n    SELECT pg_catalog.to_json(s)\n    FROM (\n      SELECT\n        si.created_at AS provisioned_at,\n        si.status,\n        si.trial_at,\n        si.paid_at,\n        si.canceled_at,\n        si.subscription_id\n      FROM public.stripe_info si\n      WHERE si.customer_id = o.customer_id\n    ) s\n  ) AS stripe_info\nFROM public.orgs o\nWHERE o.id = ANY(:orgIds::uuid[])\n",
+  params: ["orgIds"],
+  cardinality: "many",
+  text: "SELECT\n  o.id AS org_id,\n  o.created_at,\n  o.has_usage_credits,\n  o.created_by,\n  (\n    SELECT pg_catalog.to_json(s)\n    FROM (\n      SELECT\n        si.created_at AS provisioned_at,\n        si.status,\n        si.trial_at,\n        si.paid_at,\n        si.canceled_at,\n        si.subscription_id\n      FROM public.stripe_info si\n      WHERE si.customer_id = o.customer_id\n    ) s\n  ) AS stripe_info\nFROM public.orgs o\nWHERE o.id = ANY($1::uuid[])",
+  order: ["orgIds"],
+  marks: [[432,434]],
+  inputs: {"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["org_id","text"],["created_at","timestamptz"],["has_usage_credits","bool"],["created_by","text"],["stripe_info","json"]],
+  readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "org_id": v[0], "created_at": v[1], "has_usage_credits": v[2], "created_by": v[3], "stripe_info": v[4] }),
+  key: ["org_id"],
+  outer: {},
+  source: "backend/functions/_backend/private/queries/onboarding/list_onboarding_billing_summaries.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listOnboardingBillingSummaries.Params, listOnboardingBillingSummaries.Row, "many", "postgres", listOnboardingBillingSummaries.QueryError> & QueryColumns<listOnboardingBillingSummaries.Row> & {
+  readonly source: string;
+  readonly "~standard": listOnboardingBillingSummaries.StandardQuery;
+};
+export declare namespace listOnboardingBillingSummaries {
+  type Params = { orgIds: string[] };
+  type Row = {
+    org_id: string;
+    created_at: string | null;
+    /** True only with positive, unexpired usage credits. */
+    has_usage_credits: boolean;
+    created_by: string;
+    stripe_info: { provisioned_at: string; status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null; trial_at: string; paid_at: string | null; canceled_at: string | null; subscription_id: string | null } | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "stripe_info"; decode(value: string): { provisioned_at: string; status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null; trial_at: string; paid_at: string | null; canceled_at: string | null; subscription_id: string | null } }] } }
+}
+
 export const listOrgAppIds = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT app_id\nFROM public.apps\nWHERE owner_org = :orgId::uuid\n",
   params: ["orgId"],
