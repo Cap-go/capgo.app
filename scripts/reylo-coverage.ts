@@ -177,7 +177,6 @@ export async function coverageCases(queueNames: string[]) {
     'public/webhooks/put.ts': [{ webhookPublicSelect, "columns.map((column, index) => `${column} = $${index + 2}`).join(', ')": assignments(['name', 'url', 'events', 'enabled', 'delivery_version'], 2) }],
     'triggers/cron_rollout_auto_pause.ts': [{ assignments: [...CHANNEL_PATCH_COLUMNS].map(column => column + ' = $3') }],
     'triggers/on_app_delete.ts': [{ table: ['app_versions_meta', 'daily_version', 'version_usage', 'channel_devices', 'channels', 'devices', 'org_users', 'deploy_history', 'app_versions'] }],
-    'triggers/on_channel_update.ts': [{ scope: ['ios', 'android', 'electron'] }],
     'triggers/queue_consumer.ts': [{ rowValues: "ROW(1::bigint, 'fixture'::varchar, 'queue'::varchar)::message_update" }],
     'utils/stripe.ts': [{ assignments: [...STRIPE_INFO_SYNC_COLUMNS].map(column => column + ' = $2') }],
     'utils/pg_rls.ts': [{ text: ['SELECT id FROM public.apps', 'DELETE FROM public.apps WHERE app_id = $1 RETURNING *'] }],
