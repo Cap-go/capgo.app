@@ -291,6 +291,9 @@ describe('assistant provisional replies', () => {
     ['reading during rotation', true],
     ['reading before rotation', false],
     ['reading with a pending scroll on rotation', true],
+    ['reading with a small scroll on rotation', true],
+    ['reading with a small scroll on rotation', false],
+    ['within bottom tolerance on rotation', true],
     ['finishes before resize notification', false],
     ['reading before resize', true],
     ['reading during resize', true],
@@ -302,9 +305,9 @@ describe('assistant provisional replies', () => {
   ] as const)('respects the reader when the panel shrinks (%s, preview: %s)', async (scenario, streaming) => {
     const observers = new Map<Element, () => void>()
     vi.stubGlobal('ResizeObserver', class {
-      constructor(private readonly callback: () => void) {}
+      constructor(private readonly callback: (entries: { target: Element, contentRect: { width: number } }[]) => void) {}
       observe(target: Element) {
-        observers.set(target, this.callback)
+        observers.set(target, () => this.callback([{ target, contentRect: { width: target.clientWidth - 32 } }]))
       }
 
       disconnect() {
@@ -335,12 +338,17 @@ describe('assistant provisional replies', () => {
     await flushUpdates()
     height = 202
     if (scenario.endsWith('rotation')) {
-      // Widening rewraps messages. Chromium anchors the first visible message
-      // before delivering resize, scroll and ResizeObserver notifications.
+      // The panel has widened, but the message column should still have its
+      // portrait width when the pending scroll is delivered.
       width = 418
-      contentHeight -= 182
-      panel.scrollTop -= scenario === 'reading with a pending scroll on rotation' ? 300 : 91
+      if (scenario === 'reading with a pending scroll on rotation')
+        panel.scrollTop -= 300
+      if (scenario === 'reading with a small scroll on rotation')
+        panel.scrollTop -= 4
+      if (scenario === 'within bottom tolerance on rotation')
+        panel.scrollTop -= 2
       window.dispatchEvent(new Event('resize'))
+      expect(panel.style.gridTemplateColumns).toContain('332px')
       scroll(scenario === 'reading during rotation' ? 100 : panel.scrollTop)
     }
     if (scenario.endsWith('during resize'))
@@ -353,8 +361,16 @@ describe('assistant provisional replies', () => {
     else if (scenario !== 'finishes before resize notification') {
       const reading = (scenario.startsWith('reading') && scenario !== 'reading after resize') || scenario === 'returned to bottom'
       observers.get(panel)?.()
+      if (scenario.endsWith('rotation')) {
+        expect(panel.style.gridTemplateColumns).toContain('386px')
+        // Simulate Chromium keeping the first visible message anchored as
+        // widening changes the height of the messages above it.
+        contentHeight -= 182
+        panel.scrollTop -= 91
+      }
       await flushUpdates()
-      expect(panel.scrollTop).toBe(reading ? readerTop : contentHeight - height)
+      const anchoredTop = scenario.endsWith('rotation') ? readerTop - 91 : readerTop
+      expect(panel.scrollTop).toBe(reading ? anchoredTop : contentHeight - height)
     }
 
     if (scenario === 'reading after resize')

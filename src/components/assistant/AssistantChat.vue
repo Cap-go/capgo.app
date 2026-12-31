@@ -132,37 +132,31 @@ onUnmounted(invalidateTurn)
 let observedSize: { width: number, height: number } | undefined
 let followOnResize = true
 let lastScrollTop = 0
+const bottomTolerance = 2
 
 function atBottom() {
   const panel = scroller.value
-  if (!panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 2)
+  if (!panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= bottomTolerance)
     return true
   // A resize can move the bottom before either notification. Don't follow if
   // the reader also moved up, even if the reply finishes in this frame.
-  return followOnResize && panel.scrollTop >= lastScrollTop && !!observedSize
+  return followOnResize && panel.scrollTop >= lastScrollTop - bottomTolerance && !!observedSize
     && (panel.clientWidth !== observedSize.width || panel.clientHeight !== observedSize.height)
 }
 
-// A wider viewport can rewrap messages and move the browser's scroll anchor
-// up. Measure the new position before scroll events and ResizeObserver run.
-useEventListener('resize', () => {
-  const panel = scroller.value
-  if (!loading.value || !followOnResize || !panel || !observedSize || panel.clientWidth <= observedSize.width)
-    return
-  // Don't absorb a pending scroll beyond the previously visible reply.
-  if (panel.scrollHeight - panel.scrollTop <= observedSize.height + 2)
-    lastScrollTop = panel.scrollTop
-})
 useEventListener(scroller, 'scroll', () => {
   followOnResize = atBottom()
   lastScrollTop = scroller.value?.scrollTop ?? 0
 })
-useResizeObserver(scroller, () => {
+useResizeObserver(scroller, ([entry]) => {
   const panel = scroller.value
-  if (!panel)
+  if (!panel || entry?.target !== panel)
     return
+  // Keep the old column width until we've measured any pending scroll.
+  // Widening it earlier lets text reflow move the browser's scroll anchor.
   followOnResize = atBottom()
   observedSize = { width: panel.clientWidth, height: panel.clientHeight }
+  panel.style.gridTemplateColumns = `minmax(0, ${entry.contentRect.width}px)`
   if (loading.value && followOnResize)
     void scrollToBottom('instant')
 })
@@ -616,7 +610,7 @@ watch(open, (value) => {
       </div>
 
       <template v-else>
-        <div ref="scroller" class="flex-1 space-y-4 overflow-y-auto px-4 py-4" data-test="assistant-messages">
+        <div ref="scroller" class="grid flex-1 auto-rows-max grid-cols-1 content-start gap-4 overflow-y-auto px-4 py-4" data-test="assistant-messages">
           <div v-if="!entries.length" class="space-y-3">
             <p class="text-sm text-slate-600 dark:text-slate-300">
               {{ t('assistant-empty') }}
