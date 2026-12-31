@@ -71,6 +71,30 @@ describe('batch alert dismissals', () => {
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)['user-1'][key]).toBe('2026-12-11')
   })
 
+  it('keeps both releases cleared when a stale tab dismisses the same version on the same channel', async () => {
+    const store = useDismissedAlertsStore()
+    const key = store.releaseKey('a', '1', '1.0')
+    const newer = '1.0|1|2026-12-10T09:50:00Z'
+    const older = '1.0|1|2026-12-10T09:30:00Z'
+    const rollout = '1.0|1|2026-12-10T09:00:00Z'
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'user-1': { [key]: newer } }))
+
+    store.batchDismiss(() => store.dismiss(key, older))
+    await nextTick()
+
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)['user-1'][key]).toBe(newer)
+    expect(store.isDismissed(key, newer)).toBe(true)
+    expect(store.isDismissed(key, older)).toBe(true)
+    // An unseen rollout can fall back to an earlier upload time.
+    expect(store.isDismissed(key, rollout)).toBe(false)
+    store.dismiss(key, rollout)
+    await nextTick()
+    expect(store.isDismissed(key, rollout)).toBe(true)
+    expect(store.isDismissed(key, older)).toBe(true)
+    expect(store.isDismissed(key, newer)).toBe(true)
+    expect(store.isDismissed(key, '1.0|1|2026-12-10T10:00:00Z')).toBe(false)
+  })
+
   it('skips empty batches and empty occurrences', async () => {
     const store = useDismissedAlertsStore()
     const read = vi.spyOn(localStorage, 'getItem')

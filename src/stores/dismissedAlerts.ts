@@ -17,9 +17,17 @@ function deployKey(appId: string) {
   return `deploy:${appId}`
 }
 
-// One marker per channel and version, so clearing one does not overwrite another.
+// The primary release marker stays scoped to its channel and version.
 function releaseKey(appId: string, channelId: string, versionName: string) {
   return `release:${appId}:${channelId}:${versionName}`
+}
+
+// ReleaseBanner writes version|channel|timestamp. Only use the time to
+// choose the primary marker, never to infer which releases were cleared.
+function releaseTime(marker: string | undefined) {
+  if (typeof marker !== 'string' || !marker.includes('|'))
+    return Number.NaN
+  return Date.parse(marker.slice(marker.lastIndexOf('|') + 1))
 }
 
 function isMarkersByUser(value: unknown): value is Record<string, Markers> {
@@ -112,12 +120,22 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
       // Another tab may already have cleared a newer bundle for this app.
       if (key.startsWith('deploy:') && Date.parse(draft[key]) > Date.parse(marker))
         return
+      // A stale tab can still show an earlier deployment of the same version.
+      // Keep the newer marker and remember exactly what this tab dismissed.
+      if (key.startsWith('release:') && draft[key] !== marker && releaseTime(draft[key]) >= releaseTime(marker)) {
+        const earlierKey = `earlier:${key}`
+        const cleared = new Set(parseOccurrences(draft[earlierKey]))
+        cleared.add(marker)
+        draft[earlierKey] = JSON.stringify([...cleared])
+        return
+      }
       draft[key] = marker
     })
   }
 
   function isDismissed(key: string, marker: string) {
     return markers.value[key] === marker
+      || (key.startsWith('release:') && parseOccurrences(markers.value[`earlier:${key}`]).includes(marker))
   }
 
   // Hidden while the current item is not newer than the one cleared.
