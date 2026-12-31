@@ -211,8 +211,9 @@ is stored once per data center, keyed by path and checksum `key` without
   every data center. The 30-day TTL bounds anything else.
 - Bandwidth is still counted: the zone Logpush job sees every eyeball request,
   whatever answers it (`docs/files-bandwidth-logpush.md`).
-- `plugin.capgo.app` stays on `plugin_load_balancer`; custom domains keep the
-  worker path.
+- `plugin.capgo.app` stays on `plugin_load_balancer`. Custom domains and
+  `updater.capgo.com.cn` have no files Worker route, so that snippet sends their
+  `/files` requests to `plugin.eu.capgo.app`.
 
 ## Custom-domain routing
 
@@ -225,14 +226,17 @@ subdomains, `workers.dev` and its subdomains. Exclusions ignore case and trailin
 DNS root dots using `lower(trim_end(http.host, "."))`. The native exclusions also keep
 regional Worker subrequests from being selected again by the added branch.
 
-The added branch matches only these exact paths:
+The added branch matches only these paths:
 
 - `/updates`, `/stats`, `/channel_self`, `/updates/manifest_size`
 - `/plugin/updates`, `/plugin/stats`, `/plugin/channel_self`, `/plugin/updates/manifest_size`
+- `/files` and `/files/*`, which the snippet forwards to `plugin.eu.capgo.app`
+  because a custom hostname only routes to the plugin Worker (except
+  `api.capgo.com.cn`, whose `/files*` has its own files Worker route)
 
 The `/plugin/...` aliases and manifest-size endpoint are existing public Worker
-routes. No prefix wildcard is used. Trailing slashes, arbitrary descendants,
-health checks, serving-policy reads, cache-purge calls, files, auth, dashboard,
+routes. Only `/files/` is matched as a prefix. Trailing slashes and descendants of
+the exact paths, health checks, serving-policy reads, cache-purge calls, auth, dashboard,
 and internal API paths are excluded from the added branch. Query strings do not
 change path matching. There is no method filter: POST, channel GET/PUT/DELETE,
 HEAD and CORS OPTIONS reach the same snippet, and the Worker retains its existing

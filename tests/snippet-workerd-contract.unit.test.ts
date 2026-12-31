@@ -105,6 +105,33 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(upstreamCalls).toHaveLength(1)
   })
 
+  it('sends custom-domain /files to the files-routed host with method, query and body intact', async () => {
+    const path = '/files/read/attachments/orgs/org-1/apps/com.workerd.files/1.0.0/www%2Fmain.js?key=abc&device_id=dev-1&sg=grant%3D1'
+    upstreamCalls = []
+    let receivedBody = ''
+    upstreamHandler = (url, _method, bodyText) => {
+      receivedBody = bodyText
+      // Like production routing: only Capgo files hosts reach the files worker.
+      return new MiniflareResponse('file', { status: /\.capgo\.app$/.test(url.hostname) ? 200 : 404 })
+    }
+    for (const host of ['updates.example.com', 'custom.example.org', 'updater.capgo.com.cn', 'plugin.capgo.app']) {
+      const response = await mf.dispatchFetch(`https://${host}${path}`)
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('file')
+      expect(upstreamCalls.pop()).toEqual({
+        url: `https://${host === 'plugin.capgo.app' ? host : 'plugin.eu.capgo.app'}${path}`,
+        method: 'GET',
+        forwardHeader: '1',
+      })
+    }
+
+    const upload = await mf.dispatchFetch('https://custom.example.org/files/upload/attachments/x', { method: 'PATCH', body: 'chunk' })
+    expect(upload.status).toBe(200)
+    await upload.text()
+    expect(receivedBody).toBe('chunk')
+    expect(upstreamCalls).toEqual([{ url: 'https://plugin.eu.capgo.app/files/upload/attachments/x', method: 'PATCH', forwardHeader: '1' }])
+  })
+
   it('decorates and preserves 429 on_premise_app and need_plan_upgrade responses with Retry-After headers', async () => {
     upstreamCalls = []
     upstreamHandler = () => new MiniflareResponse(JSON.stringify({

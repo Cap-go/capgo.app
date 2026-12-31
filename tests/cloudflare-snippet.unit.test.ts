@@ -1573,6 +1573,65 @@ describe('cloudflare snippet on a regional worker host', () => {
   })
 })
 
+describe('cloudflare snippet /files on hosts without a files worker route', () => {
+  const FILE_PATH = '/files/read/attachments/orgs/org-1/apps/com.edge.app/1.0.0/www%2Fmain.js?key=abc&device_id=dev-1&sg=grant%3D1'
+  let cache: Cache
+  let fetchMock: ReturnType<typeof vi.fn<(...args: any[]) => Promise<Response>>>
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+    fetchMock = vi.fn(async () => new Response('file', { status: 200 }))
+    installFetch(fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const sent = () => fetchMock.mock.calls[0][0] as Request
+
+  it.each(['updates.example.com', 'updater.example.net', 'custom.example.org', 'capgo.app.example.org', 'notcapgo.app', 'updater.capgo.com.cn'])('sends %s file reads to a files-routed host unchanged', async (host) => {
+    const response = await snippet.fetch(new Request(`https://${host}${FILE_PATH}`, { headers: { 'Range': 'bytes=0-9', 'Origin': 'https://localhost', 'cf-connecting-ip': '203.0.113.7' } }))
+    expect(response.status).toBe(200)
+    expect(sent().url).toBe(`https://plugin.eu.capgo.app${FILE_PATH}`)
+    expect(sent().method).toBe('GET')
+    expect(sent().headers.get('range')).toBe('bytes=0-9')
+    expect(sent().headers.get('origin')).toBe('https://localhost')
+    expect(sent().headers.get('x-capgo-snippet-forward')).toBe('1')
+    expect(subrequests(cache, fetchMock)).toBe(1)
+  })
+
+  it('returns the files worker refusal as is', async () => {
+    fetchMock.mockResolvedValue(new Response('{"error":"forbidden"}', { status: 403 }))
+    const response = await snippet.fetch(new Request(`https://custom.example.org${FILE_PATH}`))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'forbidden' })
+  })
+
+  it.each(['plugin.capgo.app', 'api.capgo.app', 'api.capgo.com.cn', 'plugin.na.capgo.app'])('keeps %s, which has its own files route', async (host) => {
+    await snippet.fetch(new Request(`https://${host}${FILE_PATH}`))
+    expect(sent().url).toBe(`https://${host}${FILE_PATH}`)
+  })
+
+  it.each(['/filesX', '/ok', '/latency', '/private/files/x'])('keeps the custom domain for %s', async (path) => {
+    await snippet.fetch(new Request(`https://custom.example.org${path}`))
+    expect(sent().url).toBe(`https://custom.example.org${path}`)
+  })
+
+  it.each(['custom.example.org', 'updater.capgo.com.cn', 'plugin.capgo.app'])('keeps %s for the plugin endpoints', async (host) => {
+    vi.spyOn(Date, 'now').mockReturnValue(LEARN_TIME)
+    for (const path of ['/updates', '/stats', '/channel_self', '/updates/manifest_size']) {
+      fetchMock.mockClear()
+      await snippet.fetch(buildRequest(path, path === '/stats' ? statsEvent() : updatesBody(), {}, { host }))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(sent().url).toBe(`https://${host}${path}`)
+    }
+  })
+})
+
 describe('cloudflare snippet get channel answers', () => {
   let cache: Cache
   const channelSelfFill = fillHeader({ v: 8, e: 'channel_self', ks: 0 })
