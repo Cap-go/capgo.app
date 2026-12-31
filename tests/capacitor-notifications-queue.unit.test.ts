@@ -547,6 +547,9 @@ describe('notification event replay', () => {
     gate.resolve()
     await badge
     expect(requests[0].badge).toBe(5)
+    expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
+      { badge: 5, recipientKey: 'recipient', deviceKey: 'device', eventProof: 'proof' },
+    ])
   })
 
   it.each(['register', 'setExternalId'])('ignores obsolete credentials after %s for the same app, server and external ID', async (method) => {
@@ -1015,6 +1018,95 @@ describe('notification event replay', () => {
       gate.resolve(Response.json({ badge: 99, badgeRevision: 990 }))
       expect(await syncing).toEqual({ pendingEvents: 0 })
       expect(native.setBadge).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('first registration during a badge write', () => {
+    const options = { ...config, externalId: 'selected', identityProof: 'identity' }
+    const selected = { ...registration, externalId: 'selected', recipientKey: 'selected-recipient', deviceKey: 'selected-device', eventProof: 'selected-proof' }
+    const online = (id: string) => id === 'register' ? Response.json(selected) : ok()
+
+    async function prepare(cached: boolean) {
+      if (cached)
+        seed(0)
+      await plugin.configure(config)
+      native.listeners.get('registration')!({ value: 'token' })
+    }
+
+    function expectAcknowledgement(badge: number) {
+      expect(requests.filter(request => request.event === 'badge_applied')).toMatchObject([
+        { badge, externalId: selected.externalId, recipientKey: selected.recipientKey, deviceKey: selected.deviceKey, eventProof: selected.eventProof },
+      ])
+    }
+
+    describe.each([false, true])('previous user cached: %s', (cached) => {
+      it.each(['setBadge', 'clearBadge'])('acknowledges %s when it completes a failed registration', async (method) => {
+        await prepare(cached)
+        respond = offline
+        await expect(plugin.register(options)).rejects.toThrow('Failed to fetch')
+        respond = online
+        const badge = method === 'setBadge' ? 4 : 0
+        native.getBadge.mockResolvedValue({ count: badge })
+        if (method === 'setBadge')
+          await plugin.setBadge(badge)
+        else
+          await plugin.clearBadge()
+        expectAcknowledgement(badge)
+      })
+    })
+
+    it.each(['setBadge', 'clearBadge', 'push'])('keeps %s when the first registration completes during the native write', async (source) => {
+      await prepare(false)
+      const register = Promise.withResolvers<Response>()
+      respond = () => register.promise
+      const registering = plugin.register(options)
+      await vi.waitFor(() => expect(calls).toEqual(['register']))
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      const badge = source === 'clearBadge' ? 0 : 4
+      const write = source === 'push'
+        ? native.listeners.get('notificationReceived')!({ badge, data: { capgoBadgeRevision: 20 } })
+        : source === 'setBadge' ? plugin.setBadge(badge) : plugin.clearBadge()
+      expect(native.setBadge).toHaveBeenCalledOnce()
+      respond = online
+      register.resolve(Response.json(selected))
+      await registering
+      native.getBadge.mockResolvedValue({ count: badge })
+      gate.resolve()
+      await write
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expectAcknowledgement(badge)
+    })
+
+    it.each(['capgoRecipientKey', 'capgoDeviceKey'])('never mixes a pushed %s with another first registration', async (field) => {
+      await prepare(false)
+      const gate = Promise.withResolvers<void>()
+      native.setBadge.mockReturnValueOnce(gate.promise)
+      native.listeners.get('notificationReceived')!({ badge: 4, data: { capgoBadgeRevision: 20, [field]: 'other' } })
+      expect(native.setBadge).toHaveBeenCalledOnce()
+      respond = online
+      await plugin.register(options)
+      gate.resolve()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(requests.filter(request => request.event === 'badge_applied')).toEqual([])
+    })
+
+    it('discards a sync started for the cached user after the next registration failed', async () => {
+      await prepare(true)
+      respond = offline
+      await expect(plugin.register(options)).rejects.toThrow('Failed to fetch')
+      const gate = Promise.withResolvers<Response>()
+      respond = () => gate.promise
+      const syncing = plugin.sync()
+      await vi.waitFor(() => expect(calls).toEqual(['sync', 'register', 'sync']))
+      expect(requests.at(-1)).toMatchObject({ recipientKey: registration.recipientKey })
+      respond = online
+      native.getBadge.mockResolvedValue({ count: 4 })
+      await plugin.setBadge(4)
+      gate.resolve(Response.json({ badge: 99, badgeRevision: Date.now() + 100_000 }))
+      expect(await syncing).toEqual({ pendingEvents: 0 })
+      expect(native.setBadge).not.toHaveBeenCalledWith({ count: 99 })
+      expectAcknowledgement(4)
     })
   })
 })

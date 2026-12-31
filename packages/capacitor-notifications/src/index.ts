@@ -199,7 +199,7 @@ function notificationTarget(appId: string, serverUrl: string): NotificationTarge
 // Every explicit registration change invalidates older registration writes.
 // Badge work only expires on a change of identity, including logout and return.
 function beginRegistrationChange(externalId?: string) {
-  if (externalId === undefined || state.externalId !== externalId)
+  if (externalId === undefined || (state.externalId !== undefined && state.externalId !== externalId))
     state.recipientVersion++
   state.externalId = externalId
   return ++state.registrationVersion
@@ -207,7 +207,10 @@ function beginRegistrationChange(externalId?: string) {
 
 function rememberRegistration(registration: StoredNotificationRegistration) {
   const current = state.lastRegistration
-  if (current?.recipientKey !== registration.recipientKey || current.deviceKey !== registration.deviceKey || current.externalId !== registration.externalId)
+  // Selecting a different external ID already invalidated earlier work. Its
+  // first successful registration can replace a cached user's keys.
+  if (current && current.externalId === registration.externalId
+    && (current.recipientKey !== registration.recipientKey || current.deviceKey !== registration.deviceKey))
     state.recipientVersion++
   state.lastRegistration = registration
 }
@@ -1027,17 +1030,19 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
   return flushEventQueue(target, options)
 }
 
-// A native badge write can outlive the account that requested it.
-function registrationGuard() {
+// Sync and push work belongs to the registration it started with. A manual
+// write can itself complete registration for the selected external ID.
+function registrationGuard(registeredUser?: string) {
   const { config, recipientVersion } = state
   return () => state.config === config && state.recipientVersion === recipientVersion
+    && (registeredUser === undefined || state.lastRegistration?.externalId === registeredUser)
 }
 
 async function reportManualBadge() {
   const isCurrent = registrationGuard()
   if (state.token && state.externalId)
     await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
-  if (isCurrent())
+  if (isCurrent() && state.lastRegistration?.externalId === state.externalId)
     await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
 }
 
@@ -1064,16 +1069,20 @@ async function applyBadgeFromNotification(notification?: CapgoPushNotificationSc
     return
   if ((badgeRevision ?? 0) < state.badgeRevision)
     return
-  const isCurrent = registrationGuard()
+  const isCurrent = registrationGuard(state.lastRegistration?.externalId)
   await applyBadge(badge ?? 0, badgeRevision)
   if (!isCurrent())
     return
   const event = eventFromNotification(notification)
+  const registration = state.lastRegistration
+  if (registration && ((event.recipientKey && event.recipientKey !== registration.recipientKey)
+    || (event.deviceKey && event.deviceKey !== registration.deviceKey)))
+    return
   await trackEvent('badge_applied', {
     ...event,
     badge,
     badgeRevision,
-    eventProof: state.lastRegistration?.eventProof || event.eventProof,
+    eventProof: registration?.eventProof || event.eventProof,
   }).catch(() => undefined)
 }
 
@@ -1094,7 +1103,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   if (!hydrateStoredRegistration(target))
     return { pendingEvents: 0 }
 
-  const isCurrent = registrationGuard()
+  const isCurrent = registrationGuard(state.lastRegistration?.externalId)
   await hydrateNativeBadge(target)
   if (!isCurrent())
     return pending()
@@ -1128,7 +1137,7 @@ async function applySyncResponse(target: NotificationTarget, response: Record<st
   let appliedBadge = false
   let dropped: string | undefined
   if (Number.isFinite(badge) && Number.isFinite(badgeRevision) && (badgeRevision ?? 0) > state.badgeRevision) {
-    const isCurrent = registrationGuard()
+    const isCurrent = registrationGuard(state.lastRegistration?.externalId)
     await applyBadge(badge ?? 0, badgeRevision ?? 0)
     if (!isCurrent())
       return { pendingEvents: readQueuedEvents(storageId).length }
