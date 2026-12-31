@@ -101,9 +101,10 @@ describe('dispatchMcpEvent', () => {
     const inserts = queriesMatching('INSERT INTO public.webhook_deliveries')
     expect(inserts).toHaveLength(1)
     expect(inserts[0][1][0]).toBe('bundle.uploaded')
-    expect(inserts[0][1][2]).toBe('standard')
+    expect(inserts[0][1][2]).toBeNull()
     expect(parsePgTextArray(inserts[0][1][3])).toEqual([W1, W2, W3])
     expect(parsePgTextArray(inserts[0][1][4])).toEqual([ORG, ORG, ORG])
+    expect(parsePgTextArray(inserts[0][1][5])).toEqual(['standard', 'standard', 'standard'])
 
     const sends = queriesMatching('pgmq.send_batch')
     expect(sends).toHaveLength(1)

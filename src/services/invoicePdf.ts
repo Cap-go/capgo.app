@@ -32,6 +32,8 @@ export async function downloadInvoicePdf(invoice: InvoiceDocument, orgId: string
       if (!response.ok)
         throw new Error(`Failed to load invoice asset: ${name}`)
       const bytes = new Uint8Array(await response.arrayBuffer())
+      if (typeof bytes.toBase64 === 'function')
+        return [name, bytes.toBase64()]
       let binary = ''
       for (const byte of bytes)
         binary += String.fromCodePoint(byte)

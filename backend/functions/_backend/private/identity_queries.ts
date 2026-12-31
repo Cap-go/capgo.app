@@ -42,14 +42,29 @@ export function orgAppsInSet(orgId: string, appUuids: string[]) {
   return appsRef.extend(where`${appsRef.$owner_org} = ${orgId}`, where`${appsRef.$id} = ANY(${appUuids})`)
 }
 
+/** The apps with any of these uuids. */
+export function appsByUuids(appUuids: string[]) {
+  return appsRef.extend(where`${appsRef.$id} = ANY(${appUuids})`)
+}
+
 /** The channel with this numeric id inside the app and org. */
 export function channelByLegacyIdInApp(legacyChannelId: number, publicAppId: string, orgId: string) {
   return channelsRef.extend(where`${channelsRef.$id} = ${legacyChannelId}`, where`${channelsRef.$app_id} = ${publicAppId}`, where`${channelsRef.$owner_org} = ${orgId}`, limit(1))
 }
 
+/** The channels with any of these numeric ids. */
+export function channelsByLegacyIds(legacyChannelIds: number[]) {
+  return channelsRef.extend(where`${channelsRef.$id} = ANY(${legacyChannelIds})`)
+}
+
 /** The channel with this RBAC id inside the app and org. */
 export function channelByRbacIdInApp(channelRbacId: string, publicAppId: string, orgId: string) {
   return channelsRef.extend(where`${channelsRef.$rbac_id} = ${channelRbacId}`, where`${channelsRef.$app_id} = ${publicAppId}`, where`${channelsRef.$owner_org} = ${orgId}`, limit(1))
+}
+
+/** The channels with any of these RBAC ids. */
+export function channelsByRbacIds(channelRbacIds: string[]) {
+  return channelsRef.extend(where`${channelsRef.$rbac_id} = ANY(${channelRbacIds})`)
 }
 
 // Billing (org)

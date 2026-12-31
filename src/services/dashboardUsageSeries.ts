@@ -35,7 +35,7 @@ export function createUsageDayIndex(start: Date) {
   return (date: string | Date) => Math.floor((typeof date === 'string' ? Date.parse(date) : date.getTime()) / dayMs) - startDay
 }
 
-export function buildUsageByApp(rows: AppUsageByApp[], last30DaysStart: Date) {
+export function buildUsageByApp(rows: readonly Readonly<AppUsageByApp>[], last30DaysStart: Date) {
   const mau: Record<string, number[]> = {}
   const storageByteHours: Record<string, number[]> = {}
   const bandwidth: Record<string, number[]> = {}

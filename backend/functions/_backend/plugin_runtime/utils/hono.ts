@@ -53,6 +53,8 @@ export interface MiddlewareKeyVariables {
     rbacEnabled?: boolean
     resolvedOrgId?: string
     skipSupabaseStatsFallback?: boolean
+    /** Only the response matters: another worker records this same request (cloudflare_workers/plugin/near.ts). */
+    answerOnly?: boolean
     skipSupabaseNotificationWrites?: boolean
     queuePluginNotifications?: boolean
     skipChannelSelfPostgresFallback?: boolean

@@ -43,6 +43,7 @@ export const CONSOLE_RPCS = new Set([
   'get_app_access_rbac',
   'get_app_cicd_encryption_policy',
   'get_app_stats_refresh_state',
+  'get_build_time_daily_seconds',
   'get_bundle_channel_removals',
   'get_bundle_upload_daily_counts',
   'get_channels_previous_deploys',

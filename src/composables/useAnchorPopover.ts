@@ -89,14 +89,18 @@ export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
     }
     left = Math.max(margin, Math.min(left, viewportW - margin - panelWidth))
     top = Math.max(minTop, Math.min(top, maxBottom - (effectivePanelHeight || 0)))
+    const nextTop = `${Math.round(top)}px`
+    const nextLeft = `${Math.round(left)}px`
+    const nextMaxHeight = `${Math.round(effectiveMaxHeight)}px`
     if (panel)
-      panel.style.maxHeight = `${Math.round(effectiveMaxHeight)}px`
+      panel.style.maxHeight = nextMaxHeight
 
-    style.value = {
-      top: `${Math.round(top)}px`,
-      left: `${Math.round(left)}px`,
-      maxHeight: `${Math.round(effectiveMaxHeight)}px`,
-    }
+    // Background scrolling can leave the anchor fixed. Keep the style stable
+    // so Vue doesn't re-render the entire menu for the same placement.
+    const current = style.value
+    if (current.top === nextTop && current.left === nextLeft && current.maxHeight === nextMaxHeight)
+      return
+    style.value = { top: nextTop, left: nextLeft, maxHeight: nextMaxHeight }
   }
 
   function onViewportChange(event?: Event) {

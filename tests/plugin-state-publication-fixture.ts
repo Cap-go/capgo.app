@@ -43,12 +43,25 @@ export function publicationProviders() {
       objects.set(key, object)
       return object
     }),
-    list: vi.fn(async (options: R2ListOptions) => ({
-      objects: [...objects].filter(([key]) => key.startsWith(options.prefix ?? '')).map(([key, object]) => ({
-        key, etag: object.etag, customMetadata: options.include?.includes('customMetadata') ? object.customMetadata : undefined,
-      })),
-      truncated: false,
-    })),
+    list: vi.fn(async (options: R2ListOptions) => {
+      const prefix = options.prefix ?? ''
+      const limit = options.limit ?? 1000
+      const found = [...objects]
+        .filter(([key]) => key.startsWith(prefix))
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      const start = options.cursor ? found.findIndex(([key]) => key > options.cursor!) : 0
+      const page = start < 0 ? [] : found.slice(start, start + limit)
+      const truncated = start >= 0 && start + page.length < found.length
+      return {
+        objects: page.map(([key, object]) => ({
+          key,
+          etag: object.etag,
+          customMetadata: options.include?.includes('customMetadata') ? object.customMetadata : undefined,
+        })),
+        truncated,
+        cursor: truncated ? page.at(-1)?.[0] : undefined,
+      }
+    }),
   }
   function publishedValue(key: string): unknown {
     const object = objects.get(key)

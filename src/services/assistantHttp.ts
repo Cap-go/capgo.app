@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { readAssistantPreview } from '~/services/assistantPreview'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 
 export interface HttpResult {
@@ -12,6 +13,7 @@ interface AssistantRequestInit {
   body?: string
   timeoutMs?: number
   signal?: AbortSignal
+  onPreview?: (text: string) => void
 }
 
 async function withSignal<Value>(promise: Promise<Value>, signal?: AbortSignal): Promise<Value> {
@@ -94,5 +96,9 @@ export async function assistantRequest(
     body: init.body,
     signal: init.signal ?? (init.timeoutMs ? AbortSignal.timeout(init.timeoutMs) : undefined),
   })
+  if (init.onPreview && response.ok && response.body?.getReader && typeof TextDecoder !== 'undefined'
+    && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'text/event-stream') {
+    return { status: response.status, text: await readAssistantPreview(response.body, init.onPreview) }
+  }
   return { status: response.status, text: await response.text() }
 }

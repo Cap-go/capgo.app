@@ -282,12 +282,13 @@ const deploymentOptions = computed(() => {
   return options
 })
 
-const secondsSinceUpdate = computed(() => {
-  const updatedAt = props.forceDemo ? now.value.getTime() : lastUpdatedAt.value
-  if (!updatedAt)
-    return null
-  return Math.max(0, Math.floor((now.value.getTime() - updatedAt) / 1000))
-})
+// Keep the clock read inside a child so a tick only updates the text,
+// leaving PageHeader and its channel and deployment pickers alone.
+function UpdatedAgo() {
+  const updatedAt = lastUpdatedAt.value
+  const seconds = props.forceDemo || !updatedAt ? 0 : Math.max(0, Math.floor((now.value.getTime() - updatedAt) / 1000))
+  return t('release-live-updated-ago', { seconds })
+}
 
 const status = computed(() => {
   const rate = totals.value.success_rate
@@ -447,19 +448,19 @@ watch(() => props.appId, () => {
           {{ t('demo') }}
         </span>
         <span
-          v-if="dense && secondsSinceUpdate !== null"
+          v-if="dense && (forceDemo || lastUpdatedAt)"
           class="text-xs tabular-nums whitespace-nowrap text-slate-500 dark:text-slate-400"
           :title="t('release-live-help', { seconds: RELEASE_LIVE_POLL_INTERVAL_MS / 1000 })"
         >
-          {{ t('release-live-updated-ago', { seconds: secondsSinceUpdate }) }}
+          <UpdatedAgo />
         </span>
       </template>
       <p
-        v-if="!dense && secondsSinceUpdate !== null"
+        v-if="!dense && (forceDemo || lastUpdatedAt)"
         class="mt-1 text-xs tabular-nums text-slate-500 dark:text-slate-400"
         :title="t('release-live-help', { seconds: RELEASE_LIVE_POLL_INTERVAL_MS / 1000 })"
       >
-        {{ t('release-live-updated-ago', { seconds: secondsSinceUpdate }) }}
+        <UpdatedAgo />
       </p>
       <template #actions>
         <!-- Page-level controls (alerts, period) sit on the same row. -->

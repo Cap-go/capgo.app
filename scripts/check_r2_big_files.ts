@@ -1,18 +1,61 @@
 import { _Object, CopyObjectCommand, DeleteObjectCommand, ListObjectsV2Command, ListObjectsV2CommandOutput, S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
-import { writeFileSync, existsSync, readFileSync } from 'fs'
-import { S3Client as S3ClientLite } from '@bradenmacdonald/s3-lite-client/'
+import fs, { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, truncateSync, writeFileSync, writeSync } from 'fs'
+import { StringDecoder } from 'string_decoder'
+import { S3Client as S3ClientLite } from '@bradenmacdonald/s3-lite-client'
 import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { Context } from 'vm'
 
 const S3_BUCKET = 'capgo'
 const CHECKPOINT_FILE = './objects_checkpoint.json'
 const OUTPUT_FILE = './objects.json'
+const INVENTORY_TEMP_FILE = './objects.ndjson.tmp'
 const BATCH_SIZE = 1000 // Write to disk every N objects
+const STREAM_READ_CHUNK_BYTES = 1024 * 1024
+const STREAM_WRITE_FLUSH_BYTES = 1024 * 1024
 
-interface Checkpoint {
+export interface Checkpoint {
     continuationToken: string | null
     objectCount: number
+    ndjsonBytes?: number
     lastUpdate: string
+}
+
+export interface FetchObjectsOptions {
+    bucket?: string
+    prefix?: string
+    checkpointFile?: string
+    outputFile?: string
+    ndjsonFile?: string
+    batchSize?: number
+}
+
+export interface FetchObjectsResult {
+    objectCount: number
+    outputFile: string
+    pagesFetched: number
+}
+
+export interface SupabaseOrgVersion {
+    id?: string | number | null
+    app_id?: string | null
+    name?: string | null
+    r2_path?: string | null
+    owner_org?: string | null
+}
+
+export interface BundleSizeResult {
+    version: SupabaseOrgVersion
+    size: number
+    found: boolean
+}
+
+export interface SupabaseBundleCsvRow {
+    app_id: string
+    version_name: string
+    version_id: string | number
+    size_bytes: number
+    size_gb: string
+    link: string
 }
 
 
@@ -116,35 +159,21 @@ async function main() {
 async function fetch_objects() {
     const s3 = await initS3()
 
-    // Check if we have a previous checkpoint
-    let checkpoint: Checkpoint | null = null
-    let existingObjects: _Object[] = []
-
-    if (existsSync(CHECKPOINT_FILE)) {
-        console.log('🔄 Found checkpoint file, resuming from last position...')
-        checkpoint = JSON.parse(readFileSync(CHECKPOINT_FILE, 'utf-8'))
-
-        // Load existing objects if output file exists
-        if (existsSync(OUTPUT_FILE)) {
-            existingObjects = JSON.parse(readFileSync(OUTPUT_FILE, 'utf-8'))
-            console.log(`📋 Loaded ${existingObjects.length} existing objects`)
-        }
+    try {
+        const result = await fetchObjectsInventory(s3, {
+            bucket: S3_BUCKET,
+            prefix: 'orgs/',
+            checkpointFile: CHECKPOINT_FILE,
+            outputFile: OUTPUT_FILE,
+            ndjsonFile: INVENTORY_TEMP_FILE,
+            batchSize: BATCH_SIZE,
+        })
+        console.log(`\n🎉 Done! Total objects: ${result.objectCount}`)
+    } catch (err) {
+        console.error('❌ Error listing objects:', err)
+        console.error('💡 Progress has been saved. You can re-run the script to resume.')
+        process.exit(1)
     }
-
-    const objects = await listAllObjectsInFolder(s3, 'orgs/', checkpoint, existingObjects)
-
-    // Final save
-    writeFileSync(OUTPUT_FILE, JSON.stringify(objects, null, 2))
-
-    // Clean up checkpoint file on successful completion
-    if (existsSync(CHECKPOINT_FILE)) {
-        const fs = await import('fs/promises')
-        await fs.unlink(CHECKPOINT_FILE)
-        console.log('✅ Completed! Checkpoint file removed.')
-    }
-
-    console.log(`\n🎉 Done! Total objects: ${objects.length}`)
-    // const bigFiles = objects.filter(obj => (obj.Size ?? 0) > 100 * 1024 * 1024) // 100MB
 }
 
 async function json_big_files() {
@@ -324,7 +353,7 @@ async function object_size(objectPath: string) {
 
         try {
 
-            const response = await s3.send(new HeadObjectCommand({
+            await s3.send(new HeadObjectCommand({
                 Bucket: S3_BUCKET,
                 Key: objectPath
             }))
@@ -407,67 +436,269 @@ async function object_size(objectPath: string) {
     }
 }
 
-async function listAllObjectsInFolder(
-    s3: S3Client,
-    path: string,
-    checkpoint: Checkpoint | null = null,
-    existingObjects: _Object[] = []
-) {
-    const folderPrefix = path
-    let continuationToken: string | null = checkpoint?.continuationToken || null
-    let objects = [...existingObjects]
+function writeFileAtomicSync(targetPath: string, content: string | Uint8Array) {
+    const tmpPath = `${targetPath}.tmp`
+    writeFileSync(tmpPath, content)
+    renameSync(tmpPath, targetPath)
+}
+
+function writeAllSync(fd: number, buffer: Buffer, position?: number) {
+    let written = 0
+    while (written < buffer.byteLength) {
+        const writePosition = position === undefined ? null : position + written
+        written += writeSync(fd, buffer, written, buffer.byteLength - written, writePosition)
+    }
+}
+
+function serializeObjectsNdjson(objects: _Object[]): Buffer {
+    if (objects.length === 0) {
+        return Buffer.alloc(0)
+    }
+    let chunk = ''
+    for (const obj of objects) {
+        chunk += `${JSON.stringify(obj) ?? 'null'}\n`
+    }
+    return Buffer.from(chunk, 'utf8')
+}
+
+export function assembleJsonArrayFromNdjson(ndjsonPath: string, outputPath: string) {
+    const tmpOutputPath = `${outputPath}.tmp`
+    const inFd = openSync(ndjsonPath, 'r')
+    const outFd = openSync(tmpOutputPath, 'w')
+    const readBuf = Buffer.allocUnsafe(STREAM_READ_CHUNK_BYTES)
+    const decoder = new StringDecoder('utf8')
+    let remainder = ''
+    let writeBuffer = ''
+    let itemCount = 0
+    let succeeded = false
+
+    const flushWriteBuffer = () => {
+        if (writeBuffer.length === 0) {
+            return
+        }
+        writeAllSync(outFd, Buffer.from(writeBuffer, 'utf8'))
+        writeBuffer = ''
+    }
+
+    const writeLine = (line: string) => {
+        if (!line) {
+            return
+        }
+        const parsed = JSON.parse(line)
+        const pretty = JSON.stringify(parsed, null, 2)
+        const indented = `  ${pretty.replaceAll('\n', '\n  ')}`
+        writeBuffer += itemCount === 0 ? `[\n${indented}` : `,\n${indented}`
+        itemCount++
+        if (writeBuffer.length >= STREAM_WRITE_FLUSH_BYTES) {
+            flushWriteBuffer()
+        }
+    }
+
+    try {
+        while (true) {
+            const bytesRead = readSync(inFd, readBuf, 0, readBuf.byteLength, null)
+            if (bytesRead === 0) {
+                break
+            }
+            const decoded = remainder + decoder.write(readBuf.subarray(0, bytesRead))
+            const lines = decoded.split('\n')
+            remainder = lines.pop() ?? ''
+            for (const line of lines) {
+                writeLine(line)
+            }
+        }
+
+        const tail = remainder + decoder.end()
+        if (tail.length > 0) {
+            writeLine(tail)
+        }
+
+        writeBuffer += itemCount === 0 ? '[]' : '\n]'
+        flushWriteBuffer()
+        succeeded = true
+    } finally {
+        closeSync(inFd)
+        closeSync(outFd)
+        if (!succeeded && existsSync(tmpOutputPath)) {
+            fs.unlinkSync(tmpOutputPath)
+        }
+    }
+
+    renameSync(tmpOutputPath, outputPath)
+}
+
+export async function fetchObjectsInventory(
+    s3: Pick<S3Client, 'send'>,
+    options: FetchObjectsOptions = {}
+): Promise<FetchObjectsResult> {
+    const bucket = options.bucket ?? S3_BUCKET
+    const prefix = options.prefix ?? 'orgs/'
+    const checkpointFile = options.checkpointFile ?? CHECKPOINT_FILE
+    const outputFile = options.outputFile ?? OUTPUT_FILE
+    const ndjsonFile = options.ndjsonFile ?? INVENTORY_TEMP_FILE
+    const batchSize = options.batchSize ?? BATCH_SIZE
+
+    let continuationToken: string | null = null
+    let objectCount = 0
+    let ndjsonBytes = 0
+
+    if (existsSync(checkpointFile)) {
+        console.log('🔄 Found checkpoint file, resuming from last position...')
+        const checkpoint = JSON.parse(readFileSync(checkpointFile, 'utf-8')) as Checkpoint
+        continuationToken = checkpoint.continuationToken || null
+
+        if (typeof checkpoint.ndjsonBytes === 'number') {
+            if (!Number.isInteger(checkpoint.ndjsonBytes) || checkpoint.ndjsonBytes < 0) {
+                throw new Error(`Invalid checkpoint ndjsonBytes: ${String(checkpoint.ndjsonBytes)}`)
+            }
+            if (typeof checkpoint.objectCount !== 'number' || !Number.isInteger(checkpoint.objectCount) || checkpoint.objectCount < 0) {
+                throw new Error(`Invalid checkpoint objectCount: ${String(checkpoint.objectCount)}`)
+            }
+            if (!existsSync(ndjsonFile)) {
+                throw new Error(`Checkpoint references missing inventory temp file: ${ndjsonFile}`)
+            }
+            const actualSize = statSync(ndjsonFile).size
+            if (actualSize < checkpoint.ndjsonBytes) {
+                throw new Error(`Inventory temp file (${actualSize} bytes) is shorter than checkpoint offset (${checkpoint.ndjsonBytes} bytes)`)
+            }
+            if (actualSize > checkpoint.ndjsonBytes) {
+                truncateSync(ndjsonFile, checkpoint.ndjsonBytes)
+                console.log(`✂️  Truncated ${actualSize - checkpoint.ndjsonBytes} uncommitted bytes from ${ndjsonFile}`)
+            }
+            objectCount = checkpoint.objectCount
+            ndjsonBytes = checkpoint.ndjsonBytes
+            console.log(`📋 Resuming with ${objectCount} committed objects (${ndjsonBytes} bytes)`)
+        } else if (checkpoint.ndjsonBytes !== undefined) {
+            throw new Error(`Invalid checkpoint ndjsonBytes: ${String(checkpoint.ndjsonBytes)}`)
+        } else {
+            // Migrate legacy JSON checkpoint state into streaming NDJSON temp file
+            if (typeof checkpoint.objectCount !== 'number' || !Number.isInteger(checkpoint.objectCount) || checkpoint.objectCount < 0) {
+                throw new Error(`Invalid legacy checkpoint objectCount: ${String(checkpoint.objectCount)}`)
+            }
+
+            if (checkpoint.objectCount > 0) {
+                if (!existsSync(outputFile)) {
+                    throw new Error(`Legacy checkpoint expects ${checkpoint.objectCount} objects, but output file is missing: ${outputFile}`)
+                }
+
+                let parsedOutput: unknown
+                try {
+                    parsedOutput = JSON.parse(readFileSync(outputFile, 'utf-8'))
+                } catch (err) {
+                    const message = err instanceof Error ? err.message : String(err)
+                    throw new Error(`Legacy checkpoint output file is not valid JSON (${outputFile}): ${message}`)
+                }
+
+                if (!Array.isArray(parsedOutput)) {
+                    throw new Error(`Legacy checkpoint output file does not contain a JSON array: ${outputFile}`)
+                }
+
+                if (parsedOutput.length < checkpoint.objectCount) {
+                    throw new Error(`Legacy checkpoint expects ${checkpoint.objectCount} objects, but output file only contains ${parsedOutput.length}: ${outputFile}`)
+                }
+
+                const committedObjects = (parsedOutput as _Object[]).slice(0, checkpoint.objectCount)
+                const migratedBuffer = serializeObjectsNdjson(committedObjects)
+                writeFileAtomicSync(ndjsonFile, migratedBuffer)
+                objectCount = committedObjects.length
+                ndjsonBytes = migratedBuffer.byteLength
+
+                if (parsedOutput.length > checkpoint.objectCount) {
+                    console.log(`✂️  Truncated ${parsedOutput.length - checkpoint.objectCount} uncommitted legacy objects beyond checkpoint count ${checkpoint.objectCount}`)
+                }
+                console.log(`📋 Migrated ${objectCount} committed objects from legacy checkpoint`)
+            } else {
+                writeFileAtomicSync(ndjsonFile, '')
+                objectCount = 0
+                ndjsonBytes = 0
+                console.log('📋 Migrated empty legacy checkpoint (0 objects)')
+            }
+
+            // Atomically persist converted checkpoint before fetching the next R2 page
+            const migratedCheckpoint: Checkpoint = {
+                continuationToken,
+                objectCount,
+                ndjsonBytes,
+                lastUpdate: new Date().toISOString(),
+            }
+            writeFileAtomicSync(checkpointFile, JSON.stringify(migratedCheckpoint, null, 2))
+        }
+    } else {
+        // Fresh run: discard any stale temp inventory from an earlier aborted start
+        writeFileSync(ndjsonFile, '')
+    }
+
     let batchCount = 0
+    let pendingCheckpointObjects = 0
     const startTime = Date.now()
+    let ndjsonFd: number | null = openSync(ndjsonFile, 'r+')
 
     try {
         while (true) {
             const data = await s3.send(new ListObjectsV2Command({
-                Bucket: S3_BUCKET,
-                Prefix: folderPrefix,
+                Bucket: bucket,
+                Prefix: prefix,
                 ContinuationToken: continuationToken || undefined,
                 MaxKeys: 1000 // Request max items per batch
             })) as ListObjectsV2CommandOutput
 
             const newObjects = data.Contents ?? []
-            objects = objects.concat(newObjects)
+            if (newObjects.length > 0) {
+                const chunk = serializeObjectsNdjson(newObjects)
+                writeAllSync(ndjsonFd, chunk, ndjsonBytes)
+                ndjsonBytes += chunk.byteLength
+                objectCount += newObjects.length
+                pendingCheckpointObjects += newObjects.length
+            }
             batchCount++
 
             // Progress update
-            const elapsed = (Date.now() - startTime) / 1000
-            const rate = objects.length / elapsed
-            console.log(`📊 Progress: ${objects.length} objects | Batch #${batchCount} | ${newObjects.length} new | Rate: ${rate.toFixed(0)} obj/s`)
-
-            // Save checkpoint and data every BATCH_SIZE objects
-            if (objects.length % BATCH_SIZE === 0 || !data.IsTruncated) {
-                // Save current progress
-                writeFileSync(OUTPUT_FILE, JSON.stringify(objects, null, 2))
-
-                // Save checkpoint (only if not finished)
-                if (data.IsTruncated) {
-                    const checkpoint: Checkpoint = {
-                        continuationToken: data.NextContinuationToken ?? null,
-                        objectCount: objects.length,
-                        lastUpdate: new Date().toISOString()
-                    }
-                    writeFileSync(CHECKPOINT_FILE, JSON.stringify(checkpoint, null, 2))
-                    console.log(`💾 Checkpoint saved at ${objects.length} objects`)
-                }
-            }
+            const elapsed = Math.max((Date.now() - startTime) / 1000, 0.001)
+            const rate = objectCount / elapsed
+            console.log(`📊 Progress: ${objectCount} objects | Batch #${batchCount} | ${newObjects.length} new | Rate: ${rate.toFixed(0)} obj/s`)
 
             continuationToken = data.NextContinuationToken ?? null
+
+            // Atomically save checkpoint with the committed NDJSON byte offset
+            if (data.IsTruncated && (pendingCheckpointObjects >= batchSize || continuationToken !== null)) {
+                const nextCheckpoint: Checkpoint = {
+                    continuationToken,
+                    objectCount,
+                    ndjsonBytes,
+                    lastUpdate: new Date().toISOString()
+                }
+                writeFileAtomicSync(checkpointFile, JSON.stringify(nextCheckpoint, null, 2))
+                pendingCheckpointObjects = 0
+                console.log(`💾 Checkpoint saved at ${objectCount} objects`)
+            }
 
             if (!data.IsTruncated) {
                 break
             }
         }
-    }
-    catch (err) {
-        console.error('❌ Error listing objects:', err)
-        console.error('💡 Progress has been saved. You can re-run the script to resume.')
-        process.exit(1)
+    } finally {
+        if (ndjsonFd !== null) {
+            closeSync(ndjsonFd)
+            ndjsonFd = null
+        }
     }
 
-    return objects
+    assembleJsonArrayFromNdjson(ndjsonFile, outputFile)
+
+    if (existsSync(checkpointFile)) {
+        fs.unlinkSync(checkpointFile)
+        console.log('✅ Completed! Checkpoint file removed.')
+    }
+
+    if (existsSync(ndjsonFile)) {
+        fs.unlinkSync(ndjsonFile)
+    }
+
+    return {
+        objectCount,
+        outputFile,
+        pagesFetched: batchCount,
+    }
 }
 
 function getEnv(s: string) {
@@ -475,7 +706,6 @@ function getEnv(s: string) {
 }
 
 export function initS3() {
-    const c = null
     const access_key_id = getEnv('S3_ACCESS_KEY_ID')
     const access_key_secret = getEnv('S3_SECRET_ACCESS_KEY')
     const storageEndpoint = getEnv('S3_ENDPOINT')
@@ -840,6 +1070,93 @@ async function get_big_orgs() {
     console.log(`✅ Full report saved to: ${outputFile}`)
 }
 
+export function buildSupabaseOrgBundleCsv(
+    orgVersions: SupabaseOrgVersion[],
+    sizeResults: BundleSizeResult[]
+): {
+    csvData: SupabaseBundleCsvRow[]
+    csvContent: string
+    foundSizes: number
+    missingSizes: number
+} {
+    // Index size results by version ID using first-match semantics (matching Array.prototype.find)
+    const sizeResultByVersionId = new Map<unknown, BundleSizeResult>()
+    for (const result of sizeResults) {
+        const versionId = result.version.id
+        if (!sizeResultByVersionId.has(versionId)) {
+            sizeResultByVersionId.set(versionId, result)
+        }
+    }
+
+    const csvData: SupabaseBundleCsvRow[] = []
+    let foundSizes = 0
+    let missingSizes = 0
+
+    // Process all versions (including those without r2_path)
+    orgVersions.forEach((version) => {
+        let sizeBytes = 0
+        let found = false
+
+        if (version.r2_path) {
+            const sizeResult = sizeResultByVersionId.get(version.id)
+            if (sizeResult) {
+                sizeBytes = sizeResult.size
+                found = sizeResult.found
+                if (found) {
+                    foundSizes++
+                } else {
+                    missingSizes++
+                }
+            }
+        } else {
+            missingSizes++
+        }
+
+        const sizeGB = (sizeBytes / (1024 * 1024 * 1024)).toFixed(6)
+        const webLink = `https://console.capgo.app/app/${version.app_id}/bundle/${version.id}`
+
+        csvData.push({
+            app_id: version.app_id ?? '',
+            version_name: version.name ?? '',
+            version_id: version.id ?? '',
+            size_bytes: sizeBytes,
+            size_gb: sizeGB,
+            link: webLink
+        })
+    })
+
+    // Sort by size (descending)
+    csvData.sort((a, b) => b.size_bytes - a.size_bytes)
+
+    // Create CSV content
+    const csvHeaders = [
+        'app_id',
+        'version_name',
+        'version_id',
+        'size_bytes',
+        'size_gb',
+        'link'
+    ]
+
+    const csvRows = csvData.filter(row => row.size_bytes > 0).map(row => [
+        `"${row.app_id}"`,
+        `"${row.version_name}"`,
+        row.version_id,
+        row.size_bytes,
+        row.size_gb,
+        `"${row.link}"`
+    ].join(','))
+
+    const csvContent = [csvHeaders.join(','), ...csvRows].join('\n')
+
+    return {
+        csvData,
+        csvContent,
+        foundSizes,
+        missingSizes,
+    }
+}
+
 async function export_supabase_csv(orgId: string) {
     console.log(`🔄 Exporting bundle information for organization: ${orgId}`)
 
@@ -931,68 +1248,9 @@ async function export_supabase_csv(orgId: string) {
 
     // Process versions and create CSV data
     console.log('📊 Processing versions and generating CSV data...')
-    const csvData: any[] = []
-    let foundSizes = 0
-    let missingSizes = 0
-
-    // Process all versions (including those without r2_path)
-    orgVersions.forEach((version: any) => {
-        let sizeBytes = 0
-        let found = false
-
-        if (version.r2_path) {
-            const sizeResult = sizeResults.find(result => result.version.id === version.id)
-            if (sizeResult) {
-                sizeBytes = sizeResult.size
-                found = sizeResult.found
-                if (found) {
-                    foundSizes++
-                } else {
-                    missingSizes++
-                }
-            }
-        } else {
-            missingSizes++
-        }
-
-        const sizeGB = (sizeBytes / (1024 * 1024 * 1024)).toFixed(6)
-        const webLink = `https://console.capgo.app/app/${version.app_id}/bundle/${version.id}`
-
-        csvData.push({
-            app_id: version.app_id ?? '',
-            version_name: version.name ?? '',
-            version_id: version.id ?? '',
-            size_bytes: sizeBytes,
-            size_gb: sizeGB,
-            link: webLink
-        })
-    })
+    const { csvData, csvContent, foundSizes, missingSizes } = buildSupabaseOrgBundleCsv(orgVersions, sizeResults)
 
     console.log(`✅ Found sizes for ${foundSizes} versions, ${missingSizes} missing/no R2 path`)
-
-    // Sort by size (descending)
-    csvData.sort((a, b) => b.size_bytes - a.size_bytes)
-
-    // Create CSV content
-    const csvHeaders = [
-        'app_id',
-        'version_name',
-        'version_id',
-        'size_bytes',
-        'size_gb',
-        'link'
-    ]
-
-    const csvRows = csvData.filter(row => row.size_bytes > 0).map(row => [
-        `"${row.app_id}"`,
-        `"${row.version_name}"`,
-        row.version_id,
-        row.size_bytes,
-        row.size_gb,
-        `"${row.link}"`
-    ].join(','))
-
-    const csvContent = [csvHeaders.join(','), ...csvRows].join('\n')
 
     // Generate output filename
     const sanitizedOrgId = orgId.replace(/[^\w-]/g, '_')
@@ -1643,4 +1901,6 @@ async function delete_cleanup_candidates() {
     console.log(`   📁 Source bucket: ${S3_BUCKET}`)
 }
 
-main()
+if (import.meta.main) {
+    main()
+}

@@ -1739,6 +1739,39 @@ export declare namespace listAppBuildCredentials {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "ciphertext"; decode(value: string): string }, { readonly name: "key_version"; decode(value: string): string }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }] } }
 }
 
+export const listAppBuildCredentialsSummary = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[114,116]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["platform","text"],["summary","json"],["created_at","timestamptz"],["updated_at","timestamptz"]],
+  readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "platform": v[0], "summary": v[1], "created_at": v[2], "updated_at": v[3] }),
+  key: ["platform"],
+  outer: {},
+  source: "backend/functions/_backend/public/queries/builds/list_app_build_credentials_summary.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listAppBuildCredentialsSummary.Params, listAppBuildCredentialsSummary.Row, "many", "postgres", listAppBuildCredentialsSummary.QueryError> & QueryColumns<listAppBuildCredentialsSummary.Row> & {
+  readonly source: string;
+  readonly "~standard": listAppBuildCredentialsSummary.StandardQuery;
+};
+export declare namespace listAppBuildCredentialsSummary {
+  type Params = { appId: string };
+  type Row = {
+    platform: "ios" | "android";
+    /** Non-secret facts only: credential key names, iOS distribution, team id, upload method. Never secret values. */
+    summary: Json;
+    created_at: string;
+    updated_at: string;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
+}
+
 export const listAppSimulatorSessions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT s.id, s.platform, s.status, s.url, s.started_at, s.finished_at,\n       l.build_time_unit, l.billable_seconds\nFROM public.simulator_sessions s\nLEFT JOIN public.build_logs l ON l.build_id = s.id::varchar AND l.org_id = s.owner_org\nWHERE s.owner_org = :orgId AND s.app_id = :appId\nORDER BY s.created_at DESC\nLIMIT 50\n",
   params: ["orgId","appId"],
@@ -2056,15 +2089,16 @@ export declare namespace listOrgWebhooksPublic {
 }
 
 export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT queue_name\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
+  sql: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
   params: [],
   cardinality: "many",
-  text: "SELECT queue_name\nFROM pgmq.list_queues()\nORDER BY queue_name",
+  text: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name",
   order: [],
   marks: [],
   inputs: {},
-  columns: [["queue_name","text"]],
-  row: (v) => ({ "queue_name": v[0] }),
+  columns: [["queue_name","text"],["queue_table_exists","bool"],["archive_table_exists","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "queue_name": v[0], "queue_table_exists": v[1], "archive_table_exists": v[2] }),
   outer: {"order":true},
   source: "backend/functions/_backend/public/queries/queue_health/list_pgmq_queues.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -2074,9 +2108,9 @@ export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace listPgmqQueues {
   type Params = Record<string, never>;
-  type Row = { queue_name: string | null };
+  type Row = { queue_name: string | null; queue_table_exists: boolean; archive_table_exists: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "queue_name"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "queue_name"; decode(value: string): string }, { readonly name: "queue_table_exists"; decode(value: string): boolean }, { readonly name: "archive_table_exists"; decode(value: string): boolean }] } }
 }
 
 export const listStatsAppsAccess = /*#__PURE__*/ reylo.definePostgresQuery({

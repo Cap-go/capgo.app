@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Offline packers: `bundle zip --for-upload [--delta-pack]` and `build zip`.
-// They must produce the same artifacts as `bundle upload` / `build request`
+// They must produce upload-ready artifacts for bundles and builds
 // without an API key and without any network call.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
+import { spyOn } from 'bun:test'
+import { log } from '@clack/prompts'
 import AdmZip from 'adm-zip'
+import * as versions from '../src/utils/latest-version.ts'
 
 process.env.CAPGO_DISABLE_TELEMETRY = 'true'
 process.env.CAPGO_TOKEN = ''
@@ -30,6 +33,8 @@ const { zipBuildInternal } = await import('../src/build/zip-command.ts')
 const { zipDirectory } = await import('../src/build/request.ts')
 const { applyCommandAnalyticsOptOut } = await import('../src/analytics/opt-out.ts')
 
+const quiet = { info() {}, warn() {}, error() {}, success() {}, intro() {}, outro() {}, spinner: () => ({ start() {}, message() {}, stop() {}, error() {} }) }
+
 async function t(name, fn) {
   try {
     await fn()
@@ -44,6 +49,15 @@ async function t(name, fn) {
 function writeFile(filePath, content) {
   mkdirSync(dirname(filePath), { recursive: true })
   writeFileSync(filePath, content)
+}
+
+function writeVideoFixture() {
+  const video = randomBytes(4 * 1024 * 1024)
+  video.write('ftypisom', 4)
+  // Small enough savings for STORE offline, large enough to fit a tighter limit with DEFLATE.
+  video.fill(0, 32, 3 * 1024)
+  writeFile('dist/intro.mp4', video)
+  return video
 }
 
 function sha256(buffer) {
@@ -94,6 +108,42 @@ await t('offline commands disable telemetry', () => {
   assert.equal(applyCommandAnalyticsOptOut('bundle upload', {}, {}), false)
 })
 
+await t('local zip cancels pending npm checks on success and failure and reports a ready notice once', async () => {
+  const { root } = makeWebProject()
+  const signals = []
+  const latest = spyOn(versions, 'getLatestVersion').mockImplementation((_name, signal) => {
+    // The request only settles when the command cancels it.
+    signals.push(signal)
+    return new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
+  })
+  const warning = spyOn(log, 'warn').mockImplementation(() => {})
+  try {
+    await inDir(root, async () => {
+      await zipBundleInternal('', { path: 'dist' })
+      assert.equal(signals[0].aborted, true)
+      await assert.rejects(zipBundleInternal('', { path: 'missing' }), /does not exist/)
+      assert.equal(signals[1].aborted, true)
+      assert.equal(warning.mock.calls.length, 0)
+
+      latest.mockResolvedValue('999.0.0')
+      await zipBundleInternal('', { path: 'dist' })
+      assert.equal(warning.mock.calls.length, 1)
+      assert.match(warning.mock.calls[0][0], /Update available for @capgo\/cli/)
+
+      await zipBundleInternal('', { path: 'dist' }, true)
+      await zipBundleInternal('', { path: 'dist', json: true })
+      await zipBundleInternal('', { path: 'dist', forUpload: true })
+      await zipBundleInternal('', { path: 'dist', deltaPack: 'delta.zip' })
+      assert.equal(latest.mock.calls.length, 3)
+    })
+  }
+  finally {
+    warning.mockRestore()
+    latest.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 await t('legacy bundle zip never encrypts and keeps bundle/filename/checksum', async () => {
   const { root } = makeWebProject({ withKey: true })
   try {
@@ -135,7 +185,6 @@ await t('bundle zip --for-upload matches the bundle upload artifact (v2 encrypti
       assert.equal(decryptChecksumV3(result.checksum, keys.publicKey), await getChecksum(plain, 'sha256'))
 
       // Same helper the online upload calls, same inputs: same algorithm and key id.
-      const quiet = { info() {}, warn() {}, error() {}, success() {}, intro() {}, outro() {}, spinner: () => ({ start() {}, message() {}, stop() {}, error() {} }) }
       const reference = await runWithUploadReporter(quiet, () => prepareBundleArtifact('dist', { apikey: '', key: true }, keys.publicKey))
       assert.equal(reference.checksumAlgorithm, result.checksum_algorithm)
       assert.equal(reference.keyId, result.key_id)
@@ -147,14 +196,51 @@ await t('bundle zip --for-upload matches the bundle upload artifact (v2 encrypti
   }
 })
 
-await t('bundle zip --for-upload --no-key produces a clear zip', async () => {
+await t('a server limit below the padded STORE size restores DEFLATE before signing', async () => {
+  const { root, keys } = makeWebProject({ withKey: true })
+  try {
+    await inDir(root, async () => {
+      const video = writeVideoFixture()
+      const prepare = hooks => runWithUploadReporter(quiet, () => prepareBundleArtifact('dist', { key: true }, keys.publicKey, hooks))
+      const stored = await prepare()
+      const original = decryptSource(stored.zipped, stored.ivSessionKey, keys.publicKey)
+      assert.equal(new AdmZip(original).getEntry('intro.mp4').header.method, 0)
+      const maxUploadLength = stored.zipped.length - 1
+      assert.ok(original.length <= maxUploadLength)
+      const packed = await prepare({ maxUploadLength })
+      assert.ok(packed.zipped.length <= maxUploadLength)
+      const plain = decryptSource(packed.zipped, packed.ivSessionKey, keys.publicKey)
+      assert.equal(decryptChecksumV3(packed.checksum, keys.publicKey), sha256(plain))
+      const entry = new AdmZip(plain).getEntry('intro.mp4')
+      assert.equal(entry.header.method, 8)
+      assert.ok(entry.getData().equals(video))
+    })
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await t('bundle zip --for-upload --no-key checksums its own ZIP even when an upload limit changes compression', async () => {
   const { root } = makeWebProject({ withKey: true })
   try {
     await inDir(root, async () => {
+      const video = writeVideoFixture()
       const result = await zipBundleInternal('', { path: 'dist', name: 'clear.zip', forUpload: true, key: false }, true)
       assert.equal(result.encryption_method, 'none')
       assert.equal(result.session_key, undefined)
-      assert.equal(result.checksum, await getChecksum(readFileSync('clear.zip'), 'sha256'))
+      const offline = readFileSync('clear.zip')
+      assert.equal(result.checksum, await getChecksum(offline, 'sha256'))
+      assert.equal(new AdmZip(offline).getEntry('intro.mp4').header.method, 0)
+
+      const maxUploadLength = offline.length - 1
+      const online = await runWithUploadReporter(quiet, () => prepareBundleArtifact('dist', { key: false }, undefined, { maxUploadLength }))
+      assert.ok(online.zipped.length <= maxUploadLength)
+      assert.equal(online.checksum, await getChecksum(online.zipped, 'sha256'))
+      assert.notEqual(online.checksum, result.checksum)
+      const entry = new AdmZip(online.zipped).getEntry('intro.mp4')
+      assert.equal(entry.header.method, 8)
+      assert.ok(entry.getData().equals(video))
     })
   }
   finally {

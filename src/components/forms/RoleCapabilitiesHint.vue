@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onClickOutside } from '@vueuse/core'
-import { computed, ref } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconInformation from '~/icons/info.svg?component'
 import { getRoleCapabilityKeys, splitCapabilityList } from '~/services/roleCapabilities'
@@ -46,8 +46,9 @@ const cannotItems = computed(() => {
 
 const hasContent = computed(() => !!summary.value || canItems.value.length > 0 || cannotItems.value.length > 0)
 
-onClickOutside(rootRef, () => {
-  open.value = false
+watch(() => open.value && hasContent.value, (visible, _, onCleanup) => {
+  if (visible)
+    onCleanup(onClickOutside(rootRef, close))
 })
 
 function toggle() {

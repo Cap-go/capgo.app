@@ -17,7 +17,7 @@ import {
 } from '../utils/cron_email_stats.ts'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { prepareEmailToOrgMembers, sendEmailToOrgMembers } from '../utils/org_email_notifications.ts'
+import { prepareEmailToOrgMembers, sendEmailBatchToOrgMembers, sendEmailToOrgMembers } from '../utils/org_email_notifications.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { findBestPlan } from '../utils/plans.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
@@ -281,16 +281,28 @@ interface OrgReport {
   metadata: Record<string, unknown>
 }
 
+// Bound total Bento batch delivery well below the 45s QueueMessage DO limit
+// (15s queue timeout + 30s settle cap) so slow multi-chunk batches settle cleanly
+// instead of triggering a queue timeout that would replay accepted chunks.
+export const CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS = 25_000
+
 // Resolve every org's recipients before the first send, so a lookup failure
 // retries the message without having emailed part of its apps.
 async function sendOrgReports(c: Context, eventName: string, preferenceKey: 'weekly_stats' | 'monthly_stats', reports: OrgReport[]) {
-  const deliveries = new Map<string, Awaited<ReturnType<typeof prepareEmailToOrgMembers>>>()
-  for (const { orgId } of reports) {
-    if (!deliveries.has(orgId))
-      deliveries.set(orgId, await prepareEmailToOrgMembers(c, eventName, preferenceKey, orgId, undefined, { requireCompleteRecipients: true }))
-  }
-  for (const { orgId, metadata } of reports)
-    deliveries.get(orgId)?.send(metadata)
+  if (reports.length === 0)
+    return
+  await sendEmailBatchToOrgMembers(
+    c,
+    eventName,
+    preferenceKey,
+    reports.map(({ orgId, metadata }) => ({ orgId, eventData: metadata })),
+    undefined,
+    {
+      requireCompleteRecipients: true,
+      retryOnExplicitRejection: true,
+      totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+    },
+  )
 }
 
 async function handleWeeklyInstallStatsBatch(c: Context, appIds: string[], anchor: Date) {

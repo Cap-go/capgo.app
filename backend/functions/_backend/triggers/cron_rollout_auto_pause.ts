@@ -8,6 +8,7 @@ import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { evaluateAutoPausePolicy } from '../utils/rollout.ts'
 import { readStatsVersion } from '../utils/stats.ts'
+import { readRolloutVersionTotalsSB } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { version } from '../utils/version.ts'
 import {
@@ -18,6 +19,7 @@ import {
 
 interface RolloutAutoPauseChannel {
   app_id: string
+  can_batch_stats: boolean
   auto_pause_action: string
   auto_pause_confidence: number | string
   auto_pause_cooldown_minutes: number
@@ -37,10 +39,8 @@ interface RolloutAutoPauseChannel {
 }
 
 export const app = createHono('', version)
-// Runs every 5 minutes through the queue consumer, which aborts the request
-// after 15 s. Each run checks the channels checked longest ago first, stops
-// starting new work after the time budget, and leaves the rest for the next
-// run (they are then the oldest-checked ones).
+// Every 5 minutes, check the oldest channels first. The scheduling budget
+// stops new chunks from starting. It does not abort an in-flight check.
 const AUTO_PAUSE_MAX_CHANNELS_PER_RUN = 500
 // One pair of Analytics Engine queries covers up to this many channels of one app.
 const AUTO_PAUSE_CHANNELS_PER_QUERY = 20
@@ -127,34 +127,49 @@ function evaluatePolicy(channel: RolloutAutoPauseChannel, totals: RolloutChannel
   })
 }
 
+type AutoPauseWindow = RolloutChannelWindow & { channel: Pick<RolloutAutoPauseChannel, 'id' | 'name'> }
+
 /** Install and fail totals of each channel's rollout version inside its window. */
-async function readChannelTotals(c: Context, windows: RolloutChannelWindow[], now: Date): Promise<RolloutChannelTotals[] | null> {
+async function readChannelTotals(c: Context, windows: AutoPauseWindow[], now: Date, canBatchStats: boolean): Promise<RolloutChannelTotals[] | null> {
   if (c.env.VERSION_USAGE) {
     return readRolloutVersionTotalsCF(c, windows, now.toISOString(), {
       signal: AbortSignal.timeout(AUTO_PAUSE_QUERY_TIMEOUT_MS),
     })
   }
-  // Postgres fallback (self-hosted, local): one read per channel, as before.
-  // A failed read must not count as zero installs and fails: give up on the chunk.
-  const totals: RolloutChannelTotals[] = []
-  for (const window of windows) {
-    let stats: Awaited<ReturnType<typeof readStatsVersion>>
-    try {
-      stats = await readStatsVersion(c, window.appId, window.start, now.toISOString(), window.channel, { throwOnError: true })
+  const [first] = windows
+  if (!first)
+    return []
+  try {
+    // The loader and stats use the same admin DB settings. Keep separate
+    // reads if a statement or implicit transaction deadline would be shared.
+    if (canBatchStats && windows.length > 1) {
+      return await readRolloutVersionTotalsSB(c, {
+        appId: first.appId,
+        channelIds: windows.map(w => w.channel.id),
+        channelNames: windows.map(w => w.channel.name),
+        periodStarts: windows.map(w => w.start),
+        periodEnd: now.toISOString(),
+        versionNames: windows.map(w => w.versionName),
+      })
     }
-    catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Rollout auto-pause Postgres stats read failed', appId: window.appId, error })
-      return null
+    const totals: RolloutChannelTotals[] = []
+    for (const window of windows) {
+      const stats = await readStatsVersion(c, window.appId, window.start, now.toISOString(), window.channel, { throwOnError: true })
+      totals.push(stats
+        .filter(row => row.version_name === window.versionName)
+        .reduce((acc, row) => {
+          acc.installs += Number(row.install ?? 0)
+          acc.failures += Number(row.fail ?? 0)
+          return acc
+        }, { installs: 0, failures: 0 }))
     }
-    totals.push(stats
-      .filter(row => row.version_name === window.versionName)
-      .reduce((acc, row) => {
-        acc.installs += Number(row.install ?? 0)
-        acc.failures += Number(row.fail ?? 0)
-        return acc
-      }, { installs: 0, failures: 0 }))
+    return totals
   }
-  return totals
+  catch (error) {
+    // Defer the whole chunk. A failed read is not a zero count.
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Rollout auto-pause Postgres stats read failed', appId: first.appId, error })
+    return null
+  }
 }
 
 /**
@@ -257,7 +272,7 @@ async function evaluateChannelChunk(c: Context, pg: PgClient, channels: RolloutA
     versionName,
     start: getWindowStart(channel.auto_pause_window_minutes, now),
   }))
-  const totals = await readChannelTotals(c, windows, now)
+  const totals = await readChannelTotals(c, windows, now, channels[0]!.can_batch_stats)
   if (!totals) {
     // The stats read failed or timed out: do not evaluate these channels and
     // keep auto_pause_last_checked_at (no check happened). Record the attempt

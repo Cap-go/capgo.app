@@ -221,7 +221,7 @@ function clearWatchers() {
   }
 }
 
-// Bumped on every reset: discovery work started before it must not touch the new flow.
+// Invalidate pending discovery requests on reset or unmount.
 let flowGen = 0
 // Last build opened on the live page: a later discovery returning it again is not a new build.
 let lastShownBuildId: string | undefined
@@ -409,6 +409,7 @@ watchEffect(async () => {
 })
 
 onUnmounted(() => {
+  flowGen += 1
   clearWatchers()
 })
 </script>

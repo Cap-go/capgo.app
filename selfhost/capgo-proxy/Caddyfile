@@ -118,9 +118,13 @@
 		}
 
 		# Hashed build output: cached for a year, and a missing file is a 404, never index.html.
+		# Precompressed .zst/.gz sidecars are built in the Dockerfile so Caddy serves static bytes
+		# directly without re-compressing on every request.
 		handle /assets/* {
 			header Cache-Control "public, max-age=31536000, immutable"
-			file_server
+			file_server {
+				precompressed zstd gzip
+			}
 		}
 
 		handle /version.json {

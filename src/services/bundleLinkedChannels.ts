@@ -1,5 +1,6 @@
 import type { Database } from '~/types/database.types'
 import { useConsole } from '~/services/console'
+import { readAllConsoleRows } from '~/services/consoleRows'
 
 export interface LinkedChannel {
   id: number
@@ -36,18 +37,78 @@ function mergeLinkedChannels(stableChannels: LinkedChannel[] = [], rolloutChanne
   return [...byId.values()]
 }
 
+const linkedChannelColumns = 'id, name, version, rollout_version, version_info:app_versions!channels_version_fkey(name), rollout_version_info:app_versions!channels_rollout_version_fkey(name)'
+
+type SelectedBundle = Pick<Database['public']['Tables']['app_versions']['Row'], 'app_id' | 'id'>
+
+function validVersionInfo(info: LinkedChannel['version_info']) {
+  return info === null || typeof info?.name === 'string'
+}
+
+export async function fetchLinkedChannelsForVersions(appId: string, bundles: readonly SelectedBundle[]): Promise<LinkedChannel[][]> {
+  if (!bundles.length)
+    return []
+  if (!appId.trim() || bundles.some(bundle => bundle.app_id !== appId || !Number.isSafeInteger(bundle.id)))
+    throw new Error('Invalid bundle selection')
+
+  const ids = bundles.map(bundle => bundle.id)
+  const selected = new Set(ids)
+  const list = [...selected].join(',')
+  const capgo = useConsole()
+  // The console caps each page. Verify the total and unique rows before allowing any unlink.
+  let total: number | undefined
+  const { data, error } = await readAllConsoleRows<LinkedChannel>(async (from, to) => {
+    if (from === total)
+      return { data: [], error: null }
+    const result = await capgo.from('channels')
+      .select(linkedChannelColumns, { count: 'exact' })
+      .eq('app_id', appId)
+      .or(`version.in.(${list}),rollout_version.in.(${list})`)
+      .order('id')
+      .range(from, to)
+    if (result.error)
+      throw result.error
+    const { count, data } = result
+    if (result.status !== 200 || count === null || !Number.isSafeInteger(count) || count < from)
+      throw new Error('Invalid linked channel count')
+    total ??= count
+    if (count !== total || !Array.isArray(data) || data.length !== Math.min(to + 1, count) - from)
+      throw new Error('Incomplete linked channels')
+    return result
+  })
+  if (error || !data || new Set(data.map(channel => channel.id)).size !== total)
+    throw new Error('Incomplete linked channels')
+  for (const channel of data) {
+    const { id, name, version, rollout_version: rollout } = channel
+    if (!Number.isSafeInteger(id) || typeof name !== 'string'
+      || !validVersionInfo(channel.version_info) || !validVersionInfo(channel.rollout_version_info)
+      || (version !== null && !Number.isSafeInteger(version)) || (rollout !== null && !Number.isSafeInteger(rollout))) {
+      throw new Error('Invalid linked channel')
+    }
+    const matchesStable = version != null && selected.has(version)
+    const matchesRollout = rollout != null && selected.has(rollout)
+    if (!matchesStable && !matchesRollout)
+      throw new Error('Unexpected linked channel')
+  }
+
+  // A channel can appear under two selected bundles, or once with both links under one.
+  return ids.map(id => mergeLinkedChannels(
+    data.filter(channel => channel.version === id),
+    data.filter(channel => channel.rollout_version === id),
+  ))
+}
+
 export async function fetchLinkedChannelsForVersion(appId: string, versionId: number) {
   const capgo = useConsole()
-  const select = 'id, name, version, rollout_version, version_info:app_versions!channels_version_fkey(name), rollout_version_info:app_versions!channels_rollout_version_fkey(name)'
   const [stableResult, rolloutResult] = await Promise.all([
     capgo
       .from('channels')
-      .select(select)
+      .select(linkedChannelColumns)
       .eq('app_id', appId)
       .eq('version', versionId),
     capgo
       .from('channels')
-      .select(select)
+      .select(linkedChannelColumns)
       .eq('app_id', appId)
       .eq('rollout_version', versionId),
   ])
