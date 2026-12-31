@@ -1,7 +1,7 @@
 BEGIN;
 
 
-SELECT plan(18);
+SELECT plan(24);
 
 CREATE OR REPLACE FUNCTION my_tests() RETURNS SETOF TEXT AS $$
 DECLARE
@@ -273,6 +273,88 @@ RETURN NEXT IS (
     (SELECT count(*)::int FROM app_versions WHERE app_id = test_app_id AND name LIKE '0.0.cap-%' AND deleted),
     305,
     'Later retention runs soft-delete the remaining bundles'
+);
+
+-- Tests 19-24: which bundles one run takes. These are the oldest rows here,
+-- so nothing else competes for the 300 slots.
+UPDATE apps SET retention = 2592000 WHERE app_id IN (test_app_id_2year, test_app_id_minimal);
+
+-- 110 bundles of one app with the same created_at, inserted with the highest
+-- id first. The 10 lowest ids are served by a channel (5 as the main version,
+-- 5 as the rollout), so the run takes the next 100 ids.
+INSERT INTO app_versions (id, app_id, name, storage_provider, created_at)
+SELECT 900000000 + i, test_app_id, '0.0.tie-' || i, 'r2', '1990-01-01 00:00:00'::timestamp
+FROM generate_series(115, 1, -1) AS i;
+
+INSERT INTO channels (name, app_id, version, rollout_version, created_by, owner_org)
+SELECT 'tie-' || i, test_app_id, 900000000 + i, 900000005 + i,
+        '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid,
+        (SELECT owner_org FROM apps WHERE app_id = test_app_id)
+FROM generate_series(1, 5) AS i;
+
+PERFORM update_app_versions_retention();
+
+RETURN NEXT IS (
+    (SELECT count(*)::int FROM app_versions WHERE app_id = test_app_id AND name LIKE '0.0.tie-%' AND id <= 900000010 AND deleted),
+    0,
+    'Bundles served by a channel as version or rollout version are kept'
+);
+
+RETURN NEXT IS (
+    (SELECT array_agg(id - 900000000 ORDER BY id) FROM app_versions WHERE app_id = test_app_id AND name LIKE '0.0.tie-%' AND deleted),
+    (SELECT array_agg(i::bigint ORDER BY i) FROM generate_series(11, 110) AS i),
+    'Served bundles do not use up the 100 per app, and equal dates go by lowest id'
+);
+
+-- Four apps with 100 expired bundles each: one run takes the 300 oldest across
+-- apps. The dates interleave, one day per bundle.
+INSERT INTO apps (app_id, name, retention, icon_url, owner_org)
+VALUES (test_app_id || '.fourth', 'Test Retention Fourth App', 2592000, 'https://example.com/icon.png',
+        (SELECT owner_org FROM apps WHERE app_id = test_app_id));
+
+INSERT INTO app_versions (app_id, name, storage_provider, created_at)
+SELECT (ARRAY[test_app_id, test_app_id_2year, test_app_id_minimal, test_app_id || '.fourth'])[1 + i % 4],
+        '0.0.mix-' || i, 'r2', '1980-01-01 00:00:00'::timestamp + make_interval(days => i)
+FROM generate_series(1, 400) AS i;
+
+PERFORM update_app_versions_retention();
+
+RETURN NEXT IS (
+    (SELECT array_agg(substring(name FROM 9)::int ORDER BY id) FROM app_versions WHERE name LIKE '0.0.mix-%' AND deleted),
+    (SELECT array_agg(i ORDER BY i) FROM generate_series(1, 300) AS i),
+    'One run takes the 300 oldest expired bundles across all apps'
+);
+
+-- The upper bound itself is excluded, and a bundle expires only once it is
+-- older than the retention, not at the exact age.
+UPDATE apps SET retention = 63113904 WHERE app_id = test_app_id_2year;
+INSERT INTO app_versions (app_id, name, storage_provider, created_at)
+VALUES
+    (test_app_id_2year, '0.0.at-limit', 'r2', '1970-01-01 00:00:00'::timestamp),
+    (test_app_id_minimal, '0.0.exact-age', 'r2', test_overrides.now() - make_interval(secs => 2592000)),
+    (test_app_id_minimal, 'unknown', 'r2', '1970-01-01 00:00:00'::timestamp),
+    (test_app_id_minimal, '0.0.past-age', 'r2', test_overrides.now() - make_interval(secs => 2592001));
+
+FOR i IN 1..5 LOOP
+    PERFORM update_app_versions_retention();
+END LOOP;
+
+RETURN NEXT IS (
+    (SELECT deleted FROM app_versions WHERE name = '0.0.at-limit' AND app_id = test_app_id_2year),
+    false,
+    'A retention equal to the hard limit is ignored'
+);
+
+RETURN NEXT IS (
+    (SELECT array_agg(name::text ORDER BY name::text) FROM app_versions WHERE app_id = test_app_id_minimal AND NOT deleted AND name IN ('0.0.exact-age', '0.0.past-age')),
+    ARRAY['0.0.exact-age'],
+    'A bundle exactly as old as the retention is kept, one second older is not'
+);
+
+RETURN NEXT IS (
+    (SELECT deleted FROM app_versions WHERE name = 'unknown' AND app_id = test_app_id_minimal),
+    false,
+    'unknown versions are never soft-deleted by retention'
 );
 
 END;

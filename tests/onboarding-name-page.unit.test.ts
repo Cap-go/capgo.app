@@ -46,9 +46,12 @@ vi.mock('~/components/OnboardingProfile.vue', async () => {
     setup: (props, { expose, emit }) => {
       mocks.receivedFastMode = props.fastMode
       mocks.profileEmit = emit as typeof mocks.profileEmit
-      expose({ isFastProfileMode: ref(mocks.fastProfileMode), isValid: ref(mocks.valid), resetDraft: mocks.reset, save: async () => {
+      // Like the real component: one write that also applies the page's completion marks.
+      expose({ isFastProfileMode: ref(mocks.fastProfileMode), isValid: ref(mocks.valid), resetDraft: mocks.reset, save: async (complete: (onboarding: unknown) => unknown) => {
         const saved = await mocks.save()
-        if (!saved)
+        if (saved)
+          main.user = { ...main.user, onboarding: complete(main.user.onboarding) }
+        else
           emit('saveFailed')
         return saved
       } })
@@ -308,19 +311,47 @@ describe('required About you', () => {
     expect(mocks.capture).toHaveBeenCalledWith('onboarding_profile_saved', expect.objectContaining({ step: 'name', onboarding_version: 6 }))
     expect(mocks.capture).toHaveBeenCalledWith('onboarding_step_completed', expect.objectContaining({ next_step: 'organization' }))
   })
-  it.each(['error', 'throw'])('requires persisted confirmation when its write fails with %s', async (failure) => {
+  it('requires persisted confirmation, reports a failure once and lets the user retry', async () => {
     mocks.valid = true
+    mocks.save.mockResolvedValueOnce(false)
     const container = await mount()
-    if (failure === 'throw')
-      mocks.persist.mockRejectedValueOnce(new Error('network unavailable'))
-    else
-      mocks.persist.mockResolvedValueOnce({ status: 'error', error: new Error('write rejected') })
     await submit(container)
-    await vi.waitFor(() => expect(mocks.toastError).toHaveBeenCalled())
+    await vi.waitFor(() => expect(mocks.capture).toHaveBeenCalledWith('onboarding_profile_save_failed', expect.objectContaining({ step: 'name' })))
     expect(mocks.replace).not.toHaveBeenCalled()
     expect(main.user.onboarding.profile_completed_at).toBeUndefined()
-    expect(mocks.capture).toHaveBeenCalledWith('onboarding_profile_save_failed', expect.objectContaining({ step: 'name' }))
+    expect(mocks.capture.mock.calls.filter(call => call[0] === 'onboarding_profile_save_failed')).toHaveLength(1)
     expect(mocks.capture.mock.calls.some(call => call[0] === 'onboarding_step_completed' && call[1]?.step === 'name')).toBe(false)
+    await submit(container)
+    await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalledOnce())
+    expect(main.user.onboarding.profile_completed_at).toEqual(expect.any(String))
+  })
+  it('completes the profile in the profile write, without a second one', async () => {
+    mocks.valid = true
+    main.user.onboarding = { ...main.user.onboarding, development_environment: 'cursor', kept: true }
+    const container = await mount()
+    await vi.waitFor(() => expect(mocks.persist).toHaveBeenCalledOnce())
+    mocks.persist.mockClear()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-name-development-environment-ai_assistant"]')!.click()
+    await submit(container)
+    await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalledOnce())
+    expect(mocks.persist).not.toHaveBeenCalled()
+    expect(main.user.onboarding).toMatchObject({ kept: true, profile_development_environment: 'ai_assistant', development_environment: 'ai_assistant' })
+  })
+  it('does not pull the user back when they leave while the profile is saving', async () => {
+    mocks.valid = true
+    let finishSave!: (saved: boolean) => void
+    mocks.save.mockReturnValueOnce(new Promise((resolve) => {
+      finishSave = resolve
+    }))
+    const container = await mount()
+    await submit(container)
+    app!.unmount()
+    app = undefined
+    finishSave(true)
+    await vi.waitFor(() => expect(mocks.capture).toHaveBeenCalledWith('onboarding_step_completed', expect.objectContaining({ step: 'name' })))
+    await nextTick()
+    expect(mocks.replace).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
   })
   it('debounces field events for 500 ms and sends lengths without raw names', async () => {
     vi.useFakeTimers()

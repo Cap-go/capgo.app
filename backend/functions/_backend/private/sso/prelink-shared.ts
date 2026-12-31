@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { ssoProvidersRef } from '../../utils/shared_queries/identity.generated.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
+import { mapWithConcurrency } from '../../utils/concurrency.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import {
@@ -17,6 +18,8 @@ export interface PrelinkUsersRequest {
 }
 
 type PrelinkCandidate = listOrgPrelinkCandidates.Row
+
+const PRELINK_CONCURRENCY = 10
 
 export const PUBLIC_EMAIL_DOMAINS = new Set([
   'gmail.com',
@@ -158,17 +161,13 @@ export async function runPrelinkUsers(
     quickError(400, 'domain_mismatch', 'Requested domain does not match provider domain')
   }
 
-  let errorCount = 0
-  let linked = 0
-
   const candidates = await getOrgPrelinkCandidates(c, org_id, normalizedDomain)
 
-  for (const candidate of candidates) {
+  const outcomes = await mapWithConcurrency(candidates, PRELINK_CONCURRENCY, async (candidate): Promise<'linked' | 'error'> => {
     try {
       if (!candidate.email_identity_id) {
         cloudlogErr({ requestId, message: 'Failed to unlink password identity', userId: candidate.user_id, error: 'Missing email identity id' })
-        errorCount++
-        continue
+        return 'error'
       }
       const { error: deleteError } = await deleteEmailIdentity(
         c,
@@ -178,11 +177,9 @@ export async function runPrelinkUsers(
 
       if (deleteError) {
         cloudlogErr({ requestId, message: 'Failed to unlink password identity', userId: candidate.user_id, error: deleteError })
-        errorCount++
-        continue
+        return 'error'
       }
 
-      linked++
       cloudlog({
         requestId,
         message: 'Unlinked password identity for SSO migration',
@@ -191,12 +188,22 @@ export async function runPrelinkUsers(
         domain,
         providerId: provider_id,
       })
+      return 'linked'
     }
     catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
       cloudlogErr({ requestId, message: 'Error processing user during prelink', userId: candidate.user_id, error: errMsg })
-      errorCount++
+      return 'error'
     }
+  })
+
+  let errorCount = 0
+  let linked = 0
+  for (const outcome of outcomes) {
+    if (outcome === 'linked')
+      linked++
+    else
+      errorCount++
   }
 
   cloudlog({

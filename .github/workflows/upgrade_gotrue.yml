@@ -1,0 +1,106 @@
+name: Upgrade GoTrue
+
+on:
+  schedule:
+    - cron: '17 * * * *' # Hourly discovery and auto-merge safety net
+  workflow_run:
+    workflows:
+      - Run tests
+      - Self-host end-to-end
+      - Self-host images
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check for updates and verify Docker Hub image without opening a PR
+        type: boolean
+        default: false
+      target_version:
+        description: Optional explicit upstream GoTrue tag (e.g. v2.200.1)
+        type: string
+        default: ''
+
+permissions: {}
+
+# Single workflow file so branch updates and auto-merges share one concurrency group.
+concurrency:
+  group: gotrue-upgrade
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    name: Check and open GoTrue upgrade PR
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Check and open GoTrue upgrade PR
+        id: upgrade
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "$TARGET_VERSION" ]; then
+            args+=(--target-version "$TARGET_VERSION")
+          fi
+          bun scripts/upgrade-gotrue.ts "${args[@]}"
+      - name: Auto-merge existing GoTrue PR if all checks passed
+        if: steps.upgrade.outputs.action != 'pr_opened' && steps.upgrade.outputs.action != 'pr_updated' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bun scripts/automerge-gotrue-pr.ts --repo "$GITHUB_REPOSITORY"
+
+  automerge:
+    name: Auto-merge GoTrue upgrade
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.head_branch == 'chore/upgrade-gotrue' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Verify CI and merge GoTrue upgrade PR
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bun scripts/automerge-gotrue-pr.ts --repo "$GITHUB_REPOSITORY" --wait-seconds 1200

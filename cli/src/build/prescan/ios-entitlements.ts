@@ -17,16 +17,29 @@ function preferredSetting(configs: { name: string, settings: Record<string, stri
     ?? configs.find(config => config.settings[key] !== undefined)?.settings[key]
 }
 
-function configuredEntitlementsPath(projectDir: string, appId?: string): string | null | undefined {
-  const pbxPath = findXcodeProject(projectDir)
-  if (!pbxPath)
-    return undefined
+function configuredEntitlementsPath(
+  projectDir: string,
+  appId?: string,
+  preloadedPbx?: { path: string | null, content: string | null },
+): string | null | undefined {
+  let pbxPath: string | null
   let pbx: string
-  try {
-    pbx = readFileSync(pbxPath, 'utf8')
+  if (preloadedPbx) {
+    if (!preloadedPbx.path || preloadedPbx.content === null)
+      return undefined
+    pbxPath = preloadedPbx.path
+    pbx = preloadedPbx.content
   }
-  catch {
-    return undefined
+  else {
+    pbxPath = findXcodeProject(projectDir)
+    if (!pbxPath)
+      return undefined
+    try {
+      pbx = readFileSync(pbxPath, 'utf8')
+    }
+    catch {
+      return undefined
+    }
   }
 
   const appTargets = readTargetConfigs(pbx).filter(({ target }) => target.productType === APPLICATION_PRODUCT_TYPE)
@@ -48,8 +61,12 @@ function configuredEntitlementsPath(projectDir: string, appId?: string): string 
  * Read the app target's CODE_SIGN_ENTITLEMENTS file, falling back to the
  * Capacitor-convention path only when that build setting is absent.
  */
-export function readAppEntitlements(projectDir: string, appId?: string): { raw: string } | null {
-  const configured = configuredEntitlementsPath(projectDir, appId)
+export function readAppEntitlements(
+  projectDir: string,
+  appId?: string,
+  preloadedPbx?: { path: string | null, content: string | null },
+): { raw: string } | null {
+  const configured = configuredEntitlementsPath(projectDir, appId, preloadedPbx)
   if (configured === null)
     return null
   const path = configured ?? join(projectDir, 'ios', 'App', 'App', 'App.entitlements')

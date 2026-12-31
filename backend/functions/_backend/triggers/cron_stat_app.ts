@@ -4,8 +4,9 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { middlewareAPISecret, parseBody, simpleError, useCors } from '../utils/hono.ts'
+import { getDoRequestScope } from '../utils/do_request_scope.ts'
 import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
-import { cloudlog } from '../utils/logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { where } from '../utils/reylo_clauses.ts'
@@ -23,6 +24,7 @@ import {
   replaceAppStorageHourly,
   upsertDailyMauBatch,
   upsertDailyVersionBatch,
+  wakeOrgStatsRefresh,
 } from './queries.generated.ts'
 
 interface DataToGet {
@@ -976,9 +978,9 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
   }
   const resolvedVersionUsage = Array.from(aggregationMap.values())
 
-  cloudlog({ requestId: c.get('requestId'), message: 'mau', mauLength: mau.length, mauCount: mau.reduce((acc, curr) => acc + curr.mau, 0), mau: JSON.stringify(mau) })
-  cloudlog({ requestId: c.get('requestId'), message: 'bandwidth', bandwidthLength: bandwidth.length, bandwidthCount: bandwidth.reduce((acc, curr) => acc + curr.bandwidth, 0), bandwidth: JSON.stringify(bandwidth) })
-  cloudlog({ requestId: c.get('requestId'), message: 'versionUsage', versionUsageLength: resolvedVersionUsage.length, versionUsageCount: resolvedVersionUsage.reduce((acc, curr) => acc + curr.get + curr.fail + curr.install + curr.uninstall, 0), versionUsage: JSON.stringify(resolvedVersionUsage) })
+  cloudlog({ requestId: c.get('requestId'), message: 'mau', mauLength: mau.length, mauCount: mau.reduce((acc, curr) => acc + curr.mau, 0) })
+  cloudlog({ requestId: c.get('requestId'), message: 'bandwidth', bandwidthLength: bandwidth.length, bandwidthCount: bandwidth.reduce((acc, curr) => acc + curr.bandwidth, 0) })
+  cloudlog({ requestId: c.get('requestId'), message: 'versionUsage', versionUsageLength: resolvedVersionUsage.length, versionUsageCount: resolvedVersionUsage.reduce((acc, curr) => acc + curr.get + curr.fail + curr.install + curr.uninstall, 0) })
 
   // save to daily_mau, daily_bandwidth and daily_version
   // Note: daily_version upsert uses type cast because auto-generated types are stale
@@ -1012,6 +1014,17 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
 
   cloudlog({ requestId: c.get('requestId'), message: 'stats saved', mauLength: mau.length, bandwidthLength: bandwidth.length, storageHourlyLength: storageHourly.rows.length, versionUsageLength: versionUsage.length })
   await syncAppStatsRefresh(c, pg, appId)
+  try {
+    await withPgTransaction(pg, tx => wakeOrgStatsRefresh.run(tx, { appId }))
+  }
+  catch (error) {
+    // The app is saved, and the minute tick still queues the org job.
+    cloudlogErr({ requestId: c.get('requestId'), message: 'cron_stat_app org wake failed', error: serializeError(error) })
+  }
+
+  // The queue buffers the body twice, then discards it on success. Direct callers use the rows.
+  if (c.req.header('x-capgo-queue-name') === 'cron_stat_app' && getDoRequestScope(c))
+    return c.json({ status: 'Stats saved' })
 
   return c.json({ status: 'Stats saved', mau, bandwidth, storageHourly, versionUsage })
 }

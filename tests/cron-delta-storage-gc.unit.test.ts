@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { cloudlog } from '../backend/functions/_backend/utils/logging.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 interface ExecutedQuery {
@@ -53,12 +54,16 @@ vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
     restoreFromTrashIfMissing: mocks.restoreFromTrashIfMissing,
   },
 }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
+  cloudlog: vi.fn(),
+}))
 vi.mock('../backend/functions/_backend/utils/hono.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../backend/functions/_backend/utils/hono.ts')>(),
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-const { app, DELTA_GC_BUDGET_MS, DELTA_GC_DELETE_BATCH, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, deltaPrefix, selectAgedKeys } = await import('../backend/functions/_backend/triggers/cron_delta_storage_gc.ts')
+const { app, DELTA_GC_BUDGET_MS, DELTA_GC_DELETE_BATCH, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, DELTA_GC_LIST_PAGE_SIZE, DELTA_GC_LOOKUP_KEYS, deltaPrefix, parsePageCursor, partialPageCursor, selectAgedKeys } = await import('../backend/functions/_backend/triggers/cron_delta_storage_gc.ts')
 
 const DAY = 24 * 60 * 60 * 1000
 const prefix = deltaPrefix('org-1', 'com.example.gc')
@@ -339,7 +344,7 @@ describe('delta storage GC worker', () => {
     const finish = mocks.execute.mock.calls
       .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish('))
-    expect(finish?.params).toEqual(['com.example.gc', 'token', null, false])
+    expect(finish?.params).toEqual(['com.example.gc', partialPageCursor(`${prefix}b.js`, 'token'), null, false])
   })
 
   it('lists a page again when an allowed delete fails', async () => {
@@ -362,7 +367,7 @@ describe('delta storage GC worker', () => {
     const finish = mocks.execute.mock.calls
       .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish('))
-    expect(finish?.params).toEqual(['com.example.gc', 'token', null, false])
+    expect(finish?.params).toEqual(['com.example.gc', partialPageCursor(`${prefix}a.js`, 'token'), null, false])
   })
 
   it('keeps an orphan prefix task when a delete of its page fails', async () => {
@@ -569,7 +574,7 @@ describe('delta storage GC worker', () => {
     expect(rendered.filter(query => query.sql.includes('delta_gc_confirm_deleted')).map(query => [parsePgTextArray(query.params[0])])).toEqual([[[`${prefix}a.js`, `${prefix}c.js`]]])
     // b.js may still be deleted late: the lease runs to its end, the page is listed again.
     expect(rendered.some(query => query.sql.includes('delta_gc_end_delete'))).toBe(false)
-    expect(rendered.find(query => query.sql.includes('delta_gc_finish('))?.params).toEqual(['com.example.gc', 'token', null, false])
+    expect(rendered.find(query => query.sql.includes('delta_gc_finish('))?.params).toEqual(['com.example.gc', partialPageCursor(`${prefix}b.js`, 'token'), null, false])
   })
 
   it('stops starting storage work for the whole run after a copy times out', async () => {
@@ -648,5 +653,296 @@ describe('delta storage GC worker', () => {
     const finish = mocks.execute.mock.calls.map(([query]) => sqlText(query)).find(text => text.includes('delta_gc_finish'))
     expect(finish).toContain('list failed')
     expect(finish).not.toContain('stale')
+  })
+})
+
+/**
+ * One app whose bucket, trash and GC state are kept in memory across runs, with
+ * the rules of the SQL functions the worker relies on. Listing tokens are
+ * opaque here too: anything the bucket did not hand out is refused.
+ */
+function fakeApp(keys: string[], referenced: Iterable<string> = []) {
+  const old = new Date(Date.now() - 2 * DAY)
+  const state = {
+    bucket: [...keys],
+    trash: new Set<string>(),
+    referenced: new Set(referenced),
+    cursor: null as string | null,
+    uploading: false,
+    passDone: false,
+    lastError: null as string | null,
+    lookups: [] as string[][],
+    copies: [] as string[],
+    copyOutcome: (_key: string): boolean | Promise<boolean> => true,
+    beforeBegin: () => {},
+    async run() {
+      state.passDone = false
+      state.lastError = null
+      claimed = false
+      state.lookups = []
+      state.copies = []
+      const response = await app.request('/', { method: 'POST' })
+      expect(response.status).toBe(200)
+    },
+  }
+  let claimed = false
+  const tokens = new Map<string, string>()
+  mocks.listObjectPage.mockImplementation(async (_c: unknown, _prefix: string, token: string | null, size: number) => {
+    if (token != null && !tokens.has(token))
+      throw new Error('invalid continuation token')
+    // The position survives the deletion of the key it was taken at.
+    const after = token == null ? -1 : keys.indexOf(tokens.get(token)!)
+    const rest = state.bucket.filter(key => keys.indexOf(key) > after)
+    const page = rest.slice(0, size)
+    let nextToken: string | null = null
+    if (rest.length > size) {
+      nextToken = `opaque+/=${keys.indexOf(page.at(-1)!)}`
+      tokens.set(nextToken, page.at(-1)!)
+    }
+    return { objects: page.map(key => ({ key, lastModified: old })), nextToken }
+  })
+  mocks.copyObjectToTrash.mockImplementation(async (_c: unknown, key: string) => {
+    state.copies.push(key)
+    const ok = await state.copyOutcome(key)
+    if (ok)
+      state.trash.add(key)
+    return ok
+  })
+  mocks.deleteObjectKeysBounded.mockImplementation(async (_c: unknown, deleted: string[]) => {
+    for (const key of deleted) {
+      expect(state.trash.has(key), 'deleted without a trash copy').toBe(true)
+      expect(state.referenced.has(key), 'deleted a referenced file').toBe(false)
+    }
+    state.bucket = state.bucket.filter(key => !deleted.includes(key))
+    return { failed: [] }
+  })
+  mocks.execute.mockImplementation(async ({ sql, params }: ExecutedQuery) => {
+    const paths = () => pathArray(params.find(param => typeof param === 'string' && param.startsWith('{') || Array.isArray(param)))
+    if (sql.includes('delta_gc_claim_orphan_prefixes'))
+      return { rows: [] }
+    if (sql.includes('delta_gc_claim')) {
+      const rows = claimed ? [] : [{ app_id: 'com.example.gc', list_org: 'org-1', list_cursor: state.cursor }]
+      claimed = true
+      return { rows }
+    }
+    if (sql.includes('delta_gc_unreferenced_paths')) {
+      state.lookups.push(paths())
+      // SQL returns them in no particular order.
+      return { rows: [{ paths: paths().filter(path => !state.referenced.has(path)).reverse() }] }
+    }
+    if (sql.includes('delta_gc_begin_delete')) {
+      state.beforeBegin()
+      return { rows: [{ paths: state.uploading ? [] : paths().filter(path => !state.referenced.has(path)) }] }
+    }
+    if (sql.includes('delta_gc_finish(')) {
+      if (sql.includes('NULL')) {
+        state.lastError = String(params[1])
+        state.cursor = null
+      }
+      else {
+        state.cursor = params[1] as string | null
+        state.passDone = params[3] === true && params[1] == null
+      }
+    }
+    return { rows: [] }
+  })
+  return state
+}
+
+// Full array syntax: quotes, backslashes, commas and braces in keys.
+function pathArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  return [...String(value).slice(1, -1).matchAll(/"((?:[^"\\]|\\.)*)"|([^,]+)/g)].map(([, quoted, bare]) => bare ?? quoted.replace(/\\(.)/g, '$1'))
+}
+
+describe('delta storage GC page cursor', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.unsettled = []
+  })
+
+  const key = (index: number) => `${prefix}${String(index).padStart(5, '0')}_f.js`
+  const keyList = (count: number) => Array.from({ length: count }, (_, index) => key(index))
+
+  /** Lets `copies` copies through, then every later one hangs until the timeout. */
+  async function runCutAfter(state: ReturnType<typeof fakeApp>, copies: number) {
+    vi.useFakeTimers({ now: Date.now() })
+    try {
+      let started = 0
+      state.copyOutcome = () => ++started <= copies ? true : new Promise<boolean>(() => {})
+      const pending = state.run()
+      await vi.advanceTimersByTimeAsync(DELTA_GC_STORAGE_TIMEOUT_MS + 10)
+      await pending
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it.concurrent('reads the tokens stored before as they are, and its own cursor back', () => {
+    for (const token of [null, '', 'abc+/=', '1x5s-_', '{', '{}', '[minio]', key(1)])
+      expect(parsePageCursor(token)).toEqual({ token, from: null })
+    for (const token of [null, 'abc+/="\\'])
+      expect(parsePageCursor(partialPageCursor(`${prefix}a"\\ é😀.js`, token))).toEqual({ from: `${prefix}a"\\ é😀.js`, token })
+    expect(() => parsePageCursor('{"from":"cut sho')).toThrow()
+  })
+
+  it('looks up few keys, and none before the first unfinished one again', async () => {
+    const keys = keyList(DELTA_GC_LIST_PAGE_SIZE + 5)
+    const state = fakeApp(keys, keys.filter((_, index) => index % 2 === 0))
+
+    await runCutAfter(state, 13)
+    expect(state.lookups).toEqual([keys.slice(0, DELTA_GC_LOOKUP_KEYS)])
+    expect(state.bucket).toHaveLength(keys.length - 13)
+    // 1, 3, ... 25 are deleted; 27 is the first one left.
+    expect(state.cursor).toBe(partialPageCursor(key(27), null))
+
+    await runCutAfter(state, 13)
+    expect(state.lookups).toHaveLength(1)
+    expect(state.lookups[0][0]).toBe(key(27))
+    expect(state.lookups[0]).toHaveLength(DELTA_GC_LOOKUP_KEYS)
+  })
+
+  it('drains every page whatever cuts the runs short, and deletes no referenced file', async () => {
+    // Listing order is the bucket's own: never compare keys to find a position.
+    const odd = ['Z.js', 'a,b.js', 'a"b\\.js', '{"from":"x"}.js', '{}', 'NULL', '%2Ehidden/é.js', '😀.js', '\uFFFD.js', ' space .js'].map(name => `${prefix}${name}`)
+    const keys = keyList(2 * DELTA_GC_LIST_PAGE_SIZE + 150)
+    odd.forEach((name, index) => keys.splice(index * 211, 0, name))
+    const kept = keys.filter((name, index) => index % 3 === 0 && !odd.includes(name))
+    const state = fakeApp(keys, kept)
+    let runs = 0
+    for (; runs < 400 && !state.passDone; runs++) {
+      // Killed before it saved its cursor: the previous one is used again.
+      const before = state.cursor
+      if (runs % 4 === 3)
+        await runCutAfter(state, 12)
+      else if (runs % 4 === 1)
+        state.copyOutcome = name => name.length % 2 === 0 || runs % 3 !== 0
+      if (runs % 4 !== 3)
+        await state.run()
+      if (runs % 7 === 5) {
+        state.cursor = before
+        state.passDone = false
+      }
+      expect(state.lastError).toBeNull()
+    }
+    expect(state.passDone).toBe(true)
+    expect(state.bucket).toEqual(kept)
+  })
+
+  it('goes on after a failed copy and comes back to it', async () => {
+    const keys = keyList(DELTA_GC_LIST_PAGE_SIZE)
+    const state = fakeApp(keys)
+    state.copyOutcome = name => name !== key(3)
+    await state.run()
+    expect(state.bucket).toEqual([key(3)])
+    expect(state.cursor).toBe(partialPageCursor(key(3), null))
+
+    state.copyOutcome = () => true
+    await state.run()
+    expect(state.bucket).toEqual([])
+    expect(state.passDone).toBe(true)
+  })
+
+  it('leaves files that can never be copied to the next pass, which tries them again', async () => {
+    const keys = keyList(DELTA_GC_LIST_PAGE_SIZE + 300)
+    // More than one run can try at once, side by side and scattered.
+    const uncopyable = keys.filter((_, index) => (index >= 10 && index < 30) || index % 400 === 0)
+    const state = fakeApp(keys)
+    state.copyOutcome = name => !uncopyable.includes(name)
+    let runs = 0
+    for (; runs < 30 && !state.passDone; runs++)
+      await state.run()
+    expect(state.passDone).toBe(true)
+    expect(state.bucket).toEqual(uncopyable)
+
+    state.copyOutcome = () => true
+    await state.run()
+    expect(state.passDone).toBe(true)
+    expect(state.bucket).toEqual([])
+  })
+
+  it('skips nothing on the first failure, nor a file it had no time to try', async () => {
+    const state = fakeApp(keyList(3))
+    state.copyOutcome = () => false
+    await state.run()
+    expect(state.cursor).toBe(partialPageCursor(key(0), null))
+
+    // The budget runs out during the lookup: no copy is tried.
+    const now = vi.spyOn(Date, 'now')
+    const start = Date.now()
+    const { execute } = mocks
+    const answer = execute.getMockImplementation()!
+    execute.mockImplementation(async (query: ExecutedQuery) => {
+      if (query.sql.includes('delta_gc_unreferenced_paths'))
+        now.mockReturnValue(start + 2 * DELTA_GC_BUDGET_MS)
+      return answer(query)
+    })
+    await state.run()
+    now.mockRestore()
+    expect(state.copies).toEqual([])
+    expect(state.cursor).toBe(partialPageCursor(key(0), null))
+    expect(state.passDone).toBe(false)
+  })
+
+  it('looks further, but not at the whole page, where few files can be deleted', async () => {
+    const keys = keyList(DELTA_GC_LIST_PAGE_SIZE)
+    const state = fakeApp(keys, keys.filter((_, index) => index % 10 !== 0))
+    await runCutAfter(state, 13)
+    // 10 + 20 candidates make one batch, sent once.
+    expect(state.lookups).toEqual([keys.slice(0, 100), keys.slice(100, 300)])
+    expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledOnce()
+    expect(state.cursor).toBe(partialPageCursor(key(130), null))
+  })
+
+  it('skips only one file per run while no copy works at all', async () => {
+    const keys = keyList(DELTA_GC_LIST_PAGE_SIZE)
+    const state = fakeApp(keys)
+    state.copyOutcome = () => false
+    await state.run()
+    expect(state.copies).toHaveLength(DELTA_GC_DELETE_BATCH)
+    expect(state.cursor).toBe(partialPageCursor(key(0), null))
+    await state.run()
+    expect(state.cursor).toBe(partialPageCursor(key(1), null))
+    expect(state.bucket).toEqual(keys)
+  })
+
+  it('keeps a file that is referenced again between the lookup and the delete', async () => {
+    const keys = keyList(150)
+    const state = fakeApp(keys)
+    state.beforeBegin = () => state.referenced.add(key(5))
+    await state.run()
+    expect(state.bucket).toEqual([key(5)])
+    expect(state.passDone).toBe(true)
+  })
+
+  it('starts the page over when the saved key is gone, and the listing when the cursor is invalid', async () => {
+    const keys = keyList(DELTA_GC_LIST_PAGE_SIZE + 50)
+    const state = fakeApp(keys, keys.slice(0, 40))
+    state.cursor = partialPageCursor(`${prefix}gone.js`, null)
+    await state.run()
+    expect(state.lookups[0][0]).toBe(key(0))
+    expect(state.bucket).toHaveLength(90)
+
+    for (const invalid of ['{"from":"cut sho', 'expired-token', partialPageCursor(key(1), 'expired-token')]) {
+      state.cursor = invalid
+      await state.run()
+      expect(state.lastError).toBeTruthy()
+      expect(state.cursor).toBeNull()
+      expect(state.copies).toEqual([])
+    }
+  })
+
+  it('finishes an empty app and logs why a run was cut short without naming files', async () => {
+    const state = fakeApp([])
+    await state.run()
+    expect(state.passDone).toBe(true)
+    expect(state.lookups).toEqual([])
+
+    await runCutAfter(fakeApp(keyList(50)), 13)
+    const logs = vi.mocked(cloudlog).mock.calls.map(([entry]) => entry as Record<string, unknown>)
+    expect(logs.at(-1)).toMatchObject({ message: 'delta gc run done', stalled: true, copied: 13, failed: 0, timedOut: DELTA_GC_STORAGE_CONCURRENCY })
+    expect(JSON.stringify(logs)).not.toContain(prefix)
   })
 })

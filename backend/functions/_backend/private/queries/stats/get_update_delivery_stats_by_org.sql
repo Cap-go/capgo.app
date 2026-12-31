@@ -8,6 +8,7 @@ scoped AS (
     COALESCE(NULLIF(s.version_name, ''), 'unknown') AS version_name,
     s.action,
     s.created_at,
+    COALESCE(s.action = ANY(:startActions::public.stats_action[]), FALSE) AS is_start,
     CASE
       WHEN s.metadata ? 'duration_ms'
         AND s.metadata ->> 'duration_ms' ~ '^[0-9]+(\.[0-9]+)?$'
@@ -26,51 +27,48 @@ scoped AS (
     AND s.action = ANY(:timingActions::public.stats_action[])
     AND s.app_id IN (SELECT apps.app_id FROM public.apps WHERE apps.owner_org = :orgId::uuid)
 ),
-ends AS (
-  SELECT s.*
+paired AS (
+  SELECT
+    s.app_id,
+    s.device_id,
+    s.action,
+    s.created_at,
+    s.meta_duration_ms,
+    MAX(CASE WHEN s.is_start THEN s.created_at END) OVER (
+      PARTITION BY s.app_id, s.device_id, s.version_name
+      ORDER BY s.created_at ASC, s.is_start DESC
+      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS last_start_at
   FROM scoped s
-  CROSS JOIN input
-  WHERE s.action = ANY(:endActions::public.stats_action[])
-    AND s.created_at >= input.start_at
 ),
-starts AS (
-  SELECT *
-  FROM scoped
-  WHERE action = ANY(:startActions::public.stats_action[])
+delivery_candidates AS (
+  SELECT
+    p.created_at,
+    p.app_id,
+    p.device_id,
+    COALESCE(
+      p.meta_duration_ms,
+      CASE
+        WHEN p.last_start_at > p.created_at - INTERVAL '2 hours'
+          THEN EXTRACT(EPOCH FROM (p.created_at - p.last_start_at)) * 1000
+        ELSE NULL
+      END
+    ) AS duration_ms
+  FROM paired p
+  CROSS JOIN input
+  WHERE p.action = ANY(:endActions::public.stats_action[])
+    AND p.created_at >= input.start_at
 ),
 deliveries AS (
   SELECT
-    to_char(date_trunc('day', e.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-    e.app_id,
-    e.device_id,
-    COALESCE(
-      e.meta_duration_ms,
-      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-    ) AS duration_ms
-  FROM ends e
-  LEFT JOIN LATERAL (
-    SELECT s.created_at
-    FROM starts s
-    WHERE s.app_id = e.app_id
-      AND s.device_id = e.device_id
-      AND s.version_name = e.version_name
-      AND s.created_at <= e.created_at
-      AND s.created_at > e.created_at - INTERVAL '2 hours'
-    ORDER BY s.created_at DESC
-    LIMIT 1
-  ) AS start_event ON TRUE
-  WHERE COALESCE(
-    e.meta_duration_ms,
-    EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-  ) IS NOT NULL
-    AND COALESCE(
-      e.meta_duration_ms,
-      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-    ) >= 0
-    AND COALESCE(
-      e.meta_duration_ms,
-      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-    ) <= 7200000
+    to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+    app_id,
+    device_id,
+    duration_ms
+  FROM delivery_candidates
+  WHERE duration_ms IS NOT NULL
+    AND duration_ms >= 0
+    AND duration_ms <= 7200000
 ),
 daily AS (
   SELECT

@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { computed, isReactive } from 'vue'
 
 const mockFindBestPlan = vi.fn()
 const mockGetCurrentPlanNameOrg = vi.fn()
@@ -121,7 +122,7 @@ describe('main store dashboard range normalization', () => {
     expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ storage: 2 * 1024 ** 3 }))
   })
 
-  it('sizes the plan suggestion from the current cycle only, at the given pace', async () => {
+  it.each([false, true])('sizes the plan suggestion at the given pace (failed Apps prefetch: %s)', async (failedPrefetch) => {
     // Ten days of 100 MAU and 600 build seconds: five before the cycle, five in it.
     mockGetAllDashboard.mockResolvedValueOnce({
       byApp: [],
@@ -137,6 +138,9 @@ describe('main store dashboard range normalization', () => {
     })
     const { useMainStore } = await import('../src/stores/main.ts')
     const store = useMainStore()
+
+    if (failedPrefetch)
+      store.pendingPlans = { background: true, promise: Promise.resolve([]) }
 
     // MAU is at its limit and gets projected; build time is at 30% and stays as is.
     mockGetCurrentPlanNameOrg.mockResolvedValueOnce('Solo')
@@ -222,6 +226,35 @@ describe('main store dashboard range normalization', () => {
     expect(mockFindBestPlan).toHaveBeenCalledTimes(1)
     await store.updateDashboard('org-many-apps')
     expect(mockGetAllDashboard).toHaveBeenCalledTimes(2)
+  })
+
+  it('updates computed app usage on snapshot replacement without proxying daily rows', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    const appId = 'com.example.app'
+    const mau = computed(() => store.filterDashboard(appId).reduce((sum, day) => sum + day.mau, 0))
+    const global = createGlobalDashboard()
+    const byApp = [
+      { ...global[0], app_id: appId, mau: 2 },
+      { ...global[1], app_id: appId, mau: 3 },
+      { ...global[1], app_id: 'com.example.other', mau: 7 },
+    ]
+    mockGetAllDashboard.mockResolvedValueOnce({ global, byApp })
+    expect(mau.value).toBe(0)
+    await store.updateDashboard('org-apps')
+    expect(isReactive(store.dashboardByapp)).toBe(false)
+    expect(isReactive(store.dashboardByapp[0])).toBe(false)
+    expect(mau.value).toBe(5)
+
+    mockGetAllDashboard.mockRejectedValueOnce(new Error('offline'))
+    await expect(store.updateDashboard('org-apps')).rejects.toThrow('offline')
+    expect(mau.value).toBe(5)
+
+    mockGetAllDashboard.mockResolvedValueOnce({ global, byApp: [{ ...byApp[0], mau: 11 }] })
+    await store.updateDashboard('org-apps')
+    expect(mau.value).toBe(11)
+    await store.updateDashboard('org-empty')
+    expect(mau.value).toBe(0)
   })
 
   it('ignores global dashboard statistics that arrive after an organization switch', async () => {

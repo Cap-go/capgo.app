@@ -586,6 +586,19 @@ await test('(d) DRIVER: a failing effect lands on the error VIEW (message render
 })
 
 // ════════════════════════════════════════════════════════════════════════════════
+await test('(d) ERROR: the HTTP status of a failed Apple call is carried next to its user-facing message', async () => {
+  // The friendly "key rejected" message has no status in it, so the status has
+  // to travel separately for the telemetry to know it was a 401.
+  const rejected = Object.assign(new Error('Apple rejected this API key.'), { status: 401 })
+  const base = { carried: { p8Content: P8_BYTES } }
+  const progress = iosProgress({ setupMethod: 'create-new', p8Path: '/x.p8', keyId: 'K', issuerId: 'I' })
+  const res = await runIosEffect('verifying-key', progress, makeDeps({ ...base, verifyApiKey: async () => { throw rejected } }))
+  assertEquals(res.transient.error, 'Apple rejected this API key.', 'the message is unchanged')
+  assertEquals(res.transient.errorStatus, 401, 'the status rides in the transient')
+  const plain = await runIosEffect('verifying-key', progress, makeDeps({ ...base, verifyApiKey: async () => { throw new Error('offline') } }))
+  assert(!('errorStatus' in plain.transient), 'no status is invented for an error that has none')
+})
+
 // (e) Cross-cutting: EVERY effect that can fail surfaces a transient.error message.
 // ════════════════════════════════════════════════════════════════════════════════
 

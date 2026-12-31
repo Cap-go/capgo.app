@@ -25,6 +25,7 @@ import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isTransientPgError } from './pg_errors.ts'
 import {
   checkCallerMissingRolePermission,
+  checkCallerMissingRolePermissionsBatch,
   checkCanCallerAssignOrgRole,
   checkPermissionDirect,
   checkPermissionInMemberOrgs as checkPermissionInMemberOrgsQuery,
@@ -345,12 +346,33 @@ export const MAX_PERMISSION_CHECKS_PER_QUERY = 500
  * Errors follow checkPermissionPg: transient database errors become 503,
  * other query failures deny every check of the batch.
  */
+export interface PermissionsBatchOptions {
+  /**
+   * Answer 500 when the checks could not be evaluated, instead of reporting
+   * every permission as denied. For callers that only report permissions (the
+   * CLI asks "may this key do X?" to decide what to offer): a denial and "we
+   * could not tell" must not look the same to them. Callers that enforce a
+   * permission keep the default, where an unevaluated check is a denial.
+   */
+  failOnEvaluationError?: boolean
+}
+
+function failedPermissionsBatch(checks: PermissionCheck[], options?: PermissionsBatchOptions): boolean[] {
+  // No generic alert: it would carry request metadata (client IP, user agent,
+  // key fragments). The failure is already logged, sanitized, by
+  // handlePermissionCheckError before we get here.
+  if (options?.failOnEvaluationError)
+    quickError(500, 'permission_check_failed', 'Cannot evaluate permissions', {}, undefined, { alert: false })
+  return checks.map(() => false)
+}
+
 export async function checkPermissionsBatchPg(
   c: Context<MiddlewareKeyVariables>,
   checks: PermissionCheck[],
   pgDb: Pick<ReturnType<typeof getPgExecutor>, 'query'>,
   userId: string,
   apikeyString?: string | null,
+  options?: PermissionsBatchOptions,
 ): Promise<boolean[]> {
   if (checks.length === 0)
     return []
@@ -391,7 +413,7 @@ export async function checkPermissionsBatchPg(
   catch (e) {
     const first = checks[0]
     handlePermissionCheckError(c, first.permission, first.scope, e, 'checkPermissionsBatch', apikeyString)
-    return checks.map(() => false)
+    return failedPermissionsBatch(checks, options)
   }
 
   cloudlog({
@@ -412,6 +434,7 @@ export async function checkPermissionsBatchPg(
 export async function checkPermissionsBatch(
   c: Context<MiddlewareKeyVariables>,
   checks: PermissionCheck[],
+  options?: PermissionsBatchOptions,
 ): Promise<boolean[]> {
   if (checks.length === 0)
     return []
@@ -430,12 +453,12 @@ export async function checkPermissionsBatch(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    return await checkPermissionsBatchPg(c, checks, getPgExecutor(pgClient), auth.userId, apikeyString)
+    return await checkPermissionsBatchPg(c, checks, getPgExecutor(pgClient), auth.userId, apikeyString, options)
   }
   catch (e) {
     const first = checks[0]
     handlePermissionCheckError(c, first.permission, first.scope, e, 'checkPermissionsBatch', apikeyString)
-    return checks.map(() => false)
+    return failedPermissionsBatch(checks, options)
   }
   finally {
     if (pgClient)
@@ -791,6 +814,48 @@ export async function callerHoldsAllRolePermissions(
   })
 
   return result.missing_permission !== true
+}
+
+export interface RolePermissionBatchCheck {
+  roleId: string
+  scope: RolePermissionCheckScope
+}
+
+/**
+ * Batched variant of callerHoldsAllRolePermissions: evaluates every
+ * (roleId, orgId, publicAppId, channelId) tuple in a single Postgres statement
+ * using the exact same recursive role_hierarchy expansion, org_member baseline
+ * exemption, and public.rbac_check_permission_direct checks. Results are
+ * returned in input order and fail closed if a row is absent.
+ */
+export async function callerHoldsAllRolePermissionsBatch(
+  pgDb: ReturnType<typeof getPgExecutor>,
+  callerUserId: string,
+  checks: RolePermissionBatchCheck[],
+  callerApikey: string | null = null,
+): Promise<boolean[]> {
+  if (checks.length === 0)
+    return []
+
+  const payload = checks.map((check, idx) => ({
+    idx,
+    role_id: check.roleId,
+    org_id: check.scope.orgId,
+    public_app_id: check.scope.publicAppId ?? null,
+    channel_id: check.scope.channelId ?? null,
+  }))
+
+  const rows = await checkCallerMissingRolePermissionsBatch.run(pgDb, {
+    checks: payload,
+    callerUserId,
+    callerApikey,
+  })
+  const missingByIdx = new Map<number, boolean>()
+  for (const row of rows) {
+    if (row.idx !== null)
+      missingByIdx.set(Number(row.idx), row.missing_permission === true)
+  }
+  return checks.map((_check, idx) => missingByIdx.get(idx) === false)
 }
 
 /**

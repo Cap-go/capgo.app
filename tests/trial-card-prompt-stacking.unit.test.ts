@@ -12,13 +12,14 @@ import { readHandledTrialCardMilestones } from '../src/utils/trialCardPrompt'
 
 const ORG = 'org_trial_example'
 const mocks = vi.hoisted(() => ({
+  routePath: '/app',
   getTrialPlan: vi.fn(),
   checkPermissions: vi.fn(),
   pushEvent: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: '/app', query: {} }),
+  useRoute: () => ({ path: mocks.routePath, query: {} }),
   useRouter: () => ({ replace: vi.fn() }),
 }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => ({ user: null }) }))
@@ -71,6 +72,7 @@ async function mount(before?: () => void) {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mocks.routePath = '/app'
   localStorage.clear()
   mocks.checkPermissions.mockResolvedValue(true)
   mocks.getTrialPlan.mockResolvedValue({
@@ -123,5 +125,16 @@ describe('trial card prompt stacking', () => {
     await settle()
     expect(promptShown()).toBe(false)
     expect(readHandledTrialCardMilestones(ORG)).toEqual(['ota'])
+  })
+
+  it('stays closed on the plans page so it never follows a checkout', async () => {
+    mocks.routePath = '/settings/organization/plans'
+    setBillingModalOpen(true)
+    await mount()
+    setBillingModalOpen(false)
+    await settle()
+    expect(promptShown()).toBe(false)
+    expect(mocks.getTrialPlan).not.toHaveBeenCalled()
+    expect(readHandledTrialCardMilestones(ORG)).toEqual([])
   })
 })

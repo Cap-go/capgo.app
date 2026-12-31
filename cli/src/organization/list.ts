@@ -55,10 +55,10 @@ function displayOrganizations(data: Organization[], silent: boolean) {
 }
 
 export async function listOrganizationsInternal(options: OptionsBase, silent = false) {
-  if (!silent)
+  if (!silent) {
     intro('List organizations')
-
-  await checkAlerts()
+    await checkAlerts()
+  }
 
   const enrichedOptions: OptionsBase = {
     ...options,

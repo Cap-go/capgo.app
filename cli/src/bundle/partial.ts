@@ -35,6 +35,13 @@ const RETRYABLE_EXISTENCE_CHECK_HTTP_STATUSES = new Set([429, 502, 503, 504])
 /** Upper bound for Retry-After on manifest existence probes (seconds or HTTP-date). */
 const EXISTENCE_CHECK_MAX_RETRY_AFTER_DELAY_MS = 30_000
 
+/**
+ * Files up to this size are sent inside the TUS create request (one request, not two).
+ * Almost every file of a web build is smaller. Bigger ones keep POST then PATCH: when a create
+ * drops or its reply is lost, there is no URL to resume from and the whole file is sent again.
+ */
+const SINGLE_REQUEST_UPLOAD_MAX_BYTES = 256 * 1024
+
 function isRetryableExistenceCheckHttpStatus(status: number): boolean {
   return RETRYABLE_EXISTENCE_CHECK_HTTP_STATUSES.has(status)
 }
@@ -81,6 +88,20 @@ async function discardResponseBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined)
 }
 
+/**
+ * Node's fetch closes the connection after every HTTP/1.1 HEAD, so each check would open a new one.
+ * Undici's `reset: false` keeps it open. Requests still go through fetch's own global dispatcher
+ * (proxy, certificates). Undefined where there is none (Bun, Workers): fetch then runs as usual.
+ */
+function keepAliveHeadOptions(): object | undefined {
+  // Undici 8 (Node 26) reads its dispatcher from a second symbol.
+  const version = Number.parseInt(globalThis.process?.versions?.undici ?? '') >= 8 ? 2 : 1
+  const dispatcher = (globalThis as any)[Symbol.for(`undici.globalDispatcher.${version}`)]
+  if (!dispatcher)
+    return undefined
+  return { dispatcher: { dispatch: (options: object, handler: unknown) => dispatcher.dispatch({ ...options, reset: false }, handler) } }
+}
+
 async function probeUploadTarget(url: URL, method: 'HEAD' | 'GET'): Promise<ExistenceProbeResult> {
   const retryDelays = TUS_UPLOAD_RETRY_DELAYS.slice(0, 3)
 
@@ -91,6 +112,8 @@ async function probeUploadTarget(url: URL, method: 'HEAD' | 'GET'): Promise<Exis
         method,
         redirect: 'manual',
         headers: buildCliRequestHeaders({ 'cache-control': 'no-cache' }),
+        // Retries use plain fetch, in case the server cannot reuse a connection after HEAD.
+        ...(method === 'HEAD' && attempt === 0 ? keepAliveHeadOptions() : undefined),
       })
       await discardResponseBody(response)
       if (response.status === 404)
@@ -379,6 +402,8 @@ interface PreparedPartialPayload {
   compression: 'none' | 'brotli'
   uploadedBytesSha256: string
   uploadedBytesSize: number
+  /** Original file path when `buffer` is byte-identical to disk (unencrypted and uncompressed). */
+  sourcePath?: string
 }
 
 export class PartialUploadValidationError extends CliUserError {
@@ -430,6 +455,7 @@ async function preparePartialPayload(
     compression: transformed.useBrotli ? 'brotli' : 'none',
     uploadedBytesSha256: createHash('sha256').update(buffer).digest('hex'),
     uploadedBytesSize: buffer.byteLength,
+    sourcePath: !encryptionOptions && !transformed.useBrotli ? finalFilePath : undefined,
   }
 }
 
@@ -486,12 +512,16 @@ export async function prepareManifestUploadEntries(
         uploaded_bytes_size: payload.uploadedBytesSize,
       }
       if (payloadCache) {
-        await payloadCache.set(id, {
+        const cachedPayload = {
           fileName: payload.fileName,
           compression: payload.compression,
           uploadedBytesSha256: payload.uploadedBytesSha256,
           uploadedBytesSize: payload.uploadedBytesSize,
-        }, payload.buffer)
+        }
+        if (payload.sourcePath !== undefined)
+          payloadCache.setSource(id, cachedPayload, payload.sourcePath)
+        else
+          await payloadCache.set(id, cachedPayload, payload.buffer)
       }
       if (onPayload) {
         ready.set(id, { entry, buffer: payload.buffer })
@@ -551,6 +581,7 @@ export async function uploadPartial(
   const totalFiles = manifest.length
   const brFilesCount = manifestUpload.entries.filter(entry => entry.request.compression === 'brotli').length
   const abandonController = new ManifestUploadAbandonController()
+  let sendBytesInCreate = true
 
   try {
     spinner.message(`Uploading ${totalFiles} files using TUS protocol`)
@@ -627,6 +658,25 @@ export async function uploadPartial(
           endpoint: manifestUploadEntry.uploadTarget!.upload_url,
           chunkSize: options.tusChunkSize,
           retryDelays: [...TUS_UPLOAD_RETRY_DELAYS],
+          // Empty files already take a single request.
+          uploadDataDuringCreation: sendBytesInCreate
+            && finalBuffer.length > 0
+            && finalBuffer.length <= Math.min(SINGLE_REQUEST_UPLOAD_MAX_BYTES, options.tusChunkSize ?? Infinity),
+          onShouldRetry(error) {
+            const status = error.originalResponse?.getStatus() ?? 0
+            // tus-js-client's own rule: every failure except a 4xx other than 409 and 423.
+            const retryable = status < 400 || status >= 500 || status === 409 || status === 423
+            if (!upload.options.uploadDataDuringCreation || error.originalRequest.getMethod() !== 'POST')
+              return retryable
+            // The single request failed: retry this file as POST then PATCH, which can resume.
+            upload.options.uploadDataDuringCreation = false
+            if (retryable || status === 429)
+              return retryable
+            // A server or proxy may refuse bytes in the create: stop sending them for the next files
+            // too. If the refusal had another reason, the plain create gets it again and fails.
+            sendBytesInCreate = false
+            return true
+          },
           removeFingerprintOnSuccess: true,
           metadata: {
             filename,

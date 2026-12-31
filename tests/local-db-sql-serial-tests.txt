@@ -1,3 +1,5 @@
+tests/chart-refresh-rpc.test.ts
+tests/default-apikeys-owner-cap.test.ts
 tests/delta-storage-v2.test.ts
 tests/on-version-update-queue-routing.test.ts
 tests/plugin-kv-state-sync.test.ts

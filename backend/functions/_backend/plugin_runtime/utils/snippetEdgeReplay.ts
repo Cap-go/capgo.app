@@ -110,11 +110,18 @@ export interface SnippetEdgeStatRecord {
   t?: number
 }
 
+const edgeStatDecoder = new TextDecoder()
+
 function base64UrlDecode(value: string) {
+  // Keep the same alphabet and padding rules for both native and legacy decoders.
   const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
-  const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4))
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+  if (typeof Uint8Array.fromBase64 === 'function')
+    return edgeStatDecoder.decode(Uint8Array.fromBase64(padded))
+
+  const binary = atob(padded)
   const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
-  return new TextDecoder().decode(bytes)
+  return edgeStatDecoder.decode(bytes)
 }
 
 /** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n?, a?, k?, ci?, cn? }), written by the snippet. */
@@ -414,20 +421,26 @@ export async function* readLogpushRecords(
   const text = bytes.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
   let buffered = ''
   for await (const part of text as unknown as AsyncIterable<string>) {
-    buffered += part
-    let newline = buffered.indexOf('\n')
+    if (!part)
+      continue
+    buffered = buffered ? buffered + part : part
+    let start = 0
+    let newline = buffered.indexOf('\n', start)
     while (newline !== -1) {
-      const line = buffered.slice(0, newline)
-      buffered = buffered.slice(newline + 1)
-      const record = parseLogpushLine(line, stats)
-      if (record)
-        yield record
-      else if (onPremTotals)
-        accumulateOnPremLogpushLine(line, onPremTotals)
-      newline = buffered.indexOf('\n')
+      const line = buffered.slice(start, newline)
+      start = newline + 1
+      if (line.length > 0) {
+        const record = parseLogpushLine(line, stats)
+        if (record)
+          yield record
+        else if (onPremTotals)
+          accumulateOnPremLogpushLine(line, onPremTotals)
+      }
+      newline = buffered.indexOf('\n', start)
     }
+    buffered = start === 0 ? buffered : (start < buffered.length ? buffered.slice(start) : '')
   }
-  if (buffered) {
+  if (buffered.length > 0) {
     const record = parseLogpushLine(buffered, stats)
     if (record)
       yield record
@@ -529,8 +542,7 @@ function estimateStatsBatchPoints(events: unknown[], country?: string, isDebugDe
   return Math.max(planRejectionFloor, points)
 }
 
-function recordMatchesDebugDevice(record: SnippetEdgeStatRecord, isDebugDeviceKey: (deviceKey: string) => boolean): boolean {
-  const parsed = parseJsonSafe(record.b)
+function parsedMatchesDebugDevice(parsed: unknown, isDebugDeviceKey: (deviceKey: string) => boolean): boolean {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
     return false
   const id = recordDeviceIdentity(parsed as Record<string, unknown>)
@@ -541,10 +553,19 @@ function recordMatchesDebugDevice(record: SnippetEdgeStatRecord, isDebugDeviceKe
  * Tight worst-case upper bound on Analytics Engine `writeDataPoint` calls a
  * replayed record can emit, so chunks pack safely under Cloudflare's 250-point
  * per-invocation limit without under-packing `noNew` / `channel_self` / batches.
+ * Accepts an optional pre-parsed `record.b` value to avoid parsing JSON twice.
  */
-export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord, isDebugDeviceKey?: (deviceKey: string) => boolean): number {
-  if (record.e === 'channel_self')
-    return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 2 : 1
+export function estimateSnippetEdgeRecordPoints(
+  record: SnippetEdgeStatRecord,
+  isDebugDeviceKey?: (deviceKey: string) => boolean,
+  parsedBody?: unknown,
+): number {
+  if (record.e === 'channel_self') {
+    if (!isDebugDeviceKey)
+      return 1
+    const parsed = parsedBody !== undefined ? parsedBody : parseJsonSafe(record.b)
+    return parsedMatchesDebugDevice(parsed, isDebugDeviceKey) ? 2 : 1
+  }
   if (record.e === 'updates') {
     if (record.n === 'builtin')
       return 1 // already_on_builtin writes DEVICE_USAGE only
@@ -552,17 +573,17 @@ export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord, i
       return 4 // offer: DEVICE_USAGE + VERSION_USAGE + APP_LOG + DEVICE_INFO
     if (record.a)
       return 3 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO
-    return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 3 : 2
+    if (!isDebugDeviceKey)
+      return 2
+    const parsed = parsedBody !== undefined ? parsedBody : parseJsonSafe(record.b)
+    return parsedMatchesDebugDevice(parsed, isDebugDeviceKey) ? 3 : 2
   }
-  try {
-    const parsed = JSON.parse(record.b) as unknown
-    if (Array.isArray(parsed))
-      return estimateStatsBatchPoints(parsed, record.country, isDebugDeviceKey)
-    return estimateStatsEventPoints(parsed, isDebugDeviceKey)
-  }
-  catch {
+  const parsed = parsedBody !== undefined ? parsedBody : parseJsonSafe(record.b)
+  if (parsed === null)
     return POINTS_PER_EVENT
-  }
+  if (Array.isArray(parsed))
+    return estimateStatsBatchPoints(parsed, record.country, isDebugDeviceKey)
+  return estimateStatsEventPoints(parsed, isDebugDeviceKey)
 }
 
 function estimateLegacyRecordPoints(record: SnippetEdgeStatRecord): number {
@@ -746,12 +767,13 @@ function shouldKeepCoalescableRecord(
 function createSnippetEdgeRecordFilter(
   nowMs = Date.now(),
   isDebugDeviceKey?: (deviceKey: string) => boolean,
-): (record: SnippetEdgeStatRecord) => boolean {
+): (record: SnippetEdgeStatRecord, setParsed?: (parsed: unknown) => void) => boolean {
   const lastDeviceState = new Map<string, TrackedDeviceState>()
   const seenDeviceMau = new Set<string>()
   const manifestFailCounts = new Map<string, number>()
-  return (record: SnippetEdgeStatRecord) => {
+  return (record: SnippetEdgeStatRecord, setParsed?: (parsed: unknown) => void) => {
     const parsed = parseJsonSafe(record.b)
+    setParsed?.(parsed)
     if (Array.isArray(parsed)) {
       invalidateDeviceStatesFromBatch(parsed, lastDeviceState)
       return true
@@ -783,14 +805,46 @@ export function coalesceSnippetEdgeLogpushRecords(
   isDebugDeviceKey?: (deviceKey: string) => boolean,
 ): SnippetEdgeStatRecord[] {
   const keep = createSnippetEdgeRecordFilter(nowMs, isDebugDeviceKey)
-  return records.filter(keep)
+  return records.filter(record => keep(record))
 }
 
 const utf8 = new TextEncoder()
 
+/** Exact UTF-8 byte length matching WHATWG TextEncoder (lone surrogates count as 3 bytes U+FFFD). */
+function utf8ByteLength(value: string): number {
+  let bytes = 0
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    }
+    else if (code < 0x800) {
+      bytes += 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4
+        i++
+      }
+      else {
+        bytes += 3
+      }
+    }
+    else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
 /** Queue limits count UTF-8 bytes: a JS string length undercounts non-ASCII text up to 3x. */
 export function recordSize(record: SnippetEdgeStatRecord) {
-  return utf8.encode(JSON.stringify(record)).byteLength
+  return utf8ByteLength(JSON.stringify(record))
+}
+
+function defaultEstimateChunkPoints(record: SnippetEdgeStatRecord, parsedBody?: unknown): number {
+  return estimateSnippetEdgeRecordPoints(record, undefined, parsedBody)
 }
 
 /**
@@ -798,46 +852,62 @@ export function recordSize(record: SnippetEdgeStatRecord) {
  * limits, closing a chunk at `maxBytes`. `ends[i]` is the index in `records`
  * right after chunk i (records too big for any chunk are skipped but counted),
  * so file progress can be kept in records whatever the chunk size.
+ * Also returns `serializedChunks` (`[record0,record1,...]`) built from each
+ * record's single JSON serialization so gzip packing avoids re-stringifying.
  */
 export function chunkSnippetEdgeRecordsWithEnds(
   records: SnippetEdgeStatRecord[],
   maxBytes = MAX_BYTES_PER_CHUNK,
-  shouldKeep?: (record: SnippetEdgeStatRecord) => boolean,
-  estimatePoints: (record: SnippetEdgeStatRecord) => number = estimateSnippetEdgeRecordPoints,
+  shouldKeep?: (record: SnippetEdgeStatRecord, setParsed?: (parsed: unknown) => void) => boolean,
+  estimatePoints: (record: SnippetEdgeStatRecord, parsedBody?: unknown) => number = defaultEstimateChunkPoints,
 ) {
   const chunks: SnippetEdgeStatRecord[][] = []
+  const serializedChunks: string[] = []
   const ends: number[] = []
   let current: SnippetEdgeStatRecord[] = []
+  let currentSerialized: string[] = []
   let points = 0
   let bytes = 0
+  let parsedBody: unknown
+  const setParsed = (parsed: unknown) => {
+    parsedBody = parsed
+  }
   for (let index = 0; index < records.length; index++) {
     const record = records[index]!
-    if (shouldKeep && !shouldKeep(record))
+    parsedBody = undefined
+    if (shouldKeep && !shouldKeep(record, setParsed))
       continue
-    const recordPoints = estimatePoints(record)
-    const size = recordSize(record)
+    const recordPoints = estimatePoints(record, parsedBody)
     // A record bigger than a whole chunk cannot be replayed within the limits.
-    if (recordPoints > MAX_POINTS_PER_CHUNK || size > MAX_BYTES_PER_CHUNK)
+    if (recordPoints > MAX_POINTS_PER_CHUNK)
+      continue
+    const serialized = JSON.stringify(record)
+    const size = utf8ByteLength(serialized)
+    if (size > MAX_BYTES_PER_CHUNK)
       continue
     if (current.length > 0 && (points + recordPoints > MAX_POINTS_PER_CHUNK || bytes + size > maxBytes)) {
       chunks.push(current)
+      serializedChunks.push(`[${currentSerialized.join(',')}]`)
       ends.push(index)
       current = []
+      currentSerialized = []
       points = 0
       bytes = 0
     }
     current.push(record)
+    currentSerialized.push(serialized)
     points += recordPoints
     bytes += size
   }
   if (current.length > 0) {
     chunks.push(current)
+    serializedChunks.push(`[${currentSerialized.join(',')}]`)
     ends.push(records.length)
   }
   else if (ends.length > 0) {
     ends[ends.length - 1] = records.length
   }
-  return { chunks, ends }
+  return { chunks, ends, serializedChunks }
 }
 
 /** Groups records into replay messages under the Analytics Engine and queue message limits. */
@@ -891,14 +961,39 @@ export function isSnippetEdgePackedReplayMessage(body: unknown): body is Snippet
     && (body as SnippetEdgePackedReplayMessage).snippetEdgeStatsPacked.every(part => part instanceof Uint8Array))
 }
 
+/**
+ * One raw gzipped chunk of a packed replay message, relayed as-is to
+ * PLACED_SELF (`/snippet_edge_stats/consume`) so the consumer never gunzips
+ * or JSON-parses chunks only to re-stringify them over IPC.
+ */
+export interface SnippetEdgeGzipChunkMessage {
+  snippetEdgeStatsGzipChunk: Uint8Array
+}
+
+export function isSnippetEdgeGzipChunkMessage(body: unknown): body is SnippetEdgeGzipChunkMessage {
+  return Boolean(body && typeof body === 'object'
+    && (body as SnippetEdgeGzipChunkMessage).snippetEdgeStatsGzipChunk instanceof Uint8Array)
+}
+
+export class SnippetEdgeCorruptChunkError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'SnippetEdgeCorruptChunkError'
+  }
+}
+
 async function pipeBytes(bytes: Uint8Array, transform: TransformStream<Uint8Array, Uint8Array>) {
   const stream = new Response(bytes as unknown as BodyInit).body!.pipeThrough(transform as any)
   return new Response(stream as unknown as BodyInit)
 }
 
-export async function packSnippetEdgeChunk(chunk: SnippetEdgeStatRecord[]) {
-  const response = await pipeBytes(utf8.encode(JSON.stringify(chunk)), new CompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+async function packSerializedSnippetEdgeChunk(serializedChunk: string) {
+  const response = await pipeBytes(utf8.encode(serializedChunk), new CompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
   return new Uint8Array(await response.arrayBuffer())
+}
+
+export async function packSnippetEdgeChunk(chunk: SnippetEdgeStatRecord[]) {
+  return packSerializedSnippetEdgeChunk(JSON.stringify(chunk))
 }
 
 export async function unpackSnippetEdgeChunk(packed: Uint8Array): Promise<SnippetEdgeStatRecord[]> {
@@ -1077,6 +1172,9 @@ export interface SnippetEdgeStatsEnv {
 
 /** Route of the plugin worker that consumes a relayed queue message (relaySnippetEdgeStatsMessage). */
 export const SNIPPET_EDGE_STATS_CONSUME_PATH = '/snippet_edge_stats/consume'
+export const SNIPPET_EDGE_REPLAY_ENCODING_HEADER = 'x-capgo-replay-encoding'
+export const SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING = 'gzip-chunk'
+export const SNIPPET_EDGE_INVALID_GZIP_CHUNK_ERROR = 'invalid_gzip_chunk'
 export const SNIPPET_EDGE_FILES_QUEUE = 'capgo-snippet-edge-stats-files'
 export const SNIPPET_EDGE_REPLAY_QUEUE = 'capgo-snippet-edge-stats-replay'
 /** Cloudflare Queues delivers 1 initial attempt + max_retries retries (cloudflare.config.ts: files=3, replay=2). */
@@ -1149,6 +1247,36 @@ export async function relaySnippetEdgeStatsMessage(
 ) {
   if (!env.PLACED_SELF || !env.API_SECRET)
     throw new Error('Relaying snippet edge stats needs PLACED_SELF and API_SECRET')
+  if (isSnippetEdgeGzipChunkMessage(body)) {
+    const headers: Record<string, string> = {
+      'apisecret': env.API_SECRET,
+      'content-type': 'application/octet-stream',
+      [SNIPPET_EDGE_REPLAY_ENCODING_HEADER]: SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING,
+      'x-capgo-queue-msg-id': metadata?.msgId ?? requestId,
+    }
+    if (metadata) {
+      headers['x-capgo-queue-name'] = metadata.queueName
+      headers['x-capgo-queue-read-count'] = String(metadata.readCount)
+      headers['x-capgo-queue-max-reads'] = String(metadata.maxReads)
+    }
+    const response = await env.PLACED_SELF.fetch(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`, {
+      method: 'POST',
+      headers,
+      body: body.snippetEdgeStatsGzipChunk,
+    })
+    if (response.ok) {
+      await response.body?.cancel()
+      return
+    }
+    if (response.status === 400) {
+      const errorBody = await response.json().catch(() => null) as { error?: unknown } | null
+      if (errorBody?.error === SNIPPET_EDGE_INVALID_GZIP_CHUNK_ERROR)
+        throw new SnippetEdgeCorruptChunkError('Snippet edge stats relay rejected corrupt gzip chunk (HTTP 400)')
+      throw new Error(`Snippet edge stats relay answered HTTP ${response.status}`)
+    }
+    await response.body?.cancel()
+    throw new Error(`Snippet edge stats relay answered HTTP ${response.status}`)
+  }
   const headers: Record<string, string> = {
     'apisecret': env.API_SECRET,
     'content-type': 'application/json',
@@ -1291,13 +1419,15 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   const isDebugDeviceKey = activeDebugDevices.size > 0
     ? (deviceKey: string) => activeDebugDevices.has(deviceKey)
     : undefined
-  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(
-    records.slice(startRecord),
+  const { ends, serializedChunks } = chunkSnippetEdgeRecordsWithEnds(
+    startRecord > 0 ? records.slice(startRecord) : records,
     MAX_RAW_BYTES_PER_PACKED_CHUNK,
     createSnippetEdgeRecordFilter(Date.now(), isDebugDeviceKey),
-    isDebugDeviceKey ? record => estimateSnippetEdgeRecordPoints(record, isDebugDeviceKey) : estimateSnippetEdgeRecordPoints,
+    isDebugDeviceKey
+      ? (record, parsedBody) => estimateSnippetEdgeRecordPoints(record, isDebugDeviceKey, parsedBody)
+      : defaultEstimateChunkPoints,
   )
-  const packed = await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk)))
+  const packed = await Promise.all(serializedChunks.map(packSerializedSnippetEdgeChunk))
   const groups = groupPackedForSendBatch(groupPackedChunks(packed))
   let sentChunks = 0
   let messages = 0
@@ -1317,7 +1447,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
     catch (error) {
       const resumeMessage: SnippetEdgeFileResumeMessage = { snippetEdgeStatsFile: key, fromRecord: sentRecords() }
       await retryTransientSnippetEdgeIo(() => env.SNIPPET_EDGE_STATS_REPLAY!.send(resumeMessage, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS }))
-      return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, resumeFromRecord: sentRecords(), error: String(error) }
+      return { missing: false, records: records.length, chunks: serializedChunks.length, messages, invalid: stats.invalid, resumeFromRecord: sentRecords(), error: String(error) }
     }
   }
   let onPremPoints = 0
@@ -1334,7 +1464,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   if (progressExists)
     await deleteSnippetEdgeFileProgress(env, key)
   await env.SNIPPET_EDGE_STATS_LOGS.delete(key).catch(() => undefined)
-  return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, onPremPoints, onPremEvents }
+  return { missing: false, records: records.length, chunks: serializedChunks.length, messages, invalid: stats.invalid, onPremPoints, onPremEvents }
 }
 
 /**
@@ -1346,6 +1476,20 @@ export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, re
   // Normally unpacked by queue() first (consumeSnippetEdgeStatsMessage); handled here too when in process.
   if (isSnippetEdgePackedReplayMessage(body)) {
     await consumeSnippetEdgeStatsMessage(env, requestId, body, (id, chunk) => handleSnippetEdgeStatsMessage(env, id, chunk, fetchHandler))
+    return
+  }
+  if (isSnippetEdgeGzipChunkMessage(body)) {
+    let records: SnippetEdgeStatRecord[]
+    try {
+      records = await unpackSnippetEdgeChunk(body.snippetEdgeStatsGzipChunk)
+    }
+    catch (error) {
+      throw new SnippetEdgeCorruptChunkError(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      )
+    }
+    await handleReplayMessage(env, requestId, { snippetEdgeStats: records }, fetchHandler)
     return
   }
   if (isSnippetEdgeReplayMessage(body)) {
@@ -1402,16 +1546,18 @@ export interface SnippetEdgeDeliveryRetryInfo {
 }
 
 /**
- * Queue handler entry for one message of either queue. A packed message is
- * unpacked in the queue invocation and every chunk is delivered on its own
- * (its own placed fetch invocation, so its own Analytics Engine budget) with
- * bounded concurrency (`SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY`). When one or
- * more chunk deliveries fail, the failed chunks still under
+ * Queue handler entry for one message of either queue. A packed message splits
+ * its raw gzipped chunks and delivers each chunk on its own (its own placed
+ * fetch invocation, so its own Analytics Engine budget and single gunzip/parse)
+ * with bounded concurrency (`SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY`). When one
+ * or more chunk deliveries fail transiently, the failed chunks still under
  * `MAX_REPLAY_ATTEMPTS` and any chunks not started because the first wave
- * failed completely are queued again as one packed message and the
- * original message is acked: retrying the whole message would replay the
- * chunks already delivered twice. Throws only when the message itself must be
- * retried (any other message failing, or that re-send failing).
+ * failed completely are queued again as one packed message and the original
+ * message is acked: retrying the whole message would replay the chunks already
+ * delivered twice. Corrupt chunks (`SnippetEdgeCorruptChunkError`, HTTP 400
+ * `invalid_gzip_chunk`) are dropped cleanly without retry. Throws only when
+ * the message itself must be retried (any other message failing, or that
+ * re-send failing).
  */
 export async function consumeSnippetEdgeStatsMessage(
   env: SnippetEdgeStatsEnv,
@@ -1428,59 +1574,44 @@ export async function consumeSnippetEdgeStatsMessage(
   if (parts.length === 0)
     return
 
-  const unpacked = await Promise.all(parts.map(async (part, index) => {
-    try {
-      return await unpackSnippetEdgeChunk(part)
-    }
-    catch (error) {
-      // Corrupt bytes fail every retry: drop this chunk only.
-      cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped', chunk: index, error })
-      return null
-    }
-  }))
-
-  const validChunkCount = unpacked.filter(records => records !== null).length
-  if (validChunkCount === 0)
-    return
-
   const failed: Array<{ index: number, part: Uint8Array, attempt: number, error: unknown } | undefined> = Array.from({ length: parts.length })
   const unstarted: Array<{ index: number, part: Uint8Array, attempt: number } | undefined> = Array.from({ length: parts.length })
   const exhausted: Array<{ index: number, attempt: number, error: unknown }> = []
   let succeededCount = 0
+  let retryableFailureCount = 0
 
   async function deliverOne(index: number) {
-    const records = unpacked[index]
-    unpacked[index] = null
-    if (!records)
-      return
+    const part = parts[index]!
     // Attempts are counted per chunk: only the chunk that failed spends one.
     const attempt = (previousAttempts?.[index] ?? 0) + 1
     try {
-      const chunk: SnippetEdgeReplayMessage = { snippetEdgeStats: records }
+      const chunk: SnippetEdgeGzipChunkMessage = { snippetEdgeStatsGzipChunk: part }
       await deliver(`${requestId}:${index}`, chunk, { attempt, maxAttempts: MAX_REPLAY_ATTEMPTS })
       succeededCount++
     }
     catch (error) {
+      if (error instanceof SnippetEdgeCorruptChunkError) {
+        // Corrupt bytes fail every retry: drop this chunk only.
+        cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped', chunk: index, error })
+        return
+      }
+      retryableFailureCount++
       if (attempt >= MAX_REPLAY_ATTEMPTS)
         exhausted.push({ index, attempt, error })
       else
-        failed[index] = { index, part: parts[index]!, attempt, error }
+        failed[index] = { index, part, attempt, error }
     }
   }
 
   // Run the first wave before deciding whether the relay is healthy: if zero
-  // chunks succeed, hold back later chunks without burning their attempts; if
-  // at least one succeeds, run all remaining chunks at full bounded concurrency.
-  const firstWaveIndices: number[] = []
-  let next = 0
-  while (next < parts.length && firstWaveIndices.length < SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY) {
-    const index = next++
-    if (unpacked[index] !== null)
-      firstWaveIndices.push(index)
-  }
-  await Promise.all(firstWaveIndices.map(deliverOne))
+  // chunks succeed and at least one failed transiently, hold back later chunks
+  // without burning their attempts; if at least one succeeds (or wave 1 only
+  // dropped corrupt chunks), run all remaining chunks at bounded concurrency.
+  const firstWaveEnd = Math.min(parts.length, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY)
+  let next = firstWaveEnd
+  await Promise.all(Array.from({ length: firstWaveEnd }, (_, index) => deliverOne(index)))
 
-  if (succeededCount > 0 && next < parts.length) {
+  if ((succeededCount > 0 || retryableFailureCount === 0) && next < parts.length) {
     const workerCount = Math.min(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, parts.length - next)
     await Promise.all(Array.from({ length: workerCount }, async () => {
       while (next < parts.length) {
@@ -1494,8 +1625,7 @@ export async function consumeSnippetEdgeStatsMessage(
   // preserve those unstarted chunks with their previous attempt counts intact
   // while still advancing/dropping the chunks that were attempted.
   for (let index = next; index < parts.length; index++) {
-    if (unpacked[index] !== null)
-      unstarted[index] = { index, part: parts[index]!, attempt: previousAttempts?.[index] ?? 0 }
+    unstarted[index] = { index, part: parts[index]!, attempt: previousAttempts?.[index] ?? 0 }
   }
 
   for (const dropped of exhausted) {

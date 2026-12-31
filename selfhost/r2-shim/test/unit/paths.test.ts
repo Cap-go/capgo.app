@@ -63,7 +63,14 @@ describe('s3Url', () => {
   })
 
   it('refuses a key over 1024 bytes', () => {
+    expect(code(() => s3Url(endpoint, 'capgo', 'a'.repeat(1024)))).toBeUndefined()
+    expect(code(() => s3Url(endpoint, 'capgo', 'a'.repeat(1025)))).toBe('InvalidObjectName')
+    expect(code(() => s3Url(endpoint, 'capgo', 'é'.repeat(512)))).toBeUndefined()
     expect(code(() => s3Url(endpoint, 'capgo', 'é'.repeat(513)))).toBe('InvalidObjectName')
+    expect(code(() => s3Url(endpoint, 'capgo', `${'界'.repeat(341)}a`))).toBeUndefined()
+    expect(code(() => s3Url(endpoint, 'capgo', `${'界'.repeat(341)}aa`))).toBe('InvalidObjectName')
+    expect(code(() => s3Url(endpoint, 'capgo', '😀'.repeat(256)))).toBeUndefined()
+    expect(code(() => s3Url(endpoint, 'capgo', `${'😀'.repeat(256)}a`))).toBe('InvalidObjectName')
   })
 
   it('refuses an invalid bucket name', () => {

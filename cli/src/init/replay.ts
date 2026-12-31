@@ -1,13 +1,9 @@
 import type { eventWithTime, fullSnapshotEvent, incrementalSnapshotEvent, metaEvent, serializedNodeWithId } from '@rrweb/types'
 import { randomUUID } from 'node:crypto'
-import type { Document as HappyDocument } from 'happy-dom'
 import { env, stderr, stdin, stdout } from 'node:process'
-import { EventType, IncrementalSource, MouseInteractions, PointerTypes } from '@rrweb/types'
-import { SerializeAddon } from '@xterm/addon-serialize'
+import { EventType, IncrementalSource, MouseInteractions, NodeType, PointerTypes } from '@rrweb/types'
 import { Terminal } from '@xterm/headless'
 import { isCI } from 'ci-info'
-import { Window } from 'happy-dom'
-import { snapshot } from 'rrweb-snapshot'
 import pack from '../../package.json'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { isTruthyEnvValue } from '../posthog'
@@ -17,6 +13,8 @@ import { defaultApiHost, getRemoteConfig, trimTrailingSlashes } from '../utils'
 const DEFAULT_REPLAY_API_HOST = defaultApiHost
 const DEFAULT_COLS = 100
 const DEFAULT_ROWS = 30
+const MIN_TERMINAL_COLS = 2
+const MIN_TERMINAL_ROWS = 1
 const REPLAY_CHAR_WIDTH_PX = 9
 const REPLAY_LINE_HEIGHT_PX = 20
 const REPLAY_PADDING_PX = 32
@@ -24,6 +22,264 @@ const REPLAY_FRAME_THROTTLE_MS = 1000
 const REPLAY_FLUSH_TIMEOUT_MS = 1500
 const DEFAULT_REPLAY_CURRENT_URL = 'capgo-cli://init'
 const DEFAULT_REPLAY_SESSION_PREFIX = 'init'
+const TERMINAL_BG_COLOR = '#0d1117'
+const TERMINAL_FG_COLOR = '#d6deeb'
+const TERMINAL_FONT_FAMILY = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
+const TERMINAL_FONT_SIZE_PX = 14
+const TERMINAL_HTML_PREFIX = `<pre><div style='color: ${TERMINAL_FG_COLOR}; background-color: ${TERMINAL_BG_COLOR}; font-family: ${TERMINAL_FONT_FAMILY}; font-size: ${TERMINAL_FONT_SIZE_PX}px;'>`
+const TERMINAL_HTML_SUFFIX = '</div></pre>'
+const TERMINAL_DOCUMENT_NODE_ID = 1
+const TERMINAL_HTML_NODE_ID = 2
+const TERMINAL_HEAD_NODE_ID = 3
+const TERMINAL_BODY_NODE_ID = 4
+const TERMINAL_CONTAINER_NODE_ID = 5
+const TERMINAL_IMAGE_NODE_ID = 6
+const TERMINAL_ROOT_STYLE = `margin:0;min-height:100%;background:${TERMINAL_BG_COLOR};color:${TERMINAL_FG_COLOR};`
+const TERMINAL_CONTAINER_STYLE = [
+  'box-sizing:border-box',
+  'width:100vw',
+  'min-height:100vh',
+  'margin:0',
+  'padding:0',
+  `background:${TERMINAL_BG_COLOR}`,
+  `color:${TERMINAL_FG_COLOR}`,
+  'overflow:hidden',
+].join(';')
+const TERMINAL_IMAGE_STYLE = [
+  'display:block',
+  'width:100%',
+  'height:100vh',
+  'object-fit:contain',
+  'object-position:top left',
+  `background:${TERMINAL_BG_COLOR}`,
+].join(';')
+const ASCII_PRINTABLE_ONLY_RE = /^[\x20-\x7E]*$/
+const HTML_ESCAPE_TEST_RE = /[&<>"']/
+const HTML_ESCAPE_RE = /[&<>"']/g
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '"': '&quot;',
+  '&': '&amp;',
+  '\'': '&#39;',
+  '<': '&lt;',
+  '>': '&gt;',
+}
+
+const UNICODE6_BMP_COMBINING_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [768, 879],
+  [1155, 1158],
+  [1160, 1161],
+  [1425, 1469],
+  [1471, 1471],
+  [1473, 1474],
+  [1476, 1477],
+  [1479, 1479],
+  [1536, 1539],
+  [1552, 1557],
+  [1611, 1630],
+  [1648, 1648],
+  [1750, 1764],
+  [1767, 1768],
+  [1770, 1773],
+  [1807, 1807],
+  [1809, 1809],
+  [1840, 1866],
+  [1958, 1968],
+  [2027, 2035],
+  [2305, 2306],
+  [2364, 2364],
+  [2369, 2376],
+  [2381, 2381],
+  [2385, 2388],
+  [2402, 2403],
+  [2433, 2433],
+  [2492, 2492],
+  [2497, 2500],
+  [2509, 2509],
+  [2530, 2531],
+  [2561, 2562],
+  [2620, 2620],
+  [2625, 2626],
+  [2631, 2632],
+  [2635, 2637],
+  [2672, 2673],
+  [2689, 2690],
+  [2748, 2748],
+  [2753, 2757],
+  [2759, 2760],
+  [2765, 2765],
+  [2786, 2787],
+  [2817, 2817],
+  [2876, 2876],
+  [2879, 2879],
+  [2881, 2883],
+  [2893, 2893],
+  [2902, 2902],
+  [2946, 2946],
+  [3008, 3008],
+  [3021, 3021],
+  [3134, 3136],
+  [3142, 3144],
+  [3146, 3149],
+  [3157, 3158],
+  [3260, 3260],
+  [3263, 3263],
+  [3270, 3270],
+  [3276, 3277],
+  [3298, 3299],
+  [3393, 3395],
+  [3405, 3405],
+  [3530, 3530],
+  [3538, 3540],
+  [3542, 3542],
+  [3633, 3633],
+  [3636, 3642],
+  [3655, 3662],
+  [3761, 3761],
+  [3764, 3769],
+  [3771, 3772],
+  [3784, 3789],
+  [3864, 3865],
+  [3893, 3893],
+  [3895, 3895],
+  [3897, 3897],
+  [3953, 3966],
+  [3968, 3972],
+  [3974, 3975],
+  [3984, 3991],
+  [3993, 4028],
+  [4038, 4038],
+  [4141, 4144],
+  [4146, 4146],
+  [4150, 4151],
+  [4153, 4153],
+  [4184, 4185],
+  [4448, 4607],
+  [4959, 4959],
+  [5906, 5908],
+  [5938, 5940],
+  [5970, 5971],
+  [6002, 6003],
+  [6068, 6069],
+  [6071, 6077],
+  [6086, 6086],
+  [6089, 6099],
+  [6109, 6109],
+  [6155, 6157],
+  [6313, 6313],
+  [6432, 6434],
+  [6439, 6440],
+  [6450, 6450],
+  [6457, 6459],
+  [6679, 6680],
+  [6912, 6915],
+  [6964, 6964],
+  [6966, 6970],
+  [6972, 6972],
+  [6978, 6978],
+  [7019, 7027],
+  [7616, 7626],
+  [7678, 7679],
+  [8203, 8207],
+  [8234, 8238],
+  [8288, 8291],
+  [8298, 8303],
+  [8400, 8431],
+  [12330, 12335],
+  [12441, 12442],
+  [43014, 43014],
+  [43019, 43019],
+  [43045, 43046],
+  [64286, 64286],
+  [65024, 65039],
+  [65056, 65059],
+  [65279, 65279],
+  [65529, 65531],
+]
+const UNICODE6_NON_BMP_COMBINING_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [68097, 68099],
+  [68101, 68102],
+  [68108, 68111],
+  [68152, 68154],
+  [68159, 68159],
+  [119143, 119145],
+  [119155, 119170],
+  [119173, 119179],
+  [119210, 119213],
+  [119362, 119364],
+  [917505, 917505],
+  [917536, 917631],
+  [917760, 917999],
+]
+
+let cachedUnicode6WidthTable: Uint8Array | undefined
+
+// Mirrors @xterm/headless default UnicodeV6 cell widths so replay wrapping
+// matches the active headless terminal (e.g. U+1F680 🚀 is 1 cell, CJK is 2).
+function getUnicode6WidthTable() {
+  if (!cachedUnicode6WidthTable) {
+    const table = new Uint8Array(65536)
+    table.fill(1)
+    table.fill(0, 0, 32)
+    table.fill(0, 127, 160)
+    table.fill(2, 4352, 4448)
+    table[9001] = 2
+    table[9002] = 2
+    table.fill(2, 11904, 42192)
+    table[12351] = 1
+    table.fill(2, 44032, 55204)
+    table.fill(2, 63744, 64256)
+    table.fill(2, 65040, 65050)
+    table.fill(2, 65072, 65136)
+    table.fill(2, 65280, 65377)
+    table.fill(2, 65504, 65511)
+    for (const [start, end] of UNICODE6_BMP_COMBINING_RANGES)
+      table.fill(0, start, end + 1)
+    cachedUnicode6WidthTable = table
+  }
+  return cachedUnicode6WidthTable
+}
+
+function isUnicode6NonBmpCombining(codePoint: number) {
+  let lo = 0
+  let hi = UNICODE6_NON_BMP_COMBINING_RANGES.length - 1
+  if (codePoint < UNICODE6_NON_BMP_COMBINING_RANGES[0]![0] || codePoint > UNICODE6_NON_BMP_COMBINING_RANGES[hi]![1])
+    return false
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const [start, end] = UNICODE6_NON_BMP_COMBINING_RANGES[mid]!
+    if (codePoint > end)
+      lo = mid + 1
+    else if (codePoint < start)
+      hi = mid - 1
+    else
+      return true
+  }
+  return false
+}
+
+function xtermUnicode6Wcwidth(codePoint: number) {
+  if (codePoint < 32)
+    return 0
+  if (codePoint < 127)
+    return 1
+  if (codePoint < 65536)
+    return getUnicode6WidthTable()[codePoint] ?? 1
+  if (isUnicode6NonBmpCombining(codePoint))
+    return 0
+  return (codePoint >= 0x20000 && codePoint <= 0x2FFFD) || (codePoint >= 0x30000 && codePoint <= 0x3FFFD) ? 2 : 1
+}
+
+function normalizeTerminalCols(cols: number | undefined, fallback = DEFAULT_COLS) {
+  if (typeof cols !== 'number' || !Number.isFinite(cols) || cols <= 0)
+    return fallback
+  return Math.max(MIN_TERMINAL_COLS, Math.floor(cols))
+}
+
+function normalizeTerminalRows(rows: number | undefined, fallback = DEFAULT_ROWS) {
+  if (typeof rows !== 'number' || !Number.isFinite(rows) || rows <= 0)
+    return fallback
+  return Math.max(MIN_TERMINAL_ROWS, Math.floor(rows))
+}
 
 type CliStream = typeof stdout | typeof stderr
 type StreamWrite = CliStream['write']
@@ -173,29 +429,23 @@ export function getReplayViewportSize(cols = DEFAULT_COLS, rows = DEFAULT_ROWS, 
   if (isUsableTerminalPixelSize(terminalPixelSize))
     return { height: Math.round(terminalPixelSize.height), width: Math.round(terminalPixelSize.width) }
 
+  const safeCols = normalizeTerminalCols(cols)
+  const safeRows = normalizeTerminalRows(rows)
   return {
-    height: Math.max(480, Math.round(rows * REPLAY_LINE_HEIGHT_PX + REPLAY_PADDING_PX)),
-    width: Math.max(800, Math.round(cols * REPLAY_CHAR_WIDTH_PX + REPLAY_PADDING_PX)),
+    height: Math.max(480, Math.round(safeRows * REPLAY_LINE_HEIGHT_PX + REPLAY_PADDING_PX)),
+    width: Math.max(800, Math.round(safeCols * REPLAY_CHAR_WIDTH_PX + REPLAY_PADDING_PX)),
   }
 }
 
 function createTerminal(cols: number, rows: number) {
-  const term = new Terminal({
+  return new Terminal({
     allowProposedApi: true,
-    cols,
+    cols: normalizeTerminalCols(cols),
     convertEol: true,
-    fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
-    fontSize: 14,
-    rows,
-    theme: {
-      background: '#0d1117',
-      foreground: '#d6deeb',
-    },
-  } as unknown as ConstructorParameters<typeof Terminal>[0])
-  const serializeAddon = new SerializeAddon()
-  term.loadAddon(serializeAddon)
-  return { serializeAddon, term }
+    rows: normalizeTerminalRows(rows),
+  })
 }
+
 function writeTerminal(term: Terminal, text: string) {
   return new Promise<void>((resolve) => {
     term.write(text, () => resolve())
@@ -210,10 +460,11 @@ function chunkToString(chunk: unknown, encoding?: BufferEncoding) {
   return String(chunk ?? '')
 }
 
-function visibleTerminalText(term: Terminal) {
+function visibleTerminalText(term: Terminal, onlyViewport = false) {
   const lines: string[] = []
   const buffer = term.buffer.active
-  for (let i = 0; i < buffer.length; i++) {
+  const startRow = onlyViewport ? Math.max(0, buffer.length - term.rows) : 0
+  for (let i = startRow; i < buffer.length; i++) {
     const line = buffer.getLine(i)
     const text = line?.translateToString(true) ?? ''
     if (line?.isWrapped && lines.length > 0) {
@@ -229,110 +480,137 @@ function visibleTerminalText(term: Terminal) {
   return lines.join('\n')
 }
 
-function extractHtmlFragment(html: string) {
-  const startMarker = '<!--StartFragment-->'
-  const endMarker = '<!--EndFragment-->'
-  const start = html.indexOf(startMarker)
-  const end = html.indexOf(endMarker)
-  if (start === -1 || end === -1 || end <= start)
-    return html
-
-  return html.slice(start + startMarker.length, end)
+function escapeHtml(text: string) {
+  if (!HTML_ESCAPE_TEST_RE.test(text))
+    return text
+  return text.replace(HTML_ESCAPE_RE, ch => HTML_ESCAPE_MAP[ch]!)
 }
 
-function escapeHtml(text: string) {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+interface VisualRow {
+  text: string
+  width: number
+}
+
+function pushWrappedLine(target: VisualRow[], line: string, cols: number) {
+  if (line.length === 0) {
+    target.push({ text: '', width: 0 })
+    return
+  }
+
+  if (ASCII_PRINTABLE_ONLY_RE.test(line)) {
+    if (line.length <= cols) {
+      target.push({ text: line, width: line.length })
+      return
+    }
+    for (let offset = 0; offset < line.length; offset += cols) {
+      const slice = line.slice(offset, offset + cols)
+      target.push({ text: slice, width: slice.length })
+    }
+    return
+  }
+
+  let currentText = ''
+  let currentWidth = 0
+  let hasBaseCell = false
+  for (const ch of line) {
+    const normalized = ch === '\t' ? ' ' : ch
+    const width = xtermUnicode6Wcwidth(normalized.codePointAt(0)!)
+    if (width === 0) {
+      if (hasBaseCell) {
+        currentText += normalized
+        continue
+      }
+      // Without a preceding base cell, xterm writes a standalone width-0 cell
+      // and advances one column; SerializeAddon omits width-0 cells.
+      if (currentWidth > cols) {
+        target.push({ text: currentText, width: cols })
+        currentText = ''
+        currentWidth = 0
+      }
+      currentWidth += 1
+      continue
+    }
+    if (currentWidth > 0 && currentWidth + width > cols) {
+      target.push({ text: currentText, width: Math.min(currentWidth, cols) })
+      currentText = normalized
+      currentWidth = width
+      hasBaseCell = true
+      continue
+    }
+    currentText += normalized
+    currentWidth += width
+    hasBaseCell = true
+  }
+
+  target.push({ text: currentText, width: Math.min(currentWidth, cols) })
+}
+
+function formatTerminalHtml(text: string, cols: number, rows: number) {
+  const safeCols = normalizeTerminalCols(cols)
+  const safeRows = normalizeTerminalRows(rows)
+  const logicalLines = text.split('\n')
+  const visualRows: VisualRow[] = []
+
+  for (const line of logicalLines)
+    pushWrappedLine(visualRows, line, safeCols)
+
+  const visibleRows = visualRows.length > safeRows
+    ? visualRows.slice(visualRows.length - safeRows)
+    : visualRows
+
+  const fullSpaces = ' '.repeat(safeCols)
+  const blankRowHtml = `<div><span>${fullSpaces}</span></div>`
+  const parts: string[] = [TERMINAL_HTML_PREFIX]
+
+  for (const row of visibleRows) {
+    if (row.width === 0) {
+      parts.push(blankRowHtml)
+      continue
+    }
+    const padLength = safeCols - row.width
+    const escaped = escapeHtml(row.text)
+    parts.push(
+      padLength > 0
+        ? `<div><span>${escaped}${fullSpaces.slice(0, padLength)}</span></div>`
+        : `<div><span>${escaped}</span></div>`,
+    )
+  }
+
+  for (let i = visibleRows.length; i < safeRows; i++)
+    parts.push(blankRowHtml)
+
+  parts.push(TERMINAL_HTML_SUFFIX)
+  return parts.join('')
+}
+
+function buildTerminalReplayFrame(text: string, cols = DEFAULT_COLS, rows = DEFAULT_ROWS, terminalPixelSize?: TerminalPixelSize): TerminalReplayFrame {
+  const safeCols = normalizeTerminalCols(cols)
+  const safeRows = normalizeTerminalRows(rows)
+  const viewport = getReplayViewportSize(safeCols, safeRows, terminalPixelSize)
+  return {
+    height: viewport.height,
+    html: formatTerminalHtml(text, safeCols, safeRows),
+    text,
+    width: viewport.width,
+  }
 }
 
 export async function renderRedactedTerminalFrame(rawAnsi: string, cols = DEFAULT_COLS, rows = DEFAULT_ROWS, terminalPixelSize?: TerminalPixelSize): Promise<TerminalReplayFrame> {
   const normalizedTerminal = createTerminal(cols, rows)
-  await writeTerminal(normalizedTerminal.term, rawAnsi)
-  const text = redactSecrets(visibleTerminalText(normalizedTerminal.term))
-  normalizedTerminal.term.dispose()
-
-  const { serializeAddon, term } = createTerminal(cols, rows)
-  await writeTerminal(term, text)
-  const html = extractHtmlFragment(serializeAddon.serializeAsHTML({ includeGlobalBackground: true, scrollback: 0 }))
-  const viewport = getReplayViewportSize(cols, rows, terminalPixelSize)
-  term.dispose()
-  return { height: viewport.height, html, text, width: viewport.width }
+  await writeTerminal(normalizedTerminal, rawAnsi)
+  const text = redactSecrets(visibleTerminalText(normalizedTerminal))
+  const terminalCols = normalizedTerminal.cols
+  const terminalRows = normalizedTerminal.rows
+  normalizedTerminal.dispose()
+  return buildTerminalReplayFrame(text, terminalCols, terminalRows, terminalPixelSize)
 }
 
 export async function renderRedactedTerminalText(rawAnsi: string, cols = DEFAULT_COLS, rows = DEFAULT_ROWS) {
-  return (await renderRedactedTerminalFrame(rawAnsi, cols, rows)).text
-}
-
-async function patchRrwebGlobals<T>(window: Window, document: HappyDocument, task: () => T | Promise<T>) {
-  const globalObject = globalThis as unknown as Record<string, unknown>
-  const windowObject = window as unknown as Record<string, unknown>
-  const patchedEntries: Array<[string, PropertyDescriptor | undefined]> = []
-  const patchGlobal = (key: string, value: unknown) => {
-    const previousDescriptor = Object.getOwnPropertyDescriptor(globalObject, key)
-    patchedEntries.push([key, previousDescriptor])
-    Object.defineProperty(globalObject, key, {
-      configurable: true,
-      enumerable: previousDescriptor?.enumerable ?? true,
-      value,
-      writable: true,
-    })
-  }
-
-  for (const [key, value] of Object.entries(windowObject)) {
-    if (typeof value !== 'function' || !/^(HTML|SVG|CSS|Node|Document|Element|Text|CharacterData|Comment|ShadowRoot|MutationObserver|XML)/.test(key))
-      continue
-
-    patchGlobal(key, value)
-  }
-
-  for (const [key, value] of [
-    ['document', document],
-    ['window', window],
-    ['navigator', window.navigator],
-  ] as const)
-    patchGlobal(key, value)
-
-  try {
-    return await task()
-  }
-  finally {
-    for (const [key, previousDescriptor] of patchedEntries.reverse()) {
-      if (previousDescriptor)
-        Object.defineProperty(globalObject, key, previousDescriptor)
-      else delete globalObject[key]
-    }
-  }
-}
-
-function findSerializedNodeId(node: serializedNodeWithId, tagName: string): number | undefined {
-  const candidate = node as unknown as { childNodes?: serializedNodeWithId[], id?: number, tagName?: string }
-  if (candidate.tagName === tagName && typeof candidate.id === 'number')
-    return candidate.id
-
-  for (const child of candidate.childNodes || []) {
-    const id = findSerializedNodeId(child, tagName)
-    if (id !== undefined)
-      return id
-  }
-
-  return undefined
-}
-function findSerializedNodeIdByAttribute(node: serializedNodeWithId, attribute: string, value: string): number | undefined {
-  const candidate = node as unknown as { attributes?: Record<string, unknown>, childNodes?: serializedNodeWithId[], id?: number }
-  if (candidate.attributes?.[attribute] === value && typeof candidate.id === 'number')
-    return candidate.id
-
-  for (const child of candidate.childNodes || []) {
-    const id = findSerializedNodeIdByAttribute(child, attribute, value)
-    if (id !== undefined)
-      return id
-  }
-
-  return undefined
+  const normalizedTerminal = createTerminal(cols, rows)
+  await writeTerminal(normalizedTerminal, rawAnsi)
+  const text = redactSecrets(visibleTerminalText(normalizedTerminal))
+  normalizedTerminal.dispose()
+  return text
 }
 
 function normalizeTerminalFrame(frame: TerminalReplayFrame | string): TerminalReplayFrame {
@@ -351,9 +629,9 @@ function normalizeTerminalFrame(frame: TerminalReplayFrame | string): TerminalRe
 function buildTerminalImageDataUrl(frame: TerminalReplayFrame) {
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.width}" height="${frame.height}" viewBox="0 0 ${frame.width} ${frame.height}">`,
-    `<rect width="${frame.width}" height="${frame.height}" fill="#0d1117"/>`,
+    `<rect width="${frame.width}" height="${frame.height}" fill="${TERMINAL_BG_COLOR}"/>`,
     `<foreignObject width="${frame.width}" height="${frame.height}">`,
-    `<div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;width:100%;height:100%;padding:16px;background:#0d1117;color:#d6deeb;overflow:hidden;font:14px/${REPLAY_LINE_HEIGHT_PX}px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"><style>pre{margin:0;font:inherit}</style>`,
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;width:100%;height:100%;padding:16px;background:${TERMINAL_BG_COLOR};color:${TERMINAL_FG_COLOR};overflow:hidden;font:${TERMINAL_FONT_SIZE_PX}px/${REPLAY_LINE_HEIGHT_PX}px ${TERMINAL_FONT_FAMILY};"><style>pre{margin:0;font:inherit}</style>`,
     frame.html,
     '</div></foreignObject></svg>',
   ].join('')
@@ -361,62 +639,75 @@ function buildTerminalImageDataUrl(frame: TerminalReplayFrame) {
   return `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
 }
 
-export async function createTerminalSnapshot(frameInput: TerminalReplayFrame | string, options: { ariaLabel?: string, currentUrl?: string } = {}): Promise<TerminalSnapshot> {
+function buildTerminalSnapshot(frameInput: TerminalReplayFrame | string, options: { ariaLabel?: string, currentUrl?: string } = {}): TerminalSnapshot {
   const frame = normalizeTerminalFrame(frameInput)
-  const window = new Window({ url: options.currentUrl || DEFAULT_REPLAY_CURRENT_URL })
-  const document = window.document as HappyDocument
-
-  document.documentElement.setAttribute('style', 'margin:0;min-height:100%;background:#0d1117;color:#d6deeb;')
-  document.body.setAttribute('style', 'margin:0;min-height:100%;background:#0d1117;color:#d6deeb;')
-
-  const terminal = document.createElement('div')
-  terminal.setAttribute('aria-label', options.ariaLabel || 'Capgo terminal replay')
-  terminal.setAttribute('aria-multiline', 'true')
-  terminal.setAttribute('data-capgo-terminal', 'true')
-  terminal.setAttribute('role', 'textbox')
-  terminal.setAttribute('style', [
-    'box-sizing:border-box',
-    'width:100vw',
-    'min-height:100vh',
-    'margin:0',
-    'padding:0',
-    'background:#0d1117',
-    'color:#d6deeb',
-    'overflow:hidden',
-  ].join(';'))
-
-  const terminalImage = document.createElement('img')
-  terminalImage.setAttribute('alt', frame.text)
-  terminalImage.setAttribute('src', buildTerminalImageDataUrl(frame))
-  terminalImage.setAttribute('style', [
-    'display:block',
-    'width:100%',
-    'height:100vh',
-    'object-fit:contain',
-    'object-position:top left',
-    'background:#0d1117',
-  ].join(';'))
-  terminal.appendChild(terminalImage)
-  document.body.appendChild(terminal)
-
-  const node = await patchRrwebGlobals(window, document, () => snapshot(document as unknown as Document, {
-    blockClass: 'ph-no-capture',
-    inlineStylesheet: false,
-    maskTextClass: 'ph-mask',
-    preserveWhiteSpace: true,
-  }))
-
-  if (!node)
-    throw new Error('Could not serialize init replay snapshot')
+  const imgNode: serializedNodeWithId = {
+    attributes: {
+      alt: frame.text,
+      src: buildTerminalImageDataUrl(frame),
+      style: TERMINAL_IMAGE_STYLE,
+    },
+    childNodes: [],
+    id: TERMINAL_IMAGE_NODE_ID,
+    tagName: 'img',
+    type: NodeType.Element,
+  }
+  const terminalNode: serializedNodeWithId = {
+    attributes: {
+      'aria-label': options.ariaLabel || 'Capgo terminal replay',
+      'aria-multiline': 'true',
+      'data-capgo-terminal': 'true',
+      role: 'textbox',
+      style: TERMINAL_CONTAINER_STYLE,
+    },
+    childNodes: [imgNode],
+    id: TERMINAL_CONTAINER_NODE_ID,
+    tagName: 'div',
+    type: NodeType.Element,
+  }
+  const bodyNode: serializedNodeWithId = {
+    attributes: {
+      style: TERMINAL_ROOT_STYLE,
+    },
+    childNodes: [terminalNode],
+    id: TERMINAL_BODY_NODE_ID,
+    tagName: 'body',
+    type: NodeType.Element,
+  }
+  const headNode: serializedNodeWithId = {
+    attributes: {},
+    childNodes: [],
+    id: TERMINAL_HEAD_NODE_ID,
+    tagName: 'head',
+    type: NodeType.Element,
+  }
+  const htmlNode: serializedNodeWithId = {
+    attributes: {
+      style: TERMINAL_ROOT_STYLE,
+    },
+    childNodes: [headNode, bodyNode],
+    id: TERMINAL_HTML_NODE_ID,
+    tagName: 'html',
+    type: NodeType.Element,
+  }
+  const documentNode: serializedNodeWithId = {
+    childNodes: [htmlNode],
+    id: TERMINAL_DOCUMENT_NODE_ID,
+    type: NodeType.Document,
+  }
 
   return {
-    node,
-    terminalNodeId: findSerializedNodeIdByAttribute(node, 'data-capgo-terminal', 'true') || findSerializedNodeId(node, 'div') || node.id,
+    node: documentNode,
+    terminalNodeId: TERMINAL_CONTAINER_NODE_ID,
   }
 }
 
+export async function createTerminalSnapshot(frameInput: TerminalReplayFrame | string, options: { ariaLabel?: string, currentUrl?: string } = {}): Promise<TerminalSnapshot> {
+  return buildTerminalSnapshot(frameInput, options)
+}
+
 export async function createTerminalSnapshotNode(frame: TerminalReplayFrame | string): Promise<serializedNodeWithId> {
-  return (await createTerminalSnapshot(frame)).node
+  return buildTerminalSnapshot(frame).node
 }
 export function createTerminalInteractionEvents(input: {
   terminalNodeId: number
@@ -496,7 +787,6 @@ class InitReplayRecorder implements InitReplayController {
   readonly sessionId: string
   private readonly pendingSends = new Set<Promise<boolean>>()
   private readonly restoreWrites: Array<() => void> = []
-  private readonly serializeAddon: SerializeAddon
   private readonly term: Terminal
   private captureTimer: NodeJS.Timeout | undefined
   private disposed = false
@@ -508,6 +798,9 @@ class InitReplayRecorder implements InitReplayController {
   private terminalPixelSizeSource: Promise<TerminalPixelSize | undefined>
   private readonly windowId = `cli-${randomUUID()}`
 
+  private readonly cols: number
+  private readonly rows: number
+
   constructor(
     private readonly apikey: string,
     private readonly replayUrl: Promise<string | undefined>,
@@ -515,17 +808,17 @@ class InitReplayRecorder implements InitReplayController {
     private readonly transport: InitReplayTransport,
     private readonly currentUrl: string,
     private readonly ariaLabel: string | undefined,
-    private readonly cols: number,
-    private readonly rows: number,
+    cols: number,
+    rows: number,
     private readonly throttleMs: number,
     terminalPixelSize: Promise<TerminalPixelSize | undefined>,
     sessionPrefix: string,
   ) {
+    this.cols = normalizeTerminalCols(cols)
+    this.rows = normalizeTerminalRows(rows)
     this.terminalPixelSizeSource = terminalPixelSize
     this.sessionId = `${sessionPrefix}-${randomUUID()}`
-    const { serializeAddon, term } = createTerminal(cols, rows)
-    this.serializeAddon = serializeAddon
-    this.term = term
+    this.term = createTerminal(this.cols, this.rows)
     this.patchStream(stdout)
     this.patchStream(stderr)
     stdout.on('resize', this.resize)
@@ -587,8 +880,8 @@ class InitReplayRecorder implements InitReplayController {
     if (this.disposed)
       return
 
-    const cols = stdout.columns || this.cols
-    const rows = stdout.rows || this.rows
+    const cols = normalizeTerminalCols(stdout.columns, this.cols)
+    const rows = normalizeTerminalRows(stdout.rows, this.rows)
     this.lastSnapshotText = ''
     this.hasSentMeta = false
     this.metaGeneration += 1
@@ -639,15 +932,20 @@ class InitReplayRecorder implements InitReplayController {
       return
     await this.pendingTerminalWrite
 
-    const rawAnsi = this.serializeAddon.serialize({ scrollback: 0 })
-    const terminalPixelSize = await this.resolveTerminalPixelSize()
-    const frame = await renderRedactedTerminalFrame(rawAnsi, stdout.columns || this.cols, stdout.rows || this.rows, terminalPixelSize)
-    if (!frame.text || (!force && frame.text === this.lastSnapshotText))
+    const text = redactSecrets(visibleTerminalText(this.term, true))
+    if (!text || (!force && text === this.lastSnapshotText))
       return
+
+    const terminalPixelSize = await this.resolveTerminalPixelSize()
+    if (!force && text === this.lastSnapshotText)
+      return
+
+    const cols = normalizeTerminalCols(stdout.columns, this.cols)
+    const rows = normalizeTerminalRows(stdout.rows, this.rows)
+    const frame = buildTerminalReplayFrame(text, cols, rows, terminalPixelSize)
 
     this.lastSnapshotText = frame.text
     const timestamp = Date.now()
-    const viewport = getReplayViewportSize(stdout.columns || this.cols, stdout.rows || this.rows, terminalPixelSize)
     const events: eventWithTime[] = []
 
     const metaGenerationAtCapture = this.metaGeneration
@@ -655,9 +953,9 @@ class InitReplayRecorder implements InitReplayController {
     if (frameIncludesMeta) {
       const metaEventWithTime = {
         data: {
-          height: viewport.height,
+          height: frame.height,
           href: this.currentUrl,
-          width: viewport.width,
+          width: frame.width,
         },
         timestamp,
         type: EventType.Meta,
@@ -665,7 +963,7 @@ class InitReplayRecorder implements InitReplayController {
       events.push(metaEventWithTime)
     }
 
-    const terminalSnapshot = await createTerminalSnapshot(frame, { ariaLabel: this.ariaLabel, currentUrl: this.currentUrl })
+    const terminalSnapshot = buildTerminalSnapshot(frame, { ariaLabel: this.ariaLabel, currentUrl: this.currentUrl })
     const snapshotEventWithTime = {
       data: {
         initialOffset: { left: 0, top: 0 },

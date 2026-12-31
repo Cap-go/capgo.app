@@ -40,6 +40,7 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notificati
 vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
+  getChannelDeviceOverridePg: vi.fn(() => Promise.resolve(null)),
   getPgExecutor: vi.fn(() => ({})),
   getPgClient: vi.fn(() => Promise.resolve({ client: 'pg' })),
   requestInfosChannelDevicePostgres: vi.fn(() => Promise.resolve(null)),

@@ -6,6 +6,7 @@ import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driv
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildManifestSizeLookupQuery, normalizeManifestSizeFiles } from '../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts'
 import { completeVersionManifest, versionManifestJsonSql, versionManifestRowsSql } from '../backend/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
+import { partialPageCursor } from '../backend/functions/_backend/triggers/cron_delta_storage_gc.ts'
 import { ORG_ID, POSTGRES_URL, resetAndSeedAppData, resetAppData, USER_ID } from './test-utils.ts'
 
 const id = randomUUID()
@@ -464,6 +465,13 @@ describe('delta storage v2 legacy guards', () => {
       await client.query('SELECT public.delta_gc_finish($1, NULL, NULL, false)', [APP_ID])
       const state = await client.query(`SELECT list_org, pending_orgs, next_run_at <= now() AS soon FROM public.delta_gc_state WHERE app_id = $1`, [APP_ID])
       expect(state.rows[0]).toEqual({ list_org: 'org-a', pending_orgs: ['org-b'], soon: true })
+
+      // The place inside a page comes back exactly as the worker saved it.
+      const cursor = partialPageCursor(`orgs/org-a/apps/${APP_ID}/delta/a"b\\c é😀.js`, 'opaque+/=')
+      await client.query('SELECT public.delta_gc_finish($1, $2, NULL, false)', [APP_ID, cursor])
+      await client.query(`UPDATE public.delta_gc_state SET next_run_at = '-infinity' WHERE app_id = $1`, [APP_ID])
+      const claimed = await client.query('SELECT app_id, list_org, list_cursor FROM public.delta_gc_claim(1)')
+      expect(claimed.rows).toEqual([{ app_id: APP_ID, list_org: 'org-a', list_cursor: cursor }])
     })
   })
 

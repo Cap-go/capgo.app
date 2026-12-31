@@ -13,6 +13,8 @@ const {
   checkPermissionsBatch,
   checkPermissionsWithStatus,
   invalidatePermissionCache,
+  MAX_CONCURRENT_FALLBACK_SINGLE_RPCS,
+  MAX_CONCURRENT_PERMISSION_RPCS,
   MAX_PERMISSION_CHECKS_PER_RPC,
   userHasPermission,
   userHasPermissionsBatch,
@@ -154,6 +156,203 @@ describe('console permission batching', () => {
     expect(results.filter(Boolean)).toHaveLength(Math.ceil(count / 2))
   })
 
+  it('runs chunked RPCs in parallel with bounded concurrency and preserves out-of-order result mapping', async () => {
+    const fullChunks = MAX_CONCURRENT_PERMISSION_RPCS + 4
+    const remainder = 17
+    const totalChecks = MAX_PERMISSION_CHECKS_PER_RPC * fullChunks + remainder
+    let inFlight = 0
+    let maxInFlight = 0
+    let callIndex = 0
+
+    mocks.rpc.mockImplementation(async (name: string, args: { p_checks: BatchEntry[] }) => {
+      if (name !== 'rbac_check_permissions')
+        throw new Error(`unexpected rpc ${name}`)
+      const myCall = callIndex++
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      // Reverse latency across chunks so later chunks finish before earlier ones.
+      await new Promise(resolve => setTimeout(resolve, (fullChunks + 2 - myCall) * 3))
+      inFlight -= 1
+      return {
+        data: args.p_checks.map((entry, idx) => ({
+          idx,
+          key: entry.key,
+          allowed: (entry.channel_id ?? 0) % 3 === 0,
+        })),
+        error: null,
+      }
+    })
+
+    const results = await checkPermissionsBatch(Array.from({ length: totalChecks }, (_, channelId) => ({
+      permissions: 'channel.read' as const,
+      scope: { channelId },
+    })))
+
+    expect(maxInFlight).toBe(MAX_CONCURRENT_PERMISSION_RPCS)
+    expect(batchCalls()).toHaveLength(fullChunks + 1)
+    expect(batchCalls().map(([, args]) => args.p_checks.length)).toEqual([
+      ...Array.from({ length: fullChunks }, () => MAX_PERMISSION_CHECKS_PER_RPC),
+      remainder,
+    ])
+    expect(results).toHaveLength(totalChecks)
+    expect(results.every((allowed, channelId) => allowed === (channelId % 3 === 0))).toBe(true)
+  })
+
+  it('isolates a failing chunk from succeeding concurrent chunks without corrupting cache', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      let chunk2Fails = true
+      mocks.rpc.mockImplementation(async (name: string, args: Record<string, any>) => {
+        await new Promise(resolve => setTimeout(resolve, 5))
+        if (name === 'rbac_check_permissions') {
+          const entries = args.p_checks as BatchEntry[]
+          const isChunk2 = chunk2Fails && entries.some(entry => (entry.channel_id ?? -1) >= MAX_PERMISSION_CHECKS_PER_RPC && (entry.channel_id ?? -1) < MAX_PERMISSION_CHECKS_PER_RPC * 2)
+          if (isChunk2)
+            throw new Error('network drop')
+          return {
+            data: entries.map((entry, idx) => ({
+              idx,
+              key: entry.key,
+              allowed: (entry.channel_id ?? 0) % 2 === 0,
+            })),
+            error: null,
+          }
+        }
+        if (name === 'rbac_check_permission')
+          throw new Error('network drop')
+        throw new Error(`unexpected rpc ${name}`)
+      })
+
+      const total = MAX_PERMISSION_CHECKS_PER_RPC * 3
+      const results = await checkPermissionsBatch(Array.from({ length: total }, (_, channelId) => ({
+        permissions: 'channel.read' as const,
+        scope: { channelId },
+      })))
+
+      // Chunks 1 and 3 succeed with exact per-item booleans; chunk 2 resolves false.
+      for (let id = 0; id < total; id++) {
+        const expected = id >= MAX_PERMISSION_CHECKS_PER_RPC && id < MAX_PERMISSION_CHECKS_PER_RPC * 2
+          ? false
+          : id % 2 === 0
+        expect(results[id]).toBe(expected)
+      }
+
+      // Chunks 1 and 3 stay cached (0 new RPCs); chunk 2 was evicted and retries.
+      mocks.rpc.mockClear()
+      expect(await checkPermissions('channel.read', { channelId: 0 })).toBe(true)
+      expect(await checkPermissions('channel.read', { channelId: 1 })).toBe(false)
+      expect(await checkPermissions('channel.read', { channelId: MAX_PERMISSION_CHECKS_PER_RPC * 2 })).toBe(true)
+      expect(mocks.rpc).not.toHaveBeenCalled()
+
+      expect(await checkPermissionsWithStatus('channel.read', { channelId: MAX_PERMISSION_CHECKS_PER_RPC })).toBe('error')
+      await expect(
+        checkPermissions('channel.read', { channelId: MAX_PERMISSION_CHECKS_PER_RPC }, { throwOnError: true }),
+      ).rejects.toThrow('Permission lookup failed')
+
+      // Once the transient failure clears, chunk 2 retries cleanly and caches.
+      chunk2Fails = false
+      expect(await checkPermissionsWithStatus('channel.read', { channelId: MAX_PERMISSION_CHECKS_PER_RPC })).toBe('allowed')
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('deduplicates repeated keys across multi-chunk batches before chunking', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    mocks.rpc.mockImplementation(async (name: string, args: { p_checks: BatchEntry[] }) => {
+      if (name !== 'rbac_check_permissions')
+        throw new Error(`unexpected rpc ${name}`)
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      inFlight -= 1
+      return {
+        data: args.p_checks.map((entry, idx) => ({
+          idx,
+          key: entry.key,
+          allowed: (entry.channel_id ?? 0) % 2 === 0,
+        })),
+        error: null,
+      }
+    })
+
+    const uniqueCount = MAX_PERMISSION_CHECKS_PER_RPC * 2 + 5
+    const totalRequests = uniqueCount * 4
+    const results = await checkPermissionsBatch(Array.from({ length: totalRequests }, (_, idx) => ({
+      permissions: 'channel.read' as const,
+      scope: { channelId: idx % uniqueCount },
+    })))
+
+    expect(batchCalls()).toHaveLength(3)
+    expect(batchCalls().map(([, args]) => args.p_checks.length)).toEqual([
+      MAX_PERMISSION_CHECKS_PER_RPC,
+      MAX_PERMISSION_CHECKS_PER_RPC,
+      5,
+    ])
+    expect(maxInFlight).toBe(3)
+    expect(results).toHaveLength(totalRequests)
+    expect(results.every((allowed, idx) => allowed === ((idx % uniqueCount) % 2 === 0))).toBe(true)
+  })
+
+  it('does not evict a newer cache entry when an earlier in-flight chunk fails after cache invalidation', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const gates: Array<() => void> = []
+      let batchCallNum = 0
+
+      mocks.rpc.mockImplementation(async (name: string, args: Record<string, any>) => {
+        if (name === 'rbac_check_permissions') {
+          batchCallNum += 1
+          const myCall = batchCallNum
+          const entries = args.p_checks as BatchEntry[]
+          if (myCall <= 2) {
+            await new Promise<void>(resolve => gates.push(resolve))
+            if (myCall === 2)
+              return { data: null, error: { message: 'stale chunk failed' } }
+          }
+          return {
+            data: entries.map((entry, idx) => ({ idx, key: entry.key, allowed: true })),
+            error: null,
+          }
+        }
+        if (name === 'rbac_check_permission')
+          return { data: null, error: { message: 'stale single failed' } }
+        throw new Error(`unexpected rpc ${name}`)
+      })
+
+      // Launch 2 concurrent chunks for user-1.
+      const firstBatchPromise = checkPermissionsBatch(Array.from({ length: MAX_PERMISSION_CHECKS_PER_RPC + 1 }, (_, channelId) => ({
+        permissions: 'channel.read' as const,
+        scope: { channelId },
+      })))
+
+      // Wait until both chunks are in flight.
+      await vi.waitFor(() => expect(gates).toHaveLength(2))
+
+      // Switch user / invalidate cache while first batch is still in flight, and cache a fresh check for channelId=200.
+      mocks.user = { id: 'user-2' }
+      const freshResult = await checkPermissions('channel.read', { channelId: MAX_PERMISSION_CHECKS_PER_RPC })
+      expect(freshResult).toBe(true)
+
+      // Now let the stale first batch finish (chunk 2 errors out).
+      gates[0]()
+      gates[1]()
+      const firstResults = await firstBatchPromise
+      expect(firstResults[0]).toBe(true)
+      expect(firstResults[MAX_PERMISSION_CHECKS_PER_RPC]).toBe(false)
+
+      // User-2's cached entry must still be intact (no extra RPC).
+      mocks.rpc.mockClear()
+      expect(await checkPermissions('channel.read', { channelId: MAX_PERMISSION_CHECKS_PER_RPC })).toBe(true)
+      expect(mocks.rpc).not.toHaveBeenCalled()
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
+  })
+
   it('falls back to single checks when the batch RPC fails, without caching errors', async () => {
     mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (name === 'rbac_check_permissions')
@@ -221,6 +420,50 @@ describe('console permission batching', () => {
       // Recovery on retry -> 'allowed'.
       grantBatch(() => true)
       expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('allowed')
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('bounds single-check fallback concurrency across concurrent failed chunks', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      let inFlightSingles = 0
+      let maxInFlightSingles = 0
+
+      mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'rbac_check_permissions')
+          return { data: null, error: { message: 'batch rpc down' } }
+        if (name === 'rbac_check_permission') {
+          inFlightSingles += 1
+          maxInFlightSingles = Math.max(maxInFlightSingles, inFlightSingles)
+          await new Promise(resolve => setTimeout(resolve, 2))
+          inFlightSingles -= 1
+          const channelId = Number(args.p_channel_id ?? 0)
+          return { data: channelId % 2 === 0, error: null }
+        }
+        throw new Error(`unexpected rpc ${name}`)
+      })
+
+      // 3 chunks (420 checks) + an overlapping flush all fail batch RPC concurrently.
+      const total = MAX_PERMISSION_CHECKS_PER_RPC * 2 + 20
+      const batchPromise = checkPermissionsBatch(Array.from({ length: total }, (_, channelId) => ({
+        permissions: 'channel.read' as const,
+        scope: { channelId },
+      })))
+      await new Promise(resolve => setTimeout(resolve, 1))
+      const overlappingPromise = checkPermissionsBatch(Array.from({ length: 30 }, (_, idx) => ({
+        permissions: 'channel.read' as const,
+        scope: { channelId: total + idx },
+      })))
+      const [results, overlappingResults] = await Promise.all([batchPromise, overlappingPromise])
+
+      expect(batchCalls()).toHaveLength(4)
+      expect(maxInFlightSingles).toBe(MAX_CONCURRENT_FALLBACK_SINGLE_RPCS)
+      expect(results).toHaveLength(total)
+      expect(results.every((allowed, idx) => allowed === (idx % 2 === 0))).toBe(true)
+      expect(overlappingResults.every((allowed, idx) => allowed === ((total + idx) % 2 === 0))).toBe(true)
     }
     finally {
       errorSpy.mockRestore()

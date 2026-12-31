@@ -12,7 +12,6 @@ import type {
   CapgoNotificationRegistration,
   CapgoNotificationSyncResult,
   CapgoNotificationToken,
-  CapgoNotificationsConfig,
   CapgoNotificationsNativePlugin,
   CapgoNotificationsPlugin,
   CapgoPushNotificationSchema,
@@ -26,8 +25,10 @@ export * from './definitions'
 const NativeCapgoNotifications = registerPlugin<CapgoNotificationsNativePlugin>('CapgoNotifications')
 const DEFAULT_SERVER_URL = 'https://api.capgo.app'
 const MAX_EVENT_QUEUE_SIZE = 512
-const MAX_EVENT_FLUSH_ATTEMPTS = 12
+const MAX_EVENT_FLUSH_ATTEMPTS = 5
 const EVENT_QUEUE_FLUSH_LIMIT = 50
+const EVENT_RETRY_DELAY_MS = 30_000
+const REGISTRATION_REQUEST_TIMEOUT_MS = 15_000
 const NATIVE_UPDATE_CHECK_KEY = 'capgoNativeUpdateCheck'
 
 interface UpdaterTriggerResult {
@@ -68,6 +69,42 @@ interface QueuedNotificationEvent extends CapgoNotificationEvent {
   eventId: string
   occurredAt: string
   attempts: number
+  retryAfter?: number
+  probeFailed?: boolean
+  pendingOrigin?: string
+  needsDeviceId?: boolean
+}
+
+interface NotificationTarget {
+  appId: string
+  serverUrl: string
+  storageId: string
+  // Credentials can recover even while the event queue is still unreadable.
+  cacheId: string
+  badgeReadFailed?: boolean
+  scoped: string
+  hasPending?: boolean
+}
+
+interface ProvisionalQueue {
+  events: QueuedNotificationEvent[]
+  resolved?: NotificationTarget
+}
+
+type EventIdentity = Pick<StoredNotificationRegistration, 'externalId' | 'recipientKey' | 'deviceKey'>
+type RegistrationPredecessor = EventIdentity & Pick<StoredNotificationRegistration, 'eventProof'>
+
+interface UnreadQueue {
+  events: Map<string, QueuedNotificationEvent>
+  claim?: { origin: string, registration?: EventIdentity }
+  replacements?: Map<string, QueuedNotificationEvent | null>
+}
+
+interface ReplayOptions {
+  startup?: boolean
+  probe?: 'before' | 'after'
+  startedAt?: number
+  retryId?: string
 }
 
 interface ListenerState {
@@ -77,8 +114,45 @@ interface ListenerState {
   registrationChanged: Set<(token: CapgoNotificationToken) => void>
 }
 
+type BadgeAcknowledgement = () => Promise<string | undefined> | undefined
+type BadgeReports = Set<() => void>
+
+interface UnregisteredBadge {
+  badge: number
+  badgeRevision: number
+  report?: BadgeAcknowledgement
+}
+
+interface PendingBadge {
+  target?: NotificationTarget
+  push?: CapgoNotificationEvent
+  applied: UnregisteredBadge
+  firstRegistration?: boolean
+  manualVersion?: number
+  rollback?: { value?: UnregisteredBadge, staged: boolean, pending?: PendingBadge }
+  outcome?: 'saved' | 'failed'
+  recipientVersion: number
+}
+
 interface RuntimeState {
-  config?: CapgoNotificationsConfig
+  config?: NotificationTarget
+  registrationVersion: number
+  savedRegistrationVersion: number
+  registrationSyncPending: boolean
+  pendingRegistrations: Map<BadgeReports, number>
+  tokenClaims: number
+  registrationWrites: Map<Promise<unknown>, { scoped: string, externalId: string, identityProof: string, pushToken: string, target: NotificationTarget }>
+  predecessors: Map<string, RegistrationPredecessor>
+  deactivations: Map<string, Promise<void>>
+  releasedWrites: WeakSet<Promise<unknown>>
+  unsavedRegistrations: Map<string, StoredNotificationRegistration | null>
+  recipientVersion: number
+  targets: Map<string, NotificationTarget>
+  legacyOrigins: Map<string, string>
+  provisionalQueues: Map<string, ProvisionalQueue>
+  pendingBackups: Map<string, Set<string>>
+  unreadQueues: Map<string, UnreadQueue>
+  unsavedQueues: Map<string, QueuedNotificationEvent[]>
   externalId?: string
   identityProof?: string
   tags: string[]
@@ -86,11 +160,20 @@ interface RuntimeState {
   consent: boolean
   badge: number
   badgeRevision: number
+  badgeWriteVersion: number
+  manualBadgeVersion: number
+  pendingBadge?: PendingBadge
+  unregisteredBadge?: UnregisteredBadge
   token?: CapgoNotificationToken
   installId?: string
   bridgeListenersReady: boolean
   bridgeListenersPromise?: Promise<void>
-  eventFlushPromise?: Promise<void>
+  eventFlushes: Map<string, {
+    target: NotificationTarget
+    events: QueuedNotificationEvent[]
+    batch: Map<string, QueuedNotificationEvent>
+    promise: Promise<string | undefined>
+  }>
   lastRegistration?: StoredNotificationRegistration
   handledUpdateNotifications: Set<string>
   updateNotificationChecks: Map<string, Promise<void>>
@@ -103,12 +186,32 @@ interface RuntimeState {
 }
 
 const state: RuntimeState = {
+  registrationVersion: 0,
+  savedRegistrationVersion: 0,
+  registrationSyncPending: false,
+  pendingRegistrations: new Map(),
+  tokenClaims: 0,
+  registrationWrites: new Map(),
+  predecessors: new Map(),
+  deactivations: new Map(),
+  releasedWrites: new WeakSet(),
+  unsavedRegistrations: new Map(),
+  recipientVersion: 0,
   tags: [],
   attributes: {},
   consent: true,
   badge: 0,
   badgeRevision: 0,
+  badgeWriteVersion: 0,
+  manualBadgeVersion: 0,
   bridgeListenersReady: false,
+  eventFlushes: new Map(),
+  targets: new Map(),
+  legacyOrigins: new Map(),
+  provisionalQueues: new Map(),
+  pendingBackups: new Map(),
+  unreadQueues: new Map(),
+  unsavedQueues: new Map(),
   updateNotificationChecks: new Map(),
   handledUpdateNotifications: new Set(),
   listeners: {
@@ -132,23 +235,135 @@ function assertNativePlatform(): CapgoNotificationPlatform {
   throw new Error('Capgo notifications are only available on iOS and Android')
 }
 
-function getServerUrl(options?: { serverUrl?: string }) {
-  return options?.serverUrl || state.config?.serverUrl || DEFAULT_SERVER_URL
+function registrationServer(appId: string, serverUrl?: string) {
+  // A new app inherits the configured server. Returning apps retain the
+  // origin they selected, even if a different app was configured since.
+  return serverUrl || state.targets.get(appId)?.serverUrl || state.config?.serverUrl || DEFAULT_SERVER_URL
 }
 
-function getAppId(options?: { appId?: string }) {
-  const appId = options?.appId || state.config?.appId
-  if (!appId)
-    throw new Error('Capgo notification appId is required')
-  return appId
+function legacyOrigin(appId: string, origin: string) {
+  // The original v1 keys have no server. Bind them to the first origin that
+  // uses them and keep alternate servers in their own storage namespace.
+  const key = `capgo.notifications.origin.v1.${appId}`
+  let owner = state.legacyOrigins.get(appId)
+  try {
+    const storage = getLocalStorage()
+    const saved = storage?.getItem(key)
+    owner = saved || owner || origin
+    state.legacyOrigins.set(appId, owner)
+    if (!saved)
+      storage?.setItem(key, owner)
+  }
+  catch {
+    // A readable v1 queue keeps its owner in memory while writes are blocked.
+  }
+  return owner
 }
 
-function registrationStorageKey(appId: string) {
-  return `capgo.notifications.registration.v1.${appId}`
+function notificationTarget(appId: string, serverUrl: string) {
+  const origin = new URL(serverUrl).origin
+  const owner = legacyOrigin(appId, origin)
+  const scoped = `${appId}:${origin}`
+  if (!owner && !state.provisionalQueues.has(scoped))
+    state.provisionalQueues.set(scoped, { events: [] })
+
+  const provisional = state.provisionalQueues.get(scoped)
+  const destination = owner === origin ? appId : scoped
+  const stored = provisional && owner ? readStoredEvents(destination) : undefined
+  const storageId = provisional && !stored ? scoped : destination
+  // Only an uninterrupted selection shares in-flight work. Switching away
+  // and back must still invalidate responses from the previous selection.
+  const current = state.config
+  const target = current?.appId === appId && new URL(current.serverUrl).origin === origin
+    && (current.storageId === storageId || provisional)
+    ? current
+    : { appId, serverUrl, storageId, cacheId: scoped, scoped }
+  target.storageId = storageId
+  if (owner)
+    target.cacheId = recoverOriginCache(target, destination)
+  if (provisional && stored)
+    recoverEventQueue(target, scoped, provisional, stored)
+  return target
 }
 
-function badgeStorageKey(appId: string) {
-  return `capgo.notifications.badge.v1.${appId}`
+// Membership survives same-account key rotation, but not a change of
+// selection, even if the original account or server is restored.
+function beginRegistrationChange(externalId?: string) {
+  if (externalId === undefined || (state.externalId !== undefined && state.externalId !== externalId)) {
+    state.recipientVersion++
+    state.pendingRegistrations.clear()
+    state.unregisteredBadge = undefined
+    state.registrationSyncPending = false
+  }
+  state.externalId = externalId
+  state.registrationVersion++
+}
+
+function rememberRegistration(registration: StoredNotificationRegistration) {
+  const current = state.lastRegistration
+  // Selecting a different external ID already invalidated earlier work. Its
+  // first successful registration can replace a cached user's keys.
+  if (current?.externalId === registration.externalId
+    && (current.recipientKey !== registration.recipientKey || current.deviceKey !== registration.deviceKey))
+    state.recipientVersion++
+  state.lastRegistration = registration
+}
+
+function mismatchedDeviceOrRecipient(event: CapgoNotificationEvent, registration: EventIdentity) {
+  return (event.recipientKey && event.recipientKey !== registration.recipientKey)
+    || (event.deviceKey && event.deviceKey !== registration.deviceKey)
+}
+
+function bindPendingBadge(target: NotificationTarget, externalId?: string) {
+  const pending = state.pendingBadge
+  if (!pending)
+    return
+  // Keep native reads from racing the first write, even if the cached
+  // registration or revision shows that this target cannot accept it.
+  pending.target = target
+  const registration = readStoredRegistration(target)
+  const saved = readStoredBadgeState(target)
+  if ((registration && externalId && registration.externalId !== externalId)
+    || (pending.push && registration && mismatchedDeviceOrRecipient(pending.push, registration))
+    || (pending.push && saved && saved.badgeRevision > state.badgeRevision)) {
+    // A push belongs to its recipient. A manual write can go to the
+    // selected account, but must not replace the cached user's badge.
+    if (pending.push)
+      state.recipientVersion++
+    else {
+      state.unregisteredBadge = pending.applied
+      pending.firstRegistration = true
+    }
+    state.badge = saved?.badge ?? 0
+    state.badgeRevision = saved?.badgeRevision ?? 0
+  }
+}
+
+function selectTarget(appId: string, serverUrl: string, externalId?: string) {
+  const target = notificationTarget(appId, serverUrl)
+  if (state.config && state.config !== target) {
+    beginRegistrationChange()
+    state.lastRegistration = undefined
+    state.identityProof = undefined
+    state.tags = []
+    state.attributes = {}
+    state.badge = 0
+    state.badgeRevision = 0
+  }
+  if (!state.config)
+    bindPendingBadge(target, externalId)
+  state.config = target
+  state.targets.set(appId, target)
+  claimPendingEvents(target)
+  return target
+}
+
+function registrationStorageKey(storageId: string) {
+  return `capgo.notifications.registration.v1.${storageId}`
+}
+
+function badgeStorageKey(storageId: string) {
+  return `capgo.notifications.badge.v1.${storageId}`
 }
 
 function eventQueueStorageKey(appId: string) {
@@ -164,12 +379,146 @@ function getLocalStorage(): Storage | undefined {
   }
 }
 
-function readStoredRegistration(appId: string): StoredNotificationRegistration | undefined {
+function getSessionStorage(): Storage | undefined {
+  try {
+    return globalThis.sessionStorage ?? undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
+function queueBackupKey(key: string) {
+  return `capgo.notifications.events.backup.v1.${key}`
+}
+
+function parseQueuedEvents(raw: string | null | undefined) {
+  try {
+    const parsed = JSON.parse(raw || '[]') as Partial<QueuedNotificationEvent>[]
+    if (!Array.isArray(parsed))
+      return []
+    return parsed
+      .filter((event): event is QueuedNotificationEvent => Boolean(event?.event && event.eventId && event.occurredAt))
+      .slice(-MAX_EVENT_QUEUE_SIZE)
+      .map(event => ({
+        ...event,
+        attempts: Math.max(0, Math.trunc(event.attempts ?? 0)),
+      }))
+  }
+  catch {
+    // A readable but corrupt payload can be replaced by the next enqueue.
+    return []
+  }
+}
+
+function readQueueBackup(key: string) {
+  for (const storage of [getLocalStorage(), getSessionStorage()]) {
+    try {
+      const raw = storage?.getItem(queueBackupKey(key))
+      if (!raw)
+        continue
+      const parsed = JSON.parse(raw) as { complete?: boolean, events?: unknown } | unknown[]
+      if (Array.isArray(parsed))
+        return { complete: true, events: parseQueuedEvents(raw) }
+      if (parsed && Array.isArray(parsed.events))
+        return { complete: parsed.complete !== false, events: parseQueuedEvents(JSON.stringify(parsed.events)) }
+    }
+    catch {
+      // Try the other store. A JavaScript restart can still recover the copy.
+    }
+  }
+}
+
+function writeQueueBackup(key: string, queue: QueuedNotificationEvent[], complete = true) {
+  const payload = JSON.stringify({ complete, events: queue.slice(-MAX_EVENT_QUEUE_SIZE) })
+  for (const storage of [getLocalStorage(), getSessionStorage()]) {
+    try {
+      if (!storage)
+        continue
+      storage.setItem(queueBackupKey(key), payload)
+      return true
+    }
+    catch {
+      // Keep trying the remaining store before falling back to memory.
+    }
+  }
+  return false
+}
+
+function clearQueueBackup(key: string) {
+  for (const storage of [getLocalStorage(), getSessionStorage()]) {
+    try {
+      storage?.removeItem(queueBackupKey(key))
+    }
+    catch {
+      // A leftover backup is merged on the next successful read.
+    }
+  }
+}
+
+function mergeUnreadBackup(saved: QueuedNotificationEvent[], unread: QueuedNotificationEvent[]) {
+  const events = new Map(saved.map(event => [queueIdentity(event), event]))
+  for (const event of unread) {
+    const id = queueIdentity(event)
+    if (events.has(id))
+      continue
+    if (events.size < MAX_EVENT_QUEUE_SIZE)
+      events.set(id, event)
+  }
+  return [...events.values()]
+}
+
+function latestQueuedEvents(saved: QueuedNotificationEvent[], backup?: { complete: boolean, events: QueuedNotificationEvent[] }) {
+  if (!backup)
+    return saved
+  // A complete backup is the last full queue that the primary key rejected.
+  // An unread backup only holds IDs that arrived while the saved queue was hidden.
+  return backup.complete ? backup.events : mergeUnreadBackup(saved, backup.events)
+}
+
+// Only the confirmed owner can move its scoped cache into the legacy keys.
+// A restart may leave only the scoped copy. If migration fails, keep using
+// that copy until the next selection instead of falling back to an old user.
+function recoverOriginCache(target: NotificationTarget, destination: string) {
+  const { cacheId, appId, scoped } = target
+  const saved = state.unsavedRegistrations.get(scoped)
+  const storage = getLocalStorage()
+  if (!storage || (cacheId === destination && saved === undefined))
+    return cacheId
+  try {
+    const registration = saved === undefined ? storage.getItem(registrationStorageKey(cacheId)) : JSON.stringify(saved)
+    if (registration === null)
+      return destination
+    const badge = target === state.config && state.pendingBadge?.target !== target
+      ? JSON.stringify({ appId, badge: state.badge, badgeRevision: state.badgeRevision })
+      : storage.getItem(badgeStorageKey(cacheId))
+    if (badge)
+      storage.setItem(badgeStorageKey(destination), badge)
+    if (registration === 'null')
+      storage.removeItem(registrationStorageKey(destination))
+    else
+      storage.setItem(registrationStorageKey(destination), registration)
+    if (cacheId !== destination) {
+      storage.removeItem(badgeStorageKey(cacheId))
+      storage.removeItem(registrationStorageKey(cacheId))
+    }
+    state.unsavedRegistrations.delete(scoped)
+    return destination
+  }
+  catch {
+    return cacheId
+  }
+}
+
+function readStoredRegistration({ appId, cacheId, scoped }: NotificationTarget): StoredNotificationRegistration | undefined {
+  const saved = state.unsavedRegistrations.get(scoped)
+  if (saved !== undefined)
+    return saved ?? undefined
   const storage = getLocalStorage()
   if (!storage)
     return undefined
   try {
-    const parsed = JSON.parse(storage.getItem(registrationStorageKey(appId)) || 'null') as Partial<StoredNotificationRegistration> | null
+    const parsed = JSON.parse(storage.getItem(registrationStorageKey(cacheId)) || 'null') as Partial<StoredNotificationRegistration> | null
     if (parsed?.appId !== appId || !parsed.externalId || !parsed.recipientKey || !parsed.deviceKey || !parsed.eventProof)
       return undefined
     return parsed as StoredNotificationRegistration
@@ -179,33 +528,75 @@ function readStoredRegistration(appId: string): StoredNotificationRegistration |
   }
 }
 
-function writeStoredRegistration(registration: StoredNotificationRegistration) {
+function writeStoredRegistration({ appId, cacheId, serverUrl, scoped }: NotificationTarget, registration: StoredNotificationRegistration | null) {
+  // Reads and queue writes can recover before credential writes. Keep even a
+  // logout authoritative until the selected origin's cache accepts it.
+  state.unsavedRegistrations.set(scoped, registration)
   const storage = getLocalStorage()
   if (!storage)
     return
   try {
-    storage.setItem(registrationStorageKey(registration.appId), JSON.stringify(registration))
+    // A provisional logout must also invalidate any hidden legacy user
+    // once the marker confirms that this origin owns those credentials.
+    if (registration || !state.legacyOrigins.has(appId)) {
+      storage.setItem(registrationStorageKey(cacheId), JSON.stringify(registration))
+    }
+    else {
+      // A failed migration can leave both copies. Clear the hidden one first.
+      if (cacheId !== appId && state.legacyOrigins.get(appId) === new URL(serverUrl).origin)
+        storage.removeItem(registrationStorageKey(appId))
+      storage.removeItem(registrationStorageKey(cacheId))
+    }
+    state.unsavedRegistrations.delete(scoped)
   }
   catch {
     // Best effort cache for cold-start notification event tracking.
   }
 }
 
-function clearStoredRegistration(appId: string) {
+function readBadgeCache(storage: Storage, id: string) {
   try {
-    getLocalStorage()?.removeItem(registrationStorageKey(appId))
+    return storage.getItem(badgeStorageKey(id))
   }
   catch {
-    // Best effort cache cleanup.
+    // Distinguish an unreadable revision from an absent key.
+    return undefined
   }
 }
 
-function readStoredBadgeState(appId: string): StoredBadgeState | undefined {
+function readStoredBadgeState(target: NotificationTarget): StoredBadgeState | undefined {
   const storage = getLocalStorage()
   if (!storage)
     return undefined
+  const { appId, cacheId, scoped } = target
+  // Only the confirmed owner can inherit a provisional clear. Badge
+  // storage failures must never change where we look up credentials.
+  const destination = readBadgeCache(storage, cacheId)
+  const raw = cacheId === appId ? readBadgeCache(storage, scoped) : null
+  target.badgeReadFailed = raw === undefined || (raw !== null && destination === undefined)
+  let current = parseStoredBadgeState(appId, destination ?? null)
+  if (raw == null)
+    return current
+
+  const badge = parseStoredBadgeState(appId, raw)
+  if (destination === undefined)
+    return badge
   try {
-    const parsed = JSON.parse(storage.getItem(badgeStorageKey(appId)) || 'null') as Partial<StoredBadgeState> | null
+    if (badge && badge.badgeRevision > (current?.badgeRevision ?? 0)) {
+      current = badge
+      storage.setItem(badgeStorageKey(cacheId), raw)
+    }
+    storage.removeItem(badgeStorageKey(scoped))
+  }
+  catch {
+    // Keep using the newer revision. The next read retries the migration.
+  }
+  return current
+}
+
+function parseStoredBadgeState(appId: string, raw: string | null): StoredBadgeState | undefined {
+  try {
+    const parsed = JSON.parse(raw || 'null') as Partial<StoredBadgeState> | null
     if (parsed?.appId !== appId || !Number.isFinite(parsed.badge) || !Number.isFinite(parsed.badgeRevision))
       return undefined
     return {
@@ -219,12 +610,14 @@ function readStoredBadgeState(appId: string): StoredBadgeState | undefined {
   }
 }
 
-function writeStoredBadgeState(appId: string) {
+function writeStoredBadgeState({ appId, cacheId, badgeReadFailed }: NotificationTarget) {
+  if (badgeReadFailed)
+    return
   const storage = getLocalStorage()
   if (!storage)
     return
   try {
-    storage.setItem(badgeStorageKey(appId), JSON.stringify({
+    storage.setItem(badgeStorageKey(cacheId), JSON.stringify({
       appId,
       badge: state.badge,
       badgeRevision: state.badgeRevision,
@@ -235,14 +628,16 @@ function writeStoredBadgeState(appId: string) {
   }
 }
 
-function hydrateStoredRegistration(appId?: string): StoredNotificationRegistration | undefined {
-  if (!appId)
+function hydrateStoredRegistration(target = state.config): StoredNotificationRegistration | undefined {
+  if (!target)
     return state.lastRegistration
-  if (state.lastRegistration?.appId === appId)
+  if (target !== state.config)
+    return readStoredRegistration(target)
+  if (state.lastRegistration?.appId === target.appId)
     return state.lastRegistration
-  const storedRegistration = readStoredRegistration(appId)
+  const storedRegistration = readStoredRegistration(target)
   if (storedRegistration) {
-    state.lastRegistration = storedRegistration
+    rememberRegistration(storedRegistration)
     state.externalId = state.externalId || storedRegistration.externalId
     if (storedRegistration.identityProof)
       state.identityProof = state.identityProof || storedRegistration.identityProof
@@ -250,53 +645,124 @@ function hydrateStoredRegistration(appId?: string): StoredNotificationRegistrati
   return storedRegistration
 }
 
-function hydrateStoredBadgeState(appId?: string) {
-  if (!appId)
+function hydrateStoredBadgeState(target: NotificationTarget) {
+  if (state.pendingBadge?.target === target)
     return
-  const storedBadge = readStoredBadgeState(appId)
-  if (!storedBadge)
+  const storedBadge = readStoredBadgeState(target)
+  if (!storedBadge || storedBadge.badgeRevision < state.badgeRevision)
     return
   state.badge = storedBadge.badge
   state.badgeRevision = storedBadge.badgeRevision
 }
 
-function readQueuedEvents(appId: string): QueuedNotificationEvent[] {
-  const storage = getLocalStorage()
-  if (!storage)
-    return []
-  try {
-    const parsed = JSON.parse(storage.getItem(eventQueueStorageKey(appId)) || '[]') as Partial<QueuedNotificationEvent>[]
-    if (!Array.isArray(parsed))
-      return []
-    return parsed
-      .filter((event): event is QueuedNotificationEvent => Boolean(event?.event && event.eventId && event.occurredAt))
-      .slice(-MAX_EVENT_QUEUE_SIZE)
-      .map(event => ({
-        ...event,
-        attempts: Math.max(0, Math.trunc(event.attempts ?? 0)),
-      }))
+function unreadQueue(key: string) {
+  let queue = state.unreadQueues.get(key)
+  if (!queue) {
+    queue = { events: new Map() }
+    state.unreadQueues.set(key, queue)
   }
-  catch {
-    return []
-  }
+  return queue
 }
 
-function writeQueuedEvents(appId: string, events: QueuedNotificationEvent[]) {
-  const storage = getLocalStorage()
-  if (!storage)
-    return
+function queueIdentity(event: Pick<QueuedNotificationEvent, 'eventId' | 'pendingOrigin' | 'needsDeviceId'>) {
+  return JSON.stringify([event.pendingOrigin, Boolean(event.needsDeviceId), event.eventId])
+}
+
+// New IDs wait for the saved retry budget to become readable. Never evict
+// saved IDs to make room for the buffered ones. Admit them as replay drains.
+function recoverUnreadQueue(key: string, saved: QueuedNotificationEvent[], unread: UnreadQueue) {
+  state.unreadQueues.delete(key)
+  if (unread.claim)
+    assignPendingOrigin([...saved, ...unread.events.values()], unread.claim.origin, unread.claim.registration)
+  const events = new Map<string, QueuedNotificationEvent>()
+  for (const event of saved) {
+    const id = queueIdentity(event)
+    const replacement = unread.replacements?.get(id)
+    if (replacement !== null)
+      events.set(id, replacement ?? event)
+  }
+  for (const event of unread.events.values()) {
+    const id = queueIdentity(event)
+    if (events.has(id))
+      continue
+    if (events.size < MAX_EVENT_QUEUE_SIZE)
+      events.set(id, event)
+    else
+      unreadQueue(key).events.set(id, event)
+  }
+  const merged = [...events.values()]
+  writeQueuedEvents(key, merged)
+  return merged
+}
+
+function readQueuedEvents(key: string): QueuedNotificationEvent[] | undefined {
+  const provisional = state.provisionalQueues.get(key)
+  if (provisional) {
+    if (!provisional.events.length) {
+      const backup = readQueueBackup(key)
+      if (backup?.events.length)
+        provisional.events = backup.events
+    }
+    return provisional.events.slice()
+  }
+  const unsaved = state.unsavedQueues.get(key)
+  const events = unsaved?.slice() ?? readStoredEvents(key)
+  if (!events)
+    return undefined
+  const unread = state.unreadQueues.get(key)
+  if (unread)
+    return recoverUnreadQueue(key, events, unread)
+  if (unsaved)
+    writeQueuedEvents(key, events)
+  return events
+}
+
+function readStoredEvents(appId: string) {
+  let raw: string | null | undefined
   try {
-    storage.setItem(eventQueueStorageKey(appId), JSON.stringify(events.slice(-MAX_EVENT_QUEUE_SIZE)))
+    raw = globalThis.localStorage?.getItem(eventQueueStorageKey(appId))
   }
   catch {
-    // If storage is full, keep only the newest events.
-    try {
-      storage.setItem(eventQueueStorageKey(appId), JSON.stringify(events.slice(-Math.floor(MAX_EVENT_QUEUE_SIZE / 2))))
-    }
-    catch {
-      // Event replay is best effort when the host app storage is unavailable.
+    // The saved queue may still be intact. Wait for a successful read.
+    return undefined
+  }
+  return latestQueuedEvents(parseQueuedEvents(raw), readQueueBackup(appId))
+}
+
+function persistQueue(key: string, queue: QueuedNotificationEvent[]) {
+  try {
+    const storage = getLocalStorage()
+    if (storage) {
+      storage.setItem(eventQueueStorageKey(key), JSON.stringify(queue))
+      return true
     }
   }
+  catch {
+    // Preserve acknowledgements and retry counts until local storage recovers.
+  }
+  return false
+}
+
+function writeQueuedEvents(key: string, events: QueuedNotificationEvent[]) {
+  const queue = events.slice(-MAX_EVENT_QUEUE_SIZE)
+  const provisional = state.provisionalQueues.get(key)
+  if (provisional) {
+    provisional.events = queue
+    writeQueueBackup(key, queue)
+    return false
+  }
+  const stored = persistQueue(key, queue)
+  if (stored) {
+    state.unsavedQueues.delete(key)
+    clearQueueBackup(key)
+    if (readQueueBackup(key))
+      writeQueueBackup(key, queue, true)
+  }
+  else {
+    state.unsavedQueues.set(key, queue)
+    writeQueueBackup(key, queue)
+  }
+  return stored
 }
 
 async function getInstallId() {
@@ -501,51 +967,260 @@ class CapgoNotificationRequestError extends Error {
   }
 }
 
+class EventTransportError extends Error {}
+
 async function postJson(serverUrl: string, route: string, body: Record<string, unknown>) {
   const url = new URL(route, serverUrl)
-  const response = await fetch(url.href, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!response.ok) {
-    const error = await response.text().catch(() => '')
-    throw new CapgoNotificationRequestError(response.status, error || 'Capgo notification request failed')
+  const timeout = route === '/notifications/register' ? REGISTRATION_REQUEST_TIMEOUT_MS : 0
+  const controller = timeout ? new AbortController() : undefined
+  const timer = timeout ? setTimeout(() => controller!.abort(), timeout) : undefined
+  try {
+    const response = await fetch(url.href, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller?.signal,
+    }).catch((error) => {
+      if (route === '/notifications/events')
+        throw new EventTransportError('Event request failed', { cause: error })
+      throw error
+    })
+    if (!response.ok) {
+      const error = await response.text().catch(() => '')
+      throw new CapgoNotificationRequestError(response.status, error || 'Capgo notification request failed')
+    }
+    return response.json() as Promise<Record<string, unknown>>
   }
-  return response.json() as Promise<Record<string, unknown>>
+  finally {
+    if (timer)
+      clearTimeout(timer)
+  }
 }
 
-async function hydrateNativeBadge(appId?: string) {
+async function hydrateNativeBadge(target: NotificationTarget) {
+  if (state.unregisteredBadge || state.pendingBadge?.target === target)
+    return
+  // A local write can keep the same revision when the clock hasn't advanced.
+  const { badgeRevision, badgeWriteVersion, recipientVersion } = state
   const nativeBadge = await NativeCapgoNotifications.getBadge().catch(() => undefined)
+  if (state.config !== target || recipientVersion !== state.recipientVersion || badgeRevision !== state.badgeRevision || badgeWriteVersion !== state.badgeWriteVersion)
+    return
   if (!nativeBadge || !Number.isFinite(nativeBadge.count))
     return
   state.badge = Math.max(0, Math.trunc(nativeBadge.count))
-  if (appId)
-    writeStoredBadgeState(appId)
+  writeStoredBadgeState(target)
 }
 
-async function registerToken(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken): Promise<CapgoNotificationRegistration> {
+async function registerToken(options: CapgoNotificationRegisterOptions, token?: CapgoNotificationToken) {
+  // Configuring a server or restoring cached credentials does not claim
+  // the shared native token. Starting a new registration does.
+  state.tokenClaims++
+  // A later attempt only supersedes these credentials once it succeeds.
+  const version = state.registrationVersion
+  const reports: BadgeReports = new Set()
+  state.pendingRegistrations.set(reports, version)
+  try {
+    if (!token) {
+      await ensureBridgeListeners()
+      token = state.token || await requestToken()
+      if (!state.pendingRegistrations.has(reports) || state.externalId !== options.externalId)
+        throw new Error('Notification configuration changed during registration')
+    }
+    return await sendRegistration(options, token, reports, version)
+  }
+  finally {
+    // A failed newer request can unblock a saved success. Preserve its error
+    // without waiting for the follow-up sync.
+    if (state.pendingRegistrations.delete(reports))
+      void syncSavedRegistration()
+  }
+}
+
+// Save credentials immediately, but apply only the winning revision and
+// run one startup sync when no newer attempt is outstanding.
+function syncSavedRegistration() {
+  const { config, lastRegistration } = state
+  if (!state.registrationSyncPending || !config || !lastRegistration)
+    return
+  for (const version of state.pendingRegistrations.values()) {
+    if (version > state.savedRegistrationVersion)
+      return
+  }
+  state.registrationSyncPending = false
+  state.identityProof = lastRegistration.identityProof
+  if (typeof lastRegistration.badgeRevision === 'number')
+    state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(lastRegistration.badgeRevision))
+  writeStoredBadgeState(config)
+  return syncBadgeWithServer(true).catch(() => undefined)
+}
+
+// Recipient lookups can still find the old row until the switch retires it.
+// Only wait for dispatched writes and previously reserved logouts. Never
+// include a waiting registration, its badge sync, or another server.
+function priorWrites(scoped: string, concurrentAccount?: string) {
+  const pending: Promise<unknown>[] = []
+  for (const [write, owner] of state.registrationWrites) {
+    if (owner.scoped === scoped && owner.externalId !== concurrentAccount && !state.releasedWrites.has(write))
+      pending.push(write)
+  }
+  const logout = state.deactivations.get(scoped)
+  if (logout && !state.releasedWrites.has(logout))
+    pending.push(logout)
+  return pending
+}
+
+async function settlePriorWrites(pending: Promise<unknown>[]) {
+  if (!pending.length)
+    return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const settled = await Promise.race([
+      Promise.allSettled(pending).then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), REGISTRATION_REQUEST_TIMEOUT_MS)
+      }),
+    ])
+    if (!settled) {
+      for (const write of pending)
+        state.releasedWrites.add(write)
+    }
+  }
+  finally {
+    if (timer)
+      clearTimeout(timer)
+  }
+}
+
+function registrationStillCurrent(target: NotificationTarget, externalId: string) {
+  return state.config?.scoped === target.scoped && state.externalId === externalId && Boolean(state.identityProof)
+}
+
+async function retireSupersededRegistration(target: NotificationTarget, externalId: string, identityProof: string, pushToken: string) {
+  if (!identityProof || !pushToken || registrationStillCurrent(target, externalId))
+    return
+  await deactivate(target, externalId, identityProof, pushToken).catch(() => undefined)
+}
+
+function previousIdentity(externalId: string, previous?: RegistrationPredecessor) {
+  if (!previous || previous.externalId === externalId)
+    return {}
+  return {
+    previousRecipientKey: previous.recipientKey,
+    previousDeviceKey: previous.deviceKey,
+    previousEventProof: previous.eventProof,
+  }
+}
+
+async function postRegistration(target: NotificationTarget, externalId: string, reports: BadgeReports, body: Record<string, unknown>) {
+  await settlePriorWrites(priorWrites(target.scoped, externalId))
+  if (!state.pendingRegistrations.has(reports))
+    throw new Error('Notification configuration changed during registration')
+
+  // A superseded request may have succeeded during native preflight or
+  // the wait above. Its keys can retire the old row, never restore a session.
+  const previous = state.predecessors.get(target.scoped) ?? state.lastRegistration
+  const write = postJson(target.serverUrl, '/notifications/register', {
+    ...body,
+    ...previousIdentity(externalId, previous),
+  })
+  const identityProof = String(body.identityProof || '')
+  const pushToken = String(body.pushToken || '')
+  state.registrationWrites.set(write, { scoped: target.scoped, externalId, identityProof, pushToken, target })
+  try {
+    const response = await write
+    const { recipientKey, deviceKey, eventProof } = response
+    if (typeof recipientKey === 'string' && typeof deviceKey === 'string' && typeof eventProof === 'string')
+      state.predecessors.set(target.scoped, { externalId, recipientKey, deviceKey, eventProof })
+    if (state.releasedWrites.has(write))
+      await retireSupersededRegistration(target, externalId, identityProof, pushToken)
+    return response
+  }
+  finally {
+    state.registrationWrites.delete(write)
+  }
+}
+
+async function deactivate(target: NotificationTarget, externalId: string, identityProof: string, pushToken: string, previousPermission?: CapgoNotificationPermission) {
+  const { scoped } = target
+  const { badge, badgeRevision } = state
+  const pending = priorWrites(scoped)
+  const logout = settlePriorWrites(pending).then(async () => {
+    await postJson(target.serverUrl, '/notifications/register', {
+      appId: target.appId,
+      externalId,
+      nativeInstallId: await getInstallId(),
+      pushToken,
+      platform: assertNativePlatform(),
+      identityProof,
+      permission: await getPermissionState().catch(() => previousPermission),
+      badge,
+      badgeRevision,
+      pluginVersion: PLUGIN_VERSION,
+      active: false,
+      consent: false,
+      ...previousIdentity(externalId, state.predecessors.get(scoped)),
+    })
+    state.predecessors.delete(scoped)
+  })
+  state.deactivations.set(scoped, logout)
+  try {
+    await logout
+  }
+  finally {
+    if (state.deactivations.get(scoped) === logout)
+      state.deactivations.delete(scoped)
+  }
+}
+
+// A token refresh can already be writing the selected account while the
+// last saved registration still belongs to another. Keep proofs paired.
+async function deactivateRegistrations(target: NotificationTarget, saved?: StoredNotificationRegistration) {
+  const { externalId, identityProof, token } = state
+  const pushToken = token?.value || saved?.token
+  if (!pushToken)
+    return
+  const requests: Promise<void>[] = []
+  if (saved && saved.externalId !== externalId) {
+    if (saved.identityProof)
+      requests.push(deactivate(target, saved.externalId, saved.identityProof, saved.token || pushToken, saved.permission))
+    if (externalId && identityProof && Array.from(state.registrationWrites.values()).some(owner => owner.scoped === target.scoped && owner.externalId === externalId))
+      requests.push(deactivate(target, externalId, identityProof, pushToken))
+  }
+  else if (externalId) {
+    const proof = saved?.identityProof || identityProof
+    if (proof)
+      requests.push(deactivate(target, externalId, proof, pushToken, saved?.permission))
+  }
+  const results = await Promise.allSettled(requests)
+  for (const result of results) {
+    if (result.status === 'rejected')
+      throw result.reason
+  }
+}
+
+async function sendRegistration(options: CapgoNotificationRegisterOptions, token: CapgoNotificationToken, reports: BadgeReports, version: number): Promise<CapgoNotificationRegistration> {
+  const target = state.config
+  if (!target?.appId)
+    throw new Error('Capgo notification appId is required')
+  const { appId } = target
   const platform = assertNativePlatform()
-  const appInfo = await NativeCapgoNotifications.getAppInfo().catch(() => ({ version: options.appVersion || '' }))
-  const nativeInstallId = await getInstallId()
-  const permission = await getPermissionState()
-  const appId = getAppId(options)
-  const serverUrl = getServerUrl(options)
   const identityProof = options.identityProof || state.identityProof
   if (!identityProof)
     throw new Error('Capgo notification identityProof is required')
-  hydrateStoredBadgeState(appId)
-  await hydrateNativeBadge(appId)
-  const previousRegistration = hydrateStoredRegistration(appId)
-  const previousIdentity = previousRegistration && previousRegistration.externalId !== options.externalId
-    ? {
-        previousRecipientKey: previousRegistration.recipientKey,
-        previousDeviceKey: previousRegistration.deviceKey,
-        previousEventProof: previousRegistration.eventProof,
-      }
-    : {}
-
-  const response = await postJson(serverUrl, '/notifications/register', {
+  hydrateStoredBadgeState(target)
+  const previousRegistration = hydrateStoredRegistration(target)
+  const previousBadge = { badge: state.badge, badgeRevision: state.badgeRevision }
+  const tags = options.tags ?? state.tags
+  const attributes = options.attributes ?? state.attributes
+  const consent = options.consent ?? state.consent
+  const appInfo = await NativeCapgoNotifications.getAppInfo().catch(() => ({ version: options.appVersion || '' }))
+  const nativeInstallId = await getInstallId()
+  const permission = await getPermissionState()
+  if (state.config === target)
+    await hydrateNativeBadge(target)
+  const manual = state.config === target && state.externalId === options.externalId ? state.unregisteredBadge : undefined
+  const { badge, badgeRevision } = manual ?? (state.config === target ? state : previousBadge)
+  const response = await postRegistration(target, options.externalId, reports, {
     appId,
     externalId: options.externalId,
     nativeInstallId,
@@ -556,15 +1231,14 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token: C
     appVersion: options.appVersion || appInfo.version || '',
     pluginVersion: PLUGIN_VERSION,
     identityProof,
-    tags: options.tags ?? state.tags,
-    attributes: options.attributes ?? state.attributes,
+    tags,
+    attributes,
     permission,
-    badge: state.badge,
-    badgeRevision: state.badgeRevision,
+    badge,
+    badgeRevision,
     active: true,
-    consent: options.consent ?? state.consent,
+    consent,
     previousPermission: previousRegistration?.permission,
-    ...previousIdentity,
   })
 
   const registration: CapgoNotificationRegistration = {
@@ -575,15 +1249,31 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token: C
     platform,
     permission,
     eventProof: String(response.eventProof),
-    badgeRevision: typeof response.badgeRevision === 'number' ? response.badgeRevision : state.badgeRevision,
+    badgeRevision: typeof response.badgeRevision === 'number' ? response.badgeRevision : badgeRevision,
   }
-  if (typeof registration.badgeRevision === 'number')
-    state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(registration.badgeRevision))
-  state.lastRegistration = { ...registration, appId, externalId: options.externalId, identityProof }
-  writeStoredRegistration(state.lastRegistration)
-  writeStoredBadgeState(appId)
-  await flushEventQueue(appId)
-  await syncBadgeWithServer(appId).catch(() => undefined)
+  if (!state.pendingRegistrations.delete(reports) || version < state.savedRegistrationVersion)
+    return registration
+  state.savedRegistrationVersion = version
+  state.registrationSyncPending = true
+  const stored = { ...registration, appId, externalId: options.externalId, identityProof }
+  // Storage may have recovered while the registration request was pending.
+  claimPendingEvents(target)
+  rememberRegistration(stored)
+  writeStoredRegistration(target, stored)
+  // The pending request map excludes earlier selections. Adopt the latest
+  // manual write, even if it replaced the one sent with this request.
+  const current = state.unregisteredBadge
+  if (current) {
+    state.unregisteredBadge = undefined
+    state.badge = current.badge
+    state.badgeRevision = current.badgeRevision
+    void current.report?.()
+  }
+  // Release reports as soon as credentials are saved, before a slow sync.
+  for (const report of reports)
+    report()
+  reports.clear()
+  await syncSavedRegistration()
   return registration
 }
 
@@ -635,78 +1325,357 @@ function createEventId(event: QueuedNotificationEventName, input: CapgoNotificat
   return `manual:${event}:${appId}:${deviceKey}:${Date.now()}:${createEventSuffix()}`
 }
 
-function queueEvent(appId: string, event: QueuedNotificationEvent) {
-  const events = readQueuedEvents(appId)
-  const existingIndex = events.findIndex(queuedEvent => queuedEvent.eventId === event.eventId)
+// Until the origin marker is readable, neither persisted queue is safe to
+// overwrite. Move the in-memory events and any active delivery together.
+function recoverEventQueue(target: NotificationTarget, scoped: string, provisional: ProvisionalQueue, stored: QueuedNotificationEvent[]) {
+  state.provisionalQueues.delete(scoped)
+  provisional.resolved = target
+  if (!provisional.events.length)
+    return
+  const { storageId } = target
+  const events = new Map(stored.map(event => [event.eventId, event]))
+  for (const event of provisional.events) {
+    const existing = events.get(event.eventId)
+    if (existing) {
+      // These attempts happened independently while the saved queue was hidden.
+      event.attempts = Math.min(MAX_EVENT_FLUSH_ATTEMPTS, existing.attempts + event.attempts)
+      event.retryAfter = Math.max(existing.retryAfter ?? 0, event.retryAfter ?? 0)
+      event.probeFailed ||= existing.probeFailed
+    }
+    events.set(event.eventId, event)
+  }
+  const active = state.eventFlushes.get(scoped)
+  const merged = [...events.values()]
+  if (merged.length > MAX_EVENT_QUEUE_SIZE) {
+    // Finish in-flight IDs in the main queue. Bind the excess just like
+    // early events once replay frees slots, even across a restart.
+    if (active)
+      merged.sort((a, b) => Number(active.batch.has(b.eventId)) - Number(active.batch.has(a.eventId)))
+    const key = `pending:${target.appId}`
+    const pending = readQueuedEvents(key)
+    const pendingOrigin = new URL(target.serverUrl).origin
+    const excess = merged.splice(MAX_EVENT_QUEUE_SIZE).map(event => ({ ...event, pendingOrigin }))
+    if (pending)
+      writeQueuedEvents(key, [...pending, ...excess])
+    else
+      bufferEvents(key, excess)
+  }
+  writeQueuedEvents(storageId, merged)
+  if (active) {
+    state.eventFlushes.delete(scoped)
+    active.target = target
+    active.events = merged
+    for (const event of active.batch.values())
+      event.attempts = events.get(event.eventId)?.attempts ?? event.attempts
+    state.eventFlushes.set(storageId, active)
+  }
+}
+
+function assignPendingOrigin(pending: QueuedNotificationEvent[], origin: string, cached?: EventIdentity) {
+  for (const event of pending) {
+    event.pendingOrigin ||= origin
+    if (event.pendingOrigin === origin && cached)
+      fillEventIdentity(event, cached)
+  }
+}
+
+function claimPendingEvents(target: NotificationTarget) {
+  const key = `pending:${target.appId}`
+  const pending = readQueuedEvents(key)
+  if (pending?.length === 0)
+    return
+
+  // Keep the first origin and compatible cached identity even if a different
+  // account or server is selected before the pending queue becomes readable.
+  const origin = new URL(target.serverUrl).origin
+  const cached = state.lastRegistration ?? readStoredRegistration(target)
+  if (!pending) {
+    unreadQueue(key).claim ??= {
+      origin,
+      registration: cached && { externalId: cached.externalId, recipientKey: cached.recipientKey, deviceKey: cached.deviceKey },
+    }
+    target.hasPending = true
+    return
+  }
+  assignPendingOrigin(pending, origin, cached)
+  target.hasPending = pending.some(event => event.pendingOrigin === origin)
+  if (target.hasPending)
+    writeQueuedEvents(key, pending)
+}
+
+function bindPendingEvents(target: NotificationTarget, queue: QueuedNotificationEvent[]) {
+  const key = `pending:${target.appId}`
+  const origin = new URL(target.serverUrl).origin
+  const events = new Map(queue.map(event => [event.eventId, event]))
+  const waiting: QueuedNotificationEvent[] = []
+  const bound = new Set<string>()
+  const pending = readQueuedEvents(key)
+  if (!pending)
+    return state.pendingBackups.get(target.scoped)
+  for (const event of pending) {
+    if (event.pendingOrigin !== origin || !resolveEventIdentity(event, target)) {
+      waiting.push(event)
+      continue
+    }
+    if (event.needsDeviceId && event.deviceKey) {
+      event.eventId = createEventId(event.event, { ...event, eventId: undefined }, target.appId, event.deviceKey)
+      delete event.needsDeviceId
+    }
+    const existing = events.get(event.eventId)
+    if (!existing && events.size >= MAX_EVENT_QUEUE_SIZE) {
+      waiting.push(event)
+      continue
+    }
+    if (!existing || event.attempts > existing.attempts)
+      events.set(event.eventId, { ...event, pendingOrigin: undefined })
+    bound.add(event.eventId)
+  }
+  if (bound.size) {
+    queue.splice(0, queue.length, ...events.values())
+    return saveReplayQueue(target, queue, bound, waiting)
+  }
+}
+
+function saveReplayQueue(target: NotificationTarget, events: QueuedNotificationEvent[], bound?: Set<string>, waiting?: QueuedNotificationEvent[]) {
+  const stored = writeQueuedEvents(target.storageId, events)
+  if (!bound)
+    return
+
+  // Another origin may have drained its own entries while the request ran.
+  const key = `pending:${target.appId}`
+  const origin = new URL(target.serverUrl).origin
+  const pending = waiting ?? readQueuedEvents(key)?.filter(event =>
+    event.pendingOrigin !== origin || event.needsDeviceId || !bound.has(event.eventId),
+  )
+  const retries = stored ? [] : events.filter(event => bound.has(event.eventId)).map(event => ({ ...event, pendingOrigin: origin }))
+  // If quota forces a backup in the pending queue, remember which IDs
+  // need acknowledgements even if that queue becomes unreadable later.
+  if (retries.length)
+    state.pendingBackups.set(target.scoped, new Set(retries.map(event => event.eventId)))
+  else
+    state.pendingBackups.delete(target.scoped)
+  if (!pending) {
+    const unread = unreadQueue(key)
+    unread.replacements ??= new Map()
+    for (const eventId of bound)
+      unread.replacements.set(queueIdentity({ eventId, pendingOrigin: origin }), null)
+    for (const event of retries)
+      unread.replacements.set(queueIdentity(event), event)
+    target.hasPending = true
+    return
+  }
+  pending.push(...retries)
+  target.hasPending = pending.some(event => event.pendingOrigin === origin)
+  const backedUp = writeQueuedEvents(key, pending)
+  if (!stored && backedUp && !waiting && !state.provisionalQueues.has(target.storageId)) {
+    // A smaller write can still acknowledge events in the original queue.
+    persistQueue(target.storageId, events.filter(event => !bound.has(event.eventId)).slice(-MAX_EVENT_QUEUE_SIZE))
+  }
+  return stored ? undefined : bound
+}
+
+function bufferEvents(key: string, additions: QueuedNotificationEvent[]) {
+  const { events } = unreadQueue(key)
+  for (const event of additions) {
+    events.set(queueIdentity(event), event)
+    if (events.size > MAX_EVENT_QUEUE_SIZE)
+      events.delete(events.keys().next().value!)
+  }
+  const existing = readQueueBackup(key)
+  if (existing?.complete)
+    writeQueueBackup(key, mergeUnreadBackup(existing.events, [...events.values()]), true)
+  else
+    writeQueueBackup(key, [...events.values()], false)
+}
+
+function queueEvent(storageId: string, event: QueuedNotificationEvent) {
+  const active = state.eventFlushes.get(storageId)
+  const events = active?.events.slice() ?? readQueuedEvents(storageId)
+  if (!events) {
+    bufferEvents(storageId, [event])
+    return
+  }
+  const existingIndex = events.findIndex(item => item.eventId === event.eventId && Boolean(item.needsDeviceId) === Boolean(event.needsDeviceId))
   if (existingIndex >= 0)
     events[existingIndex] = { ...events[existingIndex], ...event, attempts: events[existingIndex].attempts }
   else
     events.push(event)
-  writeQueuedEvents(appId, events)
+  writeQueuedEvents(storageId, events)
+
+  // A Map iterator sees new entries, but never visits a replaced ID twice.
+  if (active) {
+    active.events = events
+    if (active.batch.has(event.eventId) || (active.batch.size < EVENT_QUEUE_FLUSH_LIMIT && existingIndex < 0))
+      active.batch.set(event.eventId, existingIndex >= 0 ? events[existingIndex] : event)
+  }
 }
 
-async function postQueuedEvent(event: QueuedNotificationEvent) {
-  await postJson(getServerUrl(), '/notifications/events', {
-    appId: event.appId,
+type EventFallback = Pick<RuntimeState, 'externalId' | 'badge' | 'badgeRevision'>
+type EventResult = { attempts: number, retryAfter: number, probeFailed: boolean } | 'remove'
+
+function eventFallback(target: NotificationTarget): EventFallback {
+  if (state.config === target)
+    return { externalId: state.externalId, badge: state.badge, badgeRevision: state.badgeRevision }
+  const badge = readStoredBadgeState(target)
+  return { externalId: readStoredRegistration(target)?.externalId, badge: badge?.badge ?? 0, badgeRevision: badge?.badgeRevision ?? 0 }
+}
+
+async function postQueuedEvent(event: QueuedNotificationEvent, target: NotificationTarget, fallback: EventFallback) {
+  await postJson(target.serverUrl, '/notifications/events', {
+    appId: target.appId,
     event: event.event,
     eventId: event.eventId,
     occurredAt: event.occurredAt,
     nativeInstallId: event.nativeInstallId || await getInstallId(),
-    externalId: event.externalId || state.externalId,
+    externalId: event.externalId || fallback.externalId,
     recipientKey: event.recipientKey,
     deviceKey: event.deviceKey,
     eventProof: event.eventProof,
     platform: event.platform || assertNativePlatform(),
     campaignId: event.campaignId,
     notificationId: event.notificationId,
-    badge: event.badge ?? state.badge,
-    badgeRevision: event.badgeRevision ?? state.badgeRevision,
+    badge: event.badge ?? fallback.badge,
+    badgeRevision: event.badgeRevision ?? fallback.badgeRevision,
     error: event.error,
   })
 }
 
-async function flushEventQueue(appId?: string) {
-  const resolvedAppId = appId || state.config?.appId || state.lastRegistration?.appId
-  if (!resolvedAppId)
-    return
-  if (state.eventFlushPromise)
-    return state.eventFlushPromise
-
-  state.eventFlushPromise = (async () => {
-    const queuedEvents = readQueuedEvents(resolvedAppId)
-    if (!queuedEvents.length)
-      return
-
-    const remainingEvents: QueuedNotificationEvent[] = []
-    const eventsToFlush = queuedEvents.slice(0, EVENT_QUEUE_FLUSH_LIMIT)
-    const deferredEvents = queuedEvents.slice(EVENT_QUEUE_FLUSH_LIMIT)
-
-    for (const queuedEvent of eventsToFlush) {
-      try {
-        await postQueuedEvent(queuedEvent)
-      }
-      catch (error) {
-        const nextAttempts = queuedEvent.attempts + 1
-        if (error instanceof CapgoNotificationRequestError && error.status >= 400 && error.status < 500)
-          continue
-        if (nextAttempts < MAX_EVENT_FLUSH_ATTEMPTS)
-          remainingEvents.push({ ...queuedEvent, attempts: nextAttempts })
-      }
-    }
-
-    writeQueuedEvents(resolvedAppId, [...remainingEvents, ...deferredEvents])
-  })().finally(() => {
-    state.eventFlushPromise = undefined
-  })
-
-  return state.eventFlushPromise
+function shouldRetryEvent(error: unknown, attempts: number) {
+  if (error instanceof CapgoNotificationRequestError && error.status >= 400 && error.status < 500)
+    return false
+  return attempts < MAX_EVENT_FLUSH_ATTEMPTS
 }
 
-async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotificationEvent) {
+async function deliverBatch(batch: Map<string, QueuedNotificationEvent>, target: NotificationTarget, fallback: EventFallback, options: ReplayOptions) {
+  const results = new Map<string, EventResult>()
+  for (const event of batch.values()) {
+    results.set(event.eventId, 'remove')
+    if (event.attempts >= MAX_EVENT_FLUSH_ATTEMPTS)
+      continue
+    try {
+      await postQueuedEvent(event, target, fallback)
+    }
+    catch (error) {
+      if (shouldRetryEvent(error, event.attempts + 1))
+        results.set(event.eventId, {
+          attempts: event.attempts + 1,
+          retryAfter: Date.now() + EVENT_RETRY_DELAY_MS,
+          probeFailed: options.probe === 'after',
+        })
+      if (options.startup && error instanceof EventTransportError)
+        return { results, interruptedId: event.eventId }
+    }
+  }
+  return { results, interruptedId: undefined }
+}
+
+function remainingEvents(events: QueuedNotificationEvent[], results: Map<string, EventResult>, interruptedId?: string) {
+  const pending: QueuedNotificationEvent[] = []
+  let retry: QueuedNotificationEvent | undefined
+  for (const event of events) {
+    const result = results.get(event.eventId)
+    if (result === 'remove')
+      continue
+    if (result)
+      Object.assign(event, result)
+    if (event.eventId === interruptedId)
+      retry = event
+    else
+      pending.push(event)
+  }
+  // A single bad request must not block every subsequent startup.
+  if (retry)
+    pending.push(retry)
+  return pending
+}
+
+function resolveEventIdentity(event: QueuedNotificationEvent, target: NotificationTarget) {
+  if (event.attempts >= MAX_EVENT_FLUSH_ATTEMPTS || (event.recipientKey && event.deviceKey))
+    return true
+  const registration = hydrateStoredRegistration(target)
+  return registration ? fillEventIdentity(event, registration) : false
+}
+
+function fillEventIdentity(event: QueuedNotificationEvent, registration: EventIdentity) {
+  if ((event.externalId && event.externalId !== registration.externalId) || mismatchedDeviceOrRecipient(event, registration))
+    return false
+  event.recipientKey ||= registration.recipientKey
+  event.deviceKey ||= registration.deviceKey
+  event.externalId ||= registration.externalId
+  return true
+}
+
+function canReplay(event: QueuedNotificationEvent, options: ReplayOptions, now: number) {
+  if (options.probe === 'before' && event.attempts > 0)
+    return false
+  // Compare clock rollback with the live clock, but keep the operation's
+  // original cutoff so a slow pass cannot make its own failures eligible.
+  if (!event.retryAfter || event.retryAfter <= (options.startedAt ?? now) || event.retryAfter > now + EVENT_RETRY_DELAY_MS)
+    return true
+  if (event.probeFailed || options.probe !== 'after')
+    return false
+  return !options.startup || (event.eventId === options.retryId && event.attempts === 1)
+}
+
+async function flushEventQueue(target: NotificationTarget, options: ReplayOptions = {}): Promise<string | undefined> {
+  const { storageId } = target
+  const active = state.eventFlushes.get(storageId)
+  if (active)
+    return active.promise
+
+  const events = readQueuedEvents(storageId)
+  if (!events)
+    return
+  const bound = target.hasPending ? bindPendingEvents(target, events) : undefined
+  const now = Date.now()
+  const batch = new Map<string, QueuedNotificationEvent>()
+  for (const event of events) {
+    if (!canReplay(event, options, now) || !resolveEventIdentity(event, target))
+      continue
+    batch.set(event.eventId, event)
+    if (batch.size === EVENT_QUEUE_FLUSH_LIMIT)
+      break
+  }
+  if (!batch.size)
+    return
+
+  const fallback = eventFallback(target)
+  const promise = Promise.resolve().then(async (): Promise<string | undefined> => {
+    try {
+      const { results, interruptedId } = await deliverBatch(batch, target, fallback, options)
+      // queueEvent replaces flush.events on each enqueue, including same-ID updates.
+      saveReplayQueue(flush.target, remainingEvents(flush.events, results, interruptedId), bound)
+      return interruptedId
+    }
+    finally {
+      state.eventFlushes.delete(flush.target.storageId)
+    }
+  })
+  const flush = { target, events, batch, promise }
+  state.eventFlushes.set(storageId, flush)
+  return promise
+}
+
+async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotificationEvent, options: ReplayOptions = {}) {
   const appId = input?.appId || state.config?.appId || state.lastRegistration?.appId
   if (!appId)
     return
-  const registration = hydrateStoredRegistration(appId)
+  const target = state.targets.get(appId)
+  if (!target) {
+    if (input?.eventProof && input.campaignId && input.notificationId) {
+      queueEvent(`pending:${appId}`, {
+        ...input,
+        appId,
+        event,
+        eventId: createEventId(event, input, appId, input.deviceKey || ''),
+        needsDeviceId: !input.eventId && !input.deviceKey,
+        occurredAt: input.occurredAt || new Date().toISOString(),
+        attempts: 0,
+      })
+    }
+    return
+  }
+  const registration = hydrateStoredRegistration(target)
   const recipientKey = input?.recipientKey || registration?.recipientKey
   const deviceKey = input?.deviceKey || registration?.deviceKey
   const eventProof = input?.eventProof || (event === 'badge_applied' ? registration?.eventProof : undefined)
@@ -715,64 +1684,257 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
   if (!recipientKey || !deviceKey || !eventProof)
     return
   const platform = assertNativePlatform()
+  const provisional = state.provisionalQueues.get(target.storageId)
+  const badgeState = state.config === target ? state : readStoredBadgeState(target)
   const queuedEvent: QueuedNotificationEvent = {
     appId,
     event,
     eventId: createEventId(event, input ?? {}, appId, deviceKey),
     occurredAt: input?.occurredAt || new Date().toISOString(),
     attempts: 0,
-    nativeInstallId: input?.nativeInstallId || await getInstallId(),
-    externalId: input?.externalId || state.externalId,
+    externalId: input?.externalId || registration?.externalId || (target === state.config ? state.externalId : undefined),
     recipientKey,
     deviceKey,
     eventProof,
     platform: input?.platform || platform,
     campaignId: input?.campaignId,
     notificationId: input?.notificationId,
-    badge: input?.badge ?? state.badge,
-    badgeRevision: input?.badgeRevision ?? state.badgeRevision,
+    badge: input?.badge ?? badgeState?.badge,
+    badgeRevision: input?.badgeRevision ?? badgeState?.badgeRevision,
+    nativeInstallId: input?.nativeInstallId || await getInstallId(),
     error: input?.error,
   }
-  queueEvent(appId, queuedEvent)
-  await flushEventQueue(appId)
+  // The marker can recover while fetching the native install ID.
+  const destination = provisional?.resolved ?? target
+  queueEvent(destination.storageId, queuedEvent)
+  return flushEventQueue(destination, options)
 }
 
-async function applyBadge(count: number, badgeRevision = Date.now(), appId = state.config?.appId || state.lastRegistration?.appId) {
-  state.badge = Math.max(0, Math.trunc(count))
-  state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(badgeRevision || 0))
-  await NativeCapgoNotifications.setBadge({ count: state.badge })
-  if (appId)
-    writeStoredBadgeState(appId)
+// Sync and push work belongs to the registration it started with. A manual
+// write can itself complete registration for the selected external ID.
+function registrationGuard(registeredUser?: string) {
+  const { config, recipientVersion } = state
+  return () => (!config || state.config === config) && state.recipientVersion === recipientVersion
+    && (registeredUser === undefined || state.lastRegistration?.externalId === registeredUser)
+}
+
+// Only requests already in progress can recover this write. The first
+// successful save claims the report, including when several refreshes overlap.
+function deferBadgeReport(acknowledge: BadgeAcknowledgement) {
+  function report() {
+    for (const pending of state.pendingRegistrations.keys())
+      pending.delete(report)
+    void acknowledge()
+  }
+  for (const pending of state.pendingRegistrations.keys())
+    pending.add(report)
+}
+
+async function writeManualBadge(count: number | 'clear') {
+  const previous = hydrateStoredRegistration()
+  const isCurrent = registrationGuard()
+  const { applied, firstRegistration, version } = await applyBadge(count)
+  const { externalId, token } = state
+  if (!isCurrent() || !externalId)
+    return
+
+  function acknowledge() {
+    // Even an earlier success is saved until a newer request succeeds.
+    const registration = hydrateStoredRegistration()
+    if (!isCurrent() || !registration?.recipientKey || !registration.deviceKey || !registration.eventProof || registration.externalId !== externalId)
+      return
+    const { recipientKey, deviceKey, eventProof } = registration
+    return trackEvent('badge_applied', { externalId, recipientKey, deviceKey, eventProof, ...applied }).catch(() => undefined)
+  }
+
+  // The initial registration already carries this write. Either completion
+  // order must report it only once, and only with the new credentials.
+  if (firstRegistration) {
+    if (state.unregisteredBadge === applied)
+      applied.report = acknowledge
+    else if (state.badgeWriteVersion === version)
+      await acknowledge()
+    return
+  }
+
+  try {
+    if (token)
+      await registerToken({ externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, token)
+  }
+  catch (error) {
+    // Reject promptly. Only a registration that succeeded during this write
+    // can supply credentials, never the pre-existing cache or a later retry.
+    if (state.lastRegistration !== previous)
+      void acknowledge()
+    else if (isCurrent())
+      deferBadgeReport(acknowledge)
+    throw error
+  }
+  await acknowledge()
+}
+
+// A sync sent during a pending write belongs to that write. If it fails,
+// earlier syncs can still apply and responses for the rejected value cannot.
+function currentManualBadgeVersion() {
+  const pending = state.pendingBadge
+  if (pending?.manualVersion && pending.recipientVersion === state.recipientVersion)
+    return pending.manualVersion
+  return state.manualBadgeVersion
+}
+
+function badgeBeforeWrite(staged: boolean) {
+  const prior = state.pendingBadge
+  const value = staged ? state.unregisteredBadge : { badge: state.badge, badgeRevision: state.badgeRevision }
+  // A staged write can also start before the first account is selected.
+  const sameBadge = staged ? prior?.applied === value : prior?.rollback?.staged === false
+  const pending = sameBadge && prior?.recipientVersion === state.recipientVersion ? prior : undefined
+  return { value, staged, pending }
+}
+
+function commitBadge(pending: PendingBadge) {
+  pending.outcome = 'saved'
+  if (pending.manualVersion)
+    state.manualBadgeVersion = Math.max(state.manualBadgeVersion, pending.manualVersion)
+  if (state.config && state.pendingBadge === pending && !pending.firstRegistration && !pending.rollback?.staged)
+    writeStoredBadgeState(state.config)
+}
+
+async function restoreRejectedBadge(pending: PendingBadge) {
+  pending.outcome = 'failed'
+  if (state.pendingBadge !== pending || !pending.target)
+    return
+  // Overlapping writes can reject in either order. Skip failed values and
+  // let an earlier native write that is still running finish normally.
+  let previousBadge = pending.rollback
+  while (previousBadge?.pending?.outcome === 'failed')
+    previousBadge = previousBadge.pending.rollback
+  const prior = previousBadge?.pending
+  if (state.unregisteredBadge === pending.applied) {
+    state.unregisteredBadge = previousBadge?.value
+    state.pendingBadge = prior?.outcome ? undefined : prior
+  }
+  else if (!previousBadge?.value || pending.rollback?.staged) {
+    // Selection or registration adopted the count before the write rejected.
+    state.pendingBadge = undefined
+    await hydrateNativeBadge(pending.target)
+  }
+  else if (state.badgeRevision === pending.applied.badgeRevision) {
+    state.badge = previousBadge.value.badge
+    state.badgeRevision = previousBadge.value.badgeRevision
+    if (prior && !prior.outcome)
+      state.pendingBadge = prior
+    else
+      writeStoredBadgeState(pending.target)
+  }
+}
+
+async function applyBadge(count: number | 'clear', badgeRevision?: number, push?: CapgoNotificationEvent) {
+  const isCurrent = registrationGuard()
+  const applied: UnregisteredBadge = {
+    badge: count === 'clear' ? 0 : Math.max(0, Math.trunc(count)),
+    badgeRevision: Math.max(state.unregisteredBadge?.badgeRevision ?? state.badgeRevision, Math.trunc(badgeRevision ?? Date.now())),
+  }
+  // Keep the cached registration's count separate until the selected account
+  // has credentials of its own. A newer manual write supersedes the last.
+  const separate = badgeRevision === undefined && state.lastRegistration && state.lastRegistration.externalId !== state.externalId
+  const rollback = state.config && badgeRevision === undefined ? badgeBeforeWrite(Boolean(separate)) : undefined
+  if (separate)
+    state.unregisteredBadge = applied
+  else {
+    state.badge = applied.badge
+    state.badgeRevision = applied.badgeRevision
+  }
+  state.badgeWriteVersion++
+  const version = state.badgeWriteVersion
+  const pending: PendingBadge = {
+    target: state.config,
+    recipientVersion: state.recipientVersion,
+    manualVersion: badgeRevision === undefined ? version : undefined,
+    push,
+    applied,
+    rollback,
+  }
+  state.pendingBadge = pending
+  try {
+    if (count === 'clear')
+      await NativeCapgoNotifications.clearBadge()
+    else
+      await NativeCapgoNotifications.setBadge({ count: applied.badge })
+    if (isCurrent())
+      commitBadge(pending)
+    return { applied, firstRegistration: pending.firstRegistration, version }
+  }
+  catch (error) {
+    if (pending.manualVersion && isCurrent())
+      await restoreRejectedBadge(pending)
+    throw error
+  }
+  finally {
+    if (state.pendingBadge === pending)
+      state.pendingBadge = undefined
+  }
 }
 
 async function applyBadgeFromNotification(notification?: CapgoPushNotificationSchema) {
   const { badge, badgeRevision } = badgeFromNotification(notification)
   if (!Number.isFinite(badge) || !Number.isFinite(badgeRevision))
     return
-  if ((badgeRevision ?? 0) < state.badgeRevision)
+  if (state.unregisteredBadge || (badgeRevision ?? 0) < state.badgeRevision)
     return
-  await applyBadge(badge ?? 0, badgeRevision)
+  const isCurrent = registrationGuard(state.lastRegistration?.externalId)
   const event = eventFromNotification(notification)
+  await applyBadge(badge ?? 0, badgeRevision, event)
+  if (!isCurrent())
+    return
+  const registration = hydrateStoredRegistration()
+  if (registration && mismatchedDeviceOrRecipient(event, registration))
+    return
   await trackEvent('badge_applied', {
     ...event,
     badge,
     badgeRevision,
-    eventProof: state.lastRegistration?.eventProof || event.eventProof,
+    eventProof: registration?.eventProof || event.eventProof,
   }).catch(() => undefined)
 }
 
-async function syncBadgeWithServer(appId?: string): Promise<CapgoNotificationSyncResult> {
-  const registration = hydrateStoredRegistration(appId || state.config?.appId)
-  const resolvedAppId = appId || registration?.appId || state.config?.appId
-  if (!resolvedAppId || !registration)
+function pendingCount(key: string) {
+  return (readQueuedEvents(key)?.length ?? 0) + (state.unreadQueues.get(key)?.events.size ?? 0)
+}
+
+async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSyncResult> {
+  const target = state.config
+  if (!target)
     return { pendingEvents: 0 }
 
-  await hydrateNativeBadge(resolvedAppId)
-  await flushEventQueue(resolvedAppId)
+  const { appId, serverUrl } = target
+  const pending = () => ({ pendingEvents: pendingCount(target.storageId) })
+  const replay: ReplayOptions = { startup, startedAt: Date.now() }
+  // The badge request doubles as a connectivity probe. Only this startup skips
+  // its second pass after a dropped request. A successful sync resumes delivery.
+  if (startup)
+    replay.retryId = await flushEventQueue(target, replay)
+  if (state.config !== target)
+    return pending()
+  if (!hydrateStoredRegistration(target))
+    return { pendingEvents: 0 }
 
-  const response = await postJson(getServerUrl(), '/notifications/sync', {
-    appId: resolvedAppId,
-    nativeInstallId: await getInstallId(),
+  const isCurrent = registrationGuard(state.lastRegistration?.externalId)
+  if (target.badgeReadFailed)
+    hydrateStoredBadgeState(target)
+  await hydrateNativeBadge(target)
+  if (!isCurrent())
+    return pending()
+  if (!replay.retryId)
+    replay.retryId = await flushEventQueue(target, { ...replay, probe: startup ? undefined : 'before' })
+
+  const nativeInstallId = await getInstallId()
+  const registration = state.lastRegistration
+  if (!isCurrent() || !registration)
+    return pending()
+  const manualBadgeVersion = currentManualBadgeVersion()
+  const response = await postJson(serverUrl, '/notifications/sync', {
+    appId,
+    nativeInstallId,
     recipientKey: registration.recipientKey,
     deviceKey: registration.deviceKey,
     eventProof: registration.eventProof,
@@ -781,28 +1943,35 @@ async function syncBadgeWithServer(appId?: string): Promise<CapgoNotificationSyn
     badgeRevision: state.badgeRevision,
   })
 
+  if (!isCurrent())
+    return pending()
+  // Keep the replay probe even if we cannot compare badge revisions yet.
+  const canApply = !target.badgeReadFailed && manualBadgeVersion === currentManualBadgeVersion()
+  return applySyncResponse(target, canApply ? response : {}, { ...replay, probe: 'after' })
+}
+
+async function applySyncResponse(target: NotificationTarget, response: Record<string, unknown>, replay: ReplayOptions): Promise<CapgoNotificationSyncResult> {
+  const { appId } = target
   const badge = typeof response.badge === 'number' ? Math.max(0, Math.trunc(response.badge)) : undefined
   const badgeRevision = typeof response.badgeRevision === 'number' ? Math.max(0, Math.trunc(response.badgeRevision)) : undefined
   let appliedBadge = false
-  if (Number.isFinite(badge) && Number.isFinite(badgeRevision) && (badgeRevision ?? 0) > state.badgeRevision) {
-    await applyBadge(badge ?? 0, badgeRevision ?? 0, resolvedAppId)
-    await trackEvent('badge_applied', {
-      appId: resolvedAppId,
-      recipientKey: registration.recipientKey,
-      deviceKey: registration.deviceKey,
-      eventProof: registration.eventProof,
-      platform: registration.platform,
-      badge,
-      badgeRevision,
-    }).catch(() => undefined)
+  let dropped: string | undefined
+  if (!state.unregisteredBadge && Number.isFinite(badge) && Number.isFinite(badgeRevision) && (badgeRevision ?? 0) > state.badgeRevision) {
+    const isCurrent = registrationGuard(state.lastRegistration?.externalId)
+    await applyBadge(badge ?? 0, badgeRevision ?? 0)
+    if (!isCurrent())
+      return { pendingEvents: pendingCount(target.storageId) }
+    // A refresh during sync can rotate the event proof for this same device.
+    dropped = await trackEvent('badge_applied', { appId, badge, badgeRevision }, replay).catch(() => undefined)
     appliedBadge = true
   }
-  await flushEventQueue(resolvedAppId)
+  if (!dropped && state.config === target)
+    await flushEventQueue(target, replay)
   return {
     badge: badge ?? state.badge,
     badgeRevision: appliedBadge ? badgeRevision : state.badgeRevision,
     appliedBadge,
-    pendingEvents: readQueuedEvents(resolvedAppId).length,
+    pendingEvents: pendingCount(target.storageId),
   }
 }
 
@@ -878,7 +2047,7 @@ async function ensureBridgeListeners() {
             tags: state.tags,
             attributes: state.attributes,
             consent: state.consent,
-          }, token)
+          }, token).catch(() => undefined)
         }
         notifyListeners(state.listeners.registrationChanged, token)
       }))
@@ -959,73 +2128,49 @@ async function getUpdater(): Promise<UpdaterPlugin | null> {
 
 export const CapgoNotifications: CapgoNotificationsPlugin = {
   async configure(config) {
-    state.config = config
+    const target = selectTarget(config.appId, config.serverUrl || DEFAULT_SERVER_URL)
     state.updater.enabled = config.autoUpdater !== false
     state.updater.installMode = config.updateInstallMode || 'next'
     state.updater.channel = config.updateChannel
-    hydrateStoredRegistration(config.appId)
-    hydrateStoredBadgeState(config.appId)
-    await hydrateNativeBadge(config.appId)
+    hydrateStoredRegistration(target)
+    hydrateStoredBadgeState(target)
+    await hydrateNativeBadge(target)
     await ensureBridgeListeners()
     if (Capacitor.getPlatform() === 'android')
       await NativeCapgoNotifications.createDefaultChannel().catch(() => undefined)
-    await flushEventQueue(config.appId)
-    await syncBadgeWithServer(config.appId).catch(() => undefined)
+    if (target === state.config)
+      await syncBadgeWithServer(true).catch(() => undefined)
   },
 
   async register(options) {
-    state.externalId = options.externalId
+    const appId = options.appId || state.config?.appId || ''
+    selectTarget(appId, registrationServer(appId, options.serverUrl), options.externalId)
+    beginRegistrationChange(options.externalId)
     state.identityProof = options.identityProof
     state.tags = options.tags ?? state.tags
     state.attributes = options.attributes ?? state.attributes
     state.consent = options.consent ?? state.consent
-    state.config = {
-      appId: options.appId || state.config?.appId || '',
-      serverUrl: options.serverUrl || state.config?.serverUrl,
-      autoUpdater: state.updater.enabled,
-      updateInstallMode: state.updater.installMode,
-      updateChannel: state.updater.channel,
-    }
-    await ensureBridgeListeners()
-    const token = state.token || await requestToken()
-    return registerToken(options, token)
+    return registerToken(options)
   },
 
   async unregister(options: { dropToken?: boolean } = {}) {
-    const appId = state.config?.appId
-    const registration = hydrateStoredRegistration(appId)
-    const externalId = registration?.externalId || state.externalId
-    const identityProof = registration?.identityProof || state.identityProof
-    const pushToken = state.token?.value || registration?.token
-    // Clear identity first so a late native token event cannot re-register the
-    // previous user while the deactivation request is in flight.
-    state.externalId = undefined
+    const target = state.config
+    const registration = hydrateStoredRegistration()
+    // Reserve the write order synchronously, then invalidate pre-send
+    // registrations and clear identity before the first await.
+    const logout = target?.appId ? deactivateRegistrations(target, registration) : undefined
+    beginRegistrationChange()
     state.identityProof = undefined
     state.lastRegistration = undefined
     state.token = undefined
-    if (appId)
-      clearStoredRegistration(appId)
+    if (target)
+      writeStoredRegistration(target, null)
+    const claims = state.tokenClaims
     try {
-      if (appId && externalId && identityProof && pushToken) {
-        const platform = assertNativePlatform()
-        await postJson(getServerUrl(), '/notifications/register', {
-          appId,
-          externalId,
-          nativeInstallId: await getInstallId(),
-          pushToken,
-          platform,
-          identityProof,
-          permission: await getPermissionState().catch(() => registration?.permission),
-          badge: state.badge,
-          badgeRevision: state.badgeRevision,
-          pluginVersion: PLUGIN_VERSION,
-          active: false,
-          consent: false,
-        })
-      }
+      await logout
     }
     finally {
-      if (options.dropToken)
+      if (options.dropToken && claims === state.tokenClaims)
         await NativeCapgoNotifications.unregisterPush().catch(() => undefined)
     }
   },
@@ -1033,7 +2178,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
   async setExternalId(externalId, identityProof) {
     if (externalId !== state.externalId && !identityProof)
       throw new Error('Capgo notification identityProof is required when externalId changes')
-    state.externalId = externalId
+    beginRegistrationChange(externalId)
     state.identityProof = identityProof ?? state.identityProof
     if (state.token)
       await registerToken({ externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
@@ -1045,22 +2190,12 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
       await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags, attributes: state.attributes, consent: state.consent }, state.token)
   },
 
-  async setBadge(count) {
-    await applyBadge(count)
-    if (state.token && state.externalId)
-      await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
-    await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
+  setBadge(count) {
+    return writeManualBadge(count)
   },
 
-  async clearBadge() {
-    state.badgeRevision = Math.max(state.badgeRevision, Date.now())
-    state.badge = 0
-    await NativeCapgoNotifications.clearBadge()
-    if (state.config?.appId)
-      writeStoredBadgeState(state.config.appId)
-    if (state.token && state.externalId)
-      await registerToken({ externalId: state.externalId, identityProof: state.identityProof || '', tags: state.tags, attributes: state.attributes, consent: state.consent }, state.token)
-    await trackEvent('badge_applied', { badge: state.badge, badgeRevision: state.badgeRevision }).catch(() => undefined)
+  clearBadge() {
+    return writeManualBadge('clear')
   },
 
   async incrementBadge(by = 1) {

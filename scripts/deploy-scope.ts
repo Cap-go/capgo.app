@@ -29,7 +29,8 @@ const backendUtilityMatchers = [
   /^backend\/functions\/_backend\/utils\//,
 ]
 
-const mcpCatalogMatchers = [
+const apiCliMatchers = [
+  /^cli\/src\/ai\/sse\.ts$/,
   /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
 ]
 
@@ -57,6 +58,7 @@ const apiPluginRuntimeFiles = [
   'utils/geolocation.ts',
   'utils/hono.ts',
   'utils/hyperdriveFreshRead.ts',
+  'utils/legacy_channel_shutdown_contract.ts',
   'utils/logging.ts',
   'utils/on_error.ts',
   'utils/pg.ts',
@@ -109,10 +111,11 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     /^backend\/config\.toml$/,
     /^backend\/migrations\//,
     /^scripts\/push-release-migrations\.sh$/,
+    /^scripts\/ops\/top_queries_concurrent_indexes\.sql$/,
   ],
   api: [
     ...workerDependencyMatchers,
-    ...mcpCatalogMatchers,
+    ...apiCliMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
     /^cloudflare_workers\/mcp\//,
@@ -135,7 +138,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   files: [
     ...workerDependencyMatchers,
     ...backendUtilityMatchers,
-    /^backend\/functions\/_backend\/plugin_runtime\/utils\/analyticsEngineWrite\.ts$/,
+    /^backend\/functions\/_backend\/plugin_runtime\/utils\/(analyticsEngineWrite|cache)\.ts$/,
     /^cloudflare_workers\/files\//,
     /^backend\/functions\/_backend\/files\//,
     /^backend\/functions\/_backend\/private\/(download_link|upload_link)\.ts$/,

@@ -1,6 +1,6 @@
 import type { AuthInfo } from '../backend/functions/_backend/utils/hono.ts'
 import { HTTPException } from 'hono/http-exception'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const USER_ID = '00000000-0000-4000-8000-000000000101'
@@ -38,11 +38,18 @@ function createJwtAuth(claims: Record<string, unknown> = {}): AuthInfo {
   }
 }
 
-function mockPgResponses(hasVerifiedMfa: boolean, isImpersonating?: boolean) {
+const FIXED_NOW_MS = Date.parse('2026-12-30T12:00:00.000Z')
+const FUTURE_EXPIRES_AT = new Date(FIXED_NOW_MS + 60_000).toISOString()
+const PAST_EXPIRES_AT = new Date(FIXED_NOW_MS - 1).toISOString()
+const BOUNDARY_EXPIRES_AT = new Date(FIXED_NOW_MS).toISOString()
+
+function mockPgResponses(hasVerifiedMfa: boolean, impersonationExpiresAt?: string | null) {
   queryMock.mockReset()
   queryMock.mockResolvedValueOnce({ rows: [{ has_verified_mfa: hasVerifiedMfa }] })
-  if (isImpersonating !== undefined) {
-    queryMock.mockResolvedValueOnce({ rows: [{ is_active: isImpersonating }] })
+  if (impersonationExpiresAt !== undefined) {
+    queryMock.mockResolvedValueOnce({
+      rows: impersonationExpiresAt === null ? [] : [{ expires_at: impersonationExpiresAt }],
+    })
   }
   getPgClientMock.mockReturnValue(mockPgClient(queryMock))
 }
@@ -61,6 +68,12 @@ describe('getJwtAal', () => {
 describe('assertJwtMfaAssurance', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.useFakeTimers()
+    vi.setSystemTime(FIXED_NOW_MS)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('allows API-key auth without checking MFA', async () => {
@@ -114,16 +127,30 @@ describe('assertJwtMfaAssurance', () => {
   })
 
   it('allows active platform-admin impersonation sessions at aal1', async () => {
-    mockPgResponses(true, true)
+    mockPgResponses(true, FUTURE_EXPIRES_AT)
     await expect(assertJwtMfaAssurance(createContext() as never, createJwtAuth({
       aal: 'aal1',
       session_id: SESSION_ID,
     }))).resolves.toBeUndefined()
     expect(queryMock).toHaveBeenCalledTimes(2)
+    expect(queryMock.mock.calls[1]?.[0]).not.toMatch(/\bnow\s*\(|\bcurrent_timestamp\b/i)
   })
 
   it('rejects expired platform-admin impersonation sessions at aal1', async () => {
-    mockPgResponses(true, false)
+    mockPgResponses(true, PAST_EXPIRES_AT)
+    await expect(assertJwtMfaAssurance(createContext() as never, createJwtAuth({
+      aal: 'aal1',
+      session_id: SESSION_ID,
+    }))).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(HTTPException)
+      expect((error as HTTPException).status).toBe(403)
+      return true
+    })
+    expect(queryMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects platform-admin impersonation sessions at exact expiry boundary (expires_at === now)', async () => {
+    mockPgResponses(true, BOUNDARY_EXPIRES_AT)
     await expect(assertJwtMfaAssurance(createContext() as never, createJwtAuth({
       aal: 'aal1',
       session_id: SESSION_ID,
@@ -149,7 +176,7 @@ describe('assertJwtMfaAssurance', () => {
   })
 
   it('rejects impersonation lookup when session_id belongs to another user', async () => {
-    mockPgResponses(true, false)
+    mockPgResponses(true, null)
     await expect(assertJwtMfaAssurance(createContext() as never, createJwtAuth({
       aal: 'aal1',
       session_id: '99999999-9999-4999-8999-999999999999',
