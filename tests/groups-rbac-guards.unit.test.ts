@@ -193,6 +193,67 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.body.innerHTML = ''
   })
 
+  it('keeps valid text edits out of app rows while updating Save and submitting the latest fields', async () => {
+    const id = route.params.id
+    const readAppName = vi.fn(() => 'Example app')
+    const update = vi.fn()
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ op, payload }) => {
+      if (table === 'groups') {
+        if (op === 'update')
+          update(payload)
+        return { data: { id, org_id: 'org-1', name: 'Team' }, error: null }
+      }
+      if (table === 'apps')
+        return { data: [{ id: 'app-1', get name() { return readAppName() } }], error: null }
+      if (table === 'role_bindings') {
+        return {
+          data: [
+            { principal_type: 'group', principal_id: id, scope_type: 'org', roles: { name: 'org_member' } },
+            { principal_type: 'group', principal_id: id, scope_type: 'app', app_id: 'app-1', roles: { name: 'app_reader' } },
+          ],
+          error: null,
+        }
+      }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+
+    const name = document.querySelector<HTMLInputElement>('#group-edit-name')!
+    const description = document.querySelector<HTMLInputElement>('#group-edit-description')!
+    const save = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === messages.save)!
+    expect(readAppName).toHaveBeenCalled()
+    readAppName.mockClear()
+    for (const [input, text] of [[name, ' Team A '], [description, ' Releases ']] as const) {
+      input.value = text
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(readAppName).not.toHaveBeenCalled()
+    }
+
+    name.value = '  '
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(save.disabled).toBe(true)
+    name.dispatchEvent(new Event('compositionstart'))
+    name.value = ' 開発 '
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(save.disabled).toBe(true)
+    name.dispatchEvent(new Event('compositionend'))
+    await nextTick()
+    expect(save.disabled).toBe(false)
+    save.click()
+    await settle()
+    expect(update).toHaveBeenCalledWith({ name: '開発', description: 'Releases' })
+  })
+
   it('fetches group before org-scoped queries using explicit group.org_id and drops stale loads in Groups.[id].vue', async () => {
     const groupAId = '11111111-1111-1111-1111-111111111111'
     const groupBId = '22222222-2222-2222-2222-222222222222'

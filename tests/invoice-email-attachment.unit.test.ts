@@ -31,6 +31,11 @@ async function pdfText(content: string) {
 }
 
 afterEach(() => vi.unstubAllGlobals())
+// pdfmake sets this global when it runs. Keep this test first: the others load it.
+it('does not run pdfmake before an invoice is rendered', () => {
+  expect(renderInvoiceAttachment).toBeTypeOf('function')
+  expect('pdfMake' in globalThis).toBe(false)
+})
 it('attaches a readable PDF with the same invoice number and content as console downloads', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: URL) => new Response(readFileSync(`public${url.pathname}`))))
   const document = buildInvoiceDocument(exampleInvoice, exampleAccount, exampleLines, [], new Map())
