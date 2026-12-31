@@ -39,6 +39,7 @@ const dialogStore = useDialogV2Store()
 
 const id = ref('')
 const lastPath = ref('')
+let pageSession = 0
 const isLoading = ref(false)
 const app = ref<Database['public']['Tables']['apps']['Row']>()
 const events = ref<CompatibilityEventRow[]>([])
@@ -207,7 +208,10 @@ function scheduleDelayedRefreshes() {
   )
 }
 
-onUnmounted(clearDelayedRefreshes)
+onUnmounted(() => {
+  pageSession++
+  clearDelayedRefreshes()
+})
 
 async function rollbackChannels(targets: readonly CompatibilityRollbackTarget[]) {
   if (targets.length === 0)
@@ -526,41 +530,42 @@ function openDependencyDiff(event: CompatibilityEventRow) {
 }
 
 async function acknowledgeEvents(eventIds: number[], note: string) {
-  // A route change or replacement dialog unmounts this draft during a slow save.
+  // Query/hash changes dismiss DialogV2 but keep this app's event list mounted.
+  const page = pageSession
   const draft = acceptReason.value
   let accepted = false
   try {
-    // One request for the whole selection (the RPC accepts each id with the
-    // same permission check as the single-event RPC).
-    const failed = eventIds.length === 1
+    const { error } = eventIds.length === 1
       ? await capgo.rpc('acknowledge_compatibility_event', { event_id: eventIds[0]!, note })
       : await capgo.rpc('acknowledge_compatibility_events', { event_ids: eventIds, note })
-
-    if (acceptReason.value !== draft)
-      return false
-
-    accepted = !failed.error
-    if (failed.error) {
-      // The reason was already validated in the dialog handler, so an error
-      // here is an RPC/network/server failure — not a missing reason.
-      console.error('[Compatibility] Error accepting event:', failed.error)
-      toast.error(t('something-went-wrong-try-again-later'))
-    }
-    else {
-      toast.success(t('compatibility-status-resolved'))
-    }
-    // Reload either way so partially accepted groups show their real state.
-    await loadEvents()
-    if (acceptReason.value === draft)
-      await loadLookups()
+    accepted = !error
+    if (error)
+      console.error('[Compatibility] Error accepting event:', error)
   }
   catch (error) {
     console.error('[Compatibility] Error accepting events:', error)
-    if (acceptReason.value === draft)
+  }
+
+  if (page !== pageSession)
+    return false
+  if (accepted)
+    toast.success(t('compatibility-status-resolved'))
+  else
+    toast.error(t('something-went-wrong-try-again-later'))
+
+  // Even a lost response may have reached the server. Refresh without letting
+  // a failed lookup turn a successful save into a retry.
+  try {
+    await loadEvents()
+    if (page === pageSession)
+      await loadLookups()
+  }
+  catch (error) {
+    console.error('[Compatibility] Error refreshing accepted events:', error)
+    if (page === pageSession)
       toast.error(t('something-went-wrong-try-again-later'))
   }
-  // A failed refresh must not offer to submit an already accepted note again.
-  return accepted
+  return accepted && page === pageSession && acceptReason.value === draft
 }
 
 function openAcceptDialog(group: CompatibilityEventGroup) {
@@ -627,6 +632,7 @@ function openResolutionDialog(group: CompatibilityEventGroup) {
 watchEffect(async () => {
   const params = route.params as { app?: string }
   if (params.app && lastPath.value !== route.path) {
+    pageSession++
     lastPath.value = route.path
     id.value = params.app
     await refreshData()

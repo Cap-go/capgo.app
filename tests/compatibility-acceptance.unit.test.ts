@@ -9,13 +9,14 @@ import DialogV2 from '../src/components/DialogV2.vue'
 import Compatibility from '../src/pages/app/[app].observe.compatibility.vue'
 import { useDialogV2Store } from '../src/stores/dialogv2'
 
-const { rpc, formatRow, loadEvents, toast } = vi.hoisted(() => ({
+const { rpc, formatRow, loadEvents, lookup, toast } = vi.hoisted(() => ({
   rpc: vi.fn(),
   formatRow: vi.fn((date: string) => date),
   loadEvents: vi.fn(),
+  lookup: vi.fn(() => ({ data: [] })),
   toast: { success: vi.fn(), error: vi.fn() },
 }))
-const route = reactive({ params: { app: 'demo' }, path: '/app/demo/observe/compatibility', query: {} })
+const route = reactive({ params: { app: 'demo' }, path: '/app/demo/observe/compatibility', query: {}, hash: '' })
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({}) }))
 vi.mock('vue-sonner', () => ({ toast }))
 vi.mock('~/services/date', () => ({ formatLocalDateTime: formatRow }))
@@ -36,7 +37,7 @@ vi.mock('~/services/console', () => ({
       order() { return this },
       single: () => ({ data: { app_id: route.params.app } }),
       limit: loadEvents,
-      in: () => ({ data: [] }),
+      in: lookup,
     }),
   }),
 }))
@@ -55,7 +56,7 @@ function event(id: number, platform: string, version: number, resolved = false) 
   }
 }
 
-let app: App
+let app: App | undefined
 const submit = () => document.querySelector<HTMLButtonElement>('[data-test="compatibility-accept-submit"]')!
 const reason = () => document.querySelector<HTMLTextAreaElement>('[data-test="compatibility-accept-reason"]')!
 
@@ -76,6 +77,8 @@ async function type(value: string) {
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  route.query = {}
+  route.hash = ''
   route.params.app = 'demo'
   route.path = '/app/demo/observe/compatibility'
   vi.stubGlobal('useRoute', () => route)
@@ -96,7 +99,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
-  app.unmount()
+  app?.unmount()
   document.body.replaceChildren()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -172,6 +175,67 @@ describe('compatibility acceptance', () => {
     expect(reason().value).toBe('retain this')
     expect(reason().readOnly).toBe(false)
     expect(submit().disabled).toBe(false)
+  })
+
+  it.each(['success', 'failure', 'offline'])('refreshes and reports %s after query-only navigation', async (result) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pending = Promise.withResolvers<{ error: string | null }>()
+    rpc.mockReturnValueOnce(pending.promise)
+    await type('first draft')
+    submit().click()
+    route.query = { view: 'events' }
+    await nextTick()
+    expect(reason()).toBeNull()
+    loadEvents.mockClear()
+    lookup.mockClear()
+    if (result === 'success')
+      loadEvents.mockReturnValue({ data: [event(4, 'ios', 2)] })
+    if (result === 'offline')
+      pending.reject(new Error('offline'))
+    else
+      pending.resolve({ error: result === 'failure' ? 'failed' : null })
+
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalled())
+    expect(loadEvents).toHaveBeenCalledOnce()
+    expect(toast.success).toHaveBeenCalledTimes(result === 'success' ? 1 : 0)
+    expect(toast.error).toHaveBeenCalledTimes(result === 'success' ? 0 : 1)
+    expect(document.querySelectorAll('[data-test="compatibility-row"]')).toHaveLength(result === 'success' ? 1 : 2)
+    expect(reason()).toBeNull()
+  })
+
+  it('refreshes after a hash change without disturbing a replacement draft', async () => {
+    const pending = Promise.withResolvers<{ error: null }>()
+    rpc.mockReturnValueOnce(pending.promise)
+    await type('first draft')
+    submit().click()
+    route.hash = '#events'
+    await nextTick()
+    expect(reason()).toBeNull()
+    await open(1)
+    await type('replacement')
+    const replacement = reason()
+    lookup.mockClear()
+    pending.resolve({ error: null })
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalled())
+    expect(toast.success).toHaveBeenCalledOnce()
+    expect(reason()).toBe(replacement)
+    expect(reason().value).toBe('replacement')
+    expect(submit().disabled).toBe(false)
+  })
+
+  it('ignores a late save after the page unmounts', async () => {
+    const pending = Promise.withResolvers<{ error: null }>()
+    rpc.mockReturnValueOnce(pending.promise)
+    await type('leaving')
+    submit().click()
+    app!.unmount()
+    app = undefined
+    loadEvents.mockClear()
+    pending.resolve({ error: null })
+    await pending.promise
+    await nextTick()
+    expect(loadEvents).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it('ignores a late response after navigating to another app and opening a fresh draft', async () => {
