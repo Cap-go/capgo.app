@@ -3,11 +3,12 @@ import type { NativePackage } from '~/services/bundleCompatibility'
 import type { CompatibilityEventGroup, CompatibilityEventRow } from '~/services/compatibilityEvents'
 import type { CompatibilityRollbackTarget } from '~/services/compatibilityRollback'
 import type { Database } from '~/types/database.types'
-import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from 'vue'
+import { computed, onUnmounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
+import CompatibilityAcceptReason from '~/components/observe/CompatibilityAcceptReason.vue'
 import ObserveViewSwitch from '~/components/observe/ObserveViewSwitch.vue'
 import PluginAdoptionPanel from '~/components/observe/PluginAdoptionPanel.vue'
 import PageHeader from '~/components/PageHeader.vue'
@@ -17,7 +18,7 @@ import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconChevronRight from '~/icons/chevron-right.svg?component'
 import IconExternalLink from '~/icons/external-link.svg?component'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
-import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
+import { compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
 import { executeCompatibilityRollbacks, getPermittedRollbackChannelIds } from '~/services/compatibilityRollback'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { formatLocalDateTime } from '~/services/date'
@@ -38,6 +39,7 @@ const dialogStore = useDialogV2Store()
 
 const id = ref('')
 const lastPath = ref('')
+let pageSession = 0
 const isLoading = ref(false)
 const app = ref<Database['public']['Tables']['apps']['Row']>()
 const events = ref<CompatibilityEventRow[]>([])
@@ -55,38 +57,20 @@ const memberInfo = ref<Map<string, MemberInfo>>(new Map())
 const showUnresolvedOnly = ref(true)
 
 const acceptDialogId = 'compatibility-accept-event'
-// Id on the dialog's primary button so we can toggle its disabled state as the
-// user types the reason (the shared dialog store holds the buttons array).
 const acceptSubmitButtonId = 'compatibility-accept-submit'
-const acceptReason = ref('')
-const acceptReasonError = ref('')
-const acceptTargetIds = ref<number[]>([])
-const acceptReasonInput = ref<HTMLTextAreaElement | null>(null)
-
+const acceptSession = ref(0)
+const acceptReason = useTemplateRef<InstanceType<typeof CompatibilityAcceptReason>>('acceptReason')
 const acceptDialogOpen = computed(() =>
   dialogStore.showDialog && dialogStore.dialogOptions?.id === acceptDialogId)
 
-// The reason is mandatory. Rather than let the user click a live "Accept" button
-// and bounce them with a toast (the dead-click others reported), keep the button
-// disabled until there is a reason, and clear the inline error as they type.
-watch(acceptReason, (value) => {
+// Read the draft outside the page render so typing never patches the event rows.
+// DialogV2 replaces the buttons when a request starts or finishes.
+watchEffect(() => {
   if (!acceptDialogOpen.value)
     return
   const submitButton = dialogStore.dialogOptions.buttons?.find(button => button.id === acceptSubmitButtonId)
   if (submitButton)
-    submitButton.disabled = value.trim().length === 0
-  if (value.trim().length > 0)
-    acceptReasonError.value = ''
-})
-
-// Autofocus the reason field when the accept dialog opens so it is obvious what
-// the dialog is waiting for.
-watch(acceptDialogOpen, async (open) => {
-  if (!open)
-    return
-  acceptReasonError.value = ''
-  await nextTick()
-  acceptReasonInput.value?.focus()
+    submitButton.disabled = dialogStore.pendingDialogAction || !acceptReason.value?.note
 })
 
 // One logical change can produce one event per platform (the channel may be the
@@ -224,7 +208,10 @@ function scheduleDelayedRefreshes() {
   )
 }
 
-onUnmounted(clearDelayedRefreshes)
+onUnmounted(() => {
+  pageSession++
+  clearDelayedRefreshes()
+})
 
 async function rollbackChannels(targets: readonly CompatibilityRollbackTarget[]) {
   if (targets.length === 0)
@@ -393,20 +380,23 @@ function openChannel(event: CompatibilityEventRow) {
 // Bundle names are snapshots that outlive purged bundles; only link the ones
 // that still exist (not soft-deleted, matching the bundle pages).
 async function loadExistingVersions() {
-  const versionIds = [...new Set(events.value
-    .flatMap(event => [event.current_version_id, event.previous_version_id])
-    .filter((versionId): versionId is number => versionId !== null))]
+  const loadedEvents = events.value
+  const appId = id.value
+  const { versionIds, includePackages } = compatibilityVersionLookup(loadedEvents)
   if (versionIds.length === 0) {
     existingVersionIds.value = new Set()
     versionNativePackages.value = new Map()
     return
   }
-  const { data, error } = await capgo
-    .from('app_versions')
-    .select('id, native_packages')
-    .eq('app_id', id.value)
+  const versions = capgo.from('app_versions')
+  const query = includePackages ? versions.select('id, native_packages') : versions.select('id')
+  const { data, error } = await query
+    .eq('app_id', appId)
     .eq('deleted', false)
     .in('id', versionIds)
+  // An older ID-only lookup must not clear a newer event's checksum evidence.
+  if (loadedEvents !== events.value || appId !== id.value)
+    return
   if (error) {
     console.error('[Compatibility] Error checking bundles:', error)
     existingVersionIds.value = new Set()
@@ -414,10 +404,14 @@ async function loadExistingVersions() {
     return
   }
   existingVersionIds.value = new Set((data ?? []).map(version => version.id))
-  versionNativePackages.value = new Map((data ?? []).map(version => [
-    version.id,
-    (version.native_packages as unknown as NativePackage[] | null) ?? [],
-  ]))
+  const packages = new Map<number, NativePackage[]>()
+  if (includePackages) {
+    for (const version of data ?? []) {
+      if ('native_packages' in version)
+        packages.set(version.id, (version.native_packages as unknown as NativePackage[] | null) ?? [])
+    }
+  }
+  versionNativePackages.value = packages
 }
 
 function openBundle(versionId: number | null) {
@@ -543,36 +537,48 @@ function openDependencyDiff(event: CompatibilityEventRow) {
 }
 
 async function acknowledgeEvents(eventIds: number[], note: string) {
+  // Query/hash changes dismiss DialogV2 but keep this app's event list mounted.
+  const page = pageSession
+  const draft = acceptReason.value
+  let accepted = false
   try {
-    // One request for the whole selection (the RPC accepts each id with the
-    // same permission check as the single-event RPC).
-    const failed = eventIds.length === 1
+    const { error } = eventIds.length === 1
       ? await capgo.rpc('acknowledge_compatibility_event', { event_id: eventIds[0]!, note })
       : await capgo.rpc('acknowledge_compatibility_events', { event_ids: eventIds, note })
-
-    if (failed.error) {
-      // The reason was already validated in the dialog handler, so an error
-      // here is an RPC/network/server failure — not a missing reason.
-      console.error('[Compatibility] Error accepting event:', failed.error)
-      toast.error(t('something-went-wrong-try-again-later'))
-    }
-    else {
-      toast.success(t('compatibility-status-resolved'))
-    }
-    // Reload either way so partially accepted groups show their real state.
-    await loadEvents()
-    await loadLookups()
+    accepted = !error
+    if (error)
+      console.error('[Compatibility] Error accepting event:', error)
   }
   catch (error) {
     console.error('[Compatibility] Error accepting events:', error)
-    toast.error(t('something-went-wrong-try-again-later'))
   }
+
+  if (page !== pageSession)
+    return false
+  if (accepted)
+    toast.success(t('compatibility-status-resolved'))
+  else
+    toast.error(t('something-went-wrong-try-again-later'))
+
+  // Even a lost response may have reached the server. Refresh without letting
+  // a failed lookup turn a successful save into a retry.
+  try {
+    await loadEvents()
+    if (page === pageSession)
+      await loadLookups()
+  }
+  catch (error) {
+    console.error('[Compatibility] Error refreshing accepted events:', error)
+    if (page === pageSession)
+      toast.error(t('something-went-wrong-try-again-later'))
+  }
+  return accepted && page === pageSession && acceptReason.value === draft
 }
 
 function openAcceptDialog(group: CompatibilityEventGroup) {
-  acceptTargetIds.value = group.unresolvedEvents.map(event => event.id)
-  acceptReason.value = ''
-  acceptReasonError.value = ''
+  const targetIds = group.unresolvedEvents.map(event => event.id)
+  // Remount even when one acceptance dialog replaces another in the same tick.
+  const session = ++acceptSession.value
 
   dialogStore.openDialog({
     id: acceptDialogId,
@@ -589,24 +595,17 @@ function openAcceptDialog(group: CompatibilityEventGroup) {
         id: acceptSubmitButtonId,
         text: t('compatibility-accept'),
         role: 'primary',
-        preventClose: true,
-        // Starts disabled: the reason is empty on open, and the acceptReason
-        // watcher re-enables it once a reason is typed.
         disabled: true,
         handler: async () => {
-          const note = acceptReason.value.trim()
-          if (note.length === 0) {
-            // Belt-and-braces: the button is disabled while empty, but if it is
-            // ever reached, show the error inline on the field, not as a toast.
-            acceptReasonError.value = t('compatibility-reason-required')
-            acceptReasonInput.value?.focus()
+          if (session !== acceptSession.value || !acceptDialogOpen.value || !targetIds.length)
+            return false
+          const note = acceptReason.value?.note
+          if (!note) {
+            acceptReason.value?.showRequiredError()
             return false
           }
-          const targetIds = acceptTargetIds.value
-          if (targetIds.length === 0)
-            return
-          dialogStore.closeDialog({ text: t('compatibility-accept'), role: 'primary' })
-          await acknowledgeEvents(targetIds, note)
+          // DialogV2 owns the pending lock and closes only on success.
+          return acknowledgeEvents(targetIds, note)
         },
       },
     ],
@@ -640,6 +639,7 @@ function openResolutionDialog(group: CompatibilityEventGroup) {
 watchEffect(async () => {
   const params = route.params as { app?: string }
   if (params.app && lastPath.value !== route.path) {
+    pageSession++
     lastPath.value = route.path
     id.value = params.app
     await refreshData()
@@ -995,40 +995,15 @@ watchEffect(async () => {
 
     <!-- Accept dialog content (reason input) -->
     <Teleport
-      v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === acceptDialogId"
+      v-if="acceptDialogOpen"
       defer
       to="#dialog-v2-content"
     >
-      <div class="space-y-2">
-        <label class="block text-sm font-medium text-slate-800 dark:text-slate-100" for="compatibility-accept-reason">
-          {{ t('compatibility-reason') }}
-          <span class="text-red-500" aria-hidden="true">*</span>
-        </label>
-        <textarea
-          id="compatibility-accept-reason"
-          ref="acceptReasonInput"
-          v-model="acceptReason"
-          data-test="compatibility-accept-reason"
-          rows="3"
-          required
-          aria-required="true"
-          :aria-invalid="acceptReasonError ? 'true' : undefined"
-          aria-describedby="compatibility-accept-reason-error"
-          class="w-full px-3 py-2 text-sm border rounded-md focus:ring-blue-500 dark:bg-slate-800 dark:text-slate-100"
-          :class="acceptReasonError
-            ? 'border-red-500 focus:border-red-500'
-            : 'border-slate-300 focus:border-blue-500 dark:border-slate-600'"
-          :placeholder="t('compatibility-reason-placeholder')"
-        />
-        <p
-          v-if="acceptReasonError"
-          id="compatibility-accept-reason-error"
-          data-test="compatibility-accept-reason-error"
-          class="text-sm text-red-600 dark:text-red-400"
-        >
-          {{ acceptReasonError }}
-        </p>
-      </div>
+      <CompatibilityAcceptReason
+        :key="acceptSession"
+        ref="acceptReason"
+        :saving="dialogStore.pendingDialogAction"
+      />
     </Teleport>
 
     <!-- Resolution detail dialog (full reason + resolver) -->

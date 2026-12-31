@@ -20,9 +20,13 @@ import {
   CHART_REFRESH_TIMEOUT_MS,
   fetchAppChartRefreshState,
   fetchOrgChartRefreshState,
+  getChartRefreshPollDeadlineMs,
+  getChartRefreshPollDelayMs,
+  getChartRefreshTimeoutMs,
   isChartDataStale,
   isChartRefreshInProgress,
   isOrgCacheReadyForRefresh,
+  parseDashboardRefreshTimestamp,
   requestAppChartRefresh,
   requestOrgChartRefresh,
   shouldAutoRequestChartRefresh,
@@ -118,6 +122,7 @@ const dashboardAppsStore = useDashboardAppsStore()
 const dialogStore = useDialogV2Store()
 const localOrgStatsUpdatedAt = ref<string | null>(null)
 const localOrgStatsRefreshRequestedAt = ref<string | null>(null)
+const localOrgStatsRefreshScheduledUntil = ref<string | null>(null)
 const localAppStatsUpdatedAt = ref<string | null>(props.appStatsUpdatedAt ?? null)
 const localAppStatsRefreshRequestedAt = ref<string | null>(props.appStatsRefreshRequestedAt ?? null)
 const refreshStateClock = ref(Date.now())
@@ -132,6 +137,7 @@ let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let refreshPollStartedAt = 0
+let refreshPollCount = 0
 let refreshClockTimer: ReturnType<typeof setInterval> | null = null
 const effectiveOrganization = computed(() => {
   if (props.appId)
@@ -147,7 +153,25 @@ const { isLoading, isRefreshing, error: loadError } = usageLoading
 let disposed = false
 const scopeStatsUpdatedAt = computed(() => props.appId ? localAppStatsUpdatedAt.value : localOrgStatsUpdatedAt.value)
 const scopeStatsRefreshRequestedAt = computed(() => props.appId ? localAppStatsRefreshRequestedAt.value : localOrgStatsRefreshRequestedAt.value)
-const isCurrentScopeRefreshing = computed(() => isChartRefreshInProgress(scopeStatsRefreshRequestedAt.value, scopeStatsUpdatedAt.value, refreshStateClock.value))
+const scopeRefreshTimeoutMs = computed(() => {
+  if (props.appId) {
+    return getChartRefreshTimeoutMs(
+      1,
+      localAppStatsRefreshRequestedAt.value,
+      localOrgStatsRefreshScheduledUntil.value,
+    )
+  }
+  const appCount = Math.max(
+    dashboardAppsStore.appIds.length,
+    effectiveOrganization.value?.app_count ?? 0,
+  )
+  return getChartRefreshTimeoutMs(
+    appCount,
+    localOrgStatsRefreshRequestedAt.value,
+    localOrgStatsRefreshScheduledUntil.value,
+  )
+})
+const isCurrentScopeRefreshing = computed(() => isChartRefreshInProgress(scopeStatsRefreshRequestedAt.value, scopeStatsUpdatedAt.value, refreshStateClock.value, scopeRefreshTimeoutMs.value))
 const isCurrentScopeStale = computed(() => isChartDataStale(scopeStatsUpdatedAt.value, refreshStateClock.value))
 const hasRefreshableScope = computed(() => {
   if (props.forceDemo)
@@ -249,10 +273,16 @@ function touchRefreshStateClock(now: number = Date.now()) {
   refreshStateClock.value = now
 }
 
-function syncLocalOrgRefreshState(state: { stats_refresh_requested_at: string | null, stats_updated_at: string | null }) {
+function syncLocalOrgRefreshState(state: {
+  stats_refresh_requested_at: string | null
+  stats_updated_at: string | null
+  stats_refresh_scheduled_until?: string | null
+}) {
   touchRefreshStateClock()
   localOrgStatsUpdatedAt.value = state.stats_updated_at ?? null
   localOrgStatsRefreshRequestedAt.value = state.stats_refresh_requested_at ?? null
+  if ('stats_refresh_scheduled_until' in state)
+    localOrgStatsRefreshScheduledUntil.value = state.stats_refresh_scheduled_until ?? null
 
   if (effectiveOrganization.value) {
     effectiveOrganization.value.stats_updated_at = state.stats_updated_at ?? effectiveOrganization.value.stats_updated_at
@@ -288,17 +318,22 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 }
 
 async function pollRefreshState() {
+  const generation = refreshScopeGeneration
   touchRefreshStateClock()
   try {
     if (props.appId) {
       const appState = await fetchAppChartRefreshState(props.appId)
+      if (disposed || generation !== refreshScopeGeneration)
+        return
       localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
       localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
 
       const orgState = await fetchOrgChartRefreshState(appState.owner_org)
+      if (disposed || generation !== refreshScopeGeneration)
+        return
       syncLocalOrgRefreshState(orgState)
 
-      const appSettled = !isChartRefreshInProgress(appState.stats_refresh_requested_at, appState.stats_updated_at)
+      const appSettled = !isChartRefreshInProgress(appState.stats_refresh_requested_at, appState.stats_updated_at, Date.now(), scopeRefreshTimeoutMs.value)
       const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, appState.stats_refresh_requested_at)
       if (appSettled && orgCacheReady) {
         const refreshAppCatalog = refreshAppCatalogAfterPoll
@@ -315,9 +350,11 @@ async function pollRefreshState() {
       }
 
       const orgState = await fetchOrgChartRefreshState(orgId)
+      if (disposed || generation !== refreshScopeGeneration)
+        return
       syncLocalOrgRefreshState(orgState)
 
-      const orgSettled = !isChartRefreshInProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
+      const orgSettled = !isChartRefreshInProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at, Date.now(), scopeRefreshTimeoutMs.value)
       const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, orgState.stats_refresh_requested_at)
       if (orgSettled && orgCacheReady) {
         const refreshAppCatalog = refreshAppCatalogAfterPoll
@@ -331,14 +368,34 @@ async function pollRefreshState() {
     console.error('Error polling chart refresh state:', error)
   }
 
-  if (Date.now() - refreshPollStartedAt >= CHART_REFRESH_TIMEOUT_MS) {
+  if (disposed || generation !== refreshScopeGeneration)
+    return
+
+  const appRequestedMs = props.appId ? parseDashboardRefreshTimestamp(localAppStatsRefreshRequestedAt.value) : null
+  const appUpdatedMs = props.appId ? parseDashboardRefreshTimestamp(localAppStatsUpdatedAt.value) : null
+  const appPending = appRequestedMs !== null && (appUpdatedMs === null || appRequestedMs > appUpdatedMs)
+  const extendForApp = Boolean(props.appId) && scopeRefreshTimeoutMs.value > CHART_REFRESH_TIMEOUT_MS && appPending
+  const pollTimeoutMs = props.appId
+    ? (extendForApp ? scopeRefreshTimeoutMs.value : CHART_REFRESH_TIMEOUT_MS)
+    : scopeRefreshTimeoutMs.value
+  const pollRequestAnchor = props.appId
+    ? (extendForApp ? localAppStatsRefreshRequestedAt.value : null)
+    : scopeStatsRefreshRequestedAt.value
+  const pollDeadlineMs = getChartRefreshPollDeadlineMs(
+    refreshPollStartedAt,
+    pollTimeoutMs,
+    pollRequestAnchor,
+  )
+  if (Date.now() >= pollDeadlineMs) {
+    const refreshAppCatalog = refreshAppCatalogAfterPoll
     stopRefreshPolling()
+    await reloadChartsAfterRefresh({ refreshAppCatalog })
     return
   }
 
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
-  }, CHART_REFRESH_POLL_MS)
+  }, getChartRefreshPollDelayMs(refreshPollCount++))
 }
 
 function startRefreshPolling() {
@@ -346,9 +403,10 @@ function startRefreshPolling() {
   stopRefreshPolling()
   isRefreshPolling.value = true
   refreshPollStartedAt = Date.now()
+  refreshPollCount = 0
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
-  }, CHART_REFRESH_POLL_MS)
+  }, getChartRefreshPollDelayMs(refreshPollCount++))
 }
 
 async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
@@ -376,12 +434,13 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
       syncLocalOrgRefreshState({
         stats_updated_at: localOrgStatsUpdatedAt.value,
         stats_refresh_requested_at: result.requested_at,
+        stats_refresh_scheduled_until: result.scheduled_until ?? null,
       })
     }
 
     if (isCurrentScopeRefreshing.value) {
-      refreshAppCatalogAfterPoll = !auto
       startRefreshPolling()
+      refreshAppCatalogAfterPoll = !auto
       return true
     }
 
@@ -805,6 +864,7 @@ watch(currentScopeKey, () => {
   // Returning to the same scope must not revive requests from the previous visit.
   refreshScopeGeneration++
   autoRefresh = undefined
+  localOrgStatsRefreshScheduledUntil.value = null
   stopRefreshPolling()
 }, { flush: 'sync' })
 
@@ -823,6 +883,7 @@ watch(() => ({
     scopeStatsUpdatedAt.value,
     scopeStatsRefreshRequestedAt.value,
     refreshStateClock.value,
+    scopeRefreshTimeoutMs.value,
   ),
 }), async (state) => {
   if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)

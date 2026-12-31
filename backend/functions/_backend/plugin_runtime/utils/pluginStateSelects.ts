@@ -115,6 +115,18 @@ export async function readChannel(db: Reader, appId: string, lookup: Exclude<Loo
   return row
 }
 
+// As in get_app_owner.sql, unqualified region names resolve to src first.
+// Only absent columns use the outer defaults. Explicit nulls stay JSON null.
+const appsWithRegions = sql`(VALUES (ARRAY['EU','NA','SA','OC','AS_INDIA','AS_JAPAN','HK','AF','ME']::text[], 'route'::text))
+  AS legacy(serving_regions, serving_region_mode)
+CROSS JOIN LATERAL (
+  SELECT src.app_id, src.owner_org, src.channel_device_count, src.manifest_bundle_count,
+    src.rollout_channel_count, src.rollout_paused_version_names, src.expose_metadata,
+    src.allow_device_custom_id, src.block_provider_infra_requests, src.device_data_collection,
+    serving_regions, serving_region_mode
+  FROM public.apps AS src
+) AS apps`
+
 export function ownerSql(appId: string, plan?: SQL, trial?: SQL, regions = true) {
   return sql`SELECT apps.owner_org,
     apps.channel_device_count::float8, apps.manifest_bundle_count::float8, apps.rollout_channel_count::float8,
@@ -122,11 +134,12 @@ export function ownerSql(appId: string, plan?: SQL, trial?: SQL, regions = true)
     apps.block_provider_infra_requests, apps.device_data_collection,
     CASE WHEN orgs.id IS NULL THEN NULL ELSE json_build_object(
       'created_by', orgs.created_by, 'id', orgs.id, 'management_email', orgs.management_email) END AS orgs
-    ${regions ? sql`, CASE WHEN app_json.j ? 'serving_regions' THEN app_json.j -> 'serving_regions' ELSE '["EU","NA","SA","OC","AS_INDIA","AS_JAPAN","HK","AF","ME"]'::jsonb END AS serving_regions,
-    CASE WHEN app_json.j ? 'serving_region_mode' THEN app_json.j -> 'serving_region_mode' ELSE '"route"'::jsonb END AS serving_region_mode` : sql``}
+    ${regions ? sql`, COALESCE(to_jsonb(apps.serving_regions), 'null'::jsonb) AS serving_regions,
+    COALESCE(to_jsonb(apps.serving_region_mode), 'null'::jsonb) AS serving_region_mode` : sql``}
     ${plan ? sql`, (${plan}) AS plan_valid` : sql``}
     ${trial ? sql`, (${trial})::text AS plan_trial_at` : sql``}
-    FROM public.apps ${regions ? sql`CROSS JOIN LATERAL (SELECT to_jsonb(apps) AS j) AS app_json ` : sql``}LEFT JOIN public.orgs ON apps.owner_org = orgs.id
+    FROM ${regions ? appsWithRegions : sql`public.apps`}
+    LEFT JOIN public.orgs ON apps.owner_org = orgs.id
     WHERE apps.app_id = ${appId} LIMIT 1`
 }
 

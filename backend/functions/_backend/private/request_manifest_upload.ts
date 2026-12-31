@@ -14,6 +14,7 @@ import { getAppPlanStatePg } from '../utils/pg_files.ts'
 import { chinaApiOriginForRequest } from '../utils/publicApiUrl.ts'
 import { onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPg } from '../utils/rbac.ts'
+import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { getEnv } from '../utils/utils.ts'
 import { getManifestUploadVersion } from './queries.generated.ts'
 import { requireOrgBillingActive } from '../utils/org_billing_gate.ts'
@@ -21,7 +22,6 @@ import { requireOrgBillingActive } from '../utils/org_billing_gate.ts'
 export const app = new Hono<MiddlewareKeyVariables>()
 // Bandwidth is unlimited on every plan, so it never blocks an upload.
 const ATTACHMENT_PLAN_LIMIT: Array<'mau' | 'storage'> = ['mau', 'storage']
-const encoder = new TextEncoder()
 
 function manifestUploadError(error: ManifestUploadRequestError): never {
   return quickError(error.status, error.code, error.message, error.moreInfo)
@@ -61,6 +61,7 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
     const apikey = c.get('capgkey') ?? null
     if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, pgDb, auth.userId, apikey)))
       return quickError(404, 'error_version_not_found', 'Version not found')
+    await requirePreviewVersionOwnership(c, request.version_id, pgClient)
     // Paywall (no-op without Stripe), after app.upload_bundle: new storage needs a fitting plan.
     await requireOrgBillingActive(c, { appId: version.appId }, { mode: 'good_plan', callerAuthorized: true })
 
@@ -106,17 +107,24 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
       throw error
     }
 
+    const jsonResponse = c.json(response)
+    const responseBytes = (await jsonResponse.clone().arrayBuffer()).byteLength
+    let reuseCount = 0
+    for (const entry of response.entries) {
+      if (entry.action === 'reuse')
+        reuseCount++
+    }
     cloudlog({
       requestId: c.get('requestId'),
       message: 'request_manifest_upload done',
       version_id: request.version_id,
       entry_count: request.entries.length,
-      reuse_count: response.entries.filter(entry => entry.action === 'reuse').length,
+      reuse_count: reuseCount,
       request_bytes: requestBytes,
-      response_bytes: encoder.encode(JSON.stringify(response)).byteLength,
+      response_bytes: responseBytes,
       elapsed_ms: Date.now() - startedAt,
     })
-    return c.json(response)
+    return jsonResponse
   }
   catch (error) {
     if (error instanceof HTTPException)

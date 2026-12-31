@@ -1,5 +1,6 @@
+import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
-import { CONTAINER_CA_BUNDLE, dumpSchema, EXCLUDED_SCHEMAS, PG_DUMP_IMAGE } from '../scripts/dumpSchema.mjs'
+import { CONTAINER_CA_BUNDLE, dumpSchema, EXCLUDED_SCHEMAS, keepUploadIndex, PG_DUMP_IMAGE } from '../scripts/dumpSchema.mjs'
 import { generateTypes } from '../scripts/getTypes.mjs'
 import { resolveSchemaDbUrl } from '../scripts/schema-db.mjs'
 
@@ -96,6 +97,29 @@ describe('Supabase type generation', () => {
 })
 
 describe('prod.sql dump', () => {
+  it.concurrent('keeps only the tracked upload index during a concurrent build and publishes other drift', async () => {
+    const tracked = await readFile(new URL('../backend/schemas/prod.sql', import.meta.url), 'utf8')
+    const declaration = tracked.split('\n').find(line => line.startsWith('CREATE INDEX "idx_app_versions_unfinished_upload"'))
+    expect(declaration).toBeTruthy()
+    const drift = '\nCREATE TABLE "public"."additional_table" ();\n'
+    const raced = tracked.replace(`${declaration}\n\n\n\n`, '') + drift
+    expect(raced).not.toContain('idx_app_versions_unfinished_upload')
+    let written = ''
+    await dumpSchema({
+      trackedSchema: tracked,
+      execute: async () => ({ stderr: '', stdout: raced }),
+      resolveDatabase: localDatabase,
+      write: async (_, contents) => {
+        written = contents
+      },
+    })
+    expect(written === tracked + drift).toBe(true)
+    expect(keepUploadIndex(raced, raced) === raced).toBe(true)
+    expect(keepUploadIndex(tracked, tracked) === tracked).toBe(true)
+    const wrong = tracked.replace(declaration!, 'CREATE UNIQUE INDEX "idx_app_versions_unfinished_upload" ON "public"."app_versions" ("name");')
+    expect(keepUploadIndex(wrong, tracked) === wrong).toBe(true)
+  })
+
   it.concurrent('runs pg_dump 18 in Docker with the Supabase CLI schema filters', async () => {
     const written: Record<string, string> = {}
     let command: { file: string, args: string[], env?: NodeJS.ProcessEnv } | undefined

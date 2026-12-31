@@ -16,7 +16,7 @@ import type {
   IosTwoFactorAnswer,
   IosTwoFactorPrompt,
 } from './ios-resign-helper'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -24,6 +24,7 @@ import { isCancel, log, password as promptPassword, select, spinner, text } from
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { createCapgoClient, findSavedKeySilent, getConfig } from '../utils'
 import { getBuilderAppId } from './app-id'
+import { downloadIpaToFile } from './ios-ipa-download'
 import {
   computeExpiryStatus,
   getFreeIosIpaCacheDir,
@@ -255,15 +256,6 @@ async function fetchJobIpaDownloadUrl(params: {
   return { url: downloadUrl, appId }
 }
 
-async function downloadIpaToFile(url: string, destPath: string): Promise<void> {
-  const response = await fetch(url)
-  if (!response.ok) {
-    throw new Error(`Failed to download IPA from Capgo build output (HTTP ${response.status})`)
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  writeFileSync(destPath, bytes)
-}
-
 function cacheUnsignedIpaForRefresh(sourcePath: string, key: string): string {
   const cacheDir = getFreeIosIpaCacheDir()
   mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
@@ -332,6 +324,10 @@ async function executeIosInstall(
   }
 
   let tempDir: string | null = null
+  const cleanupDownload = () => {
+    if (tempDir)
+      rmSync(tempDir, { recursive: true, force: true })
+  }
   let ipaPath = ipaArg?.trim() ? resolve(ipaArg.trim()) : ''
   let resolvedAppId = options.appId?.trim()
 
@@ -353,6 +349,8 @@ async function executeIosInstall(
 
     if (!ipaPath) {
       tempDir = mkdtempSync(join(tmpdir(), 'capgo-ios-install-'))
+      // process.exit() on a CLI error or cancelled prompt skips finally.
+      process.once('exit', cleanupDownload)
       const downloadedPath = join(tempDir, 'unsigned.ipa')
       const downloadSpin = options.json ? null : spinner()
       downloadSpin?.start('Downloading unsigned IPA from Capgo build output…')
@@ -488,9 +486,8 @@ async function executeIosInstall(
     return summary
   }
   finally {
-    if (tempDir) {
-      rmSync(tempDir, { recursive: true, force: true })
-    }
+    process.removeListener('exit', cleanupDownload)
+    cleanupDownload()
   }
 }
 

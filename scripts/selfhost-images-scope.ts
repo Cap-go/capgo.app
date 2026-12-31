@@ -33,7 +33,14 @@ const setupMatchers = [
 ]
 
 export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
-  { key: 'setup', name: 'capgo-setup', matchers: setupMatchers },
+  {
+    key: 'setup',
+    name: 'capgo-setup',
+    matchers: [
+      ...setupMatchers,
+      /^cloudflare_workers\/gotrue\/cloudflare\.config\.ts$/,
+    ],
+  },
   {
     key: 'workers',
     name: 'capgo-workers',
@@ -62,6 +69,8 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
     name: 'capgo-proxy',
     matchers: [
       /^selfhost\/capgo-proxy\//,
+      // The invoice font files the Dockerfile copies next to the console.
+      /^cloudflare_workers\/api\/assets\/invoice\//,
       // The console build: what capgo_pr_preview.yml rebuilds the console for, the files
       // vite.config.mts imports, and what src/ imports from outside src/.
       /^src\//,

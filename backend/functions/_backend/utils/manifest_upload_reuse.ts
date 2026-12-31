@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { ManifestSizeReceiptEvidence } from './manifest_size_receipt.ts'
 import { cloudlog } from './logging.ts'
-import { createManifestSizeReceipt, getManifestReceiptBucket } from './manifest_size_receipt.ts'
+import { createManifestSizeReceiptSigner, getManifestReceiptBucket, MANIFEST_SIZE_RECEIPT_CONCURRENCY } from './manifest_size_receipt.ts'
 import { s3 } from './s3.ts'
 import { getEnv } from './utils.ts'
 
@@ -10,9 +10,12 @@ import { getEnv } from './utils.ts'
  *
  * The CLI used to probe every delta file with its own GET (up to 10,000 round
  * trips). The server can answer most of that with one listing page per 1,000
- * keys, or a few hundred HEADs, and sign the same `r2_read` size receipt the
- * files read route signs. Any storage failure only drops the entry back to
+ * keys, or a few HEADs, and sign the same `r2_read` size receipt the files read
+ * route signs. Any storage failure only drops the entry back to
  * `upload_if_doesnt_exist`, where the CLI keeps its own check.
+ *
+ * The CLI checks 50 files at a time, a Worker only 6, so the server stops as soon
+ * as leaving the rest to the CLI is faster than proving it here.
  */
 
 export interface StoredManifestObject {
@@ -39,7 +42,7 @@ export interface FindExistingManifestObjectsOptions {
   /** Storage calls (list pages plus HEADs) this request may spend. */
   subrequestBudget?: number
   listPageBudget?: number
-  headConcurrency?: number
+  concurrency?: number
   deadlineMs?: number
   /** Prefer listing the prefix even for small manifests (e.g., per-version encrypted prefixes). */
   preferList?: boolean
@@ -49,11 +52,18 @@ export interface FindExistingManifestObjectsOptions {
 // Workers allow 10k subrequests per request; stay well under it so the rest of
 // the request (Postgres, logging) always fits.
 export const MANIFEST_REUSE_SUBREQUEST_BUDGET = 2_000
-export const MANIFEST_REUSE_LIST_PAGE_BUDGET = 50
-export const MANIFEST_REUSE_HEAD_CONCURRENCY = 48
+export const MANIFEST_REUSE_LIST_PAGE_BUDGET = 200
+// A Worker invocation has at most 6 calls waiting for an answer; more only queue.
+export const MANIFEST_REUSE_CONCURRENCY = 6
+// Never wait longer than the CLI needs to check the same files, within these bounds.
+export const MANIFEST_REUSE_MIN_DEADLINE_MS = 2_500
 export const MANIFEST_REUSE_DEADLINE_MS = 10_000
-// Up to this many entries, HEADs are cheaper than listing a shared prefix.
-export const MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES = 256
+// What one unproven file costs the CLI (production median, 50 checks at a time).
+const CLIENT_CHECK_MS_PER_FILE = 10
+// Up to this many entries, HEADs are faster than listing a shared prefix.
+export const MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES = 32
+// Up to this many remaining pages, following the first listing beats opening one per shard.
+const SEQUENTIAL_LIST_MAX_PAGES = 3
 
 /**
  * Short, non-sensitive label for a storage failure (error name, code, HTTP status),
@@ -78,6 +88,21 @@ export function describeStorageFailure(error: unknown): string {
     .filter(part => typeof part === 'string' || typeof part === 'number')
     .map(part => String(part).slice(0, 64))
   return parts.length > 0 ? parts.join(':') : 'unknown'
+}
+
+/** Wanted keys grouped by the first character after the prefix: listing `shard` answers all of them. */
+function shardPaths(prefix: string, paths: Iterable<string>): Map<string, string[]> {
+  const shards = new Map<string, string[]>()
+  for (const path of paths) {
+    const first = path.codePointAt(prefix.length)
+    const shard = first === undefined ? prefix : prefix + String.fromCodePoint(first)
+    const group = shards.get(shard)
+    if (group)
+      group.push(path)
+    else
+      shards.set(shard, [path])
+  }
+  return shards
 }
 
 async function headPaths(
@@ -133,14 +158,17 @@ export async function findExistingManifestObjects(
   firstFailure: string | null
 }> {
   const now = options.now ?? Date.now
-  const deadlineMs = options.deadlineMs ?? MANIFEST_REUSE_DEADLINE_MS
-  const deadline = now() + deadlineMs
   const budget = Math.max(0, options.subrequestBudget ?? MANIFEST_REUSE_SUBREQUEST_BUDGET)
   const listPageBudget = Math.min(budget, Math.max(0, options.listPageBudget ?? MANIFEST_REUSE_LIST_PAGE_BUDGET))
-  const concurrency = Math.max(1, options.headConcurrency ?? MANIFEST_REUSE_HEAD_CONCURRENCY)
+  const concurrency = Math.max(1, options.concurrency ?? MANIFEST_REUSE_CONCURRENCY)
   const found = new Map<string, FoundManifestObject>()
   const checkedMissing = new Set<string>()
   const wanted = new Set(paths.filter(path => path.startsWith(prefix)))
+  // A per-version encrypted prefix is usually a single page, which is always worth waiting for.
+  const deadlineMs = options.deadlineMs ?? (options.preferList
+    ? MANIFEST_REUSE_DEADLINE_MS
+    : Math.min(MANIFEST_REUSE_DEADLINE_MS, Math.max(MANIFEST_REUSE_MIN_DEADLINE_MS, wanted.size * CLIENT_CHECK_MS_PER_FILE)))
+  const deadline = now() + deadlineMs
   const stats = { listPages: 0, heads: 0, failures: 0 }
   let workExhaustive = false
   let firstFailure: string | null = null
@@ -148,60 +176,84 @@ export async function findExistingManifestObjects(
     firstFailure ??= label
   }
 
+  /**
+   * Follows one listing page by page until every key is found. Only a listing that reached its
+   * end without an error proves which of `keys` (every wanted key it can hold) are missing.
+   */
+  const list = async (listPrefix: string, keys: string[], token: string | null, maxPages = Number.POSITIVE_INFINITY) => {
+    let lastKey = ''
+    try {
+      for (let page = 0; page < maxPages && stats.listPages < listPageBudget && now() < deadline && keys.some(key => !found.has(key)); page++) {
+        const readStartedAt = now()
+        stats.listPages++
+        const listed = await reader.listPage(listPrefix, token)
+        for (const object of listed.objects) {
+          lastKey = object.key
+          if (wanted.has(object.key))
+            found.set(object.key, { object: { size: object.size, etag: object.etag, lastModified: object.lastModified }, readStartedAt })
+        }
+        token = listed.nextToken
+        if (!token) {
+          for (const path of keys) {
+            if (!found.has(path))
+              checkedMissing.add(path)
+          }
+          break
+        }
+      }
+    }
+    catch (error) {
+      stats.failures++
+      recordFailure(`list:${describeStorageFailure(error)}`)
+    }
+    return { token, lastKey }
+  }
+
   const work = (async () => {
     if (wanted.size === 0) {
       workExhaustive = true
       return
     }
-    const shouldList = listPageBudget > 0 && (options.preferList || wanted.size > MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES)
-    if (shouldList) {
-      let token: string | null = null
-      let complete = false
-      try {
-        while (stats.listPages < listPageBudget && found.size < wanted.size && now() < deadline) {
-          const readStartedAt = now()
-          const page: Awaited<ReturnType<ManifestUploadObjectReader['listPage']>> = await reader.listPage(prefix, token)
-          stats.listPages++
-          for (const object of page.objects) {
-            if (wanted.has(object.key))
-              found.set(object.key, { object: { size: object.size, etag: object.etag, lastModified: object.lastModified }, readStartedAt })
-          }
-          token = page.nextToken
-          if (!token) {
-            complete = true
-            break
+    let headsAreFast = false
+    if (listPageBudget > 0 && (options.preferList || wanted.size > MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES)) {
+      const firstStartedAt = now()
+      const wantedPaths = [...wanted]
+      const { token, lastKey } = await list(prefix, wantedPaths, null, 1)
+      const callMs = now() - firstStartedAt
+      headsAreFast = callMs / concurrency <= CLIENT_CHECK_MS_PER_FILE
+      if (token) {
+        // The share of wanted keys the first page went past tells how many pages are left.
+        const passed = wantedPaths.filter(path => path <= lastKey).length
+        const pagesLeft = passed > 0 ? Math.max(1, (wanted.size - passed) / passed) : Number.POSITIVE_INFINITY
+        const clientMs = (wanted.size - found.size) * CLIENT_CHECK_MS_PER_FILE
+        if (pagesLeft <= SEQUENTIAL_LIST_MAX_PAGES) {
+          if (Math.ceil(pagesLeft) * callMs <= clientMs)
+            await list(prefix, wantedPaths, token)
+        }
+        else {
+          const shards = [...shardPaths(prefix, wantedPaths)].filter(([, keys]) => keys.some(key => !found.has(key)))
+          if (Math.ceil((pagesLeft + shards.length) / concurrency) * callMs <= clientMs) {
+            await Promise.all(Array.from({ length: concurrency }, async () => {
+              for (let shard = shards.shift(); shard; shard = shards.shift()) {
+                // The shard is read again from its start, so drop what the first page said about it.
+                for (const key of shard[1])
+                  found.delete(key)
+                await list(shard[0], shard[1], null)
+              }
+            }))
           }
         }
-      }
-      catch (error) {
-        stats.failures++
-        recordFailure(`list:${describeStorageFailure(error)}`)
-      }
-      // A complete listing with no failures already answered every key; absent keys are proven missing.
-      if (complete) {
-        if (stats.failures === 0) {
-          for (const path of wanted) {
-            if (!found.has(path))
-              checkedMissing.add(path)
-          }
-          workExhaustive = true
-        }
-        return
       }
     }
 
-    const unchecked = [...wanted].filter(path => !found.has(path))
-    const headBudget = Math.max(0, budget - stats.listPages)
-    const remaining = unchecked.slice(0, headBudget)
-    stats.heads = remaining.length
-    stats.failures += await headPaths(reader, remaining, found, checkedMissing, concurrency, deadline, now, error => recordFailure(`head:${describeStorageFailure(error)}`))
-    if (
-      remaining.length === unchecked.length
-      && stats.failures === 0
-      && found.size + checkedMissing.size === wanted.size
-    ) {
-      workExhaustive = true
+    // One HEAD per file is slower than the CLI's own checks, unless few files are left or storage is near.
+    const unchecked = [...wanted].filter(path => !found.has(path) && !checkedMissing.has(path))
+    if (unchecked.length <= MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES || headsAreFast) {
+      const remaining = unchecked.slice(0, Math.max(0, budget - stats.listPages))
+      stats.heads = remaining.length
+      stats.failures += await headPaths(reader, remaining, found, checkedMissing, concurrency, deadline, now, error => recordFailure(`head:${describeStorageFailure(error)}`))
     }
+    workExhaustive = stats.failures === 0 && found.size + checkedMissing.size === wanted.size
   })()
 
   // The deadline also bounds storage calls already in flight: a stalled listing or HEAD must not
@@ -263,14 +315,45 @@ export async function createManifestReuseReceipts(
   let failures = result.failures
   let receiptFailures = 0
   let firstFailure = result.firstFailure
-  for (const [path, { object, readStartedAt }] of result.found) {
+  if (result.found.size > 0) {
+    let signer: Awaited<ReturnType<typeof createManifestSizeReceiptSigner>> | null = null
     try {
-      receipts.set(path, await createManifestSizeReceipt(secret, bucket, path, manifestSizeReceiptEvidenceFromStoredObject(object, readStartedAt)))
+      signer = await createManifestSizeReceiptSigner(secret, bucket)
     }
     catch (error) {
-      failures++
-      receiptFailures++
+      failures += result.found.size
+      receiptFailures += result.found.size
       firstFailure ??= `receipt:${describeStorageFailure(error)}`
+    }
+    if (signer) {
+      const entries = [...result.found.entries()]
+      const signed = Array.from<string | null>({ length: entries.length }).fill(null)
+      const errors = Array.from<unknown>({ length: entries.length })
+      let nextIndex = 0
+      const workers = Array.from({ length: Math.min(MANIFEST_SIZE_RECEIPT_CONCURRENCY, entries.length) }, async () => {
+        while (nextIndex < entries.length) {
+          const index = nextIndex++
+          const [path, { object, readStartedAt }] = entries[index]!
+          try {
+            signed[index] = await signer.create(path, manifestSizeReceiptEvidenceFromStoredObject(object, readStartedAt))
+          }
+          catch (error) {
+            errors[index] = error
+          }
+        }
+      })
+      await Promise.all(workers)
+      for (let i = 0; i < entries.length; i++) {
+        const receipt = signed[i]
+        if (receipt !== null) {
+          receipts.set(entries[i]![0], receipt)
+        }
+        else {
+          failures++
+          receiptFailures++
+          firstFailure ??= `receipt:${describeStorageFailure(errors[i])}`
+        }
+      }
     }
   }
   // If any existing object failed receipt signing, it must fall back to upload_if_doesnt_exist (not 'upload').

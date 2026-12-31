@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(39);
+SELECT plan(40);
 
 -- 1. SQL hash helpers: parity and parallel safety.
 SELECT is(
@@ -121,9 +121,28 @@ SELECT ok(
   AND EXISTS (
     SELECT 1 FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-    WHERE c.relname = 'idx_channel_devices_app_normalized_device_id' AND i.indisvalid
+    WHERE c.relname = 'idx_channel_devices_normalized_device_id_app' AND i.indisvalid
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'idx_channel_devices_app_normalized_device_id'
   ),
-  'all five optimization indexes exist and are valid on fresh/small DBs'
+  'all five optimization indexes exist and are valid on fresh/small DBs (old channel_devices index dropped)'
+);
+
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM pg_catalog.pg_index i
+    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_version_meta_late_recorded')
+      AND i.indrelid = 'public.version_meta'::regclass
+      AND i.indisvalid AND i.indpred IS NOT NULL
+      AND i.indnkeyatts = 2 AND i.indnatts = 2
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false) = 'app_id'
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 2, false) = 'recorded_at'
+      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = pg_catalog.format('("timestamp" < (recorded_at - %L::interval))', interval '1 hour')
+  ),
+  'hourly storage freshness indexes only writes recorded more than an hour late'
 );
 
 -- 6. delta_gc_unreferenced_paths and batched delta_gc_claim_unsettled behavior.

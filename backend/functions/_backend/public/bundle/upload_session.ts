@@ -85,7 +85,7 @@ const MAX_NOTIFY_SCAN_FILE_BYTES = 32 * 1024 * 1024
 const STORAGE_CONCURRENCY = 6
 /** Cloudflare Workers caps simultaneous open connections (including R2 bindings) at 6 per request. */
 export const R2_DELTA_STORAGE_CONCURRENCY = 6
-/** Match manifest_upload_reuse.ts: use direct R2 head() for small uploads instead of scanning a large app prefix. */
+/** Use direct R2 head() for small uploads instead of scanning a large app prefix. */
 export const R2_DELTA_LIST_MIN_FILES = 256
 const R2_DELTA_LIST_PAGE_LIMIT = 1_000
 export const R2_DELTA_LIST_MAX_PAGES = 50
@@ -936,7 +936,7 @@ interface InspectionResult {
 }
 
 /** One streamed pass over the uploaded zip: archive checksum, CLI code checks and, for server delta, file extraction. */
-async function inspectBundle(c: UploadContext, claims: UploadSessionClaims, staged: StoredObjectInfo): Promise<InspectionResult> {
+export async function inspectBundle(c: UploadContext, claims: UploadSessionClaims, staged: StoredObjectInfo): Promise<InspectionResult> {
   // Every read is pinned to the ETag seen at stat, so the bytes checked are the bytes copied.
   const { size, etag } = staged
   const tailSize = Math.min(size, ZIP_TAIL_READ_SIZE)
@@ -986,11 +986,11 @@ async function inspectBundle(c: UploadContext, claims: UploadSessionClaims, stag
   if (!stream)
     throw quickError(409, 'upload_missing', 'The uploaded bundle disappeared during complete. PUT it to bundle_upload.url again, then retry complete.', { object: 'bundle' })
   try {
-    await walkZipStream(stream, entries, wants, async (entry, compressed) => {
+    await walkZipStream(stream, entries, wants, (entry, compressed) => {
       const isDelta = !!deltaEntries?.has(entry)
       if (!isDelta && notifyFound)
         return
-      const content = await inflateEntry(entry, compressed)
+      const content = inflateEntry(entry, compressed)
       if (!notifyFound && isJsEntry(entry) && containsAscii(content, 'notifyAppReady'))
         notifyFound = true
       if (isDelta) {
@@ -999,12 +999,13 @@ async function inspectBundle(c: UploadContext, claims: UploadSessionClaims, stag
         if (deltaBytes > MAX_SERVER_DELTA_BYTES)
           throw new BundleZipError('delta_too_large_for_server', `This bundle exceeds the server-side delta limit of ${MAX_SERVER_DELTA_BYTES / 1024 / 1024} MB. Upload without delta, or send a CLI delta pack. ${CLI_HINT}`)
         const { payload, compression } = compressDeltaFile(content)
+        const fileHash = sha256Hex(content)
         deltaFiles.push({
           file_name: compression === 'brotli' ? `${entry.name}.br` : entry.name,
-          file_hash: await sha256Hex(content),
+          file_hash: fileHash,
           compression,
           payload,
-          sha256: payload === content ? await sha256Hex(content) : await sha256Hex(payload),
+          sha256: payload === content ? fileHash : sha256Hex(payload),
         })
       }
     }, (bytes) => {
@@ -1038,7 +1039,7 @@ async function readDeltaPack(c: UploadContext, claims: UploadSessionClaims, sess
   if (bytes.byteLength > MAX_DELTA_PACK_BYTES)
     throw simpleError('delta_too_large_for_server', `The delta pack is larger than ${MAX_DELTA_PACK_BYTES / 1024 / 1024} MB. Upload without delta. ${CLI_HINT}`)
   try {
-    return await extractDeltaPack(bytes, {
+    return extractDeltaPack(bytes, {
       hasSessionKey: !!sessionKey,
       maxEntries: Math.min(MAX_MANIFEST_ENTRIES, MAX_SERVER_DELTA_FILES),
       maxPayloadBytes: MAX_SERVER_DELTA_BYTES,

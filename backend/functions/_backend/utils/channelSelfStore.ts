@@ -30,6 +30,7 @@ export interface ChannelSelfOverride {
   channel_id: {
     id: number
   }
+  is_device_self_set?: boolean
 }
 
 export interface ChannelSelfOverrideWrite {
@@ -43,6 +44,7 @@ interface ChannelSelfOverridePayload {
   app_id: string
   device_id: string
   channel_id: number
+  is_device_self_set?: boolean
   updated_at: string
 }
 
@@ -71,6 +73,7 @@ function toPayload(appId: string, deviceId: string, override: ChannelSelfOverrid
     app_id: appId,
     device_id: deviceId,
     channel_id: override.channel_id.id,
+    ...(typeof override.is_device_self_set === 'boolean' ? { is_device_self_set: override.is_device_self_set } : {}),
     updated_at: new Date().toISOString(),
   }
 }
@@ -90,6 +93,7 @@ function fromPayload(appId: string, deviceId: string, payload: ChannelSelfOverri
     channel_id: {
       id: payload.channel_id,
     },
+    ...(typeof payload.is_device_self_set === 'boolean' ? { is_device_self_set: payload.is_device_self_set } : {}),
   }
 }
 
@@ -174,6 +178,7 @@ export async function syncChannelSelfOverride(c: ChannelSelfContext, override: C
     channel_id: {
       id: override.channel_id,
     },
+    is_device_self_set: false,
   })
 }
 

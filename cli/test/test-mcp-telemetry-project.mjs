@@ -44,12 +44,20 @@ const server = createServer(async (request, response) => {
   if (request.url.endsWith('/private/events')) {
     if (payload.event === 'MCP Tool Invoked')
       notifications.emit(payload.tags.tool_name, record)
+    if (payload.event === 'List channel')
+      notifications.emit('list:' + payload.tags['app-id'], record)
     if (blockedEvents)
       await blockedEvents
     response.end('{}')
   }
   else if (request.url.endsWith('/private/cli/identity')) {
     response.end(JSON.stringify({ userId: '00000000-0000-0000-0000-000000000001' }))
+  }
+  else if (request.url.endsWith('/private/cli/preflight')) {
+    response.end(JSON.stringify({ org_id: '00000000-0000-0000-0000-000000000002' }))
+  }
+  else if (request.url.includes('/channel?')) {
+    response.end(JSON.stringify([{ id: 1, name: 'production', version: null }]))
   }
   else if (request.url.includes('/app/')) {
     response.end(JSON.stringify({ owner_org: '00000000-0000-0000-0000-000000000002' }))
@@ -141,6 +149,26 @@ try {
         )
         assert.ok(!result.isError, JSON.stringify(result))
         assert.equal(record.apikey, projectKey, 'tool returns without awaiting the telemetry HTTP response')
+
+        // Both projects must finish while the server is still withholding all event responses.
+        await withTimeout(Promise.all([first, second].map(async (projectDir) => {
+          const name = projectDir === first ? 'first' : 'second'
+          const appId = 'com.example.telemetry.' + name
+          const event = once(notifications, 'list:' + appId, { signal: AbortSignal.timeout(operationTimeoutMs) })
+          const [channels, [list]] = await Promise.all([
+            client.callTool({ name: 'capgo_list_channels', arguments: { appId, projectDir } }),
+            event,
+          ])
+          assert.ok(!channels.isError, JSON.stringify(channels))
+          assert.deepEqual(JSON.parse(channels.content[0].text).map(channel => channel.name), ['production'])
+          assert.equal(list.path, '/' + name + '/private/events')
+          assert.equal(list.apikey, projectKey)
+          assert.equal(list.payload.channel, 'channel')
+          assert.equal(list.payload.tracking_version, 2)
+          assert.equal(list.payload.org_id, '00000000-0000-0000-0000-000000000002')
+          assert.deepEqual(list.payload.tags, { 'app-id': appId })
+          assert.equal(list.payload.nonPersonTags.invocation_source, 'mcp')
+        })), blockedToolResultTimeoutMs)
       }
       finally {
         releaseEvent()

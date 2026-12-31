@@ -21,6 +21,22 @@ describe('cli user Bento event registry', () => {
     })?.bentoEvent).toBe(bentoEvent)
   })
 
+  it('maps the phone desktop handoff once, keeping only the send status', () => {
+    expect(buildMappedUserBentoEvent({
+      sourceEvent: 'onboarding_desktop_handoff_email_requested',
+      observedAt: '2026-12-29T10:00:00.000Z',
+      tags: { status: 'sent', email: 'must-not-leak@example.com' },
+    })).toEqual({
+      bentoEvent: 'user:desktop_handoff_requested',
+      delivery: 'once',
+      details: {
+        observed_at: '2026-12-29T10:00:00.000Z',
+        source_event: 'onboarding_desktop_handoff_email_requested',
+        status: 'sent',
+      },
+    })
+  })
+
   it('maps every frontend login to repeatable Bento delivery', () => {
     expect(buildMappedUserBentoEvent({
       sourceEvent: 'User Login',

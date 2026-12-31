@@ -201,6 +201,28 @@ export function isRoutedToPrimary(replica: ServerIdentityRow | null, primary: Se
 }
 
 /**
+ * True when both identity queries succeeded and confirm the replica session is
+ * on a different Postgres server than the primary (a physical standby in
+ * recovery, or a distinct server_addr / started_at pair). Returns false when
+ * either identity is missing or incomplete so unknown routing is not treated
+ * as verified.
+ */
+export function isReplicaIdentityDistinct(
+  replica: ServerIdentityRow | null,
+  primary: ServerIdentityRow | null,
+): boolean {
+  if (!replica || !primary)
+    return false
+  if (replica.started_at === null || primary.started_at === null)
+    return false
+  if (replica.in_recovery && !primary.in_recovery)
+    return true
+  if (replica.server_addr === null || primary.server_addr === null)
+    return false
+  return replica.server_addr !== primary.server_addr || replica.started_at !== primary.started_at
+}
+
+/**
  * Reads still return primary data, so a misrouted session is a warning, not a
  * replication failure; for the internal API-secret caller, /replication
  * terminates that session so Hyperdrive reconnects through `|replica`.

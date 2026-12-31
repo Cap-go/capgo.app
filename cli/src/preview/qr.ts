@@ -120,27 +120,18 @@ async function findBundle(options: CapgoPreviewHttpOptions, appId: string, filte
   return row ? { id: row.id, name: row.name } : null
 }
 
-async function listChannels(options: CapgoPreviewHttpOptions, appId: string): Promise<ChannelRow[]> {
-  const all: ChannelRow[] = []
-  let page = 0
-  while (true) {
+async function getChannelById(options: CapgoPreviewHttpOptions, appId: string, id: number): Promise<ChannelRow | null> {
+  for (let page = 0; ; page += 1) {
     const { data, error } = await previewInvoke<ChannelRow[]>(options, `channel?app_id=${encodeURIComponent(appId)}&page=${page}`)
     if (error)
       throw new Error(`Cannot load channels for ${appId}: ${formatError(error)}`)
     const batch = Array.isArray(data) ? data : []
-    if (!batch.length)
-      break
-    all.push(...batch.map(row => ({ id: row.id, name: row.name })))
+    const channel = batch.find(row => row.id === id)
+    if (channel)
+      return { id: channel.id, name: channel.name }
     if (batch.length < 50)
-      break
-    page += 1
+      return null
   }
-  return all
-}
-
-async function getChannelById(options: CapgoPreviewHttpOptions, appId: string, id: number): Promise<ChannelRow | null> {
-  const channels = await listChannels(options, appId)
-  return channels.find(channel => channel.id === id) ?? null
 }
 
 async function getChannelByName(options: CapgoPreviewHttpOptions, appId: string, name: string): Promise<ChannelRow | null> {

@@ -30,8 +30,9 @@ Stripe payment URLs or private metadata. Drafts cannot be downloaded. Line items
 are paginated, with a 1,000-line bound that fails explicitly instead of producing
 a partial invoice.
 
-Customer names and same-country address corrections are read from the saved
-billing profile whenever an invoice is downloaded. Email, periods, discounts,
+Customer name, address and tax ID corrections are read together from the saved
+billing profile whenever an invoice is downloaded or emailed, within the
+[country boundaries](#billing-details-and-country-boundaries) below. Email, periods, discounts,
 credits, taxes, totals and payment status come from the issued invoice record.
 Seller contact/address come from the issuing Stripe account; seller tax IDs are
 those referenced by the invoice. Updating the seller's account address can change
@@ -41,8 +42,38 @@ unchanged; this does not merge historical invoices between Stripe entities.
 
 The renderer embeds Inter 4.1 (SIL Open Font License; see
 `public/invoice/INTER-LICENSE.txt`) and supports its Latin, Greek and Cyrillic
-glyphs. Additional script fonts are not bundled. PDF regressions cover accented
-names, long descriptions and automatic multi-page layout.
+glyphs. Chinese, Japanese and Korean text and common CJK symbols that Inter lacks
+use a Noto Sans CJK SC subset (SIL Open Font License; see
+`cloudflare_workers/api/assets/invoice/NOTO-SANS-CJK-LICENSE.txt`), chosen per run of characters, so Latin
+text on the same line keeps Inter. CJK text has one weight and uses the Simplified
+Chinese shape of characters whose form differs by region. Rare ideographs that Noto
+Sans CJK does not include, mostly from U+20000 up, still print as boxes. Other
+scripts (for example Arabic, Hebrew or Thai) are not bundled. PDF regressions cover
+accented and CJK names, long descriptions and automatic multi-page layout.
+
+The console and the email sender fetch that 8.5 MB file only when the invoice
+contains CJK text, and the PDF embeds only the glyphs it uses. On Capgo Cloud it is a
+static asset of the API Worker (`cloudflare_workers/api/assets`), not part of the
+Worker script. It is not in the web build, so the mobile apps and the live update
+bundle do not carry it. The email sender reads it through the Worker's `ASSETS`
+binding and the console from `<API host>/invoice/`, which allows any origin. The Inter
+files and the logo stay in the console build (`public/invoice`).
+
+Cloudflare publishes a Worker version and its assets together, so the email sender
+always has the font its version needs, whichever of the API Worker and the console is
+deployed first. If the console with this feature goes live before the API Worker, a
+CJK download in between shows boxes and the warning below.
+
+A self-hosted install has no `ASSETS` binding: the capgo-proxy image contains the font
+and serves it at `/invoice/` for the email sender and `/api/invoice/` for the console.
+The local API Worker does not serve it, so local CJK invoices show boxes.
+
+When the font cannot be loaded, the console allows it 3 minutes, then saves the PDF
+with boxes instead of CJK text and warns the user to download again. The email sender
+allows 8 seconds, then fails so that the queue retries. On the last of the five queue
+reads it sends the PDF with boxes and logs `invoice email rendered without the CJK
+font` with the delivery ID. A sent email is not sent again: the customer can download
+the invoice from the billing page.
 
 ## Billing details and country boundaries
 
@@ -52,26 +83,112 @@ The endpoint requires `org.read_invoices` and `org.read_billing`, checks invoice
 ownership, and reads only the server-resolved customer's profile and tax IDs.
 Caller-supplied replacement identities, addresses and tax IDs are ignored.
 
-An issued invoice's billing and tax countries remain fixed:
+The name, address and tax IDs change together or not at all, so one document
+never mixes the issued identity with the current one:
 
-- A saved address replaces the printed address only when it has a nonempty
-  `line1` and its country matches the issued billing country. City, state and
-  postal code are not required by this download check. A different country or a
-  missing street/country retains the issued address. Missing historical country
-  data is never inferred from today's profile.
-- An existing tax number can be replaced only by a single saved ID of the same
-  tax type and country. Different-country, different-type, ambiguous, removed or
-  unknown-jurisdiction IDs retain the issued number. For EU VAT, the number's
+- **Same country.** When the saved address has the issued billing country, the
+  saved name and address are printed with the tax ID rules below. If the saved
+  name or street (`line1`) is blank and the invoice has one, or an issued tax ID
+  has no match, the whole invoice keeps its issued details.
+- **Different country, not approved.** The invoice prints entirely original
+  details: issued name, address and tax IDs. The new tax ID is not added. The
+  same applies when the issued or saved country is missing, even with an approval;
+  it is never inferred.
+- **Different country, approved by staff.** The invoice prints the saved name and
+  address with the approved tax ID rules below. If the saved name or street is
+  missing, or an issued tax ID has no match, it stays entirely original.
+
+Tax IDs on a same-country correction:
+
+- Each issued tax number must still be saved unchanged, or be replaced by a
+  single saved ID of the same tax type and country. If one was removed, is
+  ambiguous, or has only a different-country, different-type or
+  unknown-jurisdiction replacement, the invoice stays entirely original. A
+  removed ID is therefore never erased from a past invoice, and never printed
+  beside a new name or address. For EU VAT, the number's
   prefix identifies the country, including Greece (`EL`) and Northern Ireland
   (`XI`); see [Stripe's tax ID formats](https://docs.stripe.com/tax/invoicing/tax-ids).
 - When the invoice has no tax IDs, saved IDs can be added only if they belong to
-  its original billing country. Without an issued country, no ID is added.
+  its billing country.
+
+Tax IDs on an approved country change:
+
+- Each issued tax ID is replaced by the single saved ID of the same kind in the
+  new country. The kind is Stripe's tax ID type without its two-letter prefix, so
+  a UK `gb_vat` or a German `eu_vat` is replaced by an Italian `eu_vat`, but not
+  by an Italian `it_cf`. An ID that is already saved for the new country is kept.
+- If an issued ID has no replacement, or several issued or saved IDs of the same
+  kind make the match ambiguous, the invoice stays entirely original.
+- Saved IDs of another kind, such as an `it_cf` next to an `eu_vat`, are left out
+  and do not block the correction. Old-country IDs are never printed.
+- When the invoice has no tax IDs, all saved IDs of the new country are added. If
+  the profile only has IDs that are not recognized for it, the invoice stays
+  original. A customer with no tax ID on either side can still be corrected.
+
+### Approving a country change
+
+Approval is per invoice and needs no migration or Capgo admin endpoint:
+
+1. Check the customer's request, and that their saved billing profile has the
+   right name, full address and tax ID for the new country. Tax IDs are matched
+   to the country by their own prefix or type. A Monaco customer with an `FR` VAT
+   number is not matched, so that invoice stays original even when approved. The
+   same applies when the new country has no ID of the same kind, for example a UK
+   VAT number and a US employer identification number.
+2. In the Stripe account that issued the invoice (EE or US), open the invoice and
+   add the metadata key `capgo_approved_billing_country` with the new two-letter
+   country code, for example `IT`. Confirm the key is shown on the invoice
+   before continuing.
+3. Ask the customer to download the invoice again from the billing page.
+
+The value must match the country currently saved on the profile. If the customer
+later moves to another country, the approval stops matching and the invoice prints
+its original details until staff approve the new country. Remove the key to
+revoke approval.
+
+Approval covers the country, not the exact details staff checked. After it, the
+customer can change the name, address or tax ID within the approved country and
+the invoice follows without a new review, as for any same-country correction.
+
+Customers cannot set the key: it is read only from the invoice's own
+metadata, never from the request, the customer or the subscription.
+
+Downloads and invoice emails build the document with the same function, so both
+follow these rules. Approval does not resend an email that was already delivered.
 
 The issued number, dates, tax treatment, line items, payments and amounts are
 never recalculated or rewritten. Adding a VAT number does not retroactively apply
-reverse charge or issue a refund. Future billing profile changes do not change
-these boundaries on historical invoices. A deleted customer retains the issued
+reverse charge or issue a refund. The same boundaries
+apply to every later billing profile change. A deleted customer retains the issued
 details; a failed profile read returns an error instead of serving stale data.
+
+### Reissuing a past invoice PDF
+
+Nothing is stored: every download builds the PDF again from the issued Stripe
+invoice and the organization's saved billing profile. To reissue one:
+
+1. Check that the organization's saved billing name, address and tax ID are right.
+   The customer edits them in the console billing settings.
+2. Compare the saved country with the country on the issued invoice.
+   - **Same country:** ask a member who can read the organization's invoices and
+     billing to download the invoice again from the billing page. No Stripe change
+     or metadata is needed. This is also how to replace a PDF that showed square
+     boxes instead of Chinese, Japanese or Korean text: download it again once both
+     the API Worker and the console with the CJK font are deployed.
+   - **Different country:** do not reissue yet. A new download prints the saved name
+     with the issued address, so it mixes the two identities. Tax IDs do not depend on
+     the saved address country: they follow the tax type and country rules above, so
+     an issued ID can still be replaced by a saved one of the same type and country.
+     Printing the new country needs the staff approval proposed in
+     [#4768](https://github.com/Cap-go/capgo.app/pull/4768), which is not part of
+     this version. With it, staff set the metadata key
+     `capgo_approved_billing_country` to the new two-letter country code on that
+     invoice, in the Stripe account that issued it, and the customer downloads the
+     invoice again. The code must match the saved country. The name, address and
+     tax IDs then change together, or not at all.
+
+The invoice number, dates, lines, taxes and amounts stay as issued. A download does
+not send the invoice email again.
 
 ## Comparison
 
@@ -150,7 +267,7 @@ a provider timeout is an uncertain outcome and may duplicate on retry. Delivery 
 queue and its maximum five attempts, without a new cron or queue.
 
 Deploy the migration before the API Worker and console. The Worker uses the
-existing Cloudflare `AUTH_EMAIL` binding and fetches bundled invoice fonts from
+existing Cloudflare `AUTH_EMAIL` binding and fetches the Inter fonts and logo from
 `WEBAPP_URL`; deploy those console assets before enabling the new sender. After
 verifying a paid invoice delivery in each Stripe entity, disable Stripe's
 successful-payment/invoice emails to avoid duplicate customer messages. This PR

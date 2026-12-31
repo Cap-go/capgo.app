@@ -2,7 +2,7 @@ import type { PostgresClient } from 'reylo'
 import type { CreateBindingParams } from '../../private/role_bindings.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
+import { createRoleBindingBatchCache, createRoleBindingsForPrincipalBatch, lockRbacOrgs } from '../../private/role_bindings.ts'
 import { getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
@@ -225,47 +225,43 @@ app.post('/', middlewareAuth(), async (c) => {
         throw new Error('Created API key is missing rbac_id')
       }
 
-      // Resolve every role once for the whole binding set.
       const batchCache = createRoleBindingBatchCache()
-      await prefetchRolesForBindings(txPgSession, batchCache, resolvedBindings.map(binding => binding.role_name))
+      const bindingParamsList: CreateBindingParams[] = resolvedBindings.map(binding => ({
+        principal_type: 'apikey',
+        principal_id: apikeyData!.rbac_id!,
+        role_name: binding.role_name,
+        scope_type: binding.scope_type,
+        org_id: binding.org_id,
+        app_id: binding.app_id,
+        channel_id: binding.channel_id,
+        reason: binding.reason,
+      }))
 
-      for (const binding of resolvedBindings) {
-        const bindingParams: CreateBindingParams = {
-          principal_type: 'apikey',
-          principal_id: apikeyData.rbac_id,
-          role_name: binding.role_name,
-          scope_type: binding.scope_type,
-          org_id: binding.org_id,
-          app_id: binding.app_id,
-          channel_id: binding.channel_id,
-          reason: binding.reason,
-        }
-        const result = await createRoleBindingForPrincipal(
-          txPgSession,
-          bindingParams,
-          auth.userId,
-          'jwt',
-          callerPrincipalId,
-          {
-            skipOrgLock: true,
-            skipPrincipalValidation: true,
-            batchCache,
-            callerApikey: getRequestApikeyString(c),
-          },
-        )
+      const batchResult = await createRoleBindingsForPrincipalBatch(
+        txPgSession,
+        bindingParamsList,
+        auth.userId,
+        'jwt',
+        callerPrincipalId,
+        {
+          skipOrgLock: true,
+          skipPrincipalValidation: true,
+          batchCache,
+          callerApikey: getRequestApikeyString(c),
+        },
+      )
 
-        if (!result.ok) {
-          cloudlogErr({
-            requestId: c.get('requestId'),
-            message: 'apikey_binding_failed',
-            binding,
-            error: result.error,
-          })
-          throw quickError(result.status, 'binding_failed', result.error)
-        }
-
-        createdBindings.push(result.data)
+      if (!batchResult.ok) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'apikey_binding_failed',
+          binding: batchResult.failedBinding,
+          error: batchResult.error,
+        })
+        throw quickError(batchResult.status, 'binding_failed', batchResult.error)
       }
+
+      createdBindings.push(...batchResult.data)
 
       if (globalPermissions.length > 0) {
         await replaceApiKeyGlobalPermissions(tx, apikeyData.rbac_id, globalPermissions, auth.userId)

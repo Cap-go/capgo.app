@@ -63,7 +63,7 @@ describe('on_version_update queue routing trigger', () => {
     await pool.end()
   })
 
-  it('enqueues cloudflare-routed update messages without inline manifests', async () => {
+  it('skips comment-only updates and enqueues cloudflare-routed update messages without inline manifests for guarded columns', async () => {
     expect(versionId).toBeTruthy()
 
     await pool.query(
@@ -71,6 +71,21 @@ describe('on_version_update queue routing trigger', () => {
        SET comment = $2, updated_at = now()
        WHERE id = $1`,
       [versionId, `routing-${Date.now()}`],
+    )
+
+    const skipped = await pool.query(
+      `SELECT msg_id
+       FROM pgmq.q_on_version_update
+       WHERE message->'payload'->'record'->>'id' = $1`,
+      [String(versionId)],
+    )
+    expect(skipped.rows).toHaveLength(0)
+
+    await pool.query(
+      `UPDATE public.app_versions
+       SET deleted = true, updated_at = now()
+       WHERE id = $1`,
+      [versionId],
     )
 
     const queued = await pool.query<{ message: {

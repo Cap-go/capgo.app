@@ -6,7 +6,8 @@ import {
   VERSION_STORAGE_LIFETIMES_SQL,
   versionStorageLifetimesFromRows,
 } from '../backend/functions/_backend/triggers/cron_stat_app.ts'
-import { executeSQL } from './test-utils.ts'
+import { readStorageHourlyRefreshedAt } from '../backend/functions/_backend/triggers/queries.generated.ts'
+import { executeSQL, getPostgresClient } from './test-utils.ts'
 
 // cron_stat_app used to select every version_meta row of an app and fold them
 // in JS. It now folds them in SQL and skips bundles removed before the cycle.
@@ -17,6 +18,41 @@ const ownerOrg = randomUUID()
 const cycleStart = '2026-03-01T00:00:00.000Z'
 const cycleEnd = '2026-04-01T00:00:00.000Z'
 const currentHour = '2026-03-20T05:00:00.000Z'
+
+describe('storage freshness across the two index ranges', () => {
+  // The refresh started at 05:00 UTC, so only writes after 04:00 can reopen it.
+  it.each([
+    ['03:00:00', '04:00:00', true], // exactly at the recording cutoff
+    ['03:00:00', '04:00:00.000001', false], // exactly at the event-time split, late by one microsecond
+    ['03:00:00.000001', '04:00:00.000001', false], // exactly one hour late, outside the partial index
+    ['01:00:00', '05:30:00', false], // backdated removal
+    ['04:30:00', '04:31:00', false], // within the original overlap
+    ['05:00:00', '07:00:00', true], // at coversUntil, even though recorded late
+    ['06:00:00', '06:01:00', true], // future event
+  ] as const)('event at %s recorded at %s leaves refresh valid = %s', async (eventTime, recordedTime, fresh) => {
+    const client = await (await getPostgresClient()).connect()
+    const id = `com.storage.freshness.${randomUUID()}`
+    try {
+      await client.query('BEGIN')
+      await client.query(`INSERT INTO public.daily_storage_hourly_refreshes
+        (app_id, owner_org, cycle_start, segment_start, written_at, calculated_until)
+        VALUES ($1, $2, '2026-03-01', $3, $4, $4)`, [id, ownerOrg, cycleStart, currentHour])
+      await client.query(`INSERT INTO public.version_meta (app_id, version_id, size, "timestamp", recorded_at)
+        VALUES ($1, 1, -100, $2, $3)`, [id, `2026-03-20 ${eventTime}`, `2026-03-20 ${recordedTime}`])
+      const row = await readStorageHourlyRefreshedAt.run(client, {
+        appId: id,
+        ownerOrg,
+        cycleStartDay: '2026-03-01',
+        segmentStart: cycleStart,
+        coversUntil: currentHour,
+      })
+      expect(Boolean(row)).toBe(fresh)
+    }
+    finally {
+      await client.query('ROLLBACK').finally(() => client.release())
+    }
+  })
+})
 
 interface MetaRow {
   timestamp: string

@@ -164,6 +164,36 @@ function findHeaderByText(label: string): HTMLElement {
 }
 
 describe('organizations page table sorting', () => {
+  it('keeps numeric name ties and default ID order ascending, with unavailable counts last', async () => {
+    appsCatalogLoadingState.value = true
+    orgListState.value = [
+      { gid: 'org-2', name: 'Équipe 2', role: 'org_member', is_invite: false, app_count: 3 },
+      { gid: 'org-3', name: 'Equipe 10', role: 'org_member', is_invite: false, app_count: 3 },
+      { gid: 'org-10', name: 'equipe 2', role: 'org_member', is_invite: false, app_count: 3 },
+      { gid: 'org-4', name: 'Beta', role: 'org_super_admin', is_invite: false },
+      { gid: 'org-5', name: 'Alpha', role: 'org_super_admin', is_invite: false },
+    ]
+    await mountPage()
+
+    const members = ['equipe 2', 'Équipe 2', 'Equipe 10']
+    const admins = ['Alpha', 'Beta']
+    findHeaderByText('Name').click()
+    await nextTick()
+    expect(visibleRowNames()).toEqual([...admins, ...members])
+    findHeaderByText('Name').click()
+    await nextTick()
+    expect(visibleRowNames()).toEqual(['Equipe 10', 'equipe 2', 'Équipe 2', 'Beta', 'Alpha'])
+
+    for (const column of ['Role', 'Apps']) {
+      findHeaderByText(column).click()
+      await nextTick()
+      expect(visibleRowNames()).toEqual(column === 'Role' ? [...admins, ...members] : [...members, ...admins])
+      findHeaderByText(column).click()
+      await nextTick()
+      expect(visibleRowNames()).toEqual([...members, ...admins])
+    }
+  })
+
   it('sorts across all organizations before pagination for Name, Role, and Apps columns', async () => {
     await mountPage()
 

@@ -115,6 +115,7 @@ declare global {
   const reactiveComputed: typeof import('@vueuse/core').reactiveComputed
   const reactiveOmit: typeof import('@vueuse/core').reactiveOmit
   const reactivePick: typeof import('@vueuse/core').reactivePick
+  const readOrganizations: typeof import('./stores/organization').readOrganizations
   const readonly: typeof import('vue').readonly
   const ref: typeof import('vue').ref
   const refAutoReset: typeof import('@vueuse/core').refAutoReset
@@ -123,6 +124,7 @@ declare global {
   const refManualReset: typeof import('@vueuse/core').refManualReset
   const refThrottled: typeof import('@vueuse/core').refThrottled
   const refWithControl: typeof import('@vueuse/core').refWithControl
+  const resetPricingModularExposureSession: typeof import('./composables/usePricingModularExperiment').resetPricingModularExposureSession
   const resolveComponent: typeof import('vue').resolveComponent
   const resolveRef: typeof import('@vueuse/core').resolveRef
   const resolveUnref: typeof import('@vueuse/core').resolveUnref
@@ -307,6 +309,7 @@ declare global {
   const usePreferredReducedMotion: typeof import('@vueuse/core').usePreferredReducedMotion
   const usePreferredReducedTransparency: typeof import('@vueuse/core').usePreferredReducedTransparency
   const usePrevious: typeof import('@vueuse/core').usePrevious
+  const usePricingModularExperiment: typeof import('./composables/usePricingModularExperiment').usePricingModularExperiment
   const useRafFn: typeof import('@vueuse/core').useRafFn
   const useRealtimeCLIFeed: typeof import('./composables/useRealtimeCLIFeed').useRealtimeCLIFeed
   const useRefHistory: typeof import('@vueuse/core').useRefHistory
@@ -416,6 +419,9 @@ declare global {
   // @ts-ignore
   export type { UseDropdownMenuOptions } from './composables/useDropdownMenu'
   import('./composables/useDropdownMenu')
+  // @ts-ignore
+  export type { PricingModularVariant, PricingModularVariantSource, PricingModularSurface, AddonEnableRequestResult } from './composables/usePricingModularExperiment'
+  import('./composables/usePricingModularExperiment')
   // @ts-ignore
   export type { ReleaseLiveDeployment, ReleaseLiveChannel, ReleaseLiveBucket, ReleaseLiveRollout, LegacyCheckFailures, ReleaseLiveResponse } from './composables/useReleaseLive'
   import('./composables/useReleaseLive')
@@ -551,6 +557,7 @@ declare module 'vue' {
     readonly reactiveComputed: UnwrapRef<typeof import('@vueuse/core')['reactiveComputed']>
     readonly reactiveOmit: UnwrapRef<typeof import('@vueuse/core')['reactiveOmit']>
     readonly reactivePick: UnwrapRef<typeof import('@vueuse/core')['reactivePick']>
+    readonly readOrganizations: UnwrapRef<typeof import('./stores/organization')['readOrganizations']>
     readonly readonly: UnwrapRef<typeof import('vue')['readonly']>
     readonly ref: UnwrapRef<typeof import('vue')['ref']>
     readonly refAutoReset: UnwrapRef<typeof import('@vueuse/core')['refAutoReset']>
@@ -559,6 +566,7 @@ declare module 'vue' {
     readonly refManualReset: UnwrapRef<typeof import('@vueuse/core')['refManualReset']>
     readonly refThrottled: UnwrapRef<typeof import('@vueuse/core')['refThrottled']>
     readonly refWithControl: UnwrapRef<typeof import('@vueuse/core')['refWithControl']>
+    readonly resetPricingModularExposureSession: UnwrapRef<typeof import('./composables/usePricingModularExperiment')['resetPricingModularExposureSession']>
     readonly resolveComponent: UnwrapRef<typeof import('vue')['resolveComponent']>
     readonly roleHasOrgRank: UnwrapRef<typeof import('./stores/organization')['roleHasOrgRank']>
     readonly selectImpact: UnwrapRef<typeof import('./composables/useChannelChangeConfirm')['selectImpact']>
@@ -740,6 +748,7 @@ declare module 'vue' {
     readonly usePreferredReducedMotion: UnwrapRef<typeof import('@vueuse/core')['usePreferredReducedMotion']>
     readonly usePreferredReducedTransparency: UnwrapRef<typeof import('@vueuse/core')['usePreferredReducedTransparency']>
     readonly usePrevious: UnwrapRef<typeof import('@vueuse/core')['usePrevious']>
+    readonly usePricingModularExperiment: UnwrapRef<typeof import('./composables/usePricingModularExperiment')['usePricingModularExperiment']>
     readonly useRafFn: UnwrapRef<typeof import('@vueuse/core')['useRafFn']>
     readonly useRealtimeCLIFeed: UnwrapRef<typeof import('./composables/useRealtimeCLIFeed')['useRealtimeCLIFeed']>
     readonly useRefHistory: UnwrapRef<typeof import('@vueuse/core')['useRefHistory']>

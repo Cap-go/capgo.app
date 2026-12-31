@@ -67,17 +67,16 @@ describe('cumulative deployment scope with real git history', () => {
     expect(resolveDeployScopeFromGit(head, ready(head), repo.git).scope.plugins).toBe(false)
   })
 
-  it('compares every region and reconciles a partial rollout even after a source revert', () => {
+  it('compares the EU plugin target and reconciles even after a source revert', () => {
     const repo = repository()
     const state = ready(repo.sha)
     const changed = repo.commit('cloudflare_workers/plugin/index.ts', 'partially deployed')
     const attempt = evidence(changed, 'capgo-1.1.0')
     const pending = beginDeployment(state, attempt, keysForEnvironment('stable').filter(key => key.startsWith('plugins_')), () => true)
-    const partial = completeDeployment(pending, attempt, ['plugins_eu', 'plugins_us'])
+    const partial = completeDeployment(pending, attempt, ['plugins_eu'])
     repo.git(['revert', '--no-edit', changed])
     const head = repo.git(['rev-parse', 'HEAD'])
     expect(resolveDeployScopeFromGit(head, partial, repo.git).scope.plugins).toBe(true)
-    // Even without intents, a per-region baseline sees the reverted partial change.
     const regionOnly = ready(repo.sha)
     regionOnly.entries.plugins_eu = { success: attempt, pending: null }
     expect(resolveDeployScopeFromGit(head, regionOnly, repo.git).scope.plugins).toBe(true)
@@ -191,9 +190,35 @@ describe('operation evidence and attempt identity', () => {
     }
   })
 
-  it('uses nine real stable plugin destinations', () => {
-    expect(pluginMatrix('stable').include.map(item => item.region)).toEqual(['eu', 'as', 'us', 'sa', 'oc', 'af', 'me', 'hk', 'jp'])
-    expect(pluginMatrix('stable').include.find(item => item.region === 'us')?.cf_target).toBe('plugin_na')
+  it('uses the single EU stable plugin destination', () => {
+    expect(pluginMatrix('stable').include.map(item => item.region)).toEqual(['eu'])
+    expect(pluginMatrix('stable').include[0]?.cf_target).toBe('plugin_eu')
+  })
+
+  it('prunes retired regional plugin keys when reading legacy manifests', () => {
+    const repo = repository()
+    const legacy = {
+      version: 1,
+      environment: 'stable',
+      entries: {
+        ...ready(repo.sha).entries,
+        plugins_as: { success: evidence(repo.sha), pending: null },
+        plugins_us: { success: evidence(repo.sha), pending: null },
+        plugins_sa: { success: evidence(repo.sha), pending: null },
+        plugins_oc: { success: evidence(repo.sha), pending: null },
+        plugins_af: { success: evidence(repo.sha), pending: null },
+        plugins_me: { success: evidence(repo.sha), pending: null },
+        plugins_hk: { success: evidence(repo.sha), pending: null },
+        plugins_jp: { success: evidence(repo.sha), pending: null },
+      },
+    }
+    const blob = repo.git(['hash-object', '-w', '--stdin'], JSON.stringify(legacy))
+    const tree = repo.git(['mktree'], `100644 blob ${blob}\tmanifest.json\n`)
+    const commit = repo.git(['commit-tree', tree, '-m', 'test: legacy 9-region manifest'])
+    repo.git(['push', 'origin', `${commit}:refs/heads/deployment-state-stable`])
+    const loaded = readState('stable', repo.git).state
+    expect(Object.keys(loaded.entries).sort()).toEqual(keysForEnvironment('stable').sort())
+    expect(loaded.entries.plugins_eu.success?.sha).toBe(repo.sha)
   })
 
   it('captures partial matrix successes', () => {

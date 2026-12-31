@@ -61,6 +61,8 @@ async function fetchDeployedVersion(): Promise<string | null> {
 }
 
 const pendingVersion = ref<string | null>(null)
+let latestEligibleVersion: string | null = null
+let queuedTimer: ReturnType<typeof setTimeout> | undefined
 
 async function openUpdateDialog(version: string) {
   // Sign-in and authorization pages (CLI login, MCP connect) stay uninterrupted: ask once the user leaves.
@@ -95,9 +97,9 @@ async function openUpdateDialog(version: string) {
     globalThis.location.reload()
     return
   }
-  // Entering a sign-in or authorization page closes this dialog without an answer: keep the update for later.
+  // Auth navigation interrupts the dialog. A check may have replaced or withdrawn its release while it was open.
   if (isAuthFlowPath(route.path)) {
-    pendingVersion.value = version
+    pendingVersion.value = latestEligibleVersion
     return
   }
   rememberDismissed(version)
@@ -105,13 +107,25 @@ async function openUpdateDialog(version: string) {
     await router.push(changelogLocation('console', { since: runningVersion }))
 }
 
+let unmounted = false
+let checkId = 0
+let latestSuccessfulCheck = 0
+
 async function checkForUpdate() {
   if (!runningVersion)
     return
+  const id = ++checkId
   const deployed = await fetchDeployedVersion()
-  if (!deployed || !isNewerVersion(deployed, runningVersion) || dismissedVersion() === deployed)
+  // Only a valid response supersedes earlier checks, including a rollback.
+  if (unmounted || !deployed || id < latestSuccessfulCheck)
     return
-  await openUpdateDialog(deployed)
+  latestSuccessfulCheck = id
+  // A rollback can withdraw an update even during the delay after another dialog closes.
+  clearTimeout(queuedTimer)
+  pendingVersion.value = null
+  latestEligibleVersion = isNewerVersion(deployed, runningVersion) && dismissedVersion() !== deployed ? deployed : null
+  if (latestEligibleVersion)
+    await openUpdateDialog(latestEligibleVersion)
 }
 
 function announceWhatsNew() {
@@ -132,8 +146,6 @@ function announceWhatsNew() {
     },
   })
 }
-
-let queuedTimer: ReturnType<typeof setTimeout> | undefined
 
 watch(() => dialogStore.showDialog, (open) => {
   const version = pendingVersion.value
@@ -156,16 +168,25 @@ watch(() => route.path, (path) => {
     void openUpdateDialog(version)
 })
 
-onBeforeUnmount(() => clearTimeout(queuedTimer))
+onBeforeUnmount(() => {
+  unmounted = true
+  clearTimeout(queuedTimer)
+})
+
+// Start a fresh ten-minute interval with one immediate check on each return.
+const { pause, resume } = useIntervalFn(() => void checkForUpdate(), CHECK_INTERVAL_MS, {
+  immediate: false,
+  immediateCallback: true,
+})
 
 onMounted(() => {
   announceWhatsNew()
-  void checkForUpdate()
-})
-useIntervalFn(() => void checkForUpdate(), CHECK_INTERVAL_MS)
-watch(visibility, (state) => {
-  if (state === 'visible')
-    void checkForUpdate()
+  watch(visibility, (state) => {
+    if (state === 'visible')
+      resume()
+    else
+      pause()
+  }, { immediate: true })
 })
 </script>
 

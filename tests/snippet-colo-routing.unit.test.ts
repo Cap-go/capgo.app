@@ -90,7 +90,7 @@ describe('servingRegionIngress packed colo map', () => {
   })
 })
 
-describe('snippet unknown-colo geographic routing fallback', () => {
+describe('snippet single-EU pass-through routing', () => {
   beforeEach(() => {
     vi.stubGlobal('caches', { default: memoryCache() })
   })
@@ -99,65 +99,32 @@ describe('snippet unknown-colo geographic routing fallback', () => {
     vi.unstubAllGlobals()
   })
 
-  it.each([
-    ['Tokyo area', { colo: 'NEW', latitude: '35.68', longitude: '139.65' }, 'https://plugin.jp.capgo.app/updates'],
-    ['Sydney area', { colo: 'NEW', latitude: '-33.86', longitude: '151.21' }, 'https://plugin.oc.capgo.app/updates'],
-    ['Across antimeridian (Samoa -> Oceania)', { colo: 'NEW', latitude: '-13.83', longitude: '-171.76' }, 'https://plugin.oc.capgo.app/updates'],
-    ['US West Coast -> NA', { colo: 'NEW', latitude: '37.77', longitude: '-122.42' }, 'https://plugin.na.capgo.app/updates'],
-    ['Buenos Aires -> SA', { colo: 'NEW', latitude: '-34.60', longitude: '-58.38' }, 'https://plugin.sa.capgo.app/updates'],
-    ['Bengaluru -> AS_INDIA', { colo: 'NEW', latitude: '12.97', longitude: '77.59' }, 'https://plugin.as.capgo.app/updates'],
-    ['Singapore -> HK', { colo: 'NEW', latitude: '1.35', longitude: '103.82' }, 'https://plugin.hk.capgo.app/updates'],
-    ['Cape Town -> AF', { colo: 'NEW', latitude: '-33.92', longitude: '18.42' }, 'https://plugin.af.capgo.app/updates'],
-    ['Dubai -> ME', { colo: 'NEW', latitude: '25.20', longitude: '55.27' }, 'https://plugin.me.capgo.app/updates'],
-    ['Paris -> EU', { colo: 'NEW', latitude: '48.85', longitude: '2.35' }, 'https://plugin.eu.capgo.app/updates'],
-  ])('routes unknown colo by nearest hub coordinates (%s)', async (_label, cf, expectedUrl) => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
-    vi.stubGlobal('fetch', fetcher)
-    const response = await snippet.fetch(makeSnippetRequest(cf))
-    expect(response.status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([expectedUrl])
-  })
-
-  it.each([
-    ['NA', 'https://plugin.na.capgo.app/updates'],
-    ['SA', 'https://plugin.sa.capgo.app/updates'],
-    ['OC', 'https://plugin.oc.capgo.app/updates'],
-    ['AF', 'https://plugin.af.capgo.app/updates'],
-    ['AS', 'https://plugin.as.capgo.app/updates'],
-    ['EU', 'https://plugin.eu.capgo.app/updates'],
-    ['T1', 'https://plugin.eu.capgo.app/updates'],
-    ['AN', 'https://plugin.eu.capgo.app/updates'],
-  ])('falls back to cf.continent=%s when coordinates are missing or invalid', async (continent, expectedUrl) => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
-    vi.stubGlobal('fetch', fetcher)
-    const response = await snippet.fetch(makeSnippetRequest({ colo: 'NEW', latitude: '', longitude: '', continent }))
-    expect(response.status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([expectedUrl])
-  })
-
-  it('ignores Null Island (0, 0) and out-of-range coordinates and uses continent or EU default', async () => {
+  it('forwards unrestricted cache misses directly to the request URL with the forward header', async () => {
     const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
     vi.stubGlobal('fetch', fetcher)
 
-    await snippet.fetch(makeSnippetRequest({ colo: 'NEW', latitude: '0', longitude: '0', continent: 'NA' }))
-    await snippet.fetch(makeSnippetRequest({ colo: 'NEW', latitude: '999', longitude: '0' }))
-    await snippet.fetch(makeSnippetRequest({ colo: 'NEW' }))
+    for (const cf of [
+      { colo: 'NRT', latitude: '35.68', longitude: '139.65' },
+      { colo: 'SYD', latitude: '-33.86', longitude: '151.21' },
+      { colo: 'NEW', latitude: '', longitude: '', continent: 'NA' },
+      { colo: 'NEW' },
+      { colo: 'CDG', continent: 'EU' },
+    ]) {
+      const response = await snippet.fetch(makeSnippetRequest(cf))
+      expect(response.status).toBe(200)
+    }
 
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
-      'https://plugin.na.capgo.app/updates',
-      'https://plugin.eu.capgo.app/updates',
-      'https://plugin.eu.capgo.app/updates',
+    expect(fetcher.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual([
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
+      'https://plugin.capgo.app/updates',
     ])
-  })
-
-  it('prefers the exact COLO_REGIONS mapping over cf coordinates for known colos', async () => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
-    vi.stubGlobal('fetch', fetcher)
-
-    // Known EU colo (CDG) with Tokyo client coordinates (e.g. VPN) still routes to EU.
-    const response = await snippet.fetch(makeSnippetRequest({ colo: 'CDG', latitude: '35.68', longitude: '139.65', continent: 'AS' }))
-    expect(response.status).toBe(200)
-    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
+    for (const [input, init] of fetcher.mock.calls) {
+      const headers = input instanceof Request ? input.headers : new Headers(init?.headers)
+      expect(headers.get('x-capgo-snippet-forward')).toBe('1')
+    }
   })
 })
 
@@ -175,7 +142,7 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
     vi.unstubAllGlobals()
   })
 
-  it('stays under the 32 KiB limit, fails closed for unknown colos, and preserves restricted fallback order', async () => {
+  it('stays under the 32 KiB limit, fails closed for unknown colos, and forwards allowed requests directly', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'capgo-snippet-epoch-'))
     try {
       builtCode = execFileSync('bun', ['--eval', `
@@ -208,7 +175,7 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
 
       const firstRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
       expect(firstRes.status).toBe(200)
-      expect(learnFetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
+      expect(learnFetcher.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual(['https://plugin.capgo.app/updates'])
 
       // 2. Unknown colo must still fail closed (403, zero worker fetches), even with EU coordinates.
       const blockedFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
@@ -226,33 +193,139 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
       expect(await disallowedRes.json()).toMatchObject({ error: 'serving_region_blocked' })
       expect(blockedFetcher).not.toHaveBeenCalled()
 
-      // 3. Allowed CDG request still forwards to EU.
+      // 3. Allowed CDG request still forwards once to the request URL.
       const allowedRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
       expect(allowedRes.status).toBe(200)
-      expect(blockedFetcher.mock.calls.map(([url]) => String(url))).toEqual(['https://plugin.eu.capgo.app/updates'])
+      expect(blockedFetcher.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual(['https://plugin.capgo.app/updates'])
 
-      // 4. Restricted fallback priority preserves historical WORKER_URL order (eu -> af -> me, not eu -> hk -> af).
-      const multiLearnFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ status: 'ok' }), {
+      // 4. Upstream 5xx is returned as-is without retries or circuit breakers.
+      const failingFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('down', { status: 502 }))
+      vi.stubGlobal('fetch', failingFetcher)
+      const failRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.eu'))
+      expect(failRes.status).toBe(502)
+      expect(failingFetcher).toHaveBeenCalledTimes(1)
+
+      // 5. Small (<= 4 KiB) /updates/manifest_size uses full JSON.parse and enforces
+      // stored serving policies at the edge; > 4 KiB payloads skip JSON.parse and
+      // forward untouched to the worker for authoritative enforcement.
+      const makeManifestReq = (path: string, colo: string, bodyText: string) => {
+        const req = new Request(`https://plugin.capgo.app${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+          body: bodyText,
+        })
+        Object.defineProperty(req, 'cf', { value: { colo } })
+        return req
+      }
+
+      const smallManifestPayload = JSON.stringify({
+        app_id: 'com.colo.restricted.eu',
+        device_id: '00000000-0000-4000-8000-000000000001',
+        platform: 'ios',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        plugin_version: '7.40.0',
+        is_emulator: false,
+        is_prod: true,
+        manifest: [{ file_name: 'index.html', file_hash: 'a'.repeat(64) }],
+      })
+      expect(Buffer.byteLength(smallManifestPayload, 'utf8')).toBeLessThanOrEqual(4096)
+
+      const manifestBlockedFetcher = vi.fn(async () => Response.json({ ok: true }))
+      vi.stubGlobal('fetch', manifestBlockedFetcher)
+      const parseSpy = vi.spyOn(JSON, 'parse')
+      const deniedSmallManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'JFK', smallManifestPayload))
+      expect(deniedSmallManifest.status).toBe(403)
+      expect(manifestBlockedFetcher).not.toHaveBeenCalled()
+
+      const deniedSmallAliasManifest = await builtEpochSnippet.fetch(makeManifestReq('/plugin/updates/manifest_size', 'JFK', smallManifestPayload))
+      expect(deniedSmallAliasManifest.status).toBe(403)
+      expect(manifestBlockedFetcher).not.toHaveBeenCalled()
+
+      const allowedSmallManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'CDG', smallManifestPayload))
+      expect(allowedSmallManifest.status).toBe(200)
+      expect(manifestBlockedFetcher).toHaveBeenCalledTimes(1)
+
+      const largeManifest = Array.from({ length: 10_000 }, (_, i) => ({
+        file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
+        file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
+        download_url: `https://plugin.eu.capgo.app/files/read/attachments/orgs/org-1/apps/com.colo.restricted.eu/delta/file-${i}.js?key=42`,
+      }))
+      const largePayload = JSON.stringify({
+        app_id: 'com.colo.restricted.eu',
+        device_id: '00000000-0000-4000-8000-000000000001',
+        platform: 'ios',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        plugin_version: '7.40.0',
+        is_emulator: false,
+        is_prod: true,
+        manifest: largeManifest,
+      })
+      expect(Buffer.byteLength(largePayload, 'utf8')).toBeGreaterThan(2 * 1024 * 1024)
+
+      // Large (> 4 KiB) body skips edge policy decision and streams untouched to the worker.
+      let receivedManifestBody = ''
+      const manifestWorkerFetcher = vi.fn(async (input: Request) => {
+        receivedManifestBody = await input.text()
+        return Response.json({ error: 'serving_region_blocked' }, { status: 403 })
+      })
+      vi.stubGlobal('fetch', manifestWorkerFetcher)
+      parseSpy.mockClear()
+      const forwardedLargeManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'JFK', largePayload))
+      expect(forwardedLargeManifest.status).toBe(403)
+      expect(manifestWorkerFetcher).toHaveBeenCalledTimes(1)
+      expect(receivedManifestBody).toBe(largePayload)
+      expect(parseSpy.mock.calls.some(([arg]) => arg === largePayload || String(arg).length > 4096)).toBe(false)
+
+      // Allowed CDG request streams the full 2 MB body through to the worker untouched.
+      const manifestAllowedFetcher = vi.fn(async (input: Request) => {
+        receivedManifestBody = await input.text()
+        return Response.json({ totalSize: 123, knownFiles: 10_000, unknownFiles: 0 })
+      })
+      vi.stubGlobal('fetch', manifestAllowedFetcher)
+      parseSpy.mockClear()
+      const allowedManifest = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'CDG', largePayload))
+      expect(allowedManifest.status).toBe(200)
+      expect(manifestAllowedFetcher).toHaveBeenCalledTimes(1)
+      expect(receivedManifestBody).toBe(largePayload)
+      expect(parseSpy.mock.calls.some(([arg]) => arg === largePayload || String(arg).length > 4096)).toBe(false)
+
+      // 6. Duplicate app_id past 4 KiB:
+      // - Prefix has restricted app, tail has unrestricted app: JFK must reach worker and get 200 (never rejected on unverified prefix).
+      const duplicateTailUnrestricted = `{"app_id":"com.colo.restricted.eu","platform":"ios","manifest":[${Array.from({ length: 80 }, (_, i) => `{"file_name":"assets/pad-${i}.js","file_hash":"${'a'.repeat(64)}"}`).join(',')}],"app_id":"com.colo.unrestricted.victim"}`
+      expect(Buffer.byteLength(duplicateTailUnrestricted, 'utf8')).toBeGreaterThan(4096)
+      const tailUnrestrictedFetcher = vi.fn(async () => Response.json({ totalSize: 10, knownFiles: 80, unknownFiles: 0 }))
+      vi.stubGlobal('fetch', tailUnrestrictedFetcher)
+      const tailRes = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'JFK', duplicateTailUnrestricted))
+      expect(tailRes.status).toBe(200)
+      expect(tailUnrestrictedFetcher).toHaveBeenCalledTimes(1)
+
+      // - Prefix has unrestricted app, tail has restricted app: worker's policy header must never poison the unrelated app's edge entry.
+      const duplicateAppIdPayload = `{"app_id":"com.colo.unrestricted.victim","platform":"ios","manifest":[${Array.from({ length: 80 }, (_, i) => `{"file_name":"assets/pad-${i}.js","file_hash":"${'a'.repeat(64)}"}`).join(',')}],"app_id":"com.colo.restricted.eu"}`
+      expect(Buffer.byteLength(duplicateAppIdPayload, 'utf8')).toBeGreaterThan(4096)
+
+      const duplicateFetcher = vi.fn(async () => new Response(JSON.stringify({ totalSize: 10, knownFiles: 1, unknownFiles: 0 }), {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
-          'X-Serving-Regions': 'HK,ME,AF,EU',
+          'X-Serving-Regions': 'EU',
           'X-Serving-Policy-Generation': '1',
         },
       }))
-      vi.stubGlobal('fetch', multiLearnFetcher)
-      const learnMulti = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.order'))
-      expect(learnMulti.status).toBe(200)
+      vi.stubGlobal('fetch', duplicateFetcher)
+      const duplicateRes = await builtEpochSnippet.fetch(makeManifestReq('/updates/manifest_size', 'CDG', duplicateAppIdPayload))
+      expect(duplicateRes.status).toBe(200)
+      expect(duplicateFetcher).toHaveBeenCalledTimes(1)
 
-      const failingFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('down', { status: 500 }))
-      vi.stubGlobal('fetch', failingFetcher)
-      const fallbackRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'CDG' }, 'com.colo.restricted.order'))
-      expect(fallbackRes.status).toBe(503)
-      expect(failingFetcher.mock.calls.map(([url]) => String(url))).toEqual([
-        'https://plugin.eu.capgo.app/updates',
-        'https://plugin.af.capgo.app/updates',
-        'https://plugin.me.capgo.app/updates',
-      ])
+      // Normal /updates for the unrelated app from JFK must still reach the worker (not 403).
+      const victimFetcher = vi.fn(async () => Response.json({ status: 'ok' }))
+      vi.stubGlobal('fetch', victimFetcher)
+      const victimRes = await builtEpochSnippet.fetch(makeSnippetRequest({ colo: 'JFK' }, 'com.colo.unrestricted.victim'))
+      expect(victimRes.status).toBe(200)
+      expect(victimFetcher).toHaveBeenCalledTimes(1)
+
+      parseSpy.mockRestore()
     }
     finally {
       rmSync(tempDir, { recursive: true, force: true })

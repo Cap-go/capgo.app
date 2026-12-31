@@ -309,6 +309,18 @@ export async function prepareCliLoginKey(
   const principalIds = managedOwnedKeys.map(key => key.rbac_id).filter((id): id is string => !!id)
   const allBindings = await dependencies.listBindings(principalIds)
 
+  const nowMs = now.getTime()
+  const liveBindingsByPrincipal = new Map<string | null | undefined, CliKeyBinding[]>()
+  for (const binding of allBindings) {
+    if (binding.expires_at && !(new Date(binding.expires_at).getTime() > nowMs))
+      continue
+    const existing = liveBindingsByPrincipal.get(binding.principal_id)
+    if (existing)
+      existing.push(binding)
+    else
+      liveBindingsByPrincipal.set(binding.principal_id, [binding])
+  }
+
   const candidates = [...managedOwnedKeys].sort((left, right) => {
     const byName = managedNameNumber(left.name)! - managedNameNumber(right.name)!
     return byName || new Date(right.created_at ?? 0).getTime() - new Date(left.created_at ?? 0).getTime()
@@ -317,8 +329,9 @@ export async function prepareCliLoginKey(
     const keyMetadata = metadataById.get(key.id)
     if (!keyMetadata || !Array.isArray(keyMetadata.global_permissions) || keyMetadata.global_permissions.length !== 0)
       continue
-    const bindings = allBindings.filter(binding => binding.principal_id === key.rbac_id
-      && (!binding.expires_at || new Date(binding.expires_at).getTime() > now.getTime()))
+    const bindings = liveBindingsByPrincipal.get(key.rbac_id) ?? []
+    if (bindings.length !== expectedCanonical.length)
+      continue
     if (!sameStringArray(canonicalizeCliBindings(bindings), expectedCanonical))
       continue
     if (!candidatePolicyAllows(key, keyMetadata, policy, now))

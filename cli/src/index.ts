@@ -545,8 +545,9 @@ bundle
 Returns checksum for use with encryption. Use --json for machine-readable output.
 Works offline: no API key and no calls to Capgo.
 
---for-upload produces exactly what 'bundle upload' would send (same checksum, v2 encryption, native packages metadata)
-so the zip can be uploaded through a signed URL. --delta-pack also writes the delta (manifest) files.
+Use --for-upload to prepare a ZIP for a signed URL. Keep the checksum returned with that ZIP.
+A custom server size limit can make 'bundle upload' compress large videos differently, changing the ZIP bytes and checksum even without encryption.
+--delta-pack also writes the delta (manifest) files.
 
 Example: npx @capgo/cli@latest bundle zip com.example.app --path ./dist
 Example: npx @capgo/cli@latest bundle zip com.example.app --for-upload --delta-pack ./delta.zip --json`)
@@ -564,7 +565,7 @@ Example: npx @capgo/cli@latest bundle zip com.example.app --for-upload --delta-p
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--no-key', `Ignore signing key and produce a clear bundle (with --for-upload)`)
-  .option('--for-upload', `Produce the exact artifact and metadata 'bundle upload' would send (encryption, checksum, native packages)`)
+  .option('--for-upload', `Prepare a ZIP with its checksum, optional v2 encryption and native package metadata`)
   .option('--delta-pack <file>', `Also write a delta pack zip (manifest + per-file upload bytes) for delta uploads. Implies --for-upload`)
   .option('--encrypt-delta', `Encrypt delta update files (auto-enabled for updater >= 6.14.4)`)
   .option('--encrypt-partial', `[DEPRECATED] Use --encrypt-delta instead. Encrypt delta update files`)

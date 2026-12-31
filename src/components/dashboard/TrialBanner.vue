@@ -27,11 +27,10 @@ const organizationStore = useOrganizationStore()
 
 const leftEye = ref<HTMLElement | null>(null)
 const rightEye = ref<HTMLElement | null>(null)
-const ctaRef = ref<ComponentPublicInstance | null>(null)
+const leftPupilEl = ref<HTMLElement | null>(null)
+const rightPupilEl = ref<HTMLElement | null>(null)
+const ctaRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const excited = ref(false)
-
-const leftPupil = ref({ x: 0, y: 0 })
-const rightPupil = ref({ x: 0, y: 0 })
 
 const currentOrg = computed(() => organizationStore.currentOrganization)
 const config = getLocalConfig()
@@ -128,17 +127,28 @@ const needsTick = computed(() => {
 })
 
 const maxTravel = 4 // How far the pupil can move from center (px)
+const exciteDistance = 80 // px from CTA edge to trigger excitement
 
-function calcOffset(eye: HTMLElement | null, ev: MouseEvent) {
-  if (!eye)
-    return { x: 0, y: 0 }
+let rafId: number | null = null
+let pendingClientX = 0
+let pendingClientY = 0
+let lastLeftTransform = ''
+let lastRightTransform = ''
+let listenersAttached = false
 
-  const rect = eye.getBoundingClientRect()
-  const cx = rect.left + rect.width / 2
-  const cy = rect.top + rect.height / 2
+function resolveCtaElement(): HTMLElement | null {
+  const raw = ctaRef.value
+  if (!raw)
+    return null
+  const el = '$el' in raw ? (raw as ComponentPublicInstance).$el : raw
+  return el && typeof (el as HTMLElement).getBoundingClientRect === 'function'
+    ? (el as HTMLElement)
+    : null
+}
 
-  const dx = ev.clientX - cx
-  const dy = ev.clientY - cy
+function calcOffset(cx: number, cy: number, clientX: number, clientY: number) {
+  const dx = clientX - cx
+  const dy = clientY - cy
 
   const dist = Math.hypot(dx, dy)
   if (dist === 0)
@@ -153,24 +163,96 @@ function calcOffset(eye: HTMLElement | null, ev: MouseEvent) {
   }
 }
 
-const exciteDistance = 80 // px from CTA edge to trigger excitement
-
 function distToRect(x: number, y: number, rect: DOMRect): number {
   const dx = Math.max(rect.left - x, 0, x - rect.right)
   const dy = Math.max(rect.top - y, 0, y - rect.bottom)
   return Math.hypot(dx, dy)
 }
 
+function formatPupilTransform(x: number, y: number, isExcited: boolean): string {
+  return `translate3d(calc(-50% + ${x}px), calc(-50% + ${y}px), 0)${isExcited ? ' scale(1.4)' : ''}`
+}
+
+function flushPointerUpdate() {
+  rafId = null
+  if (!showBanner.value)
+    return
+
+  const leftEl = leftEye.value
+  const rightEl = rightEye.value
+  if (!leftEl || !rightEl)
+    return
+
+  // Batch all geometry reads before any style/state writes to prevent layout
+  // thrashing while staying accurate when the banner shifts without resizing
+  // (e.g. toggling the sidebar on wide viewports).
+  const leftRect = leftEl.getBoundingClientRect()
+  const rightRect = rightEl.getBoundingClientRect()
+  const ctaEl = resolveCtaElement()
+  const ctaRect = ctaEl ? ctaEl.getBoundingClientRect() : null
+
+  const leftCx = leftRect.left + leftRect.width / 2
+  const leftCy = leftRect.top + leftRect.height / 2
+  const rightCx = rightRect.left + rightRect.width / 2
+  const rightCy = rightRect.top + rightRect.height / 2
+
+  const nextExcited = ctaRect !== null
+    ? distToRect(pendingClientX, pendingClientY, ctaRect) < exciteDistance
+    : excited.value
+
+  const leftOffset = calcOffset(leftCx, leftCy, pendingClientX, pendingClientY)
+  const rightOffset = calcOffset(rightCx, rightCy, pendingClientX, pendingClientY)
+
+  if (excited.value !== nextExcited)
+    excited.value = nextExcited
+
+  const leftTransform = formatPupilTransform(leftOffset.x, leftOffset.y, nextExcited)
+  if (leftPupilEl.value && leftTransform !== lastLeftTransform) {
+    leftPupilEl.value.style.transform = leftTransform
+    lastLeftTransform = leftTransform
+  }
+
+  const rightTransform = formatPupilTransform(rightOffset.x, rightOffset.y, nextExcited)
+  if (rightPupilEl.value && rightTransform !== lastRightTransform) {
+    rightPupilEl.value.style.transform = rightTransform
+    lastRightTransform = rightTransform
+  }
+}
+
 function handleMouseMove(e: MouseEvent) {
   if (!showBanner.value)
     return
-  leftPupil.value = calcOffset(leftEye.value, e)
-  rightPupil.value = calcOffset(rightEye.value, e)
-  if (ctaRef.value) {
-    const el = ctaRef.value.$el ?? ctaRef.value
-    const ctaRect = (el as HTMLElement).getBoundingClientRect()
-    excited.value = distToRect(e.clientX, e.clientY, ctaRect) < exciteDistance
+  pendingClientX = e.clientX
+  pendingClientY = e.clientY
+  if (rafId !== null)
+    return
+  rafId = window.requestAnimationFrame(flushPointerUpdate)
+}
+
+function cancelPendingFrame() {
+  if (rafId !== null) {
+    window.cancelAnimationFrame(rafId)
+    rafId = null
   }
+}
+
+function attachTrackingListeners() {
+  if (listenersAttached)
+    return
+  window.addEventListener('mousemove', handleMouseMove, { passive: true })
+  listenersAttached = true
+}
+
+function detachTrackingListeners() {
+  cancelPendingFrame()
+  lastLeftTransform = ''
+  lastRightTransform = ''
+  if (excited.value)
+    excited.value = false
+  if (!listenersAttached)
+    return
+  window.removeEventListener('mousemove', handleMouseMove)
+  listenersAttached = false
 }
 
 // Start the time tick whenever the account-age check could still flip (trial
@@ -188,19 +270,19 @@ watch(needsTick, (needed) => {
   }
 }, { immediate: true })
 
-// Only attach the mousemove listener (expensive) when the banner is visible.
+// Only attach the mousemove listener when the banner is visible.
 watch(showBanner, (visible) => {
   if (visible) {
     trackBannerEvent('trial_banner_shown')
-    window.addEventListener('mousemove', handleMouseMove)
+    attachTrackingListeners()
   }
   else {
-    window.removeEventListener('mousemove', handleMouseMove)
+    detachTrackingListeners()
   }
 }, { immediate: true })
 
 onUnmounted(() => {
-  window.removeEventListener('mousemove', handleMouseMove)
+  detachTrackingListeners()
   if (tickInterval)
     clearInterval(tickInterval)
 })
@@ -214,16 +296,10 @@ onUnmounted(() => {
     <!-- CSS Eyes that follow the cursor natively -->
     <div class="eyes-container" :class="{ 'eyes-excited': excited }" aria-hidden="true">
       <div ref="leftEye" class="eye">
-        <div
-          class="pupil"
-          :style="{ transform: `translate(calc(-50% + ${leftPupil.x}px), calc(-50% + ${leftPupil.y}px))${excited ? ' scale(1.4)' : ''}` }"
-        />
+        <div ref="leftPupilEl" class="pupil" />
       </div>
       <div ref="rightEye" class="eye">
-        <div
-          class="pupil"
-          :style="{ transform: `translate(calc(-50% + ${rightPupil.x}px), calc(-50% + ${rightPupil.y}px))${excited ? ' scale(1.4)' : ''}` }"
-        />
+        <div ref="rightPupilEl" class="pupil" />
       </div>
     </div>
 
@@ -370,11 +446,17 @@ onUnmounted(() => {
     0 0 0 4px #112244;
 }
 
-/* Shimmer overlay — always active for sparkle effect */
+/* Shimmer overlay — always active for sparkle effect.
+   A strip 3.25 buttons wide slides across the button, which clips it. Moving it
+   with transform keeps this endless loop off the main thread; animating
+   background-position repaints the button on every frame. */
 .cta-button::before {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: -225%;
+  width: 325%;
   background: linear-gradient(
     105deg,
     transparent 30%,
@@ -383,20 +465,16 @@ onUnmounted(() => {
     rgba(255, 255, 255, 0.35) 55%,
     transparent 70%
   );
-  background-size: 250% 100%;
+  background-size: calc(100% * 2.5 / 3.25) 100%;
   background-position: 100% 0;
-  border-radius: inherit;
   opacity: 0;
   transition: opacity 0.3s ease;
   pointer-events: none;
 }
 
 @keyframes shimmer {
-  from {
-    background-position: 100% 0;
-  }
   to {
-    background-position: -50% 0;
+    transform: translateX(calc(100% * 2.25 / 3.25));
   }
 }
 

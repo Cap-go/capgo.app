@@ -1,5 +1,4 @@
 import type { Context } from 'hono'
-import type { JsonInput } from 'reylo'
 import type { NativePackage } from '../utils/bundle_compatibility.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -14,26 +13,24 @@ import type {
 } from './compatibility_events.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
-import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
-import { backgroundTask } from '../utils/utils.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJsonOne } from '../utils/pg_rls.ts'
+import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { retryWithBackoff } from '../utils/retry.ts'
-import { where } from '../utils/reylo_clauses.ts'
-import { atMostOne } from '../utils/reylo_rows.ts'
-import { channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
+import { backgroundTask } from '../utils/utils.ts'
 import {
   COMPATIBILITY_PLATFORMS,
   decideAutoResolves,
   decideCompatibilityEvents,
 } from './compatibility_events.ts'
 import {
-  autoResolveCompatibilityEvent,
-  getCompatibilityBundleById,
+  autoResolveCompatibilityEventsBatch,
+  demoteCompetingPublicChannels,
+  getCompatibilityBundlesByIds,
+  listAppPublicAndTargetChannels,
   listUnresolvedCompatibilityEventsForApp,
   listUnresolvedCompatibilityEventsForChannel,
-  upsertCompatibilityEvent as upsertCompatibilityEventQuery,
+  upsertCompatibilityEventsBatch,
 } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -41,12 +38,13 @@ export const app = new Hono<MiddlewareKeyVariables>()
 const UPDATE_RETRY_ATTEMPTS = 3
 const UPDATE_RETRY_DELAY_MS = 300
 // Upper bound on unresolved events scanned per auto-resolve pass: bounds the
-// in-memory result set and the per-row UPDATE blast radius for busy apps. Far
-// above any realistic count of distinct unresolved (version × platform) events;
-// anything beyond is revisited on the next channel update.
+// in-memory result set and the batch UPDATE size for busy apps. Far above any
+// realistic count of distinct unresolved (version × platform) events; anything
+// beyond is revisited on the next channel update.
 const COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT = 200
 type ChannelRow = Database['public']['Tables']['channels']['Row']
 type ChannelPlatformScope = 'ios' | 'android' | 'electron'
+type PreviousDefaultChannelMap = Partial<Record<CompatibilityPlatform, { id: number, version: number | null } | null>>
 
 async function updateChannelsWithRetry(
   c: Context<MiddlewareKeyVariables>,
@@ -67,101 +65,141 @@ async function updateChannelsWithRetry(
   }
 }
 
-async function getCurrentChannel(
+/**
+ * Load the current channel and every currently-public channel for the app in a
+ * single query, determine on which requested platforms this channel is the
+ * current public winner, capture the prior default per platform BEFORE demotion
+ * (Case A baseline), and demote competing public channels in a single UPDATE.
+ */
+async function reconcilePublicChannelDefaults(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
-  channelId: number,
-): Promise<Pick<ChannelRow, 'id' | 'app_id' | 'public' | 'ios' | 'android' | 'electron' | 'updated_at' | 'created_at'> | null> {
+  record: Pick<ChannelRow, 'id' | 'app_id' | 'public' | 'ios' | 'android' | 'electron'>,
+  activeScopes: readonly ChannelPlatformScope[],
+): Promise<PreviousDefaultChannelMap> {
+  const previousDefaultChannelByPlatform: PreviousDefaultChannelMap = {}
+  const recordId = Number(record.id)
+
+  let rows: listAppPublicAndTargetChannels.Row[]
   try {
-    const row = atMostOne(await channelsRef.extend(where`${channelsRef.$id} = ${channelId}`).run(pg))
-    return row
-      ? { id: Number(row.id), app_id: row.app_id, public: row.public, ios: row.ios, android: row.android, electron: row.electron, updated_at: row.updated_at, created_at: row.created_at }
-      : null
+    rows = await listAppPublicAndTargetChannels.run(pg, {
+      appId: record.app_id,
+      channelId: recordId,
+    })
   }
   catch (error) {
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Failed to reload current channel state',
       error,
-      channelId,
+      app_id: record.app_id,
+      channelId: record.id,
     })
-    return null
+    return previousDefaultChannelByPlatform
   }
-}
 
-async function getCurrentPublicWinner(
-  c: Context<MiddlewareKeyVariables>,
-  pg: PgClient,
-  record: Pick<ChannelRow, 'id' | 'app_id'>,
-  scope: ChannelPlatformScope,
-) {
-  const currentRecord = await getCurrentChannel(c, pg, record.id)
-  if (!currentRecord?.public || !currentRecord[scope])
-    return null
+  const currentRecord = rows.find(row => Number(row.id) === recordId)
+  if (!currentRecord?.public)
+    return previousDefaultChannelByPlatform
 
-  let winner: { id: number } | null
-  try {
-    // scope is one of the fixed platform column names, never request input.
-    winner = await queryJsonOne<{ id: number }>(
-      pg,
-      `SELECT id FROM public.channels
-      WHERE app_id = $1 AND public = true AND ${scope} = true
-      ORDER BY updated_at DESC, created_at DESC, id DESC
-      LIMIT 1`,
-      [currentRecord.app_id],
+  const demoteScopes: Record<ChannelPlatformScope, boolean> = {
+    ios: false,
+    android: false,
+    electron: false,
+  }
+  let hasCompetingPublicChannel = false
+
+  for (const scope of activeScopes) {
+    if (!currentRecord[scope])
+      continue
+
+    // Rows are ordered by updated_at DESC, created_at DESC, id DESC in SQL,
+    // so the first public row for `scope` is the current public winner and the
+    // first other public row for `scope` is the prior default being demoted.
+    const winner = rows.find(row => row.public && row[scope])
+    if (!winner || Number(winner.id) !== recordId)
+      continue
+
+    const previousDefault = rows.find(row => row.public && row[scope] && Number(row.id) !== recordId)
+    previousDefaultChannelByPlatform[scope] = previousDefault
+      ? { id: Number(previousDefault.id), version: previousDefault.version === null ? null : Number(previousDefault.version) }
+      : null
+
+    if (previousDefault) {
+      demoteScopes[scope] = true
+      hasCompetingPublicChannel = true
+    }
+  }
+
+  if (hasCompetingPublicChannel) {
+    await updateChannelsWithRetry(
+      c,
+      async () => await demoteCompetingPublicChannels.run(pg, {
+        appId: currentRecord.app_id,
+        channelId: recordId,
+        demoteIos: demoteScopes.ios,
+        demoteAndroid: demoteScopes.android,
+        demoteElectron: demoteScopes.electron,
+      }),
+      {
+        app_id: currentRecord.app_id,
+        record_id: record.id,
+        scopes: activeScopes.filter(scope => demoteScopes[scope]),
+      },
     )
   }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Failed to resolve current public channel winner',
-      error,
-      app_id: currentRecord.app_id,
-      channelId: currentRecord.id,
-      scope,
-    })
-    return null
-  }
 
-  return winner?.id === currentRecord.id ? currentRecord : null
+  return previousDefaultChannelByPlatform
 }
 
 /**
- * Load a bundle's compatibility metadata (`native_packages` + name) by version
- * id. Returns null when the id is missing or the row cannot be loaded; the
- * decision layer treats a null/empty bundle as an exclusion. We do NOT filter on
+ * Batch-load bundle compatibility metadata (`native_packages` + name) for all
+ * uncached version ids in one query. Missing / hard-deleted ids are cached as
+ * `null` so they are never re-queried in this pass. We do NOT filter on
  * `deleted`: a soft-deleted baseline is still a valid installed-on-device
  * baseline as long as its metadata survives.
  */
-async function loadCompatibilityBundle(
+async function loadCompatibilityBundlesByIds(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
-  versionId: number | null | undefined,
-): Promise<CompatibilityBundle | null> {
-  if (versionId == null)
-    return null
+  versionIds: Iterable<number | null | undefined>,
+  cache: Map<number, CompatibilityBundle | null>,
+): Promise<void> {
+  const missingIds: number[] = []
+  const queued = new Set<number>()
+  for (const rawId of versionIds) {
+    if (rawId == null)
+      continue
+    const id = Number(rawId)
+    if (!Number.isFinite(id) || cache.has(id) || queued.has(id))
+      continue
+    queued.add(id)
+    missingIds.push(id)
+  }
+  if (missingIds.length === 0)
+    return
 
-  let data: { id: number, name: string, native_packages: unknown } | null
+  for (const id of missingIds)
+    cache.set(id, null)
+
   try {
-    const row = await getCompatibilityBundleById.run(pg, { versionId })
-    data = row ? { id: Number(row.id), name: row.name, native_packages: row.native_packages } : null
+    const rows = await getCompatibilityBundlesByIds.run(pg, { versionIds: missingIds })
+    for (const row of rows) {
+      const id = Number(row.id)
+      cache.set(id, {
+        id,
+        name: row.name,
+        nativePackages: sanitizeNativePackages(row.native_packages),
+      })
+    }
   }
   catch (error) {
     cloudlogErr({
       requestId: c.get('requestId'),
-      message: 'Failed to load bundle for compatibility event',
+      message: 'Failed to load bundles for compatibility event',
       error,
-      versionId,
+      versionIds: missingIds,
     })
-    return null
-  }
-  if (!data)
-    return null
-
-  return {
-    id: data.id,
-    name: data.name,
-    nativePackages: sanitizeNativePackages(data.native_packages),
   }
 }
 
@@ -187,85 +225,91 @@ function sanitizeNativePackages(raw: unknown): NativePackage[] | null {
   return usable.length > 0 ? usable : null
 }
 
-/**
- * Find the channel this update is about to demote for a platform — a different
- * channel that is still public for that platform right now — and return its id +
- * version. Must be called BEFORE the demotion update runs. The decision layer
- * only consumes this as the Case A baseline when the record NEWLY became the
- * public default for the platform (a real switch); on a non-switch edit the value
- * is ignored, so the prior `updated_at`-ordered baseline can no longer misfire.
- * The ordering here is only a tiebreaker; in practice a single other channel is
- * public per platform.
- */
-async function getPreviousDefaultChannel(
-  c: Context<MiddlewareKeyVariables>,
-  pg: PgClient,
-  appId: string,
-  scope: ChannelPlatformScope,
-  excludeChannelId: number,
-): Promise<{ id: number, version: number | null } | null> {
-  try {
-    return await queryJsonOne<{ id: number, version: number | null }>(
-      pg,
-      `SELECT id, version FROM public.channels
-      WHERE app_id = $1 AND public = true AND ${scope} = true AND id <> $2
-      ORDER BY updated_at DESC, created_at DESC, id DESC
-      LIMIT 1`,
-      [appId, excludeChannelId],
-    )
-  }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Failed to resolve previous default channel for compatibility event',
-      error,
-      app_id: appId,
-      scope,
-    })
-    return null
-  }
+function mapUnresolvedRows(
+  rows: readonly {
+    id: bigint | number | string
+    platform: string
+    channel_id: bigint | number | string | null
+    previous_version_id: bigint | number | string | null
+    previous_version_name: string
+    current_version_id: bigint | number | string | null
+  }[],
+): UnresolvedCompatibilityEvent[] {
+  return rows.map(row => ({
+    ...row,
+    id: Number(row.id),
+    channel_id: row.channel_id === null ? null : Number(row.channel_id),
+    previous_version_id: row.previous_version_id === null ? null : Number(row.previous_version_id),
+    current_version_id: row.current_version_id === null ? null : Number(row.current_version_id),
+  })) as UnresolvedCompatibilityEvent[]
 }
 
 /**
- * Compute and persist `compatibility_events` for one channel update. Fully
- * guarded: any failure here is logged and swallowed so it can never break the
- * channel winner reconciliation that already ran. `previousDefaultChannelByPlatform`
- * carries the Case A baseline channel captured before demotion.
+ * Compute and persist `compatibility_events` for one channel update, then
+ * auto-resolve any unresolved events that are now OTA-compatible with the
+ * updated default. Fully guarded: any failure here is logged and swallowed so
+ * it can never break the channel winner reconciliation that already ran.
+ * `previousDefaultChannelByPlatform` carries the Case A baseline channel
+ * captured before demotion.
  */
 async function persistCompatibilityEvents(
   c: Context<MiddlewareKeyVariables>,
   record: ChannelRow,
   oldRecord: ChannelRow | undefined,
-  previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, { id: number, version: number | null } | null>>,
+  previousDefaultChannelByPlatform: PreviousDefaultChannelMap,
 ): Promise<void> {
+  const activePlatforms = COMPATIBILITY_PLATFORMS.filter(platform => Boolean(record.public && record[platform]))
+  // Neither event emission nor auto-resolve can act if this channel is not a
+  // current public default on any platform or has no assigned bundle version.
+  if (activePlatforms.length === 0 || record.version == null)
+    return
+
   let pg: PgClient | undefined
   try {
     const db = await getPgClient(c)
     pg = db
-    // The new default's current bundle (candidate shipped OTA).
-    const currentBundle = await loadCompatibilityBundle(c, db, record.version)
+
+    // Load unresolved events for the app once: reused for both revert detection
+    // (filtered to this channel) and auto-resolve.
+    let appUnresolved: UnresolvedCompatibilityEvent[] | null = null
+    try {
+      const rows = await listUnresolvedCompatibilityEventsForApp.run(db, {
+        appId: record.app_id,
+        scanLimit: COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT,
+      })
+      appUnresolved = mapUnresolvedRows(rows)
+    }
+    catch (error) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'Failed to load unresolved compatibility events',
+        error,
+        app_id: record.app_id,
+        channel_id: record.id,
+      })
+    }
 
     // Resolve a previous-default candidate per platform the channel is default on.
     // Switch-aware: a platform only contributes when the record is the CURRENT
     // public default for it, and we distinguish a same-channel version bump
     // (Case B) from a genuine default switch (Case A). A non-switch edit on an
     // already-public winner (name/flag toggle, or no version delta) emits nothing.
-    const previousDefaults: PreviousDefault[] = []
-    for (const platform of COMPATIBILITY_PLATFORMS) {
-      const recordIsDefault = Boolean(record.public && record[platform])
-      if (!recordIsDefault)
-        continue
-
+    const previousDefaultSpecs: {
+      platform: CompatibilityPlatform
+      source: PreviousDefault['source']
+      versionId: number | null
+    }[] = []
+    for (const platform of activePlatforms) {
       const oldWasDefault = Boolean(oldRecord && oldRecord.public && oldRecord[platform])
 
       if (oldWasDefault) {
         // Case B — same-channel version change. Only fires on an actual version
         // delta; an identical version (pure name/flag edit) yields no event.
         if (oldRecord?.version != null && oldRecord.version !== record.version) {
-          previousDefaults.push({
+          previousDefaultSpecs.push({
             platform,
             source: 'default_channel_version_changed',
-            bundle: await loadCompatibilityBundle(c, db, oldRecord.version),
+            versionId: oldRecord.version,
           })
         }
       }
@@ -275,40 +319,65 @@ async function persistCompatibilityEvents(
         // captured before the demotion update ran.
         const demotedChannel = previousDefaultChannelByPlatform[platform]
         if (demotedChannel) {
-          previousDefaults.push({
+          previousDefaultSpecs.push({
             platform,
             source: 'default_channel_changed',
-            bundle: await loadCompatibilityBundle(c, db, demotedChannel.version),
+            versionId: demotedChannel.version,
           })
         }
       }
     }
 
+    // Load the new default bundle, all distinct previous-default bundles, and
+    // every unresolved event baseline bundle in ONE batched query.
+    const bundlesById = new Map<number, CompatibilityBundle | null>()
+    const versionIdsToLoad: (number | null | undefined)[] = [
+      record.version,
+      ...previousDefaultSpecs.map(spec => spec.versionId),
+    ]
+    if (appUnresolved) {
+      for (const event of appUnresolved)
+        versionIdsToLoad.push(event.previous_version_id)
+    }
+    await loadCompatibilityBundlesByIds(c, db, versionIdsToLoad, bundlesById)
+
+    const currentBundle = bundlesById.get(Number(record.version)) ?? null
+    const previousDefaults: PreviousDefault[] = previousDefaultSpecs.map(spec => ({
+      platform: spec.platform,
+      source: spec.source,
+      bundle: spec.versionId == null ? null : (bundlesById.get(Number(spec.versionId)) ?? null),
+    }))
+
     // Unresolved events for this channel, so the decision layer can recognize a
     // revert to a known baseline and skip raising a mirror event for it.
-    let channelUnresolved: UnresolvedCompatibilityEvent[] | null = null
-    try {
-      const rows = await listUnresolvedCompatibilityEventsForChannel.run(db, {
-        appId: record.app_id,
-        channelId: record.id,
-        scanLimit: COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT,
-      })
-      channelUnresolved = rows.map(row => ({
-        ...row,
-        id: Number(row.id),
-        channel_id: row.channel_id === null ? null : Number(row.channel_id),
-        previous_version_id: row.previous_version_id === null ? null : Number(row.previous_version_id),
-        current_version_id: row.current_version_id === null ? null : Number(row.current_version_id),
-      })) as UnresolvedCompatibilityEvent[]
-    }
-    catch (channelUnresolvedError) {
-      cloudlogErr({
-        requestId: c.get('requestId'),
-        message: 'Failed to load unresolved compatibility events for revert detection',
-        error: channelUnresolvedError,
-        app_id: record.app_id,
-        channel_id: record.id,
-      })
+    const recordId = Number(record.id)
+    let channelUnresolved: UnresolvedCompatibilityEvent[] = []
+    if (appUnresolved) {
+      channelUnresolved = appUnresolved.filter(event => event.channel_id === recordId)
+      // Both queries use ORDER BY id DESC LIMIT 200. Only when the app-wide
+      // scan saturated its cap AND included rows from other channels could an
+      // older event for this channel fall outside `appUnresolved`.
+      const appScanMayTruncateChannel = appUnresolved.length >= COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT
+        && channelUnresolved.length < appUnresolved.length
+      if (appScanMayTruncateChannel && record.disable_auto_update_under_native && previousDefaults.length > 0) {
+        try {
+          const rows = await listUnresolvedCompatibilityEventsForChannel.run(db, {
+            appId: record.app_id,
+            channelId: recordId,
+            scanLimit: COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT,
+          })
+          channelUnresolved = mapUnresolvedRows(rows)
+        }
+        catch (channelUnresolvedError) {
+          cloudlogErr({
+            requestId: c.get('requestId'),
+            message: 'Failed to load unresolved compatibility events for revert detection',
+            error: channelUnresolvedError,
+            app_id: record.app_id,
+            channel_id: record.id,
+          })
+        }
+      }
     }
 
     const events = decideCompatibilityEvents({
@@ -316,18 +385,23 @@ async function persistCompatibilityEvents(
       currentBundle,
       previousDefaults,
       changeOccurredAt: record.updated_at ?? new Date().toISOString(),
-      unresolvedEvents: channelUnresolved ?? [],
+      unresolvedEvents: channelUnresolved,
     })
 
-    for (const event of events) {
+    if (events.length > 0) {
       await updateChannelsWithRetry(
         c,
-        async () => await upsertCompatibilityEvent(db, event),
-        { app_id: event.app_id, channel_id: event.channel_id, platform: event.platform, op: 'compatibility_event_upsert' },
+        async () => await upsertCompatibilityEvents(db, events),
+        {
+          app_id: record.app_id,
+          channel_id: record.id,
+          platforms: events.map(event => event.platform),
+          op: 'compatibility_event_upsert',
+        },
       )
     }
 
-    await autoResolveCompatibilityEvents(c, db, record, currentBundle, previousDefaults)
+    await autoResolveCompatibilityEvents(c, db, record, activePlatforms, currentBundle, appUnresolved, bundlesById)
   }
   catch (error) {
     cloudlogErr({
@@ -344,102 +418,68 @@ async function persistCompatibilityEvents(
   }
 }
 
-function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert) {
-  return upsertCompatibilityEventQuery.run(pg, {
-    orgId: event.org_id,
-    appId: event.app_id,
-    source: event.source,
-    platform: event.platform,
-    channelId: event.channel_id,
-    channelName: event.channel_name,
-    currentVersionId: event.current_version_id,
-    currentVersionName: event.current_version_name,
-    previousVersionId: event.previous_version_id,
-    previousVersionName: event.previous_version_name,
-    offenders: event.offenders as unknown as JsonInput,
-    changeOccurredAt: event.change_occurred_at,
+function upsertCompatibilityEvents(pg: PgClient, events: readonly CompatibilityEventInsert[]) {
+  const first = events[0]
+  if (!first || first.channel_id == null || first.current_version_id == null)
+    return Promise.resolve()
+
+  return upsertCompatibilityEventsBatch.run(pg, {
+    orgId: first.org_id,
+    appId: first.app_id,
+    channelId: first.channel_id,
+    channelName: first.channel_name,
+    currentVersionId: first.current_version_id,
+    currentVersionName: first.current_version_name,
+    changeOccurredAt: first.change_occurred_at,
+    sources: events.map(event => event.source),
+    platforms: events.map(event => event.platform),
+    previousVersionIds: events.map(event => event.previous_version_id!),
+    previousVersionNames: events.map(event => event.previous_version_name),
+    offendersList: events.map(event => JSON.stringify(event.offenders)),
   })
 }
 
 /**
  * Auto-resolve unresolved events for this app whose platform's current default is
  * now OTA-compatible with the event's previous (baseline) bundle. Writes a
- * generated note and `resolution_kind = 'auto_compatible'` (`resolved_by = null`).
+ * generated note and `resolution_kind = 'auto_compatible'` (`resolved_by = null`)
+ * in a single batched UPDATE.
  */
 async function autoResolveCompatibilityEvents(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
   record: ChannelRow,
+  activePlatforms: readonly CompatibilityPlatform[],
   currentBundle: CompatibilityBundle | null,
-  previousDefaults: readonly PreviousDefault[],
+  unresolved: readonly UnresolvedCompatibilityEvent[] | null,
+  bundlesById: ReadonlyMap<number, CompatibilityBundle | null>,
 ): Promise<void> {
-  // Compute the current default bundle per platform FIRST. If the record is not a
-  // current public default on any platform, nothing here can auto-resolve, so we
-  // skip the unresolved-events SELECT entirely.
-  const currentDefaultByPlatform: CurrentDefaultForPlatform[] = []
-  for (const platform of COMPATIBILITY_PLATFORMS) {
-    if (record.public && record[platform])
-      currentDefaultByPlatform.push({ platform, bundle: currentBundle })
-  }
-  if (currentDefaultByPlatform.length === 0)
+  if (!unresolved || unresolved.length === 0)
     return
 
-  let unresolved: UnresolvedCompatibilityEvent[]
-  try {
-    const rows = await listUnresolvedCompatibilityEventsForApp.run(pg, {
-      appId: record.app_id,
-      scanLimit: COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT,
-    })
-    unresolved = rows.map(row => ({
-      ...row,
-      id: Number(row.id),
-      channel_id: row.channel_id === null ? null : Number(row.channel_id),
-      previous_version_id: row.previous_version_id === null ? null : Number(row.previous_version_id),
-      current_version_id: row.current_version_id === null ? null : Number(row.current_version_id),
-    })) as UnresolvedCompatibilityEvent[]
-  }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Failed to load unresolved compatibility events for auto-resolve',
-      error,
-      app_id: record.app_id,
-    })
-    return
-  }
-  if (unresolved.length === 0)
+  const currentDefaultByPlatform: CurrentDefaultForPlatform[] = activePlatforms.map(platform => ({
+    platform,
+    bundle: currentBundle,
+  }))
+
+  const resolves = decideAutoResolves(unresolved, currentDefaultByPlatform, bundlesById)
+  if (resolves.length === 0)
     return
 
-  // Resolve baseline bundles referenced by the unresolved events.
-  const bundlesById = new Map<number, CompatibilityBundle>()
-  if (currentBundle)
-    bundlesById.set(currentBundle.id, currentBundle)
-  for (const previous of previousDefaults) {
-    if (previous.bundle)
-      bundlesById.set(previous.bundle.id, previous.bundle)
-  }
-  const events = unresolved
-  for (const event of events) {
-    if (event.previous_version_id != null && !bundlesById.has(event.previous_version_id)) {
-      const loaded = await loadCompatibilityBundle(c, pg, event.previous_version_id)
-      if (loaded)
-        bundlesById.set(loaded.id, loaded)
-    }
-  }
+  // Sort by id ascending for deterministic row-lock ordering across concurrent triggers.
+  const orderedResolves = [...resolves].sort((a, b) => a.id - b.id)
+  const eventIds = orderedResolves.map(resolve => resolve.id)
+  const notes = orderedResolves.map(resolve => resolve.note)
 
-  const resolves = decideAutoResolves(events, currentDefaultByPlatform, bundlesById)
-
-  for (const resolve of resolves) {
-    await updateChannelsWithRetry(
-      c,
-      async () => await autoResolveCompatibilityEvent.run(pg, {
-        resolvedAt: new Date().toISOString(),
-        resolutionNote: resolve.note,
-        eventId: resolve.id,
-      }),
-      { event_id: resolve.id, op: 'compatibility_event_auto_resolve' },
-    )
-  }
+  await updateChannelsWithRetry(
+    c,
+    async () => await autoResolveCompatibilityEventsBatch.run(pg, {
+      resolvedAt: new Date().toISOString(),
+      eventIds,
+      notes,
+    }),
+    { app_id: record.app_id, event_count: orderedResolves.length, op: 'compatibility_event_auto_resolve' },
+  )
 }
 
 app.post('/', middlewareAPISecret, triggerValidator('channels', 'UPDATE'), async (c) => {
@@ -456,31 +496,19 @@ app.post('/', middlewareAPISecret, triggerValidator('channels', 'UPDATE'), async
   }
 
   const oldRecord = c.get('oldRecord') as ChannelRow | undefined
+  const activeScopes = COMPATIBILITY_PLATFORMS.filter(scope => Boolean(record.public && record[scope]))
+
   // Capture the demoted prior default per platform (Case A baseline) BEFORE the
   // demotion update runs. After demotion it would no longer be `public = true`.
-  const previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, { id: number, version: number | null } | null>> = {}
-
-  const pg = await getPgClient(c)
-  try {
-    for (const scope of ['ios', 'android', 'electron'] as const) {
-      if (!record.public || !record[scope])
-        continue
-      const currentWinner = await getCurrentPublicWinner(c, pg, record, scope)
-      if (currentWinner) {
-        previousDefaultChannelByPlatform[scope] = await getPreviousDefaultChannel(c, pg, currentWinner.app_id, scope, record.id)
-        await updateChannelsWithRetry(
-          c,
-          async () => await pg.query(
-            `UPDATE public.channels SET public = false WHERE app_id = $1 AND ${scope} = true AND id <> $2`,
-            [currentWinner.app_id, record.id],
-          ),
-          { app_id: currentWinner.app_id, record_id: record.id, scope },
-        )
-      }
+  let previousDefaultChannelByPlatform: PreviousDefaultChannelMap = {}
+  if (activeScopes.length > 0) {
+    const pg = await getPgClient(c)
+    try {
+      previousDefaultChannelByPlatform = await reconcilePublicChannelDefaults(c, pg, record, activeScopes)
     }
-  }
-  finally {
-    closeClient(c, pg)
+    finally {
+      closeClient(c, pg)
+    }
   }
 
   // Compatibility work can scan hundreds of rows; run after the demotion updates

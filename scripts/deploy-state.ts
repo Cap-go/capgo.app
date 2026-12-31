@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import process from 'node:process'
 import { z } from 'zod'
 import { requiresSchemaTypesSync, resolveDeployScopeFromGit } from './deploy-scope.ts'
-import { beginDeployment, completedDeploymentKeys, completeDeployment, emptyState, evidenceSchema, jobSchema, keysForEnvironment, pluginMatrix, stateSchema } from './deployment-state.ts'
+import { beginDeployment, completedDeploymentKeys, completeDeployment, emptyState, evidenceSchema, jobSchema, keysForEnvironment, pluginMatrix, pruneRetiredDeploymentKeys, stateSchema } from './deployment-state.ts'
 import { resolveDeployTag } from './resolve-deploy-tag.ts'
 
 export type Git = (args: string[], input?: string) => string
@@ -28,7 +28,7 @@ export function readState(environment: Environment, git: Git = runGit): StateSna
     return { oid: null, state: emptyState(environment) }
   const oid = oidSchema.parse(remote.split(/\s/)[0])
   git(['fetch', '--no-tags', 'origin', oid])
-  const state = stateSchema.parse(JSON.parse(git(['show', `${oid}:manifest.json`])))
+  const state = stateSchema.parse(pruneRetiredDeploymentKeys(JSON.parse(git(['show', `${oid}:manifest.json`]))))
   if (state.environment !== environment)
     throw new Error('Deployment state environment mismatch')
   return { oid, state }
