@@ -144,8 +144,11 @@ describe('recording', () => {
     await h.faults(FAR)
     const before = await euRequests()
     await h.faults({ ...FAR, cacheMatch: 'hang', kv: 'hang', r2: 'hang' })
-    await expect(h.post(updateBody(), { signal: AbortSignal.timeout(50) })).rejects.toThrow()
-    await vi.waitFor(async () => expect(await euRequests()).toBe(before + 1))
+    const device = 'cccccccc-2222-4222-8222-222222222222'
+    await expect(h.post(updateBody({ device_id: device }), { signal: AbortSignal.timeout(50) })).rejects.toThrow()
+    // APP_LOG, DEVICE_INFO and DEVICE_USAGE, not only the request.
+    await vi.waitFor(async () => expect((await h.report('eu')).writes.filter(write => JSON.stringify(write).includes(device))).toHaveLength(3))
+    expect(await euRequests()).toBe(before + 1)
     await h.faults({})
     expect((await h.post(updateBody())).status).toBe(200)
     await vi.waitFor(async () => expect(await euRequests()).toBe(before + 2))

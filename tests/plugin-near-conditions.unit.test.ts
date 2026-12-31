@@ -1,6 +1,7 @@
 /** When the near worker must step aside: broken stores, a failing EU worker, and its switch (see plugin-near.unit.test.ts). */
 import type { NearHarness, PostOptions } from './fixtures/plugin-near/harness.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { pluginStateDeviceKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import near from '../cloudflare_workers/plugin/near.ts'
 import { resetNearPauses } from '../cloudflare_workers/plugin/nearAnswer.ts'
 import { APP_ID, appDoc, channelRow, comparable, startNearHarness, updateBody } from './fixtures/plugin-near/harness.ts'
@@ -82,6 +83,39 @@ describe('bad conditions', () => {
     expect((await h.post(updateBody())).text).toContain('"version":"1.4.0"')
   })
 
+  it('drops the stale override of a device in an app with many overrides', async () => {
+    const device = 'dddddddd-1111-4111-8111-111111111111'
+    const beta = channelRow({ id: 2, name: 'beta', public: false }, { id: '12', name: '1.2.0' })
+    const override = async (channelId: number) => h.publish(await pluginStateDeviceKey(APP_ID, device), { channel_id: channelId })
+    // The shared code reads the device in lowercase.
+    const body = updateBody({ device_id: device.toUpperCase() })
+    await h.publishApp(appDoc({ owner: { channel_device_count: 1 }, channels: [beta, channelRow()], app: { overrides: null } }))
+    await override(2)
+    await h.warm(body)
+    expect((await h.post(body)).text).toContain('"version":"1.2.0"')
+    await h.post(body, { today: true })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    await override(1)
+    await h.purge(['eu'])
+    await h.post(body)
+    await vi.waitFor(async () => expect(await outcomes()).toContainEqual(['differs', 'SYD', APP_ID]))
+    await h.later(PAUSE_MS + 1000)
+    await h.warm(body)
+    expect((await h.post(body)).text).toContain('"version":"1.1.0"')
+  })
+
+  it('does not serve an answer that was being built when answers were paused', async () => {
+    await h.warm()
+    await h.purge()
+    await h.faults({ euRequest: 1000, kv: 200, r2: 200 })
+    const pending = h.post(updateBody())
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await h.faults({ euStatus: 503 })
+    await h.post(updateBody())
+    await h.faults({})
+    expect((await pending).source).toBe('eu')
+  })
+
   it('never answers again for an app that keeps differing', async () => {
     await h.warm()
     await h.faults({ euHeaders: { 'X-New-Header': 'only the EU worker sends it' } })
@@ -105,9 +139,12 @@ describe('bad conditions', () => {
   ] as const)('stops answering when the EU worker %s', async (_name, faults) => {
     await h.warm()
     await h.faults(faults)
-    await h.post(updateBody()).catch(() => undefined)
+    const { source } = await h.post(updateBody()).catch(() => ({ source: 'eu' as const }))
     // A silent EU worker is noticed after a while.
     await new Promise(resolve => setTimeout(resolve, 'euRequest' in faults && faults.euRequest === 'hang' ? 700 : 100))
+    // The rollout gate reads these.
+    if (source === 'near' && ('euStatus' in faults || 'euRequest' in faults))
+      expect(await outcomes()).toContainEqual(['eu_failed', 'SYD', APP_ID])
     await h.faults({})
     expect((await h.post(updateBody())).source).toBe('eu')
     // After the pause, one healthy EU answer comes first.

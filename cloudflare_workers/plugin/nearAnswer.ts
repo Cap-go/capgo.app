@@ -82,6 +82,11 @@ function startBuild() {
   return build
 }
 
+/** Paused, or not yet confirmed by the EU worker since. */
+function isPaused(appId: string) {
+  return recovering || pausedApps.has(appId)
+}
+
 function pauseAll() {
   pausedUntil = Date.now() + PAUSE_MS
   recovering = true
@@ -196,6 +201,8 @@ async function readSmallBody(request: Request): Promise<string | null> {
 
 interface LocalAnswer {
   appId: string
+  /** Lowercase, as the shared code reads it. */
+  deviceId: string
   response: Response
   /** SHA-256 of the body: large bodies are not kept while the EU worker answers. */
   digest: Promise<string>
@@ -226,10 +233,10 @@ async function localAnswer(request: Request, env: NearEnv, ctx: ExecutionContext
   const text = await readSmallBody(request)
   const body = text ? JSON.parse(text) as { app_id?: unknown, device_id?: unknown } | null : null
   const appId = body?.app_id
-  const deviceId = body?.device_id
-  if (typeof appId !== 'string' || typeof deviceId !== 'string')
+  if (typeof appId !== 'string' || typeof body?.device_id !== 'string')
     return null
-  if (bps < 10_000 && pluginStateBucket(appId, deviceId.toLowerCase()) >= bps)
+  const deviceId = body.device_id.toLowerCase()
+  if (bps < 10_000 && pluginStateBucket(appId, deviceId) >= bps)
     return null
   const appPausedUntil = pausedApps.get(appId)
   if (appPausedUntil !== undefined) {
@@ -241,14 +248,14 @@ async function localAnswer(request: Request, env: NearEnv, ctx: ExecutionContext
   if (!build)
     return null
   try {
-    return await buildAnswer(appId, new Request(request.url, { method: 'POST', headers: request.headers, body: text, cf: (request as { cf?: unknown }).cf } as RequestInit), env, ctx)
+    return await buildAnswer(appId, deviceId, new Request(request.url, { method: 'POST', headers: request.headers, body: text, cf: (request as { cf?: unknown }).cf } as RequestInit), env, ctx)
   }
   finally {
     builds.delete(build)
   }
 }
 
-async function buildAnswer(appId: string, request: Request, env: NearEnv, ctx: ExecutionContext): Promise<LocalAnswer | null> {
+async function buildAnswer(appId: string, deviceId: string, request: Request, env: NearEnv, ctx: ExecutionContext): Promise<LocalAnswer | null> {
   const response = await localApp.fetch(request, localEnv(env), ctx as never)
   // Only plain answers from the state. One the snippet may learn must be the
   // EU worker's own, with its fill, so that the snippet answers the next ones.
@@ -259,6 +266,7 @@ async function buildAnswer(appId: string, request: Request, env: NearEnv, ctx: E
   headers.set('X-Plugin-State-Shared', '1')
   return {
     appId,
+    deviceId,
     response: new Response(bytes, { status: response.status, headers }),
     digest: crypto.subtle.digest('SHA-256', bytes).then(hex),
     readyAt: Date.now(),
@@ -300,7 +308,7 @@ interface Exchange {
 
 /** Stop answering for an app as soon as the EU worker says something else, and until it agrees again. */
 async function compareAnswers({ request, env, ctx, colo, startedAt }: Exchange, local: LocalAnswer, eu: Response) {
-  const { appId, response } = local
+  const { appId, deviceId, response } = local
   const euMs = Date.now() - startedAt
   if (isIpLimit(eu) || eu.status >= 500) {
     // About the IP or the EU worker, not about the app (learnFromEu).
@@ -327,7 +335,7 @@ async function compareAnswers({ request, env, ctx, colo, startedAt }: Exchange, 
   cloudlogErr({ requestId: request.headers.get('cf-ray'), message: 'plugin near answer differs from the EU worker', app_id: appId, eu_status: eu.status, ...differs })
   // In case a purge never reached this data center: read the publication again.
   const c = new Context(new Request(request.url, { headers: request.headers }), { env: localEnv(env), executionCtx: ctx as never })
-  await forgetCachedPluginStateApp(c, appId)
+  await forgetCachedPluginStateApp(c, appId, deviceId)
 }
 
 /** Rejects when the EU worker stays silent, which `waitUntil` alone would hide. */
@@ -367,11 +375,18 @@ export async function race(request: Request, eu: Promise<Response>, env: NearEnv
 
   const answer = await Promise.race([
     eu.then(() => null),
-    local.then(found => found && !probe.compareOnly ? found : eu.then(() => null)),
+    local.then((found) => {
+      // Another request may have paused answers while this one was built.
+      if (found && isPaused(found.appId))
+        probe.compareOnly = true
+      return found && !probe.compareOnly ? found : eu.then(() => null)
+    }),
   ])
   if (answer) {
     ctx.waitUntil(withinSilence(eu).then(async (response) => {
       learnFromEu(exchange.request, env, ctx, response)
+      if (response.status >= 500)
+        count(env, 'eu_failed', colo, answer.appId)
       await compareAnswers(exchange, answer, response)
     }).catch((error: unknown) => {
       pauseAll()

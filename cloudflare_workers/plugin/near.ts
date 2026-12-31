@@ -67,15 +67,12 @@ function mayAnswer(request: Request, env: NearEnv) {
   return value !== '' && value !== 'off' && request.method === 'POST'
 }
 
-/** The race to run against the EU answer, or null to only pass through. Never throws. */
-async function planRace(request: Request, env: NearEnv, ctx: ExecutionContext) {
-  const code = await loadNearAnswer(env)
+type Mode = NonNullable<ReturnType<NearAnswer['planNearAnswer']>>
+
+/** How to answer here, or null to only pass through. Never throws. */
+function plan(code: NearAnswer | null, request: Request, env: NearEnv): Mode | null {
   try {
-    const mode = code?.planNearAnswer(request, env)
-    if (!code || !mode)
-      return null
-    const own = request.clone() as Request
-    return (eu: Promise<Response>) => code.race(own, eu, env, ctx, mode)
+    return code?.planNearAnswer(request, env) ?? null
   }
   catch (error) {
     report(env, 'plugin near: could not prepare an answer', error)
@@ -83,18 +80,38 @@ async function planRace(request: Request, env: NearEnv, ctx: ExecutionContext) {
   }
 }
 
+/** `own` is a copy of the request; `eu` is the EU answer, already on its way. */
+async function answer(code: NearAnswer, mode: Mode, own: Request, eu: Promise<Response>, env: NearEnv, ctx: ExecutionContext) {
+  try {
+    return await code.race(own, eu, env, ctx, mode)
+  }
+  catch (error) {
+    report(env, 'plugin near: the race failed', error)
+    return eu
+  }
+}
+
+/** First answerable request of an isolate: the EU worker has it before the code loads, and wins if it is done first. */
+async function answerWhileLoading(request: Request, env: NearEnv, ctx: ExecutionContext) {
+  const own = request.clone() as Request
+  const eu = env.PLUGIN_EU.fetch(request)
+  const loading = loadNearAnswer(env)
+  ctx.waitUntil(loading)
+  const code = await Promise.race([loading, eu.then(() => null, () => null)])
+  const mode = plan(code, own, env)
+  return code && mode ? answer(code, mode, own, eu, env, ctx) : eu
+}
+
 export default {
   async fetch(request: Request, env: NearEnv, ctx: ExecutionContext): Promise<Response> {
-    const race = mayAnswer(request, env) ? await planRace(request, env, ctx) : null
-    const eu = env.PLUGIN_EU.fetch(request)
-    if (!race)
-      return eu
-    try {
-      return await race(eu)
-    }
-    catch (error) {
-      report(env, 'plugin near: the race failed', error)
-      return eu
-    }
+    if (!mayAnswer(request, env))
+      return env.PLUGIN_EU.fetch(request)
+    if (nearAnswer === undefined)
+      return answerWhileLoading(request, env, ctx)
+    const mode = plan(nearAnswer, request, env)
+    if (!nearAnswer || !mode)
+      return env.PLUGIN_EU.fetch(request)
+    const own = request.clone() as Request
+    return answer(nearAnswer, mode, own, env.PLUGIN_EU.fetch(request), env, ctx)
   },
 }

@@ -14,6 +14,8 @@ const PLAN = 'export const planNearAnswer = () => ({ shadow: false, bps: 10000 }
 const VARIANTS: Record<string, string | undefined> = {
   real: undefined,
   loading: 'throw new Error("broken module")',
+  // Still loading when the EU answer arrives.
+  slow: `await new Promise(() => {}); ${PLAN}`,
   planning: 'export function planNearAnswer() { throw new Error("broken plan") }',
   racing: `${PLAN} export function race() { throw new Error("broken race") }`,
   // Fails after the EU answer arrived, with its own copy of the body read.
