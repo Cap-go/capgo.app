@@ -51,29 +51,29 @@ export declare namespace applyRlsContextWithoutRole {
 }
 
 export const checkActivePlatformImpersonation = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.platform_impersonation_sessions AS s\n  WHERE s.target_user_id = :userId::uuid\n    AND s.expires_at > now()\n    AND s.session_id = :sessionId::uuid\n) AS is_active\n",
+  sql: "SELECT s.expires_at\nFROM public.platform_impersonation_sessions AS s\nWHERE s.target_user_id = :userId::uuid\n  AND s.session_id = :sessionId::uuid\nLIMIT 1\n",
   params: ["userId","sessionId"],
-  cardinality: "one",
+  cardinality: "maybeOne",
   readOnly: true,
-  text: "SELECT EXISTS (\n  SELECT 1\n  FROM public.platform_impersonation_sessions AS s\n  WHERE s.target_user_id = $1::uuid\n    AND s.expires_at > now()\n    AND s.session_id = $2::uuid\n) AS is_active",
+  text: "SELECT s.expires_at\nFROM public.platform_impersonation_sessions AS s\nWHERE s.target_user_id = $1::uuid\n  AND s.session_id = $2::uuid\nLIMIT 1",
   order: ["userId","sessionId"],
-  marks: [[105,107],[166,168]],
+  marks: [[94,96],[124,126]],
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"sessionId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["is_active","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "is_active": v[0] }),
-  outer: {},
+  columns: [["expires_at","timestamptz"]],
+  readers: { timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "expires_at": v[0] }),
+  outer: {"limit":true},
   source: "backend/functions/_backend/utils/queries/jwt_mfa_assurance/check_active_platform_impersonation.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkActivePlatformImpersonation.Params, checkActivePlatformImpersonation.Row, "one", "postgres", checkActivePlatformImpersonation.QueryError> & QueryColumns<checkActivePlatformImpersonation.Row> & {
+}) as Query<checkActivePlatformImpersonation.Params, checkActivePlatformImpersonation.Row, "maybeOne", "postgres", checkActivePlatformImpersonation.QueryError> & QueryColumns<checkActivePlatformImpersonation.Row> & {
   readonly source: string;
   readonly "~standard": checkActivePlatformImpersonation.StandardQuery;
 };
 export declare namespace checkActivePlatformImpersonation {
   type Params = { userId: string; sessionId: string };
-  type Row = { is_active: boolean };
+  type Row = { expires_at: string };
   type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "is_active"; decode(value: string): boolean }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "expires_at"; decode(value: string): string }] } }
 }
 
 export const checkApikeyHasAppScopedBinding = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -733,11 +733,11 @@ export declare namespace finalizeDeletedVersionManifest {
 }
 
 export const findActiveApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1\n",
+  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1\n",
   params: ["expectedUserId","id"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1",
+  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1",
   order: ["expectedUserId","id"],
   marks: [[25,27],[211,213]],
   inputs: {"expectedUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
@@ -772,11 +772,11 @@ export declare namespace findActiveApikeyById {
 }
 
 export const findActiveApikeyByIdRows = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\n",
+  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\n",
   params: ["expectedUserId","id"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)",
+  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)",
   order: ["expectedUserId","id"],
   marks: [[25,27],[119,121]],
   inputs: {"expectedUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},

@@ -16,7 +16,7 @@ import { gotrueAdmin } from './gotrue_admin.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
-import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
+import { isApiKeyExpired, throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
 import { authPrincipal, queryJson, rlsContextSql, withRlsContext } from './pg_rls.ts'
@@ -2123,7 +2123,7 @@ export async function checkKey(c: Context, authorization: string | undefined): P
     }
 
     // Check if key is expired
-    if (data.expires_at && new Date(data.expires_at) < new Date()) {
+    if (isApiKeyExpired(data.expires_at)) {
       cloudlog({ requestId: c.get('requestId'), message: 'Apikey expired', authorizationPrefix })
       return null
     }
@@ -2139,8 +2139,8 @@ export async function checkKey(c: Context, authorization: string | undefined): P
 }
 
 /**
- * Check API key by ID
- * Expiration is checked directly in SQL query: expires_at IS NULL OR expires_at > now()
+ * Check API key by ID.
+ * Expiration is checked in TS (no now() in SQL) so Hyperdrive caches the query.
  */
 export async function checkKeyById(
   c: Context,
@@ -2150,7 +2150,7 @@ export async function checkKeyById(
   if (!id)
     return null
   try {
-    // Expiration check is done in SQL: expires_at IS NULL OR expires_at > now()
+    // No now() in SQL so Hyperdrive caches this lookup; expiry is checked below.
     const row = await runAdminAuthPgLookup(
       c,
       'checkKeyById',
@@ -2159,7 +2159,9 @@ export async function checkKeyById(
         id,
       }),
     )
-    return row ? ({ ...row, id: Number(row.id) } as Database['public']['Tables']['apikeys']['Row']) : null
+    if (!row || isApiKeyExpired(row.expires_at))
+      return null
+    return { ...row, id: Number(row.id) } as Database['public']['Tables']['apikeys']['Row']
   }
   catch (error) {
     if (error instanceof HTTPException)
