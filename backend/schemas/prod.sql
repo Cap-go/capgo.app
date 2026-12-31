@@ -36803,6 +36803,10 @@ CREATE INDEX "idx_app_versions_retention_cleanup" ON "public"."app_versions" USI
 
 
 
+CREATE INDEX "idx_app_versions_unfinished_upload" ON "public"."app_versions" USING "btree" ("app_id") WHERE (("storage_provider" = 'r2-direct'::"text") AND ("deleted" = false));
+
+
+
 CREATE INDEX "idx_apps_default_upload_channel" ON "public"."apps" USING "btree" ("default_upload_channel");
 
 
