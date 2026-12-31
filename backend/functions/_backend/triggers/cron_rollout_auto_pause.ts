@@ -8,6 +8,7 @@ import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { evaluateAutoPausePolicy } from '../utils/rollout.ts'
 import { readStatsVersion } from '../utils/stats.ts'
+import { readRolloutVersionTotalsSB } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { version } from '../utils/version.ts'
 import {
@@ -127,34 +128,44 @@ function evaluatePolicy(channel: RolloutAutoPauseChannel, totals: RolloutChannel
   })
 }
 
+type AutoPauseWindow = RolloutChannelWindow & { channel: Pick<RolloutAutoPauseChannel, 'id' | 'name'> }
+
 /** Install and fail totals of each channel's rollout version inside its window. */
-async function readChannelTotals(c: Context, windows: RolloutChannelWindow[], now: Date): Promise<RolloutChannelTotals[] | null> {
+async function readChannelTotals(c: Context, windows: AutoPauseWindow[], now: Date): Promise<RolloutChannelTotals[] | null> {
   if (c.env.VERSION_USAGE) {
     return readRolloutVersionTotalsCF(c, windows, now.toISOString(), {
       signal: AbortSignal.timeout(AUTO_PAUSE_QUERY_TIMEOUT_MS),
     })
   }
-  // Postgres fallback (self-hosted, local): one read per channel, as before.
-  // A failed read must not count as zero installs and fails: give up on the chunk.
-  const totals: RolloutChannelTotals[] = []
-  for (const window of windows) {
-    let stats: Awaited<ReturnType<typeof readStatsVersion>>
-    try {
-      stats = await readStatsVersion(c, window.appId, window.start, now.toISOString(), window.channel, { throwOnError: true })
+  const [first] = windows
+  if (!first)
+    return []
+  try {
+    // Each chunk belongs to one app. Keep the existing RPC for a lone channel.
+    if (windows.length > 1) {
+      return await readRolloutVersionTotalsSB(c, {
+        appId: first.appId,
+        channelIds: windows.map(w => w.channel.id),
+        channelNames: windows.map(w => w.channel.name),
+        periodStarts: windows.map(w => w.start),
+        periodEnd: now.toISOString(),
+        versionNames: windows.map(w => w.versionName),
+      })
     }
-    catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Rollout auto-pause Postgres stats read failed', appId: window.appId, error })
-      return null
-    }
-    totals.push(stats
-      .filter(row => row.version_name === window.versionName)
+    const stats = await readStatsVersion(c, first.appId, first.start, now.toISOString(), first.channel, { throwOnError: true })
+    return [stats
+      .filter(row => row.version_name === first.versionName)
       .reduce((acc, row) => {
         acc.installs += Number(row.install ?? 0)
         acc.failures += Number(row.fail ?? 0)
         return acc
-      }, { installs: 0, failures: 0 }))
+      }, { installs: 0, failures: 0 })]
   }
-  return totals
+  catch (error) {
+    // Defer the whole chunk. A failed read is not a zero count.
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Rollout auto-pause Postgres stats read failed', appId: first.appId, error })
+    return null
+  }
 }
 
 /**

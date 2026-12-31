@@ -65,6 +65,7 @@ import {
   readNativeActiveDevicesSummaryRpc,
   readNativeDailyPlatformActiveRpc,
   readNativeVersionUsageRpc,
+  readRolloutVersionTotals,
   readStatsInsightsActions,
   readStatsInsightsDaily,
   readStatsInsightsDevices,
@@ -1532,6 +1533,19 @@ export async function readStatsVersionSB(c: Context, app_id: string, period_star
     if (options.throwOnError)
       throw error
     return []
+  }
+}
+
+export async function readRolloutVersionTotalsSB(c: Context, params: readRolloutVersionTotals.Params) {
+  try {
+    const rows = await withAdminPg(c, pg => readRolloutVersionTotals.run(pg, params))
+    if (rows.length !== params.channelIds.length)
+      throw new Error('Incomplete rollout version totals')
+    return rows.map(row => ({ installs: Number(row.install), failures: Number(row.fail) }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading read_version_usage', app_id: params.appId, error })
+    throw error
   }
 }
 

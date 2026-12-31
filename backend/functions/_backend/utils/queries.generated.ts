@@ -2993,6 +2993,32 @@ export declare namespace readNativeVersionUsageRpc {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "date"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): string }, { readonly name: "version_build"; decode(value: string): string }, { readonly name: "devices"; decode(value: string): bigint }] } }
 }
 
+export const readRolloutVersionTotals = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT totals.install, totals.fail\nFROM ROWS FROM (\n  pg_catalog.unnest(:channelIds::bigint[]),\n  pg_catalog.unnest(:periodStarts::timestamp[]),\n  pg_catalog.unnest(:versionNames::text[]),\n  pg_catalog.unnest(:channelNames::text[])\n) WITH ORDINALITY AS w(channel_id, period_start, version_name, channel_name, ord)\nCROSS JOIN LATERAL (\n  SELECT COALESCE(SUM(u.install), 0)::bigint AS install,\n         COALESCE(SUM(u.fail), 0)::bigint AS fail\n  FROM public.read_version_usage(\n    :appId::varchar, w.period_start, :periodEnd::timestamp,\n    CASE WHEN w.channel_id = 0 THEN w.channel_name END, w.channel_id\n  ) AS u\n  WHERE u.version_name COLLATE \"C\" = w.version_name\n) AS totals\nORDER BY w.ord\n",
+  params: ["channelIds","periodStarts","versionNames","channelNames","appId","periodEnd"],
+  cardinality: "many",
+  text: "SELECT totals.install, totals.fail\nFROM ROWS FROM (\n  pg_catalog.unnest($1::bigint[]),\n  pg_catalog.unnest($2::timestamp[]),\n  pg_catalog.unnest($3::text[]),\n  pg_catalog.unnest($4::text[])\n) WITH ORDINALITY AS w(channel_id, period_start, version_name, channel_name, ord)\nCROSS JOIN LATERAL (\n  SELECT COALESCE(SUM(u.install), 0)::bigint AS install,\n         COALESCE(SUM(u.fail), 0)::bigint AS fail\n  FROM public.read_version_usage(\n    $5::varchar, w.period_start, $6::timestamp,\n    CASE WHEN w.channel_id = 0 THEN w.channel_name END, w.channel_id\n  ) AS u\n  WHERE u.version_name COLLATE \"C\" = w.version_name\n) AS totals\nORDER BY w.ord",
+  order: ["channelIds","periodStarts","versionNames","channelNames","appId","periodEnd"],
+  marks: [[72,74],[107,109],[145,147],[178,180],[438,440],[467,469]],
+  inputs: {"channelIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"periodStarts":{"type":{"kind":"array","element":{"type":{"kind":"datetime","tick":"1/1000000","min":"-4713-11-24T00:00:00","max":"+294276-12-31T23:59:59.999999","infinity":true,"label":"timestamp"},"nullable":true},"label":"_timestamp"},"kind":"timestamp[]","nullable":false},"versionNames":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"channelNames":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"periodEnd":{"type":{"kind":"datetime","tick":"1/1000000","min":"-4713-11-24T00:00:00","max":"+294276-12-31T23:59:59.999999","infinity":true,"label":"timestamp"},"kind":"timestamp","nullable":false}},
+  columns: [["install","int8"],["fail","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "install": v[0], "fail": v[1] }),
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"order":true},
+  source: "backend/functions/_backend/utils/queries/supabase/read_rollout_version_totals.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<readRolloutVersionTotals.Params, readRolloutVersionTotals.Row, "many", "postgres", readRolloutVersionTotals.QueryError> & QueryColumns<readRolloutVersionTotals.Row> & {
+  readonly source: string;
+  readonly "~standard": readRolloutVersionTotals.StandardQuery;
+};
+export declare namespace readRolloutVersionTotals {
+  type Params = { channelIds: (number | bigint | string)[]; periodStarts: string[]; versionNames: string[]; channelNames: string[]; appId: string; periodEnd: string };
+  type Row = { install: bigint; fail: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "install"; decode(value: string): bigint }, { readonly name: "fail"; decode(value: string): bigint }] } }
+}
+
 export const readStatsInsightsActions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT\n    :hasActions::boolean AS has_actions,\n    :actions::public.stats_action[] AS actions,\n    :versionName::nullable(text) AS version_name\n)\nSELECT\n  s.action::text AS action,\n  COUNT(*)::text AS total,\n  COUNT(DISTINCT s.device_id)::text AS device_count,\n  COUNT(DISTINCT s.version_name)::text AS version_count,\n  MIN(s.created_at)::text AS first_seen,\n  MAX(s.created_at)::text AS last_seen,\n  COALESCE((ARRAY_AGG(s.version_name ORDER BY s.created_at DESC))[1], 'unknown') AS latest_version_name,\n  COALESCE((ARRAY_AGG(s.device_id ORDER BY s.created_at DESC))[1], '') AS latest_device_id\nFROM public.stats s\nCROSS JOIN input\nWHERE s.app_id = :appId\n  AND s.created_at >= :startDate::timestamptz\n  AND s.created_at < :endDate::timestamptz\n  AND (NOT input.has_actions OR s.action = ANY(input.actions))\n  AND (input.version_name IS NULL OR s.version_name = input.version_name)\nGROUP BY s.action\nORDER BY COUNT(*) DESC\nLIMIT 20\n",
   params: ["hasActions","actions","versionName","appId","startDate","endDate"],
