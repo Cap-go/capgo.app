@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SESSION_STORAGE_KEY } from '../src/services/consoleAuth'
 import { createConsoleClient, FunctionsFetchError, FunctionsHttpError } from '../src/services/consoleClient'
@@ -176,6 +177,125 @@ describe('console client events', () => {
       this.dispatchEvent(Object.assign(new Event('close'), { code }))
     }
   }
+
+  describe('event reconnects', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      FakeWebSocket.instances = []
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+      vi.stubGlobal('window', Object.assign(new EventTarget(), { location: new URL('https://example.com') }))
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+    const online = () => window.dispatchEvent(new Event('online'))
+
+    it('wakes once during backoff and ignores online while connecting or open', async () => {
+      const status = vi.fn()
+      const channel = createConsoleClient({ persistSession: false }).channel('cli-events:org:a').subscribe(status)
+      await advance()
+      const sockets = FakeWebSocket.instances
+      sockets[0].open()
+      sockets[0].close(1006)
+      await advance(100)
+      expect(getEventListeners(window, 'online')).toHaveLength(1)
+      online()
+      online()
+      await advance()
+      expect(getEventListeners(window, 'online')).toHaveLength(0)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(sockets).toHaveLength(2)
+      online()
+      await advance(2500)
+      sockets[1].open()
+      online()
+      await advance()
+      expect(sockets).toHaveLength(2)
+      expect(status.mock.calls.flat()).toEqual(['SUBSCRIBED', 'CHANNEL_ERROR', 'SUBSCRIBED'])
+      await channel.unsubscribe()
+      await advance()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('keeps the original retry after a false online hint and backs off on server failures', async () => {
+      const channel = createConsoleClient({ persistSession: false }).channel('cli-events:org:a').subscribe(vi.fn())
+      await advance()
+      const sockets = FakeWebSocket.instances
+      sockets[0].close(1006)
+      await advance(500)
+      online()
+      await advance(100)
+      sockets[1].close(1006)
+      await advance()
+      online()
+      await advance(1399)
+      expect(sockets).toHaveLength(2)
+      await advance(1)
+      expect(sockets).toHaveLength(3)
+      for (const delay of [4000, 8000, 16000, 30000, 30000]) {
+        const count = sockets.length
+        sockets[count - 1].close(1011)
+        await advance(delay - 1)
+        expect(sockets).toHaveLength(count)
+        await advance(1)
+        expect(sockets).toHaveLength(count + 1)
+        expect(getEventListeners(window, 'online')).toHaveLength(0)
+      }
+      await channel.unsubscribe()
+      await advance()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('retries by timer without a browser window', async () => {
+      vi.stubGlobal('window', undefined)
+      const channel = createConsoleClient({ persistSession: false }).channel('cli-events:org:a').subscribe(vi.fn())
+      await advance()
+      FakeWebSocket.instances[0].close(1006)
+      await advance(2000)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+      await channel.unsubscribe()
+    })
+
+    it.each([1000, 4001])('preserves the one-second wait after a planned close (%i)', async (code) => {
+      const channel = createConsoleClient({ persistSession: false }).channel('cli-events:org:a').subscribe(vi.fn())
+      await advance()
+      const sockets = FakeWebSocket.instances
+      sockets[0].open()
+      sockets[0].close(code)
+      await advance()
+      online()
+      await advance(999)
+      expect(sockets).toHaveLength(1)
+      await advance(1)
+      expect(sockets).toHaveLength(2)
+      await channel.unsubscribe()
+    })
+
+    it('cancels the old org wait and reports CLOSED before the replacement subscribes', async () => {
+      const api = createConsoleClient({ persistSession: false })
+      const statuses: string[] = []
+      const old = api.channel('cli-events:org:a').subscribe(status => statuses.push(status))
+      await advance()
+      const sockets = FakeWebSocket.instances
+      sockets[0].close(1006)
+      await advance()
+      void api.removeChannel(old)
+      const next = api.channel('cli-events:org:b').subscribe(status => statuses.push(status))
+      await advance()
+      expect(getEventListeners(window, 'online')).toHaveLength(0)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(sockets[1].url).toContain('org_id=b')
+      sockets[1].open()
+      online()
+      await advance(30000)
+      expect(sockets).toHaveLength(2)
+      expect(statuses).toEqual(['CHANNEL_ERROR', 'CLOSED', 'SUBSCRIBED'])
+      await next.unsubscribe()
+    })
+  })
 
   it('subscribes over a WebSocket carrying the session as a subprotocol and delivers events', async () => {
     FakeWebSocket.instances = []

@@ -33,8 +33,11 @@ async function downloadInvoice(invoice: BillingInvoice) {
       getInvoiceDocument(id, invoice.id),
       import('~/services/invoicePdf'),
     ])
-    if (!disposed && id === props.orgId)
-      await downloadInvoicePdf(document, id, () => !disposed && id === props.orgId)
+    if (disposed || id !== props.orgId)
+      return
+    const missingCharacters = await downloadInvoicePdf(document, id, () => !disposed && id === props.orgId)
+    if (missingCharacters)
+      toast.warning(t('billing-invoice-missing-characters'))
   }
   catch {
     if (!disposed && id === props.orgId)

@@ -7,8 +7,11 @@ import {
   relaySnippetEdgeStatsMessage,
   SNIPPET_EDGE_FILES_QUEUE,
   SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS,
+  SNIPPET_EDGE_INVALID_GZIP_CHUNK_ERROR,
   SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY,
   SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY,
+  SNIPPET_EDGE_REPLAY_ENCODING_HEADER,
+  SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING,
   SNIPPET_EDGE_REPLAY_QUEUE,
   SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS,
   SNIPPET_EDGE_STATS_CONSUME_PATH,
@@ -64,29 +67,115 @@ describe('snippet edge stats queue placement', () => {
     }
   })
 
-  it('relays each chunk of a packed message with its per-chunk attempt budget', async () => {
+  it('relays each chunk of a packed message as raw gzip bytes with its per-chunk attempt budget', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ status: 'ok' }))
     const chunks = [[{ e: 'stats', b: '{}' }], [{ e: 'stats', b: '[]' }]]
+    const packedParts = await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk as any)))
     const { batch, messages } = batchOf([{
-      snippetEdgeStatsPacked: await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk as any))),
+      snippetEdgeStatsPacked: packedParts,
       attempts: [2, 0],
     }], { queue: SNIPPET_EDGE_REPLAY_QUEUE, attempts: 1 })
     await pluginWorker.queue(batch, { PLACED_SELF: { fetch }, API_SECRET: 'relay-secret' } as any, ctx)
 
-    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
-      { id: 'm0:0', body: { snippetEdgeStats: chunks[0] } },
-      { id: 'm0:1', body: { snippetEdgeStats: chunks[1] } },
-    ])
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls.map(([, init]) => init.body)).toEqual(packedParts)
     const firstHeaders = new Headers(fetch.mock.calls[0]![1].headers)
+    expect(firstHeaders.get('content-type')).toBe('application/octet-stream')
+    expect(firstHeaders.get(SNIPPET_EDGE_REPLAY_ENCODING_HEADER)).toBe(SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING)
     expect(firstHeaders.get('x-capgo-queue-name')).toBe(SNIPPET_EDGE_REPLAY_QUEUE)
     expect(firstHeaders.get('x-capgo-queue-msg-id')).toBe('m0:0')
     expect(firstHeaders.get('x-capgo-queue-read-count')).toBe('3')
     expect(firstHeaders.get('x-capgo-queue-max-reads')).toBe(String(MAX_REPLAY_ATTEMPTS))
 
     const secondHeaders = new Headers(fetch.mock.calls[1]![1].headers)
+    expect(secondHeaders.get('content-type')).toBe('application/octet-stream')
+    expect(secondHeaders.get(SNIPPET_EDGE_REPLAY_ENCODING_HEADER)).toBe(SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING)
     expect(secondHeaders.get('x-capgo-queue-msg-id')).toBe('m0:1')
     expect(secondHeaders.get('x-capgo-queue-read-count')).toBe('1')
     expect(secondHeaders.get('x-capgo-queue-max-reads')).toBe(String(MAX_REPLAY_ATTEMPTS))
+    expect(messages[0]!.ack).toHaveBeenCalledOnce()
+  })
+
+  it('drops corrupt gzip chunks cleanly without retry when /snippet_edge_stats/consume returns 400 invalid_gzip_chunk', async () => {
+    vi.stubEnv('API_SECRET', 'relay-secret')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const validPart = await packSnippetEdgeChunk([{ e: 'stats', b: '{}' } as any])
+    const corruptMagic = new Uint8Array([1, 2, 3])
+    const truncatedGzip = new Uint8Array([0x1F, 0x8B, 0x08, 0x00, 0x01, 0x02])
+    const badJsonGzip = new Uint8Array(await new Response(
+      new Response('not-json').body!.pipeThrough(new CompressionStream('gzip')),
+    ).arrayBuffer())
+    const nonArrayJsonGzip = new Uint8Array(await new Response(
+      new Response('{"not":"array"}').body!.pipeThrough(new CompressionStream('gzip')),
+    ).arrayBuffer())
+
+    const send = vi.fn(async () => undefined)
+    const consumeStatuses: number[] = []
+    const workerEnv: Record<string, unknown> = {
+      API_SECRET: 'relay-secret',
+      SNIPPET_EDGE_STATS_REPLAY: { send },
+    }
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      const response = await pluginWorker.fetch(new Request(url, init), workerEnv as any, ctx)
+      consumeStatuses.push(response.status)
+      return response
+    })
+    workerEnv.PLACED_SELF = { fetch }
+
+    const { batch, messages } = batchOf([{
+      snippetEdgeStatsPacked: [corruptMagic, truncatedGzip, badJsonGzip, nonArrayJsonGzip, validPart],
+    }], { queue: SNIPPET_EDGE_REPLAY_QUEUE })
+    await pluginWorker.queue(batch, workerEnv as any, ctx)
+
+    expect(fetch).toHaveBeenCalledTimes(5)
+    expect(consumeStatuses).toEqual([400, 400, 400, 400, 200])
+    expect(send).not.toHaveBeenCalled()
+    expect(messages[0]!.ack).toHaveBeenCalledOnce()
+    expect(messages[0]!.retry).not.toHaveBeenCalled()
+  })
+
+  it('still delivers wave 2 chunks when wave 1 contains only corrupt gzip chunks', async () => {
+    vi.stubEnv('API_SECRET', 'relay-secret')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const corruptWave = Array.from({ length: SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY }, () => new Uint8Array([1, 2, 3]))
+    const healthyWave2 = await packSnippetEdgeChunk([{ e: 'stats', b: '{}' } as any])
+    const send = vi.fn(async () => undefined)
+    const workerEnv: Record<string, unknown> = {
+      API_SECRET: 'relay-secret',
+      SNIPPET_EDGE_STATS_REPLAY: { send },
+    }
+    const deliveredIds: string[] = []
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      deliveredIds.push(new Headers(init.headers).get('x-capgo-queue-msg-id') ?? '')
+      return pluginWorker.fetch(new Request(url, init), workerEnv as any, ctx)
+    })
+    workerEnv.PLACED_SELF = { fetch }
+
+    const { batch, messages } = batchOf([{
+      snippetEdgeStatsPacked: [...corruptWave, healthyWave2],
+    }], { queue: SNIPPET_EDGE_REPLAY_QUEUE })
+    await pluginWorker.queue(batch, workerEnv as any, ctx)
+
+    expect(deliveredIds).toContain(`m0:${SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY}`)
+    expect(send).not.toHaveBeenCalled()
+    expect(messages[0]!.ack).toHaveBeenCalledOnce()
+  })
+
+  it('retries instead of dropping when 400 is not invalid_gzip_chunk (rolling deploy compatibility)', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const validPart = await packSnippetEdgeChunk([{ e: 'stats', b: '{}' } as any])
+    const fetch = vi.fn(async () => Response.json({ error: 'invalid_body', message: 'Expected a relayed queue message' }, { status: 400 }))
+    const send = vi.fn(async () => undefined)
+    const { batch, messages } = batchOf([{
+      snippetEdgeStatsPacked: [validPart],
+    }], { queue: SNIPPET_EDGE_REPLAY_QUEUE })
+    await pluginWorker.queue(batch, {
+      PLACED_SELF: { fetch },
+      SNIPPET_EDGE_STATS_REPLAY: { send },
+      API_SECRET: 'relay-secret',
+    } as any, ctx)
+
+    expect(send).toHaveBeenCalledOnce()
     expect(messages[0]!.ack).toHaveBeenCalledOnce()
   })
 
@@ -177,7 +266,7 @@ describe('snippet edge stats queue placement', () => {
     let started = 0
     const pendingResolvers: Array<() => void> = []
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
-      const { id } = JSON.parse(String(init.body)) as { id: string }
+      const id = new Headers(init.headers).get('x-capgo-queue-msg-id') ?? ''
       started++
       inFlight++
       maxInFlight = Math.max(maxInFlight, inFlight)
@@ -288,7 +377,7 @@ describe('snippet edge stats queue placement', () => {
     let started = 0
     const pendingResolvers: Array<() => void> = []
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
-      const { id } = JSON.parse(String(init.body)) as { id: string }
+      const id = new Headers(init.headers).get('x-capgo-queue-msg-id') ?? ''
       started++
       inFlight++
       maxInFlight = Math.max(maxInFlight, inFlight)
@@ -375,13 +464,80 @@ describe('snippet edge stats consume route', () => {
     expect(env.SNIPPET_EDGE_STATS_LOGS.get).not.toHaveBeenCalled()
   })
 
-  it('runs the message in process', async () => {
+  it('runs the message in process (legacy JSON body)', async () => {
     vi.stubEnv('API_SECRET', 'relay-secret')
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
     const env = statsBindings()
     const response = await consume({ id: 'm0', body: notification('20261127/a.log') }, env, 'relay-secret')
     expect(response.status).toBe(200)
     expect(env.SNIPPET_EDGE_STATS_LOGS.get).toHaveBeenCalledWith('20261127/a.log')
+  })
+
+  it('unpacks and replays a raw gzip-chunk body while keeping legacy JSON replay bodies working', async () => {
+    vi.stubEnv('API_SECRET', 'relay-secret')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const env = statsBindings()
+    const records = [{ e: 'stats' as const, b: '{}' }]
+    const gzipChunk = await packSnippetEdgeChunk(records)
+
+    const gzipRes = await pluginWorker.fetch(new Request(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`, {
+      method: 'POST',
+      headers: {
+        'apisecret': 'relay-secret',
+        'content-type': 'application/octet-stream',
+        [SNIPPET_EDGE_REPLAY_ENCODING_HEADER]: SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING,
+        'x-capgo-queue-msg-id': 'm0:0',
+      },
+      body: gzipChunk as unknown as BodyInit,
+    }), env as any, ctx)
+    expect(gzipRes.status).toBe(200)
+
+    const legacyRes = await consume({ id: 'm0:1', body: { snippetEdgeStats: records } }, env, 'relay-secret')
+    expect(legacyRes.status).toBe(200)
+  })
+
+  it('returns 400 invalid_gzip_chunk on corrupt gzip or non-array JSON and rejects missing id or unknown encoding', async () => {
+    vi.stubEnv('API_SECRET', 'relay-secret')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const env = statsBindings()
+
+    const corruptRes = await pluginWorker.fetch(new Request(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`, {
+      method: 'POST',
+      headers: {
+        'apisecret': 'relay-secret',
+        'content-type': 'application/octet-stream',
+        [SNIPPET_EDGE_REPLAY_ENCODING_HEADER]: SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING,
+        'x-capgo-queue-msg-id': 'm0:0',
+      },
+      body: new Uint8Array([0x1F, 0x8B, 0x08, 0x00, 0x01, 0x02]) as unknown as BodyInit,
+    }), env as any, ctx)
+    expect(corruptRes.status).toBe(400)
+    expect(await corruptRes.json()).toMatchObject({ error: SNIPPET_EDGE_INVALID_GZIP_CHUNK_ERROR })
+
+    const missingIdRes = await pluginWorker.fetch(new Request(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`, {
+      method: 'POST',
+      headers: {
+        'apisecret': 'relay-secret',
+        'content-type': 'application/octet-stream',
+        [SNIPPET_EDGE_REPLAY_ENCODING_HEADER]: SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING,
+      },
+      body: await packSnippetEdgeChunk([{ e: 'stats', b: '{}' }]) as unknown as BodyInit,
+    }), env as any, ctx)
+    expect(missingIdRes.status).toBe(400)
+    expect(await missingIdRes.json()).toMatchObject({ error: 'invalid_body' })
+
+    const unknownEncodingRes = await pluginWorker.fetch(new Request(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`, {
+      method: 'POST',
+      headers: {
+        'apisecret': 'relay-secret',
+        'content-type': 'application/octet-stream',
+        [SNIPPET_EDGE_REPLAY_ENCODING_HEADER]: 'brotli-chunk',
+        'x-capgo-queue-msg-id': 'm0:0',
+      },
+      body: new Uint8Array([1, 2, 3]) as unknown as BodyInit,
+    }), env as any, ctx)
+    expect(unknownEncodingRes.status).toBe(400)
+    expect(await unknownEncodingRes.json()).toMatchObject({ error: 'invalid_encoding' })
   })
 
   it('answers 5xx when the message must be retried', async () => {

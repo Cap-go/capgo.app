@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   onDialogDismiss: vi.fn(),
   lastButtonRole: '' as string,
   fallbackAppsQuery: vi.fn(),
+  awaitInitialLoad: vi.fn<() => Promise<boolean>>(),
 }))
 
 const route = reactive<{ path: string, name: string, params: Record<string, string> }>({ path: '/more', name: '/more', params: {} })
@@ -19,10 +20,11 @@ const main = reactive<{ user: { id: string, created_at: string } | undefined, au
 const org = { gid: 'org-1', role: 'super_admin', is_invite: false }
 const apps: { app_id: string, need_onboarding: boolean, onboarding?: unknown }[] = []
 const orgState = reactive({
+  organizations: [org],
+  currentList: true,
   appsCatalogLoading: false,
   appsCatalogError: null as string | null,
   appsCatalogVersion: 1,
-  initialLoadPromise: Promise.resolve(true) as Promise<boolean>,
 })
 
 vi.mock('vue-router', () => ({
@@ -59,7 +61,10 @@ vi.mock('~/stores/dialogv2', () => ({
 vi.mock('~/stores/organization', () => ({
   isPendingOrganizationInvite: (o: { is_invite?: boolean }) => !!o.is_invite,
   useOrganizationStore: () => ({
-    organizations: [org],
+    get organizations() {
+      return orgState.organizations
+    },
+    hasMultipleCurrentMemberships: () => orgState.currentList && orgState.organizations.filter(o => !o.is_invite).length > 1,
     currentOrganization: org,
     get appsCatalogLoading() {
       return orgState.appsCatalogLoading
@@ -70,7 +75,7 @@ vi.mock('~/stores/organization', () => ({
     get appsCatalogVersion() {
       return orgState.appsCatalogVersion
     },
-    awaitInitialLoad: () => orgState.initialLoadPromise,
+    awaitInitialLoad: mocks.awaitInitialLoad,
     getFreshOrgApps: () => (orgState.appsCatalogLoading ? undefined : apps),
     getAppByAppId: (id: string) => apps.find(app => app.app_id === id),
     getAppsByOrgId: () => apps,
@@ -78,7 +83,7 @@ vi.mock('~/stores/organization', () => ({
 }))
 
 interface AppNavigation {
-  openTab: (tab: { label: string, key: string }) => Promise<unknown>
+  openTab: (tab: { label: string, key: string }, options?: { replace: boolean }) => Promise<unknown>
   cancelPendingNavigation: () => void
 }
 // The composable imports SVG components, which the backend typecheck (it covers tests/) cannot resolve.
@@ -115,7 +120,9 @@ describe('openTab during app setup', () => {
     orgState.appsCatalogLoading = false
     orgState.appsCatalogError = null
     orgState.appsCatalogVersion = 1
-    orgState.initialLoadPromise = Promise.resolve(true)
+    orgState.organizations = [org]
+    orgState.currentList = true
+    mocks.awaitInitialLoad.mockResolvedValue(true)
     mocks.fallbackAppsQuery.mockResolvedValue({ data: [], error: null })
     mocks.onDialogDismiss.mockResolvedValue(false)
     mocks.lastButtonRole = 'secondary'
@@ -165,6 +172,53 @@ describe('openTab during app setup', () => {
 
     expect(mocks.openDialog).not.toHaveBeenCalled()
     expect(mocks.push).toHaveBeenLastCalledWith('/dashboard')
+  })
+
+  it.each([false, true])('skips a stalled catalog for two current memberships (replace: %s)', async (replace) => {
+    orgState.organizations.push({ ...org, gid: 'org-2' })
+    orgState.appsCatalogLoading = true
+    const nav = setup()
+    const pending = nav.openTab({ label: 'dashboard', key: '/dashboard' }, { replace })
+    expect(mocks.awaitInitialLoad).not.toHaveBeenCalled()
+    await pending
+    expect(replace ? mocks.replace : mocks.push).toHaveBeenCalledWith('/dashboard')
+    expect(mocks.openDialog).not.toHaveBeenCalled()
+    expect(mocks.fallbackAppsQuery).not.toHaveBeenCalled()
+    expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
+  })
+
+  it('still asks before leaving an active setup in a second organization', async () => {
+    route.name = '/app/[app].getting-started'
+    route.params = { app: 'com.example.app' }
+    orgState.organizations.push({ ...org, gid: 'org-2' })
+    orgState.appsCatalogLoading = true
+    await setup().openTab({ label: 'dashboard', key: '/dashboard' })
+    expect(mocks.openDialog).toHaveBeenCalledOnce()
+    expect(mocks.push).toHaveBeenCalledWith('/app/com.example.app/getting-started')
+  })
+
+  it.each(['unknown', 'invite', 'refresh'])('checks memberships again after the catalog settles (%s)', async (state) => {
+    orgState.organizations = state === 'unknown' ? [] : [org, { ...org, gid: 'org-2', is_invite: state === 'invite' }]
+    orgState.currentList = state !== 'refresh'
+    orgState.appsCatalogLoading = true
+    const pending = setup().openTab({ label: 'dashboard', key: '/dashboard' })
+    expect(mocks.awaitInitialLoad).toHaveBeenCalledOnce()
+    orgState.organizations = [org]
+    orgState.appsCatalogLoading = false
+    await pending
+    expect(mocks.openDialog).toHaveBeenCalledOnce()
+    expect(mocks.push).toHaveBeenCalledWith('/app/com.example.app/getting-started')
+  })
+
+  it('lets a newer tab selection supersede a multi-org Dashboard click', async () => {
+    orgState.organizations.push({ ...org, gid: 'org-2' })
+    orgState.appsCatalogLoading = true
+    const nav = setup()
+    const pending = nav.openTab({ label: 'dashboard', key: '/dashboard' })
+    await nav.openTab({ label: 'api-keys', key: '/apikeys' })
+    await pending
+    expect(mocks.push).toHaveBeenCalledOnce()
+    expect(mocks.push).toHaveBeenCalledWith('/apikeys')
   })
 
   it('waits for an in-flight app catalog before deciding Dashboard confirmation, while API keys does not wait', async () => {
@@ -272,7 +326,7 @@ describe('openTab during app setup', () => {
   it('does not hang when a cold catalog failure leaves awaitInitialLoad unsettled, and falls back to querying apps', async () => {
     apps.splice(0, apps.length)
     orgState.appsCatalogLoading = true
-    orgState.initialLoadPromise = new Promise<boolean>(() => {})
+    mocks.awaitInitialLoad.mockReturnValue(new Promise<boolean>(() => {}))
     mocks.fallbackAppsQuery.mockResolvedValue({
       data: [{ app_id: 'com.example.app', need_onboarding: true, onboarding: null }],
       error: null,

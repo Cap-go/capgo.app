@@ -153,6 +153,10 @@ export function getAllowedCorsOrigin(origin: string, c: Context) {
   if (!origin)
     return null
 
+  // Exact defaults are already canonical and allowed regardless of deployment settings.
+  if (DEFAULT_CORS_ALLOWED_ORIGINS.has(origin))
+    return origin
+
   const nativeOrigin = normalizeNativeOrigin(origin)
   if (nativeOrigin)
     return nativeOrigin

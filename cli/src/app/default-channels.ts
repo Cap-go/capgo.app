@@ -1,5 +1,8 @@
 import { fetchCliChannels } from '../api/cli-data'
+import { runWorkerPool } from '../shared/worker-pool'
 import { formatError, invokeCapgoCliApi } from '../utils'
+
+const DEFAULT_CHANNEL_CONCURRENCY = 10
 
 interface ChannelHttpOptions {
   apikey: string
@@ -58,16 +61,16 @@ export async function setDefaultDownloadChannel(
   if (!target.public)
     await setChannelPublic(options, appId, channelName, true)
 
-  for (const channel of channels) {
-    if (channel.name !== channelName && channel.public)
-      await setChannelPublic(options, appId, channel.name, false)
-  }
+  const channelsToDisable = channels.filter(channel => channel.name !== channelName && channel.public)
+  await runWorkerPool(channelsToDisable.length, DEFAULT_CHANNEL_CONCURRENCY, async (index) => {
+    await setChannelPublic(options, appId, channelsToDisable[index].name, false)
+  })
 }
 
 export async function disableDownloadChannels(options: ChannelHttpOptions, appId: string) {
   const channels = await loadChannels(options, appId)
-  for (const channel of channels) {
-    if (channel.public)
-      await setChannelPublic(options, appId, channel.name, false)
-  }
+  const channelsToDisable = channels.filter(channel => channel.public)
+  await runWorkerPool(channelsToDisable.length, DEFAULT_CHANNEL_CONCURRENCY, async (index) => {
+    await setChannelPublic(options, appId, channelsToDisable[index].name, false)
+  })
 }

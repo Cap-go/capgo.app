@@ -6,7 +6,7 @@ import { getManifestDownloadSize } from '../backend/functions/_backend/plugin_ru
 import { getAppVersionsByAppIdPg } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
 import { abandonPluginStateRequest, createPluginStateDatabase, PluginStateMiss, PluginStateSession, resetPluginStateMemory, shouldUsePluginState, startPluginStateRequest, syncPrewarmedAppToRegionDo } from '../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { evalAppVersion, evalChannelById, evalChannelDevice, evalCompatibleChannels, evalDefaultChannel, evalManifestSizeLookup, evalManifestVersionSizes, evalPlanValid } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateEval.ts'
-import { pluginStateAppKey, pluginStateDeviceKey, pluginStateDeviceKeyPrefix, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey, pluginStateVersionKeyPrefix } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { isPluginStateGeneration, pluginStateAppKey, pluginStateDeviceKey, pluginStateDeviceKeyPrefix, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey, pluginStateVersionKeyPrefix } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { PLUGIN_STATE_REGION_DO_TTL_MS } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 import { putCachedPointer } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { parsePluginStateShareBps, pluginStateBucket } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
@@ -823,5 +823,97 @@ describe('regional DO integration in pluginState', () => {
       vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
       vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     }
+  })
+})
+
+describe('plugin state format key and hash parity', () => {
+  async function referenceSha256Hex(value: string): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  }
+
+  it('matches reference generation validation across int64 boundaries and invalid inputs', () => {
+    const refIsGen = (value: unknown): boolean =>
+      typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
+    const samples: unknown[] = [
+      '',
+      '0',
+      '01',
+      '1',
+      '42',
+      '999999999999999999',
+      '9223372036854775806',
+      '9223372036854775807',
+      '9223372036854775808',
+      '9999999999999999999',
+      '10000000000000000000',
+      '-1',
+      '+1',
+      '1a',
+      ' 1',
+      1,
+      null,
+      undefined,
+    ]
+    for (const sample of samples)
+      expect(isPluginStateGeneration(sample), String(sample)).toBe(refIsGen(sample))
+  })
+
+  it('matches reference encodeURIComponent and WebCrypto SHA-256 outputs across ASCII, UTF-8, and length boundaries', async () => {
+    const encoder = new TextEncoder()
+    async function refBoundKey(prefix: string, rest: string): Promise<string> {
+      const key = `${prefix}${rest}`
+      if (encoder.encode(key).length <= 512)
+        return key
+      return `${prefix}#${await referenceSha256Hex(rest)}`
+    }
+
+    // All 128 ASCII characters round-trip identically to encodeURIComponent.
+    const allAscii = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i)).join('')
+    expect(await pluginStateAppKey(allAscii)).toBe(await refBoundKey('ps1:a:', encodeURIComponent(allAscii)))
+
+    // Test around the 170-char fast-path guard, 160-char app prefix cap, and 512-byte KV cap.
+    const appSamples = [
+      'com.example.simple',
+      'com.example.with space/and:colon?query=1&x=2',
+      'com.example.café.😀',
+      'a'.repeat(160),
+      'a'.repeat(161),
+      'a'.repeat(506), // ps1:a: (6) + 506 = 512 exact
+      'a'.repeat(507), // ps1:a: (6) + 507 = 513 overflow
+      'é'.repeat(85), // encoded 510 bytes -> total 516 overflow
+      '界'.repeat(200),
+    ]
+    for (const appId of appSamples) {
+      const expectedApp = await refBoundKey('ps1:a:', encodeURIComponent(appId))
+      expect(await pluginStateAppKey(appId)).toBe(expectedApp)
+
+      const encodedApp = encodeURIComponent(appId)
+      const expectedPart = encodedApp.length <= 160 ? encodedApp : `#${await referenceSha256Hex(appId)}`
+      expect(await pluginStateVersionKeyPrefix(appId)).toBe(`ps1:v:${expectedPart}:`)
+      expect(await pluginStateDeviceKeyPrefix(appId)).toBe(`ps1:d:${expectedPart}:`)
+
+      for (const name of ['1.0.0', '1.0.0+build/café😀', 'v'.repeat(400), '界'.repeat(100)]) {
+        expect(await pluginStateVersionKey(appId, name)).toBe(await refBoundKey(`ps1:v:${expectedPart}:`, encodeURIComponent(name)))
+        expect(await pluginStateDeviceKey(appId, name)).toBe(await refBoundKey(`ps1:d:${expectedPart}:`, encodeURIComponent(name)))
+      }
+    }
+
+    // Immutable key parity including cold, repeated cache hits, and >1024-entry LRU rollover.
+    for (const logicalKey of ['ps1:a:com.example.app', 'ps1:m:12345', 'ps1:a:café😀', 'x'.repeat(1200)]) {
+      const expected = `ps1:i:00000000000000000042:${await referenceSha256Hex(logicalKey)}`
+      expect(await pluginStateImmutableKey(logicalKey, '42')).toBe(expected)
+      expect(await pluginStateImmutableKey(logicalKey, '42')).toBe(expected)
+    }
+    for (let i = 0; i < 1100; i++) {
+      const logicalKey = `ps1:a:com.example.lru.${i}`
+      const actual = await pluginStateImmutableKey(logicalKey, '1')
+      if (i === 0 || i === 1099)
+        expect(actual).toBe(`ps1:i:00000000000000000001:${await referenceSha256Hex(logicalKey)}`)
+    }
+    // Evicted key recomputes identically.
+    expect(await pluginStateImmutableKey('ps1:a:com.example.lru.0', '1')).toBe(
+      `ps1:i:00000000000000000001:${await referenceSha256Hex('ps1:a:com.example.lru.0')}`,
+    )
   })
 })

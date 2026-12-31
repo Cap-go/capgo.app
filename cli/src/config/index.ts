@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
@@ -262,6 +262,43 @@ ${assignment}
   await writeConfigCap(extConfig, filePath)
 }
 
+// Only the literal subset of Capacitor's formatConfigTS output. Quoting the
+// bare keys gives JSON a candidate, never the authority to interpret TS.
+// The writer must reproduce every byte, including the wrapper and key order.
+const generatedPrefix = "import type { CapacitorConfig } from '@capacitor/cli';\n\nconst config: CapacitorConfig = "
+const generatedSuffix = ';\n\nexport default config;\n'
+
+function readGeneratedConfig(filePath: string): CapacitorConfig | undefined {
+  try {
+    // Leave symlinks and previously loaded modules to requireTS, which owns
+    // cache invalidation when a dynamic config is rewritten.
+    if (createRequire(filePath).cache[filePath] || realpathSync(filePath) !== filePath || statSync(filePath).size > 16384)
+      return
+    const source = readFileSync(filePath, 'utf8')
+    if (!source.startsWith(generatedPrefix) || !source.endsWith(generatedSuffix))
+      return
+
+    const body = source.slice(generatedPrefix.length, -generatedSuffix.length)
+    // No escapes, alternate quotes, quoted keys or prototype-related keys.
+    if (/["\\`]|':|^ +(?:__proto__|constructor|prototype):/m.test(body))
+      return
+    const json = body.replaceAll("'", '"').replace(/^( +)([A-Za-z]\w*): /gm, '$1"$2": ')
+    const config = JSON.parse(json) as CapacitorConfig
+    if (typeof config.appId !== 'string' || typeof config.appName !== 'string' || typeof config.webDir !== 'string')
+      return
+    // Platform-specific fields can trigger extra processing in loadConfigCap.
+    if (Object.keys(config).some(key => !['appId', 'appName', 'webDir', 'plugins'].includes(key)))
+      return
+    if (config.plugins !== undefined && (!config.plugins || typeof config.plugins !== 'object' || Array.isArray(config.plugins)))
+      return
+    if (formatJSObject(config) === body)
+      return config
+  }
+  catch {
+    // Let the usual loader handle read/parse errors and report diagnostics.
+  }
+}
+
 export async function loadConfig(): Promise<ExtConfigPairs | undefined> {
   const configPath = findDefaultCapacitorConfigFile(cwd())
   if (configPath) {
@@ -274,7 +311,11 @@ export async function loadConfig(): Promise<ExtConfigPairs | undefined> {
         path: getConfigWriteTarget() ?? configPath,
       }
     }
-    if (extension === '.ts' && projectTypeScriptLacksClassicApi(cwd())) {
+    const generated = readGeneratedConfig(configPath)
+    if (generated)
+      return { config: generated, path: getConfigWriteTarget() ?? configPath }
+
+    if (projectTypeScriptLacksClassicApi(cwd())) {
       return {
         config: await loadConfigTarget(configPath),
         path: getConfigWriteTarget() ?? configPath,

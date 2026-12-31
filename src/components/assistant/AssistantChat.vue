@@ -3,8 +3,8 @@ import type { AssistantAction, AssistantCard, AssistantTurn } from '~/services/a
 import type { ChatGptCredentials } from '~/services/chatgptAuth'
 import type { ChatGptCallback } from '~/utils/chatgptCallback'
 import { Capacitor } from '@capacitor/core'
-import { onKeyStroke, useEventListener, useLocalStorage } from '@vueuse/core'
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { onKeyStroke, useEventListener, useLocalStorage, useResizeObserver } from '@vueuse/core'
+import { computed, nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import chatGptLogoWhite from '~/assets/assistant/chatgpt-logo-white.svg'
@@ -110,9 +110,62 @@ const pageContext = computed(() => {
   }
 })
 
-async function scrollToBottom() {
+const preview = ref('')
+let turnId = 0
+let previewTurn = 0
+
+function clearPreview() {
+  previewTurn = 0
+  preview.value = ''
+}
+
+function invalidateTurn() {
+  turnId++
+  clearPreview()
+}
+
+watch([userId, apikey, needsConnect], invalidateTurn, { flush: 'sync' })
+// Navigation retires only the preview. A confirmed action may already have run.
+watch([() => pageContext.value.path, () => pageContext.value.appId, () => pageContext.value.orgId], clearPreview, { flush: 'sync' })
+onUnmounted(invalidateTurn)
+
+let observedSize: { width: number, height: number } | undefined
+let followOnResize = true
+let lastScrollTop = 0
+const bottomTolerance = 2
+
+function atBottom() {
+  const panel = scroller.value
+  if (!panel || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= bottomTolerance)
+    return true
+  // A resize can move the bottom before either notification. Don't follow if
+  // the reader also moved up, even if the reply finishes in this frame.
+  return followOnResize && panel.scrollTop >= lastScrollTop - bottomTolerance && !!observedSize
+    && (panel.clientWidth !== observedSize.width || panel.clientHeight !== observedSize.height)
+}
+
+useEventListener(scroller, 'scroll', () => {
+  followOnResize = atBottom()
+  lastScrollTop = scroller.value?.scrollTop ?? 0
+})
+useResizeObserver(scroller, ([entry]) => {
+  const panel = scroller.value
+  if (!panel || entry?.target !== panel)
+    return
+  // Keep the old column width until we've measured any pending scroll.
+  // Widening it earlier lets text reflow move the browser's scroll anchor.
+  followOnResize = atBottom()
+  observedSize = { width: panel.clientWidth, height: panel.clientHeight }
+  panel.style.gridTemplateColumns = `minmax(0, ${entry.contentRect.width}px)`
+  if (loading.value && followOnResize)
+    void scrollToBottom('instant')
+})
+
+async function scrollToBottom(behavior: ScrollBehavior = 'smooth') {
   await nextTick()
-  scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior: 'smooth' })
+  followOnResize = true
+  scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior })
+  lastScrollTop = scroller.value?.scrollTop ?? 0
 }
 
 function toggle() {
@@ -287,52 +340,78 @@ function cancelPaste() {
   signInWindow = null
 }
 
+function showTurnError(error: unknown) {
+  if (error instanceof ChatGptAuthError || (error instanceof AssistantUpstreamError && error.code === 'chatgpt_reconnect_required')) {
+    // Expired, revoked in ChatGPT settings, or plan usage removed: show "Continue with ChatGPT" again.
+    signOutChatGpt(userId.value)
+    reloadLocalState()
+    connectError.value = t('assistant-chatgpt-reconnect')
+    return
+  }
+  if (error instanceof AssistantUpstreamError && error.code === 'assistant_key_invalid') {
+    // The Capgo key was revoked or expired: Connect mints a new one.
+    saveAssistantKey(userId.value, '')
+    reloadLocalState()
+    return
+  }
+  if (error instanceof AssistantUpstreamError && error.code === 'chatgpt_usage_limit') {
+    entries.value.push({ id: nextId++, role: 'assistant', content: '', cards: [], actions: [], usageLimit: true })
+    return
+  }
+  if (error instanceof AssistantUpstreamError && error.code === 'assistant_session_required') {
+    entries.value.push({ id: nextId++, role: 'assistant', content: t('assistant-session-required'), cards: [], actions: [], error: true })
+    return
+  }
+  console.error('Assistant request failed', error)
+  const content = error instanceof AssistantUpstreamError && error.code === 'chatgpt_not_eligible' ? t('assistant-chatgpt-not-eligible') : t('assistant-error')
+  entries.value.push({ id: nextId++, role: 'assistant', content, cards: [], actions: [], error: true })
+}
+
 async function run(confirm?: { tool: string, arguments: Record<string, unknown> }) {
+  const id = ++turnId
+  const context = pageContext.value
+  previewTurn = id
+  function onPreview(text: string) {
+    if (id !== previewTurn)
+      return
+    // Measure before the bubble grows or disappears. Keep the reader's place if they scrolled up.
+    const followReply = atBottom()
+    preview.value = text
+    if (text && followReply)
+      void scrollToBottom('instant')
+  }
   const finishTurn = assistantAnalytics.start('Turn', confirm ? 'confirmation' : 'message')
   loading.value = true
-  await scrollToBottom()
+  await scrollToBottom('instant')
   try {
     const accessToken = await getChatGptAccessToken(userId.value)
+    if (id !== turnId)
+      return finishTurn('cancelled')
     if (!accessToken) {
       finishTurn('error', 'chatgpt_reconnect_required')
       reloadLocalState()
       return
     }
     const history = entries.value.filter(entry => !entry.error).map(({ role, content }) => ({ role, content }))
-    const response = await runAssistant({ accessToken, apikey: apikey.value, messages: history, context: pageContext.value, confirm })
+    const response = await runAssistant({ accessToken, apikey: apikey.value, messages: history, context, confirm, onPreview })
+    if (id !== turnId)
+      return finishTurn('cancelled')
     entries.value.push({ id: nextId++, role: 'assistant', content: response.reply, cards: response.cards, actions: response.actions })
     finishTurn('success')
   }
   catch (error) {
+    if (id !== turnId)
+      return finishTurn('cancelled')
     finishTurn('error', analyticsErrorCode(error))
-    if (error instanceof ChatGptAuthError || (error instanceof AssistantUpstreamError && error.code === 'chatgpt_reconnect_required')) {
-      // Expired, revoked in ChatGPT settings, or plan usage removed: show "Continue with ChatGPT" again.
-      signOutChatGpt(userId.value)
-      reloadLocalState()
-      connectError.value = t('assistant-chatgpt-reconnect')
-      return
-    }
-    if (error instanceof AssistantUpstreamError && error.code === 'assistant_key_invalid') {
-      // The Capgo key was revoked or expired: Connect mints a new one.
-      saveAssistantKey(userId.value, '')
-      reloadLocalState()
-      return
-    }
-    if (error instanceof AssistantUpstreamError && error.code === 'chatgpt_usage_limit') {
-      entries.value.push({ id: nextId++, role: 'assistant', content: '', cards: [], actions: [], usageLimit: true })
-      return
-    }
-    if (error instanceof AssistantUpstreamError && error.code === 'assistant_session_required') {
-      entries.value.push({ id: nextId++, role: 'assistant', content: t('assistant-session-required'), cards: [], actions: [], error: true })
-      return
-    }
-    console.error('Assistant request failed', error)
-    const content = error instanceof AssistantUpstreamError && error.code === 'chatgpt_not_eligible' ? t('assistant-chatgpt-not-eligible') : t('assistant-error')
-    entries.value.push({ id: nextId++, role: 'assistant', content, cards: [], actions: [], error: true })
+    showTurnError(error)
   }
   finally {
+    // The reader can scroll after a tool or navigation clears the preview.
+    const followReply = atBottom()
+    clearPreview()
     loading.value = false
-    await scrollToBottom()
+    if (followReply)
+      await scrollToBottom()
     inputEl.value?.focus()
   }
 }
@@ -377,6 +456,7 @@ function onEnter(event: KeyboardEvent) {
 }
 
 function clear() {
+  invalidateTurn()
   entries.value = []
 }
 
@@ -396,7 +476,7 @@ watch(open, (value) => {
     return
   reloadLocalState()
   assistantAnalytics.opened(!needsConnect.value)
-  scrollToBottom()
+  void scrollToBottom(loading.value ? 'instant' : 'smooth')
 })
 </script>
 
@@ -530,7 +610,7 @@ watch(open, (value) => {
       </div>
 
       <template v-else>
-        <div ref="scroller" class="flex-1 space-y-4 overflow-y-auto px-4 py-4" data-test="assistant-messages">
+        <div ref="scroller" class="grid flex-1 auto-rows-max grid-cols-1 content-start gap-4 overflow-y-auto px-4 py-4" data-test="assistant-messages">
           <div v-if="!entries.length" class="space-y-3">
             <p class="text-sm text-slate-600 dark:text-slate-300">
               {{ t('assistant-empty') }}
@@ -659,6 +739,13 @@ watch(open, (value) => {
             </template>
           </div>
 
+          <div
+            v-if="loading && preview"
+            class="w-fit max-w-[90%] rounded-2xl rounded-bl-md bg-slate-100 px-3 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap text-slate-800 dark:bg-slate-700 dark:text-slate-100"
+            data-test="assistant-preview"
+          >
+            {{ preview }}
+          </div>
           <div v-if="loading" class="flex items-center gap-2 text-xs text-slate-500" data-test="assistant-loading">
             <Spinner inline class="size-5" />
             {{ t('assistant-thinking') }}

@@ -756,6 +756,27 @@ describe('TerminalSession durable object', () => {
     expect(result.stdout).not.toContain('more')
   })
 
+  it('fast-drains many post-cap chunks and preserves non-zero exit status', async () => {
+    vi.useRealTimers()
+    const { session, data } = await newSession()
+    session.props = SESSION
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
+    const keptReading: boolean[] = []
+    boatMock.streamBoatCommand.mockImplementationOnce(async (_env, _id, _params, onOutput: (chunk: string) => boolean) => {
+      keptReading.push(onOutput('a'.repeat(256 * 1024)))
+      for (let i = 0; i < 50; i++)
+        keptReading.push(onOutput(`dropped-${i}-😀\n`))
+      return { exitCode: 42, timedOut: false, stopped: false }
+    })
+    const result = await session.runCommand('noisy-fail', CREATOR_KEY)
+    expect(keptReading).toHaveLength(51)
+    expect(keptReading.every(Boolean)).toBe(true)
+    expect(result.exitCode).toBe(42)
+    expect(result.truncated).toBe(true)
+    expect(result.stdout.length).toBe(256 * 1024)
+    expect(result.stdout).not.toContain('dropped-')
+  })
+
   it('teardown keeps a VM stored during its deletes, so a retry deletes it', async () => {
     vi.useRealTimers()
     vi.spyOn(console, 'error').mockImplementation(() => {})

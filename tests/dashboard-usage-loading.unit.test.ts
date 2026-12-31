@@ -423,6 +423,29 @@ describe('independent global usage loading', () => {
     expect(mocks.updateDashboard).not.toHaveBeenCalled()
   })
 
+  it('checks 3, 6 and 10 seconds after a refresh, then every 10 seconds', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    const checkedAt: number[] = []
+    for (let second = 1; second <= 60; second++) {
+      const before = mocks.fetchOrgState.mock.calls.length
+      await vi.advanceTimersByTimeAsync(1000)
+      if (mocks.fetchOrgState.mock.calls.length > before)
+        checkedAt.push(second)
+    }
+    expect(checkedAt).toEqual([3, 6, 10, 20, 30, 40, 50, 60])
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+  })
+
   it('refetches the app catalog when a manual reload settles through polling', async () => {
     const requestedAt = '2026-10-29T12:15:00Z'
     mocks.refresh.mockResolvedValueOnce({ requested_at: null })

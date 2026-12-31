@@ -73,6 +73,142 @@ describe('async parallel zip compression', () => {
     }
   })
 
+  it('stores only large, incompressible videos when zipping web folders', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'capgo-zip-video-'))
+    try {
+      const mp4 = randomBytes(4 * 1024 * 1024)
+      mp4.write('ftypisom', 4)
+      const webm = randomBytes(mp4.length)
+      webm.writeUInt32BE(0x1A45DFA3)
+      // Even modest, distributed savings are worth keeping on slow links.
+      const lightlyCompressible = Buffer.from(mp4)
+      for (let offset = 8192; offset < mp4.length; offset += 8192)
+        lightlyCompressible.fill(0, offset, offset + 128)
+
+      // Interrupt the padding so the halves of each 2 KiB block differ.
+      const interrupted = Buffer.from(mp4)
+      interrupted.fill(0, 40 * 1024, 64 * 1024)
+      for (let offset = 40 * 1024; offset < 64 * 1024; offset += 2048)
+        interrupted[offset] = 1
+
+      // Unique headers hide compressible payloads from prefix probes and
+      // prevent adjacent 1 KiB blocks from matching. Keep the narrow sample
+      // before the records so it cannot detect the payload on its own.
+      const padded = Buffer.from(mp4)
+      const counters = Buffer.from(webm)
+      padded.writeUInt16LE(0, 32 * 1024)
+      counters.writeUInt16LE(0, 32 * 1024)
+      let counter = 0
+      for (let offset = 40 * 1024; offset < 64 * 1024; offset += 1024) {
+        padded.fill(0, offset + 64, offset + 1024)
+        for (let i = offset + 64; i < offset + 1024; i += 3)
+          counters.writeUIntLE(counter++, i, 3)
+      }
+
+      // Repeated binary records with unique 256-byte headers. Each payload
+      // has plenty of distinct bytes, but identical copies compress well.
+      const records = Buffer.from(webm)
+      const record = randomBytes(413)
+      for (let start = 32 * 1024; start < 220 * 1024; start += 32 * 1024 + 256) {
+        records.writeUInt16LE(4096, start)
+        records.fill(record, start + 256, start + 256 + 32 * 1024)
+      }
+
+      const files = new Map<string, Buffer>([
+        ['intro.MP4', mp4],
+        ['movie.webm', webm],
+        ['small.mp4', mp4.subarray(0, -1)],
+        ['other.bin', mp4],
+        ['mislabeled.mp4', webm],
+        ['repetitive.mp4', Buffer.from(mp4).fill(0, 32)],
+        ['padding.webm', Buffer.from(webm).fill(0, webm.length - 6 * 1024)],
+        ['light.mp4', lightlyCompressible],
+        ['mixed.mp4', Buffer.from(mp4).fill(0, mp4.length / 4, mp4.length / 2)],
+        // Between two of the original 31 probe windows, with random edges.
+        ['gap.mp4', Buffer.from(mp4).fill(0, 2056 * 1024, 2168 * 1024)],
+        // Unaligned padding entirely between the narrow interior slices.
+        ['free.mp4', Buffer.from(mp4).fill(0, 40001, 40001 + 4096)],
+        ['fill.webm', Buffer.from(webm).fill(0xFF, 48001, 48001 + 4096)],
+        ['interrupted.mp4', interrupted],
+        ['padded.mp4', padded],
+        ['counters.webm', counters],
+        ['pattern.webm', Buffer.from(webm).fill('abc', 40001, 41801)],
+        ['records.webm', records],
+      ])
+      for (const [name, data] of files)
+        await writeFile(join(root, name), data)
+
+      const parsed = new AdmZip(await zipFolderParallel(root))
+      for (const [name, data] of files) {
+        const entry = parsed.getEntry(name)!
+        expect(entry.header.method).toBe(name === 'intro.MP4' || name === 'movie.webm' ? 0 : 8)
+        expect(entry.header.crc).toBe(computeCrc32(data))
+        expect(entry.getData().equals(data)).toBe(true)
+      }
+
+      // The generic writer also handles native build archives.
+      const direct = new AdmZip(await buildZipBufferParallel([
+        { name: 'intro.MP4', localPath: join(root, 'intro.MP4') },
+        { name: 'movie.webm', data: webm, store: false },
+      ]))
+      expect(direct.getEntries().map(entry => entry.header.method)).toEqual([8, 8])
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('deflates a single copy of a block at distances not divisible by three', async () => {
+    for (const distance of [9001, 16001]) {
+      const data = randomBytes(4 * 1024 * 1024)
+      data.write('ftypisom', 4)
+      // Place both blocks between compression samples.
+      data.writeUInt16LE(0, 32 * 1024)
+      const start = 32 * 1024 + 256
+      data.copy(data, start + distance, start, start + distance)
+      const zip = await buildZipBufferParallel([{ name: 'video.mp4', data, store: 'probe-video' }])
+      const entry = new AdmZip(zip).getEntry('video.mp4')!
+      expect(entry.header.method).toBe(8)
+      expect(entry.getData().equals(data)).toBe(true)
+    }
+  })
+
+  it('deflates sparse copies that add up across the video', async () => {
+    const data = randomBytes(4 * 1024 * 1024)
+    data.write('ftypisom', 4)
+    // A single short copy per 96 KiB saves about 4% across the file.
+    const distance = 30001
+    const length = 4000
+    for (let start = 32 * 1024; start + distance + length <= data.length - 32 * 1024; start += 96 * 1024)
+      data.copy(data, start + distance, start, start + length)
+
+    const zip = await buildZipBufferParallel([{ name: 'video.mp4', data, store: 'probe-video' }])
+    const entry = new AdmZip(zip).getEntry('video.mp4')!
+    expect(entry.header.method).toBe(8)
+    expect(entry.getData().equals(data)).toBe(true)
+  })
+
+  it('counts ZIP metadata against the video budget and preserves explicit STORE entries', async () => {
+    const data = randomBytes(4 * 1024 * 1024)
+    data.write('ftypisom', 4)
+    data.fill(0, 32, 3 * 1024)
+    const entries = [
+      { name: 'assets/intro.mp4', data, store: 'probe-video' as const },
+      { name: 'files/0', data: Buffer.from('keep stored'), store: true },
+    ]
+    const stored = await buildZipBufferParallel(entries)
+    expect(new AdmZip(stored).getEntry('assets/intro.mp4')!.header.method).toBe(0)
+    const exact = await buildZipBufferParallel(entries, { videoStoreLimit: stored.length })
+    expect(exact.length).toBe(stored.length)
+    const smaller = await buildZipBufferParallel(entries, { videoStoreLimit: stored.length - 1 })
+    expect(smaller.length).toBeLessThan(stored.length)
+    const parsed = new AdmZip(smaller)
+    expect(parsed.getEntry('assets/intro.mp4')!.header.method).toBe(8)
+    expect(parsed.getEntry('assets/intro.mp4')!.getData().equals(data)).toBe(true)
+    expect(parsed.getEntry('files/0')!.header.method).toBe(0)
+    expect(parsed.getEntry('files/0')!.getData().toString()).toBe('keep stored')
+  })
+
   it('normalizes Windows separators and supports STORE mode and custom POSIX attributes', async () => {
     const payload = Buffer.from('pre-compressed-or-encrypted-bytes')
     const zipBuf = await buildZipBufferParallel([

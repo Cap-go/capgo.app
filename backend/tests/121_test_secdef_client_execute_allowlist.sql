@@ -154,6 +154,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('rbac_internal.channel_override_principal_allowed_for_org(text, uuid, bigint, uuid)', false),
   ('rbac_internal.channel_override_principal_in_org(text, uuid, uuid)', false),
   ('rbac_internal.channel_owner_unchanged_for_org(bigint, uuid)', false),
+  ('rbac_internal.check_permissions_batch(jsonb)', false),
   ('rbac_internal.deploy_history_allowed_app_ids()', false),
   ('rbac_internal.deploy_history_allowed_channel_ids()', false),
   ('rbac_internal.deploy_history_allowed_org_ids()', false),

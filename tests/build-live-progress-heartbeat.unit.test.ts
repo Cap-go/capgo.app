@@ -123,7 +123,7 @@ describe('BuildLiveProgress stream', () => {
     await vi.advanceTimersByTimeAsync(1)
     const second = sockets[1]
     second.open()
-    expect(second.sent).toEqual([replay])
+    expect(second.sent).toEqual([{ type: 'heartbeat', lastId: 2 }])
     second.receive({ type: 'batch_messages', messages: [{ type: 'status', id: 1, status: 'failed' }] })
     await nextTick()
     expect(finished).not.toHaveBeenCalled()
@@ -291,9 +291,9 @@ describe('BuildLiveProgress stream', () => {
     await vi.advanceTimersByTimeAsync(1)
     const second = sockets[1]
     second.open()
-    expect(second.sent).toEqual([replay])
+    expect(second.sent).toEqual([{ type: 'heartbeat', lastId: 2 }])
     await vi.advanceTimersByTimeAsync(2000)
-    expect(second.sent).toEqual([replay, { type: 'heartbeat', lastId: 2 }])
+    expect(second.sent).toEqual([{ type: 'heartbeat', lastId: 2 }, { type: 'heartbeat', lastId: 2 }])
     app.unmount()
     expect(vi.getTimerCount()).toBe(0)
   })

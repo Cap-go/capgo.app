@@ -1,8 +1,6 @@
 import { z } from 'zod/v3'
 import { TERMINAL_COMMAND_MAX_BYTES, TERMINAL_WRITE_FILE_MAX_BYTES } from './constants.ts'
-import { isCommandWithinSizeLimit } from './security.ts'
-
-const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength
+import { isCommandWithinSizeLimit, isWithinUtf8ByteLimit } from './security.ts'
 
 const workspacePath = z.string().min(1).max(1024)
 
@@ -14,7 +12,7 @@ export const TERMINAL_TOOL_INPUT_SCHEMAS = {
   read_file: { path: workspacePath },
   write_file: {
     path: workspacePath,
-    content: z.string().refine(value => utf8Bytes(value) <= TERMINAL_WRITE_FILE_MAX_BYTES, { message: 'content_too_large' }),
+    content: z.string().refine(value => isWithinUtf8ByteLimit(value, TERMINAL_WRITE_FILE_MAX_BYTES), { message: 'content_too_large' }),
   },
 } as const
 

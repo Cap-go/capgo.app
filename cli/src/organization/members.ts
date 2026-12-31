@@ -74,11 +74,23 @@ function displayMembers(data: MemberInfo[], options: DisplayOptions, silent: boo
   log.success(t.toString())
 }
 
-export async function listMembersInternal(orgId: string, options: OptionsBase, silent = false) {
-  if (!silent)
-    intro('List organization members')
+function firstStatusByUserId<T extends { user_id: string }>(statuses: T[] | null) {
+  if (!statuses?.length)
+    return
 
-  await checkAlerts()
+  const byUserId = new Map<string, T>()
+  for (const status of statuses) {
+    if (!byUserId.has(status.user_id))
+      byUserId.set(status.user_id, status)
+  }
+  return byUserId
+}
+
+export async function listMembersInternal(orgId: string, options: OptionsBase, silent = false) {
+  if (!silent) {
+    intro('List organization members')
+    await checkAlerts()
+  }
 
   const enrichedOptions: OptionsBase = {
     ...options,
@@ -178,9 +190,11 @@ export async function listMembersInternal(orgId: string, options: OptionsBase, s
   }
 
   // Merge member info with 2FA status and password policy status
+  const twoFaByUserId = firstStatusByUserId(membersStatus)
+  const policyByUserId = firstStatusByUserId(passwordPolicyStatus)
   const memberInfoList: MemberInfo[] = (members || []).map((m) => {
-    const twoFaStatus = membersStatus?.find(s => s.user_id === m.uid)
-    const pwPolicyStatus = passwordPolicyStatus?.find(s => s.user_id === m.uid)
+    const twoFaStatus = twoFaByUserId?.get(m.uid)
+    const pwPolicyStatus = policyByUserId?.get(m.uid)
     return {
       uid: m.uid,
       email: m.email,

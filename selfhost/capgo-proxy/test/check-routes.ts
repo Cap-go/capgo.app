@@ -3,7 +3,11 @@
 //   PROXY_URL=http://localhost:8080 EXPECT_PUBLIC_URL=http://localhost EXPECT_CAPTCHA_KEY=... \
 //     bun selfhost/capgo-proxy/test/check-routes.ts
 
+import { Buffer } from 'node:buffer'
+import http from 'node:http'
+import https from 'node:https'
 import process from 'node:process'
+import zlib from 'node:zlib'
 
 interface Echo {
   worker: string
@@ -157,6 +161,90 @@ function readStringValue(text: string, key: string): string | null {
   })
 }
 
+async function rawGet(path: string, headers: Record<string, string>): Promise<{ status: number, headers: http.IncomingHttpHeaders, body: Buffer }> {
+  const url = new URL(`${proxyUrl}${path}`)
+  const client = url.protocol === 'https:' ? https : http
+  return await new Promise((resolve, reject) => {
+    const req = client.request(url, { method: 'GET', headers }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer | Uint8Array) => chunks.push(Buffer.from(chunk)))
+      res.on('end', () => resolve({
+        status: res.statusCode ?? 0,
+        headers: res.headers,
+        body: Buffer.concat(chunks),
+      }))
+      res.on('error', reject)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+function headerValue(headers: http.IncomingHttpHeaders, name: string): string {
+  const value = headers[name.toLowerCase()]
+  return Array.isArray(value) ? value.join(', ') : (value ?? '')
+}
+
+async function checkPrecompressedAsset(assetPath: string, label: string, expectedContentType: RegExp) {
+  const identity = await rawGet(assetPath, { 'Accept-Encoding': 'identity' })
+  const identityContentType = headerValue(identity.headers, 'content-type')
+  const identityCacheControl = headerValue(identity.headers, 'cache-control')
+  const identityVary = headerValue(identity.headers, 'vary')
+  check(
+    `${label} (identity) is cached for a year and uncompressed`,
+    identity.status === 200
+    && identityCacheControl.includes('immutable')
+    && !identity.headers['content-encoding']
+    && expectedContentType.test(identityContentType)
+    && headerValue(identity.headers, 'accept-ranges') === 'bytes'
+    && /\baccept-encoding\b/i.test(identityVary)
+    && identity.body.byteLength >= 1024,
+    `${identity.status} ce=${headerValue(identity.headers, 'content-encoding')} ct=${identityContentType} cc=${identityCacheControl} vary=${identityVary} len=${identity.body.byteLength}`,
+  )
+
+  const zstd = await rawGet(assetPath, { 'Accept-Encoding': 'zstd' })
+  const zstdDecompressed = zstd.headers['content-encoding'] === 'zstd' ? zlib.zstdDecompressSync(zstd.body) : null
+  check(
+    `${label} serves precompressed .zst sidecar`,
+    zstd.status === 200
+    && headerValue(zstd.headers, 'content-encoding') === 'zstd'
+    && /\baccept-encoding\b/i.test(headerValue(zstd.headers, 'vary'))
+    && headerValue(zstd.headers, 'content-type') === identityContentType
+    && headerValue(zstd.headers, 'cache-control').includes('immutable')
+    && headerValue(zstd.headers, 'accept-ranges') === 'bytes'
+    && headerValue(zstd.headers, 'content-length') === String(zstd.body.byteLength)
+    && zstd.body.byteLength < identity.body.byteLength
+    && !!zstdDecompressed?.equals(identity.body),
+    `${zstd.status} ce=${headerValue(zstd.headers, 'content-encoding')} ct=${headerValue(zstd.headers, 'content-type')} ar=${headerValue(zstd.headers, 'accept-ranges')} cl=${headerValue(zstd.headers, 'content-length')} raw=${zstd.body.byteLength}/${identity.body.byteLength}`,
+  )
+
+  const gzip = await rawGet(assetPath, { 'Accept-Encoding': 'gzip' })
+  const gzipDecompressed = gzip.headers['content-encoding'] === 'gzip' ? zlib.gunzipSync(gzip.body) : null
+  check(
+    `${label} serves precompressed .gz sidecar`,
+    gzip.status === 200
+    && headerValue(gzip.headers, 'content-encoding') === 'gzip'
+    && /\baccept-encoding\b/i.test(headerValue(gzip.headers, 'vary'))
+    && headerValue(gzip.headers, 'content-type') === identityContentType
+    && headerValue(gzip.headers, 'cache-control').includes('immutable')
+    && headerValue(gzip.headers, 'accept-ranges') === 'bytes'
+    && headerValue(gzip.headers, 'content-length') === String(gzip.body.byteLength)
+    && gzip.body.byteLength < identity.body.byteLength
+    && !!gzipDecompressed?.equals(identity.body),
+    `${gzip.status} ce=${headerValue(gzip.headers, 'content-encoding')} ct=${headerValue(gzip.headers, 'content-type')} ar=${headerValue(gzip.headers, 'accept-ranges')} cl=${headerValue(gzip.headers, 'content-length')} raw=${gzip.body.byteLength}/${identity.body.byteLength}`,
+  )
+
+  const preferred = await rawGet(assetPath, { 'Accept-Encoding': 'zstd, gzip' })
+  check(
+    `${label} prefers precompressed zstd over gzip`,
+    preferred.status === 200
+    && headerValue(preferred.headers, 'content-encoding') === 'zstd'
+    && headerValue(preferred.headers, 'accept-ranges') === 'bytes'
+    && preferred.body.equals(zstd.body),
+    `${preferred.status} ce=${headerValue(preferred.headers, 'content-encoding')} ar=${headerValue(preferred.headers, 'accept-ranges')}`,
+  )
+}
+
 async function checkConsole() {
   const home = await fetch(`${proxyUrl}/`)
   const html = await home.text()
@@ -174,18 +262,25 @@ async function checkConsole() {
   const privateRoute = await fetch(`${proxyUrl}/private/files_other`)
   check('/private/<other> is a console route, not the files worker', privateRoute.status === 200 && (await privateRoute.text()) === html, String(privateRoute.status))
 
-  const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1]
-  if (asset) {
-    const assetResponse = await fetch(`${proxyUrl}${asset}`)
-    await assetResponse.arrayBuffer()
-    check('Built assets are cached for a year', assetResponse.status === 200 && (assetResponse.headers.get('cache-control') ?? '').includes('immutable'), `${assetResponse.status} ${assetResponse.headers.get('cache-control')}`)
-  }
-  else {
+  const jsAsset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1]
+  if (jsAsset)
+    await checkPrecompressedAsset(jsAsset, 'Built JS asset', /javascript/)
+  else
     check('index.html references a built asset', false)
-  }
+
+  const cssAsset = /href="(\/assets\/[^"]+\.css)"/.exec(html)?.[1]
+  if (cssAsset)
+    await checkPrecompressedAsset(cssAsset, 'Built CSS asset', /text\/css/)
   const missing = await fetch(`${proxyUrl}/assets/missing-0000.js`)
   await missing.arrayBuffer()
   check('A missing asset is a 404, not index.html', missing.status === 404, String(missing.status))
+
+  // The API worker reads the font from /invoice, the console from its API host.
+  for (const path of ['/invoice', '/api/invoice']) {
+    const font = await fetch(`${proxyUrl}${path}/NotoSansCJKsc-Regular-subset.otf`)
+    const start = new TextDecoder().decode((await font.arrayBuffer()).slice(0, 4))
+    check(`${path} serves the CJK invoice font`, font.status === 200 && start === 'OTTO', `${font.status} ${start}`)
+  }
 
   const version = await fetch(`${proxyUrl}/version.json`)
   await version.arrayBuffer()

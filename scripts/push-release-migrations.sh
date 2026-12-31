@@ -21,8 +21,9 @@ if [[ -d "${BACKEND_DIR}/templates" ]]; then
 fi
 
 # Keep the default order check for every migration except the five that
-# landed after production had applied 20261117115240, and drop_pg_net, which
-# landed after production had applied 20261126121720.
+# landed after production had applied 20261117115240, drop_pg_net, which
+# landed after production had applied 20261126121720, and build_requests_trial,
+# which landed after production had applied 20261230002232.
 push_migrations() {
   local db_url="$1"
   local plan
@@ -44,7 +45,8 @@ push_migrations() {
       supabase/migrations/20261117030227_app_storage_cleanup_passes.sql|\
       supabase/migrations/20261117031521_billing_profile_currency.sql|\
       supabase/migrations/20261117032322_simulator_idle_stop.sql|\
-      supabase/migrations/20261125134644_drop_pg_net.sql)
+      supabase/migrations/20261125134644_drop_pg_net.sql|\
+      supabase/migrations/20261229160000_build_requests_trial.sql)
         found=true ;;
       *) return 1 ;;
     esac

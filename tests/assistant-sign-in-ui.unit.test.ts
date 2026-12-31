@@ -43,9 +43,9 @@ vi.mock('@capgo/capacitor-inappbrowser', () => ({
 }))
 vi.mock('~/services/posthog', () => ({ pushEvent: vi.fn() }))
 vi.mock('~/services/console', () => ({ getConsoleApiHost: () => 'https://api.capgo.test', useConsole: () => ({}) }))
-vi.mock('~/stores/main', () => ({ useMainStore: () => ({ user: { id: 'assistant-ui-test-user' } }) }))
+vi.mock('~/stores/main', () => ({ useMainStore: () => main }))
 vi.mock('~/stores/organization', () => ({
-  useOrganizationStore: () => ({ currentOrganization: null, organizations: [], awaitInitialLoad: async () => {} }),
+  useOrganizationStore: () => organization,
 }))
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('~/services/assistant', async (importOriginal) => ({
@@ -67,7 +67,9 @@ vi.mock('~/services/assistantAgent', async (importOriginal) => ({
   runAssistant: mocks.runAssistant,
 }))
 
-const route = reactive({ fullPath: '/dashboard', params: {} })
+const main = reactive({ user: { id: 'assistant-ui-test-user' } })
+const organization = reactive({ organizations: [], awaitInitialLoad: async () => {}, currentOrganization: { gid: 'a', name: 'Demo', logo: '' } })
+const route = reactive({ fullPath: '/dashboard', params: { app: '' } })
 const savedCredentials: ChatGptCredentials = {
   clientId: 'test-client', email: 'assistant-ui@example.com', accessToken: 'test-access-token',
   refreshToken: 'test-refresh-token', expiresAt: Date.now() + 3600_000, scopes: [],
@@ -106,6 +108,10 @@ async function requestSignIn() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  main.user.id = 'assistant-ui-test-user'
+  organization.currentOrganization = { gid: 'a', name: 'Demo', logo: '' }
+  route.fullPath = '/dashboard'
+  route.params.app = ''
   const storage = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -128,6 +134,336 @@ afterEach(() => {
   document.body.replaceChildren()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+describe('assistant provisional replies', () => {
+  async function submit(text: string) {
+    const input = element<HTMLTextAreaElement>('[data-test="assistant-input"]')
+    input.value = text
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUpdates()
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  }
+
+  async function startReply() {
+    mocks.loadCredentials.mockReturnValue(savedCredentials)
+    mocks.loadKey.mockReturnValue('existing-assistant-key')
+    let finish!: (value: unknown) => void
+    mocks.runAssistant.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await mountAssistant()
+    await submit('Hello')
+    await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledOnce())
+    const { onPreview, messages } = mocks.runAssistant.mock.calls[0][0]
+    return { onPreview, messages, finish }
+  }
+
+  it('keeps streaming across a logo refresh, but ignores late updates after leaving an app', async () => {
+    const { onPreview, finish } = await startReply()
+    onPreview('First')
+    await flushUpdates()
+    organization.currentOrganization = { ...organization.currentOrganization, logo: 'signed-logo' }
+    await flushUpdates()
+    expect(element('[data-test="assistant-preview"]').textContent).toBe('First')
+    onPreview('First line')
+    await flushUpdates()
+    expect(element('[data-test="assistant-preview"]').textContent).toBe('First line')
+
+    route.params.app = 'other'
+    route.params.app = ''
+    onPreview('Stale')
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+  })
+
+  it.each([true, false])('keeps the confirmed action and its history across organizations (success: %s)', async (ok) => {
+    const { finish } = await startReply()
+    const confirm = { tool: 'capgo_delete_channel', arguments: { appId: 'com.example.app', channel: 'beta' } }
+    const title = 'Delete channel'
+    finish({ reply: 'Please confirm', cards: [{ type: 'confirm', title, description: 'Delete beta', ...confirm }], actions: [] })
+    await flushUpdates()
+    let complete!: (value: unknown) => void
+    mocks.runAssistant.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    element('[data-test="assistant-confirm-card"] button').click()
+    await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledTimes(2))
+    const turn = mocks.runAssistant.mock.calls[1][0]
+    expect(turn.confirm).toEqual(confirm)
+    expect(turn.context.orgId).toBe('a')
+    turn.onPreview('In progress')
+    await flushUpdates()
+    expect(element('[data-test="assistant-preview"]').textContent).toBe('In progress')
+    organization.currentOrganization = { gid: 'b', name: 'Other', logo: '' }
+    turn.onPreview('Stale')
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+
+    const reply = ok ? 'Deleted beta' : 'Could not delete beta'
+    complete({ reply, cards: [], actions: [{ tool: confirm.tool, title, ok }] })
+    await flushUpdates()
+    expect(element('[data-test="assistant-messages"] span').textContent?.trim()).toBe(title)
+    expect(element('[data-test="assistant-messages"]').textContent).toContain(reply)
+    mocks.runAssistant.mockResolvedValueOnce({ reply: 'Thanks', cards: [], actions: [] })
+    await submit('Next')
+    await vi.waitFor(() => expect(mocks.runAssistant).toHaveBeenCalledTimes(3))
+    const next = mocks.runAssistant.mock.calls[2][0]
+    expect(next.context.orgId).toBe('b')
+    expect(next.messages.slice(-2)).toEqual([{ role: 'assistant', content: reply }, { role: 'user', content: 'Next' }])
+    expect(mocks.runAssistant.mock.calls.filter(([options]) => options.confirm)).toHaveLength(1)
+  })
+
+  it('shows a request error after switching organizations', async () => {
+    const { finish } = await startReply()
+    organization.currentOrganization.gid = 'b'
+    finish(Promise.reject(new AssistantUpstreamError('assistant_session_required')))
+    await vi.waitFor(() => expect(element('[data-test="assistant-messages"]').textContent).toContain(en['assistant-session-required']))
+  })
+
+  it.each([false, true])('follows growing replies only while at the bottom (return to bottom: %s)', async (resume) => {
+    const { onPreview, finish } = await startReply()
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    Object.defineProperties(panel, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => panel.querySelector('[data-test="assistant-preview"]') ? 1100 : 1000 },
+    })
+    panel.scrollTop = 600
+    const scroll = vi.spyOn(panel, 'scrollTo')
+    onPreview('First line')
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledWith({ top: 1100, behavior: 'instant' })
+
+    scroll.mockClear()
+    panel.scrollTop = 200
+    onPreview('First line and more')
+    await flushUpdates()
+    expect(scroll).not.toHaveBeenCalled()
+    if (resume)
+      panel.scrollTop = 700
+    onPreview('First line and more text')
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledTimes(resume ? 1 : 0)
+    onPreview('')
+    await flushUpdates()
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledTimes(resume ? 2 : 0)
+  })
+
+  it.each([
+    ['navigation', true],
+    ['navigation', false],
+    ['tool', true],
+    ['tool', false],
+    ['no preview', true],
+    ['no preview', false],
+  ] as const)('uses the reader position at completion after %s (at bottom: %s)', async (scenario, atBottom) => {
+    const { onPreview, finish } = await startReply()
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    Object.defineProperties(panel, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 1000 },
+    })
+    if (scenario !== 'no preview') {
+      // Start in the opposite position so the last preview measurement is stale.
+      panel.scrollTop = atBottom ? 200 : 600
+      onPreview('Partial reply')
+      await flushUpdates()
+      if (scenario === 'navigation')
+        route.fullPath = '/apps'
+      else
+        onPreview('')
+      await flushUpdates()
+    }
+    expect(panel.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    panel.scrollTop = atBottom ? 600 : 200
+    const scroll = vi.spyOn(panel, 'scrollTo')
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(panel.textContent).toContain('Final')
+    expect(scroll).toHaveBeenCalledTimes(atBottom ? 1 : 0)
+  })
+
+  it.each([
+    ['following', true],
+    ['following', false],
+    ['rotation', true],
+    ['rotation', false],
+    ['reading during rotation', true],
+    ['reading before rotation', false],
+    ['reading with a pending scroll on rotation', true],
+    ['reading with a small scroll on rotation', true],
+    ['reading with a small scroll on rotation', false],
+    ['within bottom tolerance on rotation', true],
+    ['finishes before resize notification', false],
+    ['reading before resize', true],
+    ['reading during resize', true],
+    ['returned during resize', true],
+    ['reading at finish', false],
+    ['returned at finish', false],
+    ['reading after resize', false],
+    ['returned to bottom', true],
+  ] as const)('respects the reader when the panel shrinks (%s, preview: %s)', async (scenario, streaming) => {
+    const observers = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: (entries: { target: Element, contentRect: { width: number } }[]) => void) {}
+      observe(target: Element) {
+        observers.set(target, () => this.callback([{ target, contentRect: { width: target.clientWidth - 32 } }]))
+      }
+
+      disconnect() {
+        observers.clear()
+      }
+    })
+    const { onPreview, finish } = await startReply()
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    let height = 474
+    let width = 364
+    let contentHeight = 1000
+    Object.defineProperties(panel, {
+      clientHeight: { get: () => height },
+      clientWidth: { get: () => width },
+      scrollHeight: { get: () => contentHeight },
+    })
+    function scroll(top: number) {
+      panel.scrollTop = top
+      panel.dispatchEvent(new Event('scroll'))
+    }
+    const scrollTo = vi.spyOn(panel, 'scrollTo').mockImplementation(() => scroll(contentHeight - height))
+    const startedAbove = scenario.startsWith('reading before') || scenario.startsWith('returned')
+    scroll(startedAbove ? 200 : 526)
+    observers.get(panel)?.()
+    await flushUpdates()
+    if (streaming)
+      onPreview('First')
+    await flushUpdates()
+    height = 202
+    if (scenario.endsWith('rotation')) {
+      // The panel has widened, but the message column should still have its
+      // portrait width when the pending scroll is delivered.
+      width = 418
+      if (scenario === 'reading with a pending scroll on rotation')
+        panel.scrollTop -= 300
+      if (scenario === 'reading with a small scroll on rotation')
+        panel.scrollTop -= 4
+      if (scenario === 'within bottom tolerance on rotation')
+        panel.scrollTop -= 2
+      window.dispatchEvent(new Event('resize'))
+      expect(panel.style.gridTemplateColumns).toContain('332px')
+      scroll(scenario === 'reading during rotation' ? 100 : panel.scrollTop)
+    }
+    if (scenario.endsWith('during resize'))
+      scroll(scenario.startsWith('reading') ? 200 : 798)
+    const readerTop = panel.scrollTop
+    if (scenario.endsWith('at finish')) {
+      // The reply can finish before either the scroll or resize notification.
+      panel.scrollTop = scenario.startsWith('reading') ? 200 : 798
+    }
+    else if (scenario !== 'finishes before resize notification') {
+      const reading = (scenario.startsWith('reading') && scenario !== 'reading after resize') || scenario === 'returned to bottom'
+      observers.get(panel)?.()
+      if (scenario.endsWith('rotation')) {
+        expect(panel.style.gridTemplateColumns).toContain('386px')
+        // Simulate Chromium keeping the first visible message anchored as
+        // widening changes the height of the messages above it.
+        contentHeight -= 182
+        panel.scrollTop -= 91
+      }
+      await flushUpdates()
+      const anchoredTop = scenario.endsWith('rotation') ? readerTop - 91 : readerTop
+      expect(panel.scrollTop).toBe(reading ? anchoredTop : contentHeight - height)
+    }
+
+    if (scenario === 'reading after resize')
+      scroll(200)
+    if (scenario === 'returned to bottom')
+      scroll(798)
+    scrollTo.mockClear()
+    if (streaming)
+      onPreview('First line')
+    await flushUpdates()
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(scrollTo).toHaveBeenCalledTimes(scenario.startsWith('reading') ? 0 : Number(streaming) + 1)
+    app!.unmount()
+    app = undefined
+    expect(observers.size).toBe(0)
+  })
+
+  it('reopens at the current bottom and respects scrolling after the last delta', async () => {
+    const { onPreview, finish } = await startReply()
+    const toggle = element('[data-test="assistant-toggle"]')
+    onPreview('First line')
+    toggle.click()
+    await flushUpdates()
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollTo')
+    toggle.click()
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'instant' }))
+
+    const panel = element<HTMLElement>('[data-test="assistant-messages"]')
+    Object.defineProperties(panel, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 2400 },
+    })
+    panel.scrollTop = 2000
+    onPreview('Long reply')
+    await flushUpdates()
+    expect(scroll).toHaveBeenCalledWith({ top: 2400, behavior: 'instant' })
+    scroll.mockClear()
+    panel.scrollTop = 1600
+    finish({ reply: 'Final', cards: [], actions: [] })
+    await flushUpdates()
+    expect(scroll).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+  })
+
+  it.each(['complete', 'clear', 'navigate', 'disconnect', 'user', 'key', 'unmount'])('keeps the preview inert and discards stale updates on %s', async (action) => {
+    const { onPreview, messages, finish } = await startReply()
+    const text = '<button>Confirm</button> ![image](/image) [link](/apps)'
+    onPreview(text)
+    await flushUpdates()
+    const preview = element('[data-test="assistant-preview"]')
+    expect(preview.textContent).toBe(text)
+    expect(preview.children).toHaveLength(0)
+    expect(messages).toEqual([{ role: 'user', content: 'Hello' }])
+    if (action === 'clear')
+      element(`button[title="${en['assistant-clear']}"]`).click()
+    if (action === 'navigate')
+      route.fullPath = '/apps'
+    if (action === 'user')
+      main.user.id = 'other-user'
+    if (action === 'key') {
+      mocks.loadKey.mockReturnValue('replacement-key')
+      element('[data-test="assistant-toggle"]').click()
+      await flushUpdates()
+      element('[data-test="assistant-toggle"]').click()
+      await flushUpdates()
+    }
+    if (action === 'disconnect') {
+      mocks.loadCredentials.mockReturnValue(null)
+      element('[data-test="assistant-chatgpt-disconnect"]').click()
+    }
+    if (action === 'unmount') {
+      app!.unmount()
+      app = undefined
+    }
+    if (action !== 'complete') {
+      onPreview('late update')
+      await flushUpdates()
+      expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    }
+    finish({ reply: '**Final**', cards: [], actions: [] })
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('late update')
+    onPreview('after completion')
+    await flushUpdates()
+    expect(document.querySelector('[data-test="assistant-preview"]')).toBeNull()
+    if (action === 'complete' || action === 'navigate')
+      expect(element('[data-test="assistant-markdown"] strong').textContent).toBe('Final')
+    else
+      expect(document.body.textContent).not.toContain('Final')
+  })
 })
 
 describe('assistant ChatGPT callback instructions', () => {
