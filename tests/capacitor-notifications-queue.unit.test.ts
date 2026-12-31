@@ -1328,6 +1328,108 @@ describe('notification event replay', () => {
       expect(pending()).toEqual([])
     })
 
+    describe.each(['set', 'clear'])('first register for another account during %s', (source) => {
+      const next = { ...options, externalId: 'next' }
+      const keys = { recipientKey: 'next-recipient', deviceKey: 'next-device', eventProof: 'next-proof' }
+
+      async function startRegistration() {
+        const write = await startWrite(source)
+        native.listeners.get('registration')!({ value: 'token' })
+        const gate = Promise.withResolvers<Response>()
+        respond = id => id === 'register' ? gate.promise : ok()
+        const registering = plugin.register(next)
+        await vi.waitFor(() => expect(calls).toEqual(['register']))
+        return { ...write, gate, registering }
+      }
+
+      it.each([
+        ['registration', 'empty'],
+        ['registration', 'older'],
+        ['write', 'empty'],
+        ['write', 'older'],
+      ])('reports once when %s finishes first and sync is %s', async (first, server) => {
+        const { gate, registering, finish, badge, badgeRevision } = await startRegistration()
+        const current = { badge, badgeRevision }
+        const registrationBody = { ...current, externalId: next.externalId }
+        respond = id => id === 'register' ? Response.json(keys) : id === 'sync' && server === 'older' ? Response.json({ badge: 3, badgeRevision: 50 }) : ok()
+        if (first === 'write') {
+          native.getBadge.mockResolvedValue({ count: badge })
+          await finish()
+          expect(JSON.parse(storage.get(key)!)).toEqual(saved)
+          expect(calls).toEqual(['register'])
+        }
+        gate.resolve(Response.json(keys))
+        await registering
+        if (first === 'registration') {
+          native.getBadge.mockResolvedValue({ count: badge })
+          await finish()
+        }
+        expect(requests.filter(r => r.event)).toMatchObject([{ ...registrationBody, ...keys, event: 'badge_applied' }])
+        expect(requests.filter(r => r.pushToken)).toMatchObject([registrationBody])
+        expect(requests.filter(r => !r.pushToken && !r.event)).toMatchObject([{ ...current, ...keys }])
+        expect(native.setBadge).toHaveBeenCalledOnce()
+        expect(JSON.parse(storage.get(key)!)).toEqual({ appId: config.appId, ...current })
+        expect(pending()).toEqual([])
+      })
+
+      it('keeps the write until the first token arrives', async () => {
+        const { finish, badge, badgeRevision } = await startWrite(source)
+        native.requestPermissions.mockResolvedValue({ receive: 'granted' })
+        respond = id => id === 'register' ? Response.json(keys) : ok()
+        const registering = plugin.register(next)
+        await vi.waitFor(() => expect(native.registerPush).toHaveBeenCalledOnce())
+        native.getBadge.mockResolvedValue({ count: badge })
+        await finish()
+        expect(JSON.parse(storage.get(key)!)).toEqual(saved)
+        expect(requests).toEqual([])
+        for (const receive of native.registrationListeners)
+          receive({ value: 'token' })
+        await registering
+        await vi.waitFor(() => expect(requests.filter(r => r.event)).toMatchObject([
+          { ...keys, badge, badgeRevision, event: 'badge_applied' },
+        ]))
+        expect(requests.filter(r => r.pushToken).every(r => r.badge === badge && r.badgeRevision === badgeRevision)).toBe(true)
+        expect(JSON.parse(storage.get(key)!)).toEqual({ appId: config.appId, badge, badgeRevision })
+      })
+
+      it.each(['app', 'server', 'recipient', 'logout'])('discards the manual write after a later %s switch', async (change) => {
+        const { gate, registering, finish, badgeRevision } = await startRegistration()
+        respond = id => id === 'register' ? Response.json(registration) : ok()
+        if (change === 'app')
+          await plugin.configure({ appId: 'com.example.b', serverUrl: 'https://b.example.test' })
+        else if (change === 'server')
+          await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+        else if (change === 'recipient')
+          await plugin.setExternalId(registration.externalId, 'other-proof')
+        else
+          await plugin.unregister()
+        await plugin.configure(config)
+        gate.resolve(Response.json(keys))
+        await registering
+        await finish()
+        expect(requests.filter(r => r.event)).toEqual([])
+        expect(requests.slice(1).some(r => r.badgeRevision === badgeRevision)).toBe(false)
+        expect(pending()).toEqual([])
+      })
+
+      it.each(['registration', 'write'])('preserves the cached account after failure with %s first', async (first) => {
+        const { gate, registering, finish, badge } = await startRegistration()
+        respond = ok
+        if (first === 'write') {
+          native.getBadge.mockResolvedValue({ count: badge })
+          await finish()
+        }
+        gate.reject(new Error('offline'))
+        await expect(registering).rejects.toThrow('offline')
+        if (first === 'registration')
+          await finish()
+        expect(calls).toEqual(['register'])
+        expect(JSON.parse(storage.get(key)!)).toEqual(saved)
+        expect(JSON.parse(storage.get(`capgo.notifications.registration.v1.${config.appId}`)!)).toMatchObject(registration)
+        expect(pending()).toEqual([])
+      })
+    })
+
     it.each(['app', 'server', 'recipient', 'logout'])('rejects a pending write after a real %s switch and return', async (change) => {
       const { finish } = await startWrite('push')
       await plugin.configure(config)

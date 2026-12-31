@@ -97,6 +97,13 @@ interface ListenerState {
 
 type BadgeReports = Set<() => void>
 
+interface PendingBadge {
+  storageId?: string
+  push?: CapgoNotificationEvent
+  firstRegistration?: { badge: number, badgeRevision: number }
+  nativeDone?: boolean
+}
+
 interface RuntimeState {
   config?: NotificationTarget
   registrationVersion: number
@@ -115,7 +122,7 @@ interface RuntimeState {
   badge: number
   badgeRevision: number
   badgeWriteVersion: number
-  pendingBadge?: { storageId?: string, push?: CapgoNotificationEvent }
+  pendingBadge?: PendingBadge
   token?: CapgoNotificationToken
   installId?: string
   bridgeListenersReady: boolean
@@ -212,6 +219,8 @@ function beginRegistrationChange(externalId?: string) {
   if (externalId === undefined || (state.externalId !== undefined && state.externalId !== externalId)) {
     state.recipientVersion++
     state.pendingRegistrations.clear()
+    if (state.pendingBadge?.firstRegistration)
+      state.pendingBadge = undefined
     state.registrationSyncPending = false
   }
   state.externalId = externalId
@@ -245,7 +254,12 @@ function bindPendingBadge(target: NotificationTarget, externalId?: string) {
   if ((registration && externalId && registration.externalId !== externalId)
     || (pending.push && registration && mismatchedPush(pending.push, registration))
     || (pending.push && saved && saved.badgeRevision > state.badgeRevision)) {
-    state.recipientVersion++
+    // A push belongs to its recipient. A manual write can go to the
+    // selected account, but must not replace the cached user's badge.
+    if (pending.push)
+      state.recipientVersion++
+    else
+      pending.firstRegistration = { badge: state.badge, badgeRevision: state.badgeRevision }
     state.badge = saved?.badge ?? 0
     state.badgeRevision = saved?.badgeRevision ?? 0
   }
@@ -694,6 +708,8 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token?: 
     // without waiting for the follow-up sync.
     if (state.pendingRegistrations.delete(reports))
       void syncSavedRegistration()
+    if (state.pendingBadge?.nativeDone && !state.pendingRegistrations.size)
+      state.pendingBadge = undefined
   }
 }
 
@@ -735,7 +751,8 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
   const permission = await getPermissionState()
   if (state.config === target)
     await hydrateNativeBadge(target)
-  const { badge, badgeRevision } = state.config === target ? state : previousBadge
+  const manual = state.config === target ? state.pendingBadge?.firstRegistration : undefined
+  const { badge, badgeRevision } = manual ?? (state.config === target ? state : previousBadge)
   const previousIdentity = previousRegistration && previousRegistration.externalId !== options.externalId
     ? {
         previousRecipientKey: previousRegistration.recipientKey,
@@ -778,6 +795,10 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
   }
   if (!state.pendingRegistrations.delete(reports) || version < state.savedRegistrationVersion)
     return registration
+  if (manual && state.pendingBadge?.firstRegistration === manual && state.lastRegistration?.externalId !== options.externalId) {
+    state.badge = manual.badge
+    state.badgeRevision = manual.badgeRevision
+  }
   state.savedRegistrationVersion = version
   state.registrationSyncPending = true
   const stored = { ...registration, appId, externalId: options.externalId, identityProof }
@@ -1137,7 +1158,7 @@ function deferBadgeReport(acknowledge: () => void) {
 async function writeManualBadge(count: number | 'clear') {
   const previous = hydrateStoredRegistration()
   const isCurrent = registrationGuard()
-  const applied = await applyBadge(count)
+  const { applied, firstRegistration } = await applyBadge(count)
   const { externalId, token } = state
   if (!isCurrent() || !externalId)
     return
@@ -1149,6 +1170,16 @@ async function writeManualBadge(count: number | 'clear') {
       return
     const { recipientKey, deviceKey, eventProof } = registration
     return trackEvent('badge_applied', { externalId, recipientKey, deviceKey, eventProof, ...applied }).catch(() => undefined)
+  }
+
+  // The initial registration already carries this write. Either completion
+  // order must report it only once, and only with the new credentials.
+  if (firstRegistration) {
+    if (state.lastRegistration?.externalId === externalId)
+      await acknowledge()
+    else
+      deferBadgeReport(acknowledge)
+    return
   }
 
   try {
@@ -1172,7 +1203,7 @@ async function applyBadge(count: number | 'clear', badgeRevision = Date.now(), p
   state.badge = count === 'clear' ? 0 : Math.max(0, Math.trunc(count))
   state.badgeRevision = Math.max(state.badgeRevision, Math.trunc(badgeRevision || 0))
   const applied = { badge: state.badge, badgeRevision: state.badgeRevision }
-  const pending = { storageId: state.config?.storageId, push }
+  const pending: PendingBadge = { storageId: state.config?.storageId, push }
   state.badgeWriteVersion++
   state.pendingBadge = pending
   try {
@@ -1180,12 +1211,16 @@ async function applyBadge(count: number | 'clear', badgeRevision = Date.now(), p
       await NativeCapgoNotifications.clearBadge()
     else
       await NativeCapgoNotifications.setBadge({ count: state.badge })
-    if (state.config && isCurrent())
+    if (state.config && isCurrent() && !pending.firstRegistration)
       writeStoredBadgeState(state.config)
-    return applied
+    pending.nativeDone = true
+    return { applied, firstRegistration: pending.firstRegistration }
   }
   finally {
-    if (state.pendingBadge === pending)
+    // If native finished first, keep the value through token acquisition
+    // and registration. The last registerToken call releases it.
+    const waitingForRegistration = pending.nativeDone && pending.firstRegistration && state.pendingRegistrations.size > 0
+    if (state.pendingBadge === pending && !waitingForRegistration)
       state.pendingBadge = undefined
   }
 }
