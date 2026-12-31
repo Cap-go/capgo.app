@@ -26,7 +26,7 @@ export * from './definitions'
 const NativeCapgoNotifications = registerPlugin<CapgoNotificationsNativePlugin>('CapgoNotifications')
 const DEFAULT_SERVER_URL = 'https://api.capgo.app'
 const MAX_EVENT_QUEUE_SIZE = 512
-const MAX_EVENT_FLUSH_ATTEMPTS = 12
+const MAX_EVENT_FLUSH_ATTEMPTS = 5
 const EVENT_QUEUE_FLUSH_LIMIT = 50
 const NATIVE_UPDATE_CHECK_KEY = 'capgoNativeUpdateCheck'
 
@@ -90,7 +90,11 @@ interface RuntimeState {
   installId?: string
   bridgeListenersReady: boolean
   bridgeListenersPromise?: Promise<void>
-  eventFlushPromise?: Promise<void>
+  eventFlushes: Map<string, {
+    events: QueuedNotificationEvent[]
+    batch: Map<string, QueuedNotificationEvent>
+    promise: Promise<boolean>
+  }>
   lastRegistration?: StoredNotificationRegistration
   handledUpdateNotifications: Set<string>
   updateNotificationChecks: Map<string, Promise<void>>
@@ -109,6 +113,7 @@ const state: RuntimeState = {
   badge: 0,
   badgeRevision: 0,
   bridgeListenersReady: false,
+  eventFlushes: new Map(),
   updateNotificationChecks: new Map(),
   handledUpdateNotifications: new Set(),
   listeners: {
@@ -501,12 +506,18 @@ class CapgoNotificationRequestError extends Error {
   }
 }
 
+class EventTransportError extends Error {}
+
 async function postJson(serverUrl: string, route: string, body: Record<string, unknown>) {
   const url = new URL(route, serverUrl)
   const response = await fetch(url.href, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+  }).catch((error) => {
+    if (route === '/notifications/events')
+      throw new EventTransportError('Event request failed', { cause: error })
+    throw error
   })
   if (!response.ok) {
     const error = await response.text().catch(() => '')
@@ -582,8 +593,7 @@ async function registerToken(options: CapgoNotificationRegisterOptions, token: C
   state.lastRegistration = { ...registration, appId, externalId: options.externalId, identityProof }
   writeStoredRegistration(state.lastRegistration)
   writeStoredBadgeState(appId)
-  await flushEventQueue(appId)
-  await syncBadgeWithServer(appId).catch(() => undefined)
+  await syncBadgeWithServer(appId, serverUrl, true).catch(() => undefined)
   return registration
 }
 
@@ -643,10 +653,18 @@ function queueEvent(appId: string, event: QueuedNotificationEvent) {
   else
     events.push(event)
   writeQueuedEvents(appId, events)
+
+  // A Map iterator sees new entries, but never visits a replaced ID twice.
+  const active = state.eventFlushes.get(appId)
+  if (active) {
+    active.events = events
+    if (active.batch.size < EVENT_QUEUE_FLUSH_LIMIT || active.batch.has(event.eventId))
+      active.batch.set(event.eventId, existingIndex >= 0 ? events[existingIndex] : event)
+  }
 }
 
-async function postQueuedEvent(event: QueuedNotificationEvent) {
-  await postJson(getServerUrl(), '/notifications/events', {
+async function postQueuedEvent(event: QueuedNotificationEvent, serverUrl: string) {
+  await postJson(serverUrl, '/notifications/events', {
     appId: event.appId,
     event: event.event,
     eventId: event.eventId,
@@ -665,44 +683,68 @@ async function postQueuedEvent(event: QueuedNotificationEvent) {
   })
 }
 
-async function flushEventQueue(appId?: string) {
-  const resolvedAppId = appId || state.config?.appId || state.lastRegistration?.appId
-  if (!resolvedAppId)
-    return
-  if (state.eventFlushPromise)
-    return state.eventFlushPromise
+async function flushEventQueue(appId: string, serverUrl: string, startup = false): Promise<boolean> {
+  const active = state.eventFlushes.get(appId)
+  if (active)
+    return active.promise
 
-  state.eventFlushPromise = (async () => {
-    const queuedEvents = readQueuedEvents(resolvedAppId)
-    if (!queuedEvents.length)
-      return
+  const events = readQueuedEvents(appId)
+  if (!events.length)
+    return false
 
-    const remainingEvents: QueuedNotificationEvent[] = []
-    const eventsToFlush = queuedEvents.slice(0, EVENT_QUEUE_FLUSH_LIMIT)
-    const deferredEvents = queuedEvents.slice(EVENT_QUEUE_FLUSH_LIMIT)
-
-    for (const queuedEvent of eventsToFlush) {
-      try {
-        await postQueuedEvent(queuedEvent)
-      }
-      catch (error) {
-        const nextAttempts = queuedEvent.attempts + 1
-        if (error instanceof CapgoNotificationRequestError && error.status >= 400 && error.status < 500)
+  const batch = new Map(events.slice(0, EVENT_QUEUE_FLUSH_LIMIT).map(event => [event.eventId, event]))
+  const promise = Promise.resolve().then(async (): Promise<boolean> => {
+    const results = new Map<string, number | 'remove'>()
+    let interruptedId: string | undefined
+    try {
+      for (const event of batch.values()) {
+        results.set(event.eventId, 'remove')
+        if (event.attempts >= MAX_EVENT_FLUSH_ATTEMPTS)
           continue
-        if (nextAttempts < MAX_EVENT_FLUSH_ATTEMPTS)
-          remainingEvents.push({ ...queuedEvent, attempts: nextAttempts })
+        try {
+          await postQueuedEvent(event, serverUrl)
+        }
+        catch (error) {
+          if (error instanceof CapgoNotificationRequestError && error.status >= 400 && error.status < 500)
+            continue
+          if (event.attempts + 1 < MAX_EVENT_FLUSH_ATTEMPTS)
+            results.set(event.eventId, event.attempts + 1)
+          if (startup && error instanceof EventTransportError) {
+            interruptedId = event.eventId
+            break
+          }
+        }
       }
+
+      // queueEvent replaces flush.events on each enqueue, including same-ID updates.
+      const pending: QueuedNotificationEvent[] = []
+      let retry: QueuedNotificationEvent | undefined
+      for (const event of flush.events) {
+        const result = results.get(event.eventId)
+        if (result === 'remove')
+          continue
+        event.attempts = result ?? event.attempts
+        if (event.eventId === interruptedId)
+          retry = event
+        else
+          pending.push(event)
+      }
+      // A single bad request must not block every subsequent startup.
+      if (retry)
+        pending.push(retry)
+      writeQueuedEvents(appId, pending)
+      return !!interruptedId
     }
-
-    writeQueuedEvents(resolvedAppId, [...remainingEvents, ...deferredEvents])
-  })().finally(() => {
-    state.eventFlushPromise = undefined
+    finally {
+      state.eventFlushes.delete(appId)
+    }
   })
-
-  return state.eventFlushPromise
+  const flush = { events, batch, promise }
+  state.eventFlushes.set(appId, flush)
+  return promise
 }
 
-async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotificationEvent) {
+async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotificationEvent, serverUrl = getServerUrl(), startup = false) {
   const appId = input?.appId || state.config?.appId || state.lastRegistration?.appId
   if (!appId)
     return
@@ -734,7 +776,7 @@ async function trackEvent(event: QueuedNotificationEventName, input?: CapgoNotif
     error: input?.error,
   }
   queueEvent(appId, queuedEvent)
-  await flushEventQueue(appId)
+  return flushEventQueue(appId, serverUrl, startup)
 }
 
 async function applyBadge(count: number, badgeRevision = Date.now(), appId = state.config?.appId || state.lastRegistration?.appId) {
@@ -761,16 +803,25 @@ async function applyBadgeFromNotification(notification?: CapgoPushNotificationSc
   }).catch(() => undefined)
 }
 
-async function syncBadgeWithServer(appId?: string): Promise<CapgoNotificationSyncResult> {
+async function syncBadgeWithServer(appId?: string, serverUrl = getServerUrl(), startup = false): Promise<CapgoNotificationSyncResult> {
+  // The badge request doubles as a connectivity probe. Only this startup skips
+  // its second pass after a dropped request. A successful sync resumes delivery.
+  const interrupted = startup && !!appId && await flushEventQueue(appId, serverUrl, true)
+  if (appId && state.config?.appId !== appId)
+    return { pendingEvents: readQueuedEvents(appId).length }
   const registration = hydrateStoredRegistration(appId || state.config?.appId)
   const resolvedAppId = appId || registration?.appId || state.config?.appId
   if (!resolvedAppId || !registration)
     return { pendingEvents: 0 }
 
   await hydrateNativeBadge(resolvedAppId)
-  await flushEventQueue(resolvedAppId)
+  if (!interrupted) {
+    const joinedInterruptedFlush = await flushEventQueue(resolvedAppId, serverUrl, startup)
+    if (!startup && joinedInterruptedFlush)
+      await flushEventQueue(resolvedAppId, serverUrl)
+  }
 
-  const response = await postJson(getServerUrl(), '/notifications/sync', {
+  const response = await postJson(serverUrl, '/notifications/sync', {
     appId: resolvedAppId,
     nativeInstallId: await getInstallId(),
     recipientKey: registration.recipientKey,
@@ -784,9 +835,10 @@ async function syncBadgeWithServer(appId?: string): Promise<CapgoNotificationSyn
   const badge = typeof response.badge === 'number' ? Math.max(0, Math.trunc(response.badge)) : undefined
   const badgeRevision = typeof response.badgeRevision === 'number' ? Math.max(0, Math.trunc(response.badgeRevision)) : undefined
   let appliedBadge = false
-  if (Number.isFinite(badge) && Number.isFinite(badgeRevision) && (badgeRevision ?? 0) > state.badgeRevision) {
+  let dropped: boolean | undefined
+  if (state.config?.appId === resolvedAppId && Number.isFinite(badge) && Number.isFinite(badgeRevision) && (badgeRevision ?? 0) > state.badgeRevision) {
     await applyBadge(badge ?? 0, badgeRevision ?? 0, resolvedAppId)
-    await trackEvent('badge_applied', {
+    dropped = await trackEvent('badge_applied', {
       appId: resolvedAppId,
       recipientKey: registration.recipientKey,
       deviceKey: registration.deviceKey,
@@ -794,10 +846,11 @@ async function syncBadgeWithServer(appId?: string): Promise<CapgoNotificationSyn
       platform: registration.platform,
       badge,
       badgeRevision,
-    }).catch(() => undefined)
+    }, serverUrl, startup).catch(() => undefined)
     appliedBadge = true
   }
-  await flushEventQueue(resolvedAppId)
+  if (!dropped)
+    await flushEventQueue(resolvedAppId, serverUrl, startup)
   return {
     badge: badge ?? state.badge,
     badgeRevision: appliedBadge ? badgeRevision : state.badgeRevision,
@@ -969,8 +1022,7 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
     await ensureBridgeListeners()
     if (Capacitor.getPlatform() === 'android')
       await NativeCapgoNotifications.createDefaultChannel().catch(() => undefined)
-    await flushEventQueue(config.appId)
-    await syncBadgeWithServer(config.appId).catch(() => undefined)
+    await syncBadgeWithServer(config.appId, config.serverUrl || DEFAULT_SERVER_URL, true).catch(() => undefined)
   },
 
   async register(options) {
