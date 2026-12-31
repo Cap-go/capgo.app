@@ -75,7 +75,7 @@ vi.mock('~/services/channelRollback', () => ({
 }))
 
 vi.mock('~/stores/organization', () => ({
-  getRbacRoleI18nKey: () => null,
+  getRbacRoleI18nKey: (role: string) => role === 'app_admin' ? 'role-app-admin' : undefined,
   useOrganizationStore: () => ({
     currentOrganization: { gid: 'org-1' },
     getMembers: mocks.getMembers,
@@ -108,7 +108,10 @@ function mountWithI18n(component: any, props: Record<string, unknown> = {}, stub
   const i18n = createI18n({
     legacy: false,
     locale: 'en',
-    messages: { en: messages },
+    messages: {
+      en: messages,
+      fr: { ...messages, 'role-app-admin': 'Zulu', group: 'Z', user: 'A' },
+    },
   })
   const app = createApp(component, props)
   app.use(createPinia())
@@ -117,7 +120,7 @@ function mountWithI18n(component: any, props: Record<string, unknown> = {}, stub
     app.component(name, stub)
   const vm = app.mount(host)
   mountedApps.push({ app, host })
-  return { app, host, vm }
+  return { app, host, vm, i18n }
 }
 
 async function flushPromises(ticks = 6) {
@@ -758,6 +761,74 @@ describe('AccessTable sorting & error handling', () => {
     slow.resolve({ data: [{ principal_name: 'Stale' }] })
     await flushPromises()
     expect(host.textContent).toBe('Current')
+  })
+
+  it('sorts translated labels once per distinct value and reacts to locale and row edits', async () => {
+    const { default: AccessTable } = await import('../src/components/tables/AccessTable.vue')
+    const query = {
+      select: () => query,
+      in: () => query,
+      eq: () => query,
+      single: async () => ({ data: { id: 1, app_id: 'test', owner_org: 'org' } }),
+      order: async () => ({ data: [] }),
+    }
+    mocks.from.mockReturnValue(query)
+    mocks.checkPermissions.mockResolvedValue(false)
+    mocks.rpc.mockResolvedValue({ data: [
+      { id: 1, principal_type: 'user', role_name: 'app_admin', granted_at: '2026-01-01' },
+      { id: 2, principal_type: 'group', role_name: 'app_admin', granted_at: null },
+    ] })
+    mocks.invokeCapgoApi.mockResolvedValue({ data: [
+      { id: 3, principal_type: 'group', role_name: 'custom_role', channel_id: 'beta', granted_at: 'invalid' },
+      { id: 4, principal_type: 'user', role_name: 'custom_role', channel_id: null, granted_at: '2025-01-01' },
+    ] })
+    let rows: any[] = []
+    let sort!: (key: string, direction?: 'asc' | 'desc') => Promise<void>
+    const DataTable = defineComponent({
+      props: ['columns', 'elementList'],
+      emits: ['update:columns'],
+      setup(props, { emit }) {
+        sort = async (key, direction = 'asc') => {
+          emit('update:columns', props.columns.map((col: any) => ({ ...col, sortable: col.key === key ? direction : true })))
+          await nextTick()
+        }
+        return () => {
+          rows = props.elementList
+          return h('div')
+        }
+      },
+    })
+    const { i18n } = mountWithI18n(AccessTable, { appId: 'test' }, { DataTable })
+    await flushPromises()
+    const ids = () => rows.map(row => row.id)
+    const translated: string[] = []
+    i18n.global.setPostTranslationHandler((text, key) => {
+      translated.push(key)
+      return text
+    })
+    await sort('role_name')
+    expect(ids()).toEqual([1, 2, 3, 4])
+    expect(translated.filter(key => key === 'role-app-admin')).toHaveLength(1)
+
+    i18n.global.locale.value = 'fr'
+    await nextTick()
+    expect(ids()).toEqual([3, 4, 1, 2])
+    rows[3].role_name = 'another_role'
+    await nextTick()
+    expect(ids()).toEqual([2, 3, 4, 1])
+    translated.length = 0
+    await sort('principal_type')
+    expect(ids()).toEqual([1, 4, 2, 3])
+    expect(translated.filter(key => key === 'user' || key === 'group').sort()).toEqual(['group', 'user'])
+    translated.length = 0
+    await sort('scope_type', 'desc')
+    expect(translated.filter(key => key === 'app' || key === 'channel').sort()).toEqual(['app', 'channel'])
+    expect(ids()).toEqual([3, 4, 1, 2])
+    rows[1].channel_name = 'Zulu'
+    await nextTick()
+    expect(ids()).toEqual([4, 3, 1, 2])
+    await sort('granted_at')
+    expect(ids()).toEqual([2, 3, 4, 1])
   })
 
   it('sorts rows by the active sortable column and reports load failures via toast', async () => {

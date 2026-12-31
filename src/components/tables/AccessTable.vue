@@ -608,18 +608,30 @@ const filteredElements = computed(() => {
 
   const direction = activeSort.sortable === 'asc' ? 1 : -1
   const sortKey = activeSort.key
+  // Keep translations local to this sort so locale and binding changes rebuild the keys.
+  let labels: Map<string, string> | undefined
+  function sortLabel(name: string) {
+    labels ??= new Map()
+    let label = labels.get(name)
+    if (label === undefined) {
+      label = sortKey === 'role_name' ? getRoleDisplayName(name) : t(name)
+      labels.set(name, label)
+    }
+    return label
+  }
+
   const readSortValue = (row: Element): string | number => {
     switch (sortKey) {
       case 'principal_name':
         return (row.principal_name || '').toLowerCase()
       case 'principal_type':
-        return (row.principal_type === 'group' ? t('group') : t('user')).toLowerCase()
+        return sortLabel(row.principal_type === 'group' ? 'group' : 'user').toLowerCase()
       case 'role_name':
-        return getRoleDisplayName(row.role_name).toLowerCase()
+        return sortLabel(row.role_name).toLowerCase()
       case 'scope_type':
         return (row.scope_type === 'channel'
-          ? `${t('channel')} - ${row.channel_name || row.channel_id || '-'}`
-          : t('app')).toLowerCase()
+          ? `${sortLabel('channel')} - ${row.channel_name || row.channel_id || '-'}`
+          : sortLabel('app')).toLowerCase()
       case 'granted_at':
         return new Date(row.granted_at || 0).getTime() || 0
       default: {
@@ -631,13 +643,23 @@ const filteredElements = computed(() => {
     }
   }
 
-  return [...result].sort((a, b) => {
-    const left = readSortValue(a)
-    const right = readSortValue(b)
+  function compare(left: string | number, right: string | number) {
     if (typeof left === 'number' && typeof right === 'number')
       return (left - right) * direction
     return String(left).localeCompare(String(right)) * direction
-  })
+  }
+
+  // Up to two rows need at most one comparison.
+  if (result.length <= 2) {
+    const rows = [...result]
+    if (rows.length === 2 && compare(readSortValue(rows[0]), readSortValue(rows[1])) > 0)
+      rows.reverse()
+    return rows
+  }
+
+  const keyed = result.map(row => ({ row, value: readSortValue(row) }))
+  keyed.sort((a, b) => compare(a.value, b.value))
+  return keyed.map(item => item.row)
 })
 
 // Define columns
