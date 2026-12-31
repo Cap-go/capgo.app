@@ -481,7 +481,7 @@ export class CacheHelper {
   }
 }
 
-async function gzipUtf8(text: string): Promise<Uint8Array> {
+async function gzipUtf8(text: string): Promise<Uint8Array<ArrayBuffer>> {
   const input = new TextEncoder().encode(text)
   const stream = new Blob([input]).stream().pipeThrough(new CompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
   return new Uint8Array(await new Response(stream).arrayBuffer())
