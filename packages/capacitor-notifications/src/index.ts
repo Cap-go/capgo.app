@@ -100,12 +100,13 @@ interface ListenerState {
   registrationChanged: Set<(token: CapgoNotificationToken) => void>
 }
 
+type BadgeAcknowledgement = () => Promise<string | undefined> | undefined
 type BadgeReports = Set<() => void>
 
 interface UnregisteredBadge {
   badge: number
   badgeRevision: number
-  report?: () => void
+  report?: BadgeAcknowledgement
 }
 
 interface PendingBadge {
@@ -850,7 +851,7 @@ async function sendRegistration(options: CapgoNotificationRegisterOptions, token
     state.unregisteredBadge = undefined
     state.badge = current.badge
     state.badgeRevision = current.badgeRevision
-    current.report?.()
+    void current.report?.()
   }
   // Release reports as soon as credentials are saved, before a slow sync.
   for (const report of reports)
@@ -1254,11 +1255,11 @@ function registrationGuard(registeredUser?: string) {
 
 // Only requests already in progress can recover this write. The first
 // successful save claims the report, including when several refreshes overlap.
-function deferBadgeReport(acknowledge: () => void) {
+function deferBadgeReport(acknowledge: BadgeAcknowledgement) {
   function report() {
     for (const pending of state.pendingRegistrations.keys())
       pending.delete(report)
-    acknowledge()
+    void acknowledge()
   }
   for (const pending of state.pendingRegistrations.keys())
     pending.add(report)
