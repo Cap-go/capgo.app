@@ -1157,32 +1157,6 @@ export declare namespace finishAppStorageCleanupPass {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "msg_id"; decode(value: string): bigint }] } }
 }
 
-export const getAppVersionManifestById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT manifest\nFROM public.app_versions\nWHERE id = :versionId\n",
-  params: ["versionId"],
-  cardinality: "maybeOne",
-  text: "SELECT manifest\nFROM public.app_versions\nWHERE id = $1",
-  order: ["versionId"],
-  marks: [[52,54]],
-  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
-  columns: [["manifest","(\"public.manifest_entry\",[\"file_name\",\"text\"],[\"s3_path\",\"text\"],[\"file_hash\",\"text\"])[]"]],
-  postgresTypes: reylo.postgresTypes,
-  row: (v) => ({ "manifest": v[0] }),
-  dimensions: reylo.arrayDimensions,
-  outer: {},
-  source: "backend/functions/_backend/triggers/queries/on_version_update/get_app_version_manifest_by_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getAppVersionManifestById.Params, getAppVersionManifestById.Row, "maybeOne", "postgres", getAppVersionManifestById.QueryError> & QueryColumns<getAppVersionManifestById.Row> & {
-  readonly source: string;
-  readonly "~standard": getAppVersionManifestById.StandardQuery;
-};
-export declare namespace getAppVersionManifestById {
-  type Params = { versionId: number | bigint | string };
-  type Row = { manifest: ({ file_name: string | null; s3_path: string | null; file_hash: string | null } | null)[] | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "manifest"; decode(value: string): ({ file_name: string | null; s3_path: string | null; file_hash: string | null } | null)[] }] } }
-}
-
 export const getAppVersionMetaSizeById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT size\nFROM public.app_versions_meta\nWHERE id = :versionId\n",
   params: ["versionId"],
@@ -1525,6 +1499,31 @@ export declare namespace getWeeklyInstallStats {
   type Row = { all_updates: string; failed_updates: string; update_checks: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "all_updates"; decode(value: string): string }, { readonly name: "failed_updates"; decode(value: string): string }, { readonly name: "update_checks"; decode(value: string): string }] } }
+}
+
+export const hasAppVersionManifestById = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT (manifest IS NOT NULL) AS has_manifest\nFROM public.app_versions\nWHERE id = :versionId\n",
+  params: ["versionId"],
+  cardinality: "maybeOne",
+  text: "SELECT (manifest IS NOT NULL) AS has_manifest\nFROM public.app_versions\nWHERE id = $1",
+  order: ["versionId"],
+  marks: [[82,84]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["has_manifest","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "has_manifest": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/triggers/queries/on_version_update/has_app_version_manifest_by_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<hasAppVersionManifestById.Params, hasAppVersionManifestById.Row, "maybeOne", "postgres", hasAppVersionManifestById.QueryError> & QueryColumns<hasAppVersionManifestById.Row> & {
+  readonly source: string;
+  readonly "~standard": hasAppVersionManifestById.StandardQuery;
+};
+export declare namespace hasAppVersionManifestById {
+  type Params = { versionId: number | bigint | string };
+  type Row = { has_manifest: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_manifest"; decode(value: string): boolean }] } }
 }
 
 export const insertOrgStatsRefreshState = /*#__PURE__*/ reylo.definePostgresQuery({
