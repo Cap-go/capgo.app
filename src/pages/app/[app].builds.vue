@@ -3,6 +3,7 @@ import type { Database } from '~/types/database.types'
 import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
+import { asyncBuildComponent } from '~/components/dashboard/asyncBuildComponent'
 import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
 import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
 import BuildSuccessRateCard from '~/components/dashboard/BuildSuccessRateCard.vue'
@@ -21,6 +22,10 @@ const capgo = useConsole()
 const displayStore = useDisplayStore()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
 let loadGeneration = 0
+
+// Only an empty app needs the table and its setup flow here. History still
+// imports the table directly so it can load with that route.
+const BuildTable = asyncBuildComponent(() => import('~/components/tables/BuildTable.vue'))
 
 onBeforeUnmount(() => {
   loadGeneration++
