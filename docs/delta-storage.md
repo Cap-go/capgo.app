@@ -224,12 +224,10 @@ connection, and the run goes on: simulated with copy times that match those
 runs, that is 2 to 3 times more. The run still stops when an aborted copy does
 not end, or after 18 timeouts (`DELTA_GC_MAX_COPY_TIMEOUTS`; 1 restores the old
 stop). R2 may apply an aborted copy later. Only a complete success
-response permits deletion. A late copy writes only the trash key, but could
-replace a newer backup if the provider had already read the old source.
-For example, the same unencrypted file compressed at different Brotli quality
-levels shares a path because it uses the original file hash. Restoring those
-older bytes gives equivalent decompressed content in that case, but the
-stored size and digest can differ. R2 has no
+response permits deletion. Every batch, including a retry, uses a new UUID.
+The backup key is `deleted-after-7-days/delta-gc/<uuid>/<original key>`.
+A late copy can only write its own attempt, even if a later upload reused
+the same path with different compressed bytes. R2 has no
 request-rate limit on these calls besides 1 write per second per key, and
 every key is copied or deleted once per run. The `capgo` bucket held about
 9.7 million objects (2.1 TB) at rollout, so a first full drain can take months;
@@ -239,6 +237,25 @@ to speed it up, schedule the `delta_storage_gc` queue task more often
 QueueDispatcher Durable Object.
 Pages skipped because the app had an upload in progress are retried by the
 next weekly pass.
+
+### Backup rollout and storage
+
+Apply the migration before deploying the worker. Before enabling GC, verify
+that the bucket expires the entire `deleted-after-7-days/` prefix after seven
+days, including on self-hosted S3. Without that rule, abandoned copies persist.
+Keep the storage cost hold until lifecycle coverage and retry volume are checked.
+Each successful attempt creates one object. Interrupted, refused and retried
+copies can also consume space until expiry. A retry that makes no progress
+on the same app cursor waits a day, as does a stalled orphan page with no
+deletes. Repair still runs on its own schedule.
+
+The lease statement saves the UUID in `delta_gc_unsettled_deletes.backup_id`
+for each authorized path. Confirm and settle match both fields. Only legacy
+rows (NULL UUID) read the old shared key, whose historical contents cannot
+be verified. Old workers can only claim and clear legacy rows. During rollback,
+keep a version-aware repair worker running until all versioned rows settle,
+or roll forward promptly before the backups expire. Do not remove the column
+or convert versioned rows to legacy rows.
 
 ### Concurrency
 
@@ -273,8 +290,8 @@ upload, so one rule covers concurrent uploads and GC:
   the shared side of that lock and waits out an active lease (at most 2 s,
   below the 3 s statement timeout published CLIs run under through PostgREST).
   An upload therefore either makes GC skip the app or starts after the batch.
-- No transaction stays open during R2 calls. Copies happen before the lease and
-  are idempotent; an interrupted batch only leaves extra trash copies.
+- No transaction stays open during R2 calls. Copies happen before the lease.
+  An interrupted batch only leaves extra trash copies.
 - Two uploads of the same file share one `delta_files` row
   (`INSERT ... ON CONFLICT (entry_key) DO UPDATE`, which only fills a missing
   size); identical bytes land on the same key.

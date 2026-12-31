@@ -14,6 +14,8 @@ import {
   deltaGcClaimOrphanPrefixes,
   deltaGcClaimUnsettled,
   deltaGcConfirmDeleted,
+  deltaGcDeferApp,
+  deltaGcDeferOrphan,
   deltaGcEndDelete,
   deltaGcEndOrphanDelete,
   deltaGcFinish,
@@ -174,14 +176,14 @@ async function unreferencedPaths(db: GcDb, paths: string[]) {
 
 /** Where a batch is authorized: an app's delta prefix or an orphan prefix. */
 interface DeleteTarget {
-  begin: (db: Database, paths: string[]) => Promise<{ paths: (string | null)[] | null }>
+  begin: (db: Database, paths: string[], backupId: string) => Promise<{ paths: (string | null)[] | null }>
   end: (db: Database) => Promise<unknown>
   label: string
 }
 
 function appTarget(appId: string): DeleteTarget {
   return {
-    begin: (db, paths) => deltaGcBeginDelete.run(db, { appId, paths, leaseMs: DELTA_GC_LEASE_MS }),
+    begin: (db, paths, backupId) => deltaGcBeginDelete.run(db, { appId, paths, backupId, leaseMs: DELTA_GC_LEASE_MS }),
     end: db => deltaGcEndDelete.run(db, { appId }),
     label: appId,
   }
@@ -189,7 +191,7 @@ function appTarget(appId: string): DeleteTarget {
 
 function orphanTarget(prefix: string): DeleteTarget {
   return {
-    begin: (db, paths) => deltaGcBeginOrphanDelete.run(db, { prefix, paths, leaseMs: DELTA_GC_LEASE_MS }),
+    begin: (db, paths, backupId) => deltaGcBeginOrphanDelete.run(db, { prefix, paths, backupId, leaseMs: DELTA_GC_LEASE_MS }),
     end: db => deltaGcEndOrphanDelete.run(db, { prefix }),
     label: prefix,
   }
@@ -229,6 +231,10 @@ function countSkippedPaths(paths: string[], timedOut: Set<string>, tried: number
  * first path, so it was tried before.
  */
 async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: string[], run: GcRun, resumed = false): Promise<BatchResult> {
+  // A retry gets a fresh namespace even if the previous request is still
+  // running at the provider. Never send two writes to the same backup key.
+  const backupId = crypto.randomUUID()
+  paths = [...new Set(paths)]
   const copied: string[] = []
   const timedOut = new Set<string>()
   let stuck = false
@@ -238,7 +244,7 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   // authorized for deletion.
   await forEachBounded(paths, DELTA_GC_STORAGE_CONCURRENCY, () => canStart(run), async (path) => {
     tried++
-    const result = await s3.copyObjectToTrash(c, path, DELTA_GC_STORAGE_TIMEOUT_MS)
+    const result = await s3.copyObjectToTrash(c, path, DELTA_GC_STORAGE_TIMEOUT_MS, backupId)
     if (result === 'copied') {
       copied.push(path)
       run.copies.copied++
@@ -268,7 +274,7 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   // Measured before the call: the database lease starts no earlier than this.
   const leaseStartedAt = Date.now()
   // The begin call also records every allowed path as an unsettled delete.
-  const begin = await db.write(tx => target.begin(tx, copied))
+  const begin = await db.write(tx => target.begin(tx, copied, backupId))
   const allowed = begin.paths?.filter((path): path is string => path !== null) ?? null
   if (allowed == null)
     return { deleted: 0, resumeAt: paths[0], stop: true, skipped: 0 }
@@ -286,7 +292,7 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   if (confirmed.length === allowed.length)
     await db.write(tx => target.end(tx))
   if (confirmed.length > 0)
-    await db.write(tx => deltaGcConfirmDeleted.run(tx, { paths: confirmed }))
+    await db.write(tx => deltaGcConfirmDeleted.run(tx, { paths: confirmed, backupId }))
   if (confirmed.length < allowed.length)
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc deletes left for the next pass', target: target.label, allowed: allowed.length, deleted: confirmed.length })
   // A copied path that is no longer allowed is referenced again: nothing to do.
@@ -377,14 +383,14 @@ async function repairUnsettledDeletes(c: Context, db: GcDb, run: GcRun) {
     if (!item.path)
       continue
     const outcome = item.referenced
-      ? await withTimeout(s3.restoreFromTrashIfMissing(c, item.path), DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout' as const)
+      ? await withTimeout(s3.restoreFromTrashIfMissing(c, item.path, item.backup_id), DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout' as const)
       : 'unreferenced'
     if (outcome === 'timeout')
       run.stalled = true
     // A referenced object is re-checked over a day before the record goes,
     // so a DELETE R2 applies very late is still repaired from the trash.
     if (outcome === 'present' || outcome === 'restored' || outcome === 'unreferenced')
-      await db.write(tx => deltaGcSettle.run(tx, { path: item.path!, referenced: outcome !== 'unreferenced' }))
+      await db.write(tx => deltaGcSettle.run(tx, { path: item.path!, backupId: item.backup_id, referenced: outcome !== 'unreferenced' }))
     else
       cloudlog({ requestId: c.get('requestId'), message: 'delta gc unsettled delete kept for retry', path: item.path, outcome })
   }
@@ -415,7 +421,13 @@ async function drainOrphanPrefix(c: Context, db: GcDb, orphan: OrphanPrefix, run
   // removed once its last page was fully processed.
   const pageDone = processed >= keys.length && allDeleted
   const nextCursor = pageDone ? nextToken : orphan.list_cursor
-  await db.write(tx => deltaGcFinishOrphanPrefix.run(tx, { prefix: orphan.prefix, nextCursor: nextCursor ?? null, pageDone }))
+  await db.write(async (tx) => {
+    await deltaGcFinishOrphanPrefix.run(tx, { prefix: orphan.prefix, nextCursor: nextCursor ?? null, pageDone })
+    // An orphan has no resume key. A blocked page would otherwise produce a
+    // new set of abandoned backups every minute for the full lifecycle.
+    if (!pageDone && processed > 0 && deleted === 0)
+      await deltaGcDeferOrphan.run(tx, { prefix: orphan.prefix })
+  })
   return { listed: objects.length, deleted, pageDone }
 }
 
@@ -427,7 +439,13 @@ async function pageClaimedApp(c: Context, db: GcDb, claimedApp: ClaimedApp, run:
   }
   try {
     const { nextCursor, ...page } = await collectAppPage(c, db, claimedApp, run)
-    await db.write(tx => deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: nextCursor ?? null, errorMessage: null, pageDone: page.pageDone }))
+    await db.write(async (tx) => {
+      await deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: nextCursor ?? null, errorMessage: null, pageDone: page.pageDone })
+      // Allow the first retry immediately. Back off if even the retry
+      // cannot advance the cursor or delete anything.
+      if (!page.pageDone && page.deleted === 0 && nextCursor === claimedApp.list_cursor)
+        await deltaGcDeferApp.run(tx, { appId: claimedApp.app_id })
+    })
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc page done', appId: claimedApp.app_id, ...page })
   }
   catch (error) {

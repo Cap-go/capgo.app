@@ -10,7 +10,7 @@ interface ExecutedQuery {
 
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
-  unsettled: [] as Array<{ path: string, referenced: boolean }>,
+  unsettled: [] as Array<{ path: string, referenced: boolean, backup_id: string | null }>,
   restoreFromTrashIfMissing: vi.fn(),
   listObjectPage: vi.fn(),
   copyObjectToTrash: vi.fn(),
@@ -297,6 +297,10 @@ describe('delta storage GC worker', () => {
     expect(response.status).toBe(200)
     expect(mocks.listObjectPage).toHaveBeenCalledWith(expect.anything(), orphanPrefix, null, 1000)
     expect(calls).toEqual(['copy', 'begin', 'delete', 'end'])
+    const backupId = mocks.copyObjectToTrash.mock.calls[0][3]
+    expect(backupId).toBeTruthy()
+    expect(mocks.execute.mock.calls.find(([query]) => query.sql.includes('delta_gc_begin_orphan_delete'))?.[0].params[3]).toBe(backupId)
+    expect(mocks.execute.mock.calls.find(([query]) => query.sql.includes('delta_gc_confirm_deleted'))?.[0].params[1]).toBe(backupId)
     expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledWith(expect.anything(), [key], { startBy: expect.any(Number), timeoutMs: DELTA_GC_DELETE_TIMEOUT_MS })
     expect(DELTA_GC_BUDGET_MS + DELTA_GC_STORAGE_TIMEOUT_MS).toBeLessThan(15_000 - 2_000)
     const finish = mocks.execute.mock.calls.map(([query]) => sqlText(query)).find(text => text.includes('delta_gc_finish_orphan_prefix'))
@@ -392,6 +396,7 @@ describe('delta storage GC worker', () => {
       .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish_orphan_prefix'))
     expect(finish?.params).toEqual([orphanPrefix, null, false])
+    expect(mocks.execute.mock.calls.some(([query]) => query.sql.includes('SET claimed_until') && query.params[0] === orphanPrefix)).toBe(true)
   })
 
   it('confirms only acknowledged deletes and restores a reused, missing object later', async () => {
@@ -415,9 +420,13 @@ describe('delta storage GC worker', () => {
     expect(queries.some(text => text.includes('delta_gc_confirm_deleted'))).toBe(false)
     expect(queries.some(text => text.includes('delta_gc_end_delete'))).toBe(false)
 
+    const backupId = mocks.copyObjectToTrash.mock.calls[0][3]
+    expect(backupId).toBeTruthy()
+    expect(mocks.execute.mock.calls.find(([query]) => query.sql.includes('delta_gc_begin_delete'))?.[0].params[3]).toBe(backupId)
+
     // A later run: the key was reused by an upload and the late delete removed it.
     vi.clearAllMocks()
-    mocks.unsettled = [{ path: `${prefix}a.js`, referenced: true }, { path: `${prefix}b.js`, referenced: false }]
+    mocks.unsettled = [{ path: `${prefix}a.js`, referenced: true, backup_id: backupId }, { path: `${prefix}b.js`, referenced: false, backup_id: null }]
     mocks.restoreFromTrashIfMissing.mockResolvedValue('restored')
     // b.js is unreferenced.
     mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
@@ -429,12 +438,12 @@ describe('delta storage GC worker', () => {
     await app.request('/', { method: 'POST' })
 
     expect(mocks.restoreFromTrashIfMissing).toHaveBeenCalledOnce()
-    expect(mocks.restoreFromTrashIfMissing).toHaveBeenCalledWith(expect.anything(), `${prefix}a.js`)
+    expect(mocks.restoreFromTrashIfMissing).toHaveBeenCalledWith(expect.anything(), `${prefix}a.js`, backupId)
     const settled = mocks.execute.mock.calls
       .map(([query]) => compileSql(query))
       .filter(query => query.sql.includes('delta_gc_settle'))
     // The restored object stays recorded for later checks; the unreferenced one goes.
-    expect(settled.map(query => query.params)).toEqual([[`${prefix}a.js`, true], [`${prefix}b.js`, false]])
+    expect(settled.map(query => query.params)).toEqual([[`${prefix}a.js`, true, backupId], [`${prefix}b.js`, false, null]])
   })
 
   it('stops an app page after an unconfirmed delete so no later batch releases the lease', async () => {
@@ -880,6 +889,19 @@ describe('delta storage GC page cursor', () => {
     }
     expect(state.passDone).toBe(true)
     expect(state.bucket).toEqual(kept)
+  })
+
+  it('uses a fresh backup on retry and backs off when deletes keep failing', async () => {
+    const state = fakeApp([key(0)])
+    mocks.deleteObjectKeysBounded.mockResolvedValue(null)
+    const deferred = () => mocks.execute.mock.calls.filter(([query]) => query.sql.includes('SET next_run_at'))
+    await state.run()
+    expect(deferred()).toHaveLength(0)
+    await state.run()
+    expect(deferred()).toHaveLength(1)
+    const ids = mocks.copyObjectToTrash.mock.calls.map(call => call[3])
+    expect(new Set(ids).size).toBe(2)
+    expect(mocks.execute.mock.calls.filter(([query]) => query.sql.includes('delta_gc_begin_delete')).map(([query]) => query.params[3])).toEqual(ids)
   })
 
   it('goes on after a failed copy and comes back to it', async () => {

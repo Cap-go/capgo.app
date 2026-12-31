@@ -93,7 +93,9 @@ export function initS3(c: Context, options: { serverSide?: boolean } = {}) {
 
 const R2_TRASH_PREFIX = 'deleted-after-7-days/'
 
-function getTrashPath(fileId: string) {
+function getTrashPath(fileId: string, backupId: string | null) {
+  if (backupId !== null)
+    return `${R2_TRASH_PREFIX}delta-gc/${backupId}/${fileId}`
   return `${R2_TRASH_PREFIX}${fileId}`
 }
 
@@ -216,7 +218,7 @@ async function moveObjectToTrash(c: Context, fileId: string) {
   }
 
   const client = initS3(c)
-  const trashPath = getTrashPath(fileId)
+  const trashPath = getTrashPath(fileId, null)
   try {
     await client.copyObject({ sourceKey: fileId }, trashPath)
     await client.deleteObject(fileId)
@@ -844,12 +846,11 @@ function isCopyObjectResult(xml: string): boolean {
 /**
  * Server-side copy into the lifecycle trash; the source stays in place. The
  * request is aborted after `timeoutMs`, body read included. R2 may still apply
- * an aborted copy later. It writes only the trash key, but completion order
- * is unknown and reused paths can have different compressed bytes.
+ * an aborted copy later, so each attempt uses a new backup namespace.
  */
-async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number): Promise<TrashCopyOutcome> {
-  if (fileId.startsWith(R2_TRASH_PREFIX))
-    return 'copied'
+async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number, backupId: string): Promise<TrashCopyOutcome> {
+  if (!backupId || fileId.startsWith(R2_TRASH_PREFIX))
+    return 'failed'
   const requestId = c.get('requestId')
   const fail = (details: Record<string, unknown>): TrashCopyOutcome => {
     cloudlogErr({ requestId, message: 'copy R2 object to trash failed', fileId, ...details })
@@ -860,7 +861,7 @@ async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number):
     const client = initS3(c, { serverSide: true })
     const encodePath = (...segments: string[]) => segments.map(segment => encodeURIComponent(segment)).join('/')
     const bucket = getEnv(c, 'S3_BUCKET')
-    const path = `${client.pathPrefix ?? ''}/${encodePath(bucket, ...getTrashPath(fileId).split('/'))}`
+    const path = `${client.pathPrefix ?? ''}/${encodePath(bucket, ...getTrashPath(fileId, backupId).split('/'))}`
     const url = new URL(`${client.protocol}//${client.host}${path}`)
     // URL resolves '.' and '..' segments: the copy would land on another key,
     // and be taken for the trash copy of this one.
@@ -916,14 +917,14 @@ async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number):
  * Restores `fileId` from its lifecycle-trash copy when it is definitely
  * missing. 'unknown' means presence could not be established; retry later.
  */
-async function restoreFromTrashIfMissing(c: Context, fileId: string): Promise<'present' | 'restored' | 'unknown' | 'failed'> {
+async function restoreFromTrashIfMissing(c: Context, fileId: string, backupId: string | null): Promise<'present' | 'restored' | 'unknown' | 'failed'> {
   const presence = await getObjectPresence(c, fileId)
   if (presence === 'present')
     return 'present'
   if (presence === 'unknown')
     return 'unknown'
   try {
-    await initS3(c).copyObject({ sourceKey: getTrashPath(fileId) }, fileId)
+    await initS3(c).copyObject({ sourceKey: getTrashPath(fileId, backupId) }, fileId)
     cloudlog({ requestId: c.get('requestId'), message: 'restored R2 object from trash after unsettled delete', fileId })
     return 'restored'
   }
