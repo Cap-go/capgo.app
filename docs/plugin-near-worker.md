@@ -160,11 +160,12 @@ Each step has a gate. Do not continue past one that fails.
 4. Optional: ship one of our own apps with the `updateUrl` above, for a few days.
    Gate: its devices update, and its device and `get` counts stay level.
 5. Set the repository variable `PLUGIN_NEAR_DEPLOY` to `true`, so each release
-   deploys this worker after the EU one. Its code must not fall behind.
+   deploys this worker after the EU one, then runs `guard` (below). Its code must not
+   fall behind. The token of that job must be allowed to edit Workers Routes.
 6. Pick a quiet hour and keep `route off` ready in a second terminal.
    `bun scripts/plugin-near.ts route on` turns the answers off, checks that the probe
-   host still passes requests through, then adds the route. Probe from every region
-   at once, then for an hour.
+   host still passes requests through, adds the route, and runs `guard`. Let it finish.
+   Probe from every region at once, then for an hour.
    Gate: latency, error rate and number of `/updates` on the EU worker unchanged.
 7. `answer shadow:1%`, then `shadow`, for a day.
    Gate: `differs` stays under 1 in 10,000 `match` and only follows publications;
@@ -172,14 +173,25 @@ Each step has a gate. Do not continue past one that fails.
 8. `answer 1%`, `10%`, `50%`, `on`, a day each.
    Gate: as above, no `eu_failed` trend, and daily devices and `get` counts level.
 
-A release changes neither the route nor any domain.
+A release adds no route and changes no domain. It only deletes the route if it broke it.
+
+### Guard
+
+`bun scripts/plugin-near.ts guard` sends 60 test requests to `plugin.capgo.app/updates`
+in about a minute, along the path of the devices: snippet, route, near worker, EU
+worker. Their body is invalid, so the EU worker refuses them and records nothing. At
+the third one that fails, it deletes the route and ends with an error. If the cause
+was elsewhere, that only puts back the direct path. In a release, the error also
+holds back the snippet deployment, which the next release retries.
+
+It sees one data center, only while it runs, and only the pass-through: it cannot
+tell that the answers given here are wrong or slow. Interrupting it leaves the route.
 
 ## Rollback
 
 - Errors, or any doubt about the near worker itself:
-  `bun scripts/plugin-near.ts route off`. It needs only `CLOUDFLARE_API_TOKEN` and
-  one API call, works while the near worker is down, and can be repeated. Without the
-  script: dashboard, zone `capgo.app`, Workers Routes, delete `plugin.capgo.app/updates`.
+  `bun scripts/plugin-near.ts route off`. It needs only `CLOUDFLARE_API_TOKEN`, works
+  while the near worker is down, and can be repeated. Without the script: dashboard, zone `capgo.app`, Workers Routes, delete `plugin.capgo.app/updates`.
 - Wrong answers only: `bun scripts/plugin-near.ts answer off`: pass-through again,
   once Cloudflare has replaced the running isolates.
 - Never delete the worker while it has the route.

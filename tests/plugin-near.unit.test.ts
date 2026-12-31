@@ -139,6 +139,19 @@ describe('recording', () => {
     expect((await h.report('near')).writes.filter(write => write.binding !== 'PLUGIN_NEAR_RESULTS')).toEqual([])
   })
 
+  it('passes the test request of the route guard through, and records nothing for it', async () => {
+    await h.warm()
+    const recorded = async () => (await h.report('eu')).writes.filter(write => write.binding !== 'request').length
+    // The writes of the warm-up land after its answer.
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const before = await recorded()
+    const answer = await h.post('{}')
+    expect(answer.status).toBe(400)
+    expect(answer.headers['x-worker-source']).toMatch(/^capgo_plugin-eu-prod/)
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(await recorded()).toBe(before)
+  })
+
   it('still records a request whose device hung up', async () => {
     await h.warm()
     await h.faults(FAR)
