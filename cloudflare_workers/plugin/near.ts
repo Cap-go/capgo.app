@@ -117,7 +117,7 @@ type Outcome = 'match' | 'differs' | 'failed' | 'eu_failed'
 
 /** `ms`: time to the answer built here, and to the EU worker's. */
 function count(env: NearEnv, outcome: Outcome, colo: unknown, appId = '', ms: [near: number, eu: number] = [0, 0]) {
-  if (outcome === 'match' && crypto.getRandomValues(new Uint32Array(1))[0]! % MATCH_SAMPLE !== 0)
+  if (outcome === 'match' && crypto.getRandomValues(new Uint32Array(1))[0]! >= 2 ** 32 / MATCH_SAMPLE)
     return
   try {
     env.PLUGIN_NEAR_RESULTS?.writeDataPoint({ blobs: [outcome, String(colo ?? ''), appId], doubles: [outcome === 'match' ? MATCH_SAMPLE : 1, ...ms], indexes: [outcome] })
