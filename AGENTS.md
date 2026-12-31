@@ -359,15 +359,19 @@ bundle downloads through custom domains and `updater.capgo.com.cn` to fail with
 404, because `/files` requests reached the wrong worker; #5018 fixed it.
 
 After merging anything that touches Cloudflare snippets
-(`cloudflare_workers/snippet/index.js`, `scripts/snippet/`), routing, `/files`,
-or `custom-domains.ts` (`scripts/snippet/custom-domains.ts`,
+(`cloudflare_workers/snippet/index.js`,
+`cloudflare_workers/files_edge_cache/index.js`, `scripts/snippet/`), routing
+(`cloudflare_workers/files/cloudflare.config.ts`,
+`cloudflare_workers/plugin/cloudflare.config.ts`), `/files`, or
+`custom-domains.ts` (`scripts/snippet/custom-domains.ts`,
 `backend/functions/_backend/utils/custom-domains.ts`), do these steps in order:
 
 1. Deploy.
-2. Download a real bundle through a customer custom domain, through
-   `updater.capgo.com.cn` and through `plugin.capgo.app`.
-3. Check the `x-worker-source` response header shows the right worker serving it
-   (`capgo_files-prod` for bundles, as in `scripts/smoke-files-routing.ts`).
+2. Download a real bundle (`/files/read/attachments/...`) through
+   `plugin.capgo.app`, then `updater.capgo.com.cn`, then a real active customer
+   custom domain. Each download must return 200 or 206.
+3. Check the `x-worker-source` response header shows `capgo_files-prod*` on each
+   download, as in `scripts/smoke-files-routing.ts`.
 4. Check prod logs show no new 404s.
 
 Only then say it's fixed.
