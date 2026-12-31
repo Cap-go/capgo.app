@@ -27,6 +27,7 @@ let timer: ReturnType<typeof setInterval> | undefined
 // Only the latest list request may update the card: an older answer can still say running.
 let unmounted = false
 let activeRead: SessionRead | undefined
+let needsReplacement = false
 let retry: ReturnType<typeof setTimeout> | undefined
 
 function cancelRead() {
@@ -83,6 +84,7 @@ function createRead(listOnly: boolean) {
     started: Date.now(),
     pending: 0,
     accepted: false,
+    details: false,
     retried: false,
   }
 }
@@ -111,9 +113,24 @@ async function loadSessions(read: SessionRead) {
   }
 }
 
+function armDeadline(read: SessionRead, delay: number) {
+  clearTimeout(retry)
+  retry = setTimeout(() => {
+    retry = undefined
+    if (read.current() && shouldRefresh())
+      refresh()
+  }, delay)
+}
+
 // Sessions this tab started that the list does not include: ask for each one.
-async function refreshSessions({ appId, current, get }: SessionRead, listed: boolean) {
+async function refreshSessions(read: SessionRead, listed: boolean) {
+  const { appId, current, get } = read
   const known = runningSimulators(appId).filter(session => !listed || !recent.value.some(item => item.id === session.id))
+  if (!known.length)
+    return
+  // The list may have used its entire grace period. Give details their own.
+  read.details = true
+  armDeadline(read, REFRESH_MS + BACKUP_DELAY_MS)
   await Promise.all(known.map(async (session) => {
     const remains = await sessionRemainsAfterLookup(async () => {
       const response = await get(session.id)
@@ -133,14 +150,15 @@ async function runRead(read: SessionRead) {
   read.pending--
   // Only the first valid list reconciles sessions. Fall back to detail lookups
   // only when all attempts failed and this refresh still owns the card.
-  if (!read.current() || (!listed && (read.accepted || read.pending > 0)))
+  if (read.current() && !listed && (read.accepted || read.pending > 0))
     return
   try {
-    if (!read.listOnly)
+    if (read.current() && !read.listOnly)
       await refreshSessions(read, listed)
   }
   finally {
     if (activeRead === read) {
+      needsReplacement = !read.current()
       cancelRead()
       listing.value = false
     }
@@ -149,6 +167,7 @@ async function runRead(read: SessionRead) {
 
 function refresh(listOnly = false) {
   cancelRead()
+  needsReplacement = false
   activeRead = createRead(listOnly)
   void runRead(activeRead)
 }
@@ -159,21 +178,21 @@ function awaitingSummary() {
 }
 
 function shouldRefresh() {
-  return document.visibilityState === 'visible' && (listing.value || sessions.value.length > 0 || awaitingSummary())
+  return document.visibilityState === 'visible' && (needsReplacement || activeRead !== undefined || listing.value || sessions.value.length > 0 || awaitingSummary())
 }
 
 function onVisible() {
   if (!shouldRefresh())
     return
   const read = activeRead
-  if (!read?.current() || (!read.hadSessions && sessions.value.length)) {
+  if (!read?.current() || (!read.details && !read.hadSessions && sessions.value.length)) {
     refresh()
     return
   }
   // Neither polling nor foreground bursts may move an outstanding deadline.
   if (retry !== undefined)
     return
-  if (read.retried || !read.pending) {
+  if (read.details || read.retried || !read.pending) {
     if (Date.now() - read.started >= REFRESH_MS)
       refresh()
     return
@@ -187,11 +206,7 @@ function onVisible() {
       // Bound the pair at one poll plus grace. A late backup still gets
       // its own grace period before both requests can be retired.
       const remaining = REFRESH_MS - (Date.now() - read.started)
-      retry = setTimeout(() => {
-        retry = undefined
-        if (read.current() && shouldRefresh())
-          refresh()
-      }, Math.max(0, remaining) + BACKUP_DELAY_MS)
+      armDeadline(read, Math.max(0, remaining) + BACKUP_DELAY_MS)
     }
   }, BACKUP_DELAY_MS)
 }
