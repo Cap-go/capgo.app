@@ -248,6 +248,7 @@ jobs:
               - 'scripts/**'
               - 'skills/**'
               - 'vendor/capgo-skills/**'
+              - 'cli/src/ai/sse.ts'
               - 'cli/src/mcp/skill-catalog.ts'
               - 'cli/src/mcp/skills.generated.json'
               - 'src/utils/appOnboardingProgress.ts'

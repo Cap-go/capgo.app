@@ -29,7 +29,8 @@ const backendUtilityMatchers = [
   /^backend\/functions\/_backend\/utils\//,
 ]
 
-const mcpCatalogMatchers = [
+const apiCliMatchers = [
+  /^cli\/src\/ai\/sse\.ts$/,
   /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
 ]
 
@@ -114,7 +115,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   ],
   api: [
     ...workerDependencyMatchers,
-    ...mcpCatalogMatchers,
+    ...apiCliMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
     /^cloudflare_workers\/mcp\//,

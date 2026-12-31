@@ -37,6 +37,7 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^assets\//,
     /^cloudflare_workers\//,
     /^scripts\/snippet\//,
+    /^cli\/src\/ai\/sse\.ts$/,
     /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
     /^configs\.json$/,
     /^icons\//,

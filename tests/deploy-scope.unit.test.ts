@@ -20,7 +20,7 @@ const noBackendDeploys = {
 }
 
 describe('deploy scope matching', () => {
-  it.concurrent.each(['cli/src/mcp/skill-catalog.ts', 'cli/src/mcp/skills.generated.json'])('deploys the API/MCP worker for %s without triggering Supabase', (file) => {
+  it.concurrent.each(['cli/src/ai/sse.ts', 'cli/src/mcp/skill-catalog.ts', 'cli/src/mcp/skills.generated.json'])('deploys the API/MCP worker for %s without triggering Supabase', (file) => {
     expect(resolveDeployScopeFromFiles([file])).toEqual({ ...noBackendDeploys, api: true })
   })
 
@@ -49,6 +49,7 @@ describe('deploy scope matching', () => {
   it.concurrent.each([
     ['frontend-only changes deploy no backend target', ['src/pages/index.vue'], {}],
     ['CLI-only lockfile changes deploy no backend target', ['bun.lock', 'cli/src/index.ts'], {}],
+    ['CLI analysis client changes deploy no backend target', ['cli/src/ai/analyze.ts'], {}],
     ['database migrations run the Supabase deploy step', ['backend/migrations/20260910000000_example.sql'], { supabase: true }],
     ['Supabase config changes run the Supabase deploy step', ['backend/config.toml'], { supabase: true }],
     ['release migration push script runs the Supabase deploy step', ['scripts/push-release-migrations.sh'], { supabase: true }],
@@ -123,9 +124,9 @@ describe('API worker dependencies in plugin_runtime', () => {
   })
 })
 
-it('deploys the API for each backend runtime dependency without selecting database migrations', () => {
+it('deploys the API for each backend and CLI runtime dependency without selecting database migrations', () => {
   const files = runtimeImports([join(ROOT, 'cloudflare_workers/api/index.ts'), join(ROOT, 'cloudflare_workers/mcp/index.ts')])
-    .filter(file => file.startsWith('backend/functions/'))
+    .filter(file => file.startsWith('backend/functions/') || file.startsWith('cli/'))
   expect(files).toEqual(expect.arrayContaining([
     'backend/functions/_backend/auth/register.ts',
     'backend/functions/_backend/files/file_read_cache.ts',
@@ -136,6 +137,7 @@ it('deploys the API for each backend runtime dependency without selecting databa
     'backend/functions/shared/plan-usage-pace.ts',
     'backend/functions/shared/signup-attribution.ts',
     'backend/functions/shared/stripe-amount.ts',
+    'cli/src/ai/sse.ts',
   ]))
   expect(files.filter(file => !matchesDeployTarget('api', [file]))).toEqual([])
   expect(matchesDeployTarget('supabase', files)).toBe(false)

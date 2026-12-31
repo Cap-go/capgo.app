@@ -22,7 +22,7 @@ function gitStub(responses: Record<string, string>, calls: string[][] = []) {
 }
 
 describe('release scope matching', () => {
-  it.concurrent.each(['cli/src/mcp/skill-catalog.ts', 'cli/src/mcp/skills.generated.json'])('releases both skill consumers for %s', (file) => {
+  it.concurrent.each(['cli/src/ai/sse.ts', 'cli/src/mcp/skill-catalog.ts', 'cli/src/mcp/skills.generated.json'])('releases Capgo and CLI for %s', (file) => {
     expect(matchesComponent('capgo', [file])).toBe(true)
     expect(matchesComponent('cli', [file])).toBe(true)
     expect(matchesComponent('notifications', [file])).toBe(false)
@@ -46,6 +46,7 @@ describe('release scope matching', () => {
     ['inventory queue provisioning', ['scripts/ensure-r2-inventory-queues.ts'], 'capgo'],
     ['console runtime code', ['src/pages/index.vue'], 'capgo'],
     ['CLI runtime code', ['cli/src/index.ts'], 'cli'],
+    ['CLI analysis client', ['cli/src/ai/analyze.ts'], 'cli'],
     ['notifications package', ['packages/capacitor-notifications/src/index.ts'], 'notifications'],
     ['unrelated docs', ['README.md'], null],
   ] as const)('scopes %s changes to %s only', (_name, files, component) => {

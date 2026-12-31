@@ -31,6 +31,7 @@ interface WorkflowDefinition {
 }
 
 const workflowPaths = {
+  tests: new URL('../.github/workflows/tests.yml', import.meta.url),
   bump: new URL('../.github/workflows/bump_version.yml', import.meta.url),
   deploy: new URL('../.github/workflows/build_and_deploy.yml', import.meta.url),
   ios: new URL('../.github/workflows/build_mobile_ios.yml', import.meta.url),
@@ -56,6 +57,13 @@ function getStep(workflow: string, name: string): string {
 }
 
 describe('native-aware Capgo release workflow', () => {
+  it.concurrent('runs backend tests for the shared CLI stream parser', async () => {
+    const workflow = parseWorkflow(await readWorkflow(workflowPaths.tests))
+    const filter = workflow.jobs?.changes?.steps?.find(step => step.uses?.startsWith('dorny/paths-filter@'))
+    const filters = parse(filter?.with?.filters ?? '') as Record<string, string[]>
+    expect(filters.backend).toContain('cli/src/ai/sse.ts')
+  })
+
   it.concurrent('never starts deploy or npm publish runs for prerelease tags', async () => {
     const triggers = {
       'build_and_deploy.yml': ['capgo-[0-9]*', '!capgo-*-*'],
