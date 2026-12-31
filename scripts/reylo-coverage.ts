@@ -1,5 +1,5 @@
 import type { TemplateExpression } from 'typescript'
-import { BUNDLE_SUMMARY_COLUMNS } from '../backend/functions/shared/bundle-columns.ts'
+import { BUNDLE_SDK_LIST_COLUMNS, BUNDLE_SUMMARY_COLUMNS } from '../backend/functions/shared/bundle-columns.ts'
 import { webhookPublicSelect } from '../backend/functions/_backend/public/webhooks/response.ts'
 
 export interface DynamicTemplate {
@@ -157,6 +157,7 @@ export async function coverageCases(queueNames: string[]) {
     'public/build/upload.ts': [{ columns: ['status, upload_expires_at', 'app_id, owner_org, builder_job_id, upload_path, upload_expires_at, status, uses_stored_credentials'] }],
     'public/bundle/get.ts': [{
       columns: ['*', BUNDLE_SUMMARY_COLUMNS],
+      listColumns: ['*', BUNDLE_SUMMARY_COLUMNS, BUNDLE_SDK_LIST_COLUMNS],
       "conditions.join(' AND ')": combinations(['deleted = false', 'name = $2', 'id = $3']).map(filters => ['app_id = $1', ...filters].join(' AND ')),
     }],
     'public/bundle/update_metadata.ts': [{ "columns.map((column, i) => `${column} = $${i + 3}`).join(', ')": assignments(['link', 'comment'], 3) }],

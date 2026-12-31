@@ -6,7 +6,7 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, numberLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
-import { BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
+import { BUNDLE_SDK_LIST_COLUMNS, BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
 import { limit, where } from '../../utils/reylo_clauses.ts'
 import { atMostOne } from '../../utils/reylo_rows.ts'
@@ -116,7 +116,7 @@ export async function get(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   const pageSize = body.limit ?? fetchLimit
   const from = fetchOffset * pageSize
   const listColumns = body.fields === 'summary' && body.sdk_list === '1'
-    ? 'id, name, created_at, session_key IS NOT NULL AS encrypted'
+    ? BUNDLE_SDK_LIST_COLUMNS
     : columns
   let dataBundles: unknown[] = []
   try {
