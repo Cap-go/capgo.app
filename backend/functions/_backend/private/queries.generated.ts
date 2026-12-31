@@ -279,17 +279,17 @@ export declare namespace findFailedR2DirectVersion {
 }
 
 export const findLegacyPluginVersionsForApps = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT target.app_id, hit.plugin_version\nFROM unnest(:appIds::varchar[]) AS target(app_id)\nCROSS JOIN unnest(ARRAY[5, 6, 7]::int[]) AS majors(major)\nCROSS JOIN generate_series(0, 33) AS minors(minor)\nCROSS JOIN LATERAL (\n  SELECT d.plugin_version\n  FROM public.devices d\n  WHERE d.app_id = target.app_id\n    AND d.is_prod IS TRUE\n    AND d.is_emulator IS NOT TRUE\n    AND d.plugin_version >= (majors.major::text || '.' || minors.minor::text)\n    AND d.plugin_version < (majors.major::text || '.' || minors.minor::text || '/')\n  ORDER BY d.plugin_version\n  LIMIT 1\n) hit\n",
+  sql: "WITH ranges AS MATERIALIZED (\n  SELECT major, minor,\n    major::text || '.' || minor::text AS lo,\n    major::text || '.' || minor::text || '/' AS hi\n  FROM unnest(ARRAY[5, 6, 7]::int[]) AS majors(major)\n  CROSS JOIN generate_series(0, 33) AS minors(minor)\n),\n-- Use the same collation as the exact seeks. The largest upper bound\n-- need not come from minor 33 (for example, '7.9/' sorts later under C).\ncandidates AS MATERIALIZED (\n  SELECT target.app_id, first_hit.plugin_version\n  FROM unnest(:appIds::varchar[]) AS target(app_id)\n  CROSS JOIN LATERAL (\n    SELECT d.plugin_version\n    FROM public.devices d\n    WHERE d.app_id = target.app_id\n      AND d.is_prod IS TRUE\n      AND d.is_emulator IS NOT TRUE\n      AND d.plugin_version >= (SELECT min(lo) FROM ranges)\n      AND d.plugin_version < (SELECT max(hi) FROM ranges)\n    ORDER BY d.plugin_version\n    LIMIT 1\n  ) first_hit\n)\nSELECT c.app_id, hit.plugin_version\nFROM candidates c\n-- No range ending at or before the first eligible version can match.\nJOIN ranges r ON r.hi > c.plugin_version\nCROSS JOIN LATERAL (\n  SELECT d.plugin_version\n  FROM public.devices d\n  WHERE d.app_id = c.app_id\n    AND d.is_prod IS TRUE\n    AND d.is_emulator IS NOT TRUE\n    AND d.plugin_version >= r.lo\n    AND d.plugin_version < r.hi\n  ORDER BY d.plugin_version\n  LIMIT 1\n) hit\nORDER BY r.major, r.minor\n",
   params: ["appIds"],
   cardinality: "many",
   readOnly: true,
-  text: "SELECT target.app_id, hit.plugin_version\nFROM unnest($1::varchar[]) AS target(app_id)\nCROSS JOIN unnest(ARRAY[5, 6, 7]::int[]) AS majors(major)\nCROSS JOIN generate_series(0, 33) AS minors(minor)\nCROSS JOIN LATERAL (\n  SELECT d.plugin_version\n  FROM public.devices d\n  WHERE d.app_id = target.app_id\n    AND d.is_prod IS TRUE\n    AND d.is_emulator IS NOT TRUE\n    AND d.plugin_version >= (majors.major::text || '.' || minors.minor::text)\n    AND d.plugin_version < (majors.major::text || '.' || minors.minor::text || '/')\n  ORDER BY d.plugin_version\n  LIMIT 1\n) hit",
+  text: "WITH ranges AS MATERIALIZED (\n  SELECT major, minor,\n    major::text || '.' || minor::text AS lo,\n    major::text || '.' || minor::text || '/' AS hi\n  FROM unnest(ARRAY[5, 6, 7]::int[]) AS majors(major)\n  CROSS JOIN generate_series(0, 33) AS minors(minor)\n),\n-- Use the same collation as the exact seeks. The largest upper bound\n-- need not come from minor 33 (for example, '7.9/' sorts later under C).\ncandidates AS MATERIALIZED (\n  SELECT target.app_id, first_hit.plugin_version\n  FROM unnest($1::varchar[]) AS target(app_id)\n  CROSS JOIN LATERAL (\n    SELECT d.plugin_version\n    FROM public.devices d\n    WHERE d.app_id = target.app_id\n      AND d.is_prod IS TRUE\n      AND d.is_emulator IS NOT TRUE\n      AND d.plugin_version >= (SELECT min(lo) FROM ranges)\n      AND d.plugin_version < (SELECT max(hi) FROM ranges)\n    ORDER BY d.plugin_version\n    LIMIT 1\n  ) first_hit\n)\nSELECT c.app_id, hit.plugin_version\nFROM candidates c\n-- No range ending at or before the first eligible version can match.\nJOIN ranges r ON r.hi > c.plugin_version\nCROSS JOIN LATERAL (\n  SELECT d.plugin_version\n  FROM public.devices d\n  WHERE d.app_id = c.app_id\n    AND d.is_prod IS TRUE\n    AND d.is_emulator IS NOT TRUE\n    AND d.plugin_version >= r.lo\n    AND d.plugin_version < r.hi\n  ORDER BY d.plugin_version\n  LIMIT 1\n) hit\nORDER BY r.major, r.minor",
   order: ["appIds"],
-  marks: [[53,55]],
+  marks: [[495,497]],
   inputs: {"appIds":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"nullable":true},"label":"_varchar"},"kind":"text[]","nullable":false}},
   columns: [["app_id","text"],["plugin_version","text"]],
   row: (v) => ({ "app_id": v[0], "plugin_version": v[1] }),
-  outer: {},
+  outer: {"order":true},
   source: "backend/functions/_backend/private/queries/channels/find_legacy_plugin_versions_for_apps.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<findLegacyPluginVersionsForApps.Params, findLegacyPluginVersionsForApps.Row, "many", "postgres", findLegacyPluginVersionsForApps.QueryError> & QueryColumns<findLegacyPluginVersionsForApps.Row> & {
@@ -1864,6 +1864,39 @@ export declare namespace listNativeObserveReleaseMarkers {
   type Row = { version_name: string; channel_name: string; deployed_at: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "version_name"; decode(value: string): string }, { readonly name: "channel_name"; decode(value: string): string }, { readonly name: "deployed_at"; decode(value: string): string }] } }
+}
+
+export const listOnboardingBillingSummaries = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  o.id AS org_id,\n  o.created_at,\n  o.has_usage_credits,\n  o.created_by,\n  (\n    SELECT pg_catalog.to_json(s)\n    FROM (\n      SELECT\n        si.created_at AS provisioned_at,\n        si.status,\n        si.trial_at,\n        si.paid_at,\n        si.canceled_at,\n        si.subscription_id\n      FROM public.stripe_info si\n      WHERE si.customer_id = o.customer_id\n    ) s\n  ) AS stripe_info\nFROM public.orgs o\nWHERE o.id = ANY(:orgIds::uuid[])\n",
+  params: ["orgIds"],
+  cardinality: "many",
+  text: "SELECT\n  o.id AS org_id,\n  o.created_at,\n  o.has_usage_credits,\n  o.created_by,\n  (\n    SELECT pg_catalog.to_json(s)\n    FROM (\n      SELECT\n        si.created_at AS provisioned_at,\n        si.status,\n        si.trial_at,\n        si.paid_at,\n        si.canceled_at,\n        si.subscription_id\n      FROM public.stripe_info si\n      WHERE si.customer_id = o.customer_id\n    ) s\n  ) AS stripe_info\nFROM public.orgs o\nWHERE o.id = ANY($1::uuid[])",
+  order: ["orgIds"],
+  marks: [[432,434]],
+  inputs: {"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["org_id","text"],["created_at","timestamptz"],["has_usage_credits","bool"],["created_by","text"],["stripe_info","json"]],
+  readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "org_id": v[0], "created_at": v[1], "has_usage_credits": v[2], "created_by": v[3], "stripe_info": v[4] }),
+  key: ["org_id"],
+  outer: {},
+  source: "backend/functions/_backend/private/queries/onboarding/list_onboarding_billing_summaries.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listOnboardingBillingSummaries.Params, listOnboardingBillingSummaries.Row, "many", "postgres", listOnboardingBillingSummaries.QueryError> & QueryColumns<listOnboardingBillingSummaries.Row> & {
+  readonly source: string;
+  readonly "~standard": listOnboardingBillingSummaries.StandardQuery;
+};
+export declare namespace listOnboardingBillingSummaries {
+  type Params = { orgIds: string[] };
+  type Row = {
+    org_id: string;
+    created_at: string | null;
+    /** True only with positive, unexpired usage credits. */
+    has_usage_credits: boolean;
+    created_by: string;
+    stripe_info: { provisioned_at: string; status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null; trial_at: string; paid_at: string | null; canceled_at: string | null; subscription_id: string | null } | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "stripe_info"; decode(value: string): { provisioned_at: string; status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null; trial_at: string; paid_at: string | null; canceled_at: string | null; subscription_id: string | null } }] } }
 }
 
 export const listOrgAppIds = /*#__PURE__*/ reylo.definePostgresQuery({

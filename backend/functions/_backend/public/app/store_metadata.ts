@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
+import { bytesToBase64 } from '../../utils/base64.ts'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, serializeError } from '../../utils/logging.ts'
 
@@ -44,18 +45,6 @@ export function isAllowedStoreIconUrl(rawUrl: string): boolean {
   }
 }
 
-function uint8ArrayToBase64(bytes: Uint8Array) {
-  let binary = ''
-  const chunkSize = 0x8000
-
-  for (let index = 0; index < bytes.length; index += chunkSize) {
-    const chunk = bytes.subarray(index, index + chunkSize)
-    binary += String.fromCodePoint(...chunk)
-  }
-
-  return btoa(binary)
-}
-
 async function fetchIconDataUrl(iconUrl: string | null) {
   if (!iconUrl || !isAllowedStoreIconUrl(iconUrl))
     return null
@@ -84,11 +73,11 @@ async function fetchIconDataUrl(iconUrl: string | null) {
     if (Number.isFinite(declaredLength) && declaredLength > MAX_STORE_ICON_BYTES)
       return null
 
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_STORE_ICON_BYTES)
+    const arrayBuffer = await response.arrayBuffer()
+    if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_STORE_ICON_BYTES)
       return null
 
-    return `data:${contentType};base64,${uint8ArrayToBase64(bytes)}`
+    return `data:${contentType};base64,${bytesToBase64(arrayBuffer)}`
   }
   catch {
     return null

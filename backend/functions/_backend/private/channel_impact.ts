@@ -25,6 +25,7 @@ import { orgBillingGate } from '../utils/org_billing_gate.ts'
 // scan, so it sits behind a short colo cache keyed per app + channel. Several
 // targets share one scan, so the revert dialog asks for both choices at once.
 const POPULATION_CACHE_TTL_SECONDS = 120
+const POPULATION_CACHE_MATCH_TIMEOUT_MS = 200
 const POPULATION_CACHE_PATH = '/.channel-impact-population'
 const MAX_TARGETS = 3
 
@@ -153,7 +154,9 @@ async function readPopulation(c: Context<MiddlewareKeyVariables>, appId: string,
     channelName: channel.name,
     bucket: cacheBucket(POPULATION_CACHE_TTL_SECONDS),
   })
-  const cached = await cache.matchJson<ChannelDevicePopulation>(cacheKey)
+  const cached = await cache.matchJson<ChannelDevicePopulation>(cacheKey, {
+    timeoutMs: POPULATION_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return cached
   const population = await readChannelDevicePopulation(c, appId, channel)

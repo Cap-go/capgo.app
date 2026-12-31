@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -26,6 +26,7 @@ const loading = ref(true)
 const error = ref<string | null>(null)
 const isRestoring = ref(false)
 let intervalId: NodeJS.Timeout | null = null
+let isUnmounted = false
 
 const restoreTarget = computed(() => validateRedirectPath(
   typeof route.query.to === 'string' ? route.query.to : '',
@@ -73,6 +74,9 @@ onMounted(async () => {
       const { data: removalDateStr, error: dateError } = await capgo
         .rpc('get_account_removal_date')
 
+      if (isUnmounted)
+        return
+
       if (dateError) {
         console.error('Error fetching removal date:', dateError)
         error.value = t('error-loading-deletion-date')
@@ -86,12 +90,13 @@ onMounted(async () => {
     }
   }
   catch (err) {
+    if (isUnmounted)
+      return
+
     console.error('Error fetching removal date:', err)
     error.value = t('error-loading-deletion-date')
   }
-  finally {
-    loading.value = false
-  }
+  loading.value = false
 
   // Update current time every second
   intervalId = setInterval(() => {
@@ -99,7 +104,8 @@ onMounted(async () => {
   }, 1000)
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  isUnmounted = true
   if (intervalId) {
     clearInterval(intervalId)
   }

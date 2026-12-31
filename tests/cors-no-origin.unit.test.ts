@@ -90,3 +90,39 @@ describe.each(WORKERS)('CORS answers of the $name worker', ({ fetch, allowed, ex
     expect(parsed).toContain('https://evil.example')
   })
 })
+
+describe('API default CORS origins on a self-hosted console', () => {
+  beforeEach(() => {
+    vi.stubEnv('WEBAPP_URL', 'https://dashboard.example/app')
+    vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://extra.example, myapp://localhost')
+  })
+
+  it('accepts every exact default without parsing URLs', () => {
+    const parse = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      constructor(url: string) {
+        parse(url)
+        super(url)
+      }
+    })
+
+    for (const domain of ['capgo.app', 'preprod.capgo.app', 'development.capgo.app']) {
+      for (const origin of [`https://${domain}`, `https://console.${domain}`])
+        expect(getAllowedCorsOrigin(origin, {} as Context)).toBe(origin)
+    }
+    expect(parse).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['https://CONSOLE.capgo.app:443/', 'https://console.capgo.app'],
+    ['https://dashboard.example', 'https://dashboard.example'],
+    ['https://extra.example', 'https://extra.example'],
+    ['myapp://localhost', 'myapp://localhost'],
+    ['https://console.capgo.com.cn', null],
+    ['https://console.capgo.app:8443', null],
+    ['http://console.capgo.app', null],
+    ['https://console.capgo.app.example', null],
+  ] as const)('keeps the existing policy for %s', (origin, expected) => {
+    expect(getAllowedCorsOrigin(origin, {} as Context)).toBe(expected)
+  })
+})

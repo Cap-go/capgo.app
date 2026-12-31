@@ -55,8 +55,8 @@ function loadPlanUsage(cacheKey: string, orgId: string, statsKey: string): Promi
  * Pass a null/undefined org id to skip the lookup (for example when the org
  * is already over its limit and the usage cannot change the status).
  * `statsKey` (the org's stats_updated_at) refetches as soon as new stats land;
- * a periodic refresh covers a console left open across stats runs and
- * billing-cycle rollovers.
+ * visible tabs poll across stats runs and billing-cycle rollovers. Returning
+ * to a hidden tab checks the cache before restarting the poll.
  */
 export function useOrgPlanUsage(
   orgId: Readonly<Ref<string | null | undefined>>,
@@ -65,8 +65,17 @@ export function useOrgPlanUsage(
   const main = useMainStore()
   const usage = ref<OrgPlanUsagePercent | null>(null)
   const userId = () => main.user?.id ?? ''
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function refreshWhenVisible(force = false) {
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden')
+      void refresh(force)
+  }
+
+  const refreshIfDue = () => refreshWhenVisible()
 
   async function refresh(force = false) {
+    clearTimeout(timer)
     const id = orgId.value
     const uid = userId()
     if (!id || !uid) {
@@ -76,10 +85,15 @@ export function useOrgPlanUsage(
     const cacheKey = `${uid}:${id}`
     const key = statsKey.value ?? ''
     const cached = planUsageCache.get(cacheKey)
-    if (!force && cached && cached.statsKey === key && cached.expiresAt > Date.now()) {
+    const now = Date.now()
+    if (!force && cached && cached.statsKey === key && cached.expiresAt > now) {
+      timer = setTimeout(refreshIfDue, cached.expiresAt - now)
       usage.value = cached.usage
       return
     }
+    // Start the next ten minutes here so an overdue resume cannot be followed
+    // by a second request at the old poll boundary.
+    timer = setTimeout(() => refreshWhenVisible(true), PLAN_USAGE_CACHE_TTL_MS)
     const result = await loadPlanUsage(cacheKey, id, key)
     // Ignore a late answer for another user, another org, or older stats.
     if (userId() === uid && orgId.value === id && (statsKey.value ?? '') === key)
@@ -92,8 +106,13 @@ export function useOrgPlanUsage(
   }, { immediate: true })
   watch(statsKey, () => void refresh())
 
-  const timer = setInterval(() => void refresh(true), PLAN_USAGE_CACHE_TTL_MS)
-  onScopeDispose(() => clearInterval(timer))
+  if (typeof document !== 'undefined')
+    document.addEventListener('visibilitychange', refreshIfDue)
+  onScopeDispose(() => {
+    clearTimeout(timer)
+    if (typeof document !== 'undefined')
+      document.removeEventListener('visibilitychange', refreshIfDue)
+  })
 
   return { usage }
 }

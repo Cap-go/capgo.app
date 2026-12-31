@@ -1,0 +1,197 @@
+import type { Context } from 'hono'
+import type { PrefixDeleteResult } from './s3.ts'
+import { cloudlog } from './logging.ts'
+import { s3 } from './s3.ts'
+import { getEnv } from './utils.ts'
+
+// R2 bucket.list({ limit }) and bucket.delete(keys) both accept up to 1,000 keys per call.
+const R2_PREFIX_DELETE_BATCH_SIZE = 1_000
+
+type R2PrefixDeleteBucket = Pick<R2Bucket, 'list' | 'delete'>
+
+interface DeleteObjectsWithPrefixFastOptions {
+  /** Epoch ms after which no new list/delete operations are started. */
+  deadline?: number
+  /** Relative budget in ms from call start (ignored when `deadline` is provided). */
+  budgetMs?: number
+}
+
+const ENV_SUFFIX_TO_ATTACHMENT_BUCKET: ReadonlyArray<readonly [string, string]> = [
+  ['-prod', 'capgo'],
+  ['-preprod', 'capgo-preprod'],
+  ['-local', 'capgo-local'],
+]
+
+function resolveDirectR2Bucket(c: Context): R2PrefixDeleteBucket | undefined {
+  const candidate = (c.env as { ATTACHMENT_BUCKET?: Partial<R2Bucket> } | undefined)?.ATTACHMENT_BUCKET
+  if (typeof candidate?.list !== 'function' || typeof candidate?.delete !== 'function')
+    return undefined
+  const envName = getEnv(c, 'ENV_NAME').trim()
+  const configuredBucket = getEnv(c, 'S3_BUCKET').trim()
+  if (!envName || !configuredBucket)
+    return undefined
+  const matched = ENV_SUFFIX_TO_ATTACHMENT_BUCKET.find(([suffix]) => envName.endsWith(suffix))
+  if (!matched || matched[1] !== configuredBucket)
+    return undefined
+  return candidate as R2PrefixDeleteBucket
+}
+
+function resolveDeadline(options: DeleteObjectsWithPrefixFastOptions): number | undefined {
+  if (options.deadline !== undefined)
+    return options.deadline
+  if (options.budgetMs !== undefined)
+    return Date.now() + options.budgetMs
+  return undefined
+}
+
+interface DeleteChunksOutcome {
+  deleted: number
+  failed: number
+  stoppedByDeadline: boolean
+  lastError: unknown
+}
+
+async function deleteKeyChunks(
+  bucket: R2PrefixDeleteBucket,
+  keys: string[],
+  deadline: number | undefined,
+): Promise<DeleteChunksOutcome> {
+  let deleted = 0
+  let failed = 0
+  let lastError: unknown
+  for (let i = 0; i < keys.length; i += R2_PREFIX_DELETE_BATCH_SIZE) {
+    if (deadline !== undefined && Date.now() >= deadline)
+      return { deleted, failed, stoppedByDeadline: true, lastError }
+    const batch = keys.slice(i, i + R2_PREFIX_DELETE_BATCH_SIZE)
+    try {
+      await bucket.delete(batch)
+      deleted += batch.length
+    }
+    catch (error) {
+      failed += batch.length
+      lastError = error
+    }
+  }
+  return { deleted, failed, stoppedByDeadline: false, lastError }
+}
+
+type PipelinedListOutcome =
+  | { ok: true, page: R2Objects }
+  | { ok: false, error: unknown }
+
+/**
+ * Deletes every object under `prefix` using the direct R2 `ATTACHMENT_BUCKET`
+ * binding when available and safe, pipelining the next `bucket.list()` page
+ * while awaiting the current `bucket.delete()` batch (bounded to 2 concurrent
+ * ops, zero timers, and every in-flight promise settled before returning).
+ * Falls back to `s3.deleteObjectsWithPrefix()` when `ATTACHMENT_BUCKET` is
+ * unavailable, `ENV_NAME`/`S3_BUCKET` is missing, or they disagree.
+ */
+export async function deleteObjectsWithPrefixFast(
+  c: Context,
+  prefix: string,
+  options: DeleteObjectsWithPrefixFastOptions = {},
+): Promise<PrefixDeleteResult> {
+  // An empty or slash-only prefix would target the whole bucket.
+  if (!prefix || !prefix.replaceAll('/', '').trim())
+    throw new Error('deleteObjectsWithPrefixFast requires a non-empty prefix')
+
+  const deadline = resolveDeadline(options)
+  const bucket = resolveDirectR2Bucket(c)
+  if (!bucket)
+    return s3.deleteObjectsWithPrefix(c, prefix, deadline !== undefined ? { deadline } : {})
+
+  const isExpired = () => deadline !== undefined && Date.now() >= deadline
+  if (isExpired())
+    return { deleted: 0, failed: 0, done: false }
+
+  let deleted = 0
+  let failed = 0
+  let lastCursor: string | undefined
+  let currentPage: R2Objects = await bucket.list({
+    prefix,
+    limit: R2_PREFIX_DELETE_BATCH_SIZE,
+  })
+
+  while (true) {
+    const keys = currentPage.objects.map(object => object.key)
+    const hasMorePages = currentPage.truncated
+    const nextCursor = currentPage.truncated && currentPage.cursor ? currentPage.cursor : undefined
+    const stuckCursor = nextCursor !== undefined && nextCursor === lastCursor
+
+    if (keys.length === 0) {
+      if (!hasMorePages)
+        return { deleted, failed, done: failed === 0 }
+      if (!nextCursor || stuckCursor || isExpired())
+        return { deleted, failed, done: false }
+      lastCursor = nextCursor
+      currentPage = await bucket.list({
+        prefix,
+        limit: R2_PREFIX_DELETE_BATCH_SIZE,
+        cursor: nextCursor,
+      })
+      continue
+    }
+
+    if (isExpired())
+      return { deleted, failed, done: false }
+
+    // Pipeline at most 2 ops: delete current page while prefetching the next
+    // page's cursor (strictly > current page keys). Both promises are always
+    // settled before leaving the iteration so no subrequest leaks in a DO.
+    const canPrefetchNext = nextCursor !== undefined && !stuckCursor
+    const deletePromise = deleteKeyChunks(bucket, keys, deadline)
+    const nextListPromise: Promise<PipelinedListOutcome> | null = canPrefetchNext
+      ? bucket.list({
+          prefix,
+          limit: R2_PREFIX_DELETE_BATCH_SIZE,
+          cursor: nextCursor,
+        }).then(
+          page => ({ ok: true as const, page }),
+          error => ({ ok: false as const, error }),
+        )
+      : null
+
+    const [deleteOutcome, nextListOutcome] = nextListPromise
+      ? await Promise.all([deletePromise, nextListPromise])
+      : [await deletePromise, null]
+
+    deleted += deleteOutcome.deleted
+    failed += deleteOutcome.failed
+
+    if (deleteOutcome.failed > 0) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'deleteObjectsWithPrefixFast R2 delete failed',
+        prefix,
+        deleted,
+        failed,
+        error: deleteOutcome.lastError,
+      })
+    }
+
+    if (deleteOutcome.stoppedByDeadline)
+      return { deleted, failed, done: false }
+
+    if (!hasMorePages)
+      return { deleted, failed, done: failed === 0 }
+
+    if (!nextCursor || stuckCursor || !nextListOutcome)
+      return { deleted, failed, done: false }
+
+    if (!nextListOutcome.ok) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'deleteObjectsWithPrefixFast R2 list failed',
+        prefix,
+        deleted,
+        failed,
+        error: nextListOutcome.error,
+      })
+      return { deleted, failed, done: false }
+    }
+
+    lastCursor = nextCursor
+    currentPage = nextListOutcome.page
+  }
+}

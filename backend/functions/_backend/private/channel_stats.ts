@@ -1,16 +1,24 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
+import type { DailyVersionMap, SparseDailyVersionMap, VersionUsageLike } from '../utils/version_stats_helpers.ts'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
 import { Hono } from 'hono/tiny'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { readDeviceVersionCounts, readStatsVersion } from '../utils/stats.ts'
-import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
-import { buildDailyReportedCountsByName, convertCountsToPercentagesByName, fillMissingDailyCounts } from '../utils/version_stats_helpers.ts'
+import {
+  buildDailyReportedCountsByName,
+  buildSparseDailyReportedCountsByName,
+  convertCountsToPercentagesByName,
+  convertSparseCountsToPercentagesByName,
+  fillMissingDailyCounts,
+  fillMissingSparseDailyCounts,
+} from '../utils/version_stats_helpers.ts'
 import { getChannelStatsChannel, listChannelDeployHistory } from './queries.generated.ts'
-import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 dayjs.extend(utc)
 
@@ -29,6 +37,12 @@ interface AppUsageByVersion {
   uninstall: number | null
 }
 
+interface RawDeployHistoryEntry {
+  version_id: number | null | undefined
+  deployed_at: string | null | undefined
+  app_versions: { name?: string | null } | null | undefined
+}
+
 interface DeploymentHistoryEntry {
   version_name: string
   deployed_at: string
@@ -38,12 +52,70 @@ type StatsPeriodStartReason = 'requested_days' | 'current_version_release'
 const supportedPeriodDays = [1, 3, 7, 30] as const
 type StatsPeriodDays = typeof supportedPeriodDays[number]
 
+const MS_PER_DAY = 86_400_000
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
+const otherVersionsLabel = 'Other versions'
+
 function normalizeStatsPeriodDays(days: number | undefined): StatsPeriodDays | null {
   const requestedDays = days ?? 30
   if (!Number.isInteger(requestedDays) || !supportedPeriodDays.includes(requestedDays as StatsPeriodDays))
     return null
 
   return requestedDays as StatsPeriodDays
+}
+
+function formatUtcDateLabel(date: Date): string {
+  const year = date.getUTCFullYear()
+  const month = date.getUTCMonth() + 1
+  const day = date.getUTCDate()
+  const yearStr = year >= 0 && year < 10000
+    ? String(year).padStart(4, '0')
+    : year < 0
+      ? `-${String(-year).padStart(4, '0')}`
+      : String(year)
+  return `${yearStr}-${month < 10 ? `0${month}` : month}-${day < 10 ? `0${day}` : day}`
+}
+
+function parseDeploymentTimestamp(deployedAt: string): number {
+  if (!deployedAt)
+    return Number.NaN
+  if (ISO_DATE_ONLY_RE.test(deployedAt)) {
+    return new Date(
+      Number(deployedAt.slice(0, 4)),
+      Number(deployedAt.slice(5, 7)) - 1,
+      Number(deployedAt.slice(8, 10)),
+    ).getTime()
+  }
+  const parsed = Date.parse(deployedAt)
+  if (!Number.isNaN(parsed))
+    return parsed
+  return dayjs(deployedAt).valueOf()
+}
+
+function normalizeDeployedAt(deployedAt: string): { iso: string, timestamp: number } {
+  const timestamp = parseDeploymentTimestamp(deployedAt)
+  if (!Number.isNaN(timestamp))
+    return { iso: new Date(timestamp).toISOString(), timestamp }
+  return { iso: dayjs(deployedAt).utc().toISOString(), timestamp: Number.NaN }
+}
+
+function formatUtcDateFromString(value: string): string {
+  const timestamp = parseDeploymentTimestamp(value)
+  if (!Number.isNaN(timestamp))
+    return formatUtcDateLabel(new Date(timestamp))
+  return dayjs(value).utc().format('YYYY-MM-DD')
+}
+
+function sortDeploymentHistoryDescending(deploymentHistory: DeploymentHistoryEntry[]): DeploymentHistoryEntry[] {
+  if (deploymentHistory.length <= 1)
+    return [...deploymentHistory]
+
+  const indexed = deploymentHistory.map(entry => ({
+    entry,
+    timestamp: parseDeploymentTimestamp(entry.deployed_at),
+  }))
+  indexed.sort((a, b) => b.timestamp - a.timestamp)
+  return indexed.map(item => item.entry)
 }
 
 function getStatsPeriod(requestedDays: StatsPeriodDays, endDate: Date, currentVersionReleasedAt: string | null | undefined) {
@@ -73,30 +145,61 @@ function getStatsPeriod(requestedDays: StatsPeriodDays, endDate: Date, currentVe
 }
 
 function generateDateLabels(from: Date, to: Date) {
-  const start = dayjs(from).utc().startOf('day')
-  const end = dayjs(to).utc().startOf('day')
-
-  if (start.isAfter(end))
+  const fromMs = from.getTime()
+  const toMs = to.getTime()
+  if (Number.isNaN(fromMs) || Number.isNaN(toMs))
     return [] as string[]
 
-  const labels: string[] = []
-  let cursor = start
-  while (cursor.isBefore(end) || cursor.isSame(end)) {
-    labels.push(cursor.format('YYYY-MM-DD'))
-    cursor = cursor.add(1, 'day')
+  const startMs = fromMs - ((fromMs % MS_PER_DAY + MS_PER_DAY) % MS_PER_DAY)
+  const endMs = toMs - ((toMs % MS_PER_DAY + MS_PER_DAY) % MS_PER_DAY)
+
+  if (startMs > endMs)
+    return [] as string[]
+
+  const dayCount = Math.floor((endMs - startMs) / MS_PER_DAY) + 1
+  const labels = Array.from<string>({ length: dayCount })
+  const cursor = new Date(startMs)
+  for (let i = 0; i < dayCount; i++) {
+    cursor.setTime(startMs + i * MS_PER_DAY)
+    labels[i] = formatUtcDateLabel(cursor)
   }
 
   return labels
 }
 
-function trimTrailingEmptyLabels(labels: string[], countsByDate: Record<string, Record<string, number>>) {
+function isReadonlyMap<K, V>(value: Record<string, V> | ReadonlyMap<K, V>): value is ReadonlyMap<K, V> {
+  return value instanceof Map
+}
+
+function getDailyTotal(counts: Record<string, number> | ReadonlyMap<string, number> | undefined): number {
+  if (!counts)
+    return 0
+  let total = 0
+  if (isReadonlyMap(counts)) {
+    for (const value of counts.values()) {
+      total += Math.round(value ?? 0)
+    }
+    return total
+  }
+  for (const key in counts) {
+    if (Object.prototype.hasOwnProperty.call(counts, key))
+      total += Math.round(counts[key] ?? 0)
+  }
+  return total
+}
+
+function trimTrailingEmptyLabels(
+  labels: string[],
+  countsByDate: DailyVersionMap | SparseDailyVersionMap,
+) {
   if (labels.length <= 1)
     return labels
 
+  const isMap = countsByDate instanceof Map
   for (let index = labels.length - 1; index >= 0; index--) {
     const label = labels[index]
-    const total = Object.values(countsByDate[label] ?? {}).reduce((sum, value) => sum + Math.round(value ?? 0), 0)
-    if (total > 0)
+    const dayCounts = isMap ? countsByDate.get(label) : countsByDate[label]
+    if (getDailyTotal(dayCounts) > 0)
       return labels.slice(0, index + 1)
   }
 
@@ -106,12 +209,18 @@ function trimTrailingEmptyLabels(labels: string[], countsByDate: Record<string, 
 function createPercentageDatasetsByName(
   versions: string[],
   dates: string[],
-  percentagesByDate: { [date: string]: { [version: string]: number } },
-  countsByDate: { [date: string]: { [version: string]: number } },
+  percentagesByDate: SparseDailyVersionMap,
+  countsByDate: SparseDailyVersionMap,
 ) {
+  const dateLen = dates.length
   return versions.map((version) => {
-    const percentageData = dates.map(date => percentagesByDate[date]?.[version] ?? 0)
-    const countData = dates.map(date => Math.round(countsByDate[date]?.[version] ?? 0))
+    const percentageData = Array.from<number>({ length: dateLen })
+    const countData = Array.from<number>({ length: dateLen })
+    for (let i = 0; i < dateLen; i++) {
+      const date = dates[i]
+      percentageData[i] = percentagesByDate.get(date)?.get(version) ?? 0
+      countData[i] = Math.round(countsByDate.get(date)?.get(version) ?? 0)
+    }
 
     return {
       label: version,
@@ -121,26 +230,25 @@ function createPercentageDatasetsByName(
   })
 }
 
-function selectRecentChannelVersions(
-  deploymentHistory: DeploymentHistoryEntry[],
+function selectRecentChannelVersionsFromSorted(
+  sortedDeploymentHistory: DeploymentHistoryEntry[],
   currentVersionName: string,
   currentCounts: Record<string, number>,
   limit: number = 10,
 ) {
-  const sortedByRecency = [...deploymentHistory]
-    .sort((a, b) => dayjs(b.deployed_at).valueOf() - dayjs(a.deployed_at).valueOf())
-    .map(entry => entry.version_name)
-
   const uniqueRecentDeployed: string[] = []
-  for (const versionName of sortedByRecency) {
-    if (!versionName || uniqueRecentDeployed.includes(versionName))
+  const seen = new Set<string>()
+  for (let i = 0; i < sortedDeploymentHistory.length; i++) {
+    const versionName = sortedDeploymentHistory[i].version_name
+    if (!versionName || seen.has(versionName))
       continue
+    seen.add(versionName)
     uniqueRecentDeployed.push(versionName)
     if (uniqueRecentDeployed.length >= limit)
       break
   }
 
-  if (currentVersionName && !uniqueRecentDeployed.includes(currentVersionName)) {
+  if (currentVersionName && !seen.has(currentVersionName)) {
     uniqueRecentDeployed.unshift(currentVersionName)
     if (uniqueRecentDeployed.length > limit)
       uniqueRecentDeployed.length = limit
@@ -154,53 +262,108 @@ function selectRecentChannelVersions(
     .slice(0, limit)
     .map(([versionName]) => versionName)
 }
-const otherVersionsLabel = 'Other versions'
 
-function getDailyTotal(counts: Record<string, number> | undefined) {
-  return Object.values(counts ?? {}).reduce((sum, value) => sum + Math.round(value ?? 0), 0)
-}
-
-function getUniqueVersionNames(dailyVersion: AppUsageByVersion[], currentVersionName: string) {
-  const versionNames = new Set<string>()
-  if (currentVersionName)
-    versionNames.add(currentVersionName)
-
-  dailyVersion.forEach((row) => {
-    if (row.version_name)
-      versionNames.add(row.version_name)
-  })
-
-  return [...versionNames]
-}
-
-function createChartCountsByDate(
-  labels: string[],
-  countsByDate: Record<string, Record<string, number>>,
-  selectedVersions: string[],
-  allVersions: string[],
+function selectRecentChannelVersions(
+  deploymentHistory: DeploymentHistoryEntry[],
+  currentVersionName: string,
+  currentCounts: Record<string, number>,
+  limit: number = 10,
 ) {
-  const visibleVersions = selectedVersions.filter((version, index, versions) => version && versions.indexOf(version) === index)
-  const hiddenVersions = allVersions.filter(version => !visibleVersions.includes(version))
-  const hasOtherVersions = hiddenVersions.some(version => labels.some(label => (countsByDate[label]?.[version] ?? 0) > 0))
-  const chartVersions = hasOtherVersions ? [...visibleVersions, otherVersionsLabel] : visibleVersions
-  const chartCountsByDate: Record<string, Record<string, number>> = {}
-
-  labels.forEach((label) => {
-    chartCountsByDate[label] = {}
-    visibleVersions.forEach((version) => {
-      chartCountsByDate[label][version] = Math.max(0, Math.round(countsByDate[label]?.[version] ?? 0))
-    })
-    if (hasOtherVersions) {
-      chartCountsByDate[label][otherVersionsLabel] = hiddenVersions.reduce((sum, version) => {
-        return sum + Math.max(0, Math.round(countsByDate[label]?.[version] ?? 0))
-      }, 0)
-    }
-  })
-
-  return { versions: chartVersions, countsByDate: chartCountsByDate }
+  return selectRecentChannelVersionsFromSorted(
+    sortDeploymentHistoryDescending(deploymentHistory),
+    currentVersionName,
+    currentCounts,
+    limit,
+  )
 }
 
-function getLatestCounts(labels: string[], countsByDate: Record<string, Record<string, number>>) {
+function createChartCountsByDateSparse(
+  labels: string[],
+  countsByDate: SparseDailyVersionMap,
+  selectedVersions: string[],
+  allVersionSet: ReadonlySet<string>,
+) {
+  const visibleVersions: string[] = []
+  const visibleSet = new Set<string>()
+  for (let i = 0; i < selectedVersions.length; i++) {
+    const version = selectedVersions[i]
+    if (!version || visibleSet.has(version))
+      continue
+    visibleSet.add(version)
+    visibleVersions.push(version)
+  }
+
+  const labelCount = labels.length
+  const chartCountsByDate = new Map<string, Map<string, number>>()
+  const otherTotals = Array.from<number>({ length: labelCount })
+  const activeVersionSet = new Set<string>()
+  let hasOtherVersions = false
+
+  for (let i = 0; i < labelCount; i++) {
+    const label = labels[i]
+    const dayCounts = countsByDate.get(label)
+    if (!dayCounts || dayCounts.size === 0) {
+      otherTotals[i] = 0
+      continue
+    }
+
+    const dayChart = new Map<string, number>()
+    let otherTotal = 0
+
+    for (const [version, raw] of dayCounts) {
+      if (visibleSet.has(version)) {
+        const value = Math.max(0, Math.round(raw))
+        if (value > 0) {
+          dayChart.set(version, value)
+          activeVersionSet.add(version)
+        }
+      }
+      else if (allVersionSet.has(version)) {
+        if (raw > 0)
+          hasOtherVersions = true
+        otherTotal += Math.max(0, Math.round(raw))
+      }
+    }
+
+    otherTotals[i] = otherTotal
+    if (dayChart.size > 0 || otherTotal > 0)
+      chartCountsByDate.set(label, dayChart)
+  }
+
+  if (hasOtherVersions) {
+    const otherOverwritesVisible = visibleSet.has(otherVersionsLabel)
+    let otherHasPositive = false
+    for (let i = 0; i < labelCount; i++) {
+      const otherTotal = otherTotals[i]
+      const label = labels[i]
+      if (otherTotal > 0) {
+        otherHasPositive = true
+        let dayChart = chartCountsByDate.get(label)
+        if (!dayChart) {
+          dayChart = new Map<string, number>()
+          chartCountsByDate.set(label, dayChart)
+        }
+        dayChart.set(otherVersionsLabel, otherTotal)
+      }
+      else if (otherOverwritesVisible) {
+        chartCountsByDate.get(label)?.delete(otherVersionsLabel)
+      }
+    }
+    if (otherHasPositive)
+      activeVersionSet.add(otherVersionsLabel)
+    else if (otherOverwritesVisible)
+      activeVersionSet.delete(otherVersionsLabel)
+  }
+
+  const chartVersions = hasOtherVersions ? [...visibleVersions, otherVersionsLabel] : visibleVersions
+  return {
+    versions: chartVersions,
+    countsByDate: chartCountsByDate as SparseDailyVersionMap,
+    activeVersionSet,
+  }
+}
+
+function getLatestCounts(labels: string[], countsByDate: DailyVersionMap) {
   if (labels.length === 0)
     return {} as Record<string, number>
 
@@ -208,14 +371,226 @@ function getLatestCounts(labels: string[], countsByDate: Record<string, Record<s
   // the most recent day is temporarily empty due ingestion lag.
   for (let index = labels.length - 1; index >= 0; index--) {
     const label = labels[index]
-    const counts = countsByDate[label] ?? {}
-    const total = Object.values(counts).reduce((sum, value) => sum + value, 0)
+    const counts = countsByDate[label]
+    if (!counts)
+      continue
+    let total = 0
+    for (const key in counts) {
+      if (Object.prototype.hasOwnProperty.call(counts, key))
+        total += counts[key]
+    }
     if (total > 0)
       return counts
   }
 
   const latestLabel = labels[labels.length - 1]
   return countsByDate[latestLabel] ?? {}
+}
+
+function getLatestSparseCounts(
+  labels: string[],
+  countsByDate: SparseDailyVersionMap,
+): ReadonlyMap<string, number> | undefined {
+  if (labels.length === 0)
+    return undefined
+
+  // Prefer the latest non-zero snapshot to avoid false "no devices" when
+  // the most recent day is temporarily empty due ingestion lag.
+  for (let index = labels.length - 1; index >= 0; index--) {
+    const counts = countsByDate.get(labels[index])
+    if (!counts || counts.size === 0)
+      continue
+    let total = 0
+    for (const value of counts.values()) {
+      total += value
+    }
+    if (total > 0)
+      return counts
+  }
+
+  return countsByDate.get(labels[labels.length - 1])
+}
+
+function prepareChannelDeployHistory(
+  deployHistory: readonly RawDeployHistoryEntry[] | null | undefined,
+  currentVersionName: string,
+  currentVersionCreatedAt: string | null | undefined,
+) {
+  const indexedHistory: Array<{ entry: DeploymentHistoryEntry, timestamp: number }> = []
+  const versionIdToName = new Map<string, string>()
+
+  if (deployHistory) {
+    for (let i = 0; i < deployHistory.length; i++) {
+      const deploy = deployHistory[i]
+      const versionName = deploy.app_versions?.name
+      if (!versionName)
+        continue
+      const versionId = deploy.version_id
+      if (versionId !== null && versionId !== undefined)
+        versionIdToName.set(String(versionId), versionName)
+      if (deploy.deployed_at) {
+        const normalized = normalizeDeployedAt(deploy.deployed_at)
+        indexedHistory.push({
+          entry: {
+            version_name: versionName,
+            deployed_at: normalized.iso,
+          },
+          timestamp: normalized.timestamp,
+        })
+      }
+    }
+  }
+
+  const knownVersionNames = new Set(versionIdToName.values())
+  if (currentVersionName)
+    knownVersionNames.add(currentVersionName)
+
+  if (indexedHistory.length > 1)
+    indexedHistory.sort((a, b) => b.timestamp - a.timestamp)
+
+  const deploymentHistorySorted = indexedHistory.map(item => item.entry)
+  let currentVersionRelease: DeploymentHistoryEntry | undefined
+  if (currentVersionName) {
+    for (let i = 0; i < deploymentHistorySorted.length; i++) {
+      if (deploymentHistorySorted[i].version_name === currentVersionName) {
+        currentVersionRelease = deploymentHistorySorted[i]
+        break
+      }
+    }
+  }
+
+  const currentVersionReleasedAt = currentVersionRelease?.deployed_at
+    ?? (currentVersionCreatedAt ? normalizeDeployedAt(currentVersionCreatedAt).iso : null)
+
+  return {
+    deploymentHistorySorted,
+    versionIdToName,
+    knownVersionNames,
+    currentVersionReleasedAt,
+  }
+}
+
+function buildChannelStatsResponse(params: {
+  usageRows: readonly AppUsageByVersion[]
+  period: ReturnType<typeof getStatsPeriod>
+  currentVersionName: string
+  currentVersionReleasedAt: string | null
+  deploymentHistorySorted: DeploymentHistoryEntry[]
+  versionIdToName: ReadonlyMap<string, string>
+  knownVersionNames: ReadonlySet<string>
+  currentCounts: Record<string, number>
+  todayLabel?: string
+}) {
+  const {
+    usageRows,
+    period,
+    currentVersionName,
+    currentVersionReleasedAt,
+    deploymentHistorySorted,
+    versionIdToName,
+    knownVersionNames,
+    currentCounts,
+    todayLabel,
+  } = params
+
+  const allVersionSet = new Set<string>()
+  if (currentVersionName)
+    allVersionSet.add(currentVersionName)
+
+  const dateLabelCache = new Map<string, string>()
+  const normalizedUsage: VersionUsageLike[] = []
+
+  for (let i = 0; i < usageRows.length; i++) {
+    const row = usageRows[i]
+    const rawVersionName = row.version_name
+    // Legacy rows stored the numeric version id; never remap a real bundle name like "123".
+    const versionName = knownVersionNames.has(rawVersionName)
+      ? rawVersionName
+      : (versionIdToName.get(rawVersionName) ?? rawVersionName)
+    if (!versionName)
+      continue
+
+    allVersionSet.add(versionName)
+    const rounded = Math.max(0, Math.round(row.get ?? 0))
+    if (rounded === 0)
+      continue
+
+    let dateLabel = dateLabelCache.get(row.date)
+    if (dateLabel === undefined) {
+      dateLabel = formatUtcDateFromString(row.date)
+      dateLabelCache.set(row.date, dateLabel)
+    }
+
+    normalizedUsage.push({
+      date: dateLabel,
+      version_name: versionName,
+      get: rounded,
+    })
+  }
+
+  const rawAllCountsByDate = buildSparseDailyReportedCountsByName(normalizedUsage, period.labels, allVersionSet)
+  const labels = trimTrailingEmptyLabels(period.labels, rawAllCountsByDate)
+  const allCountsByDate = fillMissingSparseDailyCounts(rawAllCountsByDate, labels, allVersionSet, todayLabel)
+
+  const selectedVersions = selectRecentChannelVersionsFromSorted(deploymentHistorySorted, currentVersionName, currentCounts, 10)
+  const chartCounts = createChartCountsByDateSparse(labels, allCountsByDate, selectedVersions, allVersionSet)
+
+  const activeVersions = chartCounts.versions.filter((version) => {
+    if (version === currentVersionName)
+      return true
+    return chartCounts.activeVersionSet.has(version)
+  })
+
+  const percentagesByDate = convertSparseCountsToPercentagesByName(chartCounts.countsByDate, labels, activeVersions)
+  const datasets = createPercentageDatasetsByName(activeVersions, labels, percentagesByDate, chartCounts.countsByDate)
+
+  const dailyTotals = Array.from<number>({ length: labels.length })
+  let prevDayMap: ReadonlyMap<string, number> | undefined
+  let prevDayTotal = 0
+  for (let i = 0; i < labels.length; i++) {
+    const dayMap = allCountsByDate.get(labels[i])
+    if (dayMap === prevDayMap) {
+      dailyTotals[i] = prevDayTotal
+    }
+    else {
+      prevDayMap = dayMap
+      prevDayTotal = getDailyTotal(dayMap)
+      dailyTotals[i] = prevDayTotal
+    }
+  }
+
+  const latestDailyCounts = getLatestSparseCounts(labels, allCountsByDate)
+  const totalDevices = getDailyTotal(latestDailyCounts)
+  const devicesOnCurrent = currentVersionName ? Math.round(latestDailyCounts?.get(currentVersionName) ?? 0) : 0
+  const percentOnCurrent = totalDevices > 0 ? Math.round((devicesOnCurrent / totalDevices) * 1000) / 10 : 0
+
+  return {
+    labels,
+    datasets,
+    dailyTotals,
+    latestVersion: {
+      name: currentVersionName,
+      percentage: percentOnCurrent.toFixed(1),
+    },
+    currentVersion: currentVersionName,
+    currentVersionReleasedAt,
+    deploymentHistory: deploymentHistorySorted.slice(0, 10),
+    lastDeploymentAt: deploymentHistorySorted[0]?.deployed_at ?? null,
+    totalDeployments: deploymentHistorySorted.length,
+    period: {
+      requested_days: period.requestedDays,
+      actual_days: labels.length,
+      start: dayjs.utc(labels[0] ?? period.startDate).startOf('day').toISOString(),
+      end: dayjs.utc(labels.at(-1) ?? period.endDate).endOf('day').toISOString(),
+      start_reason: period.startReason,
+    },
+    totals: {
+      total_devices: totalDevices,
+      devices_on_current: devicesOnCurrent,
+      devices_on_other: Math.max(0, totalDevices - devicesOnCurrent),
+      percent_on_current: percentOnCurrent,
+    },
+  }
 }
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -296,37 +671,14 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
       cloudlog({ requestId: c.get('requestId'), message: 'Error fetching deploy history', error: deployError })
     }
 
-    const deploymentHistory = (deployHistory || [])
-      .map((deploy) => {
-        const versionName = (deploy.app_versions as any)?.name
-        if (!versionName || !deploy.deployed_at)
-          return null
-        return {
-          version_name: versionName,
-          deployed_at: dayjs(deploy.deployed_at).utc().toISOString(),
-        } satisfies DeploymentHistoryEntry
-      })
-      .filter(Boolean) as DeploymentHistoryEntry[]
-
-    const versionIdToName: Record<string, string> = {}
-
-    for (const deploy of (deployHistory || [])) {
-      const versionName = (deploy.app_versions as any)?.name
-      const versionId = deploy.version_id
-      if (versionName && versionId !== null && versionId !== undefined)
-        versionIdToName[String(versionId)] = versionName
-    }
-
-    const knownVersionNames = new Set(Object.values(versionIdToName))
-    if (currentVersionName)
-      knownVersionNames.add(currentVersionName)
-
-    const currentVersionRelease = deploymentHistory
-      .filter(entry => entry.version_name === currentVersionName)
-      .sort((a, b) => dayjs(b.deployed_at).valueOf() - dayjs(a.deployed_at).valueOf())[0]
     const currentVersionCreatedAt = (channelData.version as any)?.created_at
-    const currentVersionReleasedAt = currentVersionRelease?.deployed_at
-      ?? (currentVersionCreatedAt ? dayjs(currentVersionCreatedAt).utc().toISOString() : null)
+    const {
+      deploymentHistorySorted,
+      versionIdToName,
+      knownVersionNames,
+      currentVersionReleasedAt,
+    } = prepareChannelDeployHistory(deployHistory, currentVersionName, currentVersionCreatedAt)
+
     const period = getStatsPeriod(days, endDate, currentVersionReleasedAt)
     const { startDate } = period
     // Only count usage attributed to this channel (blob5 id, legacy blob4 name).
@@ -342,71 +694,18 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
       { includeUnattributedGets: true },
     )
 
-    const dailyVersion = (usageRows as unknown as AppUsageByVersion[])
-      .map((row) => {
-        // Legacy rows stored the numeric version id; never remap a real bundle name like "123".
-        const mapped = knownVersionNames.has(row.version_name) ? undefined : versionIdToName[row.version_name]
-        return {
-          ...row,
-          version_name: mapped ?? row.version_name,
-          date: dayjs(row.date).utc().format('YYYY-MM-DD'),
-        }
-      })
-      .filter(row => row.version_name)
-
-    const allVersionNames = getUniqueVersionNames(dailyVersion, currentVersionName)
-    const rawAllCountsByDate = buildDailyReportedCountsByName(dailyVersion, period.labels, allVersionNames)
-    const labels = trimTrailingEmptyLabels(period.labels, rawAllCountsByDate)
-    const allCountsByDate = fillMissingDailyCounts(rawAllCountsByDate, labels, allVersionNames)
-
     const currentCounts = await readDeviceVersionCounts(c, body.app_id, channelScope)
 
-    const selectedVersions = selectRecentChannelVersions(deploymentHistory, currentVersionName, currentCounts, 10)
-    const chartCounts = createChartCountsByDate(labels, allCountsByDate, selectedVersions, allVersionNames)
-
-    const activeVersions = chartCounts.versions.filter((version) => {
-      if (version === currentVersionName)
-        return true
-      return labels.some(label => (chartCounts.countsByDate[label]?.[version] ?? 0) > 0)
-    })
-
-    const percentagesByDate = convertCountsToPercentagesByName(chartCounts.countsByDate, labels, activeVersions)
-    const datasets = createPercentageDatasetsByName(activeVersions, labels, percentagesByDate, chartCounts.countsByDate)
-    const dailyTotals = labels.map(label => getDailyTotal(allCountsByDate[label]))
-
-    const latestDailyCounts = getLatestCounts(labels, allCountsByDate)
-    const totalDevices = getDailyTotal(latestDailyCounts)
-    const devicesOnCurrent = currentVersionName ? Math.round(latestDailyCounts[currentVersionName] ?? 0) : 0
-    const percentOnCurrent = totalDevices > 0 ? Math.round((devicesOnCurrent / totalDevices) * 1000) / 10 : 0
-    const deploymentHistorySorted = [...deploymentHistory].sort((a, b) => dayjs(b.deployed_at).valueOf() - dayjs(a.deployed_at).valueOf())
-
-    return c.json({
-      labels,
-      datasets,
-      dailyTotals,
-      latestVersion: {
-        name: currentVersionName,
-        percentage: percentOnCurrent.toFixed(1),
-      },
-      currentVersion: currentVersionName,
+    return c.json(buildChannelStatsResponse({
+      usageRows: usageRows as unknown as AppUsageByVersion[],
+      period,
+      currentVersionName,
       currentVersionReleasedAt,
-      deploymentHistory: deploymentHistorySorted.slice(0, 10),
-      lastDeploymentAt: deploymentHistorySorted[0]?.deployed_at ?? null,
-      totalDeployments: deploymentHistorySorted.length,
-      period: {
-        requested_days: period.requestedDays,
-        actual_days: labels.length,
-        start: dayjs.utc(labels[0] ?? period.startDate).startOf('day').toISOString(),
-        end: dayjs.utc(labels.at(-1) ?? period.endDate).endOf('day').toISOString(),
-        start_reason: period.startReason,
-      },
-      totals: {
-        total_devices: totalDevices,
-        devices_on_current: devicesOnCurrent,
-        devices_on_other: Math.max(0, totalDevices - devicesOnCurrent),
-        percent_on_current: percentOnCurrent,
-      },
-    })
+      deploymentHistorySorted,
+      versionIdToName,
+      knownVersionNames,
+      currentCounts,
+    }))
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'Error fetching channel stats', error })
@@ -417,11 +716,16 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
 export const channelStatsTestUtils = {
   generateDateLabels,
   buildDailyReportedCountsByName,
+  buildSparseDailyReportedCountsByName,
   fillMissingDailyCounts,
+  fillMissingSparseDailyCounts,
   convertCountsToPercentagesByName,
+  convertSparseCountsToPercentagesByName,
   selectRecentChannelVersions,
   getLatestCounts,
   getStatsPeriod,
   normalizeStatsPeriodDays,
   trimTrailingEmptyLabels,
+  prepareChannelDeployHistory,
+  buildChannelStatsResponse,
 }

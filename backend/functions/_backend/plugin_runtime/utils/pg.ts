@@ -977,6 +977,10 @@ const MANIFEST_ROWS_CACHE_PATH = '/.manifest-rows-v1'
 // sets manifest_count, and never rewrites them. A non-empty row set is final and
 // safe to keep a day; empty sets are not cached because the insert may land later.
 const MANIFEST_ROWS_CACHE_TTL_SECONDS = 86400
+// Mostly manifests too big for the KV state (several MB) reach this cache:
+// inside the default 20 ms their body rarely arrives, and the hit was dropped
+// for another full replica read. Past 150 ms the replica is the faster answer.
+const MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS = 150
 
 interface ManifestRow { file_name: string, file_hash: string, s3_path: string }
 
@@ -992,7 +996,7 @@ export async function requestManifestEntriesPostgres(
   // Cache raw rows by version id (not final download URLs — those embed device_id).
   const helper = new CacheHelper(c)
   const cacheKey = helper.buildRequest(MANIFEST_ROWS_CACHE_PATH, { version_id: String(versionId) })
-  const cached = await helper.matchJson<ManifestRow[]>(cacheKey)
+  const cached = await helper.matchJson<ManifestRow[]>(cacheKey, { bodyTimeoutMs: MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS })
   if (cached)
     return cached
 

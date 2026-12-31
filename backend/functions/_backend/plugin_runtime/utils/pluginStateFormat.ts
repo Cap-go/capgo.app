@@ -13,10 +13,17 @@
  * runtime.
  */
 
+import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
+
 export const PLUGIN_STATE_FORMAT = 1
 const KEY_PREFIX = 'ps1'
 /** Workers KV rejects keys longer than 512 bytes. */
 const MAX_KEY_BYTES = 512
+const MAX_INT64_STR = '9223372036854775807'
+const SHA256_CACHE_MAX_ENTRIES = 1024
+const SHA256_CACHE_MAX_INPUT_LEN = 1024
+const sha256Cache = new Map<string, string>()
 /**
  * Apps with at most this many device overrides carry them in the app
  * document (no per-device read). Larger sets use one key per device.
@@ -105,13 +112,26 @@ export interface PluginStatePointer {
 }
 
 export function isPluginStateGeneration(value: unknown): value is string {
-  return typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
+  if (typeof value !== 'string')
+    return false
+  const len = value.length
+  if (len === 0 || len > 19)
+    return false
+  const first = value.charCodeAt(0)
+  if (first < 49 || first > 57)
+    return false
+  for (let i = 1; i < len; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 48 || code > 57)
+      return false
+  }
+  return len < 19 || value <= MAX_INT64_STR
 }
 
 export async function pluginStateImmutableKey(logicalKey: string, generation: string) {
   if (!isPluginStateGeneration(generation))
     throw new Error('Invalid plugin state generation')
-  return `${KEY_PREFIX}:i:${generation.padStart(20, '0')}:${await sha256Hex(logicalKey)}`
+  return `${KEY_PREFIX}:i:${generation.padStart(20, '0')}:${sha256Hex(logicalKey)}`
 }
 
 export interface PluginStateManifestEntry {
@@ -135,48 +155,91 @@ export interface PluginStateManifestDoc {
   sizes: Array<[string, number | string | null]>
 }
 
-function encodePart(value: string) {
-  return encodeURIComponent(value)
+function isUnreservedUriComponent(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    // Unreserved characters untouched by encodeURIComponent: A-Z a-z 0-9 - _ . ! ~ * ' ( )
+    if (
+      (c >= 97 && c <= 122)
+      || (c >= 48 && c <= 57)
+      || c === 46
+      || c === 45
+      || c === 95
+      || (c >= 65 && c <= 90)
+      || c === 126
+      || c === 33
+      || (c >= 39 && c <= 42)
+    ) {
+      continue
+    }
+    return false
+  }
+  return true
 }
 
-async function sha256Hex(value: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+function encodePart(value: string): string {
+  return isUnreservedUriComponent(value) ? value : encodeURIComponent(value)
+}
+
+function sha256Hex(value: string): string {
+  const cacheable = value.length <= SHA256_CACHE_MAX_INPUT_LEN
+  if (cacheable) {
+    const cached = sha256Cache.get(value)
+    if (cached !== undefined) {
+      sha256Cache.delete(value)
+      sha256Cache.set(value, cached)
+      return cached
+    }
+  }
+  const digest = createHash('sha256').update(value, 'utf8').digest('hex')
+  if (cacheable) {
+    if (sha256Cache.size >= SHA256_CACHE_MAX_ENTRIES) {
+      const oldest = sha256Cache.keys().next().value
+      if (oldest !== undefined)
+        sha256Cache.delete(oldest)
+    }
+    sha256Cache.set(value, digest)
+  }
+  return digest
 }
 
 /** Keys too long for KV keep their prefix and hash the rest. */
-async function boundKey(prefix: string, rest: string) {
+function boundKeySync(prefix: string, rest: string): string {
+  const totalLen = prefix.length + rest.length
+  if (totalLen > MAX_KEY_BYTES)
+    return `${prefix}#${sha256Hex(rest)}`
   const key = `${prefix}${rest}`
-  if (new TextEncoder().encode(key).length <= MAX_KEY_BYTES)
+  // Every UTF-16 code unit encodes to at most 3 UTF-8 bytes (surrogate pairs: 2 -> 4 bytes).
+  if (totalLen * 3 <= MAX_KEY_BYTES || Buffer.byteLength(key, 'utf8') <= MAX_KEY_BYTES)
     return key
-  return `${prefix}#${await sha256Hex(rest)}`
+  return `${prefix}#${sha256Hex(rest)}`
 }
 
-export function pluginStateAppKey(appId: string) {
-  return boundKey(`${KEY_PREFIX}:a:`, encodePart(appId))
+export async function pluginStateAppKey(appId: string) {
+  return boundKeySync(`${KEY_PREFIX}:a:`, encodePart(appId))
 }
 
 /** Prefix of every bundle-name key of an app (for listing). */
-async function appKeyPart(appId: string) {
+function appKeyPartSync(appId: string): string {
   const encoded = encodePart(appId)
-  return encoded.length <= 160 ? encoded : `#${await sha256Hex(appId)}`
+  return encoded.length <= 160 ? encoded : `#${sha256Hex(appId)}`
 }
 
 export async function pluginStateVersionKeyPrefix(appId: string) {
-  return `${KEY_PREFIX}:v:${await appKeyPart(appId)}:`
+  return `${KEY_PREFIX}:v:${appKeyPartSync(appId)}:`
 }
 
 export async function pluginStateVersionKey(appId: string, versionName: string) {
-  return boundKey(await pluginStateVersionKeyPrefix(appId), encodePart(versionName))
+  return boundKeySync(`${KEY_PREFIX}:v:${appKeyPartSync(appId)}:`, encodePart(versionName))
 }
 
 /** Prefix of every device override key of an app (for listing). */
 export async function pluginStateDeviceKeyPrefix(appId: string) {
-  return `${KEY_PREFIX}:d:${await appKeyPart(appId)}:`
+  return `${KEY_PREFIX}:d:${appKeyPartSync(appId)}:`
 }
 
 export async function pluginStateDeviceKey(appId: string, deviceId: string) {
-  return boundKey(await pluginStateDeviceKeyPrefix(appId), encodePart(deviceId))
+  return boundKeySync(`${KEY_PREFIX}:d:${appKeyPartSync(appId)}:`, encodePart(deviceId))
 }
 
 export function pluginStateManifestKey(versionId: number | string) {

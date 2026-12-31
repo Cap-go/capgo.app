@@ -1,3 +1,4 @@
+import { clearPendingCancellation } from './stripe_cancellation.ts'
 import type { PgQueryClient } from './pg.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
 import {
@@ -1710,8 +1711,7 @@ export function bankTransferResumeUpdate(subscription: { cancel_at_period_end?: 
   if (!subscription.cancel_at_period_end && typeof subscription.cancel_at !== 'number')
     return {}
   return {
-    cancel_at: '',
-    cancel_at_period_end: false,
+    ...clearPendingCancellation(subscription),
     cancellation_details: { feedback: '', comment: '' },
   }
 }

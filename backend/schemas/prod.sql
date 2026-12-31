@@ -13423,7 +13423,9 @@ BEGIN
       SELECT av.created_at
       FROM public.app_versions av
       WHERE av.app_id = a.app_id AND av.name = a.last_version AND av.deleted = false
-        AND av.app_id = ANY (COALESCE((SELECT public.app_versions_readable_app_ids()), ARRAY[]::character varying[]))
+        -- Hash bundle access once, outside the per-app version index scan.
+        -- The scalar SELECT keeps the helper in an InitPlan even with a custom plan.
+        AND a.app_id IN (SELECT pg_catalog.unnest((SELECT public.app_versions_readable_app_ids())))
       ORDER BY av.created_at DESC
       LIMIT 1
     ) lv ON a.last_version IS NOT NULL
@@ -36800,6 +36802,10 @@ CREATE INDEX "idx_app_versions_owner_org_not_deleted" ON "public"."app_versions"
 
 
 CREATE INDEX "idx_app_versions_retention_cleanup" ON "public"."app_versions" USING "btree" ("deleted", "created_at", "app_id") WHERE ("deleted" = false);
+
+
+
+CREATE INDEX "idx_app_versions_unfinished_upload" ON "public"."app_versions" USING "btree" ("app_id") WHERE (("storage_provider" = 'r2-direct'::"text") AND ("deleted" = false));
 
 
 

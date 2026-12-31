@@ -1,4 +1,6 @@
 import type { Context } from 'hono'
+import { Buffer } from 'node:buffer'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { ServingPolicy } from './servingRegions.ts'
 import { isRestrictedServingPolicy, SERVING_REGIONS } from './servingRegions.ts'
 import { getEnv } from './utils.ts'
@@ -22,43 +24,53 @@ const SERVING_GRANT_STEP_SECONDS = 3600
 const RESTRICTED_BIT = 1 << SERVING_REGIONS.length
 const MAX_MASK = (RESTRICTED_BIT << 1) - 1
 const GRANT_RE = /^(\d{1,4})\.(\d{1,12})\.([\w-]{22})$/
+const SIGNING_KEYS_MAX_ENTRIES = 16
+const ISSUED_MAX_ENTRIES = 4096
 const VERIFIED_MAX_ENTRIES = 4096
 
-const keys = new Map<string, Promise<CryptoKey>>()
+/**
+ * Raw UTF-8 secret bytes per signing key (bounded, oldest-evicting). Using
+ * synchronous Buffers avoids caching cross-request Promise<CryptoKey> values
+ * across Cloudflare Workers requests.
+ */
+const keys = new Map<string, Buffer>()
+/** Issued grants per signing key: deterministic within a 1-hour expiry step. */
+const issued = new WeakMap<Buffer, Map<string, string>>()
 /** Verified grants per signing key: a rotated key never inherits the old key's verifications. */
-const verified = new WeakMap<CryptoKey, Set<string>>()
+const verified = new WeakMap<Buffer, Set<string>>()
 
 function signingSecret(c: Context): string | undefined {
   const value: unknown = c.env?.SERVING_REGION_SIGNING_KEY ?? getEnv(c, 'SERVING_REGION_SIGNING_KEY')
   return typeof value === 'string' && value.length >= 32 ? value : undefined
 }
 
-function signingKey(secret: string) {
-  let key = keys.get(secret)
-  if (!key) {
-    key = crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-    keys.set(secret, key)
+function signingKey(secret: string): Buffer {
+  const existing = keys.get(secret)
+  if (existing)
+    return existing
+  if (keys.size >= SIGNING_KEYS_MAX_ENTRIES) {
+    const oldest = keys.keys().next().value
+    if (oldest !== undefined)
+      keys.delete(oldest)
   }
+  const key = Buffer.from(secret, 'utf8')
+  keys.set(secret, key)
   return key
 }
 
-function base64Url(bytes: Uint8Array) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-async function signature(key: CryptoKey, appId: string, mask: number, expires: number) {
-  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`sg1\n${appId}\n${mask}\n${expires}`))
+function signature(key: Buffer, appId: string, mask: number, expires: number): string {
   // 128 bits of HMAC-SHA256 keep 5k manifest URLs short.
-  return base64Url(new Uint8Array(mac, 0, 16))
+  return createHmac('sha256', key)
+    .update(`sg1\n${appId}\n${mask}\n${expires}`, 'utf8')
+    .digest()
+    .subarray(0, 16)
+    .toString('base64url')
 }
 
-function timingSafeEqual(left: string, right: string) {
-  if (left.length !== right.length)
-    return false
-  let diff = 0
-  for (let index = 0; index < left.length; index++)
-    diff |= left.charCodeAt(index) ^ right.charCodeAt(index)
-  return diff === 0
+function equalSignature(left: string, right: string): boolean {
+  const leftBuf = Buffer.from(left, 'utf8')
+  const rightBuf = Buffer.from(right, 'utf8')
+  return leftBuf.byteLength === rightBuf.byteLength && timingSafeEqual(leftBuf, rightBuf)
 }
 
 export function servingGrantMask(policy: ServingPolicy) {
@@ -90,7 +102,24 @@ export async function issueServingGrant(c: Context, appId: string, policy: Servi
     return null
   const mask = servingGrantMask(policy)
   const expires = Math.ceil((now / 1000 + SERVING_GRANT_LIFETIME_SECONDS) / SERVING_GRANT_STEP_SECONDS) * SERVING_GRANT_STEP_SECONDS
-  return `${mask}.${expires}.${await signature(await signingKey(secret), appId, mask, expires)}`
+  const key = signingKey(secret)
+  let known = issued.get(key)
+  if (!known) {
+    known = new Map()
+    issued.set(key, known)
+  }
+  const cacheKey = `${appId}\n${mask}\n${expires}`
+  const cached = known.get(cacheKey)
+  if (cached !== undefined)
+    return cached
+  const grant = `${mask}.${expires}.${signature(key, appId, mask, expires)}`
+  if (known.size >= ISSUED_MAX_ENTRIES) {
+    const oldest = known.keys().next().value
+    if (oldest !== undefined)
+      known.delete(oldest)
+  }
+  known.set(cacheKey, grant)
+  return grant
 }
 
 /**
@@ -111,7 +140,7 @@ export async function verifyServingGrant(c: Context, appId: string, grant: strin
   const nowSeconds = now / 1000
   if (!policy || expires < nowSeconds || expires > nowSeconds + SERVING_GRANT_LIFETIME_SECONDS + SERVING_GRANT_STEP_SECONDS)
     return null
-  const key = await signingKey(secret)
+  const key = signingKey(secret)
   let known = verified.get(key)
   if (!known) {
     known = new Set()
@@ -119,10 +148,13 @@ export async function verifyServingGrant(c: Context, appId: string, grant: strin
   }
   const memo = `${appId}\n${grant}`
   if (!known.has(memo)) {
-    if (!timingSafeEqual(match[3], await signature(key, appId, mask, expires)))
+    if (!equalSignature(match[3], signature(key, appId, mask, expires)))
       return null
-    if (known.size >= VERIFIED_MAX_ENTRIES)
-      known.clear()
+    if (known.size >= VERIFIED_MAX_ENTRIES) {
+      const oldest = known.values().next().value
+      if (oldest !== undefined)
+        known.delete(oldest)
+    }
     known.add(memo)
   }
   return policy

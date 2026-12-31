@@ -2056,15 +2056,16 @@ export declare namespace listOrgWebhooksPublic {
 }
 
 export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT queue_name\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
+  sql: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name\n",
   params: [],
   cardinality: "many",
-  text: "SELECT queue_name\nFROM pgmq.list_queues()\nORDER BY queue_name",
+  text: "SELECT\n    queue_name,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('q_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS queue_table_exists,\n    CASE\n        WHEN queue_name ~ '^[A-Za-z_][A-Za-z0-9_]*$'\n            THEN\n                pg_catalog.to_regclass(\n                    'pgmq.' || pg_catalog.quote_ident(lower('a_' || queue_name))\n                ) IS NOT NULL\n        ELSE FALSE\n    END AS archive_table_exists\nFROM pgmq.list_queues()\nORDER BY queue_name",
   order: [],
   marks: [],
   inputs: {},
-  columns: [["queue_name","text"]],
-  row: (v) => ({ "queue_name": v[0] }),
+  columns: [["queue_name","text"],["queue_table_exists","bool"],["archive_table_exists","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "queue_name": v[0], "queue_table_exists": v[1], "archive_table_exists": v[2] }),
   outer: {"order":true},
   source: "backend/functions/_backend/public/queries/queue_health/list_pgmq_queues.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -2074,9 +2075,9 @@ export const listPgmqQueues = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace listPgmqQueues {
   type Params = Record<string, never>;
-  type Row = { queue_name: string | null };
+  type Row = { queue_name: string | null; queue_table_exists: boolean; archive_table_exists: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "queue_name"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "queue_name"; decode(value: string): string }, { readonly name: "queue_table_exists"; decode(value: string): boolean }, { readonly name: "archive_table_exists"; decode(value: string): boolean }] } }
 }
 
 export const listStatsAppsAccess = /*#__PURE__*/ reylo.definePostgresQuery({

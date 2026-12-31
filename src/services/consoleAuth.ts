@@ -67,6 +67,9 @@ export function resolveConsoleApiBase(configured: string | undefined) {
   return base.startsWith('/') ? new URL(base, location.origin).href.replace(/\/$/, '') : base
 }
 
+// Preserve a leading BOM so JSON.parse still rejects it, and reject malformed UTF-8.
+const jwtDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 export function decodeJwtPayload(jwt: string): Record<string, any> | null {
   const payload = jwt.split('.')[1]
   if (!payload)
@@ -74,7 +77,10 @@ export function decodeJwtPayload(jwt: string): Record<string, any> | null {
   try {
     const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
     const text = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))
-    return JSON.parse(decodeURIComponent(Array.from(text, char => `%${(char.codePointAt(0) ?? 0).toString(16).padStart(2, '0')}`).join('')))
+    const bytes = new Uint8Array(text.length)
+    for (let i = 0; i < text.length; i++)
+      bytes[i] = text.codePointAt(i) ?? 0
+    return JSON.parse(jwtDecoder.decode(bytes))
   }
   catch {
     return null

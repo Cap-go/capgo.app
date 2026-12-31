@@ -24,7 +24,8 @@ ENV BRANCH=selfhost \
     CAPTCHA_KEY= \
     PLUGIN_REGION_TARGETS='[{"name":"selfhost","envName":"selfhost","url":"https://capgo.invalid/ok"}]'
 RUN bun run build \
-  && rm -f dist/_headers dist/_redirects
+  && rm -f dist/_headers dist/_redirects \
+  && bun selfhost/capgo-proxy/precompress-assets.ts
 
 FROM caddy:2.11.9-alpine
 
@@ -33,6 +34,8 @@ LABEL org.opencontainers.image.source="https://github.com/Cap-go/capgo.app" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
 COPY --from=console /app/dist/ /srv/console/
+# Invoice font that the API worker serves itself on Cloud. The Caddyfile serves it at /api/invoice too.
+COPY cloudflare_workers/api/assets/invoice/ /srv/console/invoice/
 COPY selfhost/capgo-proxy/config.js /srv/console/config.js
 COPY selfhost/capgo-proxy/Caddyfile /etc/caddy/Caddyfile
 COPY --chmod=755 selfhost/capgo-proxy/entrypoint.sh /usr/local/bin/capgo-proxy

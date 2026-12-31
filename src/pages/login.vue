@@ -17,7 +17,9 @@ import IconScanQrCode from '~/icons/qr-code.svg?component'
 import IconDevice from '~/icons/smartphone.svg?component'
 import IconRollback from '~/icons/undo.svg?component'
 import IconTeam from '~/icons/users.svg?component'
+import { withSignInReads } from '~/modules/auth'
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
+import { SESSION_STORAGE_KEY } from '~/services/consoleAuth'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
@@ -70,7 +72,7 @@ const isCheckingSavedSession = ref(true)
 // A saved session usually means auto-login: show a sign-in status instead of flashing the form.
 const hasStoredSession = (() => {
   try {
-    return Object.keys(globalThis.localStorage ?? {}).some(key => /^sb-.+-auth-token$/.test(key))
+    return Object.keys(globalThis.localStorage ?? {}).some(key => key === SESSION_STORAGE_KEY || /^sb-.+-auth-token$/.test(key))
   }
   catch {
     return false
@@ -393,7 +395,7 @@ async function login(form: { email: string, password: string }) {
     await checkReviewAccount(form)
   }
 
-  await checkMfa()
+  await withSignInReads(checkMfa)
 }
 
 async function checkDomain(email: string): Promise<{ has_sso: boolean, enforce_sso?: boolean, provider_id?: string, org_id?: string }> {
