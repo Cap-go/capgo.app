@@ -2,6 +2,47 @@ import { describe, expect, it } from 'vitest'
 import { assertRoleBindingWritten, groupAppBindingsReplaced, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, suspendedAppEditLost, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
 
 describe('syncGroupAppBindingChanges', () => {
+  it('passes the first match to each grant and removes every cleared row in order', async () => {
+    const calls: string[] = []
+    await syncGroupAppBindingChanges(
+      [
+        { id: 'old-1', app_id: 'old' },
+        { id: 'first', app_id: 'keep' },
+        { id: 'no-app', app_id: null },
+        { id: 'old-2', app_id: 'old' },
+        { id: 'second', app_id: 'keep' },
+      ],
+      { keep: 'app_admin', old: '', new: 'app_viewer' },
+      {
+        upsert: async (appId, role, binding) => { calls.push(`${appId}:${role}:${binding?.id ?? 'insert'}`) },
+        remove: async (binding) => { calls.push(`remove:${binding.id}`) },
+      },
+    )
+    expect(calls).toEqual(['keep:app_admin:first', 'new:app_viewer:insert', 'remove:old-1', 'remove:old-2'])
+  })
+
+  it('uses the refreshed snapshot on retry after a partial grant failure', async () => {
+    const snapshot = [{ id: 'original', app_id: 'old', role_name: 'app_viewer' }]
+    const refreshed = [...snapshot, { id: 'granted', app_id: 'a', role_name: 'app_admin' }]
+    const pending = { a: 'app_admin', b: 'app_viewer' }
+    const writes: string[] = []
+    const save = (rows: typeof snapshot) => syncGroupAppBindingChanges(rows, pending, {
+      upsert: async (appId, role, binding) => {
+        if (binding?.role_name === role)
+          return
+        writes.push(appId)
+        if (appId === 'b' && rows === snapshot)
+          throw new Error('dropped')
+      },
+      remove: async (binding) => { writes.push(`remove:${binding.id}`) },
+    })
+
+    await expect(save(snapshot)).rejects.toThrow('dropped')
+    expect(writes).toEqual(['a', 'b'])
+    await save(refreshed)
+    expect(writes).toEqual(['a', 'b', 'b', 'remove:original'])
+  })
+
   it('runs grants before removals', async () => {
     const calls: string[] = []
     await syncGroupAppBindingChanges(
@@ -87,6 +128,21 @@ describe('shouldMarkGroupBindingsStale', () => {
 })
 
 describe('hasConcurrentGroupBindingDrift', () => {
+  it('compares every refreshed duplicate against the first snapshot role, even if it is missing', () => {
+    const first = { id: 'first', app_id: 'a' }
+    const second = { id: 'second', app_id: 'a', role_name: 'app_admin' }
+    const params = {
+      snapshotOrgRole: '',
+      selectedOrgRole: '',
+      refreshedOrgRole: '',
+      snapshotApps: [first, second, { id: 'no-app', app_id: null }],
+      pending: {},
+    }
+    expect(hasConcurrentGroupBindingDrift({ ...params, refreshedApps: [first] })).toBe(false)
+    expect(hasConcurrentGroupBindingDrift({ ...params, refreshedApps: [first, second] })).toBe(true)
+    expect(hasConcurrentGroupBindingDrift({ ...params, refreshedApps: [] })).toBe(true)
+  })
+
   it('detects a concurrent app grant missing from the save snapshot and pending edits', () => {
     expect(hasConcurrentGroupBindingDrift({
       snapshotOrgRole: 'org_member',

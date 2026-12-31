@@ -74,14 +74,6 @@ describe('plugin Supabase write policy', () => {
 
     const envPairs = [
       ['prod', 'prod_eu'],
-      ['prod', 'prod_na'],
-      ['prod', 'prod_sa'],
-      ['prod', 'prod_oc'],
-      ['prod', 'prod_as'],
-      ['prod', 'prod_af'],
-      ['prod', 'prod_me'],
-      ['prod', 'prod_hk'],
-      ['prod', 'prod_jp'],
       ['preprod', 'preprod'],
       ['local', 'local'],
     ] as const

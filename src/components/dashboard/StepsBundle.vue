@@ -206,13 +206,13 @@ watchEffect(async () => {
     console.log('watch app change step 1 via polling')
     realtimeListener.value = true
     await organizationStore.awaitInitialLoad()
+    if (!realtimeListener.value)
+      return
 
-    try {
-      initialCount.value = await getVersionsCount()
-    }
-    catch {
-      initialCount.value = null
-    }
+    const baseline = await getVersionsCount().catch(() => null)
+    if (!realtimeListener.value)
+      return
+    initialCount.value = baseline
 
     clearWatchers()
 
@@ -222,7 +222,7 @@ watchEffect(async () => {
       isPolling = true
       try {
         const current = await getVersionsCount()
-        if (current === null)
+        if (!realtimeListener.value || current === null)
           return
         if (initialCount.value === null) {
           initialCount.value = current
@@ -233,7 +233,7 @@ watchEffect(async () => {
           initialCount.value = current
           clearWatchers()
           const latestId = await getLatestVersionId()
-          if (step.value !== 1)
+          if (!realtimeListener.value || step.value !== 1)
             return
           step.value += 1
           latestBundleId.value = latestId ?? ''
@@ -255,6 +255,7 @@ watchEffect(async () => {
 })
 
 onUnmounted(() => {
+  realtimeListener.value = false
   clearWatchers()
 })
 </script>

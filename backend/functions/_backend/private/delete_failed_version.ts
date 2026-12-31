@@ -9,6 +9,7 @@ import { s3 } from '../utils/s3.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
+import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { deleteFailedR2DirectVersion, findFailedR2DirectVersion } from './queries.generated.ts'
 
@@ -80,6 +81,7 @@ app.delete('/', middlewareKey(), async (c) => {
   if (errorVersion || !version) {
     throw simpleError('error_already_deleted', 'Already deleted', { errorVersion })
   }
+  await requirePreviewVersionOwnership(c, version.id)
   await deleteFailedVersionRow(c, version)
   return c.json(BRES)
 })

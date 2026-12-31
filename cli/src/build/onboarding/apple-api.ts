@@ -401,10 +401,24 @@ export interface AscProfileSummary {
   bundleIdentifier: string
 }
 
-export async function listProfilesForCert(
+const LIST_PROFILES_URL = '/profiles?include=certificates,bundleId&fields[certificates]=name&fields[bundleIds]=identifier&limit=200'
+
+export interface ProfileIndexCache {
+  getForCert: (certificateId: string) => Promise<AscProfileSummary[]>
+  clear: () => void
+}
+
+/**
+ * List ALL provisioning profiles on the team in a single paginated sweep and
+ * index them by every linked Apple certificate resource ID.
+ *
+ * Uses sparse fieldsets (`fields[certificates]=name`, `fields[bundleIds]=identifier`)
+ * so App Store Connect omits unused multi-KB base64 DER `certificateContent`
+ * blobs from `included`.
+ */
+export async function listAllProfilesWithCertIds(
   token: string,
-  certificateId: string,
-): Promise<AscProfileSummary[]> {
+): Promise<Map<string, AscProfileSummary[]>> {
   // There's no direct "profiles for a given cert" endpoint on the ASC
   // API — both naïve attempts return 4xx:
   //   - `/profiles?filter[certificates]=X` → 400, "'certificates' is not
@@ -415,21 +429,20 @@ export async function listProfilesForCert(
   //     side; profiles → certificates is the navigable direction).
   //
   // The supported approach is to list ALL profiles with
-  // `include=certificates,bundleId`, then filter client-side to those
-  // whose `relationships.certificates.data[]` array includes our cert id.
-  // Limit=200 is Apple's documented max for /profiles.
+  // `include=certificates,bundleId`, then index client-side by every id in
+  // `relationships.certificates.data[]`. Limit=200 is Apple's documented max
+  // for /profiles.
   //
   // PAGINATION: the 200 cap is on the TEAM's total profile count (apps ×
   // distribution types × extensions × dev machines), NOT on profiles
-  // matching our cert. Teams with 200+ active profiles would silently
+  // matching a single cert. Teams with 200+ active profiles would silently
   // lose matches on page 2+ if we ignored `body.links.next`, causing
   // import-checking-apple-cert to misroute to no-match-recovery and
   // create-new to collide with an existing-but-paginated-away profile.
-  // We walk every page and accumulate before applying the client-side
-  // cert-id filter.
+  // We walk every page and accumulate before indexing by cert ID.
   const allData: any[] = []
   const allIncluded: any[] = []
-  let url: string = '/profiles?include=certificates,bundleId&limit=200'
+  let url: string = LIST_PROFILES_URL
   while (url) {
     const body = await ascFetch(url, token)
     if (Array.isArray(body.data))
@@ -449,24 +462,84 @@ export async function listProfilesForCert(
     if (item.type === 'bundleIds' && item.attributes?.identifier)
       bundleById.set(item.id, item.attributes.identifier)
   }
-  // Client-side cert-id filter on `relationships.certificates.data[].id`.
-  // Apple's included response includes the cert resources too, but we
-  // only need the reference array to decide which profiles to keep.
-  const profiles = allData.filter((p: any) => {
+
+  const byCertId = new Map<string, AscProfileSummary[]>()
+  for (const p of allData) {
     const certs: { id: string }[] = p.relationships?.certificates?.data ?? []
-    return certs.some(c => c.id === certificateId)
-  })
-  return profiles.map((p: any): AscProfileSummary => {
+    if (certs.length === 0)
+      continue
     const bundleRelId = p.relationships?.bundleId?.data?.id as string | undefined
-    return {
+    const summary: AscProfileSummary = {
       id: p.id,
-      name: p.attributes.name || '',
-      profileType: p.attributes.profileType || '',
-      profileContent: p.attributes.profileContent || '',
-      expirationDate: p.attributes.expirationDate || '',
+      name: p.attributes?.name || '',
+      profileType: p.attributes?.profileType || '',
+      profileContent: p.attributes?.profileContent || '',
+      expirationDate: p.attributes?.expirationDate || '',
       bundleIdentifier: bundleRelId ? bundleById.get(bundleRelId) || '' : '',
     }
-  })
+    const seenCertIds = new Set<string>()
+    for (const c of certs) {
+      if (!c?.id || seenCertIds.has(c.id))
+        continue
+      seenCertIds.add(c.id)
+      const list = byCertId.get(c.id)
+      if (list)
+        list.push(summary)
+      else
+        byCertId.set(c.id, [summary])
+    }
+  }
+  return byCertId
+}
+
+/**
+ * Session-level memoization for team-wide provisioning profile fetches.
+ * Shares a single in-flight `listAllProfilesWithCertIds` promise across
+ * concurrent and sequential per-cert lookups, evicts on error so transient
+ * Apple API failures are retried, and supports explicit invalidation after
+ * profile mutations or session resets.
+ */
+export function createProfileIndexCache(
+  getToken: () => Promise<string>,
+  options?: { ttlMs?: number },
+): ProfileIndexCache {
+  const ttlMs = options?.ttlMs
+  let entry: { promise: Promise<Map<string, AscProfileSummary[]>>, builtAt: number } | null = null
+
+  function getIndex(): Promise<Map<string, AscProfileSummary[]>> {
+    const expired = entry !== null && ttlMs !== undefined && Date.now() - entry.builtAt > ttlMs
+    if (!entry || expired) {
+      const promise = (async () => {
+        const token = await getToken()
+        return listAllProfilesWithCertIds(token)
+      })()
+      // A failed build must not poison the cache — drop it so the next call retries.
+      promise.catch(() => {
+        if (entry?.promise === promise)
+          entry = null
+      })
+      entry = { promise, builtAt: Date.now() }
+    }
+    return entry.promise
+  }
+
+  return {
+    getForCert: async (certificateId: string) => {
+      const byCertId = await getIndex()
+      return [...(byCertId.get(certificateId) ?? [])]
+    },
+    clear: () => {
+      entry = null
+    },
+  }
+}
+
+export async function listProfilesForCert(
+  token: string,
+  certificateId: string,
+): Promise<AscProfileSummary[]> {
+  const byCertId = await listAllProfilesWithCertIds(token)
+  return byCertId.get(certificateId) ?? []
 }
 
 /**

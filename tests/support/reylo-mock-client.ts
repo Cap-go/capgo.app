@@ -59,7 +59,7 @@ function inferOid(key: string, values: unknown[], sql: string): number {
     return 1700
   if (key === 'native_packages' || (key === 'value' && sql.includes('get_organization_cli_warnings')))
     return 3807
-  if ((key === 'serving_regions' || key === 'serving_region_mode') && sql.includes('to_jsonb(apps)'))
+  if ((key === 'serving_regions' || key === 'serving_region_mode') && sql.includes(`to_jsonb(apps.${key})`))
     return 3802
   if (decimalColumns.has(key) && (sample === undefined || typeof sample === 'number' || typeof sample === 'string'))
     return 1700

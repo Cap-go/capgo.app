@@ -148,10 +148,14 @@ describe('scheduleSubscriptionCancel', () => {
 })
 
 describe('resumeSubscription', () => {
-  it('clears both period-end and dated cancellation', async () => {
+  it.each([
+    { periodEnd: true, date: 1_900_000_000, update: { cancel_at_period_end: false } },
+    { periodEnd: false, date: 1_900_000_000, update: { cancel_at: '' } },
+    { periodEnd: false, date: null, update: {} },
+  ])('clears only the applicable cancellation field for periodEnd=$periodEnd date=$date', async ({ periodEnd, date, update }) => {
     const stripe = createStripe()
     mockActiveSubscription('sub_123')
-    stripe.subscriptions.retrieve.mockResolvedValue({ status: 'active', cancel_at_period_end: false, cancel_at: null, items: { data: [] } })
+    stripe.subscriptions.retrieve.mockResolvedValue({ status: 'active', cancel_at_period_end: periodEnd, cancel_at: date, items: { data: [] } })
 
     stripe.subscriptions.update.mockResolvedValue({ currency: 'usd' })
     await resumeSubscription(createContext(), createBillingContext(stripe))
@@ -159,8 +163,7 @@ describe('resumeSubscription', () => {
     expect(mocks.syncBillingProfile).toHaveBeenCalled()
 
     expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_123', {
-      cancel_at: '',
-      cancel_at_period_end: false,
+      ...update,
       metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
       cancellation_details: { feedback: '', comment: '' },
     }, expect.anything())
@@ -1230,7 +1233,7 @@ describe('schedule-managed subscription cancel and resume', () => {
       currency: 'usd',
       schedule: 'sub_sched_example',
       cancel_at_period_end: false,
-      cancel_at: null,
+      cancel_at: periodEnd,
       metadata: {},
       discounts: [],
       items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd, discounts: [] }] },
@@ -1241,7 +1244,6 @@ describe('schedule-managed subscription cancel and resume', () => {
 
     expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_123', {
       cancel_at: '',
-      cancel_at_period_end: false,
       metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
       cancellation_details: { feedback: '', comment: '' },
     }, expect.anything())

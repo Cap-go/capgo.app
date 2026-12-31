@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import type { Context } from 'hono'
 import { isPluginStateGeneration } from './pluginStateFormat.ts'
 import { getEnv } from './utils.ts'
@@ -77,18 +78,25 @@ export const REGION_TO_LOCATION_HINT: Readonly<Record<string, DurableObjectLocat
 
 const REGION_ENV_RE = /^capgo_plugin-([a-z]{2})-(?:prod|preprod)$/
 const INTEGER_REVISION_RE = /^\d+$/
-const utf8Encoder = new TextEncoder()
 
 type AnyContext = Context<any>
 
 export function utf8ByteLength(value: string): number {
-  return utf8Encoder.encode(value).byteLength
+  return Buffer.byteLength(value, 'utf8')
 }
 
 export function fnv1a32(input: string): number {
   let hash = 0x811C9DC5
-  for (const char of input) {
-    hash ^= char.codePointAt(0) ?? 0
+  for (let i = 0; i < input.length; i++) {
+    let cp = input.charCodeAt(i)
+    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < input.length) {
+      const low = input.charCodeAt(i + 1)
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        cp = ((cp - 0xD800) << 10) + (low - 0xDC00) + 0x10000
+        i++
+      }
+    }
+    hash ^= cp
     hash = Math.imul(hash, 0x01000193)
   }
   return hash >>> 0
@@ -122,6 +130,8 @@ export function isRevisionAtLeast(incoming: string | null, existing: string | nu
     return true
   if (incoming === null)
     return false
+  if (incoming === existing)
+    return true
   if ((isPluginStateGeneration(incoming) && isPluginStateGeneration(existing))
     || (INTEGER_REVISION_RE.test(incoming) && INTEGER_REVISION_RE.test(existing))) {
     return BigInt(incoming) >= BigInt(existing)

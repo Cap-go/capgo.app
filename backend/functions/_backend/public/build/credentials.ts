@@ -49,6 +49,7 @@ import {
   insertAppBuildCredentials,
   insertBuildCredentialsAuditLog,
   listAppBuildCredentials,
+  listAppBuildCredentialsSummary,
   lockAppOwnerForUpdate,
   resealAppBuildCredentials,
   upsertAppBuildCredentials,
@@ -202,14 +203,16 @@ export async function getAppOwnerOrg(c: Context, appId: string): Promise<string>
 }
 
 type StoredRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'platform' | 'ciphertext' | 'key_version' | 'summary' | 'created_at' | 'updated_at' | 'created_by'>
+type StoredSummaryRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'platform' | 'summary' | 'created_at' | 'updated_at'>
 
 /**
  * Hyperdrive caches every SELECT by (query text, params) for about 60s, and the AGENTS.md hard rule
  * forbids bypassing that cache. Reads that run right before a credentials write (the write itself,
  * the signing setups) therefore use their own query text (`getAppBuildCredentialsBeforeWrite`): the
  * pre-write state they see (often "no row yet") must never be cached under the key that
- * /build/request, the install link and the status route read (`listAppBuildCredentials`), or a build
- * started right after `build credentials push` gets that stale "not found".
+ * /build/request, the install link (`listAppBuildCredentials`), or the status route
+ * (`listAppBuildCredentialsSummary`) read, or a build started right after `build credentials push`
+ * gets that stale "not found".
  */
 interface LoadStoredBuildCredentialsOptions {
   /** True when the caller reads to decide what to write next: uses the write path's cache key. */
@@ -234,6 +237,22 @@ async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatfor
   }
   if (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials load failed', app_id: appId, platform, error })
+    quickError(503, 'database_unavailable', 'Cannot load stored build credentials')
+  }
+  return data ?? []
+}
+
+async function loadStoredCredentialSummaries(c: Context, appId: string): Promise<StoredSummaryRow[]> {
+  let data: StoredSummaryRow[] | null = null
+  let error: unknown = null
+  try {
+    data = await withAdminPg(c, async pg => (await listAppBuildCredentialsSummary.run(pg, { appId })) as StoredSummaryRow[])
+  }
+  catch (err) {
+    error = err
+  }
+  if (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials load failed', app_id: appId, error })
     quickError(503, 'database_unavailable', 'Cannot load stored build credentials')
   }
   return data ?? []
@@ -548,7 +567,7 @@ function resolveWriteActor(c: Context, apikey?: ApikeyRow): AuditActor {
 export async function getBuildCredentialsStatus(c: Context): Promise<Response> {
   const appId = parseAppId(c.req.query('app_id'))
   await requireAppPermission(c, READ_PERMISSION, appId)
-  const rows = await loadStoredRows(c, appId)
+  const rows = await loadStoredCredentialSummaries(c, appId)
   const platforms: BuildCredentialsPlatformStatus[] = PLATFORMS.map((platform) => {
     const row = rows.find(r => r.platform === platform)
     return row

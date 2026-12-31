@@ -12,6 +12,7 @@ vi.mock('../cli/src/analytics/track.ts', () => ({ trackEvent: vi.fn() }))
 import { decideBuilderCtaSurface, maybePromptBuilderCta } from '../cli/src/bundle/builder-cta.ts'
 
 const baseParams = {
+  canBuild: true,
   incompatible: true,
   interactive: true,
   hasCredentials: false,
@@ -69,7 +70,7 @@ async function getClackCancelSymbol(): Promise<symbol> {
 }
 
 describe('decideBuilderCtaSurface', () => {
-  const base = { incompatible: true, interactive: true, hasCredentials: false }
+  const base = { incompatible: true, interactive: true, hasCredentials: false, canBuild: true }
   it.concurrent('skips when compatible', () => {
     expect(decideBuilderCtaSurface({ ...base, incompatible: false })).toBe('skip')
   })
@@ -78,6 +79,10 @@ describe('decideBuilderCtaSurface', () => {
   })
   it.concurrent('prompts onboarding when interactive with no credentials', () => {
     expect(decideBuilderCtaSurface(base)).toBe('prompt-onboarding')
+  })
+  it.concurrent('skips when the API key cannot run builds', () => {
+    expect(decideBuilderCtaSurface({ ...base, canBuild: false })).toBe('skip')
+    expect(decideBuilderCtaSurface({ ...base, canBuild: false, interactive: false })).toBe('skip')
   })
   it.concurrent('prompts build when interactive with credentials', () => {
     expect(decideBuilderCtaSurface({ ...base, hasCredentials: true })).toBe('prompt-build')
@@ -163,6 +168,12 @@ describe('maybePromptBuilderCta', () => {
     finally {
       warn.mockRestore()
     }
+  })
+
+  it('does not prompt when the API key cannot run builds', async () => {
+    const select = vi.fn()
+    expect(await maybePromptBuilderCta({ ...baseParams, canBuild: false, select })).toBe('continue')
+    expect(select).not.toHaveBeenCalled()
   })
 
   it('shows the CI ad and continues when non-interactive', async () => {

@@ -59,7 +59,18 @@ export const modes = {
   //   bun run updates-edge-cache:set 1%
   prod_eu: {
     ...prodEu,
-    domains: ['plugin.capgo.app', ...prodEu.domains],
+    domains: [
+      'plugin.capgo.app',
+      ...prodEu.domains,
+      'plugin.me.capgo.app',
+      'plugin.hk.capgo.app',
+      'plugin.jp.capgo.app',
+      'plugin.as.capgo.app',
+      'plugin.na.capgo.app',
+      'plugin.af.capgo.app',
+      'plugin.oc.capgo.app',
+      'plugin.sa.capgo.app',
+    ],
     triggers: [
       ...route(
         'capgo.app',
@@ -106,18 +117,31 @@ export const modes = {
       SNIPPET_EDGE_STATS_REPLAY: bindings.queue({ name: 'capgo-snippet-edge-stats-replay' }),
     },
   },
-  prod_me: prodRegion('me', 'gcp:me-central1'),
-  prod_hk: prodRegion('hk', 'gcp:asia-east2'),
-  prod_jp: prodRegion('jp', 'gcp:asia-northeast1'),
-  prod_as: prodRegion('as', 'gcp:asia-south1'),
-  prod_na: prodRegion('na', 'gcp:us-east5'),
-  prod_af: prodRegion('af', 'gcp:africa-south1'),
-  prod_oc: prodRegion('oc', 'gcp:australia-southeast1'),
-  prod_sa: prodRegion('sa', 'gcp:southamerica-east1'),
+  // Optional worker in front of prod_eu (near.ts, docs/plugin-near-worker.md).
+  // No placement, so it runs where the device connects, and on purpose no
+  // domain or route: deploying it moves no traffic. Its name does not start
+  // with prod_, so the plugin-wide secret scripts never pick it up.
+  near_prod: {
+    ...base,
+    name: 'capgo_plugin-near-prod',
+    entrypoint: './near.ts',
+    logpush: false,
+    observability: { enabled: true, headSamplingRate: 0.001, issues: { enabled: true } },
+    env: {
+      PLUGIN_EU: bindings.worker({ worker: 'capgo_plugin-eu-prod' }),
+      PLUGIN_STATE: prodEu.env.PLUGIN_STATE,
+      PLUGIN_STATE_POINTERS: prodEu.env.PLUGIN_STATE_POINTERS,
+      // Its own outcome counts, never device stats.
+      PLUGIN_NEAR_RESULTS: bindings.analyticsEngineDataset({ name: 'plugin_near_results' }),
+      ENV_NAME: bindings.text('capgo_plugin-near-prod'),
+      FILES_BANDWIDTH_ZONE_TAGS: prodEu.env.FILES_BANDWIDTH_ZONE_TAGS,
+      PLUGIN_FILE_DOWNLOAD_BASE_URL: prodEu.env.PLUGIN_FILE_DOWNLOAD_BASE_URL,
+    },
+  },
   preprod: {
     ...base,
     name: 'capgo_plugin-eu-preprod',
-    observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
+    observability: { enabled: true, headSamplingRate: 0.1, issues: { enabled: true } },
     placement: EU_PLACEMENT,
     domains: ['plugin.preprod.capgo.app'],
     exports: regionStateDoExports,

@@ -205,10 +205,17 @@ try {
       fetchStartTimer = setTimeout(() => reject(new Error('telemetry fetch never started')), 5000)
     }),
   ]).finally(() => clearTimeout(fetchStartTimer))
-  await flushAnalytics(50)
-  assert.ok(capturedSignal, 'in-flight telemetry fetch received an abort signal')
-  assert.equal(capturedSignal.aborted, true, 'flush aborts in-flight telemetry past its window')
-  await hung.catch(() => {})
+  const firstSignal = capturedSignal
+  const startupFlush = flushAnalytics(50)
+  // A tool can start while MCP startup is still flushing its own events.
+  const later = trackEvent({ apikey: 'tool-key', apiHost: 'https://api.example.com', channel: 'channel', event: 'List channel', orgId: 'o' })
+  await startupFlush
+  assert.ok(firstSignal, 'in-flight telemetry fetch received an abort signal')
+  assert.equal(firstSignal.aborted, true, 'flush aborts in-flight telemetry past its window')
+  assert.equal(capturedSignal.aborted, false, 'startup flush leaves the new tool request alone')
+  await flushAnalytics(0)
+  assert.equal(capturedSignal.aborted, true, 'shutdown flush cancels the stalled tool request')
+  await Promise.all([hung, later])
 
   console.log('✅ analytics track.ts tests passed')
 }

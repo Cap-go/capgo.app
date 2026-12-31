@@ -63,6 +63,22 @@ const EVENTS_PING_MS = 30_000
 // Must match SESSION_EXPIRED_CODE in the ConsoleEvents Durable Object.
 const EVENTS_EXPIRED_CODE = 4001
 
+function waitForEventRetry(ms: number, signal: AbortSignal, wakeOnOnline: boolean) {
+  return new Promise<boolean>((resolve) => {
+    const target = wakeOnOnline && typeof window !== 'undefined' ? window : undefined
+    let timer: ReturnType<typeof setTimeout>
+    const finish = (event?: Event) => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      target?.removeEventListener('online', finish)
+      resolve(event?.type === 'online')
+    }
+    timer = setTimeout(finish, ms)
+    signal.addEventListener('abort', finish)
+    target?.addEventListener('online', finish)
+  })
+}
+
 function eventsSocketURL(baseURL: string, orgId: string) {
   const url = new URL(`${baseURL}/private/console/events`, globalThis.location?.href)
   url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
@@ -223,14 +239,33 @@ export function createConsoleClient(options: { persistSession?: boolean } = {}) 
   }
 
   async function pumpEvents(orgId: string, controller: AbortController, callback: (status: RealtimeChannelStatus) => void, onEvent: (payload: unknown) => void) {
+    const { signal } = controller
     let failures = 0
-    while (!controller.signal.aborted) {
-      const outcome = await connectEvents(orgId, controller.signal, callback, onEvent)
+    let retryAt = 0
+    while (!signal.aborted) {
+      const outcome = await connectEvents(orgId, signal, (status) => {
+        if (status === 'SUBSCRIBED')
+          retryAt = 0
+        callback(status)
+      }, onEvent)
       if (outcome === 'stop')
         return
+      if (signal.aborted)
+        break
+      // Allow one early attempt per backoff. If its handshake fails, keep
+      // the original deadline and ignore further online hints until then.
+      if (retryAt) {
+        const remaining = retryAt - performance.now()
+        retryAt = 0
+        if (remaining > 0)
+          await waitForEventRetry(remaining, signal, false)
+        continue
+      }
       failures = outcome === 'ok' ? 0 : failures + 1
-      if (!controller.signal.aborted)
-        await sleep(Math.min(EVENTS_MAX_BACKOFF_MS, 1000 * 2 ** failures))
+      const delay = Math.min(EVENTS_MAX_BACKOFF_MS, 1000 * 2 ** failures)
+      const deadline = performance.now() + delay
+      const early = await waitForEventRetry(delay, signal, outcome === 'retry')
+      retryAt = early ? deadline : 0
     }
     callback('CLOSED')
   }

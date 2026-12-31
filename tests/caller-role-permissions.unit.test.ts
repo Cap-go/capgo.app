@@ -11,7 +11,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
 }))
 
-const { getGroupRolePermissionError, callerHoldsAllRolePermissions } = await import('../backend/functions/_backend/utils/rbac.ts')
+const { callerHoldsAllRolePermissions, callerHoldsAllRolePermissionsBatch, getGroupRolePermissionError } = await import('../backend/functions/_backend/utils/rbac.ts')
 
 it.each([
   { scope: 'channel', appId: 'com.example.app' },
@@ -68,5 +68,37 @@ describe('callerHoldsAllRolePermissions', () => {
         orgId: '00000000-0000-4000-8000-000000000333',
       },
     )).resolves.toBe(true)
+  })
+
+  it('evaluates multiple role-permission checks in one batched query and fails closed on missing rows', async () => {
+    executeMock.mockClear()
+    await expect(callerHoldsAllRolePermissionsBatch(
+      mockPgExecutor(executeMock) as any,
+      '00000000-0000-4000-8000-000000000111',
+      [],
+    )).resolves.toEqual([])
+    expect(executeMock).not.toHaveBeenCalled()
+
+    executeMock.mockResolvedValueOnce({
+      rows: [
+        { idx: 2, missing_permission: false },
+        { idx: 0, missing_permission: false },
+        { idx: 1, missing_permission: true },
+        // idx 3 intentionally omitted -> must fail closed (false)
+      ],
+    })
+
+    const results = await callerHoldsAllRolePermissionsBatch(
+      mockPgExecutor(executeMock) as any,
+      '00000000-0000-4000-8000-000000000111',
+      [
+        { roleId: '00000000-0000-4000-8000-000000000221', scope: { orgId: '00000000-0000-4000-8000-000000000333' } },
+        { roleId: '00000000-0000-4000-8000-000000000222', scope: { orgId: '00000000-0000-4000-8000-000000000333', publicAppId: 'com.example.app' } },
+        { roleId: '00000000-0000-4000-8000-000000000223', scope: { orgId: '00000000-0000-4000-8000-000000000333', publicAppId: 'com.example.app', channelId: 7 } },
+        { roleId: '00000000-0000-4000-8000-000000000224', scope: { orgId: '00000000-0000-4000-8000-000000000333' } },
+      ],
+    )
+    expect(executeMock).toHaveBeenCalledTimes(1)
+    expect(results).toEqual([true, false, true, false])
   })
 })

@@ -80,13 +80,13 @@ LEFT JOIN LATERAL (
     (
       SELECT date::timestamptz FROM public.daily_version
       WHERE app_id = batch.app_id AND install > 0
-      ORDER BY date ASC
+      ORDER BY daily_version.date ASC
       LIMIT 1
     ) AS first_install_at,
     (
       SELECT date::timestamptz FROM public.daily_version
       WHERE app_id = batch.app_id AND install > 0
-      ORDER BY date DESC
+      ORDER BY daily_version.date DESC
       LIMIT 1
     ) AS last_install_at
 ) dv ON true

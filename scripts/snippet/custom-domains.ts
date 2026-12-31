@@ -8,6 +8,9 @@ import { OWNED_PLUGIN_EXPRESSION } from './owned-expression.ts'
 // manifest-size endpoint. Host normalization excludes case and DNS-root-dot
 // variants of internal targets too. Methods remain the Worker's responsibility,
 // including CORS preflight and channel GET/PUT/DELETE; do not restrict to POST.
+// /files is included because a custom hostname only routes to the plugin worker,
+// which has no /files: the snippet sends it to a host the files worker serves.
+// api.capgo.com.cn/files* already has a files worker route.
 export const CUSTOM_DOMAIN_PLUGIN_EXPRESSION = [
   '(not (lower(trim_end(http.host, ".")) eq "capgo.app"',
   'or ends_with(lower(trim_end(http.host, ".")), ".capgo.app")',
@@ -15,8 +18,9 @@ export const CUSTOM_DOMAIN_PLUGIN_EXPRESSION = [
   'or ends_with(lower(trim_end(http.host, ".")), ".usecapgo.com")',
   'or lower(trim_end(http.host, ".")) eq "workers.dev"',
   'or ends_with(lower(trim_end(http.host, ".")), ".workers.dev"))',
-  'and http.request.uri.path in {"/updates" "/stats" "/channel_self" "/updates/manifest_size"',
-  '"/plugin/updates" "/plugin/stats" "/plugin/channel_self" "/plugin/updates/manifest_size"})',
+  'and (http.request.uri.path in {"/updates" "/stats" "/channel_self" "/updates/manifest_size"',
+  '"/plugin/updates" "/plugin/stats" "/plugin/channel_self" "/plugin/updates/manifest_size"}',
+  'or (http.host ne "api.capgo.com.cn" and (http.request.uri.path eq "/files" or starts_with(http.request.uri.path, "/files/")))))',
 ].join(' ')
 
 // Split only unconditional OR alternatives. A branch inside AND, NOT, or a

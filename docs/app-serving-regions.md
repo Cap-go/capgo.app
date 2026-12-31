@@ -272,14 +272,14 @@ subrequest, and no receipt is signed per request.
   but this is a mitigation, not a guarantee: a stale write that lands after
   the last re-purge stays until the next purge or the 24-hour TTL. This is an
   accepted residual risk. A compare-and-set would cost a subrequest of the
-  five-subrequest budget on every learn, the per-request cost this design
+  three-subrequest budget on every learn, the per-request cost this design
   removes. Before activation, the purge gate (rollout step 2) must show that
   an app-tag purge actually evicts entries on every deployed host and zone.
   Restricted apps never get learned answers (as before), so the policy entry
   overwrites nothing. In enforcing builds, cached on-prem and plan-upgrade
   answers at the same key also carry the app's main tag, so a publication
   evicts them before a deselected region could be served one. A worker 503 carrying `X-Serving-Policy: unavailable` is
-  returned as is and does not open the circuit for that worker. Until a data
+  returned as is. Until a data
   center has learned a restricted policy, its synthetic `/stats` answers
   (`{"status":"ok"}`) deliver nothing, and their Logpush replay is enforced
   with the recorded `EdgeColoCode`; the sampled `/stats` and every other
@@ -367,6 +367,9 @@ no deployment, provider mutation or automatic production activation.
    per-app policy fails closed before app data; a missing document reads as
    the legacy all/Route default (restrictive policies are always published).
    The DB policy and cache gates all use the same request policy.
+   If the [near worker](plugin-near-worker.md) has its route, run
+   `bun scripts/plugin-near.ts answer off` first, then deploy this artifact to it
+   too: an enforcing build answers nothing there.
 4. Verify every deployed ingress has the enforcing build, correct bindings and
    key, and initialized policies. Drain old publisher builds too: every
    `plugin_state_sync` drain must run a build that settles with the

@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
   from: vi.fn(),
+  rpc: vi.fn(),
   channel: vi.fn(),
   removeChannel: vi.fn(),
   getSession: vi.fn(),
@@ -85,6 +86,7 @@ vi.mock('~/services/console', () => ({
   getConsoleApiHost: () => 'https://api.example.test',
   useConsole: () => ({
     from: mocks.from,
+    rpc: mocks.rpc,
     channel: mocks.channel,
     removeChannel: mocks.removeChannel,
     auth: {
@@ -183,7 +185,10 @@ vi.mock('~/components/dashboard/BuildStatsChart.vue', () => ({
   default: defineComponent({ setup: () => () => h('div', { 'data-test': 'build-stats-chart' }) }),
 }))
 vi.mock('~/components/dashboard/BuildTimeChart.vue', () => ({
-  default: defineComponent({ setup: () => () => h('div', { 'data-test': 'build-time-chart' }) }),
+  default: defineComponent({
+    props: { data: Array },
+    setup: props => () => h('div', { 'data-test': 'build-time-chart' }, JSON.stringify(props.data)),
+  }),
 }))
 vi.mock('~/components/dashboard/BuildSuccessRateChart.vue', () => ({
   default: defineComponent({ setup: () => () => h('div', { 'data-test': 'build-success-rate-chart' }) }),
@@ -196,18 +201,23 @@ vi.mock('~/components/dashboard/ChartCard.vue', () => ({
       isLoading: Boolean,
       hasData: Boolean,
       errorMessage: String,
+      total: Number,
+      lastDayEvolution: Number,
     },
-    setup: props => () => h('div', {
+    setup: (props, { slots }) => () => h('div', {
       'data-test': 'chart-card',
+      'data-total': props.total,
+      'data-evolution': props.lastDayEvolution,
       'data-loading': String(props.isLoading),
       'data-has-data': String(props.hasData),
       'data-error': props.errorMessage ?? '',
-    }, props.errorMessage ?? ''),
+    }, props.errorMessage ?? slots.default?.()),
   }),
 }))
 
 const { default: DeviceDeploymentsPage } = await import('../src/pages/app/[app].device.[device].deployments.vue')
 const { default: DeviceLogsPage } = await import('../src/pages/app/[app].device.[device].logs.vue')
+const { provideBuildChartRequests } = await import('../src/services/buildChartRequests')
 const { useBuildCardStats } = await import('../src/composables/useBuildCardStats')
 const { default: BuildStatsCard } = await import('../src/components/dashboard/BuildStatsCard.vue')
 const { default: BuildTimeCard } = await import('../src/components/dashboard/BuildTimeCard.vue')
@@ -359,7 +369,7 @@ describe('product rules round 7 frontend guards', () => {
   })
 
   describe('build chart stats composable and cards', () => {
-    it('skips querying when orgId and appId are empty and keeps loading true if superseded during the 300ms delay', async () => {
+    it('skips empty targets, ignores stale loads and shows the latest result without a timer', async () => {
       vi.useFakeTimers()
 
       const props = reactive({
@@ -391,32 +401,103 @@ describe('product rules round 7 frontend guards', () => {
       expect(loadSpy).not.toHaveBeenCalled()
       expect(state.isLoading.value).toBe(false)
 
-      // Start first request and resolve immediately so it enters the 300ms minimum-spinner delay.
       props.appId = 'com.example.one'
       await nextTick()
-      firstLoad.resolve(5)
-      await Promise.resolve()
-      await Promise.resolve()
-
-      // Before 300ms elapses, supersede with a second request.
-      vi.advanceTimersByTime(100)
       props.appId = 'com.example.two'
       await nextTick()
-      expect(state.isLoading.value).toBe(true)
-
-      // First request's 300ms timeout finishes while second request is still pending:
-      // isLoading MUST stay true.
-      vi.advanceTimersByTime(250)
-      await Promise.resolve()
+      expect(loadSpy).toHaveBeenCalledTimes(2)
+      firstLoad.resolve(5)
+      await nextTick()
+      expect(state.result.value).toBe(0)
       expect(state.isLoading.value).toBe(true)
 
       secondLoad.resolve(9)
-      await Promise.resolve()
-      await Promise.resolve()
-      vi.advanceTimersByTime(300)
-      await Promise.resolve()
+      await nextTick()
       expect(state.isLoading.value).toBe(false)
       expect(state.result.value).toBe(9)
+    })
+
+    it('shares all pages across sibling cards but reads again on refresh and org changes', async () => {
+      let denied = false
+      const range = vi.fn(async (from: number, _to: number) => denied ? { data: null, error: { code: '42501' } } : ({
+        data: from === 0 ? Array.from({ length: 1000 }, () => ({ status: 'pending' })) : [
+          { created_at: new Date().toISOString(), status: 'succeeded', platform: 'ios' },
+        ],
+        error: null,
+      }))
+      const eq = vi.fn().mockReturnThis()
+      mocks.from.mockImplementation(() => ({
+        select: vi.fn().mockReturnThis(),
+        eq,
+        gte: vi.fn().mockReturnThis(),
+        lte: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        range,
+      }))
+      const reload = ref(0)
+      const Harness = defineComponent({
+        setup() {
+          provideBuildChartRequests()
+          return () => [
+            h(BuildStatsCard, { appId: 'com.example.demo', reloadTrigger: reload.value }),
+            h(BuildSuccessRateCard, { appId: 'com.example.demo', reloadTrigger: reload.value }),
+          ]
+        },
+      })
+      const { container } = mountComponent(Harness)
+      await flushAsync()
+      expect(range.mock.calls).toEqual([[0, 999], [1000, 1999]])
+      expect(eq).toHaveBeenCalledWith('app_id', 'com.example.demo')
+      expect(container.querySelectorAll('[data-has-data="true"]')).toHaveLength(2)
+
+      reload.value++
+      await flushAsync()
+      expect(range).toHaveBeenCalledTimes(4)
+      orgState.currentOrganization = { gid: 'org-2' }
+      await flushAsync()
+      expect(range).toHaveBeenCalledTimes(6)
+
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        denied = true
+        reload.value++
+        await flushAsync()
+        expect(range).toHaveBeenCalledTimes(7)
+        expect(container.querySelectorAll('[data-has-data="false"]')).toHaveLength(2)
+        expect(container.querySelectorAll('[data-error]:not([data-error=""])')).toHaveLength(2)
+
+        denied = false
+        reload.value++
+        await flushAsync()
+        expect(range).toHaveBeenCalledTimes(9)
+        expect(container.querySelectorAll('[data-has-data="true"]')).toHaveLength(2)
+      }
+      finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it.each([
+      [{ appId: 'com.example.app' }, { p_app_id: 'com.example.app' }],
+      [{ orgId: 'org-1', appId: 'com.example.app' }, { p_org_id: 'org-1' }],
+    ])('loads one scoped series for %o and rounds the total from raw seconds', async (props, scope) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-03-30T12:34:56Z'))
+      mocks.rpc.mockResolvedValueOnce({
+        data: [{ day_index: 29, billable_seconds: 16 }, { day_index: 0, billable_seconds: 70 }],
+        error: null,
+      })
+      const { container } = mountComponent(BuildTimeCard, props)
+      await vi.advanceTimersByTimeAsync(301)
+      expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('get_build_time_daily_seconds', {
+        ...scope,
+        p_start: '2026-03-01T00:00:00.000Z',
+        p_end: '2026-03-30T12:34:56.000Z',
+      })
+      const card = container.querySelector('[data-test="chart-card"]')
+      expect(card?.getAttribute('data-total')).toBe('1')
+      expect(Number(card?.getAttribute('data-evolution'))).toBeCloseTo(-75)
+      expect(JSON.parse(container.querySelector('[data-test="build-time-chart"]')!.textContent!)).toEqual([1.2, ...Array.from({ length: 28 }).fill(0), 0.3])
     })
 
     it.each([
@@ -426,6 +507,7 @@ describe('product rules round 7 frontend guards', () => {
     ])('passes error-message to ChartCard when %s fails to load', async (_label, CardComponent) => {
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
+        mocks.rpc.mockResolvedValue({ data: null, error: { message: 'query failed' } })
         mocks.from.mockImplementation(() => ({
           select: () => ({
             eq: () => ({

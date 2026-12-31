@@ -83,4 +83,27 @@ describe('manifest rows cache isolation', () => {
     ])
     expect(mocks.query).toHaveBeenCalledOnce()
   })
+
+  it('serves a hit whose body takes longer than the lookup bound without a second replica read', async () => {
+    const rows = [{ file_name: 'index.html', file_hash: 'aaa', s3_path: 'orgs/org/apps/com.example.app/delta/index.html' }]
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async () => new Response(new ReadableStream({
+          start(controller) {
+            setTimeout(() => {
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(rows)))
+              controller.close()
+            }, 40)
+          },
+        })),
+        put: vi.fn(),
+      }),
+    })
+    const app = new Hono()
+    app.get('/', async c => c.json(await requestManifestEntriesPostgres(c, 4242, {} as any, 'com.example.app')))
+
+    const res = await app.request('http://plugin.eu.capgo.app/')
+    expect(await res.json()).toEqual(rows)
+    expect(mocks.query).not.toHaveBeenCalled()
+  })
 })

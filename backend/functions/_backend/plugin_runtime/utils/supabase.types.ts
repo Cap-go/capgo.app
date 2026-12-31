@@ -5306,6 +5306,7 @@ export type Database = {
           queued_app_ids: string[]
           queued_count: number
           requested_at: string
+          scheduled_until: string
           skipped_count: number
         }[]
       }

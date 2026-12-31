@@ -9,17 +9,20 @@ export interface BuilderCtaContext {
   incompatible: boolean
   interactive: boolean
   hasCredentials: boolean
+  /** False when the API key lacks `app.build_native` for this app. */
+  canBuild: boolean
 }
 
 /**
  * Pure decision: which Builder CTA surface (if any) to show for this upload.
- * - `skip`: do nothing (compatible bundle).
+ * - `skip`: do nothing (compatible bundle, or a key that cannot run builds —
+ *   offering Builder to it ends in a permission error after the user says yes).
  * - `ci-ad`: non-interactive — print a one-off ad, never prompt.
  * - `prompt-onboarding` / `prompt-build`: interactive prompt, branched on
  *   whether the app already has build credentials.
  */
 export function decideBuilderCtaSurface(ctx: BuilderCtaContext): BuilderCtaSurface {
-  if (!ctx.incompatible)
+  if (!ctx.incompatible || !ctx.canBuild)
     return 'skip'
   if (!ctx.interactive)
     return 'ci-ad'
@@ -86,6 +89,8 @@ export interface MaybePromptBuilderCtaParams {
   interactive: boolean
   /** Whether the app already has saved build credentials (resolved by the caller). */
   hasCredentials: boolean
+  /** Whether the API key has `app.build_native` for this app (resolved by the caller). */
+  canBuild: boolean
   appId: string
   orgId: string
   apikey: string
@@ -118,6 +123,7 @@ async function runBuilderCta(params: MaybePromptBuilderCtaParams): Promise<Build
     incompatible: params.incompatible,
     interactive: params.interactive,
     hasCredentials,
+    canBuild: params.canBuild,
   })
   if (surface === 'skip')
     return 'continue'

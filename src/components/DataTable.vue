@@ -35,12 +35,16 @@ import { buildTableColumnLinkMap, getOptionalRouter, handleNavigationClick, isPl
 
 interface Props {
   isLoading?: boolean
+  /** Rows are readable while the full dataset and its total are still pending. */
+  preview?: boolean
   filterText?: string
   filters?: { [key: string]: boolean }
   filterLabels?: { [key: string]: string }
   /** Extra active filters contributed by the filter-extras slot (e.g. selects). */
   extraFilterCount?: number
   searchPlaceholder?: string
+  /** Submit pending text on plain Enter for tables that fetch on update:search. */
+  searchOnEnter?: boolean
   showAdd?: boolean
   addTo?: NavigationTarget
   addDisabled?: boolean
@@ -209,7 +213,7 @@ function clearAllFilters() {
 
 function clearViewFilters() {
   searchVal.value = ''
-  emit('update:search', '')
+  submitSearch()
   emit('update:currentPage', 1)
   clearAllFilters()
   if (props.autoReload !== false)
@@ -217,7 +221,7 @@ function clearViewFilters() {
 }
 
 function sortClick(key: number) {
-  if (!props.columns[key].sortable)
+  if (props.preview || !props.columns[key].sortable)
     return
   let sortable = props.columns[key].sortable
   if (sortable === 'asc')
@@ -249,7 +253,7 @@ function sameValues(a: string[], b: string[]) {
 }
 
 function updateUrlParams() {
-  if (!props.syncUrl)
+  if (props.preview || !props.syncUrl)
     return
   if (tablePath !== window.location.pathname) {
     tableWrites.clear()
@@ -299,7 +303,7 @@ function loadFromUrlParams() {
   const searchParam = params.get('search')
   if (searchParam && searchParam !== searchVal.value) {
     searchVal.value = searchParam
-    emit('update:search', searchVal.value)
+    submitSearch()
   }
   const pageParam = params.get('page')
   if (pageParam && pageParam !== props.currentPage.toString()) {
@@ -352,15 +356,58 @@ onUnmounted(() => {
 })
 
 onMounted(() => {
-  loadFromUrlParams()
+  if (!props.preview)
+    loadFromUrlParams()
+})
+
+watch(() => props.preview, (preview) => {
+  if (!preview)
+    loadFromUrlParams()
 })
 
 // Restart on changes and cancel on scope disposal so an old table cannot rewrite the next route.
 const { start: debouncedUpdateUrlParams } = useTimeoutFn(updateUrlParams, 1000, { immediate: false })
 
-const debouncedSearch = useDebounceFn(() => {
-  emit('update:search', searchVal.value)
-}, 1000)
+const searchTimer = useTimeoutFn(submitSearch, 1000, { immediate: false })
+let submittedSearch = searchVal.value
+let composingSearch = false
+let ignoreEnterUntil = 0
+
+function startSearchComposition() {
+  if (!props.searchOnEnter)
+    return
+  composingSearch = true
+  searchTimer.stop()
+}
+
+function endSearchComposition(event: Event) {
+  if (!composingSearch)
+    return
+  composingSearch = false
+  // WebKit can deliver the confirming keydown just after compositionend.
+  // Release on keyup or after a short grace period for IMEs without keyup.
+  ignoreEnterUntil = event.timeStamp + 50
+  if (searchVal.value !== submittedSearch)
+    searchTimer.start()
+}
+
+function submitSearch() {
+  if (props.searchOnEnter && submittedSearch === searchVal.value)
+    return
+  submittedSearch = searchVal.value
+  emit('update:search', submittedSearch)
+}
+
+function onSearchEnter(event: KeyboardEvent) {
+  if (!props.searchOnEnter || event.defaultPrevented || event.repeat || event.isComposing)
+    return
+  if (composingSearch || event.timeStamp < ignoreEnterUntil)
+    return
+  if (!(event.target instanceof HTMLInputElement) || event.target.form || event.target.disabled)
+    return
+  searchTimer.stop()
+  submitSearch()
+}
 
 const hasRunInitialFilterSync = ref(false)
 const hasLoadingCycleCompleted = ref(false)
@@ -405,7 +452,8 @@ watch(
 )
 
 watch(searchVal, () => {
-  debouncedSearch()
+  if (!composingSearch)
+    searchTimer.start()
   debouncedUpdateUrlParams()
   if (props.autoReload === false)
     return
@@ -625,7 +673,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
           size="sm"
           hide-label-on-mobile
           :label="t('reload')"
-          :loading="isReloading"
+          :loading="isReloading || preview"
           @click="handleResetClick"
         />
         <div
@@ -803,13 +851,20 @@ const paginationClass = computed(() => props.mobileFixedPagination
         <div v-if="$slots['toolbar-extras']" class="flex h-10 shrink-0 items-center self-end sm:self-auto">
           <slot name="toolbar-extras" />
         </div>
-        <TableSearchContainer class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs">
+        <TableSearchContainer
+          class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs"
+          @compositionstart="startSearchComposition"
+          @compositionend="endSearchComposition"
+          @focusout="endSearchComposition"
+          @keydown.enter.exact="onSearchEnter"
+          @keyup.enter="ignoreEnterUntil = 0"
+        >
           <label :for="searchInputId" class="sr-only">{{ searchAriaLabel }}</label>
           <FormField
             :id="searchInputId"
             v-model="searchVal" :placeholder="searchPlaceholder" :prefix-icon="IconSearch"
             :aria-label="searchAriaLabel"
-            :disabled="isLoading" enterkeyhint="send" outer-class="mb-0! w-full sm:w-52 md:w-56 lg:w-64 xl:w-80"
+            :disabled="isLoading || preview" enterkeyhint="send" outer-class="mb-0! w-full sm:w-52 md:w-56 lg:w-64 xl:w-80"
           />
         </TableSearchContainer>
       </div>
@@ -822,13 +877,13 @@ const paginationClass = computed(() => props.mobileFixedPagination
             <th v-if="props.massSelect" class="px-4 md:px-6" />
             <th
               v-for="(col, i) in columns" :key="i" scope="col" class="px-4 py-2.5 md:px-6 font-semibold md:whitespace-nowrap" :class="{
-                'cursor-pointer select-none hover:text-slate-900 dark:hover:text-white transition-colors': col.sortable,
+                'cursor-pointer select-none hover:text-slate-900 dark:hover:text-white transition-colors': col.sortable && !preview,
                 'hidden md:table-cell': !col.mobile,
               }" @click="sortClick(i)"
             >
               <div class="flex items-center gap-1 first-letter:uppercase">
                 {{ col.label }}
-                <div v-if="col.sortable" class="shrink-0">
+                <div v-if="col.sortable && !preview" class="shrink-0">
                   <IconSortUp v-if="col.sortable === 'asc'" class="w-3.5 h-3.5 text-blue-600 dark:text-azure-400" />
                   <IconSortDown v-else-if="col.sortable === 'desc'" class="w-3.5 h-3.5 text-blue-600 dark:text-azure-400" />
                   <IconSort v-else class="w-3.5 h-3.5 opacity-50" />
@@ -1041,7 +1096,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
       </table>
     </div>
 
-    <nav :class="paginationClass" aria-label="Table navigation">
+    <nav v-if="!preview" :class="paginationClass" aria-label="Table navigation">
       <span class="text-sm text-slate-500 dark:text-slate-400">
         <span class="hidden mr-1 md:inline-block">
           {{ t("showing") }}

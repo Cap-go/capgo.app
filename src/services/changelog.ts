@@ -308,13 +308,39 @@ export interface HighlightPart {
   match: boolean
 }
 
+const HIGHLIGHT_PATTERN_CACHE_LIMIT = 64
+const highlightPatternCache = new Map<string, RegExp>()
+
+function getHighlightPattern(normalizedQuery: string): RegExp {
+  const cached = highlightPatternCache.get(normalizedQuery)
+  if (cached)
+    return cached
+
+  const words = normalizedQuery.split(/\s+/).filter(Boolean).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
+  const pattern = new RegExp(`(${words.join('|')})`, 'i')
+
+  if (highlightPatternCache.size >= HIGHLIGHT_PATTERN_CACHE_LIMIT) {
+    const oldestKey = highlightPatternCache.keys().next().value
+    if (oldestKey !== undefined)
+      highlightPatternCache.delete(oldestKey)
+  }
+  highlightPatternCache.set(normalizedQuery, pattern)
+  return pattern
+}
+
 /** Split text into parts so the template can wrap search hits in <mark> without v-html. */
 export function highlightParts(text: string, query: string): HighlightPart[] {
-  const words = query.split(/\s+/).filter(Boolean).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
-  if (!words.length)
+  const normalizedQuery = query.trim()
+  if (!normalizedQuery)
     return [{ text, match: false }]
-  const pattern = new RegExp(`(${words.join('|')})`, 'gi')
-  return text.split(pattern).filter(Boolean).map(part => ({ text: part, match: words.some(word => new RegExp(`^${word}$`, 'i').test(part)) }))
+  const pieces = text.split(getHighlightPattern(normalizedQuery))
+  const parts: HighlightPart[] = []
+  for (let i = 0; i < pieces.length; i++) {
+    const part = pieces[i]
+    if (part)
+      parts.push({ text: part, match: (i & 1) === 1 })
+  }
+  return parts
 }
 
 /** Render the small markdown subset release notes use (**bold**, `code`, #123) as safe parts. */

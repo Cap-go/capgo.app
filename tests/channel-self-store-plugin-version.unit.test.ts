@@ -81,6 +81,7 @@ describe('channel_self override KV plugin version gate', () => {
       app_id: 'com.test.app',
       channel_id: 42,
       device_id: 'device-id',
+      is_device_self_set: false,
     })
   })
 

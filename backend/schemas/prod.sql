@@ -6302,7 +6302,7 @@ $$;
 ALTER FUNCTION "public"."cleanup_audit_logs_bookkeeping_noise"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."cleanup_audit_logs_for_long_canceled_orgs"("max_batches" integer DEFAULT 1000000, "batch_size" integer DEFAULT 1000, "max_runtime_ms" integer DEFAULT 60000) RETURNS bigint
+CREATE OR REPLACE FUNCTION "public"."cleanup_audit_logs_for_long_canceled_orgs"("max_batches" integer DEFAULT 50, "batch_size" integer DEFAULT 1000, "max_runtime_ms" integer DEFAULT 60000) RETURNS bigint
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
@@ -6310,11 +6310,17 @@ DECLARE
   batch_no integer := 0;
   deleted_batch integer;
   deleted_total bigint := 0;
-  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 1000000));
+  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 50));
   v_batch_size integer := GREATEST(1, COALESCE(batch_size, 1000));
   v_max_runtime_ms integer := GREATEST(1000, COALESCE(max_runtime_ms, 60000));
   started_at timestamptz := pg_catalog.clock_timestamp();
   remaining_ms bigint;
+  -- Orgs left to purge, and the last audit row handled for the first of them.
+  v_org_ids uuid[];
+  v_after_at timestamptz := '-infinity'::timestamptz;
+  v_after_id bigint := 0;
+  v_last_org bigint;
+  v_last_org_kept boolean;
 BEGIN
   LOOP
     batch_no := batch_no + 1;
@@ -6330,23 +6336,76 @@ BEGIN
     PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
 
     BEGIN
-      DELETE FROM public.audit_logs AS al
-      WHERE al.ctid IN (
-        SELECT audit.ctid
-        FROM public.audit_logs AS audit
-        WHERE audit.org_id IN (SELECT public.long_canceled_org_ids())
-        ORDER BY audit.org_id, audit.created_at, audit.id
-        LIMIT v_batch_size
-      );
+      -- Listing the orgs reads every canceled org's activity: do it once.
+      IF v_org_ids IS NULL THEN
+        SELECT COALESCE(pg_catalog.array_agg(org.id ORDER BY org.id), '{}'::uuid[])
+        INTO v_org_ids
+        FROM public.long_canceled_org_ids() AS org(id);
+      END IF;
 
-      GET DIAGNOSTICS deleted_batch = ROW_COUNT;
+      -- Rows deleted by earlier batches stay in the index until commit, so each
+      -- batch starts after the last row handled instead of walking over them.
+      WITH picked AS MATERIALIZED (
+        SELECT org.id AS org_id, org.ord, oldest.ctid AS row_ctid, oldest.created_at, oldest.id
+        FROM pg_catalog.unnest(v_org_ids) WITH ORDINALITY AS org(id, ord)
+        CROSS JOIN LATERAL (
+          SELECT audit.ctid, audit.created_at, audit.id
+          FROM public.audit_logs AS audit
+          WHERE audit.org_id = org.id
+            AND (audit.created_at, audit.id) > (
+              CASE WHEN org.ord = 1 THEN v_after_at ELSE '-infinity'::timestamptz END,
+              CASE WHEN org.ord = 1 THEN v_after_id ELSE 0 END
+            )
+          ORDER BY audit.created_at, audit.id
+          LIMIT v_batch_size
+        ) AS oldest
+        ORDER BY org.ord, oldest.created_at, oldest.id
+        LIMIT v_batch_size
+      ),
+      -- The list can be stale by now: an org that resubscribed, bought credits
+      -- or became active since then keeps its logs.
+      still_canceled AS MATERIALIZED (
+        SELECT batch_org.org_id
+        FROM (SELECT DISTINCT picked.org_id FROM picked) AS batch_org
+        WHERE public.canceled_org_may_receive_retention_deletion(batch_org.org_id, 90)
+      ),
+      deleted AS (
+        DELETE FROM public.audit_logs AS al
+        WHERE al.ctid IN (
+          SELECT picked.row_ctid
+          FROM picked
+          INNER JOIN still_canceled ON still_canceled.org_id = picked.org_id
+        )
+        RETURNING 1
+      ),
+      last_picked AS (
+        SELECT picked.*
+        FROM picked
+        ORDER BY picked.ord DESC, picked.created_at DESC, picked.id DESC
+        LIMIT 1
+      )
+      SELECT
+        (SELECT count(*) FROM deleted),
+        last_picked.ord,
+        last_picked.created_at,
+        last_picked.id,
+        last_picked.org_id NOT IN (SELECT still_canceled.org_id FROM still_canceled)
+      INTO deleted_batch, v_last_org, v_after_at, v_after_id, v_last_org_kept
+      FROM last_picked;
     EXCEPTION
       WHEN query_canceled OR lock_not_available THEN
         EXIT;
     END;
 
+    EXIT WHEN v_last_org IS NULL;
     deleted_total := deleted_total + deleted_batch;
-    EXIT WHEN deleted_batch = 0;
+
+    IF v_last_org_kept THEN
+      v_last_org := v_last_org + 1;
+      v_after_at := '-infinity'::timestamptz;
+      v_after_id := 0;
+    END IF;
+    v_org_ids := v_org_ids[v_last_org:];
   END LOOP;
 
   PERFORM pg_catalog.set_config('statement_timeout', '0', true);
@@ -11251,13 +11310,31 @@ CREATE OR REPLACE FUNCTION "public"."enqueue_zone_bandwidth_jobs"("p_from" "date
     AS $_$
 DECLARE
   c_apps_per_message CONSTANT integer := 40;
-  c_messages_per_minute CONSTANT integer := 10;
+  -- Match zone_bandwidth_queue and queue_consumer.ts (2 messages/min).
+  c_messages_per_minute CONSTANT integer := 2;
   c_retention_days CONSTANT integer := 90;
   v_now timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.now());
   v_today date := (pg_catalog.timezone('UTC', pg_catalog.now()))::date;
+  v_recent_cutoff text := (v_today - 1)::text;
   v_from date;
   v_to date;
   v_skip_queued boolean := p_from IS NULL AND p_to IS NULL;
+  v_send_start timestamp with time zone;
+  v_base_minute timestamp with time zone;
+  v_overdue_count integer := 0;
+  v_overdue_slots integer := 0;
+  v_near_retry_count integer := 0;
+  v_near_retry_slots integer := 0;
+  v_near_retry_max_vt timestamp with time zone;
+  v_near_retry_tick timestamp with time zone;
+  v_max_existing_vt timestamp with time zone;
+  v_start_minute timestamp with time zone;
+  v_after_hourly_minute timestamp with time zone;
+  v_shift_cutoff timestamp with time zone;
+  v_earliest_movable_vt timestamp with time zone;
+  v_shift_minutes integer := 0;
+  v_has_parked_backlog boolean := false;
+  v_slot_delay_seconds integer;
   v_slot record;
   v_sent integer := 0;
 BEGIN
@@ -11274,6 +11351,12 @@ BEGIN
   IF v_from >= v_to THEN
     RETURN 0;
   END IF;
+
+  -- Serialize overlapping hourly cron and manual backfill callers so both do
+  -- not read the same queue tail and double-release into the same minute slots.
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('public.enqueue_zone_bandwidth_jobs', 0)
+  );
 
   FOR v_slot IN
     WITH owners AS (
@@ -11313,6 +11396,7 @@ BEGIN
         AND (NOT v_skip_queued OR NOT EXISTS (
           SELECT 1 FROM pgmq.q_cron_bandwidth_zone queued_job
           WHERE queued_job.message->'payload'->>'date' = candidate.day::text
+            AND COALESCE((queued_job.message->'payload'->>'backfill')::boolean, false) = false
         ))
     ),
     numbered AS (
@@ -11329,25 +11413,158 @@ BEGIN
         pg_catalog.jsonb_build_object(
           'function_name', 'cron_bandwidth_zone',
           'function_type', 'cloudflare',
-          'payload', pg_catalog.jsonb_build_object(
-            'date', numbered.day::text,
-            'apps', pg_catalog.jsonb_agg(
-              pg_catalog.jsonb_build_object('app_id', numbered.app_id, 'owner_org', numbered.owner_org)
-              ORDER BY numbered.app_id, numbered.owner_org
+          'payload', CASE
+            WHEN v_skip_queued THEN pg_catalog.jsonb_build_object(
+              'date', numbered.day::text,
+              'apps', pg_catalog.jsonb_agg(
+                pg_catalog.jsonb_build_object('app_id', numbered.app_id, 'owner_org', numbered.owner_org)
+                ORDER BY numbered.app_id, numbered.owner_org
+              )
             )
-          )
+            ELSE pg_catalog.jsonb_build_object(
+              'date', numbered.day::text,
+              'apps', pg_catalog.jsonb_agg(
+                pg_catalog.jsonb_build_object('app_id', numbered.app_id, 'owner_org', numbered.owner_org)
+                ORDER BY numbered.app_id, numbered.owner_org
+              ),
+              'backfill', true
+            )
+          END
         ) AS message
       FROM numbered
       GROUP BY numbered.day, numbered.chunk
     )
     SELECT
       ((messages.position - 1) / c_messages_per_minute)::integer AS slot,
-      pg_catalog.array_agg(messages.message ORDER BY messages.position) AS messages
+      pg_catalog.array_agg(messages.message ORDER BY messages.position) AS messages,
+      pg_catalog.count(*) OVER ()::integer AS total_slots
     FROM messages
     GROUP BY 1
     ORDER BY 1
   LOOP
-    PERFORM pgmq.send_batch('cron_bandwidth_zone', v_slot.messages, v_slot.slot * 60);
+    IF v_send_start IS NULL THEN
+      v_send_start := pg_catalog.clock_timestamp();
+      v_base_minute := pg_catalog.date_trunc('minute', v_send_start + INTERVAL '10 seconds');
+
+      -- Account for all currently visible messages (vt <= now, including retries),
+      -- previously read messages due within 150s (active 120s leases or imminent
+      -- retries — reserve capacity after them without mutating their vt), and
+      -- future parked/delayed messages (vt > now + 150s or read_ct = 0).
+      -- Hourly runs append only behind non-backfill recent days (today/yesterday),
+      -- visible messages, and imminent retries/leases, while sliding future unread
+      -- or delayed-retry (> 150s remaining) backfill messages forward so
+      -- current-day bandwidth keeps updating without touching active 120s leases.
+      -- Pre-migration backfill messages lack backfill: true, so any untagged
+      -- messages dated today/yesterday still draining at deploy time count as
+      -- hourly work until they drain (verify pgmq.metrics('cron_bandwidth_zone')
+      -- shows no active backfill backlog before deploying).
+      SELECT
+        pg_catalog.count(*) FILTER (WHERE q.vt <= v_send_start)::integer,
+        pg_catalog.count(*) FILTER (
+          WHERE q.read_ct > 0
+            AND q.vt > v_send_start
+            AND q.vt <= v_send_start + INTERVAL '150 seconds'
+        )::integer,
+        pg_catalog.max(q.vt) FILTER (
+          WHERE q.read_ct > 0
+            AND q.vt > v_send_start
+            AND q.vt <= v_send_start + INTERVAL '150 seconds'
+        ),
+        pg_catalog.max(q.vt) FILTER (
+          WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
+            AND (
+              NOT v_skip_queued
+              OR (
+                COALESCE((q.message->'payload'->>'backfill')::boolean, false) = false
+                AND (q.message->'payload'->>'date') >= v_recent_cutoff
+              )
+            )
+        )
+      INTO v_overdue_count, v_near_retry_count, v_near_retry_max_vt, v_max_existing_vt
+      FROM pgmq.q_cron_bandwidth_zone q;
+
+      v_overdue_slots := pg_catalog.ceil((v_overdue_count + v_near_retry_count) / c_messages_per_minute::double precision)::integer;
+      v_start_minute := v_base_minute + pg_catalog.make_interval(mins => v_overdue_slots);
+      v_has_parked_backlog := (v_overdue_slots > 0);
+
+      IF v_near_retry_max_vt IS NOT NULL THEN
+        v_near_retry_slots := pg_catalog.ceil(v_near_retry_count / c_messages_per_minute::double precision)::integer;
+        IF pg_catalog.date_trunc('minute', v_near_retry_max_vt + INTERVAL '10 seconds') = v_near_retry_max_vt + INTERVAL '10 seconds' THEN
+          v_near_retry_tick := v_near_retry_max_vt + INTERVAL '10 seconds';
+        ELSE
+          v_near_retry_tick := pg_catalog.date_trunc('minute', v_near_retry_max_vt + INTERVAL '10 seconds') + INTERVAL '1 minute';
+        END IF;
+        v_start_minute := GREATEST(
+          v_start_minute,
+          v_near_retry_tick + pg_catalog.make_interval(mins => v_near_retry_slots)
+        );
+        v_has_parked_backlog := true;
+      END IF;
+
+      IF v_max_existing_vt IS NOT NULL AND v_max_existing_vt > v_send_start THEN
+        v_start_minute := GREATEST(
+          v_start_minute,
+          pg_catalog.date_trunc('minute', v_max_existing_vt + INTERVAL '10 seconds') + INTERVAL '1 minute'
+        );
+        v_has_parked_backlog := true;
+      END IF;
+
+      IF v_skip_queued AND v_slot.total_slots > 0 THEN
+        v_after_hourly_minute := v_start_minute + pg_catalog.make_interval(mins => v_slot.total_slots);
+        IF v_near_retry_max_vt IS NOT NULL OR v_overdue_count > 0 THEN
+          v_shift_cutoff := v_send_start;
+        ELSE
+          v_shift_cutoff := v_start_minute - INTERVAL '55 seconds';
+        END IF;
+
+        SELECT pg_catalog.min(q.vt)
+        INTO v_earliest_movable_vt
+        FROM pgmq.q_cron_bandwidth_zone q
+        WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
+          AND (
+            COALESCE((q.message->'payload'->>'backfill')::boolean, false) = true
+            OR (q.message->'payload'->>'date') < v_recent_cutoff
+          )
+          AND q.vt > v_send_start
+          AND q.vt > v_shift_cutoff;
+
+        IF v_earliest_movable_vt IS NOT NULL THEN
+          -- Keep a 10-second cron-jitter buffer after the last hourly minute
+          -- so shifted backfills/retries never collide with the hourly tick.
+          v_shift_minutes := GREATEST(
+            v_slot.total_slots,
+            pg_catalog.ceil(
+              EXTRACT(EPOCH FROM ((v_after_hourly_minute - INTERVAL '50 seconds') - v_earliest_movable_vt)) / 60.0
+            )::integer
+          );
+
+          UPDATE pgmq.q_cron_bandwidth_zone q
+          SET vt = q.vt + pg_catalog.make_interval(mins => v_shift_minutes)
+          WHERE (q.read_ct = 0 OR q.vt > v_send_start + INTERVAL '150 seconds')
+            AND (
+              COALESCE((q.message->'payload'->>'backfill')::boolean, false) = true
+              OR (q.message->'payload'->>'date') < v_recent_cutoff
+            )
+            AND q.vt > v_send_start
+            AND q.vt > v_shift_cutoff;
+        END IF;
+      END IF;
+    END IF;
+
+    IF v_slot.slot = 0 AND NOT v_has_parked_backlog THEN
+      v_slot_delay_seconds := 0;
+    ELSE
+      v_slot_delay_seconds := GREATEST(
+        0,
+        pg_catalog.floor(
+          EXTRACT(EPOCH FROM (
+            v_start_minute + pg_catalog.make_interval(mins => v_slot.slot) - pg_catalog.clock_timestamp()
+          ))
+        )::integer
+      );
+    END IF;
+
+    PERFORM pgmq.send_batch('cron_bandwidth_zone', v_slot.messages, v_slot_delay_seconds);
     v_sent := v_sent + pg_catalog.cardinality(v_slot.messages);
   END LOOP;
 
@@ -13206,7 +13423,9 @@ BEGIN
       SELECT av.created_at
       FROM public.app_versions av
       WHERE av.app_id = a.app_id AND av.name = a.last_version AND av.deleted = false
-        AND av.app_id = ANY (COALESCE((SELECT public.app_versions_readable_app_ids()), ARRAY[]::character varying[]))
+        -- Hash bundle access once, outside the per-app version index scan.
+        -- The scalar SELECT keeps the helper in an InitPlan even with a custom plan.
+        AND a.app_id IN (SELECT pg_catalog.unnest((SELECT public.app_versions_readable_app_ids())))
       ORDER BY av.created_at DESC
       LIMIT 1
     ) lv ON a.last_version IS NOT NULL
@@ -13614,13 +13833,19 @@ COMMENT ON FUNCTION "public"."get_org_perm_for_apikey_v2"("apikey" "text", "app_
 
 
 
-CREATE OR REPLACE FUNCTION "public"."get_org_stats_refresh_state"("p_org_id" "uuid") RETURNS TABLE("stats_updated_at" timestamp without time zone, "stats_refresh_requested_at" timestamp without time zone)
+CREATE OR REPLACE FUNCTION "public"."get_org_stats_refresh_state"("p_org_id" "uuid") RETURNS TABLE("stats_updated_at" timestamp without time zone, "stats_refresh_requested_at" timestamp without time zone, "stats_refresh_scheduled_until" timestamp without time zone)
     LANGUAGE "sql" SECURITY DEFINER ROWS 1
     SET "search_path" TO ''
     AS $$
   SELECT
     state.stats_updated_at,
-    GREATEST(state.manual_refresh_requested_at, state.stats_refresh_requested_at)
+    GREATEST(state.manual_refresh_requested_at, state.stats_refresh_requested_at),
+    CASE
+      WHEN state.manual_refresh_requested_at IS NOT NULL
+        AND (state.stats_updated_at IS NULL OR state.stats_updated_at < state.manual_refresh_requested_at)
+      THEN state.manual_refresh_scheduled_until
+      ELSE NULL::timestamp without time zone
+    END
   FROM public.org_stats_refresh_state state
   WHERE state.org_id = p_org_id
     AND public.rbac_check_permission_request(
@@ -20693,7 +20918,7 @@ BEGIN
     UNION
 
     -- Cloud terminal minutes are billable usage: an app used only through the
-    -- terminal must still refresh its org's plan status and terminal overage.
+    -- terminal must still refresh their org's plan status and terminal overage.
     -- Only while the app still belongs to the org the minutes are billed to;
     -- otherwise the org is refreshed directly below.
     SELECT DISTINCT ts.app_id
@@ -20811,13 +21036,21 @@ BEGIN
     LEFT JOIN public.app_stats_refresh_state s ON s.app_id = candidate.app_id
     WHERE (s.stats_updated_at IS NULL OR s.stats_updated_at < v_now_utc - v_refresh_ttl)
       AND (s.stats_refresh_requested_at IS NULL OR s.stats_refresh_requested_at < v_now_utc - v_refresh_ttl)
+      AND NOT EXISTS (
+        SELECT 1 FROM pgmq.q_cron_stat_app queued_job
+        WHERE queued_job.message->'payload'->>'appId' = candidate.app_id
+      )
     ON CONFLICT (app_id) DO UPDATE
     SET owner_org = EXCLUDED.owner_org,
         stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at
-    WHERE (app_stats_refresh_state.stats_updated_at IS NULL
-        OR app_stats_refresh_state.stats_updated_at < v_now_utc - v_refresh_ttl)
-      AND (app_stats_refresh_state.stats_refresh_requested_at IS NULL
-        OR app_stats_refresh_state.stats_refresh_requested_at < v_now_utc - v_refresh_ttl)
+    WHERE (public.app_stats_refresh_state.stats_updated_at IS NULL
+        OR public.app_stats_refresh_state.stats_updated_at < v_now_utc - v_refresh_ttl)
+      AND (public.app_stats_refresh_state.stats_refresh_requested_at IS NULL
+        OR public.app_stats_refresh_state.stats_refresh_requested_at < v_now_utc - v_refresh_ttl)
+      AND NOT EXISTS (
+        SELECT 1 FROM pgmq.q_cron_stat_app queued_job
+        WHERE queued_job.message->'payload'->>'appId' = public.app_stats_refresh_state.app_id
+      )
     RETURNING app_id, owner_org
   )
   SELECT
@@ -24455,6 +24688,23 @@ $$;
 ALTER FUNCTION "public"."record_email_otp_verified"("p_user_id" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."record_trial_build_success"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  UPDATE public.build_trial_attempts
+  SET succeeded = true, updated_at = now()
+  WHERE app_id = NEW.app_id AND platform = NEW.platform
+    AND NOT succeeded;
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."record_trial_build_success"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."refresh_app_rollout_channel_count"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -25460,19 +25710,57 @@ $$;
 ALTER FUNCTION "public"."request_has_org_read_access"("orgid" "uuid") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."request_org_chart_refresh"("org_id" "uuid") RETURNS TABLE("requested_at" timestamp without time zone, "queued_app_ids" character varying[], "queued_count" integer, "skipped_count" integer)
+CREATE OR REPLACE FUNCTION "public"."request_org_chart_refresh"("org_id" "uuid") RETURNS TABLE("requested_at" timestamp without time zone, "queued_app_ids" character varying[], "queued_count" integer, "skipped_count" integer, "scheduled_until" timestamp without time zone)
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
+  -- stat_app_queue drains up to 30/min and process_cron_stats_jobs releases
+  -- 20/min; release 10/min here so large org refreshes keep headroom and a
+  -- mid-minute slot 0 + slot 1 trigger stays <= 20/min.
+  v_per_minute CONSTANT integer := 10;
+  v_refresh_ttl CONSTANT interval := INTERVAL '5 minutes';
   v_request_started_at timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.clock_timestamp());
   v_queued_app_ids character varying[] := ARRAY[]::character varying[];
   v_queued_count integer := 0;
   v_total_count integer := 0;
   v_org_requested_at_before timestamp without time zone;
-  v_before_requested_at timestamp without time zone;
-  v_after_requested_at timestamp without time zone;
-  app_record record;
+  v_org_manual_requested_at timestamp without time zone;
+  v_org_stats_updated_at timestamp without time zone;
+  v_org_scheduled_until_before timestamp without time zone;
+  v_pending_manual_since timestamp without time zone;
+  v_generation_started_at timestamp without time zone;
+  v_max_generation_age interval;
+  v_max_effective_vt timestamp with time zone;
+  v_existing_org_max_vt timestamp with time zone;
+  v_new_scheduled_until timestamp without time zone;
+  v_promoted_moved_count integer := 0;
+  v_promoted_max_vt timestamp with time zone;
+  v_send_start timestamp with time zone;
+  v_base_minute timestamp with time zone;
+  v_unread_manual_count integer := 0;
+  v_unread_manual_start timestamp with time zone;
+  v_unread_manual_rem integer := 0;
+  v_tail_minute timestamp with time zone;
+  v_tail_slot_count integer := 0;
+  v_slot_offset integer := 0;
+  v_cursor_minute timestamp with time zone;
+  v_cursor_used integer := 0;
+  v_slot_added integer := 0;
+  v_last_cursor_minute timestamp with time zone;
+  v_last_cursor_used integer := 0;
+  v_slot_cursor_minute timestamp with time zone;
+  v_slot_cursor_used integer := 0;
+  v_max_parked_manual_vt timestamp with time zone;
+  v_start_minute timestamp with time zone;
+  v_has_parked_manual boolean := false;
+  v_slot_target_vt timestamp with time zone;
+  v_slot_delay_seconds integer;
+  v_enqueued_app_ids character varying[];
+  v_promoted_app_ids character varying[];
+  v_due_app_ids character varying[];
+  v_slot_messages jsonb[];
+  v_slot record;
 BEGIN
   IF request_org_chart_refresh.org_id IS NULL THEN
     RAISE EXCEPTION 'Org ID is required';
@@ -25503,47 +25791,472 @@ BEGIN
   VALUES (request_org_chart_refresh.org_id)
   ON CONFLICT ON CONSTRAINT org_stats_refresh_state_pkey DO NOTHING;
 
-  SELECT GREATEST(state.manual_refresh_requested_at, state.stats_refresh_requested_at)
-  INTO v_org_requested_at_before
+  SELECT
+    GREATEST(state.manual_refresh_requested_at, state.stats_refresh_requested_at),
+    state.manual_refresh_requested_at,
+    state.stats_updated_at,
+    state.manual_refresh_scheduled_until
+  INTO
+    v_org_requested_at_before,
+    v_org_manual_requested_at,
+    v_org_stats_updated_at,
+    v_org_scheduled_until_before
   FROM public.org_stats_refresh_state state
-  WHERE state.org_id = request_org_chart_refresh.org_id;
+  WHERE state.org_id = request_org_chart_refresh.org_id
+  FOR UPDATE;
 
-  FOR app_record IN
-    SELECT a.app_id, s.stats_refresh_requested_at
-    FROM public.apps a
-    LEFT JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
-    WHERE a.owner_org = request_org_chart_refresh.org_id
-    ORDER BY a.app_id
+  SELECT pg_catalog.count(*)::integer
+  INTO v_total_count
+  FROM public.apps a
+  WHERE a.owner_org = request_org_chart_refresh.org_id;
+
+  -- Bound how long an active generation anchor can stay alive so overlapping
+  -- failing apps cannot indefinitely block healthy apps from manual refreshes.
+  -- Measure the extension from manual_refresh_requested_at (not the oldest
+  -- manualGenerationStartedAt) so repeated calls cannot keep an anchor open
+  -- indefinitely under persistent failures.
+  v_max_generation_age := pg_catalog.make_interval(
+    mins => pg_catalog.ceil(GREATEST(v_total_count, 1) / v_per_minute::double precision)::integer + 10
+  );
+  IF v_org_manual_requested_at IS NOT NULL
+    AND v_org_scheduled_until_before IS NOT NULL
+    AND v_org_scheduled_until_before > v_org_manual_requested_at
+    AND (v_org_stats_updated_at IS NULL OR v_org_stats_updated_at < v_org_manual_requested_at)
+  THEN
+    v_max_generation_age := GREATEST(
+      v_max_generation_age,
+      (v_org_scheduled_until_before - v_org_manual_requested_at) + INTERVAL '10 minutes'
+    );
+  END IF;
+
+  -- Treat an active staggered manual org refresh as a single generation so
+  -- repeat visits after the 5-minute TTL do not re-enqueue apps that already
+  -- completed while later slots of that generation are still queued. Carry
+  -- the generation start timestamp in queued manual payloads so that even if
+  -- all originally queued apps finish while a mid-stagger app is still
+  -- queued, the boundary stays anchored until the active generation drains.
+  SELECT pg_catalog.min(
+    LEAST(
+      NULLIF(q.message->'payload'->>'manualGenerationStartedAt', '')::timestamp without time zone,
+      s.stats_refresh_requested_at
+    )
+  )
+  INTO v_pending_manual_since
+  FROM public.apps a
+  INNER JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+  INNER JOIN pgmq.q_cron_stat_app q
+    ON q.message->'payload'->>'appId' = a.app_id
+   AND q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+  WHERE a.owner_org = request_org_chart_refresh.org_id
+    AND s.stats_refresh_requested_at IS NOT NULL
+    AND (s.stats_updated_at IS NULL OR s.stats_updated_at < s.stats_refresh_requested_at)
+    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+    AND LEAST(
+      NULLIF(q.message->'payload'->>'manualGenerationStartedAt', '')::timestamp without time zone,
+      s.stats_refresh_requested_at
+    ) >= v_request_started_at - v_max_generation_age;
+
+  v_generation_started_at := COALESCE(v_pending_manual_since, v_request_started_at);
+
+  -- Serialize global manual-refresh slot allocation across organizations and
+  -- keep minute-slot reservations durable after messages are consumed.
+  INSERT INTO private.manual_stat_app_refresh_cursor (id)
+  VALUES (true)
+  ON CONFLICT (id) DO NOTHING;
+
+  SELECT c.slot_minute, c.slot_used
+  INTO v_cursor_minute, v_cursor_used
+  FROM private.manual_stat_app_refresh_cursor c
+  WHERE c.id = true
+  FOR UPDATE;
+
+  v_send_start := pg_catalog.clock_timestamp();
+  v_base_minute := pg_catalog.date_trunc('minute', v_send_start + INTERVAL '10 seconds');
+
+  IF v_cursor_minute < v_base_minute THEN
+    v_start_minute := v_base_minute;
+    v_slot_offset := 0;
+  ELSE
+    v_start_minute := v_cursor_minute;
+    v_slot_offset := v_cursor_used;
+  END IF;
+
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE q.read_ct = 0)::integer,
+    pg_catalog.max(q.vt) FILTER (WHERE q.read_ct = 0 AND q.vt > v_send_start)
+  INTO v_unread_manual_count, v_max_parked_manual_vt
+  FROM pgmq.q_cron_stat_app q
+  WHERE COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+    AND COALESCE((q.message->'payload'->>'retainedCronSlot')::boolean, false) = false;
+
+  v_unread_manual_start := v_base_minute + pg_catalog.make_interval(mins => v_unread_manual_count / v_per_minute);
+  v_unread_manual_rem := v_unread_manual_count % v_per_minute;
+
+  IF v_unread_manual_start > v_start_minute THEN
+    v_start_minute := v_unread_manual_start;
+    v_slot_offset := v_unread_manual_rem;
+  ELSIF v_unread_manual_start = v_start_minute THEN
+    v_slot_offset := GREATEST(v_slot_offset, v_unread_manual_rem);
+  END IF;
+
+  IF v_max_parked_manual_vt IS NOT NULL THEN
+    v_tail_minute := pg_catalog.date_trunc('minute', v_max_parked_manual_vt + INTERVAL '10 seconds');
+    SELECT pg_catalog.count(*)::integer
+    INTO v_tail_slot_count
+    FROM pgmq.q_cron_stat_app q
+    WHERE COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true
+      AND COALESCE((q.message->'payload'->>'retainedCronSlot')::boolean, false) = false
+      AND q.read_ct = 0
+      AND q.vt > v_send_start
+      AND pg_catalog.date_trunc('minute', q.vt + INTERVAL '10 seconds') = v_tail_minute;
+
+    IF v_tail_slot_count >= v_per_minute THEN
+      v_tail_minute := v_tail_minute + pg_catalog.make_interval(mins => v_tail_slot_count / v_per_minute);
+      v_tail_slot_count := v_tail_slot_count % v_per_minute;
+    END IF;
+
+    IF v_tail_minute > v_start_minute THEN
+      v_start_minute := v_tail_minute;
+      v_slot_offset := v_tail_slot_count;
+    ELSIF v_tail_minute = v_start_minute THEN
+      v_slot_offset := GREATEST(v_slot_offset, v_tail_slot_count);
+    END IF;
+  END IF;
+
+  IF v_slot_offset >= v_per_minute THEN
+    v_start_minute := v_start_minute + pg_catalog.make_interval(mins => v_slot_offset / v_per_minute);
+    v_slot_offset := v_slot_offset % v_per_minute;
+  END IF;
+
+  v_has_parked_manual := (v_start_minute > v_base_minute);
+
+  FOR v_slot IN
+    WITH candidates AS (
+      SELECT
+        a.app_id,
+        CASE
+          WHEN NOT parked.has_any
+            AND (s.stats_refresh_requested_at IS NULL OR s.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
+          THEN 'enqueue'
+          WHEN parked.is_parked
+            AND (
+              v_org_manual_requested_at IS NULL
+              OR s.stats_refresh_requested_at IS NULL
+              OR s.stats_refresh_requested_at > v_org_manual_requested_at
+            )
+          THEN 'promote'
+        END AS action
+      FROM public.apps a
+      LEFT JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+      LEFT JOIN LATERAL (
+        SELECT
+          pg_catalog.count(*) > 0 AS has_any,
+          COALESCE(
+            pg_catalog.bool_or(
+              q.read_ct = 0
+              AND q.vt > v_send_start
+              AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
+            ),
+            false
+          ) AS is_parked
+        FROM pgmq.q_cron_stat_app q
+        WHERE q.message->'payload'->>'appId' = a.app_id
+      ) AS parked ON true
+      WHERE a.owner_org = request_org_chart_refresh.org_id
+        AND (
+          s.stats_updated_at IS NULL
+          OR (
+            s.stats_updated_at < v_request_started_at - v_refresh_ttl
+            AND (v_pending_manual_since IS NULL OR s.stats_updated_at < v_pending_manual_since)
+          )
+        )
+    ),
+    numbered AS (
+      SELECT
+        c.app_id,
+        c.action,
+        pg_catalog.row_number() OVER (ORDER BY c.app_id) AS position
+      FROM candidates c
+      WHERE c.action IS NOT NULL
+    )
+    SELECT
+      ((n.position - 1 + v_slot_offset) / v_per_minute)::integer AS slot,
+      pg_catalog.array_agg(n.app_id ORDER BY n.app_id) FILTER (WHERE n.action = 'enqueue') AS enqueue_app_ids,
+      pg_catalog.array_agg(n.app_id ORDER BY n.app_id) FILTER (WHERE n.action = 'promote') AS promote_app_ids
+    FROM numbered n
+    GROUP BY 1
+    ORDER BY 1
   LOOP
-    v_total_count := v_total_count + 1;
-    v_before_requested_at := app_record.stats_refresh_requested_at;
-    PERFORM public.queue_cron_stat_app_for_app(app_record.app_id, request_org_chart_refresh.org_id);
-    SELECT s.stats_refresh_requested_at
-    INTO v_after_requested_at
-    FROM public.app_stats_refresh_state s
-    WHERE s.app_id = app_record.app_id;
-    IF v_after_requested_at IS NOT NULL
-      AND v_after_requested_at >= v_request_started_at
-      AND (v_before_requested_at IS NULL OR v_after_requested_at IS DISTINCT FROM v_before_requested_at)
-    THEN
-      v_queued_count := v_queued_count + 1;
-      v_queued_app_ids := pg_catalog.array_append(v_queued_app_ids, app_record.app_id);
+    v_slot_added := 0;
+    IF v_slot.slot = 0 AND NOT v_has_parked_manual THEN
+      v_slot_target_vt := pg_catalog.clock_timestamp();
+      v_slot_delay_seconds := 0;
+    ELSE
+      v_slot_target_vt := v_start_minute + pg_catalog.make_interval(mins => v_slot.slot);
+      v_slot_delay_seconds := GREATEST(
+        0,
+        pg_catalog.floor(EXTRACT(EPOCH FROM (v_slot_target_vt - pg_catalog.clock_timestamp())))::integer
+      );
+    END IF;
+
+    IF v_slot.enqueue_app_ids IS NOT NULL THEN
+      WITH enqueued AS (
+        INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
+        SELECT
+          a.app_id,
+          a.owner_org,
+          v_request_started_at
+        FROM pg_catalog.unnest(v_slot.enqueue_app_ids) AS candidate(app_id)
+        INNER JOIN public.apps a
+          ON a.app_id = candidate.app_id
+          AND a.owner_org = request_org_chart_refresh.org_id
+        LEFT JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+        WHERE (
+            s.stats_updated_at IS NULL
+            OR (
+              s.stats_updated_at < v_request_started_at - v_refresh_ttl
+              AND (v_pending_manual_since IS NULL OR s.stats_updated_at < v_pending_manual_since)
+            )
+          )
+          AND (s.stats_refresh_requested_at IS NULL OR s.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
+        ON CONFLICT (app_id) DO UPDATE
+        SET owner_org = EXCLUDED.owner_org,
+            stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at
+        WHERE (
+            public.app_stats_refresh_state.stats_updated_at IS NULL
+            OR (
+              public.app_stats_refresh_state.stats_updated_at < v_request_started_at - v_refresh_ttl
+              AND (v_pending_manual_since IS NULL OR public.app_stats_refresh_state.stats_updated_at < v_pending_manual_since)
+            )
+          )
+          AND (public.app_stats_refresh_state.stats_refresh_requested_at IS NULL
+            OR public.app_stats_refresh_state.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
+        RETURNING app_id
+      )
+      SELECT pg_catalog.array_agg(enqueued.app_id ORDER BY enqueued.app_id)
+      INTO v_enqueued_app_ids
+      FROM enqueued
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_stat_app queued_job
+        WHERE queued_job.message->'payload'->>'appId' = enqueued.app_id
+      );
+
+      IF v_enqueued_app_ids IS NOT NULL THEN
+        SELECT pg_catalog.array_agg(
+          pg_catalog.jsonb_build_object(
+            'function_name', 'cron_stat_app',
+            'function_type', 'cloudflare',
+            'payload', pg_catalog.jsonb_build_object(
+              'appId', enq.app_id,
+              'orgId', request_org_chart_refresh.org_id,
+              'todayOnly', false,
+              'manualOrgRefresh', true,
+              'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US')
+            )
+          )
+          ORDER BY enq.app_id
+        )
+        INTO v_slot_messages
+        FROM pg_catalog.unnest(v_enqueued_app_ids) AS enq(app_id);
+
+        PERFORM pgmq.send_batch('cron_stat_app', v_slot_messages, v_slot_delay_seconds);
+
+        v_queued_app_ids := v_queued_app_ids || v_enqueued_app_ids;
+        v_queued_count := v_queued_count + pg_catalog.cardinality(v_enqueued_app_ids);
+        v_slot_added := v_slot_added + pg_catalog.cardinality(v_enqueued_app_ids);
+        v_max_effective_vt := GREATEST(
+          COALESCE(v_max_effective_vt, v_slot_target_vt),
+          v_slot_target_vt
+        );
+      END IF;
+    END IF;
+
+    IF v_slot.promote_app_ids IS NOT NULL THEN
+      WITH promoted AS (
+        UPDATE pgmq.q_cron_stat_app queued_job
+        SET vt = LEAST(queued_job.vt, v_slot_target_vt),
+            message = pg_catalog.jsonb_set(
+              queued_job.message,
+              ARRAY['payload'],
+              COALESCE(queued_job.message->'payload', '{}'::jsonb) || pg_catalog.jsonb_build_object(
+                'manualOrgRefresh', true,
+                'manualGenerationStartedAt', pg_catalog.to_char(v_generation_started_at, 'YYYY-MM-DD"T"HH24:MI:SS.US'),
+                'retainedCronSlot', (queued_job.vt <= v_slot_target_vt)
+              ),
+              true
+            )
+        WHERE queued_job.message->'payload'->>'appId' = ANY(v_slot.promote_app_ids)
+          AND queued_job.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+          AND queued_job.read_ct = 0
+          AND queued_job.vt > v_send_start
+          AND COALESCE((queued_job.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
+          AND EXISTS (
+            SELECT 1
+            FROM public.apps a
+            WHERE a.app_id = (queued_job.message->'payload'->>'appId')
+              AND a.owner_org = request_org_chart_refresh.org_id
+          )
+        RETURNING
+          (queued_job.message->'payload'->>'appId')::character varying AS app_id,
+          NOT COALESCE((queued_job.message->'payload'->>'retainedCronSlot')::boolean, false) AS moved_to_slot,
+          queued_job.vt AS effective_vt
+      ),
+      distinct_promoted AS (
+        SELECT
+          promoted.app_id,
+          pg_catalog.bool_or(promoted.moved_to_slot) AS moved_to_slot,
+          pg_catalog.max(promoted.effective_vt) AS effective_vt
+        FROM promoted
+        GROUP BY promoted.app_id
+      ),
+      stamped AS (
+        INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
+        SELECT a.app_id, a.owner_org, v_request_started_at
+        FROM distinct_promoted dp
+        INNER JOIN public.apps a
+          ON a.app_id = dp.app_id
+          AND a.owner_org = request_org_chart_refresh.org_id
+        ON CONFLICT (app_id) DO UPDATE
+        SET owner_org = EXCLUDED.owner_org,
+            stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at
+        RETURNING app_id
+      )
+      SELECT
+        pg_catalog.array_agg(stamped.app_id ORDER BY stamped.app_id),
+        pg_catalog.count(*) FILTER (WHERE dp.moved_to_slot)::integer,
+        pg_catalog.max(dp.effective_vt)
+      INTO v_promoted_app_ids, v_promoted_moved_count, v_promoted_max_vt
+      FROM stamped
+      JOIN distinct_promoted dp ON dp.app_id = stamped.app_id;
+
+      IF v_promoted_app_ids IS NOT NULL THEN
+        v_queued_app_ids := v_queued_app_ids || v_promoted_app_ids;
+        v_queued_count := v_queued_count + pg_catalog.cardinality(v_promoted_app_ids);
+        v_slot_added := v_slot_added + COALESCE(v_promoted_moved_count, 0);
+        v_max_effective_vt := GREATEST(
+          COALESCE(v_max_effective_vt, v_promoted_max_vt),
+          v_promoted_max_vt
+        );
+      END IF;
+    END IF;
+
+    IF v_slot_added > 0 THEN
+      v_slot_cursor_used := (CASE WHEN v_slot.slot = 0 THEN v_slot_offset ELSE 0 END) + v_slot_added;
+      v_slot_cursor_minute := v_start_minute
+        + pg_catalog.make_interval(mins => v_slot.slot + (v_slot_cursor_used / v_per_minute));
+      v_slot_cursor_used := v_slot_cursor_used % v_per_minute;
+      v_last_cursor_minute := v_slot_cursor_minute;
+      v_last_cursor_used := v_slot_cursor_used;
     END IF;
   END LOOP;
 
-  IF v_queued_count > 0 THEN
-    UPDATE public.org_stats_refresh_state state
-    SET manual_refresh_requested_at = GREATEST(
-      COALESCE(state.manual_refresh_requested_at, v_request_started_at),
-      v_request_started_at
-    )
-    WHERE state.org_id = request_org_chart_refresh.org_id
-    RETURNING state.manual_refresh_requested_at INTO requested_at;
-  ELSE
-    requested_at := v_org_requested_at_before;
+  -- Match baseline request_org_chart_refresh: if stale apps already have an
+  -- unread due or in-flight job whose app request stamp is missing or past the
+  -- 5-minute TTL, stamp app/org refresh state so the dashboard polls without
+  -- sending duplicate messages or consuming manual cursor slots.
+  WITH stamped_due AS (
+    INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
+    SELECT a.app_id, a.owner_org, v_request_started_at
+    FROM public.apps a
+    LEFT JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+    WHERE a.owner_org = request_org_chart_refresh.org_id
+      AND (
+        s.stats_updated_at IS NULL
+        OR (
+          s.stats_updated_at < v_request_started_at - v_refresh_ttl
+          AND (v_pending_manual_since IS NULL OR s.stats_updated_at < v_pending_manual_since)
+        )
+      )
+      AND (s.stats_refresh_requested_at IS NULL OR s.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
+      AND EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_stat_app q
+        WHERE q.message->'payload'->>'appId' = a.app_id
+          AND q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+          AND (
+            v_pending_manual_since IS NULL
+            OR (
+              v_org_scheduled_until_before IS NOT NULL
+              AND v_org_scheduled_until_before < v_request_started_at - v_refresh_ttl
+            )
+            OR COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = false
+          )
+          AND (q.read_ct > 0 OR q.vt <= v_send_start)
+      )
+    ON CONFLICT (app_id) DO UPDATE
+    SET owner_org = EXCLUDED.owner_org,
+        stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at
+    WHERE (
+        public.app_stats_refresh_state.stats_updated_at IS NULL
+        OR (
+          public.app_stats_refresh_state.stats_updated_at < v_request_started_at - v_refresh_ttl
+          AND (v_pending_manual_since IS NULL OR public.app_stats_refresh_state.stats_updated_at < v_pending_manual_since)
+        )
+      )
+      AND (public.app_stats_refresh_state.stats_refresh_requested_at IS NULL
+        OR public.app_stats_refresh_state.stats_refresh_requested_at < v_request_started_at - v_refresh_ttl)
+    RETURNING app_id
+  )
+  SELECT pg_catalog.array_agg(stamped_due.app_id ORDER BY stamped_due.app_id)
+  INTO v_due_app_ids
+  FROM stamped_due;
+
+  IF v_due_app_ids IS NOT NULL THEN
+    v_queued_app_ids := v_queued_app_ids || v_due_app_ids;
+    v_queued_count := v_queued_count + pg_catalog.cardinality(v_due_app_ids);
+    v_max_effective_vt := GREATEST(
+      COALESCE(v_max_effective_vt, v_send_start),
+      v_send_start
+    );
   END IF;
 
-  queued_app_ids := COALESCE(v_queued_app_ids, ARRAY[]::character varying[]);
+  SELECT pg_catalog.max(q.vt)
+  INTO v_existing_org_max_vt
+  FROM pgmq.q_cron_stat_app q
+  WHERE q.message->'payload'->>'orgId' = request_org_chart_refresh.org_id::text
+    AND q.read_ct = 0
+    AND COALESCE((q.message->'payload'->>'manualOrgRefresh')::boolean, false) = true;
+
+  IF v_queued_count > 0 THEN
+    IF v_last_cursor_minute IS NOT NULL THEN
+      UPDATE private.manual_stat_app_refresh_cursor
+      SET slot_minute = v_last_cursor_minute,
+          slot_used = v_last_cursor_used
+      WHERE id = true;
+    END IF;
+    v_new_scheduled_until := pg_catalog.timezone(
+      'UTC',
+      GREATEST(COALESCE(v_existing_org_max_vt, v_max_effective_vt), v_max_effective_vt)
+    );
+    UPDATE public.org_stats_refresh_state state
+    SET manual_refresh_requested_at = GREATEST(
+          COALESCE(state.manual_refresh_requested_at, v_request_started_at),
+          v_request_started_at
+        ),
+        manual_refresh_scheduled_until = v_new_scheduled_until
+    WHERE state.org_id = request_org_chart_refresh.org_id
+    RETURNING state.manual_refresh_requested_at, state.manual_refresh_scheduled_until
+    INTO requested_at, scheduled_until;
+
+    SELECT COALESCE(pg_catalog.array_agg(q.app_id ORDER BY q.app_id), ARRAY[]::character varying[])
+    INTO queued_app_ids
+    FROM pg_catalog.unnest(v_queued_app_ids) AS q(app_id);
+  ELSE
+    requested_at := v_org_requested_at_before;
+    IF v_org_manual_requested_at IS NOT NULL
+      AND (v_org_stats_updated_at IS NULL OR v_org_stats_updated_at < v_org_manual_requested_at)
+    THEN
+      scheduled_until := GREATEST(
+        v_org_scheduled_until_before,
+        pg_catalog.timezone('UTC', v_existing_org_max_vt)
+      );
+    ELSE
+      scheduled_until := pg_catalog.timezone('UTC', v_existing_org_max_vt);
+    END IF;
+    queued_app_ids := ARRAY[]::character varying[];
+  END IF;
+
   queued_count := v_queued_count;
   skipped_count := GREATEST(v_total_count - v_queued_count, 0);
   RETURN NEXT;
@@ -26279,22 +26992,37 @@ CREATE OR REPLACE FUNCTION "public"."role_bindings_readable_ids"() RETURNS "uuid
     FROM "public"."channels"
     INNER JOIN manager_apps ON manager_apps.app_id = channels.app_id
     WHERE channels.rbac_id IS NOT NULL
-  )
-  SELECT COALESCE(array_agg(DISTINCT role_bindings.id), '{}'::uuid[])
-  FROM "public"."role_bindings"
-  WHERE role_bindings.org_id IN (SELECT admin_orgs.org_id FROM admin_orgs)
-    OR (
-      role_bindings.scope_type = "public"."rbac_scope_app"()
+  ),
+  -- One branch per visibility rule, so each can use its own index. A binding can
+  -- match several rules: the DISTINCT below removes the duplicates.
+  visible_bindings AS (
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.org_id IN (SELECT admin_orgs.org_id FROM admin_orgs)
+
+    UNION ALL
+
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.scope_type = "public"."rbac_scope_app"()
       AND role_bindings.app_id IN (SELECT manager_apps.id FROM manager_apps)
-    )
-    OR (
-      role_bindings.scope_type = "public"."rbac_scope_app"()
+
+    UNION ALL
+
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.scope_type = "public"."rbac_scope_app"()
       AND role_bindings.app_id IN (SELECT member_apps.id FROM member_apps)
-    )
-    OR (
-      role_bindings.scope_type = "public"."rbac_scope_channel"()
+
+    UNION ALL
+
+    SELECT role_bindings.id
+    FROM "public"."role_bindings"
+    WHERE role_bindings.scope_type = "public"."rbac_scope_channel"()
       AND role_bindings.channel_id IN (SELECT manager_channels.channel_id FROM manager_channels)
-    )
+  )
+  SELECT COALESCE(array_agg(DISTINCT visible_bindings.id), '{}'::uuid[])
+  FROM visible_bindings
 $$;
 
 
@@ -26867,13 +27595,15 @@ COMMENT ON FUNCTION "public"."soft_delete_versions_for_long_canceled_orgs"("p_ba
 
 
 CREATE OR REPLACE FUNCTION "public"."strip_html"("input" "text") RETURNS "text"
-    LANGUAGE "sql" IMMUTABLE
+    LANGUAGE "plpgsql" IMMUTABLE
     SET "search_path" TO ''
     AS $$
-  SELECT CASE
-    WHEN input IS NULL THEN NULL
-    ELSE btrim(regexp_replace(input, '<[^>]*>', '', 'g'))
-  END;
+BEGIN
+  IF strpos(input, '<') > 0 THEN
+    RETURN btrim(regexp_replace(input, '<[^>]*>', '', 'g'));
+  END IF;
+  RETURN btrim(input);
+END;
 $$;
 
 
@@ -28161,6 +28891,15 @@ BEGIN
     OR (NEW.table_name = 'orgs' AND NEW.operation = 'DELETE') THEN
     RETURN NEW;
   END IF;
+  -- Nobody to notify: skip the message.
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.webhooks AS webhook
+    WHERE webhook.org_id = NEW.org_id
+      AND webhook.enabled = true
+  ) THEN
+    RETURN NEW;
+  END IF;
   -- Queue the audit log event for webhook dispatch
   PERFORM pgmq.send(
     'webhook_dispatcher',
@@ -28396,34 +29135,27 @@ BEGIN
     UPDATE public.app_versions AS target
     SET deleted = true
     WHERE target.id IN (
-        SELECT eligible.id
-        FROM (
-            SELECT
-                av.id,
-                av.created_at,
-                row_number() OVER (
-                    PARTITION BY av.app_id
-                    ORDER BY av.created_at, av.id
-                ) AS app_rank
+        SELECT oldest.id
+        FROM public.apps AS a
+        CROSS JOIN LATERAL (
+            SELECT av.id, av.created_at
             FROM public.app_versions AS av
-            WHERE av.deleted = false
-              AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) >= 0
-              AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) < 63113904
+            WHERE av.app_id = a.app_id
+              AND av.deleted = false
               AND av.name NOT IN ('builtin', 'unknown')
-              AND av.created_at < (
-                  SELECT NOW() - make_interval(secs => apps.retention)
-                  FROM public.apps
-                  WHERE apps.app_id = av.app_id
-              )
+              AND av.created_at < NOW() - make_interval(secs => a.retention)
               AND NOT EXISTS (
                   SELECT 1
                   FROM public.channels AS c
                   WHERE c.app_id = av.app_id
                     AND (c.version = av.id OR c.rollout_version = av.id)
               )
-        ) AS eligible
-        WHERE eligible.app_rank <= 100
-        ORDER BY eligible.created_at, eligible.id
+            ORDER BY av.created_at, av.id
+            LIMIT 100
+        ) AS oldest
+        WHERE a.retention >= 0
+          AND a.retention < 63113904
+        ORDER BY oldest.created_at, oldest.id
         LIMIT 300
     );
 END;
@@ -28867,20 +29599,42 @@ BEGIN
   END IF;
 
   -- The bundle's latest stored interval and its events (lifetime 0 before any).
-  SELECT COALESCE(max(event.lifetime), 0)
-  INTO v_lifetime
-  FROM public.version_meta event
-  WHERE event.app_id = p_app_id
-    AND event.version_id = p_version_id;
+  -- One lookup per sign: each one seeks its partial unique index.
+  v_lifetime := COALESCE(GREATEST(
+    (
+      SELECT max(event.lifetime)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.size > 0
+    ),
+    (
+      SELECT max(event.lifetime)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.size < 0
+    )
+  ), 0);
 
   SELECT
-    min(event.timestamp) FILTER (WHERE event.size > 0),
-    min(event.timestamp) FILTER (WHERE event.size < 0)
-  INTO v_lifetime_added_at, v_lifetime_removed_at
-  FROM public.version_meta event
-  WHERE event.app_id = p_app_id
-    AND event.version_id = p_version_id
-    AND event.lifetime = v_lifetime;
+    (
+      SELECT min(event.timestamp)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.lifetime = v_lifetime
+        AND event.size > 0
+    ),
+    (
+      SELECT min(event.timestamp)
+      FROM public.version_meta event
+      WHERE event.app_id = p_app_id
+        AND event.version_id = p_version_id
+        AND event.lifetime = v_lifetime
+        AND event.size < 0
+    )
+  INTO v_lifetime_added_at, v_lifetime_removed_at;
 
   v_event_at := pg_catalog.timezone('UTC', LEAST(COALESCE(p_timestamp, pg_catalog.clock_timestamp()), pg_catalog.clock_timestamp()));
 
@@ -30829,6 +31583,18 @@ CREATE TABLE IF NOT EXISTS "auth_cf"."webauthn_credentials" (
 ALTER TABLE "auth_cf"."webauthn_credentials" OWNER TO "gotrue_cf";
 
 
+CREATE TABLE IF NOT EXISTS "private"."manual_stat_app_refresh_cursor" (
+    "id" boolean DEFAULT true NOT NULL,
+    "slot_minute" timestamp with time zone DEFAULT "to_timestamp"((0)::double precision) NOT NULL,
+    "slot_used" integer DEFAULT 0 NOT NULL,
+    CONSTRAINT "manual_stat_app_refresh_cursor_id_check" CHECK ("id"),
+    CONSTRAINT "manual_stat_app_refresh_cursor_slot_used_check" CHECK ((("slot_used" >= 0) AND ("slot_used" < 10)))
+);
+
+
+ALTER TABLE "private"."manual_stat_app_refresh_cursor" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "private"."settings" (
     "name" "text" NOT NULL,
     "value" "text" NOT NULL,
@@ -31423,6 +32189,7 @@ CREATE TABLE IF NOT EXISTS "public"."build_requests" (
     "xcode_version" "text",
     "uses_stored_credentials" boolean DEFAULT false NOT NULL,
     "queue_priority" integer,
+    "is_trial" boolean DEFAULT false NOT NULL,
     CONSTRAINT "build_requests_ios_dependency_manager_check" CHECK ((("ios_dependency_manager" IS NULL) OR ("ios_dependency_manager" = ANY (ARRAY['cocoapods'::"text", 'spm'::"text"])))),
     CONSTRAINT "build_requests_platform_check" CHECK ((("platform")::"text" = ANY (ARRAY[('ios'::character varying)::"text", ('android'::character varying)::"text"]))),
     CONSTRAINT "build_requests_run_interval_check" CHECK ((("started_at" IS NULL) OR ("completed_at" IS NULL) OR ("completed_at" >= "started_at")))
@@ -31457,6 +32224,30 @@ COMMENT ON COLUMN "public"."build_requests"."xcode_version" IS 'Xcode version of
 
 
 COMMENT ON COLUMN "public"."build_requests"."queue_priority" IS 'Plan base queue priority captured when the build job was created. Used for support and status APIs; the builder stores its own copy on the job.';
+
+
+
+COMMENT ON COLUMN "public"."build_requests"."is_trial" IS 'Trial build: requested without signing credentials, not billed. Set by the backend only.';
+
+
+
+CREATE TABLE IF NOT EXISTS "public"."build_trial_attempts" (
+    "owner_org" "uuid" NOT NULL,
+    "app_id" character varying NOT NULL,
+    "platform" character varying NOT NULL,
+    "user_id" "uuid" NOT NULL,
+    "attempts" integer DEFAULT 0 NOT NULL,
+    "succeeded" boolean DEFAULT false NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "build_trial_attempts_platform_check" CHECK ((("platform")::"text" = ANY ((ARRAY['ios'::character varying, 'android'::character varying])::"text"[])))
+);
+
+
+ALTER TABLE "public"."build_trial_attempts" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."build_trial_attempts" IS 'Trial build attempts per org, app, platform and user. Written by the backend only; survives app and org deletion.';
 
 
 
@@ -32807,7 +33598,8 @@ CREATE TABLE IF NOT EXISTS "public"."org_stats_refresh_state" (
     "stats_updated_at" timestamp without time zone,
     "stats_refresh_requested_at" timestamp without time zone,
     "manual_refresh_requested_at" timestamp without time zone,
-    "plan_calculated_at" timestamp with time zone
+    "plan_calculated_at" timestamp with time zone,
+    "manual_refresh_scheduled_until" timestamp without time zone
 );
 
 
@@ -32823,6 +33615,10 @@ COMMENT ON COLUMN "public"."org_stats_refresh_state"."manual_refresh_requested_a
 
 
 COMMENT ON COLUMN "public"."org_stats_refresh_state"."plan_calculated_at" IS 'Time when the organization plan state was last calculated successfully.';
+
+
+
+COMMENT ON COLUMN "public"."org_stats_refresh_state"."manual_refresh_scheduled_until" IS 'UTC timestamp of the latest staggered manual refresh slot queued or active for this organization, used by the dashboard to extend polling past global queue wait time.';
 
 
 
@@ -34561,6 +35357,11 @@ ALTER TABLE ONLY "auth_cf"."webauthn_credentials"
 
 
 
+ALTER TABLE ONLY "private"."manual_stat_app_refresh_cursor"
+    ADD CONSTRAINT "manual_stat_app_refresh_cursor_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "private"."settings"
     ADD CONSTRAINT "settings_pkey" PRIMARY KEY ("name");
 
@@ -34723,6 +35524,11 @@ ALTER TABLE ONLY "public"."build_logs"
 
 ALTER TABLE ONLY "public"."build_requests"
     ADD CONSTRAINT "build_requests_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."build_trial_attempts"
+    ADD CONSTRAINT "build_trial_attempts_pkey" PRIMARY KEY ("owner_org", "app_id", "platform", "user_id");
 
 
 
@@ -35773,6 +36579,18 @@ CREATE INDEX "build_ios_devices_owner_org_idx" ON "public"."build_ios_devices" U
 
 
 
+CREATE UNIQUE INDEX "build_requests_one_live_trial" ON "public"."build_requests" USING "btree" ("app_id", "platform") WHERE ("is_trial" AND (("status")::"text" <> ALL ((ARRAY['failed'::character varying, 'expired'::character varying, 'cancelled'::character varying, 'canceled'::character varying])::"text"[])));
+
+
+
+CREATE INDEX "build_trial_attempts_app_idx" ON "public"."build_trial_attempts" USING "btree" ("app_id", "platform");
+
+
+
+CREATE INDEX "build_trial_attempts_user_idx" ON "public"."build_trial_attempts" USING "btree" ("user_id");
+
+
+
 CREATE INDEX "cancel_attempts_created_at_idx" ON "public"."cancel_attempts" USING "btree" ("created_at");
 
 
@@ -35829,11 +36647,11 @@ CREATE INDEX "delta_files_app_id_idx" ON "public"."delta_files" USING "btree" ("
 
 
 
-CREATE UNIQUE INDEX "delta_files_entry_key_idx" ON "public"."delta_files" USING "btree" ("entry_key");
+CREATE UNIQUE INDEX "delta_files_entry_key_cover_idx" ON "public"."delta_files" USING "btree" ("entry_key") INCLUDE ("id", "file_size");
 
 
 
-CREATE INDEX "delta_files_path_key_idx" ON "public"."delta_files" USING "btree" ("path_key");
+CREATE INDEX "delta_files_path_key_cover_idx" ON "public"."delta_files" USING "btree" ("path_key") INCLUDE ("id", "app_id");
 
 
 
@@ -35989,6 +36807,10 @@ CREATE INDEX "idx_app_versions_retention_cleanup" ON "public"."app_versions" USI
 
 
 
+CREATE INDEX "idx_app_versions_unfinished_upload" ON "public"."app_versions" USING "btree" ("app_id") WHERE (("storage_provider" = 'r2-direct'::"text") AND ("deleted" = false));
+
+
+
 CREATE INDEX "idx_apps_default_upload_channel" ON "public"."apps" USING "btree" ("default_upload_channel");
 
 
@@ -36089,8 +36911,8 @@ CREATE INDEX "idx_capgo_credits_steps_org_id" ON "public"."capgo_credits_steps" 
 
 
 
-CREATE INDEX "idx_channel_devices_app_normalized_device_id" ON "public"."channel_devices" USING "btree" ("app_id", "lower"("btrim"("device_id", ' 	
-'::"text")));
+CREATE INDEX "idx_channel_devices_normalized_device_id_app" ON "public"."channel_devices" USING "btree" ("lower"("btrim"("device_id", ' 	
+'::"text")), "app_id");
 
 
 
@@ -36147,6 +36969,10 @@ CREATE INDEX "idx_daily_storage_hourly_date" ON "public"."daily_storage_hourly" 
 
 
 CREATE INDEX "idx_daily_storage_hourly_owner_org_date" ON "public"."daily_storage_hourly" USING "btree" ("owner_org", "date");
+
+
+
+CREATE INDEX "idx_daily_version_app_id_date_installed" ON "public"."daily_version" USING "btree" ("app_id", "date") WHERE ("install" > 0);
 
 
 
@@ -37354,6 +38180,10 @@ CREATE OR REPLACE TRIGGER "record_deployment_history_trigger" AFTER UPDATE OF "v
 
 
 
+CREATE OR REPLACE TRIGGER "record_trial_build_success" AFTER UPDATE OF "status" ON "public"."build_requests" FOR EACH ROW WHEN (("new"."is_trial" AND (("new"."status")::"text" = ANY ((ARRAY['succeeded'::character varying, 'released'::character varying, 'completed'::character varying])::"text"[])))) EXECUTE FUNCTION "public"."record_trial_build_success"();
+
+
+
 CREATE OR REPLACE TRIGGER "refresh_app_rollout_channel_count" AFTER INSERT OR DELETE OR UPDATE OF "app_id", "version", "rollout_enabled", "rollout_version", "rollout_percentage_bps", "rollout_paused_at" ON "public"."channels" FOR EACH ROW EXECUTE FUNCTION "public"."refresh_app_rollout_channel_count"();
 
 
@@ -38337,8 +39167,15 @@ ALTER TABLE "auth_cf"."sso_providers" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "auth_cf"."users" ENABLE ROW LEVEL SECURITY;
 
 
+CREATE POLICY "Deny all direct access" ON "private"."manual_stat_app_refresh_cursor" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
 CREATE POLICY "Deny all direct access" ON "private"."settings" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
+
+
+ALTER TABLE "private"."manual_stat_app_refresh_cursor" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "private"."settings" ENABLE ROW LEVEL SECURITY;
@@ -38667,6 +39504,10 @@ CREATE POLICY "Deny all direct access" ON "public"."build_credentials_upload_tok
 
 
 CREATE POLICY "Deny all direct access" ON "public"."build_ios_devices" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "Deny all direct access" ON "public"."build_trial_attempts" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
 
@@ -39149,6 +39990,9 @@ ALTER TABLE "public"."build_logs" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."build_requests" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."build_trial_attempts" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."cancel_attempts" ENABLE ROW LEVEL SECURITY;
@@ -42786,6 +43630,11 @@ GRANT ALL ON FUNCTION "public"."record_email_otp_verified"("p_user_id" "uuid") T
 
 
 
+REVOKE ALL ON FUNCTION "public"."record_trial_build_success"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."record_trial_build_success"() TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."refresh_app_rollout_channel_count"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."refresh_app_rollout_channel_count"() TO "service_role";
 
@@ -43620,6 +44469,11 @@ GRANT ALL ON TABLE "public"."build_requests" TO "anon";
 GRANT ALL ON TABLE "public"."build_requests" TO "authenticated";
 GRANT ALL ON TABLE "public"."build_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."build_requests" TO "agent_ro";
+
+
+
+GRANT ALL ON TABLE "public"."build_trial_attempts" TO "service_role";
+GRANT SELECT ON TABLE "public"."build_trial_attempts" TO "agent_ro";
 
 
 

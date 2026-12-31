@@ -8,6 +8,7 @@ import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
 import BuildTimeCard from '~/components/dashboard/BuildTimeCard.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
+import TableSection from '~/components/TableSearchContainer'
 import IconHammer from '~/icons/build.svg?component'
 import { fetchAllRows, formatBuildDuration, getBuildChartWindow, summarizeBuilds } from '~/services/buildCharts'
 import { useConsole } from '~/services/console'
@@ -211,6 +212,7 @@ const kpis = computed(() => [
         <IconHammer class="w-5 h-5 text-sky-500" aria-hidden="true" />
       </div>
 
+      <!-- The table renders independently of loading flags. Pass the current zone so local dates still refresh. -->
       <div v-if="summaryLoading && appSummaries.length === 0" class="flex items-center justify-center h-40">
         <Spinner size="w-8 h-8" />
       </div>
@@ -236,7 +238,7 @@ const kpis = computed(() => [
           {{ t('native-build-stats-empty-help') }}
         </p>
       </div>
-      <div v-else class="overflow-x-auto">
+      <TableSection v-else class="overflow-x-auto" :data-time-zone="Intl.DateTimeFormat().resolvedOptions().timeZone">
         <table class="w-full text-sm text-left">
           <thead class="text-xs uppercase border-t border-b text-slate-500 bg-slate-50 dark:bg-slate-900/40 dark:text-slate-400 border-slate-200 dark:border-white/10">
             <tr>
@@ -288,7 +290,7 @@ const kpis = computed(() => [
             </tr>
           </tbody>
         </table>
-      </div>
+      </TableSection>
     </div>
   </section>
 </template>

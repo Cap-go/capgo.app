@@ -19,6 +19,11 @@ export interface PublicUrlValidationOptions {
   requireDnsResolution?: boolean
   requireHttps?: boolean
   messages: PublicUrlValidationMessages
+  /**
+   * Optional per-request cache deduplicating DoH lookups by normalized hostname.
+   * Must be scoped to a single dispatch/invocation — never shared across requests.
+   */
+  hostnameValidationCache?: Map<string, Promise<string | null>>
 }
 
 export interface FetchPublicUrlOptions extends PublicUrlValidationOptions {
@@ -149,6 +154,22 @@ export function getPublicUrlSyntaxValidationError(urlString: string, options: Pu
   return null
 }
 
+async function validatePublicHostnameDns(hostname: string, options: PublicUrlValidationOptions): Promise<string | null> {
+  const [ipv4Answers, ipv6Answers] = await Promise.all([
+    resolveHostnameIps(hostname, 'A'),
+    resolveHostnameIps(hostname, 'AAAA'),
+  ])
+  const ips = [...ipv4Answers, ...ipv6Answers]
+
+  if (ips.some(isPrivateIp))
+    return options.messages.publicHost
+
+  if (options.requireDnsResolution && ips.length === 0)
+    return options.messages.dnsResolution
+
+  return null
+}
+
 export async function getPublicHostnameValidationError(urlString: string, options: PublicUrlValidationOptions): Promise<string | null> {
   const syntaxError = getPublicUrlSyntaxValidationError(urlString, options)
   if (syntaxError)
@@ -165,19 +186,17 @@ export async function getPublicHostnameValidationError(urlString: string, option
   if (isAllowedLocalUrl(url, options))
     return null
 
-  const [ipv4Answers, ipv6Answers] = await Promise.all([
-    resolveHostnameIps(url.hostname, 'A'),
-    resolveHostnameIps(url.hostname, 'AAAA'),
-  ])
-  const ips = [...ipv4Answers, ...ipv6Answers]
+  const normalizedHostname = normalizePublicHostname(url.hostname)
+  const cache = options.hostnameValidationCache
+  if (!cache)
+    return await validatePublicHostnameDns(normalizedHostname, options)
 
-  if (ips.some(isPrivateIp))
-    return options.messages.publicHost
-
-  if (options.requireDnsResolution && ips.length === 0)
-    return options.messages.dnsResolution
-
-  return null
+  let pending = cache.get(normalizedHostname)
+  if (!pending) {
+    pending = validatePublicHostnameDns(normalizedHostname, options)
+    cache.set(normalizedHostname, pending)
+  }
+  return await pending
 }
 
 export async function fetchPublicUrl(

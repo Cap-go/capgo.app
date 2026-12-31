@@ -1384,6 +1384,32 @@ export declare namespace getUserMaxPriorityRank {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "max_rank"; decode(value: string): number }] } }
 }
 
+export const getUserMaxPriorityRanksBatch = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT\n    :principalId::uuid AS principal_id,\n    org_id\n  FROM unnest(:orgIds::uuid[]) AS u(org_id)\n),\nactive_caller_bindings AS (\n  SELECT input.org_id, role_bindings.role_id, role_bindings.scope_type\n  FROM input\n  INNER JOIN public.role_bindings role_bindings\n    ON role_bindings.principal_type = public.rbac_principal_user()\n    AND role_bindings.principal_id = input.principal_id\n    AND role_bindings.org_id = input.org_id\n    AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\n\n  UNION ALL\n\n  SELECT input.org_id, role_bindings.role_id, role_bindings.scope_type\n  FROM input\n  INNER JOIN public.group_members group_members\n    ON group_members.user_id = input.principal_id\n  INNER JOIN public.groups groups\n    ON groups.id = group_members.group_id\n    AND groups.org_id = input.org_id\n  INNER JOIN public.role_bindings role_bindings\n    ON role_bindings.principal_type = public.rbac_principal_group()\n    AND role_bindings.principal_id = group_members.group_id\n    AND role_bindings.org_id = groups.org_id\n  WHERE role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()\n)\nSELECT\n  active_caller_bindings.org_id,\n  MAX(roles.priority_rank) AS max_rank\nFROM active_caller_bindings\nINNER JOIN public.roles roles\n  ON roles.id = active_caller_bindings.role_id\n  AND roles.scope_type = active_caller_bindings.scope_type\nGROUP BY active_caller_bindings.org_id\n",
+  params: ["principalId","orgIds"],
+  cardinality: "many",
+  text: "WITH input AS (\n  SELECT\n    $1::uuid AS principal_id,\n    org_id\n  FROM unnest($2::uuid[]) AS u(org_id)\n),\nactive_caller_bindings AS (\n  SELECT input.org_id, role_bindings.role_id, role_bindings.scope_type\n  FROM input\n  INNER JOIN public.role_bindings role_bindings\n    ON role_bindings.principal_type = public.rbac_principal_user()\n    AND role_bindings.principal_id = input.principal_id\n    AND role_bindings.org_id = input.org_id\n    AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\n\n  UNION ALL\n\n  SELECT input.org_id, role_bindings.role_id, role_bindings.scope_type\n  FROM input\n  INNER JOIN public.group_members group_members\n    ON group_members.user_id = input.principal_id\n  INNER JOIN public.groups groups\n    ON groups.id = group_members.group_id\n    AND groups.org_id = input.org_id\n  INNER JOIN public.role_bindings role_bindings\n    ON role_bindings.principal_type = public.rbac_principal_group()\n    AND role_bindings.principal_id = group_members.group_id\n    AND role_bindings.org_id = groups.org_id\n  WHERE role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()\n)\nSELECT\n  active_caller_bindings.org_id,\n  MAX(roles.priority_rank) AS max_rank\nFROM active_caller_bindings\nINNER JOIN public.roles roles\n  ON roles.id = active_caller_bindings.role_id\n  AND roles.scope_type = active_caller_bindings.scope_type\nGROUP BY active_caller_bindings.org_id",
+  order: ["principalId","orgIds"],
+  marks: [[29,31],[80,82]],
+  inputs: {"principalId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["org_id","text"],["max_rank","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "org_id": v[0], "max_rank": v[1] }),
+  key: ["org_id"],
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/rbac/get_user_max_priority_ranks_batch.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getUserMaxPriorityRanksBatch.Params, getUserMaxPriorityRanksBatch.Row, "many", "postgres", getUserMaxPriorityRanksBatch.QueryError> & QueryColumns<getUserMaxPriorityRanksBatch.Row> & {
+  readonly source: string;
+  readonly "~standard": getUserMaxPriorityRanksBatch.StandardQuery;
+};
+export declare namespace getUserMaxPriorityRanksBatch {
+  type Params = { principalId: string; orgIds: string[] };
+  type Row = { org_id: string; max_rank: number };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "max_rank"; decode(value: string): number }] } }
+}
+
 export const getUserOrgRoleName = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT r.name\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = :userId\n  AND rb.scope_type = public.rbac_scope_org()\n  AND rb.org_id = :orgId\nLIMIT 1\n",
   params: ["userId","orgId"],
@@ -1656,6 +1682,31 @@ export const insertRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace insertRoleBinding {
   type Params = { principalType: string; principalId: string; roleId: string; scopeType: string; orgId?: string | null; appId?: string | null; bundleId?: number | bigint | string | null; channelId?: string | null; grantedBy: string; reason?: string | null };
+  type Row = { id: string; principal_type: string; principal_id: string; role_id: string; scope_type: string; org_id: string | null; app_id: string | null; bundle_id: number | null; channel_id: string | null; granted_by: string; granted_at: string; expires_at: string | null; reason: string | null; is_direct: boolean; parent_binding_id: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "principal_type"; decode(value: string): string }, { readonly name: "principal_id"; decode(value: string): string }, { readonly name: "role_id"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "bundle_id"; decode(value: string): number }, { readonly name: "channel_id"; decode(value: string): string }, { readonly name: "granted_by"; decode(value: string): string }, { readonly name: "granted_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "is_direct"; decode(value: string): boolean }, { readonly name: "parent_binding_id"; decode(value: string): string }] } }
+}
+
+export const insertRoleBindingsBatch = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.role_bindings (\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  app_id,\n  bundle_id,\n  channel_id,\n  granted_by,\n  reason,\n  is_direct\n)\nSELECT\n  entry.principal_type,\n  entry.principal_id,\n  entry.role_id,\n  entry.scope_type,\n  entry.org_id,\n  entry.app_id,\n  entry.bundle_id,\n  entry.channel_id,\n  entry.granted_by,\n  entry.reason,\n  true\nFROM jsonb_to_recordset(:bindings::jsonb) AS entry(\n  principal_type text,\n  principal_id uuid,\n  role_id uuid,\n  scope_type text,\n  org_id uuid,\n  app_id uuid,\n  bundle_id bigint,\n  channel_id uuid,\n  granted_by uuid,\n  reason text\n)\nRETURNING\n  id,\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  app_id,\n  bundle_id::float8 AS bundle_id,\n  channel_id,\n  granted_by,\n  granted_at,\n  expires_at,\n  reason,\n  is_direct,\n  parent_binding_id\n",
+  params: ["bindings"],
+  cardinality: "many",
+  text: "INSERT INTO public.role_bindings (\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  app_id,\n  bundle_id,\n  channel_id,\n  granted_by,\n  reason,\n  is_direct\n)\nSELECT\n  entry.principal_type,\n  entry.principal_id,\n  entry.role_id,\n  entry.scope_type,\n  entry.org_id,\n  entry.app_id,\n  entry.bundle_id,\n  entry.channel_id,\n  entry.granted_by,\n  entry.reason,\n  true\nFROM jsonb_to_recordset($1::jsonb) AS entry(\n  principal_type text,\n  principal_id uuid,\n  role_id uuid,\n  scope_type text,\n  org_id uuid,\n  app_id uuid,\n  bundle_id bigint,\n  channel_id uuid,\n  granted_by uuid,\n  reason text\n)\nRETURNING\n  id,\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  app_id,\n  bundle_id::float8 AS bundle_id,\n  channel_id,\n  granted_by,\n  granted_at,\n  expires_at,\n  reason,\n  is_direct,\n  parent_binding_id",
+  order: ["bindings"],
+  marks: [[407,409]],
+  inputs: {"bindings":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [["id","text"],["principal_type","text"],["principal_id","text"],["role_id","text"],["scope_type","text"],["org_id","text"],["app_id","text"],["bundle_id","float"],["channel_id","text"],["granted_by","text"],["granted_at","timestamptz"],["expires_at","timestamptz"],["reason","text"],["is_direct","bool"],["parent_binding_id","text"]],
+  readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "principal_type": v[1], "principal_id": v[2], "role_id": v[3], "scope_type": v[4], "org_id": v[5], "app_id": v[6], "bundle_id": v[7], "channel_id": v[8], "granted_by": v[9], "granted_at": v[10], "expires_at": v[11], "reason": v[12], "is_direct": v[13], "parent_binding_id": v[14] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/private/auth_queries/rbac/insert_role_bindings_batch.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<insertRoleBindingsBatch.Params, insertRoleBindingsBatch.Row, "many", "postgres", insertRoleBindingsBatch.QueryError> & QueryColumns<insertRoleBindingsBatch.Row> & {
+  readonly source: string;
+  readonly "~standard": insertRoleBindingsBatch.StandardQuery;
+};
+export declare namespace insertRoleBindingsBatch {
+  type Params = { bindings: JsonInput };
   type Row = { id: string; principal_type: string; principal_id: string; role_id: string; scope_type: string; org_id: string | null; app_id: string | null; bundle_id: number | null; channel_id: string | null; granted_by: string; granted_at: string; expires_at: string | null; reason: string | null; is_direct: boolean; parent_binding_id: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "principal_type"; decode(value: string): string }, { readonly name: "principal_id"; decode(value: string): string }, { readonly name: "role_id"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "bundle_id"; decode(value: string): number }, { readonly name: "channel_id"; decode(value: string): string }, { readonly name: "granted_by"; decode(value: string): string }, { readonly name: "granted_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "is_direct"; decode(value: string): boolean }, { readonly name: "parent_binding_id"; decode(value: string): string }] } }

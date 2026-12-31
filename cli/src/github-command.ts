@@ -4,8 +4,8 @@ import { trackEvent } from './analytics/track'
 import { starAllRepositories, StarAllRepositoriesAbortedError, starRepository } from './github'
 import { formatError } from './utils'
 
-export function starRepositoryCommand(repository?: string) {
-  const { repository: fullRepo, alreadyStarred } = starRepository(repository)
+export async function starRepositoryCommand(repository?: string) {
+  const { repository: fullRepo, alreadyStarred } = await starRepository(repository)
   if (alreadyStarred) {
     log.info(`🫶 ${fullRepo} is already starred`)
   }

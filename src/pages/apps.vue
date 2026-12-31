@@ -152,7 +152,7 @@ const appsQuery = useQuery({
   key: () => ['apps-page', main.auth?.id ?? '', currentOrganization.value?.gid ?? '', currentPage.value, searchQuery.value.trim()],
   query: () => fetchAppsPage(currentOrganization.value!.gid, currentPage.value, searchQuery.value.trim()),
   // Don't fetch apps if user lacks security access - data would be rejected anyway
-  enabled: () => route.path === '/apps' && !!currentOrganization.value?.gid && !lacksSecurityAccess.value,
+  enabled: () => route.name === '/apps' && !!currentOrganization.value?.gid && !lacksSecurityAccess.value,
   // Show the cached list at once, but always refresh it when the page opens: apps can be
   // renamed, deleted or transferred elsewhere (other pages, the CLI) without touching this cache.
   refetchOnMount: 'always',
@@ -205,7 +205,7 @@ watch(() => currentOrganization.value?.gid, (gid, previousGid) => {
 })
 
 watchEffect(() => {
-  if (route.path === '/apps')
+  if (route.name === '/apps')
     displayStore.NavTitle = ''
 })
 

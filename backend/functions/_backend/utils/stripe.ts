@@ -1,3 +1,4 @@
+import { clearPendingCancellation } from './stripe_cancellation.ts'
 import type { PgQueryClient } from './pg.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
 import {
@@ -545,15 +546,25 @@ export async function getActiveSubscription(c: Context, customerId: string, subs
     return { ok: false, reason: 'stripe_not_configured' }
 
   try {
-    for (const status of TRACKED_STRIPE_SUBSCRIPTION_STATUSES) {
-      const subscriptions = await callStripeWithRetry(c, () => stripeContext.stripe.subscriptions.list({
-        customer: customerId,
-        status,
-        limit: 1,
-      }))
+    // Without a status Stripe returns every subscription that is not canceled, newest first.
+    const listed = await callStripeWithRetry(c, () => stripeContext.stripe.subscriptions.list({
+      customer: customerId,
+      limit: 100,
+    }))
 
-      if (subscriptions.data.length > 0) {
-        const activeSub = subscriptions.data[0]
+    for (const status of TRACKED_STRIPE_SUBSCRIPTION_STATUSES) {
+      let activeSub = listed.data.find(subscription => subscription.status === status)
+      // A status absent from an incomplete page may still exist further on: ask Stripe for it.
+      if (!activeSub && listed.has_more) {
+        const subscriptions = await callStripeWithRetry(c, () => stripeContext.stripe.subscriptions.list({
+          customer: customerId,
+          status,
+          limit: 1,
+        }))
+        activeSub = subscriptions.data[0]
+      }
+
+      if (activeSub) {
         cloudlog({ requestId: c.get('requestId'), message: 'Found a tracked subscription, fetching its data.', activeSubscriptionId: activeSub.id, status: activeSub.status })
         return getSubscriptionData(c, customerId, activeSub.id, stripeContext.billingAccount)
       }
@@ -1710,8 +1721,7 @@ export function bankTransferResumeUpdate(subscription: { cancel_at_period_end?: 
   if (!subscription.cancel_at_period_end && typeof subscription.cancel_at !== 'number')
     return {}
   return {
-    cancel_at: '',
-    cancel_at_period_end: false,
+    ...clearPendingCancellation(subscription),
     cancellation_details: { feedback: '', comment: '' },
   }
 }

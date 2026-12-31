@@ -44,15 +44,10 @@ export function getDateLocale(): string {
 
 // Share Intl setup across a synchronous render, then release the formatter so
 // the next render picks up system time zone changes, including after resume.
-function createLocalDateFormatter(options?: Intl.DateTimeFormatOptions) {
+function createBatchDateFormatter(options?: Intl.DateTimeFormatOptions) {
   let formatter: Intl.DateTimeFormat | undefined
-  let locale: string
-  return (date: Date | string | undefined | null): string => {
-    const d = parseDatePreservingUtc(date)
-    if (!d)
-      return ''
-
-    const current = getDateLocale()
+  let locale: string | undefined
+  return (date: Date, current?: string) => {
     if (!formatter || locale !== current) {
       formatter = new Intl.DateTimeFormat(current, options)
       locale = current
@@ -60,8 +55,29 @@ function createLocalDateFormatter(options?: Intl.DateTimeFormatOptions) {
         formatter = undefined
       })
     }
-    return formatter.format(d)
+    return formatter.format(date)
   }
+}
+
+function createLocalDateFormatter(options?: Intl.DateTimeFormatOptions) {
+  const format = createBatchDateFormatter(options)
+  return (date: Date | string | undefined | null): string => {
+    const d = parseDatePreservingUtc(date)
+    return d ? format(d, getDateLocale()) : ''
+  }
+}
+
+const formatCampaignTimestamp = createBatchDateFormatter({
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
+// Campaigns use native date parsing and the browser locale, including for zone-less inputs.
+export function formatCampaignDate(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? date.toLocaleString() : formatCampaignTimestamp(date)
 }
 
 export const formatLocalDate = createLocalDateFormatter()

@@ -71,6 +71,7 @@ vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
     orgs: { management_email: 'owner@example.com' },
   })),
   getAppBlockProviderInfraRequestsPostgres: vi.fn(async () => ({ status: 'found', blockProviderInfraRequests: true })),
+  getChannelDeviceOverridePg: vi.fn(async () => null),
   requestInfosChannelPostgres: vi.fn(async () => null),
   requestInfosChannelDevicePostgres: vi.fn(async () => null),
   requestInfosPostgres: vi.fn(async () => ({

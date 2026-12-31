@@ -175,7 +175,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   callOrder.length = 0
   mockCleanupPg()
-  moveObjectToTrash.mockResolvedValue(true)
+  moveObjectToTrash.mockImplementation(async () => {
+    callOrder.push('r2_trash')
+    return true
+  })
   createStatsMeta.mockResolvedValue({ error: null })
   versionMeta.value = { size: 1234 }
 })
@@ -275,15 +278,26 @@ describe('deleted version storage boundaries', () => {
     expect(moveObjectToTrash).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['false', 'throw'])('keeps ZIP failure retryable after database cleanup (%s)', async (failure) => {
-    moveObjectToTrash.mockImplementation(async () => {
+  it.each(['false', 'throw'])('does not finalize manifest_count when ZIP trash fails (%s), then finalizes after ZIP trash succeeds', async (failure) => {
+    moveObjectToTrash.mockImplementationOnce(async () => {
+      callOrder.push('r2_trash_fail')
       if (failure === 'throw')
         throw new Error('storage unavailable')
       return false
     })
-    await expect(deleteIt(createContext(), createVersion())).rejects.toThrow('Cannot move S3 object for deleted version to trash')
-    expect(callOrder).toContain('finalize')
+    await expect(deleteIt(createContext(), createVersion({ manifest_count: 3 }))).rejects.toThrow('Cannot move S3 object for deleted version to trash')
+    expect(callOrder).not.toContain('finalize')
+    expect(pgQuery.mock.calls.some(([sql]) => String(sql).includes('SET manifest_count = 0'))).toBe(false)
     expect(closeClient).toHaveBeenCalledTimes(1)
+
+    // Subsequent retry succeeds: ZIP is trashed first, then manifest_count is finalized to 0.
+    callOrder.length = 0
+    const response = await deleteIt(createContext(), createVersion({ manifest_count: 3 }))
+    expect(response.status).toBe(200)
+    expect(callOrder.indexOf('r2_trash')).toBeGreaterThanOrEqual(0)
+    expect(callOrder.indexOf('finalize')).toBeGreaterThan(callOrder.indexOf('r2_trash'))
+    expect(pgQuery.mock.calls.some(([sql]) => String(sql).includes('SET manifest_count = 0'))).toBe(true)
+    expect(closeClient).toHaveBeenCalledTimes(2)
   })
 
   it('cleans legacy database rows for zero-count deleted versions on repeated updates', () => {

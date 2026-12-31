@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const PROD_LATEST_VERSION = '20261126121720'
+const PROD_LATEST_VERSION = '20261230002232'
 
 /**
  * Pending in prod when it landed (22.63.0 for the 20261117 group, 22.75.0 for
- * drop_pg_net); each timestamp sorts before PROD_LATEST_VERSION.
+ * drop_pg_net, 32.6.0 for build_requests_trial); each timestamp sorts before
+ * PROD_LATEST_VERSION.
  */
 const PENDING_OUT_OF_ORDER = [
   'supabase/migrations/20261117014348_console_request_fanout.sql',
@@ -14,6 +15,7 @@ const PENDING_OUT_OF_ORDER = [
   'supabase/migrations/20261117031521_billing_profile_currency.sql',
   'supabase/migrations/20261117032322_simulator_idle_stop.sql',
   'supabase/migrations/20261125134644_drop_pg_net.sql',
+  'supabase/migrations/20261229160000_build_requests_trial.sql',
 ]
 
 function extractPushReleaseAllowlist(script: string): string[] {
