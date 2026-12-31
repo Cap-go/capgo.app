@@ -1821,8 +1821,16 @@ function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, 
     orderBy = `updated_at ${updatedAtDirection}, device_id ASC`
   }
 
+  // An unrelated version can multiply the groups past the limit. Keep both
+  // latest values available to the filters, but group only compared fields.
+  const groupColumns = groupVersions
+    ? [
+        params.version_name_compare && 'version_name',
+        params.os_version_compare && 'os_version',
+      ].filter(Boolean).join(', ')
+    : ''
   const query = [
-    groupVersions ? 'SELECT version_name, os_version' : 'SELECT *',
+    groupColumns ? `SELECT ${groupColumns}` : 'SELECT *',
     'FROM (',
     '  SELECT',
     '    argMax(blob1, timestamp) AS device_id,',
@@ -1845,8 +1853,8 @@ function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, 
     ')',
     outerFilter,
   ]
-  if (groupVersions)
-    return [...query, 'GROUP BY version_name, os_version', `LIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`].filter(Boolean).join('\n')
+  if (groupColumns)
+    return [...query, `GROUP BY ${groupColumns}`, `LIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`].filter(Boolean).join('\n')
 
   return [
     ...query,
@@ -1856,9 +1864,11 @@ function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, 
   ].filter(Boolean).join('\n')
 }
 
+type DeviceListVersionGroup = Partial<Pick<DeviceInfoCF, 'version_name' | 'os_version'>>
+
 // Once simple exclusions fill up, resolve the remaining matching groups once.
 // Never whitelist a truncated result or produce an unbounded IN expression.
-function matchingVersionConditions(groups: Pick<DeviceInfoCF, 'version_name' | 'os_version'>[], params: ReadDevicesParams) {
+function matchingVersionConditions(groups: DeviceListVersionGroup[], params: ReadDevicesParams) {
   if (groups.length >= MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE)
     return undefined
   const conditions: string[] = []
@@ -1866,7 +1876,14 @@ function matchingVersionConditions(groups: Pick<DeviceInfoCF, 'version_name' | '
     const filter = field === 'version_name' ? params.version_name_compare : params.os_version_compare
     if (!filter)
       continue
-    const values = [...new Set(groups.map(row => row[field]))].filter(value => compareVersionPrefix(value, filter))
+    const versions = new Set<string>()
+    for (const row of groups) {
+      const value = row[field]
+      if (typeof value !== 'string')
+        return undefined
+      versions.add(value)
+    }
+    const values = [...versions].filter(value => compareVersionPrefix(value, filter))
     const condition = buildAnalyticsEngineSqlIn(field, values)
     if (condition.length <= 8192)
       conditions.push(condition)
@@ -1944,7 +1961,7 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
             if (versionMatcher?.saturated && !checkedGroups) {
               checkedGroups = true
               lastQuery = buildDevicePageQuery({ ...readParams, cursor }, customIdMode, [], true)
-              const groups = await runQueryToCFA<Pick<DeviceInfoCF, 'version_name' | 'os_version'>>(c, lastQuery)
+              const groups = await runQueryToCFA<DeviceListVersionGroup>(c, lastQuery)
               matchingGroups = matchingVersionConditions(groups, readParams)
             }
             lastQuery = buildPageQuery(cursor)

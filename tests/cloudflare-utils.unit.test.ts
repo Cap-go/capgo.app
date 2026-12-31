@@ -375,37 +375,99 @@ describe('buildReadDevicesCFQuery', () => {
     vi.mocked(analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage).mockRestore()
   })
 
-  it('narrows a saturated version scan by remaining groups without trusting truncated groups', async () => {
+  it.each([
+    { scenario: 'match', condition: "version_name = '2'" },
+    { scenario: 'no match', condition: '1 = 0' },
+    { scenario: 'truncated', condition: 'NOT (version_name IN' },
+    { scenario: 'missing column', condition: 'NOT (version_name IN' },
+    { scenario: 'oversized', condition: 'NOT (version_name IN' },
+  ])('narrows a saturated version scan only with complete, bounded bundle groups ($scenario)', async ({ scenario, condition }) => {
     const row = (index: number, version_name: string) => ({
       device_id: String(index).padStart(5, '0'), version_name, os_version: '15', updated_at: '2026-04-04 03:05:59',
     })
     const fleet = Array.from({ length: 20_128 }, (_, i) => row(i, i < 128 ? `1.${i}` : '1.128'))
-    fleet.push(row(20_128, '2'))
-    for (const truncated of [false, true]) {
-      const queries: string[] = []
-      vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
-        const sql = String(init?.body)
-        queries.push(sql)
-        const cursor = sql.match(/device_id > '([0-9]+)'/)?.[1] ?? ''
-        if (sql.includes('GROUP BY version_name, os_version')) {
-          const data = truncated ? Array.from({ length: 5000 }, (_, i) => row(i, `1.${i}`)) : [row(128, '1.128'), row(20_128, '2')]
-          return Response.json({ meta: [{ name: 'version_name', type: 'String' }, { name: 'os_version', type: 'String' }], data })
-        }
-        const narrowed = sql.includes("version_name = '2'") || (sql.includes('NOT (version_name IN') && sql.includes("'1.128'"))
-        const data = fleet.filter(device => device.device_id > cursor && (!narrowed || device.version_name === '2')).slice(0, 500)
-        return Response.json({ meta: Object.keys(fleet[0]!).map(name => ({ name, type: 'String' })), data })
-      }))
-      const devices = await readDevicesCF(createContextMock() as unknown as Context, {
-        app_id: 'com.example.app',
-        version_name_compare: { op: 'gte', value: '2' },
-        limit: 10,
-      }, false)
-      expect(devices.map(device => device.device_id)).toEqual(['20128'])
-      expect(queries).toHaveLength(3)
-      expect(queries[1]).toContain("device_id > '00499'")
-      expect(queries[1]).toContain('GROUP BY version_name, os_version')
-      expect(queries[2]).toContain(truncated ? 'NOT (version_name IN' : "version_name = '2'")
-    }
+    if (scenario !== 'no match')
+      fleet.push(row(20_128, '2'))
+    const queries: string[] = []
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      const cursor = sql.match(/device_id > '([0-9]+)'/)?.[1] ?? ''
+      if (sql.startsWith('SELECT version_name\n')) {
+        if (scenario === 'missing column')
+          return Response.json({ meta: [{ name: 'os_version', type: 'String' }], data: [{ os_version: '15' }] })
+        let data = [{ version_name: '1.128' }]
+        if (scenario === 'truncated')
+          data = Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({ version_name: `1.${i}` }))
+        else if (scenario === 'oversized')
+          data = Array.from({ length: 1500 }, (_, i) => ({ version_name: `2.${i}` }))
+        else if (scenario === 'match')
+          data.push({ version_name: '2' })
+        return Response.json({ meta: [{ name: 'version_name', type: 'String' }], data })
+      }
+      const narrowed = sql.includes("version_name = '2'") || (sql.includes('NOT (version_name IN') && sql.includes("'1.128'"))
+      const data = sql.includes('1 = 0') ? [] : fleet.filter(device => device.device_id > cursor && (!narrowed || device.version_name === '2')).slice(0, 500)
+      return Response.json({ meta: Object.keys(fleet[0]!).map(name => ({ name, type: 'String' })), data })
+    })
+    const devices = await readDevicesCF(createContextMock() as unknown as Context, {
+      app_id: 'com.example.app',
+      version_name_compare: { op: 'gte', value: '2' },
+      limit: 10,
+    }, false)
+    expect(devices.map(device => device.device_id)).toEqual(scenario === 'no match' ? [] : ['20128'])
+    expect(queries).toHaveLength(3)
+    expect(queries[1]).toContain("device_id > '00499'")
+    expect(queries[1]).toContain(`GROUP BY version_name\nLIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`)
+    expect(queries[2]).toContain(condition)
+  })
+
+  it.each([false, true])('groups saturated OS comparisons with latest filters and exact search (compare bundle=%s)', async (compareBundle) => {
+    const queries: string[] = []
+    const columns = compareBundle ? 'version_name, os_version' : 'os_version'
+    const row = (device_id: string, os_version: string, custom_id = "team'") => ({
+      device_id, version_name: '2', os_version, custom_id, updated_at: '2026-04-04 03:05:59',
+    })
+    const rejected = Array.from({ length: 500 }, (_, i) => row(`a${String(i).padStart(3, '0')}`, `13.${i}`))
+    const candidates = [row('b', "14'", 'bpbpbp'), row('c', "14'"), row('d', "14'"), row('e', "14'")]
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      if (sql.startsWith(`SELECT ${columns}\n`)) {
+        const data = compareBundle ? [{ version_name: '2', os_version: "14'" }] : [{ os_version: "14'" }]
+        return Response.json({ meta: columns.split(', ').map(name => ({ name, type: 'String' })), data })
+      }
+      const data = sql.includes("device_id > 'a499'") ? candidates : rejected
+      return Response.json({ meta: Object.keys(data[0]!).map(name => ({ name, type: 'String' })), data })
+    })
+    const devices = await readDevicesCF(createContextMock() as unknown as Context, {
+      app_id: 'com.example.app',
+      os_version_compare: { op: 'gte', value: '14' },
+      version_name_compare: compareBundle ? { op: 'gte', value: '2' } : undefined,
+      version_name: '2',
+      search: "'",
+      platform: 'ios',
+      default_channel: "beta's",
+      order: [{ key: 'updated_at', sortable: 'desc' }],
+      offset: 1,
+      limit: 1,
+    }, true)
+    expect(devices.map(device => device.device_id)).toEqual(['d', 'e'])
+    expect(queries).toHaveLength(3)
+    const grouped = queries[1]!
+    expect(lintAnalyticsEngineSql(grouped)).toEqual([])
+    expect(grouped).toContain(`GROUP BY ${columns}\nLIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`)
+    const outer = grouped.split('GROUP BY blob1')[1]!
+    expect(outer).toContain('updated_at < toDateTime(')
+    expect(outer).toContain("device_id > 'a499'")
+    expect(outer).toContain("custom_id != ''")
+    expect(outer).toContain('platform = 1')
+    expect(outer).toContain("hex(default_channel) = '626574612773'")
+    expect(outer).toContain('hex(toLower(version_name))')
+    expect(outer.includes("version_name = '2'")).toBe(!compareBundle)
+    expect(queries[2]).toContain("version_name = '2'")
+    expect(queries[2]).toContain("hex(os_version) = '313427'")
+    expect(queries[2]).toContain('ORDER BY updated_at DESC, device_id ASC')
+    expect(queries.join('\n')).not.toContain('OFFSET')
   })
 
   it.concurrent('filters devices by multiple version names after grouping', () => {
