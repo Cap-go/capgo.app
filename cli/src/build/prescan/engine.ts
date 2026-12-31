@@ -8,6 +8,7 @@ import {
   type PrescanOverrides,
   recountSeverities,
 } from './overrides'
+import { beginPrescanPbxCache, endPrescanPbxCache } from './pbxproj-cache'
 
 interface EngineOptions { checkTimeoutMs?: number }
 
@@ -30,54 +31,60 @@ export async function runPrescan(ctx: ScanContext, checks: PrescanCheck[], optio
   const overrides = options.overrides ?? emptyOverrides()
   const { runnable: overrideFiltered, skipped: skippedByOverride } = filterChecksForOverrides(checks, overrides)
 
-  // appliesTo predicates get the same crash isolation as run(): a throwing
-  // predicate must degrade to a notice, never reject the whole scan.
-  const applicable: PrescanCheck[] = []
-  const findings: Finding[] = []
-  for (const c of overrideFiltered) {
-    if (!c.platforms.includes(ctx.platform))
-      continue
-    try {
-      if (c.appliesTo && !c.appliesTo(ctx))
+  beginPrescanPbxCache(ctx)
+  try {
+    // appliesTo predicates get the same crash isolation as run(): a throwing
+    // predicate must degrade to a notice, never reject the whole scan.
+    const applicable: PrescanCheck[] = []
+    const findings: Finding[] = []
+    for (const c of overrideFiltered) {
+      if (!c.platforms.includes(ctx.platform))
         continue
-      applicable.push(c)
+      try {
+        if (c.appliesTo && !c.appliesTo(ctx))
+          continue
+        applicable.push(c)
+      }
+      catch (error) {
+        findings.push({
+          id: 'prescan/check-crashed',
+          severity: 'info',
+          title: `Check ${c.id} crashed and was skipped`,
+          detail: sanitizeCrashDetail(error),
+        })
+      }
     }
-    catch (error) {
+    const remoteSkipped = applicable.filter(c => c.remote && !ctx.client)
+    const runnable = applicable.filter(c => !(c.remote && !ctx.client))
+
+    findings.push(...(await Promise.all(runnable.map(c => runIsolated(c, ctx, timeoutMs)))).flat())
+
+    if (remoteSkipped.length > 0) {
       findings.push({
-        id: 'prescan/check-crashed',
+        id: 'prescan/remote-skipped',
         severity: 'info',
-        title: `Check ${c.id} crashed and was skipped`,
-        detail: sanitizeCrashDetail(error),
+        title: `${remoteSkipped.length} remote check(s) skipped (no apikey or offline)`,
+        detail: remoteSkipped.map(c => c.id).join(', '),
       })
     }
+
+    if (skippedByOverride.length > 0) {
+      findings.push({
+        id: 'prescan/check-skipped',
+        severity: 'info',
+        title: `${skippedByOverride.length} check(s) skipped via --prescan-skip`,
+        detail: skippedByOverride.join(', '),
+      })
+    }
+
+    const adjusted = applyWarnOverrides(findings, overrides)
+    const counts = recountSeverities(adjusted)
+
+    return { findings: adjusted, counts, skippedRemote: remoteSkipped.length, durationMs: Date.now() - start, checksRun: runnable.length }
   }
-  const remoteSkipped = applicable.filter(c => c.remote && !ctx.client)
-  const runnable = applicable.filter(c => !(c.remote && !ctx.client))
-
-  findings.push(...(await Promise.all(runnable.map(c => runIsolated(c, ctx, timeoutMs)))).flat())
-
-  if (remoteSkipped.length > 0) {
-    findings.push({
-      id: 'prescan/remote-skipped',
-      severity: 'info',
-      title: `${remoteSkipped.length} remote check(s) skipped (no apikey or offline)`,
-      detail: remoteSkipped.map(c => c.id).join(', '),
-    })
+  finally {
+    endPrescanPbxCache(ctx)
   }
-
-  if (skippedByOverride.length > 0) {
-    findings.push({
-      id: 'prescan/check-skipped',
-      severity: 'info',
-      title: `${skippedByOverride.length} check(s) skipped via --prescan-skip`,
-      detail: skippedByOverride.join(', '),
-    })
-  }
-
-  const adjusted = applyWarnOverrides(findings, overrides)
-  const counts = recountSeverities(adjusted)
-
-  return { findings: adjusted, counts, skippedRemote: remoteSkipped.length, durationMs: Date.now() - start, checksRun: runnable.length }
 }
 
 async function runIsolated(check: PrescanCheck, ctx: ScanContext, timeoutMs: number): Promise<Finding[]> {

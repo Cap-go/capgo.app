@@ -14,11 +14,11 @@ import {
   lockOrgForUpdate,
   reserveNativeBuildSlot as reserveNativeBuildSlotQuery,
 } from '../queries.generated.ts'
-import { recordStoppedSimulatorDevices } from './simulator_host.ts'
+import { recordStoppedSimulatorDevices, SIMULATOR_MAX_MINUTES, SIMULATOR_TRIAL_MAX_MINUTES } from './simulator_host.ts'
 
 export const NATIVE_BUILD_TERMINAL_STATUSES = ['succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'] as const
 export const NATIVE_BUILD_CONCURRENCY_ERROR = 'native_build_concurrency_limit_exceeded'
-const NON_ACTIVE_NATIVE_BUILD_STATUSES = ['pending', ...NATIVE_BUILD_TERMINAL_STATUSES] as const
+export const NON_ACTIVE_NATIVE_BUILD_STATUSES = ['pending', ...NATIVE_BUILD_TERMINAL_STATUSES] as const
 
 interface ReserveNativeBuildSlotInput {
   buildRequestId: string
@@ -166,14 +166,19 @@ async function readPlanConcurrencyLimit(client: PgQueryClient, orgId: string): P
 export const ACTIVE_SIMULATOR_STATUSES = ['new', 'queued', 'starting', 'in-progress'] as const
 
 // One number for the plan limit: a native build and a running simulator each take a builder slot.
+// build_requests uses a static status NOT IN (...) predicate matching
+// idx_build_requests_owner_org_active_slot; simulator_sessions keeps the positive
+// status IN (...) predicate so both the existing simulator_sessions_owner_active_idx
+// (during rollout before the concurrent ops script runs) and the covering
+// idx_simulator_sessions_owner_org_active_slot serve custom and generic Postgres plans.
 export function occupiedBuilderSlotsSql(excludeBuildRequestId?: string): string {
   const buildWhere = excludeBuildRequestId
-    ? `owner_org = $1 AND id <> $2::uuid AND NOT (status = ANY($3::varchar[]))`
-    : `owner_org = $1 AND NOT (status = ANY($2::varchar[]))`
+    ? `owner_org = $1 AND id <> $2::uuid AND status NOT IN ('pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled')`
+    : `owner_org = $1 AND status NOT IN ('pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled')`
   return `
     SELECT (
       (SELECT COUNT(*) FROM public.build_requests WHERE ${buildWhere})
-      + (SELECT COUNT(*) FROM public.simulator_sessions WHERE owner_org = $1 AND status = ANY(ARRAY['new','queued','starting','in-progress']::text[]) AND COALESCE(started_at, created_at) > now() - make_interval(mins => max_duration_minutes))
+      + (SELECT COUNT(*) FROM public.simulator_sessions WHERE owner_org = $1 AND status IN ('new', 'queued', 'starting', 'in-progress') AND COALESCE(started_at, created_at) > now() - make_interval(mins => max_duration_minutes))
     )::text AS active_count
   `
 }
@@ -212,12 +217,13 @@ export async function expireSimulatorSessions(c: Context, orgId: string): Promis
 }
 
 async function countActiveNativeBuilds(client: PgQueryClient, orgId: string, excludeBuildRequestId?: string): Promise<number> {
-  // Bounded by idx_build_requests_org and simulator_sessions_owner_active_idx.
+  // Bounded by idx_build_requests_owner_org_active_slot and
+  // idx_simulator_sessions_owner_org_active_slot (or simulator_sessions_owner_active_idx during rollout).
   const activeBuildsResult = await client.query<{ active_count: string }>(
     occupiedBuilderSlotsSql(excludeBuildRequestId),
     excludeBuildRequestId
-      ? [orgId, excludeBuildRequestId, NON_ACTIVE_NATIVE_BUILD_STATUSES]
-      : [orgId, NON_ACTIVE_NATIVE_BUILD_STATUSES],
+      ? [orgId, excludeBuildRequestId]
+      : [orgId],
   )
 
   return Number(activeBuildsResult.rows[0]?.active_count ?? 0)
@@ -365,7 +371,7 @@ export interface SimulatorSlotReservation extends NativeBuildConcurrencyState {
 
 export async function reserveSimulatorSlot(
   c: Context,
-  input: { orgId: string, appId: string, userId: string, platform: 'ios' | 'android', name?: string },
+  input: { orgId: string, appId: string, userId: string, platform: 'ios' | 'android', name?: string, trialBuildRequestId?: string },
 ): Promise<SimulatorSlotReservation> {
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
   let client: PgQueryClient | null = null
@@ -403,6 +409,8 @@ export async function reserveSimulatorSlot(
       platform: input.platform,
       name: input.name ?? null,
       userId: input.userId,
+      trialBuildRequestId: input.trialBuildRequestId ?? null,
+      maxDurationMinutes: input.trialBuildRequestId ? SIMULATOR_TRIAL_MAX_MINUTES : SIMULATOR_MAX_MINUTES,
     })
     const id = inserted.id
     if (!id)
@@ -422,6 +430,9 @@ export async function reserveSimulatorSlot(
     }
     if (error instanceof HTTPException)
       throw error
+    // The free session of this trial build was taken meanwhile: the read before the lock was stale.
+    if ((error as { constraint?: string })?.constraint === 'simulator_sessions_one_per_trial_build')
+      throw quickError(409, 'trial_simulator_used', 'This trial build already used its free simulator session. Retry to open a regular one.', { app_id: input.appId }, undefined, { alert: false })
     logPgError(c, 'reserve_simulator_slot', error)
     throw simpleError('internal_error', 'Unable to reserve simulator slot', { error: (error as Error)?.message })
   }

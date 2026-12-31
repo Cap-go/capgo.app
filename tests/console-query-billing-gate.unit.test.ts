@@ -109,6 +109,11 @@ describe('classifyConsoleQueryBilling', () => {
 
   it('keeps read-only apikey role_bindings scope-label queries open while gating user/group reads, mutations, and operational embeds', () => {
     expect(classifyConsoleQueryBilling(table('role_bindings', [
+      ['select', 'principal_id, scope_type, org_id, app_id, roles(name), apps(id, app_id, name)'],
+      ['eq', 'principal_type', 'apikey'],
+      ['in', 'principal_id', [USER_ID]],
+    ]))).toEqual({ gated: false, targets: [], versionIds: [] })
+    expect(classifyConsoleQueryBilling(table('role_bindings', [
       ['select', 'id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name), apps(id, app_id, name)'],
       ['eq', 'principal_type', 'apikey'],
       ['in', 'principal_id', [USER_ID]],
@@ -260,6 +265,20 @@ describe('consoleQueryBillingDenial', () => {
       status: 402,
     })
     expect(state.pgQueries).toHaveLength(0)
+  })
+
+  it('applies the build log paywall to both daily build time scopes', async () => {
+    state.userRows = [paidRow(), unpaidRow()]
+    state.pgRows.set('FROM public.apps', [
+      { app_id: APP_ID, owner_org: PAID_ORG_ID },
+      { app_id: UNPAID_APP_ID, owner_org: ORG_ID },
+    ])
+    const denial = (args: Record<string, string>) => consoleQueryBillingDenial(context(), rpc('get_build_time_daily_seconds', args), caller)
+    expect(await denial({ p_app_id: APP_ID })).toBeNull()
+    expect(await denial({ p_org_id: PAID_ORG_ID })).toBeNull()
+    expect((await denial({ p_app_id: UNPAID_APP_ID }))?.status).toBe(402)
+    expect((await denial({ p_org_id: ORG_ID }))?.status).toBe(402)
+    expect((await denial({}))?.status).toBe(402)
   })
 
   it('lets a fully paid caller run gated queries without extra target lookups', async () => {

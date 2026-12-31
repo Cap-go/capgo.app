@@ -1,6 +1,7 @@
 import type { Ref } from 'vue'
 import type { BuildChartWindow } from '~/services/buildCharts'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { buildChartRequests } from '~/services/buildChartRequests'
 import { fetchAllRows, getBuildChartWindow } from '~/services/buildCharts'
 import { useConsole } from '~/services/console'
 import { useOrganizationStore } from '~/stores/organization'
@@ -32,7 +33,7 @@ interface BuildCardProps {
 }
 
 // Shared data lifecycle for the build chart cards: resolves the target org +
-// billing window, guards overlapping requests, enforces a minimum spinner, and
+// billing window, guards overlapping requests, and
 // re-fetches on app / mode / org / reload changes. The card supplies how to load
 // and what an empty result looks like.
 export function useBuildCardStats<R>(
@@ -42,6 +43,7 @@ export function useBuildCardStats<R>(
 ) {
   const organizationStore = useOrganizationStore()
   const capgo = useConsole()
+  const shareRows = inject(buildChartRequests, null)
   let latestRequestToken = 0
   const isLoading = ref(true)
   const error = ref(false)
@@ -50,7 +52,6 @@ export function useBuildCardStats<R>(
   watch(isLoading, value => emit('update:loading', value), { immediate: true })
 
   async function calculateStats() {
-    const startTime = Date.now()
     const requestToken = ++latestRequestToken
     error.value = false
 
@@ -73,16 +74,19 @@ export function useBuildCardStats<R>(
       const targetOrg = (orgId ? organizationStore.organizations.find(org => org.gid === orgId) : organizationStore.getOrgByAppId(appId))
         ?? organizationStore.currentOrganization
       const window = getBuildChartWindow(props.useBillingPeriod, targetOrg?.subscription_start)
+      const readRows = () => fetchAllRows<BuildRequestRow>((from, to) => capgo
+        .from('build_requests')
+        .select('created_at, platform, status')
+        .eq(orgId ? 'owner_org' : 'app_id', orgId || appId)
+        .gte('created_at', window.startISO)
+        .lte('created_at', window.endISO)
+        .order('created_at')
+        .range(from, to))
       const loaded = await options.load(window, {
         capgo,
-        fetchBuildRequests: () => fetchAllRows<BuildRequestRow>((from, to) => capgo
-          .from('build_requests')
-          .select('created_at, platform, status')
-          .eq(orgId ? 'owner_org' : 'app_id', orgId || appId)
-          .gte('created_at', window.startISO)
-          .lte('created_at', window.endISO)
-          .order('created_at')
-          .range(from, to)),
+        fetchBuildRequests: () => shareRows
+          ? shareRows(JSON.stringify([orgId, appId, window.startISO, props.reloadTrigger]), readRows)
+          : readRows(),
       })
 
       if (requestToken !== latestRequestToken)
@@ -97,13 +101,8 @@ export function useBuildCardStats<R>(
       }
     }
     finally {
-      if (requestToken === latestRequestToken) {
-        const elapsed = Date.now() - startTime
-        if (elapsed < 300)
-          await new Promise(resolve => setTimeout(resolve, 300 - elapsed))
-        if (requestToken === latestRequestToken)
-          isLoading.value = false
-      }
+      if (requestToken === latestRequestToken)
+        isLoading.value = false
     }
   }
 

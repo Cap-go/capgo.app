@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { describe, expect, it, vi } from 'vitest'
-import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { compatibilityVersionLookup, dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -25,6 +25,31 @@ function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityE
     ...overrides,
   }
 }
+
+describe('compatibilityVersionLookup', () => {
+  const resolved = makeRow({ platform: 'android', resolved_at: '2026-06-04T00:00:00.000Z' })
+
+  it('keeps history and one-sided links without comparing IDs across events', () => {
+    expect(compatibilityVersionLookup([
+      resolved,
+      makeRow({ current_version_id: 300, previous_version_id: null }),
+      makeRow({ current_version_id: null, previous_version_id: 400 }),
+    ])).toEqual({ versionIds: [200, 100, 300, 400], includePackages: false })
+  })
+
+  it('needs packages when any platform in a group is open, including after a refresh', () => {
+    const open = makeRow({ id: 2, platform: 'ios' })
+    const events = [resolved, open]
+    expect(compatibilityVersionLookup(events)).toEqual({ versionIds: [200, 100], includePackages: true })
+    expect(compatibilityVersionLookup([resolved, { ...open, resolved_at: resolved.resolved_at }]).includePackages).toBe(false)
+    expect(compatibilityVersionLookup(events).includePackages).toBe(true)
+  })
+
+  it('skips the lookup when neither version survives', () => {
+    expect(compatibilityVersionLookup([makeRow({ current_version_id: null, previous_version_id: null })]))
+      .toEqual({ versionIds: [], includePackages: false })
+  })
+})
 
 describe('platformLabel', () => {
   it.concurrent('maps known platforms to friendly names', () => {

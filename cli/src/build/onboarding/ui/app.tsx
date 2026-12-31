@@ -3,7 +3,7 @@ import type { FC } from 'react'
 import type { BuildCredentials } from '../../../schemas/build.js'
 import type { BuildOnboardingWorkflowDecision, BuildOnboardingWorkflowEvent, WorkflowDiffTelemetry } from '../analytics.js'
 import type { AscAppLike, GatePath } from '../app-verification.js'
-import type { AscApp, AscDistributionCert } from '../apple-api.js'
+import type { AscApp, AscDistributionCert, ProfileIndexCache } from '../apple-api.js'
 import type { CiSecretEntry, CiSecretSetupAdvice, CiSecretTarget } from '../ci-secrets.js'
 import type { DiffLine } from '../diff-utils.js'
 import type { DiscoveredProfile, IdentityProfileMatch, SigningIdentity } from '../macos-signing.js'
@@ -52,7 +52,7 @@ import { exitAfterOnboardingBeforeExit } from './exit.js'
 import { trackGuidedKeyValidationFailure, trackVerifiedIosKey, verifyIosKeyWithTelemetry } from './ios-credential-action.js'
 import { trackCreatedIosCertificateResult, trackImportedIosCertificateSaveResult, trackIosCertificateCreationThrow, trackIosKeychainExportResult } from './ios-certificate-action.js'
 import { trackCreatedIosProfileResult, trackImportedIosProfileResult } from './ios-profile-action.js'
-import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, listProfilesForCert, revokeCertificate, verifyApiKey } from '../apple-api.js'
+import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, createProfileIndexCache, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, revokeCertificate, verifyApiKey } from '../apple-api.js'
 import { runAscKeyHelper } from '../asc-key/helper.js'
 import { sanitizeBuildLogLines } from '../build-log.js'
 import { detectIosBundleIds } from '../bundle-id-detector.js'
@@ -506,6 +506,9 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   // useEffect can pass it through without re-mapping a reconstructed Error
   // (which would have lost the .status / .phase / instanceof discriminators).
   const errorCategoryRef = useRef<OnboardingErrorCategory | undefined>(undefined)
+  // Telemetry tags built from the real error in handleError, keyed by the
+  // message they describe so a later, unrelated error screen never reuses them.
+  const errorDetailsRef = useRef<{ message: string, details: Record<string, string> } | null>(null)
 
   useEffect(() => {
     if (resolvedApiKeyRef.current)
@@ -760,9 +763,13 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
       durationMs,
       durationStep,
       errorCategory: step === 'error' ? errorCategoryRef.current : undefined,
-      // Built from the displayed message, so it also covers the transitions to
-      // 'error' that do not go through handleError.
-      errorDetails: step === 'error' ? describeOnboardingError(error, retryStep) : undefined,
+      // handleError saw the real error (HTTP status included). Transitions to
+      // 'error' that skip it fall back to the displayed message.
+      errorDetails: step !== 'error'
+        ? undefined
+        : errorDetailsRef.current?.message === error
+          ? errorDetailsRef.current.details
+          : describeOnboardingError(error, retryStep),
     }
 
     stepTimingRef.current = { step, startedAt: now }
@@ -1056,6 +1063,11 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   // so a re-render between effects doesn't lose it and reads see the freshest
   // value synchronously, exactly like p8ContentRef.
   const iosCarriedRef = useRef<NonNullable<IosEffectDeps['carried']>>({})
+  // Session-level memoized team-wide provisioning profile index (mirrors
+  // certIndexPromise, but held at session scope so import-validating-all-certs
+  // and any follow-up import-checking-apple-cert share a single /profiles sweep).
+  // Cleared on reset, key verification, and profile mutations.
+  const profileIndexCacheRef = useRef<ProfileIndexCache | null>(null)
 
   const addLog = useCallback((text: string, color = 'green') => {
     // Mirror every activity-log line into the support bundle's internal log.
@@ -1451,6 +1463,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // otherwise they'd write stale 'available'/'unavailable' entries into
     // the freshly-emptied prefetch map AFTER the user has already restarted.
     prefetchGenerationRef.current += 1
+    profileIndexCacheRef.current?.clear()
     // Credential outputs
     setCertData(null)
     setProfileData(null)
@@ -1587,7 +1600,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const handleError = useCallback((err: unknown, failedStep: OnboardingStep) => {
+  const handleError = useCallback((err: unknown, failedStep: OnboardingStep, engineStatus?: number) => {
     // If we need the .p8 file, redirect to the input step
     if (err instanceof NeedP8Error) {
       addLog('ℹ️  We need your .p8 key file to continue.', 'yellow')
@@ -1599,6 +1612,12 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // reconstructed `new Error(message)` (which has no discriminators).
     errorCategoryRef.current = mapIosOnboardingError(err, failedStep)
     const message = err instanceof Error ? err.message : String(err)
+    // The engine hands over a message plus the status it kept aside; the
+    // status is used for telemetry only, the category above is unchanged.
+    errorDetailsRef.current = {
+      message,
+      details: describeOnboardingError(engineStatus === undefined ? err : Object.assign(new Error(message), { status: engineStatus }), failedStep),
+    }
     const nextRetryCount = retryCount + 1
     const bundlePath = writeOnboardingSupportBundle({
       kind: 'build-init',
@@ -2345,6 +2364,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
 
         // ── apple-api (token-adapted) ──
         verifyApiKey: async () => {
+          profileIndexCacheRef.current?.clear()
           const token = await getFreshToken()
           const r = await verifyIosKeyWithTelemetry(
             () => verifyApiKey(token), journeyId, trackAction, () => cancelled,
@@ -2356,17 +2376,27 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           await revokeCertificate(await getFreshToken(), certificateId)
         },
         createProfile: async ({ bundleId, certificateId }) => {
-          const token = await getFreshToken()
-          const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
-          const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
-          return {
-            profileId: p.profileId,
-            profileName: p.profileName,
-            profileBase64: p.profileContent,
+          try {
+            const token = await getFreshToken()
+            const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
+            const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+            return {
+              profileId: p.profileId,
+              profileName: p.profileName,
+              profileBase64: p.profileContent,
+            }
+          }
+          finally {
+            profileIndexCacheRef.current?.clear()
           }
         },
         deleteProfile: async (profileId) => {
-          await deleteProfile(await getFreshToken(), profileId)
+          try {
+            await deleteProfile(await getFreshToken(), profileId)
+          }
+          finally {
+            profileIndexCacheRef.current?.clear()
+          }
         },
         // Scoped to the DISTRIBUTION pool — same reasoning as createCertificate's
         // limit recovery: only same-type revocations free a slot.
@@ -2463,7 +2493,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         // ── error route: surface through the TUI's handleError so the support
         // bundle + retryCount + telemetry UX is identical to the bespoke catch ──
         if (result.next === 'error') {
-          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step)
+          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step, t?.errorStatus)
           return
         }
 
@@ -2703,21 +2733,32 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
               : {}),
           }
         },
-        listProfilesForCert: async certId => listProfilesForCert(await getFreshToken(), certId),
+        listProfilesForCert: async (certId) => {
+          profileIndexCacheRef.current ??= createProfileIndexCache(() => getFreshToken())
+          return profileIndexCacheRef.current.getForCert(certId)
+        },
+        clearProfileIndexCache: () => {
+          profileIndexCacheRef.current?.clear()
+        },
         findCertIdBySha1: async sha1 => findCertIdBySha1(await getFreshToken(), sha1),
         ensureBundleId: async (bundleId) => {
           await ensureBundleId(await getFreshToken(), bundleId)
         },
         createProfile: async ({ bundleId, certificateId }) => {
-          const token = await getFreshToken()
-          const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
-          const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
-          return {
-            profileId: p.profileId,
-            profileName: p.profileName,
-            profileBase64: p.profileContent,
-            expirationDate: p.expirationDate,
-          } as ProfileData & { expirationDate?: string }
+          try {
+            const token = await getFreshToken()
+            const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
+            const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+            return {
+              profileId: p.profileId,
+              profileName: p.profileName,
+              profileBase64: p.profileContent,
+              expirationDate: p.expirationDate,
+            } as ProfileData & { expirationDate?: string }
+          }
+          finally {
+            profileIndexCacheRef.current?.clear()
+          }
         },
 
         // ── mobileprovision-parser + file pickers ──
@@ -2781,7 +2822,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         // ── error route: surface through handleError so the support bundle +
         // retryCount + telemetry UX is identical to the bespoke catch ──
         if (result.next === 'error') {
-          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step)
+          handleErrorRef.current(new Error(t?.error ?? 'Onboarding failed.'), (t?.retryStep as OnboardingStep) ?? step, t?.errorStatus)
           return
         }
 
@@ -2836,7 +2877,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         // the bespoke parallel-prefetch outcome (old app.tsx L1508-1524): filter
         // each identity's profiles for THIS app+distribution; usable → inject +
         // 'available', none usable → 'unavailable'.
-        if (t?.profilePrefetch !== undefined) {
+        if (step === 'import-validating-all-certs' && t?.profilePrefetch !== undefined) {
           const prefetch = t.profilePrefetch
           const statusMap: Record<string, { kind: 'pending' | 'available' | 'unavailable' | 'timeout' | 'error' }> = {}
           const injections: Record<string, DiscoveredProfile[]> = {}
@@ -4423,7 +4464,14 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                   noMatchReason: (noMatchReason ?? iosCarriedRef.current.noMatchReason) ?? undefined,
                   p8Content: iosCarriedRef.current.p8Content ?? (p8ContentRef.current ? Buffer.from(p8ContentRef.current) : undefined),
                 }
-                const res = await runIosEffect('import-no-match-recovery', current, { appId, carried: iosCarriedRef.current, saveProgress })
+                const res = await runIosEffect('import-no-match-recovery', current, {
+                  appId,
+                  carried: iosCarriedRef.current,
+                  saveProgress,
+                  clearProfileIndexCache: () => profileIndexCacheRef.current?.clear(),
+                })
+                if (res.transient?.profilePrefetch !== undefined)
+                  iosCarriedRef.current = { ...iosCarriedRef.current, profilePrefetch: res.transient.profilePrefetch }
                 // 'create' + no ASC key persists pendingRecoveryAction in progress; keep
                 // the React mirror in sync so the import-mode verifying-key resume can
                 // route back to the profile-creation action.

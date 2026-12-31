@@ -68,6 +68,7 @@ const CONSOLE_CATALOG_RPC_NAMES = [...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_RE
 const CONSOLE_CATALOG_CACHE_PATH = '/.console-query-catalog-v1'
 const CONSOLE_CATALOG_CACHE_TTL_SECONDS = 60
 const CONSOLE_CATALOG_ISOLATE_TTL_MS = CONSOLE_CATALOG_CACHE_TTL_SECONDS * 1000
+const CONSOLE_CATALOG_CACHE_MATCH_TIMEOUT_MS = 200
 const CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS = 200
 const CONSOLE_CATALOG_REFRESH_COOLDOWN_MS = 10_000
 const CATALOG_SCHEMA_MISMATCH_CODES = new Set(['42703', '42P01', 'PGRST200', 'PGRST201', 'PGRST202'])
@@ -262,7 +263,9 @@ async function tryWarmCatalogFromCache(cacheTarget: ReturnType<typeof catalogCac
     return true
   if (!cacheTarget)
     return false
-  const cachedRow = await cacheTarget.helper.matchJson<CatalogQueryRow>(cacheTarget.request)
+  const cachedRow = await cacheTarget.helper.matchJson<CatalogQueryRow>(cacheTarget.request, {
+    timeoutMs: CONSOLE_CATALOG_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (!isCatalogQueryRow(cachedRow))
     return false
   if (!activeCachedCatalog())

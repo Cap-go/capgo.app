@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  formatCampaignDate,
   formatLocalDate,
   formatLocalDateShort,
   formatLocalDateTime,
@@ -44,6 +45,41 @@ describe('date helpers', () => {
     expect(resolveDateLocale('en-US')).toBe('en-US')
     expect(resolveDateLocale('fr-FR')).toBe('fr-FR')
     expect(resolveDateLocale('not-a-locale')).toBe('en-GB')
+  })
+
+  it('keeps native parsing and browser defaults for campaign dates regardless of account locale', () => {
+    setAccountFormatLocale('fr-FR')
+    for (const value of ['2026-03-08T01:00:00Z', '2026-11-01T01:30:00-04:00', '2026-01-02T03:04:00', '2026-01-02', '', 'invalid']) {
+      expect(formatCampaignDate(value)).toBe(new Date(value).toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }))
+    }
+  })
+
+  it('shares one browser formatter across a full campaign table and refreshes it next turn', async () => {
+    const original = Intl.DateTimeFormat
+    let constructions = 0
+    Intl.DateTimeFormat = new Proxy(original, {
+      construct(target, [locale, options]) {
+        expect(locale).toBeUndefined()
+        constructions++
+        return new target(locale, options)
+      },
+    })
+    try {
+      for (let i = 0; i < 100; i++)
+        formatCampaignDate(new Date(i * 60000).toISOString())
+      expect(constructions).toBe(1)
+      await Promise.resolve()
+      formatCampaignDate('2026-03-08T01:00:00Z')
+      expect(constructions).toBe(2)
+    }
+    finally {
+      Intl.DateTimeFormat = original
+    }
   })
 
   it('treats zone-less UTC stats timestamps as UTC before local formatting', () => {

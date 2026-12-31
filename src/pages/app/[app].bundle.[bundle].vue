@@ -6,7 +6,7 @@ import type { ChannelPromotionTarget } from '~/services/channelPromotion'
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
 import { computedAsync } from '@vueuse/core'
-import { computed, ref, watch, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -189,11 +189,12 @@ async function copyToast(text: string) {
 
 let channelsLoadId = 0
 async function getChannels() {
-  if (!version.value)
+  // Runs inside the page watchEffect: reading version here would reload the page on every version change.
+  if (!id.value)
     return
   const loadId = ++channelsLoadId
   channel.value = undefined
-  const appId = version.value.app_id
+  const appId = packageId.value
   const { data: dataChannel, error: channelsError } = await capgo
     .from('channels')
     .select()
@@ -201,6 +202,9 @@ async function getChannels() {
     // .eq('version', version.value.id)
     .order('updated_at', { ascending: false })
 
+  // A newer load started while this one was in flight.
+  if (loadId !== channelsLoadId)
+    return
   if (channelsError) {
     console.error('Cannot load channels:', channelsError)
     channels.value = []
@@ -555,7 +559,7 @@ async function saveBundleMetadata() {
     })
     .eq('app_id', version.value.app_id)
     .eq('id', version.value.id)
-    .select()
+    .select('id, link, comment')
     .single()
 
   if (error || !data) {
@@ -601,22 +605,34 @@ async function openBundleMetadataDialog() {
   return dialogStore.onDialogDismiss()
 }
 
-async function getVersion() {
+let loadGeneration = 0
+onBeforeUnmount(() => {
+  loadGeneration++
+})
+
+async function getVersion(generation: number) {
+  version.value = undefined
+  version_meta.value = undefined
   if (!id.value)
     return
   const saveSeqAtStart = minUpdateSaveSeq
   try {
-    const { data } = await capgo
-      .from('app_versions')
-      .select(`${BUNDLE_SUMMARY_COLUMNS}, native_packages`)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
-      .single()
-    const { data: dataVersionsMeta } = await capgo
-      .from('app_versions_meta')
-      .select()
-      .eq('id', id.value)
-      .single()
+    const [{ data }, { data: dataVersionsMeta }] = await Promise.all([
+      capgo
+        .from('app_versions')
+        .select(`${BUNDLE_SUMMARY_COLUMNS}, native_packages`)
+        .eq('app_id', packageId.value)
+        .eq('id', id.value)
+        .single(),
+      capgo
+        .from('app_versions_meta')
+        .select()
+        .eq('id', id.value)
+        .single(),
+    ])
+    // The user moved on while this load was in flight.
+    if (generation !== loadGeneration)
+      return
     if (!data) {
       console.error('no version found')
       return
@@ -641,11 +657,17 @@ async function getVersion() {
 
 watchEffect(async () => {
   if (route.path.includes('/bundle/')) {
+    const generation = ++loadGeneration
     loading.value = true
     packageId.value = route.params.app as string
     id.value = Number(route.params.bundle as string)
-    await getVersion()
-    await getChannels()
+    const channelsLoad = getChannels()
+    await getVersion(generation)
+    // Without a bundle there is nothing to show the channels on.
+    if (version.value)
+      await channelsLoad
+    if (generation !== loadGeneration)
+      return
     loading.value = false
     if (!version.value?.name)
       displayStore.NavTitle = t('bundle')

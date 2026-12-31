@@ -2,7 +2,7 @@ import { readServingPolicy } from '../../backend/functions/_backend/plugin_runti
 import type { ExecutionContext, Message, MessageBatch } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { timingSafeEqual } from 'hono/utils/buffer'
-import type { SnippetEdgeStatsEnv } from '../../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import type { SnippetEdgeStatRecord, SnippetEdgeStatsEnv } from '../../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { app as channel_self } from '../../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts'
 import { app as stats } from '../../backend/functions/_backend/plugin_runtime/plugins/stats.ts'
 import { app as updates } from '../../backend/functions/_backend/plugin_runtime/plugins/updates.ts'
@@ -24,10 +24,14 @@ import {
   isSnippetEdgeFileResumeMessage,
   isSnippetEdgePackedReplayMessage,
   relaySnippetEdgeStatsMessage,
+  SNIPPET_EDGE_INVALID_GZIP_CHUNK_ERROR,
   SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY,
   SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY,
+  SNIPPET_EDGE_REPLAY_ENCODING_HEADER,
+  SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING,
   SNIPPET_EDGE_STATS_CONSUME_PATH,
   snippetEdgeQueueMaxAttempts,
+  unpackSnippetEdgeChunk,
 } from '../../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { syncPrewarmedAppToRegionDo } from '../../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import type { PluginStateRegionPutDoc } from '../../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
@@ -226,10 +230,6 @@ app.post(SNIPPET_EDGE_STATS_CONSUME_PATH, async (c) => {
   const provided = c.req.header('apisecret')
   if (!secret || !provided || !await timingSafeEqual(provided, secret))
     throw quickError(401, 'invalid_api_secret', 'Invalid API secret')
-  const payload: unknown = await c.req.json().catch(() => null)
-  const id = payload && typeof payload === 'object' ? (payload as { id?: unknown }).id : undefined
-  if (typeof id !== 'string' || !id)
-    throw quickError(400, 'invalid_body', 'Expected a relayed queue message')
   // c.executionCtx throws when the runtime passed no context.
   const ctx = (() => {
     try {
@@ -239,6 +239,30 @@ app.post(SNIPPET_EDGE_STATS_CONSUME_PATH, async (c) => {
       return undefined
     }
   })()
+  const encoding = c.req.header(SNIPPET_EDGE_REPLAY_ENCODING_HEADER)
+  if (encoding === SNIPPET_EDGE_REPLAY_GZIP_CHUNK_ENCODING) {
+    const id = c.req.header('x-capgo-queue-msg-id')
+    if (!id)
+      throw quickError(400, 'invalid_body', 'Expected a relayed queue message')
+    const rawBytes = new Uint8Array(await c.req.arrayBuffer())
+    let records: SnippetEdgeStatRecord[]
+    try {
+      records = await unpackSnippetEdgeChunk(rawBytes)
+    }
+    catch (error) {
+      cloudlogErr({ requestId: id, functionName, message: 'Invalid gzipped snippet edge stats chunk', error })
+      throw quickError(400, SNIPPET_EDGE_INVALID_GZIP_CHUNK_ERROR, 'Invalid gzipped snippet edge stats chunk')
+    }
+    // A throw answers 5xx, so the relaying queue handler retries the message.
+    await handleSnippetEdgeStatsMessage(c.env, id, { snippetEdgeStats: records }, request => app.fetch(request, c.env, ctx))
+    return c.json(BRES)
+  }
+  if (encoding !== undefined)
+    throw quickError(400, 'invalid_encoding', 'Unsupported snippet edge stats replay encoding')
+  const payload: unknown = await c.req.json().catch(() => null)
+  const id = payload && typeof payload === 'object' ? (payload as { id?: unknown }).id : undefined
+  if (typeof id !== 'string' || !id)
+    throw quickError(400, 'invalid_body', 'Expected a relayed queue message')
   // A throw answers 5xx, so the relaying queue handler retries the message.
   await handleSnippetEdgeStatsMessage(c.env, id, (payload as { body?: unknown }).body, request => app.fetch(request, c.env, ctx))
   return c.json(BRES)

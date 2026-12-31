@@ -17,8 +17,8 @@ import { createStatsMeta } from '../utils/stats.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import {
   closeVersionStorageLifetime as closeVersionStorageLifetimeQuery,
-  getAppVersionManifestById,
   getAppVersionMetaSizeById,
+  hasAppVersionManifestById,
   notifyUpdatesEdgeCachePurge,
   unlinkChannelsRolloutVersionForApp,
   unlinkChannelsVersionForApp,
@@ -268,39 +268,21 @@ function isLostStorageEvent(error: unknown) {
 }
 
 /**
- * Reloads `app_versions.manifest` when the queue payload omitted it to stay under size limits.
+ * Checks whether `app_versions.manifest` is non-null without detoasting or transferring it.
  */
-async function ensureVersionManifest(
+async function checkVersionHasManifest(
   c: Context,
-  record: Database['public']['Tables']['app_versions']['Row'],
-): Promise<Database['public']['Tables']['app_versions']['Row']> {
-  if (record.manifest)
-    return record
-
-  type ManifestRow = Pick<Database['public']['Tables']['app_versions']['Row'], 'manifest'>
-  let data: ManifestRow | null
-  const pg = await getPgClient(c)
+  pg: PgClient,
+  versionId: number,
+): Promise<boolean> {
   try {
-    data = await getAppVersionManifestById.run(pg, { versionId: record.id }) as ManifestRow | null
+    const data = await hasAppVersionManifestById.run(pg, { versionId })
+    return data?.has_manifest === true
   }
   catch (error) {
-    cloudlog({ requestId: c.get('requestId'), message: 'error reload app_versions.manifest', error, id: record.id })
-    throw simpleError('manifest_reload_failed', 'Failed to reload app_versions.manifest', { id: record.id }, error)
+    cloudlog({ requestId: c.get('requestId'), message: 'error checking app_versions.manifest presence', error, id: versionId })
+    throw simpleError('manifest_reload_failed', 'Failed to check app_versions.manifest', { id: versionId }, error)
   }
-  finally {
-    closeClient(c, pg)
-  }
-
-  if (!data?.manifest)
-    return record
-
-  cloudlog({
-    requestId: c.get('requestId'),
-    message: 'on_version_update reloaded manifest from database',
-    id: record.id,
-    manifest_entries: getManifestEntryCount(data.manifest),
-  })
-  return { ...record, manifest: data.manifest }
 }
 
 /**
@@ -312,7 +294,7 @@ async function updateIt(c: Context, record: Database['public']['Tables']['app_ve
     return await updateItWithClient(c, pg, record)
   }
   finally {
-    closeClient(c, pg)
+    await closeClient(c, pg)
   }
 }
 
@@ -426,9 +408,6 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
   if (record.app_id)
     await withPgTransaction(pg, tx => notifyUpdatesEdgeCachePurge.run(tx, { appIds: [record.app_id], scope: 'files' }))
 
-  // Release only manifest database references before ACK; delta objects stay in R2.
-  await deleteManifest(c, record, pg)
-
   let data: { size: number } | null
   try {
     const row = await getAppVersionMetaSizeById.run(pg, { versionId: record.id })
@@ -467,47 +446,56 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
   }
 }
 
+async function trashDeletedVersionZip(c: Context, record: Database['public']['Tables']['app_versions']['Row']) {
+  if (!record.r2_path) {
+    cloudlog({ requestId: c.get('requestId'), message: 'No r2 path for deleted version', id: record.id })
+    return
+  }
+
+  if (!isCanonicalAppVersionR2Path(record)) {
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'Skipping bundle trash for non-canonical r2_path',
+      id: record.id,
+      app_id: record.app_id,
+      owner_org: record.owner_org,
+      name: record.name,
+      r2_path: record.r2_path,
+    })
+    return
+  }
+
+  let moved = false
+  try {
+    moved = await s3.moveObjectToTrash(c, record.r2_path)
+  }
+  catch (error) {
+    cloudlog({ requestId: c.get('requestId'), message: 'Cannot move s3 to trash (v2)', error })
+    throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path }, error)
+  }
+
+  if (!moved) {
+    throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path })
+  }
+}
+
 export async function deleteIt(c: Context, record: Database['public']['Tables']['app_versions']['Row']) {
   cloudlog({ requestId: c.get('requestId'), message: 'Delete', r2_path: record.r2_path })
 
   const pg = await getPgClient(c, false)
   try {
     await deleteVersionDatabaseState(c, pg, record)
+
+    // Bundle zip: move to lifecycle trash before finalizing manifest_count = 0 so
+    // sweep_deleted_version_manifests still requeues the version if all queue retries fail.
+    await trashDeletedVersionZip(c, record)
+
+    // Finalize manifest database counters only after ZIP trash succeeds;
+    // delta objects stay in R2 for the 7-day restore window.
+    await deleteManifest(c, record, pg)
   }
   finally {
     await closeClient(c, pg)
-  }
-
-  // Bundle zip: move to lifecycle trash. Retry via queue if this fails; manifests already cleared.
-  if (record.r2_path) {
-    if (!isCanonicalAppVersionR2Path(record)) {
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Skipping bundle trash for non-canonical r2_path',
-        id: record.id,
-        app_id: record.app_id,
-        owner_org: record.owner_org,
-        name: record.name,
-        r2_path: record.r2_path,
-      })
-    }
-    else {
-      let moved = false
-      try {
-        moved = await s3.moveObjectToTrash(c, record.r2_path)
-      }
-      catch (error) {
-        cloudlog({ requestId: c.get('requestId'), message: 'Cannot move s3 to trash (v2)', error })
-        throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path }, error)
-      }
-
-      if (!moved) {
-        throw simpleError('cannot_move_s3_to_trash', 'Cannot move S3 object for deleted version to trash', { id: record.id, r2_path: record.r2_path })
-      }
-    }
-  }
-  else {
-    cloudlog({ requestId: c.get('requestId'), message: 'No r2 path for deleted version', id: record.id })
   }
 
   return respondWithUpdatesPurge(c, record.app_id)
@@ -525,28 +513,35 @@ app.post('/', middlewareAPISecret, triggerValidator('app_versions', 'UPDATE'), a
     cloudlog({ requestId: c.get('requestId'), message: 'no app_id', record })
     return respondWithUpdatesPurge(c, undefined)
   }
-  // Queue payloads omit app_versions.manifest; reload before deleted-version decisions.
-  let workRecord = record
-  if (!workRecord.manifest)
-    workRecord = await ensureVersionManifest(c, workRecord)
 
-  const deletedVersionAction = getDeletedVersionAction(workRecord, oldRecord)
+  const deletedVersionAction = getDeletedVersionAction(record, oldRecord)
   if (deletedVersionAction === 'delete')
-    return deleteIt(c, workRecord)
+    return deleteIt(c, record)
   if (deletedVersionAction === 'cleanup_manifest') {
-    cloudlog({ requestId: c.get('requestId'), message: 'retrying cleanup for already deleted version', ...versionUpdateLogFields(workRecord, oldRecord) })
+    cloudlog({ requestId: c.get('requestId'), message: 'retrying cleanup for already deleted version', ...versionUpdateLogFields(record, oldRecord) })
     // Sweeper retries must also finish metadata/ZIP work after the last batch.
-    return deleteIt(c, workRecord)
+    return deleteIt(c, record)
   }
 
-  if (!workRecord.r2_path && !workRecord.manifest) {
-    cloudlog({ requestId: c.get('requestId'), message: 'no r2_path and no manifest, skipping update', ...versionUpdateLogFields(workRecord, oldRecord) })
-    schedulePurgeUpdatesCache(c, workRecord.app_id)
-    return c.json(BRES)
+  if (!record.r2_path && !record.manifest) {
+    const pg = await getPgClient(c)
+    try {
+      const hasManifest = await checkVersionHasManifest(c, pg, record.id)
+      if (!hasManifest) {
+        cloudlog({ requestId: c.get('requestId'), message: 'no r2_path and no manifest, skipping update', ...versionUpdateLogFields(record, oldRecord) })
+        schedulePurgeUpdatesCache(c, record.app_id)
+        return c.json(BRES)
+      }
+      cloudlog({ requestId: c.get('requestId'), message: 'Update but not deleted', ...versionUpdateLogFields(record, oldRecord) })
+      return await updateItWithClient(c, pg, record)
+    }
+    finally {
+      await closeClient(c, pg)
+    }
   }
 
-  cloudlog({ requestId: c.get('requestId'), message: 'Update but not deleted', ...versionUpdateLogFields(workRecord, oldRecord) })
-  return updateIt(c, workRecord)
+  cloudlog({ requestId: c.get('requestId'), message: 'Update but not deleted', ...versionUpdateLogFields(record, oldRecord) })
+  return updateIt(c, record)
 })
 
 export const onVersionUpdateTestUtils = {

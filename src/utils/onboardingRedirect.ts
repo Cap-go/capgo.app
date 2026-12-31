@@ -244,6 +244,13 @@ export function isNewOnboardingUser(createdAt: string | null | undefined) {
   return Number.isFinite(timestamp) && timestamp > ONBOARDING_REDIRECT_CUTOFF
 }
 
+// Both AI setup and pending apps leave these destinations alone, regardless of app count.
+export function isOnboardingRedirectExempt(path: string, canExploreDashboard: boolean) {
+  // More holds help and log out, setup needs API keys, and direct offers need billing.
+  return canExploreDashboard || path === '/more' || path === '/apikeys'
+    || /^\/settings\/organization\/(?:plans|billing|credits)(?:\/|$)/.test(path)
+}
+
 export function getOnboardingResumeRedirect(options: {
   appId: string | null | undefined
   appCount: number
@@ -252,21 +259,11 @@ export function getOnboardingResumeRedirect(options: {
   path: string
   userId: string | null | undefined
 }) {
-  if (canExploreOnboardingDashboard(options.userId))
+  if (isOnboardingRedirectExempt(options.path, canExploreOnboardingDashboard(options.userId)))
     return null
   if (!isNewOnboardingUser(options.createdAt))
     return null
   if (options.organizationCount !== 1 || options.appCount !== 1 || !options.appId)
-    return null
-  // Direct-offer users need to subscribe before finishing setup. Keep billing
-  // reachable without requiring them to dismiss onboarding first.
-  if (/^\/settings\/organization\/(?:plans|billing|credits)(?:\/|$)/.test(options.path))
-    return null
-  // The native More page holds help and log out. Its links go through openTab(),
-  // which still asks before leaving setup, so the page itself stays reachable.
-  // Setup needs an API key, so API keys stays reachable too, without counting
-  // as choosing to explore the dashboard.
-  if (options.path === '/more' || options.path === '/apikeys')
     return null
   // The pending app already exists. Let the user open it, its devices, bundles,
   // and settings without bouncing back to Getting started.

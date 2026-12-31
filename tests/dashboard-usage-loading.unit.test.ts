@@ -12,7 +12,7 @@ import { useOrganizationStore } from '../src/stores/organization'
 
 const mocks = vi.hoisted(() => {
   const query: Record<string, string> = {}
-  return { refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
+  return { refresh: vi.fn(), fetchOrgState: vi.fn(), requestAppRefresh: vi.fn(), fetchAppState: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
 })
 vi.mock('~/stores/main', () => ({
   useMainStore: defineStore('usage-loading-main', {
@@ -50,6 +50,9 @@ vi.mock('~/stores/dashboardApps', () => ({
 vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
 vi.mock('~/services/dashboardRefresh', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/services/dashboardRefresh')>(),
+  fetchAppChartRefreshState: (appId: string) => mocks.fetchAppState(appId),
+  fetchOrgChartRefreshState: (orgId: string) => mocks.fetchOrgState(orgId),
+  requestAppChartRefresh: (appId: string) => mocks.requestAppRefresh(appId),
   requestOrgChartRefresh: (orgId: string) => mocks.refresh(orgId),
 }))
 vi.mock('~/services/console', () => ({ getPlans: () => mocks.plans() }))
@@ -96,7 +99,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function mountUsage(ready = true, planReady = true, appId?: string) {
+function mountUsage(ready = true, planReady = true, appId?: string, appStatsRefreshRequestedAt: string | null = null) {
   const pinia = createPinia()
   const main = useMainStore(pinia)
   if (!planReady)
@@ -106,7 +109,11 @@ function mountUsage(ready = true, planReady = true, appId?: string) {
     main.dashboardOrgId = null
     main.dashboard = []
   }
-  mounted = createApp(Usage, { appId, appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null })
+  mounted = createApp(Usage, {
+    appId,
+    appStatsRefreshRequestedAt,
+    appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null,
+  })
   mounted.use(pinia)
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: {} } }))
   mounted.component('BundleUploadsCard', { props: ['reloadTrigger'], template: '<div data-test="independent-uploads" :data-reload="reloadTrigger" />' })
@@ -330,5 +337,360 @@ describe('independent global usage loading', () => {
     finally {
       errorLog.mockRestore()
     }
+  })
+
+  it('keeps polling past 310s for a 100-app org and reloads when the staggered refresh finishes', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: Date.now() >= Date.parse('2026-10-29T12:25:00Z')
+        ? '2026-10-29T12:25:00Z'
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const pinia = mountUsage()
+    const org = useOrganizationStore(pinia)
+    assert(org.currentOrganization)
+    Object.assign(org.currentOrganization, { app_count: 100 })
+    await flush()
+
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    mocks.updateDashboard.mockClear()
+
+    // Past the old 310s limit: still polling, not yet reloaded.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    // Completes at minute 10: reloads charts once.
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('reloads charts when the extended staggered polling deadline expires', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const pinia = mountUsage()
+    const org = useOrganizationStore(pinia)
+    assert(org.currentOrganization)
+    Object.assign(org.currentOrganization, { app_count: 100 })
+    await flush()
+
+    mocks.updateDashboard.mockClear()
+    await vi.advanceTimersByTimeAsync(14 * 60_000 + 20_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('ignores an in-flight poll that resolves after switching organizations', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    let resolveFirstPoll!: (state: { stats_refresh_requested_at: string, stats_updated_at: string }) => void
+    mocks.refresh
+      .mockResolvedValueOnce({ requested_at: requestedAt })
+      .mockResolvedValue({ requested_at: null })
+    mocks.fetchOrgState.mockImplementationOnce(() => new Promise((resolve) => { resolveFirstPoll = resolve }))
+
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const pinia = mountUsage()
+    const org = useOrganizationStore(pinia)
+    assert(org.currentOrganization)
+    Object.assign(org.currentOrganization, { app_count: 100 })
+    await flush()
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.fetchOrgState).toHaveBeenCalledTimes(1)
+
+    // Switch to another org while the first org's poll request is still in flight.
+    org.currentOrganization.gid = 'org-second'
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    resolveFirstPoll({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:16:00Z',
+    })
+    await flush()
+
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+  })
+
+  it('checks 3, 6 and 10 seconds after a refresh, then every 10 seconds', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    const checkedAt: number[] = []
+    for (let second = 1; second <= 60; second++) {
+      const before = mocks.fetchOrgState.mock.calls.length
+      await vi.advanceTimersByTimeAsync(1000)
+      if (mocks.fetchOrgState.mock.calls.length > before)
+        checkedAt.push(second)
+    }
+    expect(checkedAt).toEqual([3, 6, 10, 20, 30, 40, 50, 60])
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches the app catalog when a manual reload settles through polling', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.refresh.mockResolvedValueOnce({ requested_at: null })
+      .mockResolvedValueOnce({ requested_at: requestedAt })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:15:05Z',
+    })
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    // Initial auto-refresh returned no active request, so scope is stale and idle.
+    mocks.refresh.mockClear()
+    mocks.fetchApps.mockClear()
+    const reloadButton = container.querySelector<HTMLButtonElement>('button[aria-label="reload"], button[title="reload"]')
+    assert(reloadButton)
+    reloadButton.click()
+    await flush()
+
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+
+    expect(mocks.fetchApps).toHaveBeenCalledWith(true)
+  })
+
+  it('keeps polling past 310s for a 1-app org using scheduled_until returned by requestOrgChartRefresh', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt, scheduled_until: scheduledUntil })
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    mocks.updateDashboard.mockClear()
+
+    // Past the old 310s limit: still polling because scheduled_until is 15m out.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    // Completes at minute 15: reloads charts.
+    await vi.advanceTimersByTimeAsync(9 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('extends polling when fetchOrgChartRefreshState reports a future stats_refresh_scheduled_until', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.refresh.mockResolvedValue({ requested_at: requestedAt, scheduled_until: null })
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage()
+    await flush()
+
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    mocks.updateDashboard.mockClear()
+
+    // First poll learns scheduled_until = 12:30:00Z and extends the deadline past 310s.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(9 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('does not double-count elapsed wait time when opening mid-wait for a job that never finishes', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:45:00Z'
+    mocks.refresh.mockResolvedValue({
+      requested_at: requestedAt,
+      scheduled_until: scheduledUntil,
+    })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+
+    // Page opens at 12:35, 20 minutes into a 30-minute wait.
+    vi.setSystemTime(new Date('2026-10-29T12:35:00Z'))
+    const pinia = mountUsage()
+    const org = useOrganizationStore(pinia)
+    assert(org.currentOrganization)
+    Object.assign(org.currentOrganization, {
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    // Deadline is requestedAt + 30m + 310s = 12:50:10Z (15m10s after mount), not 13:10:10Z.
+    await vi.advanceTimersByTimeAsync(14 * 60_000 + 50_000)
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('keeps app pages polling until org stats catch up when opened mid-wait', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    mocks.fetchAppState.mockResolvedValue({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:20:00Z',
+    })
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: Date.now() >= Date.parse('2026-10-29T12:20:30Z')
+        ? '2026-10-29T12:20:30Z'
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    // Open app page 3 minutes after request; org cache catches up at 12:20:30Z (past requestedAt + 310s).
+    vi.setSystemTime(new Date('2026-10-29T12:18:00Z'))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(20_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('keeps app pages polling past 310s when an org stagger schedules the refresh further out', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.fetchAppState.mockImplementation(async () => ({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+    mocks.requestAppRefresh.mockClear()
+
+    // Past 310s: still polling without reloading stale charts or re-requesting.
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    await flush()
+    expect(mocks.requestAppRefresh).not.toHaveBeenCalled()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    // Settles at minute 15 and reloads charts once.
+    await vi.advanceTimersByTimeAsync(9 * 60_000 + 10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('stops extending app-page polling once the app itself finishes during an org stagger', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:30:00Z'
+    mocks.fetchAppState.mockImplementation(async () => ({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: Date.now() >= Date.parse('2026-10-29T12:16:00Z')
+        ? '2026-10-29T12:16:00Z'
+        : '2026-10-29T12:00:00Z',
+    }))
+    mocks.fetchOrgState.mockImplementation(async () => ({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: Date.now() >= Date.parse(scheduledUntil)
+        ? scheduledUntil
+        : '2026-10-29T12:00:00Z',
+    }))
+
+    vi.setSystemTime(new Date(requestedAt))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flush()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    // App settled at minute 1, so polling ends at the normal 5m10s limit rather than waiting until minute 15.
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
+  })
+
+  it('keeps an unfinished staggered app page anchored to requestedAt after the extended window expires', async () => {
+    const requestedAt = '2026-10-29T12:15:00Z'
+    const scheduledUntil = '2026-10-29T12:17:00Z'
+    mocks.fetchAppState.mockResolvedValue({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: requestedAt,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+    mocks.fetchOrgState.mockResolvedValue({
+      stats_refresh_requested_at: requestedAt,
+      stats_refresh_scheduled_until: scheduledUntil,
+      stats_updated_at: '2026-10-29T12:00:00Z',
+    })
+
+    // Page opens at 12:20 (5m after request) with a 2m org stagger (deadline 12:22:10, not 12:25:10).
+    vi.setSystemTime(new Date('2026-10-29T12:20:00Z'))
+    mountUsage(true, true, 'com.example.app', requestedAt)
+    await flush()
+    mocks.updateDashboard.mockClear()
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    await flush()
+    expect(mocks.updateDashboard).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalled()
   })
 })

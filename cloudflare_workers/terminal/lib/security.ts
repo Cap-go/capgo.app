@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { TERMINAL_COMMAND_MAX_BYTES, TERMINAL_OUTPUT_MAX_BYTES, TERMINAL_WORKSPACE_ROOT } from './constants.ts'
 import { sha256Hex } from './crypto.ts'
 
@@ -44,7 +45,7 @@ function utf8BytePrefix(bytes: Uint8Array, maxBytes: number): Uint8Array {
   let end = maxBytes
   while (end > 0 && (bytes[end]! & 0xC0) === 0x80)
     end--
-  return bytes.slice(0, end)
+  return bytes.subarray(0, end)
 }
 
 /**
@@ -108,15 +109,32 @@ function maskQuotedArguments(command: string): string {
 }
 
 const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
 
-/** UTF-8 byte length; a string never has more UTF-16 code units than UTF-8 bytes. */
+/** UTF-8 byte length; uses zero-copy Buffer.byteLength when available with TextEncoder fallback. */
 export function utf8ByteLength(value: string): number {
-  return utf8Encoder.encode(value).length
+  if (typeof Buffer?.byteLength === 'function')
+    return Buffer.byteLength(value, 'utf8')
+  return utf8Encoder.encode(value).byteLength
+}
+
+/**
+ * True when `value` fits within `maxBytes` UTF-8 bytes.
+ * Every UTF-16 code unit encodes to 1..3 UTF-8 bytes (a valid surrogate pair of 2 code units
+ * encodes to 4 <= 2 * 3 bytes; an unpaired surrogate encodes to U+FFFD = 3 bytes), so
+ * `value.length <= utf8ByteLength(value) <= value.length * 3` holds for all JS strings.
+ */
+export function isWithinUtf8ByteLimit(value: string, maxBytes: number): boolean {
+  if (value.length > maxBytes)
+    return false
+  if (value.length * 3 <= maxBytes)
+    return true
+  return utf8ByteLength(value) <= maxBytes
 }
 
 /** True when the command passes the size limit in UTF-8 bytes. */
 export function isCommandWithinSizeLimit(command: string): boolean {
-  return command.length <= TERMINAL_COMMAND_MAX_BYTES && utf8ByteLength(command) <= TERMINAL_COMMAND_MAX_BYTES
+  return isWithinUtf8ByteLimit(command, TERMINAL_COMMAND_MAX_BYTES)
 }
 
 /** Denylist check without the size limit; exported so tests can time it on large inputs. */
@@ -144,20 +162,35 @@ export function resolveWorkspacePath(relativePath: string): string {
 }
 
 export function capOutputBytes(chunk: string, bytesSoFar: number): { text: string, total: number, truncated: boolean } {
-  const encoder = new TextEncoder()
-  const next = encoder.encode(chunk)
   const room = TERMINAL_OUTPUT_MAX_BYTES - bytesSoFar
   if (room <= 0)
     return { text: '', total: bytesSoFar, truncated: true }
-  if (next.length <= room)
-    return { text: chunk, total: bytesSoFar + next.length, truncated: false }
+  if (chunk.length === 0)
+    return { text: '', total: bytesSoFar, truncated: false }
+  if (chunk.length <= room) {
+    const byteLength = utf8ByteLength(chunk)
+    if (byteLength <= room)
+      return { text: chunk, total: bytesSoFar + byteLength, truncated: false }
+  }
+  // `chunk` exceeds `room` UTF-8 bytes. Every UTF-16 code unit produces at least 1 UTF-8 byte,
+  // so at most `room` code units can fit; taking `room + 1` code units (extending by 1 only when
+  // that cuts a valid surrogate pair) always yields an exact UTF-8 prefix of length >= `room + 1`.
+  let sliceEnd = Math.min(chunk.length, room + 1)
+  if (sliceEnd < chunk.length) {
+    const lastCode = chunk.charCodeAt(sliceEnd - 1)
+    const nextCode = chunk.charCodeAt(sliceEnd)
+    if (lastCode >= 0xD800 && lastCode <= 0xDBFF && nextCode >= 0xDC00 && nextCode <= 0xDFFF)
+      sliceEnd++
+  }
+  const candidate = sliceEnd < chunk.length ? chunk.slice(0, sliceEnd) : chunk
+  const next = utf8Encoder.encode(candidate)
   const slice = utf8BytePrefix(next, room)
-  const text = new TextDecoder().decode(slice)
-  const encoded = encoder.encode(text)
+  const text = utf8Decoder.decode(slice)
+  const textBytes = utf8ByteLength(text)
   return {
     text,
-    total: bytesSoFar + encoded.length,
-    truncated: encoded.length < next.length,
+    total: bytesSoFar + textBytes,
+    truncated: true,
   }
 }
 

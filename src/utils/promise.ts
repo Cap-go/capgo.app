@@ -78,3 +78,29 @@ export function createResettableDeferred<T>(): ResettableDeferred<T> {
     },
   }
 }
+
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<Array<R | undefined>> {
+  const results: Array<R | undefined> = Array.from({ length: items.length })
+  if (items.length === 0 || signal?.aborted)
+    return results
+
+  const workerCount = Math.max(1, Math.min(Math.trunc(concurrency), items.length))
+  let nextIndex = 0
+
+  const runWorker = async () => {
+    while (nextIndex < items.length) {
+      if (signal?.aborted)
+        return
+      const currentIndex = nextIndex++
+      results[currentIndex] = await mapper(items[currentIndex], currentIndex)
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+  return results
+}

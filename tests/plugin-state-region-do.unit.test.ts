@@ -17,6 +17,7 @@ import {
   deletePluginStateRegionApp,
   deletePluginStateRegionDocs,
   derivePluginStateRegionCode,
+  fnv1a32,
   getPluginStateRegionStub,
   isPluginStateRegionDoEnabled,
   isRevisionAtLeast,
@@ -34,6 +35,7 @@ import {
   putPluginStateRegionDocs,
   readPluginStateRegionDoc,
   REGION_TO_LOCATION_HINT,
+  utf8ByteLength,
 } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 
 interface SqlStoredRow {
@@ -916,8 +918,8 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     }
   })
 
-  it('binds PluginStateRegion on non-EU prod regions, preprod, and local while omitting prod_eu and selfhost', async () => {
-    const doEnabledModes = ['prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'local'] as const
+  it('binds PluginStateRegion on preprod and local while omitting prod_eu and selfhost', async () => {
+    const doEnabledModes = ['preprod', 'local'] as const
     const doOmittedModes = ['prod_eu', 'selfhost'] as const
 
     for (const mode of doEnabledModes) {
@@ -948,5 +950,56 @@ describe('PluginStateRegion Durable Object & helpers', () => {
       const workerExports = (parsed.data as { worker: { exports?: Record<string, unknown> } }).worker.exports
       expect(workerExports?.PluginStateRegion, `${mode} must not export PluginStateRegion`).toBeUndefined()
     }
+  })
+
+  it('matches TextEncoder UTF-8 byte lengths across edge cases and 5k-file manifests', () => {
+    const encoder = new TextEncoder()
+    const cases = [
+      '',
+      'ascii-only-app-id',
+      'café-résumé-naïve',
+      '界'.repeat(200),
+      '😀🎉🚀👨‍👩‍👧‍👦',
+      '\uD800',
+      '\uDC00',
+      '\uD800a',
+      'a\uDC00',
+      '\uDC00\uD800',
+      '\uD800\uD800\uDC00',
+      '\u0000\u007F\u0080\u07FF\u0800\uFFFF',
+    ]
+    for (const sample of cases)
+      expect(utf8ByteLength(sample)).toBe(encoder.encode(sample).byteLength)
+
+    const largeManifest = JSON.stringify({
+      f: 1,
+      built_at: 1767080000000,
+      version_id: 987654,
+      app_id: 'com.example.large',
+      deleted: false,
+      entries: Array.from({ length: 5000 }, (_, i) => ({
+        file_name: `assets/chunk-${i}-café.js`,
+        file_hash: `${'a'.repeat(56)}${String(i).padStart(8, '0')}`,
+        s3_path: `orgs/org-1/apps/com.example.large/versions/987654/chunk-${i}.br`,
+      })),
+      sizes: Array.from({ length: 5000 }, (_, i) => [`${'a'.repeat(56)}${String(i).padStart(8, '0')}`, 4096 + i]),
+    })
+    expect(utf8ByteLength(largeManifest)).toBe(encoder.encode(largeManifest).byteLength)
+    expect(utf8ByteLength(largeManifest)).toBeGreaterThan(1_000_000)
+  })
+
+  it('matches reference code-point FNV-1a 32-bit hashing for ASCII, astral, and lone-surrogate strings', () => {
+    function refFnv1a32(input: string): number {
+      let hash = 0x811C9DC5
+      for (const char of input) {
+        hash ^= char.codePointAt(0) ?? 0
+        hash = Math.imul(hash, 0x01000193)
+      }
+      return hash >>> 0
+    }
+    for (const sample of ['', 'com.example.app', 'com.example.😀.app', 'a\uD800b\uDC00c', '\uD800\uDC00\uD800'])
+      expect(fnv1a32(sample)).toBe(refFnv1a32(sample))
+    expect(isRevisionAtLeast('42', '42')).toBe(true)
+    expect(isRevisionAtLeast('9223372036854775807', '9223372036854775807')).toBe(true)
   })
 })

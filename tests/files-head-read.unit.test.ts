@@ -38,8 +38,8 @@ vi.mock('../backend/functions/_backend/files/retry.ts', () => ({
   DEFAULT_RETRY_PARAMS: {},
   RetryBucket: class RetryBucketMock {
     constructor() { }
-    get(key: string) {
-      return retryGetMock(key)
+    get(key: string, options: R2GetOptions) {
+      return retryGetMock(key, options)
     }
 
     head(key: string) {
@@ -271,7 +271,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     expect(response.status).toBe(404)
     expect(response.headers.get('x-capgo-manifest-size-receipt')).toBeNull()
     expect(retryHeadMock).not.toHaveBeenCalledWith(legacyKey)
-    expect(retryGetMock).not.toHaveBeenCalledWith(legacyKey)
+    expect(retryGetMock.mock.calls.map(([key]) => key)).not.toContain(legacyKey)
 
     const deviceResponse = await appGlobal.fetch(new Request(url, { method }), env, { waitUntil: () => {} } as any)
     expect(deviceResponse.status).toBe(200)
@@ -545,6 +545,39 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     )
   })
 
+  it.each(['bytes=-5', 'Bytes=-005'])('serves %s directly from the ranged GET', async (range) => {
+    retryGetMock.mockResolvedValue({ ...createR2Object(12, { suffix: 5 }), body: new Response('bytes').body })
+    const appGlobal = await createFilesApp()
+    const response = await appGlobal.fetch(
+      new Request(plainReadUrl, { headers: { range } }),
+      { ATTACHMENT_BUCKET: {} },
+      { waitUntil: () => {} } as any,
+    )
+
+    expect(retryHeadMock).not.toHaveBeenCalled()
+    expect(retryGetMock).toHaveBeenCalledTimes(1)
+    expect(retryGetMock.mock.calls[0][1].range.get('range')).toBe(range)
+    expect(response.status).toBe(206)
+    expect(response.headers.get('content-range')).toBe('bytes 7-11/12')
+    expect(response.headers.get('content-length')).toBe('5')
+    expect(await response.text()).toBe('bytes')
+    expect(createStatsBandwidthMock).toHaveBeenCalledWith(expect.anything(), 'device-1', 'com.test.app', 5)
+  })
+
+  it.each(['bytes=1-3', 'bytes=1-', 'bytes=-0', 'bytes=-', 'bytes=-5x', 'bytes=-5,7-8', 'bytes=-9007199254740992'])('keeps the metadata probe for %s', async (range) => {
+    retryHeadMock.mockResolvedValue(createR2HeadObject(12))
+    retryGetMock.mockResolvedValue(null)
+    const appGlobal = await createFilesApp()
+    await appGlobal.fetch(
+      new Request(plainReadUrl, { headers: { range } }),
+      { ATTACHMENT_BUCKET: {} },
+      { waitUntil: () => {} } as any,
+    )
+
+    expect(retryHeadMock).toHaveBeenCalledWith(filePath)
+    expect(retryGetMock).toHaveBeenCalledTimes(1)
+  })
+
   it('returns 404 for deleted versions on HEAD and GET and cancels overlapped R2 body stream', async () => {
     queryMock.mockResolvedValue({
       rows: [{ deleted: true, deleted_at: '2026-08-16T00:00:00Z' }],
@@ -579,7 +612,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     expect(createStatsBandwidthMock).not.toHaveBeenCalled()
   })
 
-  it('overlaps zip deleted-version lookup with R2 get on cache miss and cancels stream if deleted', async () => {
+  it.each([undefined, 'bytes=-5'])('overlaps zip deletion lookup and cancels deleted GET streams (range %s)', async (range) => {
     let resolveDeletedQuery!: (value: { rows: Array<{ deleted: boolean, deleted_at: string | null }> }) => void
     queryMock.mockImplementation(() => new Promise((resolve) => {
       resolveDeletedQuery = resolve
@@ -600,7 +633,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
 
     const appGlobal = await createFilesApp()
     const pendingResponse = appGlobal.fetch(
-      new Request(plainReadUrl),
+      new Request(plainReadUrl, { headers: range ? { range } : undefined }),
       { ATTACHMENT_BUCKET: {} },
       { waitUntil: () => { } } as any,
     )
@@ -618,6 +651,22 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     expect(response.status).toBe(404)
     expect(await response.json()).toMatchObject({ error: 'not_found' })
     expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(createStatsBandwidthMock).not.toHaveBeenCalled()
+  })
+
+  it('returns an empty 206 without opening a body when the start equals the file size', async () => {
+    retryHeadMock.mockResolvedValue(createR2HeadObject(100))
+    const appGlobal = await createFilesApp()
+    const response = await appGlobal.fetch(
+      new Request(plainReadUrl, { headers: { range: 'bytes=100-' } }),
+      { ATTACHMENT_BUCKET: {} },
+      { waitUntil: () => {} } as any,
+    )
+
+    expect(response.status).toBe(206)
+    expect(response.headers.get('content-range')).toBe('bytes */100')
+    expect(await response.text()).toBe('')
+    expect(retryGetMock).not.toHaveBeenCalled()
     expect(createStatsBandwidthMock).not.toHaveBeenCalled()
   })
 

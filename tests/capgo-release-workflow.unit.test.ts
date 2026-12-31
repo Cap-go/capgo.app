@@ -2,10 +2,12 @@
 import { spawnSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
 interface WorkflowStep {
+  id?: string
   if?: string
   env?: Record<string, string>
   name?: string
@@ -15,6 +17,7 @@ interface WorkflowStep {
 }
 
 interface WorkflowJob {
+  outputs?: Record<string, string>
   name?: string
   if?: string
   needs?: string[] | string
@@ -31,6 +34,7 @@ interface WorkflowDefinition {
 }
 
 const workflowPaths = {
+  tests: new URL('../.github/workflows/tests.yml', import.meta.url),
   bump: new URL('../.github/workflows/bump_version.yml', import.meta.url),
   deploy: new URL('../.github/workflows/build_and_deploy.yml', import.meta.url),
   ios: new URL('../.github/workflows/build_mobile_ios.yml', import.meta.url),
@@ -56,6 +60,13 @@ function getStep(workflow: string, name: string): string {
 }
 
 describe('native-aware Capgo release workflow', () => {
+  it.concurrent('runs backend tests for the shared CLI stream parser', async () => {
+    const workflow = parseWorkflow(await readWorkflow(workflowPaths.tests))
+    const filter = workflow.jobs?.changes?.steps?.find(step => step.uses?.startsWith('dorny/paths-filter@'))
+    const filters = parse(filter?.with?.filters ?? '') as Record<string, string[]>
+    expect(filters.backend).toContain('cli/src/ai/sse.ts')
+  })
+
   it.concurrent('never starts deploy or npm publish runs for prerelease tags', async () => {
     const triggers = {
       'build_and_deploy.yml': ['capgo-[0-9]*', '!capgo-*-*'],
@@ -390,5 +401,135 @@ describe('native-aware Capgo release workflow', () => {
     expect(pushScript).toContain('supabase db push --workdir "$SUPABASE_WORKDIR" --remote="$db_url" --include-all --yes')
     expect(pushScript).toContain('push_migrations "$DATABASE_URL"')
     expect(pushScript).not.toContain('--db-url')
+
+    const concurrentIndexSql = await readFile(new URL('../scripts/ops/top_queries_concurrent_indexes.sql', import.meta.url), 'utf8')
+    const indexJob = deploy.jobs?.apply_concurrent_indexes
+    expect(indexJob?.needs).toEqual(['changes', 'supabase_deploy'])
+    expect(indexJob?.if).toContain('needs.changes.outputs.supabase == \'true\'')
+    expect(indexJob?.if).toContain('needs.supabase_deploy.result == \'success\'')
+    expect(indexJob?.if).toContain('github.run_attempt > 1 && needs.supabase_deploy.result == \'skipped\'')
+    expect(indexJob?.steps?.some(step => step.name === 'Reject stale deployment retry')).toBe(true)
+    const indexStep = indexJob?.steps?.find(step => step.name === 'Apply concurrent production indexes')
+    expect(indexStep?.run).toContain('psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql')
+    expect(indexStep?.env?.PGSSLROOTCERT).toBe('system')
+    expect(supabaseSteps.some(step => step.name === 'Apply concurrent production indexes')).toBe(false)
+    for (const [name, job] of Object.entries(deploy.jobs ?? {})) {
+      if (name !== 'dispatch_index_schema_sync')
+        expect(job.needs ?? [], `${name} must not wait for concurrent index maintenance`).not.toContain('apply_concurrent_indexes')
+      expect(job.needs ?? [], `${name} must not wait for the refresh`).not.toContain('dispatch_index_schema_sync')
+    }
+    expect(concurrentIndexSql).toContain('SET statement_timeout = 0;')
+    expect(concurrentIndexSql).toContain('SET lock_timeout = \'90s\';')
+    expect(concurrentIndexSql).toContain('pg_try_advisory_lock')
+    expect(concurrentIndexSql).toContain('pg_catalog.pg_stats')
+    expect(concurrentIndexSql).toContain('DO $an$')
+    expect(concurrentIndexSql).toContain('WHERE NOT EXISTS (')
+  })
+
+  it.concurrent('bounds the standalone upload index build without changing other maintenance budgets', async () => {
+    const sql = await readFile(new URL('../scripts/ops/top_queries_concurrent_indexes.sql', import.meta.url), 'utf8')
+    const start = sql.indexOf('\\if :build_upload_index')
+    const block = sql.slice(start, sql.indexOf('\\endif', start))
+    const create = block.indexOf('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload')
+    expect(start).toBeGreaterThan(sql.indexOf('pg_try_advisory_lock'))
+    expect(start).toBeLessThan(sql.indexOf('pg_advisory_unlock'))
+    expect(create).toBeGreaterThan(0)
+    expect(sql.slice(0, start)).toContain("to_regclass('public.idx_app_versions_unfinished_upload') IS NULL AS build_upload_index")
+    expect(block.slice(0, create)).toContain("SET client_connection_check_interval = '5s'")
+    expect(block.slice(0, create)).toContain("SET statement_timeout = '20min'")
+    expect(block.slice(0, create)).toContain('SET max_parallel_maintenance_workers = 0')
+    // Exclude the name from both generated DROP lists and explicit destructive DDL.
+    const executable = sql.replace(/^--.*$/gm, '')
+    expect(executable.slice(0, executable.lastIndexOf('DROP INDEX'))).not.toContain('idx_app_versions_unfinished_upload')
+    expect(executable).not.toMatch(/(?:DROP|REINDEX) INDEX[^;]*idx_app_versions_unfinished_upload/i)
+    expect(executable).toContain('Follow coordinated recovery')
+    expect(block.slice(create)).toContain('RESET max_parallel_maintenance_workers')
+    expect(block.slice(create)).toContain('RESET client_connection_check_interval')
+  })
+
+  it.concurrent('refreshes schema after successful index DDL or a successful maintenance retry', async () => {
+    const { jobs } = parseWorkflow(await readWorkflow(workflowPaths.deploy))
+    const maintenance = jobs?.apply_concurrent_indexes
+    const refresh = jobs?.dispatch_index_schema_sync
+    expect(maintenance?.permissions).toEqual({ contents: 'read' })
+    expect(maintenance?.outputs?.changed).toBe('${{ steps.indexes.outputs.changed }}')
+    expect(refresh?.needs).toEqual(['changes', 'apply_concurrent_indexes'])
+    expect(refresh?.if).toBe("${{ !cancelled() && needs.apply_concurrent_indexes.result == 'success' && (needs.apply_concurrent_indexes.outputs.changed == 'true' || github.run_attempt > 1) }}")
+    expect(refresh?.permissions).toEqual({ actions: 'write' })
+    expect(refresh?.steps).toEqual(jobs?.dispatch_schema_types_sync?.steps)
+
+    const script = maintenance?.steps?.find(step => step.id === 'indexes')?.run
+    expect(script).toBeTruthy()
+    const run = (tags: string, exit: number) => spawnSync('bash', ['-ec', `
+      GITHUB_OUTPUT="$(mktemp)"
+      trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT"' EXIT
+      psql() { printf '%s\\n' "$TAGS"; return "$STATUS"; }
+      ${script}
+    `], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, DATABASE_URL: 'unused', TAGS: tags, STATUS: String(exit) },
+    })
+    // The pinned condition uses only operators shared by Actions and JS.
+    // Feed the actual step output into the workflow condition, including
+    // the empty output of a successful retry after committed DDL.
+    const condition = refresh!.if!.slice(3, -2)
+    function dispatch(step: ReturnType<typeof run>, attempt: number, cancelled = false) {
+      return runInNewContext(condition, {
+        cancelled: () => cancelled,
+        github: { run_attempt: String(attempt) },
+        needs: {
+          apply_concurrent_indexes: {
+            result: step.status === 0 ? 'success' : 'failure',
+            outputs: { changed: step.stdout.includes('changed=true') ? 'true' : '' },
+          },
+        },
+      })
+    }
+    for (const tags of ['CREATE INDEX', 'DROP INDEX\nCREATE INDEX', 'DROP INDEX']) {
+      const result = run(tags, 0)
+      expect(result.status).toBe(0)
+      expect(result.stdout.match(/changed=true/g)).toHaveLength(1)
+      expect(dispatch(result, 1)).toBe(true)
+      expect(dispatch(result, 1, true)).toBe(false)
+    }
+    const noop = run('SET\nDO\nDO', 0)
+    expect(noop.status).toBe(0)
+    expect(noop.stdout).not.toContain('changed=true')
+    const failure = run('CREATE INDEX', 3)
+    expect(failure.status).toBe(3)
+    expect(failure.stdout).not.toContain('changed=true')
+    expect(dispatch(noop, 1)).toBe(false)
+    expect(dispatch(failure, 1)).toBe(false)
+    expect(dispatch(failure, 2)).toBe(false)
+    const retry = run('SET\nDO\nDO', 0)
+    expect(dispatch(retry, 2)).toBe(true)
+    expect(dispatch(retry, 2, true)).toBe(false)
+  })
+
+  it.concurrent('publishes the first dump even if a newer tag supersedes the index refresh', async () => {
+    const workflow = parseWorkflow(await readWorkflow(workflowPaths.schemaSync))
+    expect(workflow.concurrency).toEqual({ 'group': 'sync-schema-types', 'cancel-in-progress': false })
+    const script = workflow.jobs?.sync_schema_types?.steps?.find(step => step.name === 'Sync generated schema and types')?.run ?? ''
+    expect(script.match(/--assert-current/g)).toHaveLength(2)
+    expect(script).toMatch(/bun run schemas --keep-upload-index\s+bun types/)
+    for (const [current, publish] of [['yes', true], ['no', false], ['superseded', false], ['pending', false]] as const) {
+      const result = spawnSync('bash', ['-ec', `
+        git() {
+          if [[ "$1" == diff && "$2" == --quiet ]]; then return 1; fi
+          if [[ "$1" == diff && "$CURRENT" == pending ]]; then echo "A backend/migrations/pending.sql"; fi
+          return 0
+        }
+        bun() {
+          case "$1" in
+            scripts/resolve-deploy-tag.ts) [[ "$CURRENT" == yes || "$CURRENT" == pending || ( "$CURRENT" == superseded && -z "\${generated:-}" ) ]];;
+            types) generated=1 ;;
+            scripts/publish-schema-types.ts) echo published ;;
+          esac
+        }
+        ${script}
+      `], { encoding: 'utf8', env: { PATH: process.env.PATH, CURRENT: current, DEPLOY_TAG: 'capgo-1.0.0', TYPES_DB_URL: 'unused', SCHEMA_TYPES_REMOTE_URL: 'unused' } })
+      expect(result.status).toBe(0)
+      expect(result.stdout.includes('Schema/types commit published')).toBe(publish)
+    }
   })
 })

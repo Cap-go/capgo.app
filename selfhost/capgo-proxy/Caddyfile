@@ -35,6 +35,12 @@
 			import worker {$CAPGO_PLUGIN_UPSTREAM}
 		}
 
+		# The API worker's static files (cloudflare_workers/api/assets), which workerd does not serve.
+		handle /invoice/* {
+			root * /srv/console
+			file_server
+		}
+
 		handle {
 			import worker {$CAPGO_API_UPSTREAM}
 		}
@@ -112,9 +118,13 @@
 		}
 
 		# Hashed build output: cached for a year, and a missing file is a 404, never index.html.
+		# Precompressed .zst/.gz sidecars are built in the Dockerfile so Caddy serves static bytes
+		# directly without re-compressing on every request.
 		handle /assets/* {
 			header Cache-Control "public, max-age=31536000, immutable"
-			file_server
+			file_server {
+				precompressed zstd gzip
+			}
 		}
 
 		handle /version.json {

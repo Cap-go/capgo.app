@@ -9,6 +9,7 @@ export const SECURITY_ADVISORIES_BASE_URL_ENV = 'SECURITY_ADVISORIES_BASE_URL'
 
 const ADVISORY_FEED_CACHE_PATH = '/private/security-advisories-feed'
 const ADVISORY_FEED_CACHE_TTL_SECONDS = 120
+const ADVISORY_FEED_CACHE_MATCH_TIMEOUT_MS = 200
 const ADVISORY_FEED_CACHE_PUT_TIMEOUT_MS = 1000
 
 export class SecurityAdvisoryFeedUnavailableError extends Error {
@@ -125,7 +126,9 @@ export const configurableSecurityAdvisoryFeedLoader: SecurityAdvisoryFeedLoader 
     const base = getEnv(c, SECURITY_ADVISORIES_BASE_URL_ENV).trim()
     const cache = new CacheHelper(c)
     const cacheKey = cache.buildRequest(ADVISORY_FEED_CACHE_PATH, { base: base || 'fixture' })
-    const cached = await cache.matchJson<AdvisoryFeed>(cacheKey)
+    const cached = await cache.matchJson<AdvisoryFeed>(cacheKey, {
+      timeoutMs: ADVISORY_FEED_CACHE_MATCH_TIMEOUT_MS,
+    })
     if (cached)
       return cached
 

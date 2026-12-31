@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import { createConsoleClient } from '../src/services/consoleClient'
 
 const routeState = reactive({
   name: '/app/[app].builds',
@@ -125,6 +126,14 @@ vi.mock('~/components/EmptyState.vue', () => ({
   }),
 }))
 
+const loadBuildTable = vi.hoisted(() => vi.fn())
+vi.mock('~/components/tables/BuildTable.vue', async () => {
+  await loadBuildTable()
+  return {
+    __esModule: true,
+    default: defineComponent({ props: ['appId'], setup: props => () => h('div', { 'data-test': 'build-table', 'data-app': props.appId }) }),
+  }
+})
 vi.mock('~/components/dashboard/BuildChartControls.vue', () => ({ default: defineComponent({ setup: () => () => h('div') }) }))
 vi.mock('~/components/dashboard/BuildStatsCard.vue', () => ({ default: defineComponent({ props: ['appId'], setup: props => () => h('div', { 'data-test': 'build-stats', 'data-app': props.appId }) }) }))
 vi.mock('~/components/dashboard/BuildSuccessRateCard.vue', () => ({ default: defineComponent({ setup: () => () => h('div') }) }))
@@ -178,7 +187,6 @@ function mountComponent(component: Parameters<typeof createApp>[0], props: Recor
   app.component('PageLoader', defineComponent({ setup: () => () => h('div', { 'data-test': 'page-loader' }, 'loading') }))
   app.component('FailedCard', defineComponent({ setup: () => () => h('div', { 'data-test': 'failed-card' }) }))
   app.component('SectionIntro', defineComponent({ setup: (_, { slots }) => () => h('div', slots.actions?.()) }))
-  app.component('BuildTable', defineComponent({ props: ['appId'], setup: props => () => h('div', { 'data-test': 'build-table', 'data-app': props.appId }) }))
   app.component('BundlePreviewFrame', defineComponent({ props: ['appId', 'versionId', 'channelId', 'channelName'], setup: props => () => h('div', { 'data-test': 'preview-frame', 'data-app': props.appId, 'data-version': String(props.versionId ?? ''), 'data-channel': String(props.channelId ?? ''), 'data-channel-name': String(props.channelName ?? '') }) }))
   app.component('HistoryTable', defineComponent({ props: ['appId', 'bundleId'], setup: props => () => h('div', { 'data-test': 'history-table', 'data-app': props.appId, 'data-bundle': String(props.bundleId) }) }))
   app.component('RouterLink', defineComponent({ props: ['to'], setup: (p, { slots }) => () => h('a', { href: p.to }, slots.default?.()) }))
@@ -216,12 +224,67 @@ afterEach(() => {
   mountedApps = []
 })
 
+it('offers a reload if the build setup chunk cannot load', async () => {
+  const { asyncBuildComponent } = await import('../src/components/dashboard/asyncBuildComponent')
+  const chunk = deferred<{ default: ReturnType<typeof defineComponent> }>()
+  const { app, container } = mountComponent(asyncBuildComponent(() => chunk.promise))
+  app.config.errorHandler = vi.fn()
+  chunk.reject(new Error('Chunk unavailable'))
+  await vi.waitFor(() => expect(container.querySelector('button')?.textContent).toBe('Reload'))
+  expect(container.querySelector('output')).toBeNull()
+})
+
+it('loads build setup only for an empty app and discards a late import after navigation', async () => {
+  const { createConsoleClient } = await import('../src/services/consoleClient')
+  const chunk = deferred<void>()
+  loadBuildTable.mockReturnValueOnce(chunk.promise)
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+    const query = JSON.parse(String(init.body))
+    const appId = query.operations[1].args[1]
+    if (query.name === 'apps')
+      return Response.json({ data: { app_id: appId }, error: null })
+    const rows = appId === 'com.example.empty' ? [] : [{ app_id: appId }]
+    return Response.json({ data: rows, count: rows.length, error: null })
+  })
+  function visit(app: string) {
+    routeState.path = `/app/${app}/builds`
+    routeState.params = { app }
+  }
+  try {
+    mocks.from.mockImplementation(createConsoleClient({ persistSession: false }).from)
+    visit('com.example.built')
+    const { container } = mountComponent(BuildsPage)
+    await flushAsync()
+    expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.built')
+    expect(loadBuildTable).not.toHaveBeenCalled()
+
+    visit('com.example.empty')
+    await vi.waitFor(() => expect(loadBuildTable).toHaveBeenCalledOnce())
+    expect(container.querySelector('output')?.textContent).toContain('Loading')
+    expect(container.querySelector('[data-test="build-stats"]')).toBeNull()
+
+    visit('com.example.other')
+    await flushAsync()
+    chunk.resolve()
+    await vi.dynamicImportSettled()
+    expect(container.querySelector('[data-test="build-table"]')).toBeNull()
+    expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.other')
+
+    visit('com.example.empty')
+    await vi.waitFor(() => expect(container.querySelector('[data-test="build-table"]')?.getAttribute('data-app')).toBe('com.example.empty'))
+  }
+  finally {
+    chunk.resolve()
+    vi.unstubAllGlobals()
+  }
+})
+
 describe('product rules round 6 frontend guards', () => {
   it('clears stale app state on [app].builds when switching to a missing app', async () => {
     const firstApp = deferred<{ data: { app_id: string } | null, error: unknown }>()
-    const firstBuilds = deferred<{ count: number | null, error: unknown }>()
+    const firstBuilds = deferred<{ data: { app_id: string }[], error: unknown }>()
     const secondApp = deferred<{ data: { app_id: string } | null, error: unknown }>()
-    const secondBuilds = deferred<{ count: number | null, error: unknown }>()
+    const secondBuilds = deferred<{ data: { app_id: string }[], error: unknown }>()
 
     mocks.from.mockImplementation((table: string) => ({
       select: () => ({
@@ -229,7 +292,7 @@ describe('product rules round 6 frontend guards', () => {
           if (table === 'apps') {
             return { single: () => value === 'com.example.first' ? firstApp.promise : secondApp.promise }
           }
-          return value === 'com.example.first' ? firstBuilds.promise : secondBuilds.promise
+          return { order: () => ({ limit: () => value === 'com.example.first' ? firstBuilds.promise : secondBuilds.promise }) }
         },
       }),
     }))
@@ -240,7 +303,7 @@ describe('product rules round 6 frontend guards', () => {
 
     const { container } = mountComponent(BuildsPage)
     firstApp.resolve({ data: { app_id: 'com.example.first' }, error: null })
-    firstBuilds.resolve({ count: 3, error: null })
+    firstBuilds.resolve({ data: [{ app_id: 'com.example.first' }], error: null })
     await vi.waitFor(() => {
       expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.first')
     })
@@ -250,11 +313,71 @@ describe('product rules round 6 frontend guards', () => {
     routeState.params = { app: 'com.example.missing' }
     await nextTick()
     secondApp.resolve({ data: null, error: { code: 'PGRST116' } })
-    secondBuilds.resolve({ count: 0, error: null })
+    secondBuilds.resolve({ data: [], error: null })
 
     await vi.waitFor(() => {
       expect(container.querySelector('[data-test="app-not-found"]')).not.toBeNull()
     })
+  })
+
+  it('checks one build, ignoring a delayed retry after switching to an empty app', async () => {
+    const delayed = deferred<Response>()
+    const readBuilds = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Network dropped'))
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce(Response.json({ data: [], error: null }))
+      .mockResolvedValueOnce(Response.json({ data: [{ app_id: 'com.example.built' }], error: null }))
+      .mockRejectedValue(new TypeError('Offline'))
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+      const query = JSON.parse(String(init.body))
+      if (query.name === 'apps')
+        return Response.json({ data: { app_id: query.operations[1].args[1] }, error: null })
+      return readBuilds(query)
+    })
+    try {
+      mocks.from.mockImplementation(createConsoleClient({ persistSession: false }).from)
+      routeState.path = '/app/com.example.slow/builds'
+      routeState.params = { app: 'com.example.slow' }
+      const { container } = mountComponent(BuildsPage)
+      await vi.runAllTimersAsync()
+      expect(readBuilds).toHaveBeenCalledTimes(2)
+      for (const [query] of readBuilds.mock.calls) {
+        expect(query).toMatchObject({
+          name: 'build_requests',
+          operations: [
+            { method: 'select', args: ['app_id'] },
+            { method: 'eq', args: ['app_id', 'com.example.slow'] },
+            { method: 'order', args: ['created_at', { ascending: false }] },
+            { method: 'limit', args: [1] },
+          ],
+        })
+      }
+      expect(container.querySelector('[data-test="build-table"]')).toBeNull()
+
+      routeState.path = '/app/com.example.empty/builds'
+      routeState.params = { app: 'com.example.empty' }
+      await vi.runAllTimersAsync()
+      expect(container.querySelector('[data-test="build-table"]')?.getAttribute('data-app')).toBe('com.example.empty')
+      delayed.resolve(Response.json({ data: [{ app_id: 'com.example.slow' }], error: null }))
+      await vi.runAllTimersAsync()
+      expect(container.querySelector('[data-test="build-table"]')?.getAttribute('data-app')).toBe('com.example.empty')
+
+      routeState.path = '/app/com.example.built/builds'
+      routeState.params = { app: 'com.example.built' }
+      await vi.runAllTimersAsync()
+      expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.built')
+
+      routeState.path = '/app/com.example.offline/builds'
+      routeState.params = { app: 'com.example.offline' }
+      await vi.runAllTimersAsync()
+      expect(readBuilds).toHaveBeenCalledTimes(7)
+      expect(container.querySelector('[data-test="build-stats"]')?.getAttribute('data-app')).toBe('com.example.offline')
+    }
+    finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('ignores stale out-of-order responses and clears old bundle on [app].bundle.[bundle].preview', async () => {

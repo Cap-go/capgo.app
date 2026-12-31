@@ -1,5 +1,6 @@
 import type { OptionsBase } from '../schemas/base'
 import { intro, log, outro } from '@clack/prompts'
+import { isMcpToolInvocation, trackEvent } from '../analytics/track'
 import { checkAppExistsAndHasPermissionOrgErr } from '../api/app'
 import { displayChannels, getActiveChannels } from '../api/channels'
 import { CliUserError } from '../shared/cli-user-error'
@@ -40,15 +41,18 @@ export async function listChannelsInternal(appId: string, options: OptionsBase, 
     displayChannels(allChannels)
   }
 
-  await sendEvent(options.apikey, {
+  const event = {
     channel: 'channel',
     event: 'List channel',
-    org_id: orgId,
-    tracking_version: 2,
-    tags: {
-      'app-id': appId,
-    },
-  }).catch(() => {})
+    tags: { 'app-id': appId },
+  }
+  if (isMcpToolInvocation()) {
+    // Pin the destination before MCP releases the project directory for the next tool.
+    void trackEvent({ ...event, apikey: options.apikey, apiHost: client.apiHost, orgId })
+  }
+  else {
+    await sendEvent(options.apikey, { ...event, org_id: orgId, tracking_version: 2 }).catch(() => {})
+  }
 
   if (!silent)
     outro('Done ✅')

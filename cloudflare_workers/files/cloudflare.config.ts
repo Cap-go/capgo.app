@@ -70,7 +70,7 @@ export const modes = {
   preprod: {
     ...base,
     name: 'capgo_files-preprod',
-    observability: { enabled: true, issues: { enabled: true } },
+    observability: { enabled: true, headSamplingRate: 0.1, issues: { enabled: true } },
     // TODO: remove after we switched cli to new domain
     domains: ['files.preprod.capgo.app'],
     triggers: [

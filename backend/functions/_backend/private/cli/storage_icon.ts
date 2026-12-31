@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
+import { strictBase64ToBytes } from '../../utils/base64.ts'
 import { parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { uploadImage } from '../../utils/image_storage.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
@@ -56,7 +57,7 @@ export async function uploadCliAppIcon(
 
   let bytes: Uint8Array
   try {
-    bytes = Uint8Array.from(atob(body.content_base64), char => char.charCodeAt(0))
+    bytes = strictBase64ToBytes(body.content_base64)
   }
   catch {
     throw quickError(400, 'invalid_icon_payload', 'Icon payload must be valid base64')

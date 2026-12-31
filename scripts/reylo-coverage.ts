@@ -170,14 +170,13 @@ export async function coverageCases(queueNames: string[]) {
       'params.length + 1': '4',
       'params.length + 2': '5',
     }],
-    'public/queue_health.ts': [{ queueName: queueNames }],
+    'public/queue_health.ts': [{ queueName: queueNames, staleParamIndex: '2' }],
     'public/user/index.ts': [...UPDATABLE_COLUMNS.map(column => column + ' = $1'), "email_preferences = COALESCE(email_preferences, '{}'::jsonb) || $1::jsonb"]
       .map(value => ({ PROFILE_COLUMNS, "assignments.join(', ')": value, 'params.length': '2' })),
     'public/webhooks/deliveries.ts': [{ where: ['webhook_id = $1', 'webhook_id = $1 AND status = $2'], 'filterParams.length + 1': '3', 'filterParams.length + 2': '4' }],
     'public/webhooks/put.ts': [{ webhookPublicSelect, "columns.map((column, index) => `${column} = $${index + 2}`).join(', ')": assignments(['name', 'url', 'events', 'enabled', 'delivery_version'], 2) }],
     'triggers/cron_rollout_auto_pause.ts': [{ assignments: [...CHANNEL_PATCH_COLUMNS].map(column => column + ' = $3') }],
     'triggers/on_app_delete.ts': [{ table: ['app_versions_meta', 'daily_version', 'version_usage', 'channel_devices', 'channels', 'devices', 'org_users', 'deploy_history', 'app_versions'] }],
-    'triggers/on_channel_update.ts': [{ scope: ['ios', 'android', 'electron'] }],
     'triggers/queue_consumer.ts': [{ rowValues: "ROW(1::bigint, 'fixture'::varchar, 'queue'::varchar)::message_update" }],
     'utils/stripe.ts': [{ assignments: [...STRIPE_INFO_SYNC_COLUMNS].map(column => column + ' = $2') }],
     'utils/pg_rls.ts': [{ text: ['SELECT id FROM public.apps', 'DELETE FROM public.apps WHERE app_id = $1 RETURNING *'] }],
@@ -238,6 +237,7 @@ export async function analyticsStatements(): Promise<Record<string, string[]>> {
   const todo = await import('../backend/functions/_backend/utils/app_onboarding_todo_evidence.ts')
   const population = await import('../backend/functions/_backend/utils/channel_impact_population.ts')
   const rollout = await import('../backend/functions/_backend/utils/cloudflare_rollout_stats.ts')
+  const { buildLegacyChannelAppDeviceVersionsAeQuery } = await import('../backend/functions/_backend/utils/legacy_channel_shutdown_gate.ts')
   const { buildPublicLiveUpdateQueries } = await import('../backend/functions/_backend/utils/public_live_update_metrics.ts')
   const appId = 'com.example.test'
   const start = new Date('2026-01-01T00:00:00Z')
@@ -258,6 +258,7 @@ export async function analyticsStatements(): Promise<Record<string, string[]>> {
       population.buildChannelPopulationCountCFQuery(appId, channel.name, undefined, start),
     ],
     'utils/cloudflare_rollout_stats.ts': [rollout.buildRolloutVersionTotalsCFQuery(windows, end.toISOString()), rollout.buildRolloutLegacyFailsCFQuery(windows, end.toISOString())],
+    'utils/legacy_channel_shutdown_gate.ts': [buildLegacyChannelAppDeviceVersionsAeQuery(appId, start, end)],
     'utils/public_live_update_metrics.ts': Object.values(buildPublicLiveUpdateQueries(end)),
   }
 }

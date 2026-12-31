@@ -5311,7 +5311,7 @@ async function maybeStarCapgoRepo(includeSkillsRepository = false, repository?: 
   if (!stdin.isTTY || !stdout.isTTY)
     return
 
-  const status = getRepoStarStatus(repository)
+  const status = await getRepoStarStatus(repository)
   if (!status.ghInstalled || !status.ghLoggedIn)
     return
 
@@ -5319,8 +5319,11 @@ async function maybeStarCapgoRepo(includeSkillsRepository = false, repository?: 
   if (includeSkillsRepository)
     directRepositories.push(capgoSkillsStarRepository)
 
-  const availableDirectRepositories = directRepositories.filter((repo) => {
-    const repoStatus = getRepoStarStatus(repo)
+  const directStatuses = await Promise.all(
+    directRepositories.map(repo => repo === status.repository ? Promise.resolve(status) : getRepoStarStatus(repo)),
+  )
+  const availableDirectRepositories = directRepositories.filter((_, index) => {
+    const repoStatus = directStatuses[index]
     return repoStatus.repositoryExists && !repoStatus.starred && !isRepoStarredInSession(repoStatus.repository)
   })
 
@@ -5350,7 +5353,7 @@ async function maybeStarCapgoRepo(includeSkillsRepository = false, repository?: 
   try {
     if (starChoice === 'star-update') {
       for (const repositoryToStar of availableDirectRepositories) {
-        const result = starRepository(repositoryToStar)
+        const result = await starRepository(repositoryToStar)
         if (result.alreadyStarred) {
           pLog.info(`🫶 ${result.repository} is already starred`)
         }
@@ -5375,7 +5378,7 @@ async function maybeStarCapgoRepo(includeSkillsRepository = false, repository?: 
       }
 
       if (includeSkillsRepository) {
-        const skillsResult = starRepository(capgoSkillsStarRepository)
+        const skillsResult = await starRepository(capgoSkillsStarRepository)
         if (skillsResult.alreadyStarred) {
           pLog.info(`🫶 ${skillsResult.repository} is already starred`)
         }

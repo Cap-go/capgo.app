@@ -129,4 +129,76 @@ describe('manifest size receipts', () => {
     expect(maximum).toBeLessThanOrEqual(32)
     expect(await receipts.verifyManifestSizeReceiptFacts('secret', bucket, [{ path, receipt }, { path, receipt: `${receipt}x` }])).toBeNull()
   })
+
+  it('reuses one imported HMAC key across 1,000+ receipts with byte-identical output and real verification', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey')
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest')
+    const signer = await receipts.createManifestSizeReceiptSigner('secret', bucket)
+    expect(importSpy).toHaveBeenCalledTimes(1)
+
+    const count = 1_024
+    const variants: Array<receipts.ManifestSizeReceiptEvidence> = [
+      { size: 100, source: 'r2_read', evidenceAt: now - 10_000, uploadedAt: now - 60_000, etag: 'd41d8cd98f00b204e9800998ecf8427e' },
+      { size: 200, source: 'r2_read', evidenceAt: now - 10_000, uploadedAt: now - 60_000, etag: `${'a'.repeat(32)}-4` },
+      { size: 300, source: 'r2_read', evidenceAt: now - 10_000, etag: undefined, objectVersion: undefined },
+      { size: 400, source: 'r2_read', evidenceAt: now - 10_000, etag: 'non-canonical-etag', objectVersion: 'ver-42' },
+      { size: 500, source: 'r2_upload', evidenceAt: Math.floor((now - 5_000) / 1000) * 1000, uploadedAt: now - 5_000, etag: 'b'.repeat(32), objectVersion: 'ver-upload' },
+    ]
+
+    // Fast path: canonical ETag + absent objectVersion avoids any SHA-256 digest call.
+    const fastReceipt = await signer.create(`${path}.fast`, variants[0]!)
+    expect(digestSpy).toHaveBeenCalledTimes(0)
+    expect(fastReceipt).toBe(await receipts.createManifestSizeReceipt('secret', bucket, `${path}.fast`, variants[0]!))
+
+    // Reset spy count after comparing with single-shot helper.
+    importSpy.mockClear()
+
+    // Check byte-identical parity across all evidence shapes.
+    const signedEntries: Array<{ path: string, receipt: string, expectedSize: number, hasVersion: boolean }> = []
+    for (let i = 0; i < count; i++) {
+      const entryPath = `orgs/org/apps/com.app/delta/${i.toString(16).padStart(64, '0')}_file-${i}.js`
+      const variant = variants[i % variants.length]!
+      const entryEvidence: receipts.ManifestSizeReceiptEvidence = { ...variant, size: variant.size + i }
+      const receipt = await signer.create(entryPath, entryEvidence)
+      signedEntries.push({ path: entryPath, receipt, expectedSize: entryEvidence.size, hasVersion: Boolean(entryEvidence.objectVersion) })
+    }
+    expect(importSpy).toHaveBeenCalledTimes(0)
+
+    // Compare a representative sample of every variant against single-shot createManifestSizeReceipt.
+    for (let i = 0; i < variants.length; i++) {
+      const entry = signedEntries[i]!
+      const variant = variants[i]!
+      const single = await receipts.createManifestSizeReceipt('secret', bucket, entry.path, { ...variant, size: variant.size + i })
+      expect(entry.receipt).toBe(single)
+    }
+
+    // Golden v2 wire-format vectors captured from the base implementation to catch any encoder/decoder drift.
+    const goldenVectors: Array<[receipts.ManifestSizeReceiptEvidence, string]> = [
+      [variants[0]!, 'v2.gQAAAAAAAGQBoxhcU-cBoxhcLNcBoxhbaYfUHYzZjwCyBOmACZjs-EJ-AAAAAAAAAAAAAAAAAAAAAAAAIzqYm0JeZbsGBNfih06PFhYvaaR1JxmZFlxZYAUWF4M'],
+      [variants[1]!, 'v2.gQAAAAAAAMgBoxhcU-cBoxhcLNcBoxhbaYeqqqqqqqqqqqqqqqqqqqqqAAQAAAAAAAAAAAAAAAAAAAAALC7r8MsXIo8xYOF_sMM2xEj96DE4PUvoiWgmOIzscRw'],
+      [variants[2]!, 'v2.AQAAAAAAASwBoxhcU-cBoxhcLNcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoNWaI6tuDnu6z6eSeoan2w1n3JQSrQ-qX2rmShoESCE'],
+      [variants[3]!, 'v2.AQAAAAAAAZABoxhcU-cBoxhcLNcAAAAAAABbjS7VTJuCwWV0LfJle1UhAAAi6skZm01wS96fDgYnAIWA67HYzU36tj65qucTDEcHVkqqOYjjivdHomqQBns1mk4'],
+      [variants[4]!, 'v2.ggAAAAAAAfQBoxhcU-cBoxhcPHgBoxhcQF-7u7u7u7u7u7u7u7u7u7u7AACOs_sFMHh_mir0DLkUjW42IURbbfoH_ki3KeUmoj4PYYzDXqXLOu60FHcb74Z6oUs'],
+    ]
+    for (const [variant, expectedToken] of goldenVectors) {
+      expect(await signer.create(path, variant)).toBe(expectedToken)
+      expect(await receipts.createManifestSizeReceipt('secret', bucket, path, variant)).toBe(expectedToken)
+    }
+
+    const verified = await receipts.verifyManifestSizeReceiptFacts('secret', bucket, signedEntries.map(({ path: p, receipt }) => ({ path: p, receipt })))
+    expect(verified).toHaveLength(count)
+    for (let i = 0; i < count; i++) {
+      expect(verified![i]!.size).toBe(signedEntries[i]!.expectedSize)
+      expect(verified![i]!.objectVersionHash !== null).toBe(signedEntries[i]!.hasVersion)
+    }
+  })
+
+  it('rejects invalid signer configuration and invalid per-entry evidence', async () => {
+    await expect(receipts.createManifestSizeReceiptSigner('', bucket)).rejects.toThrow()
+    await expect(receipts.createManifestSizeReceiptSigner('secret', '')).rejects.toThrow()
+    const signer = await receipts.createManifestSizeReceiptSigner('secret', bucket)
+    await expect(signer.create('', evidence)).rejects.toThrow()
+    await expect(signer.create(path, { ...evidence, size: -1 })).rejects.toThrow()
+  })
 })
