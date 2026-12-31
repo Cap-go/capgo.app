@@ -91,3 +91,45 @@ it('clamps a restored page past the end without a second page read', async () =>
   expect(counts).toBe(2)
   expect(host.textContent).toContain('second-device')
 })
+
+it.each(['small', 'success', 'failure', 'timeout'])('downloads device JSON once on worker path %s', async (mode) => {
+  const postMessage = vi.fn()
+  const terminate = vi.fn()
+  vi.stubGlobal('Worker', class {
+    terminate = terminate
+    onmessage!: (event: { data: unknown }) => void
+    onerror!: () => void
+
+    postMessage(body: Blob) {
+      postMessage(body)
+      if (mode === 'failure')
+        this.onerror()
+      if (mode === 'success')
+        this.onmessage({ data: { blob: new Blob(['worker output']), rowCount: 1 } })
+    }
+  })
+  const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:example')
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  try {
+    app.mount(host)
+    await vi.advanceTimersByTimeAsync(80)
+    const data = [{ custom_id: 'café "test"' }]
+    const body = new Blob([JSON.stringify({ data, rowCount: 1 }), mode === 'small' ? '' : ' '.repeat(512 * 1024)])
+    const request = vi.fn(async () => ({ ok: true, blob: async () => body }))
+    vi.stubGlobal('fetch', request)
+    host.querySelector<HTMLButtonElement>('[data-test="data-table-export-json"]')!.click()
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(request).toHaveBeenCalledTimes(1)
+    if (mode !== 'small')
+      expect(postMessage).toHaveBeenCalledWith(body)
+    expect(terminate).toHaveBeenCalledTimes(mode === 'small' ? 0 : 1)
+    expect(click).toHaveBeenCalledTimes(1)
+    expect(click.mock.contexts[0].download).toMatch(/^capgo-devices-com\.example\.test-\d{4}(-\d{2}){5}\.json$/)
+    const output = createUrl.mock.calls[0][0] as Blob
+    expect(await output.text()).toBe(mode === 'success' ? 'worker output' : `${JSON.stringify(data, null, 2)}\n`)
+  }
+  finally {
+    createUrl.mockRestore()
+    click.mockRestore()
+  }
+})

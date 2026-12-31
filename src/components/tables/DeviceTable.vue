@@ -21,6 +21,8 @@ import {
 } from '~/services/dateRange'
 import { DEFAULT_DEVICE_DATA_COLLECTION } from '~/services/deviceDataCollection'
 import { DeviceCountCache, planDevicePageFetch, plannedDevicePage } from '~/services/devicePagination'
+import { formatDeviceJson } from '~/utils/deviceExport'
+import DeviceExportWorker from '~/utils/deviceExport.worker?worker&inline'
 import BundleMultiFilter from './BundleMultiFilter.vue'
 import VersionCompareField from './VersionCompareField.vue'
 
@@ -828,8 +830,7 @@ watch(bundleCompareOp, (op, previous) => {
     selectedVersionNames.value = selectedVersionNames.value.slice(0, 1)
 })
 
-function downloadText(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: mime })
+function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -838,6 +839,32 @@ function downloadText(filename: string, content: string, mime: string) {
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+async function prepareDeviceJson(body: Blob) {
+  // Avoid worker startup for small exports. A Blob can be reused if the worker fails.
+  if (body.size < 512 * 1024 || typeof Worker === 'undefined')
+    return formatDeviceJson(body)
+
+  let worker: Worker | undefined
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    const result = await new Promise<Awaited<ReturnType<typeof formatDeviceJson>>>((resolve, reject) => {
+      worker = new DeviceExportWorker()
+      worker.onmessage = ({ data }) => data ? resolve(data) : reject(new Error('Invalid device export'))
+      worker.onerror = worker.onmessageerror = reject
+      timeout = setTimeout(reject, 5000)
+      worker.postMessage(body)
+    })
+    return result
+  }
+  catch {
+    return formatDeviceJson(body)
+  }
+  finally {
+    clearTimeout(timeout)
+    worker?.terminate()
+  }
 }
 
 async function exportDevices(format: 'csv' | 'json') {
@@ -875,29 +902,35 @@ async function exportDevices(format: 'csv' | 'json') {
       toast.error(err?.message || t('export-failed'))
       return
     }
-    const data = await response.json() as {
-      csv?: string
-      filename?: string
-      contentType?: string
-      data?: unknown[]
-      rowCount?: number
-      limit?: number
-    }
+    let rowCount: number | undefined
+    let limit: number | undefined
     if (format === 'json') {
+      const result = await prepareDeviceJson(await response.blob())
       const filename = `capgo-devices-${props.appId}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`
-      downloadText(filename, `${JSON.stringify(data.data ?? [], null, 2)}\n`, 'application/json')
+      downloadBlob(filename, result.blob)
+      rowCount = result.rowCount
+      limit = result.limit
     }
     else {
+      const data = await response.json() as {
+        csv?: string
+        filename?: string
+        contentType?: string
+        rowCount?: number
+        limit?: number
+      }
       if (!data.csv || !data.filename) {
         toast.dismiss(loadingToastId)
         toast.error(t('export-failed'))
         return
       }
-      downloadText(data.filename, data.csv, data.contentType || 'text/csv; charset=utf-8')
+      downloadBlob(data.filename, new Blob([data.csv], { type: data.contentType || 'text/csv; charset=utf-8' }))
+      rowCount = data.rowCount
+      limit = data.limit
     }
     toast.dismiss(loadingToastId)
-    if ((data.rowCount ?? 0) >= (data.limit ?? 10_000))
-      toast.success(t('export-limit-reached', { count: data.rowCount }))
+    if ((rowCount ?? 0) >= (limit ?? 10_000))
+      toast.success(t('export-limit-reached', { count: rowCount }))
     else
       toast.success(t('export-ready'))
   }
