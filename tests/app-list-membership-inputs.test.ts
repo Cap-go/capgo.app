@@ -1,7 +1,7 @@
 import type { Node } from 'libpg-query'
 import { parse, parsePlPgSQL } from 'libpg-query'
 import { afterAll, expect, it } from 'vitest'
-import { cleanupPostgresClient, executeSQL } from './test-utils.ts'
+import { cleanupPostgresClient, executeSQL, getPostgresClient, withAnonymousCapgkey, withAuthenticatedUser } from './test-utils.ts'
 
 afterAll(cleanupPostgresClient)
 
@@ -257,31 +257,45 @@ async function keepsKeyScope(definition: string) {
   expect(found, 'GET /app org lookup must keep the get_user_org_ids() intersection').toBe(true)
 }
 
-async function callLookup(sql: string) {
+type LookupOutcome = { ids: string[] } | { error: string }
+
+async function callLookup(run: (sql: string) => Promise<string[]>, sql: string): Promise<LookupOutcome> {
   try {
-    const rows = await executeSQL<{ gid: string }>(sql)
-    return { ids: rows.map(row => row.gid) }
+    return { ids: await run(sql) }
   }
   catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
   }
 }
 
-async function lookupOutcome() {
+function hasIds(outcome: LookupOutcome) {
+  return 'ids' in outcome && outcome.ids.length > 0
+}
+
+// Each lookup needs its own checked-out client. Pool.query releases after every
+// statement, and that release rolls back an open transaction, so BEGIN through
+// executeSQL never reaches the next call.
+async function lookupAsUser(userId: string) {
+  const db = await getPostgresClient()
+  const run = (sql: string) => withAuthenticatedUser(db, userId, async (client) => {
+    const result = await client.query<{ gid: string }>(sql)
+    return result.rows.map(row => row.gid)
+  })
   return {
-    fast: await callLookup('SELECT gid FROM public.get_app_list_org_ids() ORDER BY gid'),
-    legacy: await callLookup('SELECT gid FROM public.get_orgs_v6() ORDER BY gid'),
+    fast: await callLookup(run, 'SELECT gid FROM public.get_app_list_org_ids() ORDER BY gid'),
+    legacy: await callLookup(run, 'SELECT gid FROM public.get_orgs_v6() ORDER BY gid'),
   }
 }
 
-async function withRequest(setup: () => Promise<void>) {
-  await executeSQL('BEGIN')
-  try {
-    await setup()
-    return await lookupOutcome()
-  }
-  finally {
-    await executeSQL('ROLLBACK')
+async function lookupAsKey(capgkey: string) {
+  const db = await getPostgresClient()
+  const run = (sql: string) => withAnonymousCapgkey(db, capgkey, async (client) => {
+    const result = await client.query<{ gid: string }>(sql)
+    return result.rows.map(row => row.gid)
+  })
+  return {
+    fast: await callLookup(run, 'SELECT gid FROM public.get_app_list_org_ids() ORDER BY gid'),
+    legacy: await callLookup(run, 'SELECT gid FROM public.get_orgs_v6() ORDER BY gid'),
   }
 }
 
@@ -332,21 +346,23 @@ it('matches get_orgs_v6 organization IDs for every seeded actor and key', async 
   expect(users.length).toBeGreaterThan(0)
   expect(keys.length).toBeGreaterThan(0)
 
+  let sawUserIds = false
+  let sawKeyIds = false
+
   for (const user of users) {
-    const outcome = await withRequest(async () => {
-      await executeSQL('SET LOCAL ROLE authenticated')
-      await executeSQL('SELECT set_config($1, $2, true)', ['request.jwt.claim.sub', user.id])
-      await executeSQL('SELECT set_config($1, $2, true)', ['request.headers', '{}'])
-    })
+    const outcome = await lookupAsUser(user.id)
     expect(outcome.fast, `JWT ${user.id}`).toEqual(outcome.legacy)
+    if (hasIds(outcome.fast))
+      sawUserIds = true
   }
 
   for (const key of keys) {
-    const outcome = await withRequest(async () => {
-      await executeSQL('SET LOCAL ROLE anon')
-      await executeSQL('SELECT set_config($1, $2, true)', ['request.jwt.claim.sub', ''])
-      await executeSQL('SELECT set_config($1, $2, true)', ['request.headers', JSON.stringify({ capgkey: key.key })])
-    })
+    const outcome = await lookupAsKey(key.key)
     expect(outcome.fast, `key ${key.key}`).toEqual(outcome.legacy)
+    if (hasIds(outcome.fast))
+      sawKeyIds = true
   }
+
+  expect(sawUserIds, 'live parity must compare real organization IDs for at least one user').toBe(true)
+  expect(sawKeyIds, 'live parity must compare real organization IDs for at least one key').toBe(true)
 })
