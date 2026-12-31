@@ -24,8 +24,16 @@ const stoppedHere = new Set<string>()
 const REFRESH_MS = 30_000
 let timer: ReturnType<typeof setInterval> | undefined
 // Only the latest list request may update the card: an older answer can still say running.
-let listRequest = 0
 let unmounted = false
+let activeRead: SessionRead | undefined
+let retry: ReturnType<typeof setTimeout> | undefined
+
+function cancelRead() {
+  clearTimeout(retry)
+  retry = undefined
+  activeRead?.controller.abort()
+  activeRead = undefined
+}
 
 const listing = ref(true)
 const search = ref('')
@@ -49,18 +57,32 @@ async function sessionToken() {
   return token
 }
 
-async function loadSessions() {
+function createRead() {
   const appId = props.appId
   const epoch = simulatorEpoch()
-  const request = ++listRequest
-  try {
-    const response = await fetch(`${getConsoleApiHost()}/private/simulator/?app_id=${encodeURIComponent(appId)}`, {
-      headers: { authorization: `Bearer ${await sessionToken()}` },
+  const controller = new AbortController()
+  const current = () => !unmounted && !controller.signal.aborted && appId === props.appId && epoch === simulatorEpoch()
+  async function get(id = '') {
+    const token = await sessionToken()
+    if (!current())
+      throw new Error('Simulator refresh superseded')
+    return fetch(`${getConsoleApiHost()}/private/simulator/${id}?app_id=${encodeURIComponent(appId)}`, {
+      signal: controller.signal,
+      headers: { authorization: `Bearer ${token}` },
     })
+  }
+  return { appId, epoch, controller, current, get, hadSessions: sessions.value.length > 0 }
+}
+
+type SessionRead = ReturnType<typeof createRead>
+
+async function loadSessions({ appId, epoch, current, get }: SessionRead) {
+  try {
+    const response = await get()
     if (!response.ok)
       return false
     const payload = await response.json() as { data?: SimulatorSummary[], idle_minutes?: number, max_minutes?: number, configured?: boolean }
-    if (unmounted || request !== listRequest || epoch !== simulatorEpoch() || appId !== props.appId || !Array.isArray(payload.data))
+    if (!current() || !Array.isArray(payload.data))
       return false
     recent.value = payload.data
     if (typeof payload.configured === 'boolean')
@@ -75,30 +97,35 @@ async function loadSessions() {
 }
 
 // Sessions this tab started that the list does not include: ask for each one.
-async function refreshSessions(listed: boolean) {
-  const appId = props.appId
+async function refreshSessions({ appId, current, get }: SessionRead, listed: boolean) {
   const known = runningSimulators(appId).filter(session => !listed || !recent.value.some(item => item.id === session.id))
   await Promise.all(known.map(async (session) => {
     const remains = await sessionRemainsAfterLookup(async () => {
-      const response = await fetch(`${getConsoleApiHost()}/private/simulator/${session.id}?app_id=${encodeURIComponent(appId)}`, {
-        headers: { authorization: `Bearer ${await sessionToken()}` },
-      })
+      const response = await get(session.id)
       if (!response.ok)
         return { httpStatus: response.status }
       const payload = await response.json() as { data?: { status?: string } }
       return { httpStatus: response.status, sessionStatus: payload.data?.status }
     })
-    if (!remains)
+    if (!remains && current())
       forgetSimulator(appId, session.id)
   }))
 }
 
-async function refresh() {
+async function refresh(listOnly = false) {
+  cancelRead()
+  const read = createRead()
+  activeRead = read
   try {
-    await refreshSessions(await loadSessions())
+    const listed = await loadSessions(read)
+    if (!listOnly && read.current())
+      await refreshSessions(read, listed)
   }
   finally {
-    listing.value = false
+    if (activeRead === read) {
+      cancelRead()
+      listing.value = false
+    }
   }
 }
 
@@ -108,26 +135,34 @@ function awaitingSummary() {
 }
 
 function shouldRefresh() {
-  return document.visibilityState === 'visible' && (sessions.value.length > 0 || awaitingSummary())
+  return document.visibilityState === 'visible' && (listing.value || sessions.value.length > 0 || awaitingSummary())
 }
 
 function onVisible() {
-  if (shouldRefresh())
+  if (!shouldRefresh())
+    return
+  // A session remembered since an empty initial load needs a fresh list.
+  if (!activeRead?.current() || (!activeRead.hadSessions && sessions.value.length)) {
     void refresh()
+    return
+  }
+  // Coalesce foreground and poll events, but replay one if the read stalls.
+  retry ??= setTimeout(() => {
+    retry = undefined
+    if (activeRead?.current() && shouldRefresh())
+      void refresh()
+  }, 4_000)
 }
 
 onMounted(() => {
   void refresh()
-  timer = setInterval(() => {
-    if (shouldRefresh())
-      void refresh()
-  }, REFRESH_MS)
+  timer = setInterval(onVisible, REFRESH_MS)
   document.addEventListener('visibilitychange', onVisible)
 })
 
 onBeforeUnmount(() => {
   unmounted = true
-  listRequest++
+  cancelRead()
   clearInterval(timer)
   document.removeEventListener('visibilitychange', onVisible)
 })
@@ -147,11 +182,14 @@ async function start(platform: 'ios' | 'android') {
       body: JSON.stringify({ app_id: appId, platform }),
     })
     const payload = await response.json().catch(() => undefined) as { data?: { id?: string, url?: string }, message?: string, error?: string } | undefined
+    if (epoch !== simulatorEpoch())
+      return
     if (!response.ok) {
       // A missing simulator host is explained by the hint that replaces the start buttons.
       if (noteSimulatorStartError(payload)) {
         // A list sent before this refusal must not bring the start buttons back.
-        listRequest++
+        cancelRead()
+        listing.value = false
         return
       }
       throw new Error(payload?.message || payload?.error || t('simulator-did-not-start'))
@@ -160,10 +198,10 @@ async function start(platform: 'ios' | 'android') {
     if (id)
       rememberSimulator(appId, { id, url: payload.data?.url || '' }, epoch)
     if (!unmounted && appId === props.appId)
-      void loadSessions()
+      void refresh(true)
   }
   catch (cause) {
-    if (!unmounted && appId === props.appId)
+    if (!unmounted && appId === props.appId && epoch === simulatorEpoch())
       error.value = cause instanceof Error ? cause.message : t('simulator-did-not-start')
   }
   finally {
@@ -173,6 +211,7 @@ async function start(platform: 'ios' | 'android') {
 }
 
 async function stop(id: string) {
+  const epoch = simulatorEpoch()
   const appId = props.appId
   error.value = ''
   stoppingId.value = id
@@ -186,15 +225,17 @@ async function stop(id: string) {
       body: JSON.stringify({ app_id: appId }),
     })
     const payload = await response.json().catch(() => undefined) as { message?: string, error?: string } | undefined
+    if (epoch !== simulatorEpoch())
+      return
     if (!response.ok)
       throw new Error(payload?.message || payload?.error || t('simulator-did-not-stop'))
     stoppedHere.add(id)
     forgetSimulator(appId, id)
     if (!unmounted && appId === props.appId)
-      void loadSessions()
+      void refresh(true)
   }
   catch (cause) {
-    if (!unmounted && appId === props.appId)
+    if (!unmounted && appId === props.appId && epoch === simulatorEpoch())
       error.value = cause instanceof Error ? cause.message : t('simulator-did-not-stop')
   }
   finally {
@@ -228,7 +269,7 @@ async function stop(id: string) {
         :busy="pending !== '' || stoppingId !== ''"
         :stopping-id="stoppingId"
         @stop="stop"
-        @reload="refresh"
+        @reload="refresh()"
       >
         <template v-if="simulatorConfigured !== false" #toolbar-actions>
           <button

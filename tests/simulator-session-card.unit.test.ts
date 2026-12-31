@@ -14,6 +14,7 @@ vi.mock('../src/components/dashboard/SimulatorSessionTable.vue', () => ({
     emits: ['stop', 'reload', 'update:search'],
     setup(props, { emit, slots }) {
       return () => h('div', [
+        h('button', { 'data-reload': true, 'onClick': () => emit('reload') }, 'reload'),
         slots['toolbar-actions'] ? h('div', { 'data-toolbar-actions': true }, slots['toolbar-actions']()) : null,
         ...(props.rows as Array<{ id: string, running: boolean, build_time_seconds: number | null }>).map(row => h('div', { 'data-row': row.id }, [
           `row:${row.id}`,
@@ -184,6 +185,92 @@ describe('simulator card refresh', () => {
     vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(container.textContent).toContain('ran:420'))
     expect(runningSimulators(appId)).toHaveLength(0)
+    app.unmount()
+  })
+
+  it('recovers a stalled initial list even before a session is known', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: gone, status: 'in-progress' }] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(document.createElement('div'))
+    await vi.advanceTimersByTimeAsync(0)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(runningSimulators(appId).map(session => session.id)).toEqual([gone])
+    app.unmount()
+  })
+
+  it('shares a pending list across foreground events and the poll, then retries a stalled read once', async () => {
+    vi.useFakeTimers()
+    rememberSimulator(appId, { id: gone, url: '' })
+    const answers: Array<(response: Response) => void> = []
+    const fetchMock = vi.fn((_url: string, _init: RequestInit) => new Promise<Response>(resolve => answers.push(resolve)))
+    vi.stubGlobal('fetch', fetchMock)
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(document.createElement('div'))
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!(Response.json({ data: [{ id: gone, status: 'in-progress' }] }))
+    await vi.advanceTimersByTimeAsync(29_800)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(150)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(650)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[1]![1].signal?.aborted).toBe(true)
+    answers[1]!(new Response('{}', { status: 500 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    answers[2]!(Response.json({ data: [{ id: gone, status: 'stopped' }] }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(runningSimulators(appId)).toHaveLength(0)
+    app.unmount()
+  })
+
+  it('lets reload supersede a list without a fallback lookup and cancels pending work on unmount', async () => {
+    vi.useFakeTimers()
+    rememberSimulator(appId, { id: gone, url: '' })
+    const answers: Array<(response: Response) => void> = []
+    vi.stubGlobal('fetch', () => new Promise<Response>(resolve => answers.push(resolve)))
+    const container = document.createElement('div')
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(container)
+    await vi.advanceTimersByTimeAsync(0)
+    container.querySelector<HTMLButtonElement>('[data-reload]')!.click()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answers).toHaveLength(2)
+    answers[0]!(Response.json({ data: [] }))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(800)
+    expect(answers).toHaveLength(2)
+    app.unmount()
+    answers[1]!(Response.json({ data: [{ id: gone, status: 'stopped' }] }))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(answers).toHaveLength(2)
+    expect(runningSimulators(appId)).toHaveLength(1)
+  })
+
+  it('ignores a late detail response after the session epoch changes', async () => {
+    let finish!: (response: Response) => void
+    rememberSimulator(appId, { id: gone, url: '' })
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        finish = resolve
+      })))
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(document.createElement('div'))
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    clearSimulatorSessions()
+    rememberSimulator(appId, { id: gone, url: '' })
+    finish(new Response('{}', { status: 404 }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(runningSimulators(appId)).toHaveLength(1)
     app.unmount()
   })
 
