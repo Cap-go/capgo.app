@@ -107,6 +107,31 @@ export declare namespace approveMcpOauthRequest {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "redirect_uri"; decode(value: string): string }, { readonly name: "state"; decode(value: string): string }, { readonly name: "client_id"; decode(value: string): string }, { readonly name: "issuer"; decode(value: string): string }] } }
 }
 
+export const callerAccessExpiredInTransaction = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- True when access of the caller in these orgs, or the calling API key itself, expired after the\n-- transaction started. Checks that compare with now() still count that access.\n-- principalId is the calling key's rbac_id for an API key, the user id otherwise.\nSELECT (\n  EXISTS (\n    SELECT 1\n    FROM public.role_bindings AS rb\n    WHERE rb.org_id = ANY(:orgIds::uuid[])\n      AND rb.expires_at > pg_catalog.now()\n      AND rb.expires_at <= pg_catalog.clock_timestamp()\n      AND (\n        (rb.principal_type = public.rbac_principal_user() AND rb.principal_id = :userId::uuid)\n        OR (rb.principal_type = public.rbac_principal_apikey() AND rb.principal_id = :principalId::uuid)\n        OR (\n          rb.principal_type = public.rbac_principal_group()\n          AND rb.principal_id IN (\n            SELECT gm.group_id FROM public.group_members AS gm WHERE gm.user_id = :userId::uuid\n          )\n        )\n      )\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.apikeys\n    WHERE apikeys.rbac_id = :principalId::uuid\n      AND apikeys.expires_at >= pg_catalog.now()\n      AND apikeys.expires_at <= pg_catalog.clock_timestamp()\n  )\n) AS expired\n",
+  params: ["orgIds","userId","principalId"],
+  cardinality: "one",
+  text: "-- True when access of the caller in these orgs, or the calling API key itself, expired after the\n-- transaction started. Checks that compare with now() still count that access.\n-- principalId is the calling key's rbac_id for an API key, the user id otherwise.\nSELECT (\n  EXISTS (\n    SELECT 1\n    FROM public.role_bindings AS rb\n    WHERE rb.org_id = ANY($1::uuid[])\n      AND rb.expires_at > pg_catalog.now()\n      AND rb.expires_at <= pg_catalog.clock_timestamp()\n      AND (\n        (rb.principal_type = public.rbac_principal_user() AND rb.principal_id = $2::uuid)\n        OR (rb.principal_type = public.rbac_principal_apikey() AND rb.principal_id = $3::uuid)\n        OR (\n          rb.principal_type = public.rbac_principal_group()\n          AND rb.principal_id IN (\n            SELECT gm.group_id FROM public.group_members AS gm WHERE gm.user_id = $2::uuid\n          )\n        )\n      )\n  )\n  OR EXISTS (\n    SELECT 1\n    FROM public.apikeys\n    WHERE apikeys.rbac_id = $3::uuid\n      AND apikeys.expires_at >= pg_catalog.now()\n      AND apikeys.expires_at <= pg_catalog.clock_timestamp()\n  )\n) AS expired",
+  order: ["orgIds","userId","principalId"],
+  marks: [[356,358],[559,561],[654,656],[854,856],[976,978]],
+  inputs: {"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"principalId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["expired","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "expired": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/rbac/caller_access_expired_in_transaction.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<callerAccessExpiredInTransaction.Params, callerAccessExpiredInTransaction.Row, "one", "postgres", callerAccessExpiredInTransaction.QueryError> & QueryColumns<callerAccessExpiredInTransaction.Row> & {
+  readonly source: string;
+  readonly "~standard": callerAccessExpiredInTransaction.StandardQuery;
+};
+export declare namespace callerAccessExpiredInTransaction {
+  type Params = { orgIds: string[]; userId: string; principalId: string };
+  type Row = { expired: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "expired"; decode(value: string): boolean }] } }
+}
+
 export const checkDomainSso = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.check_domain_sso(p_domain => :domain)\n",
   params: ["domain"],
@@ -1879,6 +1904,31 @@ export declare namespace insertTmpUserInvitation {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const listActiveApikeyRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT rb.role_id, r.priority_rank AS role_priority_rank, rb.scope_type, rb.org_id, rb.app_id, rb.bundle_id::float8 AS bundle_id, rb.channel_id\nFROM public.role_bindings AS rb\nINNER JOIN public.roles AS r\n  ON r.id = rb.role_id\n  AND r.scope_type = rb.scope_type\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  -- clock_timestamp(): the transaction may have waited for locks since now().\n  AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.clock_timestamp())\n  -- As in rbac_has_permission, channel_preview grants nothing once its app_preview parent expired.\n  AND (\n    r.name <> 'channel_preview'\n    OR EXISTS (\n      SELECT 1\n      FROM public.role_bindings AS parent_binding\n      WHERE parent_binding.id = rb.parent_binding_id\n        AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.clock_timestamp())\n    )\n  )\n",
+  params: ["apikeyRbacId"],
+  cardinality: "many",
+  text: "SELECT rb.role_id, r.priority_rank AS role_priority_rank, rb.scope_type, rb.org_id, rb.app_id, rb.bundle_id::float8 AS bundle_id, rb.channel_id\nFROM public.role_bindings AS rb\nINNER JOIN public.roles AS r\n  ON r.id = rb.role_id\n  AND r.scope_type = rb.scope_type\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  -- clock_timestamp(): the transaction may have waited for locks since now().\n  AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.clock_timestamp())\n  -- As in rbac_has_permission, channel_preview grants nothing once its app_preview parent expired.\n  AND (\n    r.name <> 'channel_preview'\n    OR EXISTS (\n      SELECT 1\n      FROM public.role_bindings AS parent_binding\n      WHERE parent_binding.id = rb.parent_binding_id\n        AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.clock_timestamp())\n    )\n  )",
+  order: ["apikeyRbacId"],
+  marks: [[344,346]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["role_id","text"],["role_priority_rank","int"],["scope_type","text"],["org_id","text"],["app_id","text"],["bundle_id","float"],["channel_id","text"]],
+  readers: { float: reylo.readNumber, int: reylo.readNumber },
+  row: (v) => ({ "role_id": v[0], "role_priority_rank": v[1], "scope_type": v[2], "org_id": v[3], "app_id": v[4], "bundle_id": v[5], "channel_id": v[6] }),
+  outer: {},
+  source: "backend/functions/_backend/private/auth_queries/rbac/list_active_apikey_role_bindings.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listActiveApikeyRoleBindings.Params, listActiveApikeyRoleBindings.Row, "many", "postgres", listActiveApikeyRoleBindings.QueryError> & QueryColumns<listActiveApikeyRoleBindings.Row> & {
+  readonly source: string;
+  readonly "~standard": listActiveApikeyRoleBindings.StandardQuery;
+};
+export declare namespace listActiveApikeyRoleBindings {
+  type Params = { apikeyRbacId: string };
+  type Row = { role_id: string; role_priority_rank: number; scope_type: string; org_id: string | null; app_id: string | null; bundle_id: number | null; channel_id: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_id"; decode(value: string): string }, { readonly name: "role_priority_rank"; decode(value: string): number }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "bundle_id"; decode(value: string): number }, { readonly name: "channel_id"; decode(value: string): string }] } }
 }
 
 export const listActiveOrgSsoRoleMappings = /*#__PURE__*/ reylo.definePostgresQuery({
