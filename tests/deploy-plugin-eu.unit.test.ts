@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { deployPluginEu, extractCustomDomains, PLUGIN_NEAR_SERVICE, syncWorkerCustomDomains } from '../scripts/deploy-plugin-eu.ts'
-import { planNearCommand } from '../scripts/plugin-near.ts'
+import { deployPluginEu, extractCustomDomains, syncWorkerCustomDomains } from '../scripts/deploy-plugin-eu.ts'
 
 const EXPECTED_CUSTOM_DOMAINS = [
   'plugin.capgo.app',
@@ -87,31 +86,6 @@ describe('production plugin deployment', () => {
     await expect(deployPluginEu(run)).rejects.toThrow('refusing to deploy another version')
     expect(run.promote).not.toHaveBeenCalled()
     expect(run.syncCustomDomains).not.toHaveBeenCalled()
-  })
-
-  it('leaves a domain on the near worker during a release, and moves it back when asked', async () => {
-    const put: string[] = []
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'PUT')
-        put.push((JSON.parse(init.body as string) as { hostname: string }).hostname)
-      return Response.json({ success: true, result: [{ hostname: 'plugin.capgo.app', service: PLUGIN_NEAR_SERVICE, environment: 'production', enabled: true }] })
-    }) as unknown as typeof fetch
-    const options = { token: 'fake-token', accountId: '00000000000000000000000000000001', fetcher }
-    const hosts = ['plugin.capgo.app', 'plugin.eu.capgo.app']
-    expect(await syncWorkerCustomDomains('capgo_plugin-eu-prod', hosts, { ...options, keepOn: PLUGIN_NEAR_SERVICE })).toEqual(['plugin.eu.capgo.app'])
-    expect(await syncWorkerCustomDomains('capgo_plugin-eu-prod', ['plugin.capgo.app'], options)).toEqual(['plugin.capgo.app'])
-    expect(put).toEqual(['plugin.eu.capgo.app', 'plugin.capgo.app'])
-  })
-
-  it('plans only the supported near worker commands, and moves devices onto a pass-through', () => {
-    const near = 'capgo_plugin-near-prod'
-    for (const value of ['off', 'shadow', 'shadow:5%', '0.5%', '100%', 'on'])
-      expect(planNearCommand(['answer', value.toUpperCase()])).toEqual([{ kind: 'answer', value }])
-    expect(planNearCommand(['domain', 'probe'])).toEqual([{ kind: 'domain', hostname: 'plugin-near.capgo.app', service: near }])
-    expect(planNearCommand(['domain', 'near'])).toEqual([{ kind: 'answer', value: 'off' }, { kind: 'domain', hostname: 'plugin.capgo.app', service: near }])
-    expect(planNearCommand(['domain', 'eu'])).toEqual([{ kind: 'domain', hostname: 'plugin.capgo.app', service: 'capgo_plugin-eu-prod' }])
-    for (const args of [[], ['answer'], ['answer', '5'], ['answer', '101%'], ['answer', 'shadow:'], ['answer', 'shadow:on'], ['domain', 'na'], ['domain', 'toString'], ['domain', 'near', 'eu'], ['deploy', 'near']])
-      expect(() => planNearCommand(args)).toThrow('Usage')
   })
 
   it('extracts only custom_domain routes', () => {

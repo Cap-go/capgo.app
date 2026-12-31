@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const runtimeRoot = resolve(root, 'backend/functions/_backend/plugin_runtime')
-const pluginEntries = ['index.ts', 'near.ts'].map(file => resolve(root, 'cloudflare_workers/plugin', file))
+const pluginEntries = ['index.ts', 'near.ts', 'nearAnswer.ts'].map(file => resolve(root, 'cloudflare_workers/plugin', file))
 const backendRoot = resolve(root, 'backend/functions/_backend')
 
 const errors = []

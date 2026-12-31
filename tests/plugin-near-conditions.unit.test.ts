@@ -1,7 +1,8 @@
 /** When the near worker must step aside: broken stores, a failing EU worker, and its switch (see plugin-near.unit.test.ts). */
 import type { NearHarness, PostOptions } from './fixtures/plugin-near/harness.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import near, { resetNearPauses } from '../cloudflare_workers/plugin/near.ts'
+import near from '../cloudflare_workers/plugin/near.ts'
+import { resetNearPauses } from '../cloudflare_workers/plugin/nearAnswer.ts'
 import { APP_ID, appDoc, channelRow, comparable, startNearHarness, updateBody } from './fixtures/plugin-near/harness.ts'
 
 /** An enforcing build, for the near worker imported here; the workerd bundle keeps the committed value. */

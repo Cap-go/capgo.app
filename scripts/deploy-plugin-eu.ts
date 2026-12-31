@@ -8,9 +8,7 @@ import { buildWorker, runInWorker } from './cloudflare.ts'
 import { readWorkerConfig, writeWranglerConfig } from './lib/cloudflare-config.ts'
 
 const MODE = 'prod_eu'
-/** Optional worker in front of this one (docs/plugin-near-worker.md); only scripts/plugin-near.ts gives it a domain. */
-export const PLUGIN_NEAR_SERVICE = 'capgo_plugin-near-prod'
-const CAPGO_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
+export const CAPGO_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
 const CAPGO_ZONE_NAME = 'capgo.app'
 
 interface CloudflareDomainRecord {
@@ -45,7 +43,7 @@ function formatErrors(errors?: CloudflareApiEnvelope<unknown>['errors']) {
 export async function syncWorkerCustomDomains(
   service: string,
   hostnames: readonly string[],
-  options: { token?: string, accountId?: string, fetcher?: typeof fetch, keepOn?: string } = {},
+  options: { token?: string, accountId?: string, fetcher?: typeof fetch } = {},
 ): Promise<string[]> {
   if (hostnames.length === 0)
     return []
@@ -81,10 +79,6 @@ export async function syncWorkerCustomDomains(
     const existing = existingByHost.get(hostname)
     if (existing && existing.service === service && (existing.environment == null || existing.environment === 'production') && existing.enabled !== false)
       continue
-    if (options.keepOn && existing?.service === options.keepOn) {
-      console.log(`Left custom domain ${hostname} on ${options.keepOn}`)
-      continue
-    }
     const putResponse = await fetcher(baseUrl, {
       method: 'PUT',
       headers: { ...headers, 'Content-Type': 'application/json' },
@@ -120,7 +114,7 @@ const commands = {
   promote: (version: string, config: string) => {
     execFileSync('bunx', ['wrangler', 'versions', 'deploy', `${version}@100`, '--config', config, '--yes'], { stdio: 'inherit' })
   },
-  syncCustomDomains: (service: string, hostnames: readonly string[]) => syncWorkerCustomDomains(service, hostnames, { keepOn: PLUGIN_NEAR_SERVICE }),
+  syncCustomDomains: (service: string, hostnames: readonly string[]) => syncWorkerCustomDomains(service, hostnames),
 }
 
 export async function deployPluginEu(run: typeof commands = commands) {

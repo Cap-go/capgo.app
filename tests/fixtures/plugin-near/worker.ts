@@ -4,7 +4,8 @@
  * GET/POST /__test controls it (tests/fixtures/plugin-near/harness.ts).
  */
 import type { NearEnv } from '../../../cloudflare_workers/plugin/near.ts'
-import near, { resetNearPauses } from '../../../cloudflare_workers/plugin/near.ts'
+import near from '../../../cloudflare_workers/plugin/near.ts'
+import { resetNearPauses } from '../../../cloudflare_workers/plugin/nearAnswer.ts'
 import plugin from '../../../cloudflare_workers/plugin/index.ts'
 import { resetPluginStateMemory } from '../../../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
 

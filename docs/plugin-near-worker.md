@@ -4,11 +4,13 @@ Optional worker in front of the EU plugin worker, so that devices far from
 Europe do not wait for a round trip to Milan. Off by default: merging or
 deploying it moves no traffic.
 
-- Code: `cloudflare_workers/plugin/near.ts`, mode `near_prod`, worker
+- Code: `cloudflare_workers/plugin/near.ts` (the pass-through, free of imports)
+  and `nearAnswer.ts` (the answers), mode `near_prod`, worker
   `capgo_plugin-near-prod`.
 - Tests: `tests/plugin-near.unit.test.ts` and
   `tests/plugin-near-conditions.unit.test.ts` run it and the EU worker in
-  workerd.
+  workerd; `tests/plugin-near-entry.unit.test.ts` breaks `nearAnswer.ts` and
+  checks that every request still reaches the EU worker.
 
 ## Why
 
@@ -38,6 +40,8 @@ Consequences:
 - The EU worker handles every request and is the only one that records stats,
   devices, notifications and enumeration misses. The near worker has no binding
   to write them and runs the shared code with `answerOnly`.
+- With the switch off, `nearAnswer.ts` is not even loaded. When it is on and that
+  code fails to load or throws, the device gets the EU answer.
 - A device that hangs up does not cancel the EU request: Cloudflare does not
   forward the abort signal unless
   [`request_signal_passthrough`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/)
@@ -116,44 +120,69 @@ got the EU one), `eu_failed` (stats of one answered request lost).
 If `LIMITED_APPS` or `SNIPPET_EDGE_OFFER_ANSWER` is set on the EU worker, set the
 same value here.
 
+## What it can break
+
+`plugin.capgo.app` stays a custom domain of the EU worker, always. The near worker
+gets one [route](https://developers.cloudflare.com/workers/configuration/routing/routes/),
+`plugin.capgo.app/updates`, which
+[takes precedence over the custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/#interaction-with-routes).
+So while the route exists, an outage of the near worker itself stops exactly:
+
+- `POST /updates` on `plugin.capgo.app` that the snippet does not answer.
+
+It never touches `/stats`, `/channel_self`, `/updates/manifest_size`, `/plugin/*`,
+files, URLs with a query string, other hosts, or what the snippet answers itself.
+Deleting the route puts the EU worker back: no domain, DNS or certificate changes.
+
+The route is all or nothing: `N%` limits the answers given here, not the requests
+that pass through. Sending only a share of devices through the near worker would
+need a change in the snippet, which has no subrequest left for it. The only smaller
+group is opt-in: an app built with `plugins.CapacitorUpdater.updateUrl` set to
+`https://plugin-near.capgo.app/updates` uses the near worker for its update checks,
+and no other app does. That host is not in the snippet rule, so these checks always
+reach the workers.
+
 ## Rollout
 
 Each step has a gate. Do not continue past one that fails.
 
 1. `bun run deploy:cloudflare:plugin_near:prod`. No route, no domain: nothing
    uses it yet.
-2. `bun scripts/plugin-near.ts domain probe` gives it `plugin-near.capgo.app`,
-   which no device uses. Probe `POST /updates` there and on `plugin.capgo.app` from
-   every region.
+2. `bun scripts/plugin-near.ts probe` gives it `plugin-near.capgo.app`, which no
+   device uses. Probe `POST /updates` there and on `plugin.capgo.app` from every
+   region.
    Gate: same speed on both. A service binding to a placed worker should cost the
    same as today's forward, but local tests cannot show it.
 3. `bun scripts/plugin-near.ts answer on`, still only for the probe host.
    Gate: far regions answer with `X-Worker-Source: capgo_plugin-near-prod-*` in a few
    milliseconds; after a publication of the probed app, the next answers are the new
    ones in every region; no `differs` apart from that publication.
-4. Set the repository variable `PLUGIN_NEAR_DEPLOY` to `true`, so each release
+4. Optional: ship one of our own apps with the `updateUrl` above, for a few days.
+   Gate: its devices update, and its device and `get` counts stay level.
+5. Set the repository variable `PLUGIN_NEAR_DEPLOY` to `true`, so each release
    deploys this worker after the EU one. Its code must not fall behind.
-5. `bun scripts/plugin-near.ts domain near` turns the answers off, then moves
-   `plugin.capgo.app` to it as a pass-through. Wait an hour.
-   Gate: latency and error rate unchanged in every region.
-6. `answer shadow:1%`, then `shadow`, for a day.
+6. Pick a quiet hour and keep `route off` ready in a second terminal.
+   `bun scripts/plugin-near.ts route on` turns the answers off, checks that the probe
+   host still passes requests through, then adds the route. Probe from every region
+   at once, then for an hour.
+   Gate: latency, error rate and number of `/updates` on the EU worker unchanged.
+7. `answer shadow:1%`, then `shadow`, for a day.
    Gate: `differs` stays under 1 in 10,000 `match` and only follows publications;
    no `failed` trend.
-7. `answer 1%`, `10%`, `50%`, `on`, a day each.
+8. `answer 1%`, `10%`, `50%`, `on`, a day each.
    Gate: as above, no `eu_failed` trend, and daily devices and `get` counts level.
 
-Only `plugin.capgo.app` moves. Regional and customer hosts, `api.capgo.app` and
-`*.capgo.com.cn` stay on the EU worker. A release leaves `plugin.capgo.app` where
-it is.
+A release changes neither the route nor any domain.
 
 ## Rollback
 
-- `bun scripts/plugin-near.ts answer off`: pass-through again, once Cloudflare has
-  replaced the running isolates.
-- `bun scripts/plugin-near.ts domain eu`: the near worker is out of the path. Use
-  this one if the near worker itself fails: while it has the domain, a broken
-  deploy of it takes `plugin.capgo.app` down, whatever the switch says.
-- Never delete the worker while it has `plugin.capgo.app`.
+- Errors, or any doubt about the near worker itself:
+  `bun scripts/plugin-near.ts route off`. It needs only `CLOUDFLARE_API_TOKEN` and
+  one API call, works while the near worker is down, and can be repeated. Without the
+  script: dashboard, zone `capgo.app`, Workers Routes, delete `plugin.capgo.app/updates`.
+- Wrong answers only: `bun scripts/plugin-near.ts answer off`: pass-through again,
+  once Cloudflare has replaced the running isolates.
+- Never delete the worker while it has the route.
 
 Before activating serving regions, turn the answers off and deploy the enforcing
 build to this worker too.
