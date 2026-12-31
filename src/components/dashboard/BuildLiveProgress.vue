@@ -38,6 +38,8 @@ const props = defineProps<{
 const emit = defineEmits<{ retry: [], done: [], close: [], download: [], finished: [outcome: 'success' | 'failure'] }>()
 
 const POLL_MS = 3000
+const CANCELLED_POLL_MS = 60_000
+const CANCELLED_FAST_FOLLOW_UPS = 2
 const HEARTBEAT_MS = 2000
 const MAX_RECONNECTS = 5
 
@@ -62,6 +64,8 @@ let fetching = false
 let streamGeneration = 0
 let socket: WebSocket | null = null
 let reconnects = 0
+let cancelledReads = 0
+let pollIntervalMs = 0
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined
@@ -128,42 +132,52 @@ function rowTime(r: { state: string, startedAt?: number, durationMs?: number }) 
   return ''
 }
 
+function updatePolling() {
+  if (stopped || row.value?.completed_at) {
+    clearInterval(pollTimer)
+    return
+  }
+
+  // The CLI can persist a final status after /cancel. Check twice at normal
+  // speed, then keep looking for a late write while the saved row stays cancelled.
+  cancelledReads = !statusStale.value && row.value?.status === 'cancelled' ? cancelledReads + 1 : 0
+  const interval = cancelledReads > CANCELLED_FAST_FOLLOW_UPS ? CANCELLED_POLL_MS : POLL_MS
+  if (interval === pollIntervalMs)
+    return
+  clearInterval(pollTimer)
+  pollIntervalMs = interval
+  pollTimer = setInterval(() => void fetchRow(), interval)
+}
+
 async function fetchRow() {
-  if (fetching)
+  if (fetching || stopped || row.value?.completed_at)
     return
   fetching = true
-  let result
   try {
-    result = await capgo
+    const { data, error } = await capgo
       .from('build_requests')
       .select('status, created_at, started_at, completed_at, last_error, builder_job_id')
       .eq('id', props.buildId)
       .maybeSingle()
+    if (stopped)
+      return
+    if (error)
+      throw error
+    // A missing row (deleted, or no longer visible) is as unknown as a failed read.
+    statusStale.value = !data
+    if (data)
+      row.value = data
   }
   catch (error) {
     if (!stopped) {
       statusStale.value = true
       console.warn('Polling build_requests failed', error)
     }
-    return
   }
   finally {
     fetching = false
+    updatePolling()
   }
-  const { data, error } = result
-  if (stopped)
-    return
-  // A missing row (deleted, or no longer visible) is as unknown as a failed read.
-  statusStale.value = !!error || !data
-  if (error) {
-    console.warn('Polling build_requests failed', error)
-    return
-  }
-  if (data)
-    row.value = data
-  // Keep polling past the stream's outcome until the row itself is final (last_error, completed_at).
-  if (data?.completed_at)
-    clearInterval(pollTimer)
 }
 
 // The stream can end before the page connects: read the saved artifact so the download is not lost.
@@ -357,8 +371,6 @@ onMounted(async () => {
     seenRunning = true
     track('Build Live Viewed')
   }
-  if (!stopped && !row.value?.completed_at)
-    pollTimer = setInterval(() => void fetchRow(), POLL_MS)
 })
 
 onUnmounted(stop)
