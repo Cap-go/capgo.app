@@ -418,6 +418,14 @@ async function fileDeliveryPolicy(c: Context, next: Next) {
   c.res = withFileServingHeaders(c.res)
 }
 
+function isSingleSuffixRange(range: string): boolean {
+  const match = /^bytes=-(\d+)$/i.exec(range)
+  if (!match)
+    return false
+  const length = Number(match[1])
+  return Number.isSafeInteger(length) && length > 0
+}
+
 async function getHandler(c: Context): Promise<Response> {
   const fileId = c.get('fileId')
   const isHead = isHeadRequest(c)
@@ -547,8 +555,10 @@ async function getHandler(c: Context): Promise<Response> {
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files range request', range: rangeHeaderFromRequest })
     let outOfRangeFileSize: number | null = null
     try {
-      const retryBucket = new RetryBucket(bucket, DEFAULT_RETRY_PARAMS)
-      const objectInfo = await headFirstExistingAttachmentCandidate(retryBucket, candidateKeys)
+      // A suffix has no explicit start to check against the size. R2 resolves it in the GET.
+      const objectInfo = isSingleSuffixRange(rangeHeaderFromRequest)
+        ? null
+        : await headFirstExistingAttachmentCandidate(new RetryBucket(bucket, DEFAULT_RETRY_PARAMS), candidateKeys)
       if (objectInfo != null) {
         const fileSize = objectInfo.size
         const rangeMatch = rangeHeaderFromRequest.match(/bytes=(\d+)-(\d*)/)
