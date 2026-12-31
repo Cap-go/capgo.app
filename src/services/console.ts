@@ -536,9 +536,9 @@ export async function isPayingOrg(orgId: string): Promise<boolean> {
 // reads the billed amounts); their Json type also exceeds Vue's ref unwrapping depth.
 export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids' | 'price_amounts'>
 
-export async function getPlans(): Promise<Plan[]> {
+export async function getPlans(signal?: AbortSignal): Promise<Plan[]> {
   try {
-    const response = await fetch(`${getConsoleApiHost()}/private/plans`)
+    const response = await fetch(`${getConsoleApiHost()}/private/plans`, { signal })
 
     if (!response.ok) {
       return []

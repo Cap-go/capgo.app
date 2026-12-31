@@ -23,6 +23,8 @@ vi.mock('~/services/websiteAuthCookie', () => ({
 const SESSION_KEY = 'capgo.console.auth'
 const EARLY_READS = ['get_orgs_v7', 'is_account_disabled', 'is_platform_admin', 'plans', 'users']
 const DASHBOARD = { path: '/dashboard', fullPath: '/dashboard', meta: { middleware: 'auth' }, query: {} }
+const APPS = { ...DASHBOARD, name: '/apps', path: '/apps', fullPath: '/apps' }
+const BILLING = { ...DASHBOARD, path: '/settings/organization/plans', fullPath: '/settings/organization/plans' }
 const LOGIN = { path: '/login', query: { to: '/dashboard' } }
 
 function storedSession(id = 'user-1', { expiresIn = 3600, user = {} }: { expiresIn?: number, user?: Record<string, unknown> } = {}) {
@@ -33,6 +35,7 @@ function storedSession(id = 'user-1', { expiresIn = 3600, user = {} }: { expires
     expires_in: expiresIn,
     expires_at: Math.floor(Date.now() / 1000) + expiresIn,
     user: {
+      aud: 'authenticated',
       id,
       email: `${id}@example.com`,
       email_confirmed_at: '2026-01-01T00:00:00.000Z',
@@ -149,6 +152,266 @@ describe('auth guard startup reads on a full page load', () => {
     expect(unhandled).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('opens the trailing-slash Apps route while pricing is pending', async () => {
+    const { createMemoryHistory, createRouter } = await import('vue-router')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/apps', name: '/apps', component: {}, meta: APPS.meta }],
+    })
+    const release = hold('plans')
+    const page = await load(storedSession())
+    const navigation = page.navigate(router.resolve('/apps/'))
+    try {
+      await settle()
+      expect(page.next).toHaveBeenCalledTimes(1)
+      expect(page.main.pendingPlans?.background).toBe(true)
+    }
+    finally {
+      release()
+      await navigation
+    }
+  })
+
+  it('opens apps while pricing is pending but makes billing wait for the same read', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    await page.navigate(APPS)
+    expect(page.next.mock.calls).toEqual([[], []])
+    expect(page.main.plans).toEqual([])
+
+    const billing = page.navigate(BILLING)
+    await settle()
+    expect(page.next).toHaveBeenCalledTimes(2)
+    release()
+    await billing
+    expect(page.next.mock.calls).toEqual([[], [], []])
+    expect(page.main.plans).toEqual([{ name: 'Solo' }])
+    expect(sent('plans')).toEqual(['plans'])
+  })
+
+  it.each([true, false])('retries stalled foreground pricing before billing (via apps: %s)', async (viaApps) => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    const first = page.navigate(DASHBOARD)
+    await settle()
+    expect(sent('plans')).toHaveLength(1)
+    expect(page.next).not.toHaveBeenCalled()
+
+    answers.plans = () => json([{ name: 'Team' }])
+    if (viaApps)
+      await page.navigate(APPS)
+    const billing = page.navigate(BILLING)
+    try {
+      await vi.waitFor(() => expect(page.next).toHaveBeenCalledTimes(viaApps ? 2 : 1))
+      expect(sent('plans')).toHaveLength(2)
+      expect(page.main.plans).toEqual([{ name: 'Team' }])
+    }
+    finally {
+      release()
+      await Promise.all([first, billing])
+    }
+    expect(page.main.plans).toEqual([{ name: 'Team' }])
+  })
+
+  it.each([false, true])('retries a failed Apps read for waiting billing only in the same session (logout: %s)', async (logout) => {
+    answers.plans = () => Promise.reject(new Error('offline'))
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    answers.plans = () => json([{ name: 'Team' }])
+    const billing = page.navigate(BILLING)
+    await settle()
+    expect(page.next).toHaveBeenCalledTimes(1)
+    expect(sent('plans')).toHaveLength(1)
+    if (logout)
+      await page.main.logout()
+    release()
+    await billing
+    expect(sent('plans')).toHaveLength(logout ? 1 : 2)
+    expect(page.main.plans).toEqual(logout ? [] : [{ name: 'Team' }])
+  })
+
+  it('discards a foreground retry that completes after logout', async () => {
+    answers.plans = () => json([], 503)
+    const fail = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    answers.plans = () => json([{ name: 'Team' }])
+    const release = hold('plans')
+    const billing = page.navigate(BILLING)
+    await settle()
+    fail()
+    await vi.waitFor(() => expect(sent('plans')).toHaveLength(2))
+    expect(page.next).toHaveBeenCalledTimes(1)
+    await page.main.logout()
+    release()
+    await billing
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
+  it('retries a dropped pricing request on the next route', async () => {
+    answers.plans = () => Promise.reject(new Error('offline'))
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    expect(page.main.plans).toEqual([])
+    answers.plans = () => json([{ name: 'Team' }])
+    await page.navigate(BILLING)
+    expect(page.main.plans).toEqual([{ name: 'Team' }])
+    expect(sent('plans')).toHaveLength(2)
+  })
+
+  it.each([false, true])('retries timed-out Apps pricing for billing (already waiting: %s)', async (waiting) => {
+    const page = await load(storedSession())
+    const fetch = globalThis.fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/private/plans') || !init?.signal)
+        return fetch(input, init)
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    })
+    vi.useFakeTimers()
+    try {
+      await page.navigate(APPS)
+      expect(page.main.pendingPlans).toBeDefined()
+      const billing = waiting ? page.navigate(BILLING) : undefined
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(page.next).toHaveBeenCalledTimes(1)
+      expect(sent('plans')).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      if (!waiting) {
+        expect(page.main.pendingPlans).toBeUndefined()
+        expect(page.main.plans).toEqual([])
+      }
+      await (billing ?? page.navigate(BILLING))
+      expect(page.main.pendingPlans).toBeUndefined()
+      expect(sent('plans')).toHaveLength(1)
+      expect(page.main.plans).toEqual([{ name: 'Solo' }])
+    }
+    finally {
+      vi.useRealTimers()
+      vi.stubGlobal('fetch', fetch)
+    }
+  })
+
+  it.each(['logout', 'cross-tab logout', 'cross-tab switch', 'same user signs back in', 'metadata change'])('drops early pricing across MFA on %s', async (change) => {
+    const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/apps') })
+    if (change.startsWith('cross-tab'))
+      vi.stubGlobal('window', tab)
+    answers.verify_mfa = row(true)
+    const release = hold('verify_mfa')
+    const page = await load(storedSession('user-1', { user: { factors: [{ id: 'factor-1', factor_type: 'totp', status: 'verified' }] } }))
+    const navigation = page.navigate(APPS)
+    await vi.waitFor(() => expect(sent('verify_mfa')).toHaveLength(1))
+    expect(page.main.pendingPlans).toBeUndefined()
+    const user = page.main.auth!
+    if (change.startsWith('cross-tab')) {
+      if (change === 'cross-tab switch')
+        storage.setItem(SESSION_KEY, JSON.stringify(storedSession('user-2')))
+      else
+        storage.removeItem(SESSION_KEY)
+      tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+    }
+    else if (change === 'metadata change') {
+      page.main.auth = { ...user, email_confirmed_at: undefined }
+    }
+    else {
+      await page.main.logout()
+      if (change === 'same user signs back in')
+        page.main.auth = { ...user }
+    }
+    release()
+    await navigation
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
+  it.each(['is_account_disabled', 'users'])('does not start returning-user pricing after logout during %s', async (name) => {
+    const session = storedSession()
+    const page = await load(session)
+    page.main.auth = session.user
+    const release = hold(name)
+    const navigation = page.navigate(BILLING)
+    await vi.waitFor(() => expect(sent(name)).toHaveLength(1))
+    await page.main.logout()
+    release()
+    await navigation
+    expect(sent('plans')).toEqual([])
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('does not let a stale billing guard join the new session’s Apps request', async () => {
+    const session = storedSession()
+    const page = await load(session)
+    page.main.auth = session.user
+    const release = hold('users')
+    const billing = page.navigate(BILLING)
+    await vi.waitFor(() => expect(sent('users')).toHaveLength(1))
+    page.main.auth = undefined
+    page.main.auth = { ...session.user }
+    const pending = { promise: Promise.resolve([]), background: true, retryOnEmpty: false }
+    page.main.pendingPlans = pending
+    release()
+    await billing
+    expect(pending.retryOnEmpty).toBe(false)
+    expect(page.main.pendingPlans).toBe(pending)
+  })
+
+  it('detaches pending Apps pricing on a same-user metadata change', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    page.main.auth = { ...page.main.auth!, email_confirmed_at: undefined }
+    expect(page.main.pendingPlans).toBeUndefined()
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('discards pending pricing when another tab replaces the signed-in account', async () => {
+    const tab = Object.assign(new EventTarget(), { location: new URL('https://console.example.com/apps') })
+    vi.stubGlobal('window', tab)
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    expect(request).toBeDefined()
+    storage.setItem(SESSION_KEY, JSON.stringify(storedSession('user-2')))
+    tab.dispatchEvent(Object.assign(new Event('storage'), { key: SESSION_KEY }))
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+    expect(page.main.pendingPlans).toBeUndefined()
+  })
+
+  it('ignores a pricing response after logout', async () => {
+    const release = hold('plans')
+    const page = await load(storedSession())
+    await page.navigate(APPS)
+    const request = page.main.pendingPlans?.promise
+    expect(request).toBeDefined()
+    await page.main.logout()
+    expect(page.main.pendingPlans).toBeUndefined()
+    release()
+    await request
+    expect(page.main.plans).toEqual([])
+  })
+
+  it('still waits for the disabled account check on apps', async () => {
+    answers.is_account_disabled = row(true)
+    const release = hold('is_account_disabled')
+    const page = await load(storedSession())
+    const navigation = page.navigate(APPS)
+    await settle()
+    expect(page.next).not.toHaveBeenCalled()
+    release()
+    await navigation
+    expect(page.next).toHaveBeenCalledWith(expect.objectContaining({ path: '/accountDisabled' }))
   })
 
   it('sends every read while the /user check is still pending', async () => {
