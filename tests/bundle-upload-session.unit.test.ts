@@ -24,6 +24,7 @@ import {
   parseDeltaPackManifest,
   readZipDirectory,
   selectDeltaEntries,
+  sha256Hex,
   updaterSupportsDelta,
   walkZipStream,
   ZIP_TAIL_READ_SIZE,
@@ -115,6 +116,25 @@ describe('checksums', () => {
     crc.update(Buffer.from('56789'))
     expect(crc.digestHex()).toBe('cbf43926')
   })
+
+  it('computes sha256Hex matching WebCrypto across empty, binary, and subarray inputs', async () => {
+    const samples = [
+      new Uint8Array(0),
+      new TextEncoder().encode('hello capgo'),
+      Uint8Array.from({ length: 4096 }, (_, i) => (i * 73 + 19) & 0xFF),
+    ]
+    for (const sample of samples) {
+      const subtle = await crypto.subtle.digest('SHA-256', sample)
+      const expected = Array.from(new Uint8Array(subtle), byte => byte.toString(16).padStart(2, '0')).join('')
+      expect(sha256Hex(sample)).toBe(expected)
+    }
+    // Non-zero byteOffset subarray must hash only the slice, not the full backing ArrayBuffer.
+    const outer = new Uint8Array(64).fill(0xAA)
+    const inner = new TextEncoder().encode('subarray-payload')
+    outer.set(inner, 13)
+    const slice = outer.subarray(13, 13 + inner.byteLength)
+    expect(sha256Hex(slice)).toBe(sha256Hex(inner))
+  })
 })
 
 describe('zip inspection', () => {
@@ -127,8 +147,8 @@ describe('zip inspection', () => {
 
     const hash = createHash('sha256')
     let found = false
-    await walkZipStream(chunkedStream(zip, 97), entries, isJsEntry, async (entry, compressed) => {
-      found = containsAscii(await inflateEntry(entry, compressed), 'notifyAppReady')
+    await walkZipStream(chunkedStream(zip, 97), entries, isJsEntry, (entry, compressed) => {
+      found = containsAscii(inflateEntry(entry, compressed), 'notifyAppReady')
     }, bytes => hash.update(bytes))
     expect(found).toBe(true)
     expect(hash.digest('hex')).toBe(createHash('sha256').update(zip).digest('hex'))
@@ -186,14 +206,14 @@ describe('delta pack', () => {
     }
   }
 
-  it('parses the CLI packer manifest and reads its blobs', async () => {
+  it('parses the CLI packer manifest and reads its blobs', () => {
     const zip = buildZip({ 'capgo-delta-manifest.json': JSON.stringify(packManifest()), 'files/0': blob })
     const entries = readZipDirectory(zip)
     const manifestEntry = entries.find(entry => entry.name === 'capgo-delta-manifest.json')!
-    const parsed = parseDeltaPackManifest(JSON.parse(Buffer.from(await inflateEntry(manifestEntry, entryDataFromBuffer(zip, manifestEntry))).toString()))
+    const parsed = parseDeltaPackManifest(JSON.parse(Buffer.from(inflateEntry(manifestEntry, entryDataFromBuffer(zip, manifestEntry))).toString()))
     expect(parsed.entries[0]).toMatchObject({ id: 0, file_name: 'app.js', compression: 'none', pack_path: 'files/0' })
     const blobEntry = entries.find(entry => entry.name === 'files/0')!
-    expect(Buffer.from(await inflateEntry(blobEntry, entryDataFromBuffer(zip, blobEntry))).equals(blob)).toBe(true)
+    expect(Buffer.from(inflateEntry(blobEntry, entryDataFromBuffer(zip, blobEntry))).equals(blob)).toBe(true)
   })
 
   it('accepts brotli entries and rejects invalid manifests', () => {
@@ -235,22 +255,65 @@ describe('zip memory bounds', () => {
     expect(() => findCentralDirectory(eocd(1000, 100, 0), 122)).toThrow(expect.objectContaining({ code: 'invalid_zip' }))
   })
 
-  it('refuses entries above the inflate cap without allocating them', async () => {
-    await expect(inflateEntry(entry({ uncompressedSize: 0xFFFFFFF0, compressedSize: 100 }), new Uint8Array(100))).rejects.toMatchObject({ code: 'zip_entry_too_large' })
-    await expect(inflateEntry(entry({ uncompressedSize: 2000, compressedSize: 100 }), new Uint8Array(100), 1000)).rejects.toMatchObject({ code: 'zip_entry_too_large' })
+  it('refuses entries above the inflate cap without allocating them', () => {
+    expect(() => inflateEntry(entry({ uncompressedSize: 0xFFFFFFF0, compressedSize: 100 }), new Uint8Array(100))).toThrow(expect.objectContaining({ code: 'zip_entry_too_large' }))
+    expect(() => inflateEntry(entry({ uncompressedSize: 2000, compressedSize: 100 }), new Uint8Array(100), 1000)).toThrow(expect.objectContaining({ code: 'zip_entry_too_large' }))
   })
 
-  it('rejects implausible compressed sizes', async () => {
-    await expect(inflateEntry(entry({ uncompressedSize: 10, compressedSize: 5000 }), new Uint8Array(5000))).rejects.toMatchObject({ code: 'invalid_zip' })
-    await expect(inflateEntry(entry({ method: 0, uncompressedSize: 10, compressedSize: 11 }), new Uint8Array(11))).rejects.toMatchObject({ code: 'invalid_zip' })
+  it('rejects implausible compressed sizes', () => {
+    expect(() => inflateEntry(entry({ uncompressedSize: 10, compressedSize: 5000 }), new Uint8Array(5000))).toThrow(expect.objectContaining({ code: 'invalid_zip' }))
+    expect(() => inflateEntry(entry({ method: 0, uncompressedSize: 10, compressedSize: 11 }), new Uint8Array(11))).toThrow(expect.objectContaining({ code: 'invalid_zip' }))
   })
 
-  it('stops inflating past the declared size (zip bomb with a lying header)', async () => {
+  it('stops inflating past the declared size (zip bomb with a lying header)', () => {
     const real = Buffer.alloc(100_000, 0x61)
     const compressed = deflateRawSync(real)
-    await expect(inflateEntry(entry({ uncompressedSize: 1000, compressedSize: compressed.byteLength }), compressed)).rejects.toMatchObject({ code: 'invalid_zip' })
-    const ok = await inflateEntry(entry({ uncompressedSize: real.byteLength, compressedSize: compressed.byteLength }), compressed)
+    expect(() => inflateEntry(entry({ uncompressedSize: 1000, compressedSize: compressed.byteLength }), compressed)).toThrow(expect.objectContaining({ code: 'invalid_zip' }))
+    // Large bomb (10 MB zeros -> ~10 KB deflate) claiming 20 KB passes assertReadableEntry and must stop at maxOutputLength.
+    const hugeBomb = deflateRawSync(Buffer.alloc(10 * 1024 * 1024, 0x61))
+    expect(() => inflateEntry(entry({ uncompressedSize: 20_000, compressedSize: hugeBomb.byteLength }), hugeBomb)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('inflates past its declared size') }))
+    const ok = inflateEntry(entry({ uncompressedSize: real.byteLength, compressedSize: compressed.byteLength }), compressed)
     expect(Buffer.from(ok).equals(real)).toBe(true)
+  })
+
+  it('handles empty deflated entries and rejects lying zero-byte headers', () => {
+    const emptyCompressed = deflateRawSync(Buffer.alloc(0))
+    const empty = inflateEntry(entry({ uncompressedSize: 0, compressedSize: emptyCompressed.byteLength }), emptyCompressed)
+    expect(empty.byteLength).toBe(0)
+
+    // 1-byte deflate stream claiming 0 bytes hits the post-inflate length check (maxOutputLength is clamped to 1).
+    const oneByteCompressed = deflateRawSync(Buffer.from([0x41]))
+    expect(() => inflateEntry(entry({ uncompressedSize: 0, compressedSize: oneByteCompressed.byteLength }), oneByteCompressed)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('inflates past its declared size') }))
+
+    // Multi-byte deflate stream claiming 0 bytes hits ERR_BUFFER_TOO_LARGE at maxOutputLength=1.
+    const multiByteCompressed = deflateRawSync(Buffer.from('hello'))
+    expect(() => inflateEntry(entry({ uncompressedSize: 0, compressedSize: multiByteCompressed.byteLength }), multiByteCompressed)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('inflates past its declared size') }))
+  })
+
+  it('rejects truncated, corrupted, and size-mismatched deflate payloads', () => {
+    const real = Buffer.from('hello world '.repeat(200))
+    const compressed = deflateRawSync(real)
+
+    // Truncated deflate stream (missing final bytes)
+    const truncated = compressed.subarray(0, compressed.byteLength - 4)
+    expect(() => inflateEntry(entry({ uncompressedSize: real.byteLength, compressedSize: truncated.byteLength }), truncated)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('cannot be decompressed') }))
+
+    // Corrupted deflate stream (invalid block type)
+    const corrupt = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF])
+    expect(() => inflateEntry(entry({ uncompressedSize: 100, compressedSize: corrupt.byteLength }), corrupt)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('cannot be decompressed') }))
+
+    // Empty compressed buffer for DEFLATE entry
+    expect(() => inflateEntry(entry({ uncompressedSize: 0, compressedSize: 0 }), new Uint8Array(0))).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('cannot be decompressed') }))
+
+    // Declared uncompressedSize larger than actual inflated size
+    expect(() => inflateEntry(entry({ uncompressedSize: real.byteLength + 10, compressedSize: compressed.byteLength }), compressed)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('has an invalid size') }))
+
+    // Non-zero byteOffset compressed subarray inflates identically
+    const outer = new Uint8Array(compressed.byteLength + 32).fill(0xFF)
+    outer.set(compressed, 11)
+    const sliced = outer.subarray(11, 11 + compressed.byteLength)
+    const inflated = inflateEntry(entry({ uncompressedSize: real.byteLength, compressedSize: sliced.byteLength }), sliced)
+    expect(Buffer.from(inflated).equals(real)).toBe(true)
   })
 
   it('checks wanted entries before buffering them from the stream', async () => {
@@ -267,39 +330,48 @@ describe('zip memory bounds', () => {
 describe('delta pack extraction budgets', () => {
   const files = { 'app.js': Buffer.from('notifyAppReady()'), 'index.html': Buffer.from('<html></html>') }
 
-  function pack(options: { lieSize?: boolean } = {}) {
+  function pack(options: { lieSize?: boolean, lieSha?: boolean } = {}) {
     const zip = new AdmZip()
     const entries = Object.entries(files).map(([fileName, bytes], index) => {
       zip.addFile(`files/${index}`, bytes)
       const sha = createHash('sha256').update(bytes).digest('hex')
-      return { id: index, file_name: fileName, compression: 'none', file_hash: sha, uploaded_bytes_sha256: sha, uploaded_bytes_size: bytes.byteLength + (options.lieSize && index === 0 ? 1 : 0), pack_path: `files/${index}` }
+      return {
+        id: index,
+        file_name: fileName,
+        compression: 'none',
+        file_hash: sha,
+        uploaded_bytes_sha256: options.lieSha && index === 0 ? '0'.repeat(64) : sha,
+        uploaded_bytes_size: bytes.byteLength + (options.lieSize && index === 0 ? 1 : 0),
+        pack_path: `files/${index}`,
+      }
     })
     zip.addFile('capgo-delta-manifest.json', Buffer.from(JSON.stringify({ protocol_version: 1, file_hash_format: 'sha256_hex', delta_encryption: { enabled: false }, entries })))
     return new Uint8Array(zip.toBuffer())
   }
   const limits = { hasSessionKey: false, maxEntries: 10, maxPayloadBytes: 1024 }
 
-  it('extracts a valid pack', async () => {
-    const { files: extracted } = await extractDeltaPack(pack(), limits)
+  it('extracts a valid pack', () => {
+    const { files: extracted } = extractDeltaPack(pack(), limits)
     expect(extracted.map(file => file.file_name)).toEqual(['app.js', 'index.html'])
   })
 
-  it('enforces the total payload budget before inflating', async () => {
-    await expect(extractDeltaPack(pack(), { ...limits, maxPayloadBytes: 20 })).rejects.toMatchObject({ code: 'delta_too_large_for_server' })
+  it('enforces the total payload budget before inflating', () => {
+    expect(() => extractDeltaPack(pack(), { ...limits, maxPayloadBytes: 20 })).toThrow(expect.objectContaining({ code: 'delta_too_large_for_server' }))
   })
 
-  it('enforces the entry count and manifest size', async () => {
-    await expect(extractDeltaPack(pack(), { ...limits, maxEntries: 1 })).rejects.toMatchObject({ code: 'delta_too_large_for_server' })
-    await expect(extractDeltaPack(pack(), { ...limits, maxManifestBytes: 16 })).rejects.toMatchObject({ code: 'delta_pack_invalid' })
+  it('enforces the entry count and manifest size', () => {
+    expect(() => extractDeltaPack(pack(), { ...limits, maxEntries: 1 })).toThrow(expect.objectContaining({ code: 'delta_too_large_for_server' }))
+    expect(() => extractDeltaPack(pack(), { ...limits, maxManifestBytes: 16 })).toThrow(expect.objectContaining({ code: 'delta_pack_invalid' }))
   })
 
-  it('rejects blobs whose zip size disagrees with the manifest', async () => {
-    await expect(extractDeltaPack(pack({ lieSize: true }), limits)).rejects.toMatchObject({ code: 'delta_pack_invalid' })
+  it('rejects blobs whose zip size or sha256 disagrees with the manifest', () => {
+    expect(() => extractDeltaPack(pack({ lieSize: true }), limits)).toThrow(expect.objectContaining({ code: 'delta_pack_invalid' }))
+    expect(() => extractDeltaPack(pack({ lieSha: true }), limits)).toThrow(expect.objectContaining({ code: 'delta_pack_invalid' }))
   })
 
-  it('rejects truncated archives', async () => {
+  it('rejects truncated archives', () => {
     const bytes = pack()
-    await expect(extractDeltaPack(bytes.subarray(0, bytes.byteLength - 10), limits)).rejects.toBeInstanceOf(BundleZipError)
+    expect(() => extractDeltaPack(bytes.subarray(0, bytes.byteLength - 10), limits)).toThrow(BundleZipError)
   })
 })
 

@@ -82,6 +82,7 @@ tests/storage-gb-hours-migration-lock-concurrency.test.ts
 tests/storage-lifetimes-sql.test.ts
 tests/stripe-emulator.test.ts
 tests/stripe-subscribe-created-dedupe.test.ts
+tests/timing-stats-queries-sql.test.ts
 tests/updates-cache-purge-backoff.test.ts
 tests/updates-cache-purge-scope.test.ts
 tests/upsert-version-meta-rpc.test.ts

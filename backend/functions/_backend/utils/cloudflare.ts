@@ -38,7 +38,7 @@ import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDe
 import { devicesOffsetClause } from './devicesPageOffset.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { computeRetryDelayMs, normalizeRetryAttempts } from './retry.ts'
-import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsights.ts'
+import { emptyStatsInsights, normalizeStatsInsightNumber, normalizeStatsInsightsResult } from './statsInsights.ts'
 import { DEFAULT_LIMIT } from './types.ts'
 import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, subtractLegacyDownloadFails, summarizeLegacyCheckFailures, sumLegacyDownloadFails } from './legacyDownloadFail.ts'
 import { getEnv } from './utils.ts'
@@ -2481,8 +2481,11 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
   cloudlog({ requestId: c.get('requestId'), message: 'readStatsInsightsCF queries', appId: params.app_id, start: params.start_date, end: params.end_date, actions: params.actions, versionName: params.version_name })
 
   try {
-    const [summaryRows, summaryDeviceRows, actionRows, actionDeviceRows, dailyRows, versionRows, deviceRows] = await Promise.all([
-      runQueryToCFA<StatsInsightRawSummary>(c, queries.summaryQuery),
+    // A Worker opens six connections at a time, so a seventh query would wait for
+    // a full extra round. The daily query has the same filter and no LIMIT, and
+    // puts every event in exactly one (day, action) row, so its rows already hold
+    // the event total and the action count.
+    const [summaryDeviceRows, actionRows, actionDeviceRows, dailyRows, versionRows, deviceRows] = await Promise.all([
       runQueryToCFA<{ device_count?: number | string }>(c, queries.summaryDevicesQuery),
       runQueryToCFA<StatsInsightRawAction>(c, queries.actionsQuery),
       runQueryToCFA<{ action: string, device_count?: number | string }>(c, queries.actionDevicesQuery),
@@ -2491,6 +2494,10 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
       runQueryToCFA<StatsInsightRawDevice>(c, queries.devicesQuery),
     ])
 
+    const summaryRows: StatsInsightRawSummary[] = [{
+      total: dailyRows.reduce((sum, row) => sum + normalizeStatsInsightNumber(row.total), 0),
+      action_count: new Set(dailyRows.map(row => row.action)).size,
+    }]
     const summary = mergeStatsInsightsDeviceCounts(summaryRows, summaryDeviceRows, actionRows, actionDeviceRows)
 
     return normalizeStatsInsightsResult({

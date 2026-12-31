@@ -13,6 +13,7 @@ import {
   getWebhookDeliveryAttemptCount,
   getWebhookDeliveryById,
   getWebhookWithOrgEmail,
+  insertFailedWebhookDeliveriesBatch,
   insertWebhookDeliveriesBatch,
   insertWebhookDelivery,
   markWebhookDeliveryFailed,
@@ -99,10 +100,8 @@ export function buildWebhookDeliveryPayload(
   deliveryVersion: WebhookDeliveryVersion,
 ): WebhookDeliveryPayload {
   if (deliveryVersion === 'standard') {
-    return {
-      ...payload,
-      type: 'type' in payload ? payload.type : payload.event,
-    }
+    const type = 'type' in payload ? payload.type : payload.event
+    return type === undefined ? { ...payload } : { ...payload, type }
   }
 
   const { type: _type, ...legacyPayload } = payload as WebhookPayload
@@ -211,12 +210,17 @@ export function getWebhookUrlValidationError(c: Context, urlString: string): str
   })
 }
 
-export async function getWebhookPublicUrlValidationError(c: Context, urlString: string): Promise<string | null> {
+export async function getWebhookPublicUrlValidationError(
+  c: Context,
+  urlString: string,
+  hostnameValidationCache?: Map<string, Promise<string | null>>,
+): Promise<string | null> {
   return await getPublicHostnameValidationError(urlString, {
     allowLocalUrls: allowLocalWebhookUrls(c),
     // Do not fail customer webhooks when DNS preflight is unavailable; block only explicit private answers.
     requireDnsResolution: false,
     messages: WEBHOOK_URL_VALIDATION_MESSAGES,
+    hostnameValidationCache,
   })
 }
 
@@ -809,12 +813,25 @@ export interface WebhookDeliveryTarget {
   webhookId: string
   orgId: string
   url: string
+  deliveryVersion?: WebhookDeliveryVersion
+}
+
+export interface FailedWebhookDeliveryTarget {
+  webhookId: string
+  orgId: string
+  deliveryVersion: WebhookDeliveryVersion
+  responseBody: string
+}
+
+export interface WebhookBatchWriteOptions {
+  throwOnError?: boolean
 }
 
 /**
  * Creates one pending delivery per target with a single multi-row INSERT, then queues them all with
  * one pgmq.send_batch, both on one pg client. Returns the queued delivery rows ({ id, webhook_id }).
- * Both statements run in one transaction, so a queue failure rolls the rows back and is logged.
+ * Both statements run in one transaction, so a queue failure rolls the rows back and is logged
+ * (and rethrown when `options.throwOnError` is true so queue callers can retry).
  */
 export async function createAndQueueWebhookDeliveries(
   c: Context,
@@ -822,36 +839,54 @@ export async function createAndQueueWebhookDeliveries(
   eventType: string,
   payload: WebhookDeliveryPayload,
   deliveryVersion: WebhookDeliveryVersion = 'legacy',
+  auditLogId: number | null = null,
+  options: WebhookBatchWriteOptions = {},
 ): Promise<{ id: string, webhook_id: string }[]> {
   if (targets.length === 0)
     return []
-  const requestPayload = buildWebhookDeliveryPayload(payload, deliveryVersion)
+  const standardRequestPayload = buildWebhookDeliveryPayload(payload, 'standard')
+  let legacyDeliveryPayload: WebhookDeliveryPayload | undefined
+  const getDeliveryPayload = (version: WebhookDeliveryVersion) => {
+    if (version === 'standard')
+      return standardRequestPayload
+    legacyDeliveryPayload ??= buildWebhookDeliveryPayload(payload, 'legacy')
+    return legacyDeliveryPayload
+  }
+  const resolvedTargets = targets.map(target => ({
+    ...target,
+    deliveryVersion: target.deliveryVersion ?? deliveryVersion,
+  }))
   let pg: PgClient | undefined
   try {
     pg = await getPgClient(c)
-    const urlByWebhook = new Map(targets.map(target => [target.webhookId, target.url]))
+    const targetByWebhook = new Map(resolvedTargets.map(target => [target.webhookId, target]))
     // Insert and send_batch commit together: a failed send rolls the rows back instead of
     // leaving every target in the batch pending with no queue message.
     const deliveries = await withPgTransaction(pg, async (client) => {
       const inserted = await insertWebhookDeliveriesBatch.run(client, {
         eventType,
-        requestPayload: requestPayload as unknown as JsonInput,
-        deliveryVersion,
-        webhookIds: targets.map(target => target.webhookId),
-        orgIds: targets.map(target => target.orgId),
+        requestPayload: standardRequestPayload as unknown as JsonInput,
+        auditLogId,
+        webhookIds: resolvedTargets.map(target => target.webhookId),
+        orgIds: resolvedTargets.map(target => target.orgId),
+        deliveryVersions: resolvedTargets.map(target => target.deliveryVersion),
       })
       if (inserted.length === 0)
         return inserted
-      const messages = inserted.map(delivery => ({
-        function_name: 'webhook_delivery',
-        function_type: 'cloudflare',
-        payload: {
-          delivery_id: delivery.id,
-          webhook_id: delivery.webhook_id,
-          url: urlByWebhook.get(delivery.webhook_id),
-          payload,
-        },
-      }))
+      const messages = inserted.map((delivery) => {
+        const target = targetByWebhook.get(delivery.webhook_id)
+        const targetVersion = target?.deliveryVersion ?? deliveryVersion
+        return {
+          function_name: 'webhook_delivery',
+          function_type: 'cloudflare',
+          payload: {
+            delivery_id: delivery.id,
+            webhook_id: delivery.webhook_id,
+            url: target?.url,
+            payload: getDeliveryPayload(targetVersion),
+          },
+        }
+      })
       await queueWebhookDeliveriesBatch.run(client, {
         queueName: 'webhook_delivery',
         messages: messages as unknown as JsonInput,
@@ -864,11 +899,47 @@ export async function createAndQueueWebhookDeliveries(
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error creating and queuing webhook deliveries', error: serializeError(error) })
+    if (options.throwOnError)
+      throw error
     return []
   }
   finally {
     if (pg)
       closeClient(c, pg)
+  }
+}
+
+/**
+ * Records URL-validation-failed deliveries in one multi-row INSERT without queueing them.
+ */
+export async function createFailedWebhookDeliveries(
+  c: Context,
+  targets: FailedWebhookDeliveryTarget[],
+  eventType: string,
+  payload: WebhookDeliveryPayload,
+  auditLogId: number | null = null,
+  options: WebhookBatchWriteOptions = {},
+): Promise<{ id: string, webhook_id: string }[]> {
+  if (targets.length === 0)
+    return []
+  const standardRequestPayload = buildWebhookDeliveryPayload(payload, 'standard')
+  try {
+    return await withAdminPg(c, pg => insertFailedWebhookDeliveriesBatch.run(pg, {
+      eventType,
+      requestPayload: standardRequestPayload as unknown as JsonInput,
+      auditLogId,
+      completedAt: new Date().toISOString(),
+      webhookIds: targets.map(target => target.webhookId),
+      orgIds: targets.map(target => target.orgId),
+      deliveryVersions: targets.map(target => target.deliveryVersion),
+      responseBodies: targets.map(target => target.responseBody),
+    }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error recording failed webhook deliveries', error: serializeError(error) })
+    if (options.throwOnError)
+      throw error
+    return []
   }
 }
 
