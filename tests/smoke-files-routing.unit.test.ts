@@ -2,113 +2,90 @@ import type { SmokeDeps } from '../scripts/smoke-files-routing'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
-import { SMOKE_HOSTS, SMOKE_PROBES, smokeFilesRouting } from '../scripts/smoke-files-routing'
+import { SMOKE_HOSTS, SMOKE_PATH, smokeFilesRouting } from '../scripts/smoke-files-routing'
 
 const [firstHost, secondHost] = SMOKE_HOSTS
-const [healthProbe, bundleProbe] = SMOKE_PROBES
 
 function reply(status: number, source?: string): Response {
   return new Response('x', { status, headers: source ? { 'X-Worker-Source': source } : {} })
 }
 
-type Respond = (path: string, host: string, attempt: number) => Response
+const healthy = () => reply(206, 'capgo_files-prod-32.8.4')
+/** The outage: /files requests fall through to a plugin Worker. */
+const outage = () => reply(404, 'capgo_plugin-eu-prod-12.201.4')
 
-const healthy: Respond = path => reply(path === healthProbe.path ? 200 : 404, 'capgo_files-prod-32.8.4')
-/** The outage: every /files request falls through to a plugin Worker. */
-const outage: Respond = () => reply(404, 'capgo_plugin-eu-prod-12.201.4')
-
-/** `respond` gets the path, the host and that pair's 1-based attempt number. */
-function setup(respond: Respond) {
-  const calls: Record<string, number> = {}
+/** `respond` gets the host and its 1-based attempt number. */
+function setup(respond: (host: string, attempt: number) => Response) {
+  const attempts: Record<string, number> = {}
   const deps = {
     fetch: vi.fn<SmokeDeps['fetch']>(async (url) => {
-      calls[url] = (calls[url] ?? 0) + 1
-      const { host, pathname } = new URL(url)
-      return respond(pathname, host, calls[url])
+      const { host } = new URL(url)
+      attempts[host] = (attempts[host] ?? 0) + 1
+      return respond(host, attempts[host])
     }),
     sleep: vi.fn<SmokeDeps['sleep']>(async () => {}),
     log: vi.fn<SmokeDeps['log']>(),
     error: vi.fn<SmokeDeps['error']>(),
   }
-  const attempts = (host: string) => SMOKE_PROBES.map(({ path }) => calls[`https://${host}${path}`])
   return { attempts, deps }
 }
 
 describe('files routing smoke check', () => {
-  it.concurrent('passes after two good attempts, probing both paths on both hosts', async () => {
+  it.concurrent('passes after two good ranged GETs of the bundle per host', async () => {
     const { attempts, deps } = setup(healthy)
     expect(await smokeFilesRouting(deps)).toBe(true)
-    expect(attempts('plugin.capgo.app')).toEqual([2, 2])
-    expect(attempts('updater.capgo.com.cn')).toEqual([2, 2])
-    expect(deps.fetch).toHaveBeenCalledTimes(8)
-    for (const [, init] of deps.fetch.mock.calls) {
+    expect(attempts).toEqual({ 'plugin.capgo.app': 2, 'updater.capgo.com.cn': 2 })
+    expect(SMOKE_PATH).toMatch(/^\/files\/read\/attachments\/orgs\/.+\.zip$/)
+    for (const [url, init] of deps.fetch.mock.calls) {
+      expect(new URL(url).pathname).toBe(SMOKE_PATH)
+      expect(init.headers).toEqual({ Range: 'bytes=0-1023' })
       expect(init.redirect).toBe('manual')
       expect(init.signal).toBeInstanceOf(AbortSignal)
-      // Read-only: a plain GET.
-      expect(init.method).toBeUndefined()
-      expect(init.body).toBeUndefined()
     }
     expect(deps.sleep.mock.calls).toEqual([[5_000], [5_000]])
     expect(deps.log).toHaveBeenCalledTimes(2)
     expect(deps.error).not.toHaveBeenCalled()
   })
 
-  it.concurrent('probes the health route and the bundle read path', () => {
-    expect(healthProbe).toEqual({ path: '/files/ok', status: 200 })
-    expect(bundleProbe.path).toMatch(/^\/files\/read\/attachments\/orgs\/.+\.zip$/)
-    expect(bundleProbe.status).toBe(404)
-  })
-
-  it.concurrent('accepts an unversioned worker name', async () => {
-    const { deps } = setup(path => reply(path === healthProbe.path ? 200 : 404, 'capgo_files-prod'))
+  it.concurrent('accepts a 200 and an unversioned worker name', async () => {
+    const { deps } = setup(() => reply(200, 'capgo_files-prod'))
     expect(await smokeFilesRouting(deps)).toBe(true)
   })
 
   it.concurrent('retries while the snippet propagates, then passes', async () => {
-    const { attempts, deps } = setup((path, host, attempt) => {
+    const { attempts, deps } = setup((_, attempt) => {
       if (attempt === 1)
         throw new Error('connection reset')
-      return attempt === 2 ? outage(path, host, attempt) : healthy(path, host, attempt)
+      return attempt === 2 ? outage() : healthy()
     })
     expect(await smokeFilesRouting(deps)).toBe(true)
-    expect(attempts(firstHost)).toEqual([4, 4])
-    expect(attempts(secondHost)).toEqual([4, 4])
+    expect(attempts).toEqual({ [firstHost]: 4, [secondHost]: 4 })
     expect(deps.error).not.toHaveBeenCalled()
   })
 
-  it.concurrent('fails when only the first answer is good (old snippet still serving)', async () => {
-    const { attempts, deps } = setup((path, host, attempt) => (attempt === 1 ? healthy : outage)(path, host, attempt))
-    expect(await smokeFilesRouting(deps)).toBe(false)
-    expect(attempts(firstHost)).toEqual([5, 5])
-  })
-
-  it.concurrent.each<[string, Respond]>([
-    ['every /files request reaches a plugin worker (outage symptom)', outage],
-    ['only the health route reaches the files worker', (path, host, attempt) => (path === healthProbe.path ? healthy : outage)(path, host, attempt)],
-    ['only the bundle path reaches the files worker', (path, host, attempt) => (path === bundleProbe.path ? healthy : outage)(path, host, attempt)],
-    ['another worker answers with the expected statuses', path => reply(path === healthProbe.path ? 200 : 404, 'capgo_plugin-eu-prod-12.201.4')],
-    ['a worker name only shares the prefix', path => reply(path === healthProbe.path ? 200 : 404, 'capgo_files-production-1.0.0')],
-    ['the worker header is missing', path => reply(path === healthProbe.path ? 200 : 404)],
-    ['the health path is lost in the rewrite', () => reply(404, 'capgo_files-prod-32.8.4')],
-    ['the files worker errors', () => reply(500, 'capgo_files-prod-32.8.4')],
+  it.concurrent.each<[string, (host: string, attempt: number) => Response]>([
+    ['the route is missing (outage symptom)', outage],
+    ['only the first answer is good (old snippet still serving)', (_, attempt) => attempt === 1 ? healthy() : outage()],
+    ['another worker answers', () => reply(206, 'capgo_plugin-eu-prod-12.201.4')],
+    ['a worker name only shares the prefix', () => reply(206, 'capgo_files-production-1.0.0')],
+    ['the worker header is missing', () => reply(206)],
+    ['the bundle was deleted', () => reply(404, 'capgo_files-prod-32.8.4')],
     ['the host redirects', () => reply(302, 'capgo_files-prod-32.8.4')],
   ])('fails after five attempts when %s', async (_, respond) => {
     const { attempts, deps } = setup(respond)
     expect(await smokeFilesRouting(deps)).toBe(false)
-    expect(attempts(firstHost)).toEqual([5, 5])
-    expect(attempts(secondHost)).toEqual([5, 5])
+    expect(attempts).toEqual({ [firstHost]: 5, [secondHost]: 5 })
     expect(deps.log).not.toHaveBeenCalled()
   })
 
   it.concurrent.each(SMOKE_HOSTS)('fails overall when only %s fails, and reports its response', async (badHost) => {
-    const { deps } = setup((path, host, attempt) => (host === badHost ? outage : healthy)(path, host, attempt))
+    const { deps } = setup(host => host === badHost ? outage() : healthy())
     expect(await smokeFilesRouting(deps)).toBe(false)
     expect(deps.log).toHaveBeenCalledOnce()
     expect(deps.error).toHaveBeenCalledOnce()
     const message = deps.error.mock.calls[0][0]
-    expect(message).toContain(badHost)
-    expect(message).toContain('attempt 5')
-    expect(message).toContain(`${healthProbe.path}: status 404, expected 200`)
+    expect(message).toContain(`${badHost}${SMOKE_PATH}`)
+    expect(message).toContain('attempt 5: status 404')
     expect(message).toContain('x-worker-source: capgo_plugin-eu-prod-12.201.4')
   })
 

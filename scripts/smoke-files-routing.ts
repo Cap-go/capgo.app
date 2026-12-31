@@ -6,15 +6,10 @@ import process from 'node:process'
 
 export const SMOKE_HOSTS = ['plugin.capgo.app', 'updater.capgo.com.cn']
 
-// Nothing here depends on a stored bundle: retention deletes old ones, and asking
-// /updates for the live one depends on channel settings and records a device.
-export const SMOKE_PROBES = [
-  // The files Worker's own health route.
-  { path: '/files/ok', status: 200 },
-  // The bundle read path, with a name that never exists. The 404 must come from
-  // the files Worker: during an outage a plugin Worker sends it.
-  { path: '/files/read/attachments/orgs/ab7eb787-1715-429f-9594-99c2660c2d40/apps/ee.forgr.capacitor_go/routing-smoke-check.zip', status: 404 },
-]
+// A real bundle of Capgo's own demo app. It has outlived the app's retention, most
+// likely because a channel points at it. If it is ever deleted, this check fails
+// with a 404 from capgo_files-prod: point it at another long-lived bundle.
+export const SMOKE_PATH = '/files/read/attachments/orgs/ab7eb787-1715-429f-9594-99c2660c2d40/apps/ee.forgr.capacitor_go/12.103.0.zip'
 
 const FILES_WORKER = 'capgo_files-prod'
 const MAX_ATTEMPTS = 5
@@ -37,24 +32,26 @@ const defaultDeps: SmokeDeps = {
   error: message => console.error(message),
 }
 
-/** Null when the files Worker answered as expected, else what happened instead. */
-async function probe(host: string, { path, status }: typeof SMOKE_PROBES[number], deps: SmokeDeps): Promise<string | null> {
+/** Null when the files Worker served the bundle, else what happened instead. */
+async function probe(host: string, deps: SmokeDeps): Promise<string | null> {
   try {
-    const response = await deps.fetch(`https://${host}${path}`, {
+    const response = await deps.fetch(`https://${host}${SMOKE_PATH}`, {
+      headers: { Range: 'bytes=0-1023' },
       // A redirect to the files host would hide broken routing.
       redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
+    // Only the status and headers matter; never download a full 200 body.
     await response.body?.cancel()
     // The Worker reports `<env name>-<Capgo version>`.
     const source = response.headers.get('x-worker-source') ?? ''
-    if (response.status === status && (source === FILES_WORKER || source.startsWith(`${FILES_WORKER}-`)))
+    if ((response.status === 200 || response.status === 206) && (source === FILES_WORKER || source.startsWith(`${FILES_WORKER}-`)))
       return null
-    const headers = [...response.headers].map(([name, value]) => `    ${name}: ${value}`).join('\n')
-    return `  ${path}: status ${response.status}, expected ${status} from ${FILES_WORKER}, response headers:\n${headers}`
+    const headers = [...response.headers].map(([name, value]) => `  ${name}: ${value}`).join('\n')
+    return `status ${response.status}, response headers:\n${headers}`
   }
   catch (error) {
-    return `  ${path}: no response, ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`
+    return `no response, ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`
   }
 }
 
@@ -64,18 +61,17 @@ async function checkHost(host: string, deps: SmokeDeps): Promise<boolean> {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     if (attempt > 1)
       await deps.sleep(RETRY_DELAY_MS)
-    const results = await Promise.all(SMOKE_PROBES.map(target => probe(host, target, deps)))
-    const failures = results.filter(result => result !== null)
-    if (failures.length) {
+    const failure = await probe(host, deps)
+    if (failure !== null) {
       passes = 0
-      lastFailure = `attempt ${attempt}:\n${failures.join('\n')}`
+      lastFailure = `attempt ${attempt}: ${failure}`
     }
     else if (++passes === REQUIRED_PASSES) {
-      deps.log(`OK ${host}: /files reaches ${FILES_WORKER} (${attempt} attempts)`)
+      deps.log(`OK ${host}: bundle served by ${FILES_WORKER} (${attempt} attempts)`)
       return true
     }
   }
-  deps.error(`FAILED ${host}: no ${REQUIRED_PASSES} good attempts in a row out of ${MAX_ATTEMPTS}. Last failure, ${lastFailure}`)
+  deps.error(`FAILED ${host}${SMOKE_PATH}: no ${REQUIRED_PASSES} good attempts in a row out of ${MAX_ATTEMPTS}. Last failure, ${lastFailure}`)
   return false
 }
 
