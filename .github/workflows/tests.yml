@@ -110,8 +110,23 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24.x
+      - name: Checkout repository (PR fingerprint)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@v6 # v6
+        with:
+          # pull_request path filtering uses the GitHub API; fingerprinting only needs
+          # HEAD, HEAD^1, the fingerprint script, and the versioned manifests.
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            /package.json
+            /server.json
+            /cli/package.json
+            /packages/capacitor-notifications/package.json
+            /scripts/release-test-fingerprint.ts
+          sparse-checkout-cone-mode: false
       - name: Checkout repository
-        if: (github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == '') || (inputs.run_capgo == true && inputs.capgo_base_sha != '')
+        if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == '') || (inputs.run_capgo == true && inputs.capgo_base_sha != ''))
         uses: actions/checkout@v6 # v6
         with:
           # Keep a stable merge base for paths-filter on long-lived branches and release-base diffs.

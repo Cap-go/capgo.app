@@ -76,9 +76,30 @@ export const componentMatchers: Record<Component, RegExp[]> = {
   ],
 }
 
+const COMMIT_RECORD_MARKER = '/COMMIT//'
+const GIT_LOG_FORMAT = `tformat:${COMMIT_RECORD_MARKER}%x00%H%x00%s%x00%b`
+const GIT_LOG_BASE_ARGS = [
+  'log',
+  '--reverse',
+  '--root',
+  '--cc',
+  '--no-renames',
+  '--name-only',
+  '-z',
+  `--format=${GIT_LOG_FORMAT}`,
+] as const
+
+export interface CommitLogEntry {
+  sha: string
+  subject: string
+  body: string
+  files: string[]
+}
+
 function runGit(args: string[]): string {
   return execFileSync('git', args, {
     encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
 }
@@ -94,34 +115,72 @@ function isDescribeWithoutMatchingTag(error: unknown): boolean {
   return /no names found|no tags can describe|no tags exactly match|not enough tags|not a valid object name/i.test(message)
 }
 
-function getCommitShas(before: string, after: string, run: GitRunner = runGit): string[] {
+export function parseBatchedGitLog(output: string): CommitLogEntry[] {
+  if (!output)
+    return []
+
+  const tokens = output.split('\0')
+  const entries: CommitLogEntry[] = []
+  let i = 0
+
+  while (i < tokens.length) {
+    if (tokens[i] === '') {
+      i++
+      continue
+    }
+
+    if (tokens[i] !== COMMIT_RECORD_MARKER) {
+      throw new Error(`Unexpected git log token at index ${i}: ${JSON.stringify(tokens[i])}`)
+    }
+
+    const sha = (tokens[i + 1] ?? '').trim()
+    const subject = (tokens[i + 2] ?? '').trim()
+    const body = (tokens[i + 3] ?? '').trim()
+    i += 4
+
+    const files: string[] = []
+    let isFirstFileToken = true
+    while (i < tokens.length && tokens[i] !== COMMIT_RECORD_MARKER) {
+      const token = tokens[i]
+      i++
+      if (!token) {
+        // Combined diffs (`--cc`) on merge commits emit a NUL before paths instead of `\n`.
+        isFirstFileToken = false
+        continue
+      }
+      // Non-merge commits in `git log -z --name-only` prefix the first path with a single `\n`.
+      const filePath = isFirstFileToken && token.startsWith('\n') ? token.slice(1) : token
+      isFirstFileToken = false
+      if (filePath)
+        files.push(filePath)
+    }
+
+    entries.push({ sha, subject, body, files })
+  }
+
+  return entries
+}
+
+function getCommitRangeArgs(before: string, after: string, run: GitRunner = runGit): string[] {
   const isZero = before === '' || /^0+$/.test(before)
 
   if (!isZero) {
-    const commits = run(['rev-list', '--reverse', `${before}..${after}`])
-    return commits ? commits.split('\n').filter(Boolean) : []
+    return [`${before}..${after}`]
   }
 
   const parents = run(['rev-list', '--parents', '-n', '1', after]).split(' ')
   if (parents.length > 1) {
-    const commits = run(['rev-list', '--reverse', `${after}^..${after}`])
-    return commits ? commits.split('\n').filter(Boolean) : []
+    return [`${after}^..${after}`]
   }
 
-  return [after]
+  return ['-n', '1', after]
 }
 
-function getChangedFiles(commit: string, run: GitRunner = runGit): string[] {
-  // A rename out of a shipped directory removes a release input. Keep both paths.
-  const files = run(['show', '--format=', '--name-only', '--no-renames', commit])
-  return files ? files.split('\n').filter(Boolean) : []
-}
-
-function getCommitMessage(commit: string, run: GitRunner = runGit): { subject: string, body: string } {
-  return {
-    subject: run(['log', '-1', '--format=%s', commit]),
-    body: run(['log', '-1', '--format=%b', commit]),
-  }
+function getCommitEntries(rangeArgs: string[], run: GitRunner = runGit): CommitLogEntry[] {
+  // A rename out of a shipped directory removes a release input (`--no-renames` keeps both paths).
+  // `--root` includes root-commit additions and `--cc` matches `git show` merge-commit semantics.
+  const output = run([...GIT_LOG_BASE_ARGS, ...rangeArgs])
+  return parseBatchedGitLog(output)
 }
 
 export function matchesComponent(component: Component, files: string[]): boolean {
@@ -129,7 +188,8 @@ export function matchesComponent(component: Component, files: string[]): boolean
 }
 
 export function getSeverity(subject: string, body: string): number {
-  const conventionalMatch = subject.match(/^([a-z]+)(\([^)]+\))?(!)?:/)
+  const normalizedSubject = subject.trim()
+  const conventionalMatch = normalizedSubject.match(/^([a-z]+)(\([^)]+\))?(!)?:/)
   const hasBreakingChange = body.includes('BREAKING CHANGE:') || conventionalMatch?.[3] === '!'
 
   if (hasBreakingChange) {
@@ -155,22 +215,21 @@ export function toReleaseAs(severity: number): ReleaseAs {
   return 'patch'
 }
 
-function resolveCommitsScope(component: Component, commits: string[], run: GitRunner) {
+function resolveCommitEntriesScope(component: Component, commits: CommitLogEntry[]) {
   let shouldRelease = false
   let highestSeverity = 0
 
   for (const commit of commits) {
-    const files = getChangedFiles(commit, run)
-    if (!matchesComponent(component, files)) {
+    if (!matchesComponent(component, commit.files)) {
       continue
     }
 
-    const message = getCommitMessage(commit, run)
-    if (message.subject.startsWith('chore(auto-sync):'))
+    const subject = commit.subject.trim()
+    if (subject.startsWith('chore(auto-sync):'))
       continue
 
     shouldRelease = true
-    highestSeverity = Math.max(highestSeverity, getSeverity(message.subject, message.body))
+    highestSeverity = Math.max(highestSeverity, getSeverity(subject, commit.body))
   }
 
   return {
@@ -191,9 +250,10 @@ export function capReleaseAs(component: Component, releaseAs: ReleaseAs): Releas
 }
 
 export function resolveReleaseScope(component: Component, before: string, after: string, run: GitRunner = runGit) {
-  const commits = getCommitShas(before, after, run)
+  const rangeArgs = getCommitRangeArgs(before, after, run)
+  const commits = getCommitEntries(rangeArgs, run)
 
-  return resolveCommitsScope(component, commits, run)
+  return resolveCommitEntriesScope(component, commits)
 }
 
 export function resolvePendingReleaseScope(
@@ -224,9 +284,8 @@ export function resolvePendingReleaseScope(
   }
 
   const range = base ? `${base}..${after}` : after
-  const commitsOutput = run(['rev-list', '--reverse', range])
-  const commits = commitsOutput ? commitsOutput.split('\n').filter(Boolean) : []
-  const scope = resolveCommitsScope(component, commits, run)
+  const commits = getCommitEntries([range], run)
+  const scope = resolveCommitEntriesScope(component, commits)
 
   return {
     base,
