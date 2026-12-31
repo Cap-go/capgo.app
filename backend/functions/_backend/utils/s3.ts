@@ -807,6 +807,14 @@ export type TrashCopyOutcome = 'copied' | 'failed' | 'timeout' | 'stuck'
 // An aborted fetch rejects at once; this only covers a runtime that does not.
 export const COPY_ABORT_GRACE_MS = 250
 
+function isCopyResultValue(name: string, value: string): boolean {
+  if (name === 'LastModified')
+    return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value))
+  if (name === 'ETag')
+    return /^("|&quot;|&#34;|&#x22;)?[A-Za-z0-9._-]+\1$/.test(value)
+  return /^[A-Za-z0-9+/=_-]+$/.test(value)
+}
+
 // Workers have no DOMParser. Accept only the flat S3/R2 success envelope,
 // consuming every field in order so errors, junk and partial XML fail closed.
 function isCopyObjectResult(xml: string): boolean {
@@ -826,17 +834,8 @@ function isCopyObjectResult(xml: string): boolean {
     const value = match[2]!
     if (seen.has(name))
       return false
-    if (name === 'LastModified') {
-      if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value)))
-        return false
-    }
-    else if (name === 'ETag') {
-      if (!/^("|&quot;|&#34;|&#x22;)?[A-Za-z0-9._-]+\1$/.test(value))
-        return false
-    }
-    else if (!/^[A-Za-z0-9+/=_-]+$/.test(value)) {
+    if (!isCopyResultValue(name, value))
       return false
-    }
     seen.add(name)
   }
   return seen.has('ETag') && seen.has('LastModified')

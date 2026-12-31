@@ -212,6 +212,18 @@ interface BatchResult {
   skipped: number
 }
 
+function countSkippedPaths(paths: string[], timedOut: Set<string>, tried: number, copiedCount: number): number {
+  // A resumed path that still cannot be copied would hold back the rest of the
+  // app. Leave it until the next pass, with those right after it that were too
+  // slow as well (large files may always be), or with every one tried when no
+  // copy worked; only one when many fail, as storage itself may be failing.
+  const firstInTime = paths.findIndex(path => !timedOut.has(path))
+  const skipped = Math.min(firstInTime === -1 ? paths.length : firstInTime, DELTA_GC_STORAGE_CONCURRENCY)
+  if (skipped === 0 && copiedCount === 0)
+    return tried > DELTA_GC_STORAGE_CONCURRENCY ? 1 : tried
+  return skipped
+}
+
 /**
  * Copies, then deletes inside one lease. `resumed`: the last run stopped at the
  * first path, so it was tried before.
@@ -243,17 +255,7 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   })
   // Every candidate must be copied: a skipped or failed copy keeps the cursor.
   const copyComplete = copied.length === paths.length
-  // A resumed path that still cannot be copied would hold back the rest of the
-  // app. Leave it until the next pass, with those right after it that were too
-  // slow as well (large files may always be), or with every one tried when no
-  // copy worked; only one when many fail, as storage itself may be failing.
-  let skipped = 0
-  if (resumed) {
-    const firstInTime = paths.findIndex(path => !timedOut.has(path))
-    skipped = Math.min(firstInTime === -1 ? paths.length : firstInTime, DELTA_GC_STORAGE_CONCURRENCY)
-    if (skipped === 0 && copied.length === 0)
-      skipped = tried > DELTA_GC_STORAGE_CONCURRENCY ? 1 : tried
-  }
+  const skipped = resumed ? countSkippedPaths(paths, timedOut, tried, copied.length) : 0
   if (copied.length === 0)
     return { deleted: 0, resumeAt: paths[skipped] ?? null, stop: tried > DELTA_GC_STORAGE_CONCURRENCY && timedOut.size < tried, skipped }
 
