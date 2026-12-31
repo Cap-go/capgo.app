@@ -10,7 +10,7 @@ vi.mock('~/stores/main', () => ({ useMainStore: () => main }))
 
 const STORAGE_KEY = 'capgo-dismissed-alerts-v3'
 
-describe('batch compatibility dismissals', () => {
+describe('batch alert dismissals', () => {
   let pinia: ReturnType<typeof createPinia>
 
   beforeEach(() => {
@@ -56,6 +56,19 @@ describe('batch compatibility dismissals', () => {
       'user-1': { ...existing, 'compat:a': '["first","old","second"]', 'compat:b': '["new"]' },
       'user-2': other,
     })
+  })
+
+  it('keeps a newer deployment cleared in another tab when only the deployment banner is visible', async () => {
+    const store = useDismissedAlertsStore()
+    const key = store.deployKey('a')
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'user-1': { [key]: '2026-12-11' } }))
+
+    store.batchDismiss(() => store.dismiss(key, '2026-12-10'))
+    await nextTick()
+
+    expect(store.isDismissedUntilNewer(key, '2026-12-11')).toBe(true)
+    expect(store.isDismissedUntilNewer(key, '2026-12-12')).toBe(false)
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)['user-1'][key]).toBe('2026-12-11')
   })
 
   it('skips empty batches and empty occurrences', async () => {

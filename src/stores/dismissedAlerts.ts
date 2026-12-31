@@ -5,6 +5,7 @@ import { isSameOccurrence } from '~/services/compatibilityEvents'
 import { useMainStore } from '~/stores/main'
 
 type Markers = Record<string, string>
+type MarkerUpdate = (draft: Markers) => void
 
 const STORAGE_KEY = 'capgo-dismissed-alerts-v3'
 
@@ -69,15 +70,50 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     return byUser.value
   }
 
-  function updateMarkers(update: (current: Markers) => Markers) {
+  let pending: MarkerUpdate[] | undefined
+
+  function updateMarkers(update: MarkerUpdate) {
     if (!userId.value)
       return
+    if (pending) {
+      pending.push(update)
+      return
+    }
     const latest = storedByUser()
-    byUser.value = { ...latest, [userId.value]: update(latest[userId.value] ?? {}) }
+    const next = { ...latest[userId.value] }
+    update(next)
+    byUser.value = { ...latest, [userId.value]: next }
+  }
+
+  // Each banner decides whether it is visible. Collect its synchronous
+  // dismissal so all visible banners share one fresh storage snapshot.
+  function batchDismiss(dismissBanners: () => void) {
+    if (pending)
+      return dismissBanners()
+    const user = userId.value
+    const updates: MarkerUpdate[] = []
+    pending = updates
+    try {
+      dismissBanners()
+    }
+    finally {
+      pending = undefined
+    }
+    if (updates.length && userId.value === user) {
+      updateMarkers((draft) => {
+        for (const update of updates)
+          update(draft)
+      })
+    }
   }
 
   function dismiss(key: string, marker: string) {
-    updateMarkers(current => ({ ...current, [key]: marker }))
+    updateMarkers((draft) => {
+      // Another tab may already have cleared a newer bundle for this app.
+      if (key.startsWith('deploy:') && Date.parse(draft[key]) > Date.parse(marker))
+        return
+      draft[key] = marker
+    })
   }
 
   function isDismissed(key: string, marker: string) {
@@ -126,14 +162,12 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     if (byKey.size === 0)
       return
 
-    updateMarkers((current) => {
-      const next = { ...current }
+    updateMarkers((draft) => {
       for (const [key, ids] of byKey) {
-        for (const id of parseOccurrences(current[key]))
+        for (const id of parseOccurrences(draft[key]))
           ids.add(id)
-        next[key] = JSON.stringify([...ids].sort((a, b) => a.localeCompare(b)))
+        draft[key] = JSON.stringify([...ids].sort((a, b) => a.localeCompare(b)))
       }
-      return next
     })
   }
 
@@ -144,6 +178,7 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
   return {
     deployKey,
     releaseKey,
+    batchDismiss,
     dismiss,
     isDismissed,
     isDismissedUntilNewer,

@@ -161,9 +161,11 @@ async function refreshOrgAlerts() {
 // Hides what is shown now; each alert comes back when something newer happens.
 function clearAll() {
   if (isAppScope.value) {
-    compatibilityBanner.value?.dismiss()
-    deploymentBanner.value?.dismiss()
-    releaseBanner.value?.dismiss()
+    dismissedAlerts.batchDismiss(() => {
+      compatibilityBanner.value?.dismiss()
+      deploymentBanner.value?.dismiss()
+      releaseBanner.value?.dismiss()
+    })
   }
   else {
     dismissedAlerts.dismissCompatBatch(visibleOrgAlerts.value)
