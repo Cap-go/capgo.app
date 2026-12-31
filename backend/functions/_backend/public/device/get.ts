@@ -11,12 +11,12 @@ import { checkPermission } from '../../utils/rbac.ts'
 import { MAX_QUERY_LIMIT } from '../../utils/privateAnalyticsValidation.ts'
 import { limit as limitRows, where } from '../../utils/reylo_clauses.ts'
 import { atMostOne } from '../../utils/reylo_rows.ts'
-import { appVersionsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { readDevices } from '../../utils/stats.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
 import {
   listDeviceChannelOverride,
   listDevicesChannelOverrides,
+  listDeviceVersions,
 } from '../app_queries.generated.ts'
 
 interface GetDevice {
@@ -230,11 +230,10 @@ export async function get(c: Context, body: GetDevice, apikey: Database['public'
     const deviceId = body.device_id.toLowerCase()
     await withCallerReads(c, apikeyPrincipal(c, apikey.key), async (read) => {
       if (dataDevice.version_name && !res.data[0].version) {
-        const dataVersion = await read(async client => atMostOne(await appVersionsRef.extend(
-          where`${appVersionsRef.$app_id} = ${body.app_id}`,
-          where`${appVersionsRef.$name} = ${dataDevice.version_name!}`,
+        const dataVersion = await read(async client => atMostOne(await listDeviceVersions.extend(
+          where`${listDeviceVersions.$name} = ${dataDevice.version_name!}`,
           limitRows(2),
-        ).run(client)))
+        ).run(client, { appId: body.app_id })))
         if (dataVersion)
           dataDevice.version = Number(dataVersion.id)
       }
@@ -275,10 +274,9 @@ export async function get(c: Context, body: GetDevice, apikey: Database['public'
     await withCallerReads(c, apikeyPrincipal(c, apikey.key), async (read) => {
       let versionMap: Record<string, { id: number, name: string }> = {}
       if (versionNames.length) {
-        const dataVersions = await read(client => appVersionsRef.extend(
-          where`${appVersionsRef.$app_id} = ${body.app_id}`,
-          where`${appVersionsRef.$name} = ANY(${versionNames as string[]})`,
-        ).run(client))
+        const dataVersions = await read(client => listDeviceVersions.extend(
+          where`${listDeviceVersions.$name} = ANY(${versionNames as string[]})`,
+        ).run(client, { appId: body.app_id }))
         if (dataVersions?.length) {
           versionMap = dataVersions.reduce((acc, version) => {
             acc[version.name] = { id: Number(version.id), name: version.name }
@@ -288,10 +286,9 @@ export async function get(c: Context, body: GetDevice, apikey: Database['public'
       }
       const missingVersionIds = findMissingVersionIds(versionIds, versionMap)
       if (missingVersionIds.length) {
-        const dataVersions = await read(client => appVersionsRef.extend(
-          where`${appVersionsRef.$app_id} = ${body.app_id}`,
-          where`${appVersionsRef.$id} = ANY(${missingVersionIds})`,
-        ).run(client))
+        const dataVersions = await read(client => listDeviceVersions.extend(
+          where`${listDeviceVersions.$id} = ANY(${missingVersionIds})`,
+        ).run(client, { appId: body.app_id }))
         if (dataVersions?.length) {
           versionMap = dataVersions.reduce((acc, version) => {
             acc[version.name] = { id: Number(version.id), name: version.name }

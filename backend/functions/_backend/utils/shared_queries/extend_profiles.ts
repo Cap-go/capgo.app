@@ -11,6 +11,7 @@ import { activeMcpSubscriptionCount, consoleWebhooksForEvent, existingMcpSubscri
 import { plansNamed } from '../billing_rows.ts'
 import { count, limit, offset, orderBy, where } from '../reylo_clauses.ts'
 import * as identity from '../../private/identity_queries.ts'
+import { listDeviceVersions } from '../../public/app_queries.generated.ts'
 import * as builds from '../../public/build/build_request_lookups.ts'
 import { orgsBilling, orgsFull, orgsRef, plansFull, stripeInfoFull, stripeInfoRef } from './billing.generated.ts'
 import { groupMembersRef, groupsRef, roleBindingsRef, rolesFull, ssoProvidersRef, usersRef } from './identity.generated.ts'
@@ -81,6 +82,9 @@ export function sharedExtendProfiles(): ExtendProfile[] {
     'site appsFull page': appsFull.extend(limit(100), offset(0)),
     'site appsFull pending app': appsFull.extend(where`${appsFull.$owner_org} = ${ORG}`, where`${appsFull.$app_id} = ${APP}`, where`${appsFull.$need_onboarding} = ${true}`, limit(2)),
     'site appsFull latest pending': appsFull.extend(where`${appsFull.$owner_org} = ${ORG}`, where`${appsFull.$need_onboarding} = ${true}`, orderBy`${appsFull.$created_at} DESC`, limit(2)),
+    'site listDeviceVersions name': listDeviceVersions.extend(where`${listDeviceVersions.$name} = ${'1.0.0'}`, limit(2)),
+    'site listDeviceVersions names': listDeviceVersions.extend(where`${listDeviceVersions.$name} = ANY(${['1.0.0']})`),
+    'site listDeviceVersions ids': listDeviceVersions.extend(where`${listDeviceVersions.$id} = ANY(${[1, 2]})`),
     'site appVersionsRef id': appVersionsRef.extend(where`${appVersionsRef.$id} = ${1}`),
     'site appVersionsRef app id': appVersionsRef.extend(where`${appVersionsRef.$app_id} = ${APP}`, where`${appVersionsRef.$id} = ${1}`),
     'site appVersionsRef app ids': appVersionsRef.extend(where`${appVersionsRef.$app_id} = ${APP}`, where`${appVersionsRef.$id} = ANY(${[1, 2]})`),
