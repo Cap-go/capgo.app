@@ -49,6 +49,22 @@ function pending(appId = config.appId) {
   return JSON.parse(storage.get(`capgo.notifications.events.v1.${appId}`)!) as ReturnType<typeof event>[]
 }
 
+async function reloadPlugin() {
+  vi.resetModules()
+  plugin = (await import('../packages/capacitor-notifications/src/index.ts')).CapgoNotifications
+}
+
+function blockQueueGrowth() {
+  const key = `capgo.notifications.events.v1.${config.appId}`
+  const limit = storage.get(key)!.length
+  const original = localStorage.setItem
+  return vi.spyOn(localStorage, 'setItem').mockImplementation((name, value) => {
+    if (name === key && value.length > limit)
+      throw new Error('quota')
+    original(name, value)
+  })
+}
+
 beforeEach(async () => {
   vi.resetModules()
   native.listeners.clear()
@@ -600,22 +616,13 @@ describe('notification event replay', () => {
   it.each([false, true])('keeps early events on their selected origin when only queue growth fails (reload: %s)', async (reload) => {
     seed(1)
     await plugin.trackOpened(event('early'))
-    const key = `capgo.notifications.events.v1.${config.appId}`
-    const limit = storage.get(key)!.length
-    const original = localStorage.setItem
-    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((name, value) => {
-      if (name === key && value.length > limit)
-        throw new Error('quota')
-      original(name, value)
-    })
+    const blocked = blockQueueGrowth()
     respond = offline
     await plugin.configure(config)
     expect(calls).toEqual(['0', 'sync'])
     blocked.mockRestore()
-    if (reload) {
-      vi.resetModules()
-      plugin = (await import('../packages/capacitor-notifications/src/index.ts')).CapgoNotifications
-    }
+    if (reload)
+      await reloadPlugin()
     respond = ok
     await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
     expect(calls).toEqual(['0', 'sync'])
@@ -677,5 +684,110 @@ describe('notification event replay', () => {
     await plugin.configure(config)
     await plugin.configure(config)
     expect(calls).toEqual(['early'])
+  })
+
+  it('keeps the stored copy and retry count when an early ID is tracked again under quota', async () => {
+    seed(1)
+    await plugin.trackOpened(event('early'))
+    const blocked = blockQueueGrowth()
+    respond = offline
+    await plugin.configure(config)
+    await plugin.trackOpened(event('early'))
+    await plugin.configure(config)
+    expect(calls.filter(id => id === 'early')).toHaveLength(1)
+    expect(pending(`pending:${config.appId}`)).toMatchObject([{ eventId: 'early', attempts: 1 }])
+    blocked.mockRestore()
+    respond = ok
+    await reloadPlugin()
+    await plugin.configure({ ...config, serverUrl: 'https://other.example.test' })
+    expect(calls.filter(id => id === 'early')).toHaveLength(1)
+    await plugin.configure(config)
+    await plugin.sync()
+    await reloadPlugin()
+    await plugin.configure(config)
+    expect(calls.filter(id => id === 'early')).toHaveLength(2)
+    expect(pending()).toEqual([])
+    expect(pending(`pending:${config.appId}`)).toEqual([])
+  })
+
+  it('delivers once while storage stays full across repeated configure, sync and restart', async () => {
+    seed(0)
+    await plugin.trackOpened({ ...event('early'), eventId: undefined, deviceKey: undefined, recipientKey: undefined })
+    blockQueueGrowth()
+    for (let i = 0; i < 3; i++) {
+      await plugin.configure(config)
+      expect(await plugin.sync()).toMatchObject({ pendingEvents: 0 })
+      await reloadPlugin()
+    }
+    expect(calls.filter(id => id !== 'sync')).toEqual([`notification:opened:${config.appId}:campaign:early:device`])
+    expect(requests[0]).toMatchObject({ deviceKey: 'device', recipientKey: 'recipient' })
+    expect(pending(`pending:${config.appId}`)).toEqual([])
+  })
+
+  it('retires early failures on the fifth attempt across restarts without replaying acknowledged events', async () => {
+    seed(1)
+    await plugin.trackOpened(event('retry'))
+    await plugin.trackOpened(event('permanent'))
+    blockQueueGrowth()
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    respond = id => id === 'retry' ? new Response('', { status: 503 }) : id === 'permanent' ? new Response('', { status: 401 }) : ok()
+    for (let i = 0; i < 6; i++) {
+      await plugin.configure(config)
+      expect(pending()).toEqual([])
+      if (i < 4)
+        expect(pending(`pending:${config.appId}`)).toMatchObject([{ eventId: 'retry', attempts: i + 1 }])
+      now += 30_001
+      await reloadPlugin()
+    }
+    expect(calls.filter(id => id === '0')).toHaveLength(1)
+    expect(calls.filter(id => id === 'permanent')).toHaveLength(1)
+    expect(calls.filter(id => id === 'retry')).toHaveLength(5)
+    expect(pending(`pending:${config.appId}`)).toEqual([])
+  })
+
+  it('coalesces concurrent enqueues while replaying an early event from full storage', async () => {
+    seed(0)
+    await plugin.trackOpened(event('early'))
+    blockQueueGrowth()
+    const gate = Promise.withResolvers<Response>()
+    respond = id => id === 'early' ? gate.promise : ok()
+    const startup = plugin.configure(config)
+    await vi.waitFor(() => expect(calls).toEqual(['early']))
+    const added = ['early', 'new', 'new'].map(id => plugin.trackOpened(event(id)))
+    gate.resolve(ok())
+    await Promise.all([startup, ...added])
+    await reloadPlugin()
+    await plugin.configure(config)
+    expect(calls.filter(id => id !== 'sync')).toEqual(['early', 'new'])
+  })
+
+  it('respects the batch limit and persists only outstanding early events under quota', async () => {
+    seed(0)
+    storage.delete(`capgo.notifications.registration.v1.${config.appId}`)
+    for (let i = 0; i < 52; i++)
+      await plugin.trackOpened(event(String(i)))
+    blockQueueGrowth()
+    await plugin.configure(config)
+    expect(calls).toHaveLength(50)
+    expect(pending(`pending:${config.appId}`).map(e => e.eventId)).toEqual(['50', '51'])
+    await reloadPlugin()
+    await plugin.configure(config)
+    expect(calls).toEqual(Array.from({ length: 52 }, (_, i) => String(i)))
+  })
+
+  it('keeps an unresolved generated ID when its temporary ID matches an acknowledged explicit ID', async () => {
+    seed(0)
+    storage.delete(`capgo.notifications.registration.v1.${config.appId}`)
+    const eventId = `notification:opened:${config.appId}:campaign:early:`
+    await plugin.trackOpened({ ...event('early'), eventId })
+    await plugin.trackOpened({ ...event('early'), eventId: undefined, recipientKey: undefined, deviceKey: undefined })
+    blockQueueGrowth()
+    await plugin.configure(config)
+    expect(calls).toEqual([eventId])
+    await reloadPlugin()
+    storage.set(`capgo.notifications.registration.v1.${config.appId}`, JSON.stringify({ ...registration, appId: config.appId }))
+    await plugin.configure(config)
+    expect(calls).toEqual([eventId, `${eventId}device`, 'sync'])
   })
 })

@@ -350,34 +350,28 @@ function readQueuedEvents(appId: string): QueuedNotificationEvent[] {
   }
 }
 
-function hasStoredEvents(key: string) {
-  try {
-    const source = getLocalStorage()?.getItem(eventQueueStorageKey(key))
-    return Boolean(source && source !== '[]')
-  }
-  catch {
-    // When the source cannot be checked, keep it until the destination is durable.
-    return true
-  }
-}
-
-function writeQueuedEvents(appId: string, events: QueuedNotificationEvent[], sourceKey?: string) {
-  const queue = events.slice(-MAX_EVENT_QUEUE_SIZE)
+function persistQueue(key: string, queue: QueuedNotificationEvent[]) {
   try {
     const storage = getLocalStorage()
     if (storage) {
-      storage.setItem(eventQueueStorageKey(appId), JSON.stringify(queue))
-      state.unsavedQueues.delete(appId)
+      storage.setItem(eventQueueStorageKey(key), JSON.stringify(queue))
       return true
     }
   }
   catch {
     // Preserve acknowledgements and retry counts until local storage recovers.
   }
-  if (sourceKey && hasStoredEvents(sourceKey))
-    return false
-  state.unsavedQueues.set(appId, queue)
-  return true
+  return false
+}
+
+function writeQueuedEvents(key: string, events: QueuedNotificationEvent[]) {
+  const queue = events.slice(-MAX_EVENT_QUEUE_SIZE)
+  const stored = persistQueue(key, queue)
+  if (stored)
+    state.unsavedQueues.delete(key)
+  else
+    state.unsavedQueues.set(key, queue)
+  return stored
 }
 
 async function getInstallId() {
@@ -755,7 +749,7 @@ function bindPendingEvents(target: NotificationTarget) {
   const origin = new URL(target.serverUrl).origin
   const events = new Map(readQueuedEvents(target.storageId).map(event => [event.eventId, event]))
   const waiting: QueuedNotificationEvent[] = []
-  const moving: QueuedNotificationEvent[] = []
+  const bound = new Set<string>()
   for (const event of readQueuedEvents(key)) {
     if (event.pendingOrigin !== origin || !resolveEventIdentity(event, target)) {
       waiting.push(event)
@@ -765,17 +759,41 @@ function bindPendingEvents(target: NotificationTarget) {
       event.eventId = createEventId(event.event, { ...event, eventId: undefined }, target.appId, event.deviceKey)
       delete event.needsDeviceId
     }
-    if (!events.has(event.eventId)) {
+    const existing = events.get(event.eventId)
+    if (!existing || event.attempts > existing.attempts)
       events.set(event.eventId, { ...event, pendingOrigin: undefined })
-      moving.push(event)
+    bound.add(event.eventId)
+  }
+  if (bound.size)
+    return saveReplayQueue(target, [...events.values()], bound, waiting)
+}
+
+function saveReplayQueue(target: NotificationTarget, events: QueuedNotificationEvent[], bound?: Set<string>, waiting?: QueuedNotificationEvent[]) {
+  const stored = writeQueuedEvents(target.storageId, events)
+  if (!bound)
+    return
+
+  // Another origin may have drained its own entries while the request ran.
+  const key = `pending:${target.appId}`
+  const origin = new URL(target.serverUrl).origin
+  const pending = waiting ?? readQueuedEvents(key).filter(event =>
+    event.pendingOrigin !== origin || event.needsDeviceId || !bound.has(event.eventId),
+  )
+  if (!stored) {
+    // Replay the merged queue in memory. Keep each undelivered source copy
+    // with its latest attempt count until the destination can hold it.
+    for (const event of events) {
+      if (bound.has(event.eventId))
+        pending.push({ ...event, pendingOrigin: origin })
     }
   }
-
-  // Keep the source bound to this origin until the destination is durable.
-  if (moving.length && !writeQueuedEvents(target.storageId, [...events.values()], key))
-    waiting.push(...moving)
-  target.hasPending = waiting.some(event => event.pendingOrigin === origin)
-  writeQueuedEvents(key, waiting)
+  target.hasPending = pending.some(event => event.pendingOrigin === origin)
+  const backedUp = writeQueuedEvents(key, pending)
+  if (!stored && backedUp && !waiting) {
+    // A smaller write can still acknowledge events in the original queue.
+    persistQueue(target.storageId, events.filter(event => !bound.has(event.eventId)).slice(-MAX_EVENT_QUEUE_SIZE))
+  }
+  return stored ? undefined : bound
 }
 
 function queueEvent(storageId: string, event: QueuedNotificationEvent) {
@@ -904,8 +922,7 @@ async function flushEventQueue(target: NotificationTarget, options: ReplayOption
   if (active)
     return active.promise
 
-  if (target.hasPending)
-    bindPendingEvents(target)
+  const bound = target.hasPending ? bindPendingEvents(target) : undefined
   const events = readQueuedEvents(storageId)
   const now = Date.now()
   const batch = new Map<string, QueuedNotificationEvent>()
@@ -924,7 +941,7 @@ async function flushEventQueue(target: NotificationTarget, options: ReplayOption
     try {
       const { results, interruptedId } = await deliverBatch(batch, target, fallback, options)
       // queueEvent replaces flush.events on each enqueue, including same-ID updates.
-      writeQueuedEvents(storageId, remainingEvents(flush.events, results, interruptedId))
+      saveReplayQueue(target, remainingEvents(flush.events, results, interruptedId), bound)
       return interruptedId
     }
     finally {
