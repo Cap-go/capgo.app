@@ -57,7 +57,7 @@ async function sessionToken() {
   return token
 }
 
-function createRead() {
+function createRead(listOnly: boolean) {
   const appId = props.appId
   const epoch = simulatorEpoch()
   const controller = new AbortController()
@@ -71,19 +71,28 @@ function createRead() {
       headers: { authorization: `Bearer ${token}` },
     })
   }
-  return { appId, epoch, controller, current, get, hadSessions: sessions.value.length > 0 }
+  return {
+    appId, epoch, controller, current, get, listOnly,
+    hadSessions: sessions.value.length > 0,
+    started: Date.now(),
+    pending: 0,
+    accepted: false,
+    retried: false,
+  }
 }
 
 type SessionRead = ReturnType<typeof createRead>
 
-async function loadSessions({ appId, epoch, current, get }: SessionRead) {
+async function loadSessions(read: SessionRead) {
+  const { appId, epoch, current, get } = read
   try {
     const response = await get()
     if (!response.ok)
       return false
     const payload = await response.json() as { data?: SimulatorSummary[], idle_minutes?: number, max_minutes?: number, configured?: boolean }
-    if (!current() || !Array.isArray(payload.data))
+    if (!current() || read.accepted || !Array.isArray(payload.data))
       return false
+    read.accepted = true
     recent.value = payload.data
     if (typeof payload.configured === 'boolean')
       simulatorConfigured.value = payload.configured
@@ -112,13 +121,16 @@ async function refreshSessions({ appId, current, get }: SessionRead, listed: boo
   }))
 }
 
-async function refresh(listOnly = false) {
-  cancelRead()
-  const read = createRead()
-  activeRead = read
+async function runRead(read: SessionRead) {
+  read.pending++
+  const listed = await loadSessions(read)
+  read.pending--
+  // Only the first valid list reconciles sessions. Fall back to detail lookups
+  // only when all attempts failed and this refresh still owns the card.
+  if (!read.current() || (!listed && (read.accepted || read.pending > 0)))
+    return
   try {
-    const listed = await loadSessions(read)
-    if (!listOnly && read.current())
+    if (!read.listOnly)
       await refreshSessions(read, listed)
   }
   finally {
@@ -127,6 +139,12 @@ async function refresh(listOnly = false) {
       listing.value = false
     }
   }
+}
+
+function refresh(listOnly = false) {
+  cancelRead()
+  activeRead = createRead(listOnly)
+  void runRead(activeRead)
 }
 
 // A session stopped here that the (cached) list still shows running: its build time is not listed yet.
@@ -141,21 +159,27 @@ function shouldRefresh() {
 function onVisible() {
   if (!shouldRefresh())
     return
-  // A session remembered since an empty initial load needs a fresh list.
-  if (!activeRead?.current() || (!activeRead.hadSessions && sessions.value.length)) {
-    void refresh()
+  const read = activeRead
+  // A new session needs a fresh list. Give a stalled pair or stalled detail
+  // lookup a new chance after a full poll period, even if neither settles.
+  if (!read?.current() || (!read.hadSessions && sessions.value.length) || Date.now() - read.started >= REFRESH_MS) {
+    refresh()
     return
   }
-  // Coalesce foreground and poll events, but replay one if the read stalls.
+  if (read.retried || !read.pending)
+    return
+  // Keep the original request eligible if the backup stalls or fails.
   retry ??= setTimeout(() => {
     retry = undefined
-    if (activeRead?.current() && shouldRefresh())
-      void refresh()
+    if (read.current() && read.pending && shouldRefresh()) {
+      read.retried = true
+      void runRead(read)
+    }
   }, 4_000)
 }
 
 onMounted(() => {
-  void refresh()
+  refresh()
   timer = setInterval(onVisible, REFRESH_MS)
   document.addEventListener('visibilitychange', onVisible)
 })
@@ -198,7 +222,7 @@ async function start(platform: 'ios' | 'android') {
     if (id)
       rememberSimulator(appId, { id, url: payload.data?.url || '' }, epoch)
     if (!unmounted && appId === props.appId)
-      void refresh(true)
+      refresh(true)
   }
   catch (cause) {
     if (!unmounted && appId === props.appId && epoch === simulatorEpoch())
@@ -232,7 +256,7 @@ async function stop(id: string) {
     stoppedHere.add(id)
     forgetSimulator(appId, id)
     if (!unmounted && appId === props.appId)
-      void refresh(true)
+      refresh(true)
   }
   catch (cause) {
     if (!unmounted && appId === props.appId && epoch === simulatorEpoch())
