@@ -1,3 +1,4 @@
+import { spyOn } from 'bun:test'
 import assert from 'node:assert/strict'
 import { constants, publicDecrypt } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -5,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import AdmZip from 'adm-zip'
+import * as registry from '../src/utils/latest-version.ts'
 import cliPackage from '../package.json'
 import { CapgoSDK } from '../src/sdk.ts'
 import { resolveDoctorProjectRoot } from '../src/app/info.ts'
@@ -14,7 +16,7 @@ import { createProjectDirQueue } from '../src/mcp/project-dir.ts'
 import { findProjectRoot, findRoot, getAllPackagesDependencies, getBundleVersion, getDeclaredPackageVersionMap, getLocalDependencies, getPackageScripts, getPMAndCommand } from '../src/utils.ts'
 
 const previousCwd = process.cwd()
-const previousFetch = globalThis.fetch
+const latest = spyOn(registry, 'getLatestVersion')
 const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'capgo-project-context-')))
 const app = join(workspace, 'apps', 'mobile')
 const other = join(workspace, 'apps', 'other')
@@ -85,21 +87,23 @@ try {
   process.chdir(app)
   assert.equal(getPMAndCommand().pm, 'npm')
 
-  globalThis.fetch = async input => Response.json({ 'dist-tags': { latest: decodeURIComponent(String(input)).endsWith('/@capgo/cli') ? cliPackage.version : '8.4.0' } })
+  // Stub the registry boundary so the test works with both fetch and node:https.
+  latest.mockImplementation(async name => name === '@capgo/cli' ? cliPackage.version : '8.4.0')
   const sdk = new CapgoSDK({ apikey: 'example-test-key' })
   const doctor = await sdk.doctor()
   assert.equal(doctor.success, true, doctor.error)
   assert.equal(doctor.data.appId, 'com.example.mobile')
   assert.equal(doctor.data.appVersion, '1.2.3')
   assert.equal(doctor.data.installedDependencies['@capgo/capacitor-updater'], '8.4.0')
+  assert.deepEqual(doctor.data.latestDependencies, { '@capgo/cli': cliPackage.version, '@capgo/capacitor-updater': '8.4.0' })
   assert.deepEqual(doctor.data.installCommands, [])
   assert.equal(doctor.data.installedDependencies['@capacitor/core'], undefined)
 
-  const registry = globalThis.fetch
-  globalThis.fetch = async () => Response.json({ 'dist-tags': { latest: '999.0.0' } })
+  latest.mockResolvedValue('999.0.0')
   const launcherOnly = await sdk.doctor({ packageJson: join(other, 'package.json') })
   assert.equal(launcherOnly.success, true, launcherOnly.error)
   assert.deepEqual(launcherOnly.data.installedDependencies, { '@capgo/cli': cliPackage.version })
+  assert.deepEqual(launcherOnly.data.outdatedDependencies.map(dep => dep.name), ['@capgo/cli'])
   assert.deepEqual(launcherOnly.data.installCommands, [])
 
   const extra = join(workspace, 'extra', 'package.json')
@@ -114,10 +118,11 @@ try {
     '@capgo/cli': '2.0.0', '@capgo/capacitor-updater': '7.0.0', '@capawesome/example': '3.0.0', 'capacitor-example': '4.0.0',
   })
   assert.deepEqual(multi.data.installCommands.filter(step => step.command.includes('@capgo/cli')).map(step => step.cwd), [dirname(extra)])
-  globalThis.fetch = async () => { throw new Error('registry offline') }
+  latest.mockResolvedValue(null)
   const offline = await sdk.doctor({ packageJson })
   assert.equal(offline.success, true, offline.error)
   assert.deepEqual(offline.data.installedDependencies, multi.data.installedDependencies)
+  assert.deepEqual(offline.data.latestDependencies, {})
   assert.deepEqual(offline.data.installCommands, [])
   writeJson(extra, { dependencies: { unrelated: null } })
   assert.equal((await sdk.doctor({ packageJson })).success, false)
@@ -125,7 +130,6 @@ try {
   assert.equal((await sdk.doctor({ packageJson })).success, false)
   rmSync(extra)
   assert.equal((await sdk.doctor({ packageJson })).success, false)
-  globalThis.fetch = registry
 
   const zipped = await sdk.zipBundle({ appId: 'com.example.mobile', path: 'dist', name: 'mobile.zip', forUpload: true, codeCheck: false, key: false })
   assert.equal(zipped.success, true, zipped.error)
@@ -180,7 +184,7 @@ try {
   console.log('✅ Project context: metadata, hoisting, SDK doctor/bundle zip/encrypt/decrypt/native zip, source repair, package managers, and concurrent switches')
 }
 finally {
-  globalThis.fetch = previousFetch
+  latest.mockRestore()
   process.chdir(previousCwd)
   rmSync(workspace, { recursive: true, force: true })
 }
