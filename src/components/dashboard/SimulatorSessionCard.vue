@@ -72,7 +72,12 @@ function createRead(listOnly: boolean) {
     })
   }
   return {
-    appId, epoch, controller, current, get, listOnly,
+    appId,
+    epoch,
+    controller,
+    current,
+    get,
+    listOnly,
     hadSessions: sessions.value.length > 0,
     started: Date.now(),
     pending: 0,
