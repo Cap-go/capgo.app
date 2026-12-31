@@ -223,8 +223,9 @@ export async function aiAnalyzeStreamBuild(
     // Keep only the last bytes of successful writes, even on malformed streams.
     const tail = new Uint8Array(512)
     let sentBytes = 0
-    // A disconnected client rejects writer.closed even while we're waiting
-    // for the next builder byte. Normal completion resolves it instead.
+    // Once the runtime reports cancellation, writer.closed rejects even during
+    // a pending builder read. A quiet FIN may go unnoticed until the next
+    // write or the idle watchdog fires.
     let disconnected = false
     const disconnect = () => {
       if (disconnected)
