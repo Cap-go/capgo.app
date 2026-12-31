@@ -549,6 +549,52 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('skips owner and usage tables when retries cover every hourly day', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      await client.query(`
+        INSERT INTO pgmq.q_cron_bandwidth_zone (vt, read_ct, message)
+        SELECT now() + interval '5 minutes', 2,
+          jsonb_build_object('payload', jsonb_build_object('date', day))
+        FROM unnest($1::text[]) AS dates(day)
+      `, [[today, addDays(today, -1)]])
+
+      const { rows } = await client.query('SELECT public.enqueue_zone_bandwidth_jobs() AS sent')
+      expect(rows[0]!.sent).toBe(0)
+      // Even a read takes a relation lock until this transaction ends.
+      const locks = await client.query(`
+        SELECT relation::regclass FROM pg_catalog.pg_locks
+        WHERE pid = pg_backend_pid() AND relation IN (
+          'public.apps'::regclass, 'public.deleted_apps'::regclass,
+          'public.daily_mau'::regclass, 'public.daily_bandwidth'::regclass
+        )
+      `)
+      expect(locks.rows).toEqual([])
+    })
+  })
+
+  it('still queues today alongside duplicate yesterday jobs and a same-day backfill', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const yesterday = addDays(today, -1)
+      const appId = `com.test.zonebw.${randomUUID().slice(0, 8)}`
+      await createApp(client, await createOrg(client), appId)
+      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2, 1)', [appId, today])
+      await client.query(`
+        INSERT INTO pgmq.q_cron_bandwidth_zone (vt, message)
+        SELECT now(), jsonb_build_object('payload', jsonb_build_object('date', day, 'backfill', day = $1))
+        FROM unnest($2::text[]) AS dates(day)
+      `, [today, [yesterday, yesterday, today]])
+
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
+      const { rows } = await client.query(`
+        SELECT message->'payload'->>'date' AS day FROM pgmq.q_cron_bandwidth_zone
+        WHERE message->'payload'->'apps' @> jsonb_build_array(jsonb_build_object('app_id', $1::text))
+      `, [appId])
+      expect(rows).toEqual([{ day: today }])
+    })
+  })
+
   it('is callable by service_role only', async () => {
     const client = await (await getPostgresClient()).connect()
     try {
