@@ -20,6 +20,7 @@ const REPRESENTATIVE_FILES = [
   'scripts/cloudflare.ts',
   'scripts/lib/cloudflare-config.ts',
   'cloudflare_workers/api/index.ts',
+  'cloudflare_workers/api/assets/invoice/NotoSansCJKsc-Regular-subset.otf',
   'cloudflare_workers/files/index.ts',
   'cloudflare_workers/plugin/selfhost.ts',
   'backend/functions/_backend/public/app/get.ts',
@@ -66,6 +67,9 @@ describe('self-host images scope', () => {
     expect(keys(['src/pages/index.vue'])).toEqual(['proxy'])
     expect(keys(['messages/en.json', 'messages/en.context.json'])).toEqual(['proxy'])
     expect(keys(['backend/functions/_backend/utils/appOnboarding.ts'])).toEqual(['proxy', 'workers'])
+    // The proxy image serves the invoice font itself; the api Worker serves it on Cloud.
+    expect(keys(['cloudflare_workers/api/assets/invoice/NotoSansCJKsc-Regular-subset.otf'])).toEqual(['proxy', 'workers'])
+    expect(keys(['cloudflare_workers/api/index.ts'])).toEqual(['workers'])
     expect(keys(['README.md', 'docs/selfhost-workers.md'])).toEqual([])
     expect(keys([])).toEqual([])
   })
