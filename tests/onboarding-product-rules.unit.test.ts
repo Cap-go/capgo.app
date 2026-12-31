@@ -109,6 +109,7 @@ vi.mock('../src/services/console', () => ({
     }),
     from: (table: string) => {
       const chain: any = {
+        abortSignal: () => chain,
         select: () => chain,
         eq: () => chain,
         order: () => chain,
