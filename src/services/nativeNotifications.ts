@@ -127,9 +127,13 @@ export function setupNativeNotifications(): Promise<string | null> {
   return setupPromise
 }
 
+export function hasNativeNotificationRegistration(userId: string) {
+  return registeredUserId === userId
+}
+
 /** Register this device with Capgo native notifications for the signed-in user. */
 export async function registerNativeNotifications(userId: string) {
-  if (!Capacitor.isNativePlatform() || registeredUserId === userId || registeringUserId === userId)
+  if (!Capacitor.isNativePlatform() || hasNativeNotificationRegistration(userId) || registeringUserId === userId)
     return
   registeringUserId = userId
   const generation = registrationGeneration
