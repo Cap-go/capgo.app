@@ -630,7 +630,7 @@ jobs:
             run: bash scripts/check-supabase-migration-order.sh
           - name: Check for typos
             if: needs.changes.outputs.run_capgo == 'true'
-            uses: crate-ci/typos@v1 # v1.45.1
+            uses: crate-ci/typos@v1.53.0
           - name: Check for console statements
             if: needs.changes.outputs.run_capgo == 'true'
             run: |
@@ -1211,7 +1211,7 @@ jobs:
         uses: actions/checkout@v6 # v6
       - name: Check spelling with typos (CLI-only PRs)
         if: needs.changes.outputs.run_capgo != 'true'
-        uses: crate-ci/typos@v1 # v1.45.1
+        uses: crate-ci/typos@v1.53.0
         with:
           files: ./cli
           config: ./.typos.toml
@@ -1269,7 +1269,7 @@ jobs:
           node ./cli/dist/index.js bundle zip --path cli/test/test_upload -n build-linux.zip --package-json cli/test/test_upload/package.json
           unzip -l build-linux.zip
       - name: Upload build-linux.zip artifact
-        uses: actions/upload-artifact@v4 # v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-zip-linux
           path: build-linux.zip
@@ -1311,7 +1311,7 @@ jobs:
       - name: Create a zip test
         run: node ./cli/dist/index.js bundle zip --path cli/test/test_upload -n build-windows-2025.zip --package-json cli/test/test_upload/package.json
       - name: Upload build.zip artifact
-        uses: actions/upload-artifact@v4 # v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-zip-windows-2025
           path: build-windows-2025.zip
@@ -1328,11 +1328,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6 # v6
       - name: Download build-linux.zip artifact
-        uses: actions/download-artifact@v4 # v4
+        uses: actions/download-artifact@v8
         with:
           name: build-zip-linux
       - name: Download build-windows-2025.zip artifact
-        uses: actions/download-artifact@v4 # v4
+        uses: actions/download-artifact@v8
         with:
           name: build-zip-windows-2025
       - name: Verify ZIP integrity and POSIX paths
@@ -1374,11 +1374,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6 # v6
       - name: Download build-linux.zip artifact
-        uses: actions/download-artifact@v4 # v4
+        uses: actions/download-artifact@v8
         with:
           name: build-zip-linux
       - name: Download build-windows-2025.zip artifact
-        uses: actions/download-artifact@v4 # v4
+        uses: actions/download-artifact@v8
         with:
           name: build-zip-windows-2025
       - id: swift_version
