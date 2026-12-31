@@ -380,6 +380,36 @@ describe('delta storage GC worker', () => {
     expect(finish?.params).toEqual(['com.example.gc', partialPageCursor(`${prefix}a.js`, 'token'), null, false])
   })
 
+  it('resumes promptly when retained orphan keys consume the remaining budget', async () => {
+    const prefix = 'orgs/former-org/apps/com.example.gone/'
+    const objects = Array.from({ length: DELTA_GC_DELETE_BATCH + 1 }, (_, i) => ({
+      key: `${prefix}delta/${i}.js`, lastModified: new Date(),
+    }))
+    mocks.listObjectPage.mockResolvedValue({ objects, nextToken: null })
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+    try {
+      mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
+        if (query.sql.includes('delta_gc_claim_orphan_prefixes'))
+          return { rows: [{ prefix, list_cursor: 'same-page' }] }
+        if (query.sql.includes('delta_gc_begin_orphan_delete')) {
+          now.mockReturnValue(start + DELTA_GC_BUDGET_MS)
+          return { rows: [{ paths: [] }] }
+        }
+        return { rows: [] }
+      })
+      await app.request('/', { method: 'POST' })
+      expect(mocks.copyObjectToTrash).toHaveBeenCalledTimes(DELTA_GC_DELETE_BATCH)
+      expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
+      const queries = mocks.execute.mock.calls.map(([query]) => query)
+      expect(queries.find(query => query.sql.includes('delta_gc_finish_orphan_prefix'))?.params).toEqual([prefix, 'same-page', false])
+      expect(queries.some(query => query.sql.includes('SET claimed_until'))).toBe(false)
+    }
+    finally {
+      now.mockRestore()
+    }
+  })
+
   it('defers a blocked orphan even when another delete succeeds', async () => {
     const prefix = 'orgs/former-org/apps/com.example.gone/'
     const paths = ['a', 'b'].map(name => `${prefix}delta/${name}.js`)

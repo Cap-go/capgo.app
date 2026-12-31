@@ -430,7 +430,7 @@ async function drainOrphanPrefix(c: Context, db: GcDb, orphan: OrphanPrefix, run
     await deltaGcFinishOrphanPrefix.run(tx, { prefix: orphan.prefix, nextCursor: nextCursor ?? null, pageDone })
     // An orphan has no resume key. A blocked page would otherwise produce a
     // new set of abandoned backups every minute for the full lifecycle.
-    if (blocked || (!pageDone && processed > 0 && deleted === 0))
+    if (blocked)
       await deltaGcDeferOrphan.run(tx, { prefix: orphan.prefix })
   })
   return { listed: objects.length, deleted, pageDone }
