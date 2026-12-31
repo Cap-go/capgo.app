@@ -208,6 +208,7 @@ vi.mock('~/components/dashboard/ChartCard.vue', () => ({
 
 const { default: DeviceDeploymentsPage } = await import('../src/pages/app/[app].device.[device].deployments.vue')
 const { default: DeviceLogsPage } = await import('../src/pages/app/[app].device.[device].logs.vue')
+const { provideBuildChartRequests } = await import('../src/services/buildChartRequests')
 const { useBuildCardStats } = await import('../src/composables/useBuildCardStats')
 const { default: BuildStatsCard } = await import('../src/components/dashboard/BuildStatsCard.vue')
 const { default: BuildTimeCard } = await import('../src/components/dashboard/BuildTimeCard.vue')
@@ -359,7 +360,7 @@ describe('product rules round 7 frontend guards', () => {
   })
 
   describe('build chart stats composable and cards', () => {
-    it('skips querying when orgId and appId are empty and keeps loading true if superseded during the 300ms delay', async () => {
+    it('skips empty targets, ignores stale loads and shows the latest result without a timer', async () => {
       vi.useFakeTimers()
 
       const props = reactive({
@@ -391,32 +392,80 @@ describe('product rules round 7 frontend guards', () => {
       expect(loadSpy).not.toHaveBeenCalled()
       expect(state.isLoading.value).toBe(false)
 
-      // Start first request and resolve immediately so it enters the 300ms minimum-spinner delay.
       props.appId = 'com.example.one'
       await nextTick()
-      firstLoad.resolve(5)
-      await Promise.resolve()
-      await Promise.resolve()
-
-      // Before 300ms elapses, supersede with a second request.
-      vi.advanceTimersByTime(100)
       props.appId = 'com.example.two'
       await nextTick()
-      expect(state.isLoading.value).toBe(true)
-
-      // First request's 300ms timeout finishes while second request is still pending:
-      // isLoading MUST stay true.
-      vi.advanceTimersByTime(250)
-      await Promise.resolve()
+      expect(loadSpy).toHaveBeenCalledTimes(2)
+      firstLoad.resolve(5)
+      await nextTick()
+      expect(state.result.value).toBe(0)
       expect(state.isLoading.value).toBe(true)
 
       secondLoad.resolve(9)
-      await Promise.resolve()
-      await Promise.resolve()
-      vi.advanceTimersByTime(300)
-      await Promise.resolve()
+      await nextTick()
       expect(state.isLoading.value).toBe(false)
       expect(state.result.value).toBe(9)
+    })
+
+    it('shares all pages across sibling cards but reads again on refresh and org changes', async () => {
+      let denied = false
+      const range = vi.fn(async (from: number, _to: number) => denied ? { data: null, error: { code: '42501' } } : ({
+        data: from === 0 ? Array.from({ length: 1000 }, () => ({ status: 'pending' })) : [
+          { created_at: new Date().toISOString(), status: 'succeeded', platform: 'ios' },
+        ],
+        error: null,
+      }))
+      const eq = vi.fn().mockReturnThis()
+      mocks.from.mockImplementation(() => ({
+        select: vi.fn().mockReturnThis(),
+        eq,
+        gte: vi.fn().mockReturnThis(),
+        lte: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        range,
+      }))
+      const reload = ref(0)
+      const Harness = defineComponent({
+        setup() {
+          provideBuildChartRequests()
+          return () => [
+            h(BuildStatsCard, { appId: 'com.example.demo', reloadTrigger: reload.value }),
+            h(BuildSuccessRateCard, { appId: 'com.example.demo', reloadTrigger: reload.value }),
+          ]
+        },
+      })
+      const { container } = mountComponent(Harness)
+      await flushAsync()
+      expect(range.mock.calls).toEqual([[0, 999], [1000, 1999]])
+      expect(eq).toHaveBeenCalledWith('app_id', 'com.example.demo')
+      expect(container.querySelectorAll('[data-has-data="true"]')).toHaveLength(2)
+
+      reload.value++
+      await flushAsync()
+      expect(range).toHaveBeenCalledTimes(4)
+      orgState.currentOrganization = { gid: 'org-2' }
+      await flushAsync()
+      expect(range).toHaveBeenCalledTimes(6)
+
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        denied = true
+        reload.value++
+        await flushAsync()
+        expect(range).toHaveBeenCalledTimes(7)
+        expect(container.querySelectorAll('[data-has-data="false"]')).toHaveLength(2)
+        expect(container.querySelectorAll('[data-error]:not([data-error=""])')).toHaveLength(2)
+
+        denied = false
+        reload.value++
+        await flushAsync()
+        expect(range).toHaveBeenCalledTimes(9)
+        expect(container.querySelectorAll('[data-has-data="true"]')).toHaveLength(2)
+      }
+      finally {
+        errorSpy.mockRestore()
+      }
     })
 
     it.each([

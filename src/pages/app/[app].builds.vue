@@ -7,8 +7,11 @@ import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
 import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
 import BuildSuccessRateCard from '~/components/dashboard/BuildSuccessRateCard.vue'
 import BuildTimeCard from '~/components/dashboard/BuildTimeCard.vue'
+import { provideBuildChartRequests } from '~/services/buildChartRequests'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
+
+provideBuildChartRequests()
 
 const id = ref('')
 const route = useRoute('/app/[app].builds')
