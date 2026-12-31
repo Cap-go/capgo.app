@@ -35,6 +35,16 @@ describe('update read cache', () => {
     expect(canServeUpToDateFromCache({ ...body, version_build: 'unknown' }, payload, false)).toBe(false)
   })
 
+  it('rechecks each app, plugin and key after another app warms the same build', () => {
+    expect(canServeUpToDateFromCache(body, payload, false)).toBe(true)
+    const other = { ...body, app_id: 'com.example.other', plugin_version: '8.41.0', key_id: 'new' }
+    expect(canServeUpToDateFromCache(other, { ...payload, versionName: '2.0.0' }, false)).toBe(false)
+    expect(canServeUpToDateFromCache(other, { ...payload, keyId: 'old' }, false)).toBe(false)
+    expect(canServeUpToDateFromCache({ ...other, plugin_version: '4.0.1' }, payload, false)).toBe(false)
+    expect(canServeUpToDateFromCache({ ...other, version_build: '1.2.03' }, payload, false)).toBe(false)
+    expect(canServeUpToDateFromCache(other, payload, false)).toBe(true)
+  })
+
   it.concurrent('opens Postgres when the device encryption key does not match the bundle', () => {
     expect(canServeUpToDateFromCache(
       { ...body, plugin_version: '8.41.0', key_id: 'device-key' },

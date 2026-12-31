@@ -12,7 +12,6 @@ import {
   greaterThan,
   lessThan,
   parse,
-  tryParse,
 } from '@std/semver'
 import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
@@ -20,6 +19,7 @@ import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUr
 import { BRES, simpleError200 } from './hono.ts'
 import { notifyLegacyChannelShutdownForPassiveOverride } from './legacy_channel_shutdown.ts'
 import { cloudlog } from './logging.ts'
+import { isValidNativeBuild } from './nativeBuild.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
 import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getChannelDeviceOverridePg, getDatabaseURL, getPgExecutor, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
@@ -40,7 +40,7 @@ import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } f
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
 import { canServeUpToDateFromCache, getUpdateReadCache, setUpdateReadCache } from './updateReadCache.ts'
 import { getCachedDefaultChannel, planValidUntilMs, shouldUseUpdatesEdgeCache } from './updatesEdgeCache.ts'
-import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, fixSemver, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
+import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
 
 export { getUpdateResponseKind, resToVersion, type UpdateResponseKind } from './update_response.ts'
 
@@ -398,7 +398,7 @@ export async function updateWithPG(
   if (!app_id || !device_id || !version_build || !version_name || !platform) {
     return updateError200(c, 'missing_info', 'Cannot find device_id or app_id')
   }
-  const coerce = tryParse(fixSemver(body.version_build))
+  const validNativeBuild = isValidNativeBuild(body.version_build)
 
   // Overlap owner lookup with default-channel prefetch on a second Hyperdrive
   // client when app-status cache already says cloud. Cuts Request Duration by
@@ -413,7 +413,7 @@ export async function updateWithPG(
     : getAppOwnerPostgres(c, app_id, pgDb, PLAN_LIMIT, { ...UPDATES_OWNER_PG_OPTIONS, includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 })
   // Answered by the KV plugin state: the same client, no second connection.
   const servedFromState = pluginStateQueriesFor(pgDb, app_id) !== null
-  const channelPrefetchPromise = cachedStatus === 'cloud' && coerce
+  const channelPrefetchPromise = cachedStatus === 'cloud' && validNativeBuild
     ? (async () => {
         try {
           if (servedFromState)
@@ -512,7 +512,7 @@ export async function updateWithPG(
   const isDeprecated = isDeprecatedPluginVersion(pluginVersion)
   // Ensure there is manifest and the plugin version support manifest fetching (v5.10.0+, v6.25.0+, v7.0.35+)
   const fetchManifestEntries = manifestBundleCount > 0 && !isDeprecatedPluginVersion(pluginVersion, undefined, undefined, BROTLI_MIN_UPDATER_VERSION_V7)
-  if (!coerce) {
+  if (!validNativeBuild) {
     // get app owner with app_id
     await backgroundTask(c, sendNotifOrgCached(c, 'user:semver_issue', {
       app_id,
