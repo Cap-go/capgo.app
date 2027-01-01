@@ -2,6 +2,7 @@
 import type { Finding, PrescanCheck, ScanContext } from '../types'
 import { createHash } from 'node:crypto'
 import forge from 'node-forge'
+import { withNativeForgePbkdf2 } from '../../forge-pbkdf2'
 import { assertCredentialBlobSize } from './blob-limit'
 
 const JKS_MAGIC = 0xFEEDFEED
@@ -117,7 +118,7 @@ function openKeystoreUncached(base64: string, storePassword: string): OpenedKeys
     return { kind, aliases: jks.aliases, notAfter }
   }
   if (kind === 'pkcs12') {
-    const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(buf.toString('binary')), storePassword) // throws on wrong password
+    const p12 = withNativeForgePbkdf2(() => forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(buf.toString('binary')), storePassword)) // throws on wrong password
     const bags = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []
     const aliases = bags.map(b => (b.attributes?.friendlyName?.[0] as string | undefined) ?? '').filter(Boolean)
     let notAfter: Date | null = null
