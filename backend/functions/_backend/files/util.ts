@@ -58,6 +58,11 @@ export const ALERT_UPLOAD_SIZE_BYTES = 1024 * 1024 * 20 // 20MB
 
 export const X_CHECKSUM_SHA256 = 'X-Checksum-Sha256'
 export const X_UPLOAD_HANDLER_RETRYABLE = 'X-Capgo-DO-Retryable'
+// Set by an upload Durable Object that must be reset once its answer is read. Never sent to clients.
+export const X_UPLOAD_HANDLER_RESET = 'X-Capgo-DO-Reset'
+export const UPLOAD_HANDLER_RESET_URL = 'https://upload-handler.capgo.internal/reset'
+/** What callers of the object get while it resets; isRetryableDurableObjectResetError() accepts it. */
+export const UPLOAD_HANDLER_RESET_REASON = 'upload_handler_reset: a pending R2 call caused object to be reset'
 export const NO_TRANSFORM_CACHE_CONTROL = 'no-transform'
 
 // how long an unfinished upload lives in ms

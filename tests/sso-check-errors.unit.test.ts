@@ -265,4 +265,15 @@ describe('SSO check endpoints error handling and transient pg retries', () => {
     })
     expect(sendDiscordAlert500Mock).toHaveBeenCalledOnce()
   })
+
+  it('enforces a 60/min fixed window in /private/sso/check-domain without rewriting cache once limited', async () => {
+    const now = Date.now()
+    cacheMatchJsonMock.mockResolvedValue({ count: 60, resetAt: now + 30_000 })
+
+    const response = await postCheckDomain()
+
+    expect(response.status).toBe(429)
+    expect(await response.json()).toMatchObject({ error: 'rate_limited' })
+    expect(cachePutJsonMock).not.toHaveBeenCalled()
+  })
 })

@@ -56,6 +56,21 @@ export function closeEntry(id: number | undefined): void {
     live.delete(id)
 }
 
+/** A new instance of `owner` starts: a reset or an eviction ended everything the last one held. */
+export function forget(owner: string): void {
+  for (const [id, entry] of live) {
+    if (entry.owner === owner)
+      live.delete(id)
+  }
+}
+
+const timerSpeed = new Map<string, number>()
+
+/** Timers `owner` starts fire `factor` times sooner, for code that waits a minute. */
+export function speedUpTimers(owner: string, factor: number): void {
+  timerSpeed.set(owner, factor)
+}
+
 /** What `owner` still holds right now. */
 export function leaksOf(owner: string): LeakEntry[] {
   return [...live.values()]
@@ -130,7 +145,7 @@ function installTimers() {
       timeouts.delete(key(handle))
       if (typeof handler === 'function')
         handler(...callArgs)
-    }, ms, ...args)
+    }, (ms ?? 0) / (timerSpeed.get(owners.getStore() ?? '') ?? 1), ...args)
     timeouts.set(key(handle), id)
     return handle
   }) as typeof setTimeout

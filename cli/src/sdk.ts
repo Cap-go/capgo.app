@@ -58,6 +58,7 @@ import type { CapgoHostOptions, Organization } from './utils'
 import { buildCliRequestHeaders } from './analytics/cli-headers'
 import { checkAppExistsAndHasPermissionOrgErr } from './api/app'
 import { getActiveAppVersions } from './api/versions'
+import { probeInternal } from './probe'
 import { addAppInternal } from './app/add'
 import { deleteAppInternal } from './app/delete'
 import { getInfoInternal } from './app/info'
@@ -1582,7 +1583,6 @@ export class CapgoSDK {
 
   async probe(options: ProbeOptions): Promise<SDKResult<ProbeInternalResult>> {
     try {
-      const { probeInternal } = await import('./probe')
       const result = await probeInternal({ platform: options.platform })
       if (result.error) {
         return { success: false, error: result.error }

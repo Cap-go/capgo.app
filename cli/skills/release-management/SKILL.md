@@ -96,6 +96,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
   - S3 options: `--s3-region`, `--s3-apikey`, `--s3-apisecret`, `--s3-endpoint`, `--s3-bucket-name`, `--s3-port`, `--no-s3-ssl` (ZIP only: cannot be combined with `--delta`, `--delta-only`, `--partial` or `--partial-only`)
   - Signing options: `--key-v2`, `--key-data-v2`, `--bundle-url`, `--no-key`, `--display-iv-session`
   - Deprecated options still supported: `--multipart`, `--partial`, `--partial-only`, `--encrypt-partial`
+  - Zip and delta files upload at the same time over TUS/multipart. The plain HTTP PUT upload (`--zip` without `--tus`) still sends the zip alone first, because of its total timeout. Set `CAPGO_SEQUENTIAL_UPLOAD=1` (also `true` or `yes`, case-insensitive) to send the delta files only after the zip, as older CLIs did, for example on a very slow or unstable network. If delta files stall the uplink for over 2 minutes while the zip is recorded, the CLI stops them and uploads the bundle without delta (or fails, when `--delta` was requested).
 
 ### `bundle compatibility [appId]`
 

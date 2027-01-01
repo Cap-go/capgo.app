@@ -155,6 +155,24 @@ export function getSetupNotice(appId: string, progress: AppTodoProgress, webHost
   }
 }
 
+/**
+ * True when a snapshot read before an upload proves that a read after it could
+ * neither show a notice nor record a step: the org pays or has credits, and no
+ * live-update step is open. Anything unknown (failed checks, hidden billing) or
+ * unfinished, untouched checklists included, is not settled.
+ */
+export function isSetupSettled(appId: string, progress: AppTodoProgress, webHost = defaultHostWeb): boolean {
+  const billing = onboardingRecord(progress.billing)
+  if (billing.status !== 'available' || (billing.isPaying !== true && billing.hasCredits !== true) || progress.checkErrors?.length)
+    return false
+  if (getSetupNotice(appId, progress, webHost) || getTrialNotice(appId, progress, webHost))
+    return false
+  const raw = onboardingRecord(progress.onboarding)
+  const setup = Object.hasOwn(raw, 'setup') ? onboardingRecord(raw.setup) : raw
+  const observable = setup.todo_list_version === 3 || (setup.todo_list_version === 4 && setup.ota_todo_list_version === '1')
+  return !observable || setup.outcome === 'skipped' || getAppTodoSteps(progress).steps.every(step => step.status === 'done')
+}
+
 function remainingTrial(trialEndsAt: string, now: number): string {
   const minutes = Math.floor((Date.parse(trialEndsAt) - now) / 60_000)
   if (Date.parse(trialEndsAt) <= now)

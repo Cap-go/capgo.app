@@ -208,6 +208,7 @@ export const checkIsPlatformAdmin = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.is_platform_admin() AS is_admin\n",
   params: [],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.is_platform_admin() AS is_admin",
   order: [],
   marks: [],
@@ -989,17 +990,18 @@ export declare namespace getAppOrgBillingGate {
 }
 
 export const getAppOwner = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > CURRENT_DATE)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT :checkMau::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT :checkStorage::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = :appId\nLIMIT 1\n",
-  params: ["checkMau","checkStorage","appId"],
+  sql: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > :todayDate::date)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT :checkMau::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT :checkStorage::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = :appId\nLIMIT 1\n",
+  params: ["todayDate","checkMau","checkStorage","appId"],
   cardinality: "maybeOne",
-  text: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > CURRENT_DATE)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT $1::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT $2::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = $3\nLIMIT 1",
-  order: ["checkMau","checkStorage","appId"],
-  marks: [[1008,1010],[1072,1074],[1335,1337]],
-  inputs: {"checkMau":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"checkStorage":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  text: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > $1::date)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT $2::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT $3::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = $4\nLIMIT 1",
+  order: ["todayDate","checkMau","checkStorage","appId"],
+  marks: [[927,929],[1004,1006],[1068,1070],[1331,1333]],
+  inputs: {"todayDate":{"type":{"kind":"date","min":"-4713-11-24","max":"+5874897-12-31","infinity":true,"label":"date"},"kind":"date","nullable":false},"checkMau":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"checkStorage":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["owner_org","text"],["channel_device_count","float"],["manifest_bundle_count","float"],["rollout_channel_count","float"],["rollout_paused_version_names","text[]"],["expose_metadata","bool"],["allow_device_custom_id","bool"],["block_provider_infra_requests","bool"],["device_data_collection","json"],["orgs","json"],["plan_valid","bool"]],
   readers: { bool: reylo.readBool, float: reylo.readNumber, json: reylo.readJson },
   row: (v) => ({ "owner_org": v[0], "channel_device_count": v[1], "manifest_bundle_count": v[2], "rollout_channel_count": v[3], "rollout_paused_version_names": v[4], "expose_metadata": v[5], "allow_device_custom_id": v[6], "block_provider_infra_requests": v[7], "device_data_collection": v[8], "orgs": v[9], "plan_valid": v[10] }),
   dimensions: reylo.arrayDimensions,
+  valueChecks: { time: reylo.timeCheck },
   outer: {"limit":true},
   source: "backend/functions/_backend/utils/queries/pg/get_app_owner.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -1008,7 +1010,7 @@ export const getAppOwner = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": getAppOwner.StandardQuery;
 };
 export declare namespace getAppOwner {
-  type Params = { checkMau: boolean; checkStorage: boolean; appId: string };
+  type Params = { todayDate: string; checkMau: boolean; checkStorage: boolean; appId: string };
   type Row = {
     owner_org: string;
     channel_device_count: number;
@@ -1034,6 +1036,7 @@ export const getAppVersionAppId = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT av.app_id\nFROM public.app_versions AS av\nWHERE av.id = :versionId::bigint\n",
   params: ["versionId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT av.app_id\nFROM public.app_versions AS av\nWHERE av.id = $1::bigint",
   order: ["versionId"],
   marks: [[62,64]],
@@ -1151,6 +1154,7 @@ export const getLegacyCliNoticeTarget = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT users.email,\n       org_users.org_id AS \"orgId\"\nFROM public.users\nINNER JOIN public.org_users ON org_users.user_id = users.id\nWHERE users.id = :userId AND org_users.is_invite = false\nORDER BY org_users.rbac_role_name IN ('org_super_admin', 'org_admin') DESC, org_users.id ASC\nLIMIT 1\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT users.email,\n       org_users.org_id AS \"orgId\"\nFROM public.users\nINNER JOIN public.org_users ON org_users.user_id = users.id\nWHERE users.id = $1 AND org_users.is_invite = false\nORDER BY org_users.rbac_role_name IN ('org_super_admin', 'org_admin') DESC, org_users.id ASC\nLIMIT 1",
   order: ["userId"],
   marks: [[150,152]],
@@ -1175,6 +1179,7 @@ export const getMonthlyReportBatchStats = /*#__PURE__*/ reylo.definePostgresQuer
   sql: "WITH input AS (\n  SELECT :appIds::text[] AS app_ids, :startAt::timestamptz AS start_at, :endAt::timestamptz AS end_at\n)\nSELECT\n  a.app_id,\n  a.owner_org,\n  (SELECT count(*)::int FROM public.app_versions av\n    WHERE av.app_id = a.app_id AND av.created_at >= input.start_at AND av.created_at < input.end_at) AS bundle_count,\n  (SELECT count(*)::int FROM public.deploy_history dh\n    WHERE dh.app_id = a.app_id AND dh.deployed_at >= input.start_at AND dh.deployed_at < input.end_at) AS publish_count\nFROM input\nJOIN public.apps a ON a.app_id = ANY(input.app_ids) AND a.owner_org IS NOT NULL\n",
   params: ["appIds","startAt","endAt"],
   cardinality: "many",
+  readOnly: true,
   text: "WITH input AS (\n  SELECT $1::text[] AS app_ids, $2::timestamptz AS start_at, $3::timestamptz AS end_at\n)\nSELECT\n  a.app_id,\n  a.owner_org,\n  (SELECT count(*)::int FROM public.app_versions av\n    WHERE av.app_id = a.app_id AND av.created_at >= input.start_at AND av.created_at < input.end_at) AS bundle_count,\n  (SELECT count(*)::int FROM public.deploy_history dh\n    WHERE dh.app_id = a.app_id AND dh.deployed_at >= input.start_at AND dh.deployed_at < input.end_at) AS publish_count\nFROM input\nJOIN public.apps a ON a.app_id = ANY(input.app_ids) AND a.owner_org IS NOT NULL",
   order: ["appIds","startAt","endAt"],
   marks: [[25,27],[48,50],[77,79]],
@@ -1371,6 +1376,7 @@ export const getSecurityUpdatesOptInSummary = /*#__PURE__*/ reylo.definePostgres
   sql: "WITH opted_users AS (\n  SELECT u.id\n  FROM public.users u\n  WHERE u.email_preferences @> '{\"security_updates\": true}'::jsonb\n),\nopted_orgs AS (\n  SELECT DISTINCT ou.org_id\n  FROM public.org_users ou\n  INNER JOIN opted_users oui ON oui.id = ou.user_id\n)\nSELECT\n  (SELECT COUNT(*)::int FROM opted_users) AS users_opted_in,\n  (SELECT COUNT(*)::int FROM opted_orgs) AS orgs_opted_in,\n  (\n    SELECT COUNT(*)::int\n    FROM public.apps a\n    WHERE a.owner_org IN (SELECT org_id FROM opted_orgs)\n  ) AS apps_in_opted_in_orgs\n",
   params: [],
   cardinality: "one",
+  readOnly: true,
   text: "WITH opted_users AS (\n  SELECT u.id\n  FROM public.users u\n  WHERE u.email_preferences @> '{\"security_updates\": true}'::jsonb\n),\nopted_orgs AS (\n  SELECT DISTINCT ou.org_id\n  FROM public.org_users ou\n  INNER JOIN opted_users oui ON oui.id = ou.user_id\n)\nSELECT\n  (SELECT COUNT(*)::int FROM opted_users) AS users_opted_in,\n  (SELECT COUNT(*)::int FROM opted_orgs) AS orgs_opted_in,\n  (\n    SELECT COUNT(*)::int\n    FROM public.apps a\n    WHERE a.owner_org IN (SELECT org_id FROM opted_orgs)\n  ) AS apps_in_opted_in_orgs",
   order: [],
   marks: [],
@@ -1421,6 +1427,7 @@ export const getUserIdFromApikey = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.get_user_id(:apikey) AS get_user_id\n",
   params: ["apikey"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.get_user_id($1) AS get_user_id",
   order: ["apikey"],
   marks: [[26,28]],
@@ -2251,6 +2258,7 @@ export const listDemoLogDevices = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT d.device_id,\n  CASE WHEN av.id IS NULL THEN NULL ELSE pg_catalog.json_build_object('name', av.name) END AS version\nFROM public.devices AS d\nLEFT JOIN public.app_versions AS av ON av.id = d.version\nWHERE d.app_id = :appId\nLIMIT 10\n",
   params: ["appId"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT d.device_id,\n  CASE WHEN av.id IS NULL THEN NULL ELSE pg_catalog.json_build_object('name', av.name) END AS version\nFROM public.devices AS d\nLEFT JOIN public.app_versions AS av ON av.id = d.version\nWHERE d.app_id = $1\nLIMIT 10",
   order: ["appId"],
   marks: [[221,223]],
@@ -3474,6 +3482,7 @@ export const shouldSkipVersionNotifications = /*#__PURE__*/ reylo.definePostgres
   sql: "WITH capgo_fresh_read AS (SELECT now()),\ninput AS (\n  SELECT :deploymentId::nullable(int8) AS deployment_id\n)\nSELECT (\n  COALESCE(v.deleted, false) OR v.deleted_at IS NOT NULL\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'app_versions'\n      AND demo.row_key = v.id::text\n  )\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'deploy_history'\n      AND demo.row_key = input.deployment_id::text\n  )\n  OR CASE\n    WHEN v.storage_provider = 'r2'\n      AND v.r2_path IS NULL AND v.external_url IS NULL\n      AND v.checksum IS NULL AND v.session_key IS NULL\n    THEN COALESCE((\n      SELECT bool_and(COALESCE(starts_with(paths.s3_path, 'demo/' || v.app_id || '/'), false))\n      FROM (\n        SELECT m.s3_path FROM public.manifest m WHERE m.app_version_id = v.id\n        UNION ALL\n        SELECT df.s3_path\n        FROM public.version_files vf\n        CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS entry(file_id)\n        INNER JOIN public.delta_files df ON df.id = entry.file_id\n        WHERE vf.app_version_id = v.id\n        UNION ALL\n        SELECT entry.s3_path FROM pg_catalog.unnest(v.manifest) entry\n      ) paths\n    ), false)\n    ELSE false\n  END\n) AS skip_notifications\nFROM public.app_versions v\nCROSS JOIN input\nWHERE v.id = :versionId AND v.app_id = :appId\n  AND (input.deployment_id IS NULL OR EXISTS (\n    SELECT 1 FROM public.deploy_history deployment\n    WHERE deployment.id = input.deployment_id AND deployment.app_id = v.app_id\n      AND deployment.version_id = v.id\n  ))\n",
   params: ["deploymentId","versionId","appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "WITH capgo_fresh_read AS (SELECT now()),\ninput AS (\n  SELECT $1::int8 AS deployment_id\n)\nSELECT (\n  COALESCE(v.deleted, false) OR v.deleted_at IS NOT NULL\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'app_versions'\n      AND demo.row_key = v.id::text\n  )\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'deploy_history'\n      AND demo.row_key = input.deployment_id::text\n  )\n  OR CASE\n    WHEN v.storage_provider = 'r2'\n      AND v.r2_path IS NULL AND v.external_url IS NULL\n      AND v.checksum IS NULL AND v.session_key IS NULL\n    THEN COALESCE((\n      SELECT bool_and(COALESCE(starts_with(paths.s3_path, 'demo/' || v.app_id || '/'), false))\n      FROM (\n        SELECT m.s3_path FROM public.manifest m WHERE m.app_version_id = v.id\n        UNION ALL\n        SELECT df.s3_path\n        FROM public.version_files vf\n        CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS entry(file_id)\n        INNER JOIN public.delta_files df ON df.id = entry.file_id\n        WHERE vf.app_version_id = v.id\n        UNION ALL\n        SELECT entry.s3_path FROM pg_catalog.unnest(v.manifest) entry\n      ) paths\n    ), false)\n    ELSE false\n  END\n) AS skip_notifications\nFROM public.app_versions v\nCROSS JOIN input\nWHERE v.id = $2 AND v.app_id = $3\n  AND (input.deployment_id IS NULL OR EXISTS (\n    SELECT 1 FROM public.deploy_history deployment\n    WHERE deployment.id = input.deployment_id AND deployment.app_id = v.app_id\n      AND deployment.version_id = v.id\n  ))",
   order: ["deploymentId","versionId","appId"],
   marks: [[61,63],[1381,1383],[1399,1401]],

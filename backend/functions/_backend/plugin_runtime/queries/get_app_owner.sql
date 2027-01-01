@@ -24,7 +24,7 @@ SELECT
     OR COALESCE((
       si.customer_id IS NOT NULL
       AND (
-        (si.trial_at::date > CURRENT_DATE)
+        (si.trial_at::date > :todayDate::date)
         OR si.status = 'succeeded'
       )
       AND (NOT :checkMau::boolean OR si.mau_exceeded = false)

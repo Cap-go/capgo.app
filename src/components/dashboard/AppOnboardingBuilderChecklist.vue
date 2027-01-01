@@ -83,8 +83,45 @@ const selectedId = computed({
 })
 const refreshError = ref(false)
 let refreshTimer: ReturnType<typeof setInterval> | undefined
-// Bumped by writes so an older in-flight poll cannot overwrite their snapshot.
-let refreshGeneration = 0
+// Each read has its own slot. Abort also invalidates late results if the transport ignores cancellation.
+function createPoll() {
+  let current: AbortController | undefined
+  let timeout: ReturnType<typeof setTimeout>
+
+  function cancel() {
+    clearTimeout(timeout)
+    current?.abort()
+    current = undefined
+  }
+
+  async function run(read: (signal: AbortSignal) => Promise<void>) {
+    if (current)
+      return
+    const controller = new AbortController()
+    current = controller
+    timeout = setTimeout(cancel, 30_000)
+    try {
+      await read(controller.signal)
+    }
+    finally {
+      if (current === controller) {
+        clearTimeout(timeout)
+        current = undefined
+      }
+    }
+  }
+
+  return { run, cancel }
+}
+
+const progressPoll = createPoll()
+const buildPoll = createPoll()
+function cancelPolls() {
+  progressPoll.cancel()
+  buildPoll.cancel()
+}
+
+watch([() => props.appId, () => props.active, viewedPlatform], cancelPolls, { flush: 'sync' })
 let hasLoadedPlatform = false
 let hasInteractedWithPlatform = false
 const BUILD_STEP_ID = 'successful_cloud_build'
@@ -110,7 +147,7 @@ watch(() => props.appId, () => {
   hasInteractedWithPlatform = false
   liveBuildIds.value = {}
   dismissedBuildIds.value = []
-  void refreshOnboarding()
+  refreshError.value = false
 })
 
 const steps = computed(() => {
@@ -193,45 +230,52 @@ function applyRefreshedOnboarding(rawOnboarding: unknown) {
   emit('snapshot', rawOnboarding)
 }
 
-async function refreshOnboarding() {
-  if (props.active === false)
-    return
-  const appId = props.appId
-  const generation = refreshGeneration
-  try {
-    const { data, error } = await capgo.from('apps').select('onboarding').eq('app_id', appId).maybeSingle()
-    if (appId !== props.appId || generation !== refreshGeneration)
-      return
-    refreshError.value = !!error
-    if (!error && data)
-      applyRefreshedOnboarding(data.onboarding)
-  }
-  catch (error) {
-    if (appId !== props.appId || generation !== refreshGeneration)
-      return
-    console.error('Cannot refresh builder onboarding progress', error)
-    refreshError.value = true
-  }
+function retryOnboarding() {
+  progressPoll.cancel()
+  void refreshOnboarding()
 }
 
-async function refreshLatestBuild() {
+function refreshOnboarding() {
+  if (!props.active)
+    return
+  return progressPoll.run(async (signal) => {
+    try {
+      const { data, error } = await capgo.from('apps').select('onboarding').eq('app_id', props.appId).abortSignal(signal).maybeSingle()
+      if (signal.aborted)
+        return
+      refreshError.value = !!error
+      if (!error && data)
+        applyRefreshedOnboarding(data.onboarding)
+    }
+    catch (error) {
+      if (signal.aborted)
+        return
+      console.error('Cannot refresh builder onboarding progress', error)
+      refreshError.value = true
+    }
+  })
+}
+
+function refreshLatestBuild() {
   const platform = viewedPlatform.value
-  const appId = props.appId
-  if (!platform || buildDemo || props.active === false)
+  if (!platform || buildDemo || !props.active)
     return
-  const { data, error } = await capgo
-    .from('build_requests')
-    .select('id, status, created_at')
-    .eq('app_id', appId)
-    .eq('platform', platform)
-    .order('created_at', { ascending: false })
-    .limit(1)
-  const latest = data?.[0]
-  if (error || !latest || appId !== props.appId)
-    return
-  const running = !resolveBuildOutcome(null, latest.status)
-  if (running || Date.parse(latest.created_at) >= sessionStartedAt)
-    liveBuildIds.value = { ...liveBuildIds.value, [platform]: latest.id }
+  return buildPoll.run(async (signal) => {
+    const { data, error } = await capgo
+      .from('build_requests')
+      .select('id, status, created_at')
+      .eq('app_id', props.appId)
+      .eq('platform', platform)
+      .order('created_at', { ascending: false })
+      .abortSignal(signal)
+      .limit(1)
+    const latest = data?.[0]
+    if (signal.aborted || error || !latest)
+      return
+    const running = !resolveBuildOutcome(null, latest.status)
+    if (running || Date.parse(latest.created_at) >= sessionStartedAt)
+      liveBuildIds.value = { ...liveBuildIds.value, [platform]: latest.id }
+  })
 }
 
 onMounted(() => {
@@ -254,7 +298,12 @@ onMounted(() => {
   }, 5000)
 })
 
-watch(viewedPlatform, () => void refreshLatestBuild())
+// Let the app reset and automatic platform selection settle before starting new reads.
+watch([viewedPlatform, () => props.appId, () => props.active], () => {
+  if (!completed.value)
+    void refreshLatestBuild()
+}, { flush: 'post' })
+watch([() => props.appId, () => props.active], () => void refreshOnboarding(), { flush: 'post' })
 
 // The demo opens straight on the build step.
 watch(viewedPlatform, (platform) => {
@@ -263,13 +312,9 @@ watch(viewedPlatform, (platform) => {
 }, { immediate: true })
 
 onUnmounted(() => {
+  cancelPolls()
   if (refreshTimer)
     clearInterval(refreshTimer)
-})
-
-watch(() => props.active, (active) => {
-  if (active)
-    void refreshOnboarding()
 })
 
 function selectPlatform(platform: BuilderPlatform) {
@@ -310,7 +355,7 @@ async function skipSelectedStep(reason: string) {
     if (appId !== props.appId)
       return
     if (value !== undefined) {
-      refreshGeneration += 1
+      progressPoll.cancel()
       onboarding.value = parseBuilderOnboarding(value)
       emit('snapshot', value)
     }
@@ -577,7 +622,7 @@ function statusLabel(status: BuilderStepStatus) {
                   {{ refreshError ? t('setup-checklist-refresh-error') : statusLabel(selectedStep.status) }}
                 </span>
                 <span class="mt-2 block pl-8 leading-6 text-slate-500 dark:text-slate-400">{{ t('builder-checklist-auto-progress') }}</span>
-                <button v-if="refreshError" type="button" class="d-btn d-btn-ghost mt-2 min-h-11 text-sky-700 dark:text-azure-300" @click="refreshOnboarding">{{ t('setup-checklist-retry') }}</button>
+                <button v-if="refreshError" type="button" class="d-btn d-btn-ghost mt-2 min-h-11 text-sky-700 dark:text-azure-300" @click="retryOnboarding">{{ t('setup-checklist-retry') }}</button>
               </output>
 
               <AppOnboardingSkipStep v-if="canSkipSelected && !liveBuildId" :key="`${viewedPlatform}-${selectedStep.id}`" test-id="builder-checklist" :skipping="skipping" @skip="skipSelectedStep" />
@@ -602,7 +647,7 @@ function statusLabel(status: BuilderStepStatus) {
         <span class="min-w-0 flex-1">
           <span class="block text-sm font-semibold text-slate-800 dark:text-slate-200">{{ refreshError ? t('setup-checklist-refresh-error') : t(method === 'ai' ? 'builder-checklist-waiting-ai' : 'builder-checklist-waiting-terminal') }}</span>
           <span v-if="!refreshError" class="mt-0.5 block text-sm leading-6 text-slate-500 dark:text-slate-400">{{ t('builder-checklist-waiting-description') }}</span>
-          <button v-if="refreshError" type="button" class="d-btn d-btn-ghost mt-2 min-h-11 px-2 text-sky-700 dark:text-azure-300" data-test="builder-checklist-waiting-retry" @click="refreshOnboarding">{{ t('setup-checklist-retry') }}</button>
+          <button v-if="refreshError" type="button" class="d-btn d-btn-ghost mt-2 min-h-11 px-2 text-sky-700 dark:text-azure-300" data-test="builder-checklist-waiting-retry" @click="retryOnboarding">{{ t('setup-checklist-retry') }}</button>
         </span>
       </output>
     </section>

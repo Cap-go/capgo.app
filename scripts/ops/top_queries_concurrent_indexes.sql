@@ -1,8 +1,9 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
--- 20261231001000_delta_unfinished_upload_index.sql, and
--- 20261230071000_optimize_get_orgs_v7.sql.
+-- 20261231001000_delta_unfinished_upload_index.sql,
+-- 20261230071000_optimize_get_orgs_v7.sql,
+-- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -45,7 +46,11 @@ WHERE n.nspname = 'public'
     'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id',
     'idx_stripe_info_active_paying_anchor_end',
-    'idx_orgs_id_cover_customer_id'
+    'idx_orgs_id_cover_customer_id',
+    'idx_version_usage_app_version_time',
+    'idx_version_usage_app_time_version',
+    'idx_version_usage_timestamp',
+    'idx_bandwidth_usage_app_time'
   )
 ORDER BY c.relname
 \gexec
@@ -79,7 +84,19 @@ FROM (
     (6, 'idx_stripe_info_active_paying_anchor_end',
       $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stripe_info_active_paying_anchor_end ON public.stripe_info USING btree (subscription_anchor_end) INCLUDE (customer_id, canceled_at) WHERE (status = 'succeeded');$idx$),
     (7, 'idx_orgs_id_cover_customer_id',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orgs_id_cover_customer_id ON public.orgs USING btree (id) INCLUDE (customer_id) WHERE (customer_id IS NOT NULL);')
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orgs_id_cover_customer_id ON public.orgs USING btree (id) INCLUDE (customer_id) WHERE (customer_id IS NOT NULL);'),
+    -- Release live series query (get_release_live_series.sql) on version_usage.
+    (8, 'idx_version_usage_app_version_time',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_version_time ON public.version_usage USING btree (app_id, version_name, "timestamp");'),
+    -- Default read_version_usage (p_channel_id IS NULL, called by cron_stat_app).
+    (9, 'idx_version_usage_app_time_version',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_time_version ON public.version_usage USING btree (app_id, "timestamp", version_name);'),
+    -- 1-minute window health scan in get_update_stats().
+    (10, 'idx_version_usage_timestamp',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_timestamp ON public.version_usage USING btree ("timestamp");'),
+    -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
+    (11, 'idx_bandwidth_usage_app_time',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1

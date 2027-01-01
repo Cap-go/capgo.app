@@ -74,10 +74,11 @@ interface CachedCatalog {
 export const i18n = createI18n({
   legacy: false,
   fallbackLocale: FALLBACK_LOCALE,
+  fallbackWarn: false,
   locale: FALLBACK_LOCALE,
   messages: {
     [FALLBACK_LOCALE]: sourceMessages,
-    'zh-cn': applyCommittedLocaleOverrides('zh-cn', sourceMessages) as typeof sourceMessages,
+    'zh-cn': zhCnCommittedOverrides as typeof sourceMessages,
   },
 })
 
@@ -201,7 +202,7 @@ async function fetchRemoteMessages(lang: string, knownChecksum?: string): Promis
       throw new RemoteLanguageError('unavailable')
 
     writeCachedCatalog(lang, payload.checksum, payload.messages)
-    return applyCommittedLocaleOverrides(lang, { ...sourceMessages, ...payload.messages })
+    return applyCommittedLocaleOverrides(lang, payload.messages)
   }).catch((error) => {
     if (error instanceof RemoteLanguageError)
       throw error
@@ -221,11 +222,11 @@ async function ensureLanguageLoaded(lang: Locale) {
   const cached = readCachedCatalog(lang)
   if (cached) {
     // Serve the cached catalog now, revalidate in the background.
-    i18n.global.setLocaleMessage(lang, applyCommittedLocaleOverrides(lang, { ...sourceMessages, ...cached.messages }) as any)
+    i18n.global.setLocaleMessage(lang, applyCommittedLocaleOverrides(lang, cached.messages) as any)
     loadedLanguages.add(lang)
     void fetchRemoteMessages(lang, cached.checksum).then((messages) => {
       if (messages)
-        i18n.global.setLocaleMessage(lang, applyCommittedLocaleOverrides(lang, messages) as any)
+        i18n.global.setLocaleMessage(lang, messages as any)
     }).catch((error) => {
       console.warn('Translation catalog revalidation failed', error)
     })
@@ -235,7 +236,7 @@ async function ensureLanguageLoaded(lang: Locale) {
   const messages = await fetchRemoteMessages(lang)
   if (!messages)
     throw new RemoteLanguageError('unavailable')
-  i18n.global.setLocaleMessage(lang, applyCommittedLocaleOverrides(lang, messages) as any)
+  i18n.global.setLocaleMessage(lang, messages as any)
   loadedLanguages.add(lang)
 }
 
