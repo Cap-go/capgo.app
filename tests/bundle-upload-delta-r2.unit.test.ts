@@ -4,6 +4,7 @@ import type { DeltaPackFile } from '../backend/functions/_backend/utils/bundle_z
 import type { UploadSessionClaims } from '../backend/functions/_backend/public/bundle/upload_session.ts'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
+import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
 import AdmZip from 'adm-zip'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -240,6 +241,19 @@ beforeEach(() => {
 })
 
 describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
+  it('reuses the same object path for different Brotli representations of one source', async () => {
+    const file = makeDeltaFile(0, { brotli: true, body: Array.from({ length: 2000 }, (_, i) => `export const test${i} = ${i * 9}`).join('\n') })
+    const encode = (quality: number) => {
+      const payload = brotliCompressSync(file.payload, { params: { [constants.BROTLI_PARAM_QUALITY]: quality } })
+      expect(brotliDecompressSync(payload).equals(file.payload)).toBe(true)
+      return { ...file, payload, sha256: sha256(payload) }
+    }
+    const fast = encode(6)
+    const dense = encode(11)
+    expect(fast.sha256).not.toBe(dense.sha256)
+    expect((await expectedPathsFor([fast])).paths).toEqual((await expectedPathsFor([dense])).paths)
+  })
+
   it('lists existing objects, puts only missing blobs directly, skips per-file head/statObject, and signs no capability tokens', async () => {
     const files = Array.from({ length: 10 }, (_, index) => makeDeltaFile(index, { brotli: index % 3 === 0 }))
     const resolved = await expectedPathsFor(files)

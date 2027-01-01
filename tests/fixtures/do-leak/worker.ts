@@ -18,6 +18,7 @@ import { filesTestUtils } from '../../../backend/functions/_backend/files/files.
 import { AttachmentUploadHandler as RealUploadHandler } from '../../../backend/functions/_backend/files/uploadHandler.ts'
 import { createAllCatch, createHono } from '../../../backend/functions/_backend/utils/hono.ts'
 import { closeClient, getPgClient } from '../../../backend/functions/_backend/utils/pg.ts'
+import { s3 } from '../../../backend/functions/_backend/utils/s3.ts'
 import { backgroundTask } from '../../../backend/functions/_backend/utils/utils.ts'
 
 type Env = Record<string, unknown> & { FAKE_PG_URL: string }
@@ -196,6 +197,12 @@ triggers.post('/triggers/leak_db_query', async (c) => {
 triggers.post('/triggers/leak_background', async (c) => {
   await backgroundTask(c as unknown as Context, new Promise<void>(resolve => setTimeout(resolve, 10)))
   return c.json({ status: 'ok' })
+})
+
+// Storage never answers these copies, or never finishes its answer.
+triggers.post('/triggers/leak_slow_copies', async (c) => {
+  const names = Array.from({ length: 12 }, (_, index) => index % 2 === 0 ? 'slow-headers' : 'slow-body')
+  return c.json({ outcomes: await Promise.all(names.map((name, index) => s3.copyObjectToTrash(c as unknown as Context, `orgs/leak/apps/com.leak.app/delta/${name}-${index}.js`, 200, crypto.randomUUID()))) })
 })
 
 triggers.post('/triggers/leak_fail', c => c.json({ error: 'leak_fail', message: 'expected failure' }, 500))
