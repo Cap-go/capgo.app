@@ -17,10 +17,13 @@
 -- Heavy builds on public.stats and public.audit_logs (from
 -- 20270101030500_stats_audit_builds_devices_indexes.sql) can outlast the 30-minute deploy job.
 -- A killed build leaves an INVALID index that the next run drops and restarts, so a build longer
--- than the job budget would never finish. They are therefore skipped by default and built only
--- when include_heavy_indexes is set, by the long-running apply_heavy_concurrent_indexes.yml
--- workflow (or manually):
+-- than the job budget would never finish. They are therefore skipped by default and NO workflow
+-- builds them: an operator runs them manually, once, with include_heavy_indexes set:
 --   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v include_heavy_indexes=1 -f scripts/ops/top_queries_concurrent_indexes.sql
+-- Run it in a low-traffic window with no release deploy in flight and none merged until it ends:
+-- it holds the advisory lock below for the whole build, so an overlapping deploy fails its
+-- apply_concurrent_indexes job (safe to rerun afterwards), and a release migration that locks
+-- stats/audit_logs would queue behind the build (and writes behind that migration).
 -- Each heavy index is independent: a valid one is never rebuilt, only an INVALID leftover of the
 -- same name is dropped, and the largest table (stats) is built last.
 --
@@ -110,7 +113,8 @@ FROM (
     -- 20270101030500_stats_audit_builds_devices_indexes.sql (light tables only; see heavy section).
     (10, 'idx_build_requests_owner_org_created_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
-    -- Full (app_id, updated_at DESC) index; supersedes the partial onboarding-signals index (cleanup below).
+    -- Full (app_id, updated_at DESC) index for unfiltered device recency scans. The partial
+    -- idx_devices_app_onboarding_signals_updated_at (ord 3) is kept: onboarding lookups need it.
     (11, 'idx_devices_app_id_updated_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);')
 ) AS items(ord, index_name, sql_stmt)

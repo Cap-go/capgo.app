@@ -12,9 +12,9 @@
 -- idx_devices_app_onboarding_signals_updated_at is kept: onboarding lookups filter on its
 -- predicate before ORDER BY updated_at DESC LIMIT 1, so only it can seek straight to a row.
 --
--- The stats and audit_logs builds are opt-in in the ops script
--- (include_heavy_indexes) and run from apply_heavy_concurrent_indexes.yml, outside the
--- 30-minute deploy job, so an interrupted build never restarts in a loop.
+-- On production the stats and audit_logs builds are opt-in in the ops script
+-- (include_heavy_indexes) and run only manually by an operator, never by the
+-- 30-minute deploy job or any scheduled workflow.
 
 DO $$
 DECLARE

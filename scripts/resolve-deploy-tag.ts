@@ -78,16 +78,8 @@ export function resolveAttemptDeployTag(tag: string, attempt: number, run: GitRu
 if (import.meta.main) {
   const mode = process.argv[2]
   const tag = process.argv[3]
-  // Scheduled maintenance (no pushed tag) targets the latest stable production tag.
-  if (mode === '--latest') {
-    const latest = resolveLatestDeployTag()
-    console.error(`Resolved latest deployment target: ${latest.tag} (${latest.sha})`)
-    console.log(`deploy_tag=${latest.tag}`)
-    console.log(`deploy_sha=${latest.sha}`)
-    process.exit(0)
-  }
   if ((mode !== '--resolve' && mode !== '--assert-current' && mode !== '--attempt') || !tag) {
-    console.error('Usage: bun scripts/resolve-deploy-tag.ts [--resolve|--assert-current|--attempt] <capgo-tag> | --latest')
+    console.error('Usage: bun scripts/resolve-deploy-tag.ts [--resolve|--assert-current|--attempt] <capgo-tag>')
     process.exit(1)
   }
 

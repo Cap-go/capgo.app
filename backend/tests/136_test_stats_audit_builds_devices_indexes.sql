@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(16);
+SELECT plan(17);
 
 -- 1. All 6 new composite indexes exist and are valid on fresh/small databases.
 SELECT ok(
@@ -94,6 +94,20 @@ SELECT ok(
       )
   ),
   'strictly superseded prefix indexes are dropped once replacements are valid'
+);
+
+-- 3b. The partial onboarding-signals devices index is intentionally kept next to the full one.
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM pg_catalog.pg_index i
+    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = 'idx_devices_app_onboarding_signals_updated_at'
+      AND i.indisvalid
+      AND i.indpred IS NOT NULL
+  ),
+  'partial idx_devices_app_onboarding_signals_updated_at is kept (valid, still partial)'
 );
 
 -- 4. Drift guard: every public.stats_action enum value matching LIKE '%fail%' is listed in get_release_live_failures.sql.
