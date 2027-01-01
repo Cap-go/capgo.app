@@ -74,17 +74,12 @@
     },
     "gotrue": {
       "success": {
-        "tag": "capgo-32.3.17",
-        "sha": "bb280d805169869bfe8e031debee2ba048be6406",
-        "runId": "52091949705",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.9.0",
         "sha": "49fee615ba0590d71123af074d54b4f0e1c26d93",
         "runId": "53090812104",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "terminal": {
       "success": {
