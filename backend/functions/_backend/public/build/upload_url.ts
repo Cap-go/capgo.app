@@ -17,16 +17,15 @@ interface BuilderInputUploadUrl {
 }
 
 /**
- * Signed single-PUT alternative to the TUS proxy, for clients without a TUS client
- * (e.g. an AI agent using the hosted MCP with only curl). Same gates as the TUS proxy;
- * the bytes go straight to the builder, which stores them at the job's artifact key.
+ * Every gate of an upload that does not pass through the TUS proxy: permission, ownership (RLS),
+ * upload window, stored credentials. The builder enforces the returned deadline on what it signs.
  */
-export async function getBuildUploadUrl(
+export async function authorizeBuildUpload(
   c: Context,
   jobId: string,
   appId: string,
   apikey: Database['public']['Tables']['apikeys']['Row'],
-): Promise<Response> {
+): Promise<{ builderUrl: string, builderApiKey: string, uploadDeadline: Date }> {
   if (!(await checkPermission(c, 'app.build_native', { appId })))
     throw simpleError('unauthorized', 'You do not have permission to upload a build for this app', { app_id: appId })
 
@@ -50,6 +49,22 @@ export async function getBuildUploadUrl(
   const uploadDeadline = buildRequest.upload_expires_at ? new Date(buildRequest.upload_expires_at) : null
   if (!uploadDeadline || Number.isNaN(uploadDeadline.getTime()))
     throw quickError(403, 'upload_expired', 'Upload window has expired', {}, undefined, { alert: false })
+
+  return { builderUrl, builderApiKey, uploadDeadline }
+}
+
+/**
+ * Signed single-PUT alternative to the TUS proxy, for clients without a TUS client
+ * (e.g. an AI agent using the hosted MCP with only curl). Same gates as the TUS proxy;
+ * the bytes go straight to the builder, which stores them at the job's artifact key.
+ */
+export async function getBuildUploadUrl(
+  c: Context,
+  jobId: string,
+  appId: string,
+  apikey: Database['public']['Tables']['apikeys']['Row'],
+): Promise<Response> {
+  const { builderUrl, builderApiKey, uploadDeadline } = await authorizeBuildUpload(c, jobId, appId, apikey)
 
   // The builder caps the signed URL at this deadline, so the URL itself stops working
   // when the build's upload window closes (not only the expires_at we report).
