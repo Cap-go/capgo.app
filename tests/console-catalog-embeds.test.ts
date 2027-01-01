@@ -4,6 +4,7 @@ import { compileConsoleQuery } from '../backend/functions/_backend/private/conso
 import { getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
 import { readAppOnboardingSignals } from '../backend/functions/_backend/utils/billing_queries.generated.ts'
 import { getAppOwnerWithTrial } from '../backend/functions/_backend/plugin_runtime/queries.generated.ts'
+import { utcTodayDateString } from '../backend/functions/_backend/plugin_runtime/utils/plan_sql.ts'
 import { getPostgresClient } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())
@@ -77,6 +78,7 @@ describe('review regression DB checks', () => {
       `, [appId, orgId, userId])
 
       const row = await getAppOwnerWithTrial.run(getPgExecutor(client), {
+        todayDate: utcTodayDateString(),
         appId,
         checkMau: true,
         checkStorage: true,

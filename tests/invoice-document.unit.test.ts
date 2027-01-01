@@ -326,3 +326,200 @@ describe('past invoices after a customer moves from the UK to Italy', () => {
     expect(result).toMatchObject({ customer_name: 'Updated Example Company', customer_address: address, customer_tax_ids: [{ type: 'eu_vat', value: 'IT00000000001' }] })
   })
 })
+
+const ISO_CURRENCIES_FOR_EVICTION = [
+  'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD', 'AWG', 'AZN',
+  'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF', 'BMD', 'BND', 'BOB', 'BRL',
+  'BSD', 'BTN', 'BWP', 'BYN', 'BZD', 'CAD', 'CDF', 'CHF', 'CLP', 'CNY',
+  'COP', 'CRC', 'CUP', 'CVE', 'CZK', 'DJF', 'DKK', 'DOP', 'DZD', 'EGP',
+  'ERN', 'ETB', 'EUR', 'FJD', 'FKP', 'GBP', 'GEL', 'GHS', 'GIP', 'GMD',
+  'GNF', 'GTQ', 'GYD', 'HKD', 'HNL', 'HTG', 'HUF', 'IDR', 'ILS', 'INR',
+  'IQD', 'IRR', 'ISK', 'JMD', 'JOD', 'JPY', 'KES', 'KGS', 'KHR', 'KMF',
+] as const
+
+describe('invoice formatter caching and parallel Stripe reads', () => {
+  it('matches fresh Intl formatters character-for-character across currencies, dates, and countries', () => {
+    const cases = [
+      { currency: 'usd', country: 'US', amount: 1464 },
+      { currency: 'eur', country: 'IT', amount: 1464 },
+      { currency: 'gbp', country: 'GB', amount: 1464 },
+      { currency: 'jpy', country: 'JP', amount: 1464 },
+      { currency: 'kwd', country: 'KW', amount: 1464 },
+      { currency: 'isk', country: 'IS', amount: 1464 },
+      { currency: 'brl', country: 'BR', amount: 1464 },
+      { currency: 'inr', country: 'IN', amount: 1464 },
+    ]
+    const expectedDate = new Date((exampleInvoice.effective_at ?? exampleInvoice.created) * 1000)
+      .toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
+    const expectedPeriod = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' })
+      .formatRange(new Date(exampleLines[0].period.start * 1000), new Date(exampleLines[0].period.end * 1000))
+      .split('–')
+      .map(part => part.trim())
+      .join('–')
+    const expectedRegion = new Intl.DisplayNames(['en'], { type: 'region' })
+
+    for (const { currency, country, amount } of cases) {
+      const result = document({
+        currency,
+        total: amount,
+        customer_address: { ...exampleInvoice.customer_address!, country },
+      })
+      const zeroDecimal = currency === 'jpy'
+      const threeDecimal = currency === 'kwd'
+      const major = zeroDecimal ? amount : threeDecimal ? amount / 1000 : amount / 100
+      const expectedTotal = new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: currency.toUpperCase(),
+        currencyDisplay: 'symbol',
+        maximumFractionDigits: 8,
+      }).format(major)
+
+      expect(result.issued).toBe(expectedDate)
+      expect(result.lines[0].period).toBe(expectedPeriod)
+      expect(result.totals.find(row => row.label === 'Total')?.amount).toBe(expectedTotal)
+      expect(result.customer).toContain(expectedRegion.of(country))
+    }
+  })
+
+  it('memoizes Intl formatters and evicts oldest currency entries past the bounded cache cap', () => {
+    const OrigNumberFormat = Intl.NumberFormat
+    const OrigDateTimeFormat = Intl.DateTimeFormat
+    const OrigDisplayNames = Intl.DisplayNames
+    let numberCalls = 0
+    let dateCalls = 0
+    let displayCalls = 0
+    const numberSpy = vi.spyOn(Intl, 'NumberFormat').mockImplementation(function (...args: ConstructorParameters<typeof Intl.NumberFormat>) {
+      numberCalls++
+      return new OrigNumberFormat(...args)
+    } as unknown as typeof Intl.NumberFormat)
+    const dateSpy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
+      dateCalls++
+      return new OrigDateTimeFormat(...args)
+    } as unknown as typeof Intl.DateTimeFormat)
+    const displaySpy = vi.spyOn(Intl, 'DisplayNames').mockImplementation(function (...args: ConstructorParameters<typeof Intl.DisplayNames>) {
+      displayCalls++
+      return new OrigDisplayNames(...args)
+    } as unknown as typeof Intl.DisplayNames)
+    try {
+      // Warm shared date/display formatters and a target currency
+      document({ currency: 'AED' })
+      numberCalls = 0
+      dateCalls = 0
+      displayCalls = 0
+
+      // Repeated call reuses cached NumberFormat, DateTimeFormat, and DisplayNames
+      document({ currency: 'AED' })
+      expect(numberCalls).toBe(0)
+      expect(dateCalls).toBe(0)
+      expect(displayCalls).toBe(0)
+
+      // Touch 64 other distinct valid currencies (evicting 'AED' from the 64-entry LRU cache)
+      for (const currency of ISO_CURRENCIES_FOR_EVICTION.slice(1, 65))
+        document({ currency })
+      const callsBeforeReload = numberCalls
+      expect(callsBeforeReload).toBeGreaterThan(0)
+
+      // 'AED' was evicted, so it must be reconstructed once, then cached again
+      document({ currency: 'AED' })
+      expect(numberCalls).toBe(callsBeforeReload + 1)
+      document({ currency: 'AED' })
+      expect(numberCalls).toBe(callsBeforeReload + 1)
+    }
+    finally {
+      numberSpy.mockRestore()
+      dateSpy.mockRestore()
+      displaySpy.mockRestore()
+    }
+  })
+
+  it('parallelizes independent Stripe reads after ownership validation and deduplicates tax rates', async () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const customerDef = deferred<Stripe.Customer>()
+    const linesDef = deferred<Stripe.InvoiceLineItem[]>()
+    const accountDef = deferred<Stripe.Account>()
+    const sellerTaxIdDef = deferred<Stripe.TaxId>()
+    const invoiceTaxRateDef = deferred<Stripe.TaxRate>()
+    const lineOnlyRate: Stripe.TaxRate = { ...exampleRate, id: 'txr_line_only', percentage: 10, effective_percentage: 10 }
+
+    const invoiceWithSellerTax: Stripe.Invoice = {
+      ...exampleInvoice,
+      account_tax_ids: ['txi_seller'],
+    }
+    const linesWithSharedAndExtraTax: Stripe.InvoiceLineItem[] = [
+      {
+        ...exampleLines[0],
+        taxes: [
+          ...exampleLines[0].taxes!,
+          { ...exampleLines[0].taxes![0], amount: 120, tax_rate_details: { tax_rate: 'txr_line_only' } },
+        ],
+      },
+    ]
+
+    const stripe = {
+      invoices: {
+        retrieve: vi.fn().mockResolvedValue(invoiceWithSellerTax),
+        listLineItems: vi.fn().mockImplementation(async function* () {
+          const items = await linesDef.promise
+          yield* items
+        }),
+      },
+      customers: {
+        retrieve: vi.fn().mockReturnValue(customerDef.promise),
+        listTaxIds: vi.fn().mockImplementation(async function* () {
+          yield { type: 'eu_vat', value: 'IT00000000001' }
+        }),
+      },
+      accounts: { retrieve: vi.fn().mockReturnValue(accountDef.promise) },
+      taxIds: { retrieve: vi.fn().mockReturnValue(sellerTaxIdDef.promise) },
+      taxRates: {
+        retrieve: vi.fn().mockImplementation((id: string) =>
+          id === 'txr_example' ? invoiceTaxRateDef.promise : Promise.resolve(lineOnlyRate),
+        ),
+      },
+    }
+    const ctx = { stripe, customerId: 'cus_example', billingAccount: 'ee' } as unknown as InAppBillingContext
+
+    const pending = getInvoiceDocument(ctx, 'in_example')
+    // Wait for invoices.retrieve to resolve and kick off parallel branches
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // All independent branches must have started concurrently before any resolves
+    expect(stripe.customers.retrieve).toHaveBeenCalledTimes(1)
+    expect(stripe.invoices.listLineItems).toHaveBeenCalledTimes(1)
+    expect(stripe.accounts.retrieve).toHaveBeenCalledTimes(1)
+    expect(stripe.taxIds.retrieve).toHaveBeenCalledWith('txi_seller')
+    expect(stripe.taxRates.retrieve).toHaveBeenCalledWith('txr_example')
+    // Customer tax IDs must wait until customers.retrieve confirms customer is not deleted
+    expect(stripe.customers.listTaxIds).not.toHaveBeenCalled()
+
+    customerDef.resolve({ id: 'cus_example', name: 'Updated Example Company', address: exampleInvoice.customer_address } as Stripe.Customer)
+    linesDef.resolve(linesWithSharedAndExtraTax)
+    accountDef.resolve(exampleAccount)
+    sellerTaxIdDef.resolve({ id: 'txi_seller', type: 'eu_vat', value: 'EE000000000' } as Stripe.TaxId)
+    invoiceTaxRateDef.resolve(exampleRate)
+
+    const result = await pending
+    // txr_example was shared between invoice.total_taxes and line.taxes; must only be retrieved once
+    expect(stripe.taxRates.retrieve).toHaveBeenCalledTimes(2)
+    expect(stripe.taxRates.retrieve).toHaveBeenCalledWith('txr_example')
+    expect(stripe.taxRates.retrieve).toHaveBeenCalledWith('txr_line_only')
+    expect(result.seller).toContain('EE VAT EE000000000')
+    expect(result.lines[0].tax).toBe('22%\n10%')
+  })
+
+  it('propagates failures from any parallel Stripe lookup', async () => {
+    const { ctx, stripe } = context()
+    stripe.accounts.retrieve.mockRejectedValue(new Error('Account lookup failed'))
+    await expect(getInvoiceDocument(ctx, 'in_example')).rejects.toThrow('Account lookup failed')
+  })
+})

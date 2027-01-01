@@ -1,4 +1,4 @@
-import type { PlanAction } from './plan_sql.ts'
+import { type PlanAction, utcTodayDateString } from './plan_sql.ts'
 import {
   deleteChannelDevice,
   getAppBlockProviderInfraRequests,
@@ -40,7 +40,7 @@ import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled, shouldReadChannelSelfOverrideForPluginVersion } from './channelSelfStore.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
-import { freshQueryArgs } from './hyperdriveFreshRead.ts'
+import { freshQueryArgs, inFreshReads } from './hyperdriveFreshRead.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isDatabaseOriginError, isReadOnlyPgConnectionRetryError } from './pg_errors.ts'
 import { inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from './pg_transaction_mode.ts'
@@ -1286,6 +1286,7 @@ export async function queryAppOwnerPostgres(
   if (state)
     return finishAppOwnerRow(c, appId, await state.appOwner(actions, options.includeTrialAt === true))
   const planParams = {
+    todayDate: utcTodayDateString(),
     checkMau: actions.includes('mau'),
     checkStorage: actions.includes('storage'),
     appId,
@@ -1295,7 +1296,7 @@ export async function queryAppOwnerPostgres(
     ? await getAppOwnerWithTrial.run(pgDb, planParams)
     : await getAppOwner.run(pgDb, planParams)
 
-  if (!appOwner)
+  if (!appOwner && inFreshReads())
     recordMissingAppRead(c, appId, (pgDb as { $client?: object }).$client)
   return finishAppOwnerRow(c, appId, appOwner)
 }
@@ -1309,13 +1310,13 @@ interface MissingAppRead {
 const missingAppReads = new WeakMap<object, Map<string, MissingAppRead>>()
 
 /**
- * This request read "no such app" from the database itself (the plan
- * expression uses CURRENT_DATE, so Hyperdrive never answers it from its
- * query cache). Remembers the replica of the client that ran the query (a
- * request can open clients on different replicas) and whether this isolate
- * measured it current at that moment, synchronously and fail-closed; both
- * decide how long that answer may be kept (appStatus.ts). An answer from a
- * read cache records nothing.
+ * This request read "no such app" from the database itself (inside
+ * `withFreshReads`, bypassing Hyperdrive's query cache). Remembers the replica
+ * of the client that ran the query (a request can open clients on different
+ * replicas) and whether this isolate measured it current at that moment,
+ * synchronously and fail-closed; both decide how long that answer may be kept
+ * (appStatus.ts). An answer from a read cache (edge or Hyperdrive) records
+ * nothing.
  */
 export function recordMissingAppRead(c: Context, appId: string, client?: object) {
   const source = client ? getClientReplicationLagCacheKey(c, client as PluginPgClient) : getReplicationLagCacheKey(c)
@@ -1480,6 +1481,7 @@ export async function getAppVersionsByAppIdPg(
     if (actions.length === 0)
       return []
     return await getAppVersionsWithPlan.run(pgDb, {
+      todayDate: utcTodayDateString(),
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,
@@ -1710,6 +1712,7 @@ export async function getAppByIdPg(
     if (state)
       return (await state.appById(actions)) as { owner_org: string, plan_valid: boolean } | null
     return await getAppByIdWithPlan.run(pgDb, {
+      todayDate: utcTodayDateString(),
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,

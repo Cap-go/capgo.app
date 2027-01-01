@@ -1,3 +1,4 @@
+import type { AllCredentials } from '../schemas/build'
 import type { BuildCredentials } from './request'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -13,6 +14,7 @@ import {
   getLocalCredentialsPath,
   getSavedCredentials,
   listAllApps,
+  loadAllCredentials,
   loadSavedCredentials,
   MIN_OUTPUT_RETENTION_SECONDS,
   parseInAppUpdatePriority,
@@ -561,11 +563,25 @@ export async function saveCredentialsCommand(options: SaveCredentialsOptions): P
  */
 export async function listCredentialsCommand(options?: { appId?: string, local?: boolean }): Promise<void> {
   try {
-    // If local flag is set, only show local credentials
-    // Otherwise show both local and global
-    const localAppIds = options?.local ? await listAllApps(true) : []
-    const globalAppIds = options?.local ? [] : await listAllApps(false)
-    const allAppIds = [...new Set([...localAppIds, ...globalAppIds])]
+    // Read each scope file at most once (local only when --local is set,
+    // global only when local === false, or both with local taking precedence).
+    const localAll = options?.local === false ? {} : await loadAllCredentials(true)
+    const globalAll = options?.local === true ? {} : await loadAllCredentials(false)
+
+    const allCredentials: AllCredentials = {}
+    const localAppIds = new Set<string>()
+    for (const [appId, saved] of Object.entries(localAll)) {
+      if (saved) {
+        allCredentials[appId] = saved
+        localAppIds.add(appId)
+      }
+    }
+    for (const [appId, saved] of Object.entries(globalAll)) {
+      if (saved && !Object.hasOwn(allCredentials, appId))
+        allCredentials[appId] = saved
+    }
+
+    const allAppIds = Object.keys(allCredentials)
 
     if (allAppIds.length === 0) {
       log.info('No saved credentials found.')
@@ -583,11 +599,11 @@ export async function listCredentialsCommand(options?: { appId?: string, local?:
     const appsToShow = inferredAppId ? [inferredAppId] : allAppIds
 
     for (const appId of appsToShow) {
-      const saved = await loadSavedCredentials(appId, options?.local)
+      const saved = Object.hasOwn(allCredentials, appId) ? allCredentials[appId] : undefined
       if (!saved)
         continue
 
-      const isLocal = localAppIds.includes(appId)
+      const isLocal = localAppIds.has(appId)
       const locationLabel = isLocal ? ' (local)' : ' (global)'
       log.info(`\n🔹 App: ${appId}${locationLabel}`)
 
