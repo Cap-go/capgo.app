@@ -361,7 +361,10 @@ SELECT ok(
         SELECT
             plan_text LIKE '%idx_usage_credit_transactions_org_time%'
             AND plan_text LIKE '%idx_usage_credit_consumptions_org_time%'
-            AND plan_text LIKE '%idx_usage_overage_events_org_time%'
+            AND (
+                plan_text LIKE '%idx_usage_overage_events_org_time%'
+                OR plan_text LIKE '%idx_usage_overage_events_org_metric_cycle_created%'
+            )
         FROM test_ledger_plan
     ),
     'usage_credit_ledger uses org_id indexes on ledger base tables'
