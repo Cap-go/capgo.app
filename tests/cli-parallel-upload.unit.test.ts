@@ -14,6 +14,8 @@ vi.mock('../cli/src/utils', async importOriginal => ({
 
 const { uploadBundleInternal } = await import('../cli/src/bundle/upload')
 const { getUploadCancelSignal } = await import('../cli/src/bundle/background-upload')
+const { deltaWaitLimits } = await import('../cli/src/bundle/upload')
+const defaultDeltaWaitLimits = { ...deltaWaitLimits }
 
 const FILES = 8
 const ZIP_DONE = 'Bundle uploaded 💪'
@@ -194,6 +196,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  Object.assign(deltaWaitLimits, defaultDeltaWaitLimits)
   await new Promise(resolve => setTimeout(resolve, 20))
   process.off('unhandledRejection', onUnhandled)
   vi.unstubAllEnvs()
@@ -407,6 +410,32 @@ describe('recording the zip while delta files fill the uplink', () => {
 })
 
 describe('bad networks', () => {
+  it('stops delta files that never finish, then records the zip instead of hanging', async () => {
+    deltaWaitLimits.settleMs = 200
+    faults.record = (_response, request) => {
+      delete faults.record
+      request.socket.destroy()
+    }
+    // Delta requests stay pending forever: no answer, no error.
+    gates.delta = new Promise<void>(() => {})
+    const started = performance.now()
+    expect(await upload()).toBeUndefined()
+    expect(performance.now() - started).toBeLessThan(5_000)
+    expect(line('Delta files are taking too long')).toBeGreaterThan(-1)
+    expect(line(NOT_CRITICAL)).toBeGreaterThan(line(ZIP_DONE))
+    expect([count('record'), count('delete'), count('manifest')]).toEqual([2, 0, 0])
+  }, 20_000)
+
+  it('still deletes the failed version when stalled delta files ignore the cancel', async () => {
+    Object.assign(deltaWaitLimits, { settleMs: 100, cancelMs: 100 })
+    faults.record = (_response, request) => request.socket.destroy()
+    gates.delta = new Promise<void>(() => {})
+    const started = performance.now()
+    expect((await upload())?.message).toBe('Cannot finish TUS upload')
+    expect(performance.now() - started).toBeLessThan(5_000)
+    expect([count('record'), count('delete'), count('manifest')]).toEqual([2, 1, 0])
+  }, 20_000)
+
   it('finishes without delta when the delta connections drop while the zip uploads', async () => {
     faults.delta = (_response, request) => request.socket.destroy()
     const finishZip = gate('zip')
