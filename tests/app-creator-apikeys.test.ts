@@ -157,4 +157,45 @@ describe('app creators and app-scoped API keys', () => {
     const escalation = await createKey(memberHeaders, [{ role_name: 'app_admin', scope_type: 'app', org_id: ORG_ID, app_id: memberApp.id }])
     expect(escalation.status).toBe(403)
   })
+
+  it('lets a key work on the app it creates, without touching keys that already can', async () => {
+    const keyRolesOn = async (rbacId: string, appUuid: string) => {
+      const { data, error } = await getSupabaseClient()
+        .from('role_bindings')
+        .select('roles(name)')
+        .eq('principal_type', 'apikey')
+        .eq('principal_id', rbacId)
+        .eq('scope_type', 'app')
+        .eq('app_id', appUuid)
+      if (error)
+        throw error
+      return (data ?? []).map(row => (row as unknown as { roles: { name: string } }).roles.name)
+    }
+    const newKey = async (role: string) => {
+      const response = await createKey(adminHeaders, [{ role_name: role, scope_type: 'org', org_id: ORG_ID }])
+      const key = await response.json() as { id: number, key: string, rbac_id: string }
+      expect(response.status, JSON.stringify(key)).toBe(200)
+      createdKeyIds.push(key.id)
+      return key
+    }
+
+    // org_member may create apps but carries no app permission: without a binding the key
+    // could not build, upload to or even read the app it just created.
+    const memberKey = await newKey('org_member')
+    const keyHeaders = { 'Content-Type': 'application/json', 'Authorization': memberKey.key }
+    const created = await createApp(keyHeaders, 'bykey')
+    expect(await keyRolesOn(memberKey.rbac_id, created.id)).toEqual(['app_developer'])
+
+    // Only that app: another app of the org stays out of reach.
+    const other = await createApp(adminHeaders, 'bykey-other')
+    expect(await keyRolesOn(memberKey.rbac_id, other.id)).toEqual([])
+    const credentials = (appId: string) => fetchTestRequest(getEndpointUrl(`/build/credentials?app_id=${appId}`), { headers: keyHeaders })
+    expect((await credentials(created.app_id)).status).toBe(200)
+    expect((await credentials(other.app_id)).status).toBe(403)
+
+    // An org admin key already reaches every app: no redundant binding.
+    const adminKey = await newKey('org_admin')
+    const adminCreated = await createApp({ 'Content-Type': 'application/json', 'Authorization': adminKey.key }, 'byadminkey')
+    expect(await keyRolesOn(adminKey.rbac_id, adminCreated.id)).toEqual([])
+  })
 })
