@@ -1,41 +1,39 @@
--- Verify composite and partial indexes on public.channel_devices exist, are valid,
--- and are chosen by the planner without regressing exact-match lookups, and verify
+-- Verify public.channel_devices gains no updated_at index (HOT device refreshes), its
+-- app_id queries still use the existing unique (app_id, device_id) index, and
 -- get_latest_cli_bundle uses existing idx_app_versions_app_deleted_created_at on both
 -- UNION ALL branches without adding a competing index on public.app_versions.
 BEGIN;
 
-SELECT plan(13);
+SELECT plan(11);
 
--- 1. Both channel_devices indexes exist and are valid on fresh/small databases.
+-- 1. Keep same-channel device refreshes (which only bump updated_at) HOT-eligible:
+-- no index on public.channel_devices may reference updated_at.
 SELECT ok(
-  EXISTS (
+  NOT EXISTS (
     SELECT 1
     FROM pg_catalog.pg_index AS i
-    JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
-    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
-      AND c.relname = 'idx_channel_devices_app_updated_at_cover'
-      AND i.indrelid = 'public.channel_devices'::regclass
-      AND i.indisvalid
-      AND pg_catalog.pg_get_indexdef(i.indexrelid) LIKE '%(app_id, updated_at DESC) INCLUDE (device_id, channel_id)%'
+    JOIN pg_catalog.pg_attribute AS att
+      ON att.attrelid = i.indrelid
+     AND att.attname = 'updated_at'
+    WHERE i.indrelid = 'public.channel_devices'::regclass
+      AND (
+        att.attnum = ANY (i.indkey::int2[])
+        OR pg_catalog.strpos(COALESCE(pg_catalog.pg_get_expr(i.indexprs, i.indrelid), ''), 'updated_at') > 0
+        OR pg_catalog.strpos(COALESCE(pg_catalog.pg_get_expr(i.indpred, i.indrelid), ''), 'updated_at') > 0
+      )
   ),
-  'idx_channel_devices_app_updated_at_cover exists, is valid, and covers (app_id, updated_at DESC) INCLUDE (device_id, channel_id)'
+  'no index on public.channel_devices references updated_at (device refreshes stay HOT-eligible)'
 );
 
 SELECT ok(
-  EXISTS (
+  NOT EXISTS (
     SELECT 1
-    FROM pg_catalog.pg_index AS i
-    JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+    FROM pg_catalog.pg_class AS c
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
-      AND c.relname = 'idx_channel_devices_self_set_expiry'
-      AND i.indrelid = 'public.channel_devices'::regclass
-      AND i.indisvalid
-      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '(is_self_set = true)'
-      AND pg_catalog.pg_get_indexdef(i.indexrelid) LIKE '%(updated_at) WHERE (is_self_set = true)%'
+      AND c.relname IN ('idx_channel_devices_app_updated_at_cover', 'idx_channel_devices_self_set_expiry')
   ),
-  'idx_channel_devices_self_set_expiry exists, is valid, and indexes (updated_at) WHERE (is_self_set = true)'
+  'dropped idx_channel_devices_app_updated_at_cover / idx_channel_devices_self_set_expiry proposals are not created'
 );
 
 -- No competing (app_id, created_at DESC) index on app_versions; existing composite index stays intact.
@@ -65,7 +63,7 @@ SELECT ok(
   'existing idx_app_versions_app_deleted_created_at is valid and indexes (app_id, deleted, created_at DESC)'
 );
 
--- Keep the EXPLAIN check synced with cleanup_old_channel_devices().
+-- cleanup_old_channel_devices() compares updated_at directly (NOT NULL column).
 SELECT ok(
   (SELECT pg_catalog.strpos(p.prosrc, 'WHERE is_self_set') > 0
       AND pg_catalog.strpos(p.prosrc, 'AND updated_at < NOW() - INTERVAL ''90 days''') > 0
@@ -164,14 +162,6 @@ BEGIN
   END LOOP;
 
   FOR r IN EXPLAIN
-    DELETE FROM public.channel_devices
-    WHERE is_self_set
-      AND updated_at < NOW() - INTERVAL '90 days'
-  LOOP
-    INSERT INTO plan_lines VALUES ('cleanup_self_set', r."QUERY PLAN");
-  END LOOP;
-
-  FOR r IN EXPLAIN
     SELECT id, name, deleted, created_at
     FROM (
       (
@@ -235,27 +225,9 @@ SELECT ok(
   EXISTS (
     SELECT 1 FROM plan_lines
     WHERE query_key = 'overrides_for_counts'
-      AND line LIKE '%Index Only Scan using idx_channel_devices_app_updated_at_cover%'
+      AND line LIKE '%channel_devices_app_id_device_id_key%'
   ),
-  'list_channel_device_overrides_for_counts uses Index Only Scan on idx_channel_devices_app_updated_at_cover'
-);
-
-SELECT ok(
-  NOT EXISTS (
-    SELECT 1 FROM plan_lines
-    WHERE query_key = 'overrides_for_counts'
-      AND line LIKE '%Sort%'
-  ),
-  'list_channel_device_overrides_for_counts needs no Sort step'
-);
-
-SELECT ok(
-  EXISTS (
-    SELECT 1 FROM plan_lines
-    WHERE query_key = 'cleanup_self_set'
-      AND line LIKE '%idx_channel_devices_self_set_expiry%'
-  ),
-  'cleanup_old_channel_devices delete uses idx_channel_devices_self_set_expiry'
+  'list_channel_device_overrides_for_counts filters app_id via existing channel_devices_app_id_device_id_key'
 );
 
 SELECT is(
