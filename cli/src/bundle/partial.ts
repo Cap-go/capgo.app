@@ -21,6 +21,7 @@ import { appAddHintMessage, BROTLI_MIN_UPDATER_VERSION_V5, BROTLI_MIN_UPDATER_VE
 import type { ChecksumSignatureFormat } from './checksum-signature'
 import type { ManifestUploadRequestEntry, ResolvedManifestUpload, ResolvedManifestUploadEntry } from './manifest-upload'
 import type { ManifestPayloadCache } from './manifest-payload-cache'
+import { getUploadCancelSignal } from './background-upload'
 import { getUploadReporter } from './reporter'
 import { getManifestUploadAbandonError, ManifestUploadAbandonController, ManifestUploadAbandonError, parseManifestUploadAbandonBody } from './upload-abandon-error'
 
@@ -74,6 +75,20 @@ function getExistenceCheckRetryDelayMs(response: Response, retryDelays: readonly
   return scheduledDelay
 }
 
+/** Ends early when the upload is cancelled: the next request then fails at once instead of being sent. */
+function waitBeforeRetry(delayMs: number, signal: AbortSignal | undefined): Promise<void> {
+  // An abort that already happened fires no event.
+  if (signal?.aborted)
+    return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, delayMs)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      resolve()
+    }, { once: true })
+  })
+}
+
 function manifestExistenceCheckHttpError(status: number): CliUserError {
   return new CliUserError(`Cannot check whether manifest file exists (HTTP ${status})`, { status })
 }
@@ -104,11 +119,13 @@ function keepAliveHeadOptions(): object | undefined {
 
 async function probeUploadTarget(url: URL, method: 'HEAD' | 'GET'): Promise<ExistenceProbeResult> {
   const retryDelays = TUS_UPLOAD_RETRY_DELAYS.slice(0, 3)
+  const signal = getUploadCancelSignal()
 
   for (let attempt = 0; ; attempt++) {
     url.searchParams.set('nocache', `${Date.now()}`)
     try {
       const response = await fetch(url.toString(), {
+        signal,
         method,
         redirect: 'manual',
         headers: buildCliRequestHeaders({ 'cache-control': 'no-cache' }),
@@ -126,7 +143,7 @@ async function probeUploadTarget(url: URL, method: 'HEAD' | 'GET'): Promise<Exis
           : undefined
         if (retryDelay !== undefined) {
           if (retryDelay > 0)
-            await new Promise(resolve => setTimeout(resolve, retryDelay))
+            await waitBeforeRetry(retryDelay, signal)
           continue
         }
         throw manifestExistenceCheckHttpError(response.status)
@@ -138,10 +155,10 @@ async function probeUploadTarget(url: URL, method: 'HEAD' | 'GET'): Promise<Exis
     }
     catch (error) {
       const retryDelay = retryDelays[attempt]
-      if (!isTransientNetworkError(error) || retryDelay === undefined)
+      if (signal?.aborted || !isTransientNetworkError(error) || retryDelay === undefined)
         throw error
       if (retryDelay > 0)
-        await new Promise(resolve => setTimeout(resolve, retryDelay))
+        await waitBeforeRetry(retryDelay, signal)
     }
   }
 }
@@ -585,6 +602,11 @@ export async function uploadPartial(
 
   try {
     spinner.message(`Uploading ${totalFiles} files using TUS protocol`)
+
+    // The caller logs why it cancelled; this error only ends the pool.
+    getUploadCancelSignal()?.addEventListener('abort', () => {
+      void abandonController.abandon(new ManifestUploadAbandonError('all', 'Upload cancelled'))
+    }, { once: true })
 
     // Only files that are really uploaded need their bytes; reuse and existing files never read them.
     const noBrotliMatcher = options.disableBrotli ? null : compileNoBrotliMatcher(options.noBrotliPatterns)
