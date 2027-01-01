@@ -529,6 +529,30 @@ describe('delta storage v2 legacy guards', () => {
     })
   })
 
+  it('binds repair and acknowledgement to the confirmed attempt across upgrades and retries', async () => {
+    await withConfig({ gc_enabled: true }, async (client) => {
+      await readyForDeletes(client)
+      const path = deltaPath('retry.js')
+      const first = randomUUID()
+      const second = randomUUID()
+      const begin = 'SELECT private.delta_gc_bind_backup(public.delta_gc_begin_delete($1, $2::text[], 1000), $3) AS paths'
+      await client.query(begin, [APP_ID, [path], first])
+      await client.query('SELECT public.delta_gc_end_delete($1)', [APP_ID])
+      await client.query('SELECT private.delta_gc_confirm_deleted($1, $2)', [[path], first])
+      await client.query(begin, [APP_ID, [path], second])
+      await client.query('SELECT public.delta_gc_confirm_deleted($1)', [[path]])
+      await client.query('SELECT public.delta_gc_settle($1, false)', [path])
+      await client.query('SELECT private.delta_gc_confirm_deleted($1, $2)', [[path], first])
+      await client.query('SELECT private.delta_gc_settle($1, false, $2)', [path, first])
+      await client.query(`UPDATE public.delta_gc_unsettled_deletes SET recorded_at = now() - interval '2 minutes' WHERE path = $1`, [path])
+      expect((await client.query('SELECT path FROM public.delta_gc_claim_unsettled(50) WHERE path = $1', [path])).rows).toEqual([])
+      const claimed = await client.query('SELECT backup_id FROM private.delta_gc_claim_unsettled(50, true) WHERE path = $1', [path])
+      expect(claimed.rows).toEqual([{ backup_id: second }])
+      await client.query('SELECT private.delta_gc_settle($1, false, $2)', [path, second])
+      expect((await client.query('SELECT path FROM public.delta_gc_unsettled_deletes WHERE path = $1', [path])).rows).toEqual([])
+    })
+  })
+
   it('records delete intent with the lease and forgets it only once confirmed', async () => {
     await withConfig({ gc_enabled: true }, async (client) => {
       await readyForDeletes(client)
@@ -582,11 +606,13 @@ describe('delta storage v2 legacy guards', () => {
       await client.query('INSERT INTO public.delta_gc_orphan_prefixes (prefix, app_id, org) VALUES ($1, $2, $3), ($4, $2, $5)', [orphan, APP_ID, formerOrg, own, ORG_ID])
       await readyForDeletes(client)
 
+      const backupId = randomUUID()
       const begin = await client.query<{ paths: string[] | null }>(
-        'SELECT public.delta_gc_begin_orphan_delete($1, $2::text[], 1000) AS paths',
-        [orphan, [`${orphan}delta/x.js`, `${own}delta/outside.js`]],
+        'SELECT private.delta_gc_bind_backup(public.delta_gc_begin_orphan_delete($1, $2::text[], 1000), $3) AS paths',
+        [orphan, [`${orphan}delta/x.js`, `${own}delta/outside.js`], backupId],
       )
       expect(begin.rows[0].paths).toEqual([`${orphan}delta/x.js`])
+      expect((await client.query('SELECT backup_id FROM public.delta_gc_unsettled_deletes WHERE path = $1', [`${orphan}delta/x.js`])).rows).toEqual([{ backup_id: backupId }])
       const lease = await client.query('SELECT lease_until > clock_timestamp() AS active FROM public.delta_gc_orphan_prefixes WHERE prefix = $1', [orphan])
       expect(lease.rows[0].active).toBe(true)
       await client.query('SELECT public.delta_gc_end_orphan_delete($1)', [orphan])

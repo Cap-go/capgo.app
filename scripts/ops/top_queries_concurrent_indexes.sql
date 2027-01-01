@@ -1,7 +1,9 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
--- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261231001000_delta_unfinished_upload_index.sql,
+-- 20270101030700_cron_stat_org_and_preview_ilike.sql,
+-- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
@@ -44,11 +46,30 @@ WHERE n.nspname = 'public'
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id',
+    'idx_app_stats_refresh_state_pending',
+    'idx_apps_lower_app_id',
+    'idx_org_stats_refresh_state_pending',
     'idx_version_usage_app_version_time',
     'idx_version_usage_app_time_version',
     'idx_version_usage_timestamp',
     'idx_bandwidth_usage_app_time'
   )
+ORDER BY c.relname
+\gexec
+
+SELECT pg_catalog.format('DROP INDEX CONCURRENTLY pgmq.%I;', c.relname)
+FROM pg_catalog.pg_index AS i
+JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_class AS t ON t.oid = i.indrelid
+JOIN pg_catalog.pg_namespace AS tn ON tn.oid = t.relnamespace
+WHERE n.nspname = 'pgmq'
+  AND tn.nspname = 'pgmq'
+  AND t.relkind = 'r'
+  AND t.relname LIKE 'q\_%' ESCAPE '\'
+  AND NOT i.indisvalid
+  AND c.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
+  AND pg_catalog.pg_has_role(CURRENT_USER, c.relowner, 'USAGE')
 ORDER BY c.relname
 \gexec
 
@@ -77,17 +98,26 @@ FROM (
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
       $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- process_cron_stat_org_jobs(): partial indexes for pending app/org refresh state
+    -- (app_stats_refresh_state_owner_org_updated_idx already exists in baseline),
+    -- plus functional lower(app_id) index for /files preview fallback.
+    (6, 'idx_app_stats_refresh_state_pending',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_stats_refresh_state_pending ON public.app_stats_refresh_state USING btree (owner_org, stats_refresh_requested_at) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_updated_at < stats_refresh_requested_at));'),
+    (7, 'idx_apps_lower_app_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_apps_lower_app_id ON public.apps USING btree (pg_catalog.lower(app_id));'),
+    (8, 'idx_org_stats_refresh_state_pending',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_org_stats_refresh_state_pending ON public.org_stats_refresh_state USING btree (org_id) WHERE (stats_refresh_requested_at IS NOT NULL AND (stats_updated_at IS NULL OR stats_refresh_requested_at > stats_updated_at));'),
     -- Release live series query (get_release_live_series.sql) on version_usage.
-    (6, 'idx_version_usage_app_version_time',
+    (9, 'idx_version_usage_app_version_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_version_time ON public.version_usage USING btree (app_id, version_name, "timestamp");'),
     -- Default read_version_usage (p_channel_id IS NULL, called by cron_stat_app).
-    (7, 'idx_version_usage_app_time_version',
+    (10, 'idx_version_usage_app_time_version',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_time_version ON public.version_usage USING btree (app_id, "timestamp", version_name);'),
     -- 1-minute window health scan in get_update_stats().
-    (8, 'idx_version_usage_timestamp',
+    (11, 'idx_version_usage_timestamp',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_timestamp ON public.version_usage USING btree ("timestamp");'),
     -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
-    (9, 'idx_bandwidth_usage_app_time',
+    (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
@@ -100,6 +130,45 @@ WHERE NOT EXISTS (
     AND i.indisvalid
 )
 ORDER BY items.ord
+\gexec
+
+-- Partial stuck-message indexes for cleanup_queue_messages (20270101070000_pgmq_cleanup_and_bounded_waker.sql).
+-- Dynamic over existing pgmq.q_* tables so large/busy production queues build concurrently with zero write lock.
+SELECT pg_catalog.format(
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON pgmq.%I (msg_id) WHERE (read_ct > 5);',
+  ((t.relname || '_stuck_read_ct_idx')::pg_catalog.name)::text,
+  t.relname
+)
+FROM pg_catalog.pg_class AS t
+JOIN pg_catalog.pg_namespace AS ns ON ns.oid = t.relnamespace
+WHERE ns.nspname = 'pgmq'
+  AND t.relkind = 'r'
+  AND t.relname LIKE 'q\_%' ESCAPE '\'
+  AND pg_catalog.pg_has_role(CURRENT_USER, t.relowner, 'USAGE')
+  AND EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute AS a
+    WHERE a.attrelid = t.oid
+      AND a.attname = 'read_ct'
+      AND NOT a.attisdropped
+  )
+  AND EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute AS a
+    WHERE a.attrelid = t.oid
+      AND a.attname = 'msg_id'
+      AND NOT a.attisdropped
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_index AS i
+    JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace AS idx_ns ON idx_ns.oid = idx.relnamespace
+    WHERE idx_ns.nspname = 'pgmq'
+      AND idx.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
+      AND i.indisvalid
+  )
+ORDER BY t.relname
 \gexec
 
 -- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
@@ -120,6 +189,24 @@ AND NOT EXISTS (
   FROM pg_catalog.pg_stats
   WHERE schemaname = 'public'
     AND tablename = 'idx_channel_devices_normalized_device_id_app'
+)
+\gexec
+
+SELECT $do$DO $an$ BEGIN IF EXISTS (SELECT 1 FROM public.apps LIMIT 1) THEN ANALYZE public.apps; END IF; END $an$;$do$
+WHERE EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_index AS i
+  JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relname = 'idx_apps_lower_app_id'
+    AND i.indisvalid
+)
+AND NOT EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_stats
+  WHERE schemaname = 'public'
+    AND tablename = 'idx_apps_lower_app_id'
 )
 \gexec
 

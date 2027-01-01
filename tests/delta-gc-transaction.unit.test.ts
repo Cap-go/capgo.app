@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => {
     queries,
     state,
     listObjectPage: vi.fn(),
-    copyObjectToTrash: vi.fn(async () => true),
+    copyObjectToTrash: vi.fn(async () => 'copied'),
     deleteObjectKeysBounded: vi.fn(async () => ({ failed: [] as string[] })),
     withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => {
       state.inTransaction = true

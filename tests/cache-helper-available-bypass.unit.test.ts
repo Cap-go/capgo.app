@@ -268,7 +268,7 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
         queries.push(sqlText)
         if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id = $1'))
           return { rows: [] }
-        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id ILIKE $1'))
+        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE pg_catalog.lower(app_id) = pg_catalog.lower($1)'))
           return { rows: [{ app_id: 'com.Example.App', allow_preview: true }] }
         if (sqlText.includes('FROM public.channels'))
           return { rows: [{ version: 77 }] }
