@@ -43,10 +43,14 @@ BEGIN
     -- leftover to scripts/ops/top_queries_concurrent_indexes.sql, which drops
     -- it with DROP INDEX CONCURRENTLY instead of an ACCESS EXCLUSIVE lock here.
     SELECT
-      CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE 0 END <= 250000
-      AND pg_catalog.pg_relation_size(c.oid) <= 33554432
+      COALESCE(CASE
+        WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+        ELSE COALESCE(s.n_live_tup, 0)::bigint
+      END, 0) <= 250000
+      AND COALESCE(pg_catalog.pg_relation_size(c.oid), 0) <= 33554432
     FROM pg_catalog.pg_class AS c
     JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
+    LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
     WHERE ns.nspname = 'public'
       AND c.relname = 'orgs'
   ) THEN
@@ -117,10 +121,14 @@ BEGIN
     -- leftover to scripts/ops/top_queries_concurrent_indexes.sql, which drops
     -- it with DROP INDEX CONCURRENTLY instead of an ACCESS EXCLUSIVE lock here.
     SELECT
-      CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE 0 END <= 250000
-      AND pg_catalog.pg_relation_size(c.oid) <= 33554432
+      COALESCE(CASE
+        WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+        ELSE COALESCE(s.n_live_tup, 0)::bigint
+      END, 0) <= 250000
+      AND COALESCE(pg_catalog.pg_relation_size(c.oid), 0) <= 33554432
     FROM pg_catalog.pg_class AS c
     JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
+    LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
     WHERE ns.nspname = 'public'
       AND c.relname = 'stripe_info'
   ) THEN
