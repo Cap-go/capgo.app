@@ -3,7 +3,7 @@
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
 -- 20261231001000_delta_unfinished_upload_index.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
--- 20270101030500_stats_audit_builds_devices_indexes.sql,
+-- 20270101090000_stats_audit_builds_devices_indexes.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
@@ -16,7 +16,7 @@
 --   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --
 -- Heavy builds on public.stats and public.audit_logs (from
--- 20270101030500_stats_audit_builds_devices_indexes.sql) can outlast the 30-minute deploy job.
+-- 20270101090000_stats_audit_builds_devices_indexes.sql) can outlast the 30-minute deploy job.
 -- A killed build leaves an INVALID index that the next run drops and restarts, so a build longer
 -- than the job budget would never finish. They are therefore skipped by default and NO workflow
 -- builds them: an operator runs them manually, once, with include_heavy_indexes set:
@@ -123,7 +123,7 @@ FROM (
     -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
     (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
-    -- 20270101030500_stats_audit_builds_devices_indexes.sql (light tables only; see heavy section).
+    -- 20270101090000_stats_audit_builds_devices_indexes.sql (light tables only; see heavy section).
     (13, 'idx_build_requests_owner_org_created_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
     -- Full (app_id, updated_at DESC) index for unfiltered device recency scans. The partial
