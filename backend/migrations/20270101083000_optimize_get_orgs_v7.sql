@@ -38,6 +38,17 @@ BEGIN
     WHERE ns.nspname = 'public'
       AND idx.relname = 'idx_orgs_id_cover_customer_id'
       AND NOT i.indisvalid
+  ) AND (
+    -- Same size guard as the inline build: on large tables leave the invalid
+    -- leftover to scripts/ops/top_queries_concurrent_indexes.sql, which drops
+    -- it with DROP INDEX CONCURRENTLY instead of an ACCESS EXCLUSIVE lock here.
+    SELECT
+      CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE 0 END <= 250000
+      AND pg_catalog.pg_relation_size(c.oid) <= 33554432
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
+    WHERE ns.nspname = 'public'
+      AND c.relname = 'orgs'
   ) THEN
     BEGIN
       DROP INDEX public.idx_orgs_id_cover_customer_id;
@@ -101,6 +112,17 @@ BEGIN
     WHERE ns.nspname = 'public'
       AND idx.relname = 'idx_stripe_info_active_paying_anchor_end'
       AND NOT i.indisvalid
+  ) AND (
+    -- Same size guard as the inline build: on large tables leave the invalid
+    -- leftover to scripts/ops/top_queries_concurrent_indexes.sql, which drops
+    -- it with DROP INDEX CONCURRENTLY instead of an ACCESS EXCLUSIVE lock here.
+    SELECT
+      CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE 0 END <= 250000
+      AND pg_catalog.pg_relation_size(c.oid) <= 33554432
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
+    WHERE ns.nspname = 'public'
+      AND c.relname = 'stripe_info'
   ) THEN
     BEGIN
       DROP INDEX public.idx_stripe_info_active_paying_anchor_end;
