@@ -93,12 +93,12 @@ function fakeCtx() {
   }
 }
 
-async function newSession() {
+async function newSession(extraEnv: Record<string, unknown> = {}) {
   const { TerminalSession } = await import('../cloudflare_workers/terminal/terminal_session.ts')
   const fake = fakeCtx()
-  const env = { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://unused' } }
+  const env: Record<string, unknown> = { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://unused' }, ...extraEnv }
   const Ctor = TerminalSession as unknown as new (ctx: unknown, env: unknown) => InstanceType<typeof TerminalSession>
-  return { session: new Ctor(fake.ctx, env), ...fake }
+  return { session: new Ctor(fake.ctx, env), env, ...fake }
 }
 
 /** Key id recorded as the creator in tests that are not about the creator check. */
@@ -272,6 +272,109 @@ describe('TerminalSession durable object', () => {
     await session.ensureSandbox()
     expect(boatMock.createBoatSandbox).toHaveBeenCalledTimes(1)
     expect(boatMock.execBoatCommand).toHaveBeenCalledTimes(1)
+  })
+
+  it('labels a new VM with the worker version, stores it and logs the session hash only', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { session, data } = await newSession({ CF_VERSION_METADATA: { id: 'version-a', tag: '', timestamp: '' } })
+    session.props = SESSION
+    await session.ensureSandbox()
+
+    const { labels } = boatMock.createBoatSandbox.mock.calls[0]![1] as { labels: Record<string, string> }
+    expect(labels).toEqual({
+      app: 'capgo-terminal',
+      session: expect.stringMatching(/^[0-9a-f]{32}$/),
+      worker_version: 'version-a',
+      git_layout: 'scope-v2',
+    })
+    expect(data.get('terminal_boat_sandbox_origin')).toEqual({ workerVersionId: 'version-a', gitLayout: 'scope-v2' })
+    expect(log.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([{
+      event: 'terminal_sandbox_created',
+      sandbox_id: SANDBOX_ID,
+      session: labels.session,
+      worker_version_id: 'version-a',
+    }])
+    expect(log.mock.calls[0]![0]).not.toContain(SESSION.sessionKey)
+  })
+
+  it.each([
+    ['no binding', {}],
+    ['an empty id', { CF_VERSION_METADATA: { id: '' } }],
+  ])('labels the VM "unknown" with %s and still starts', async (_name, extraEnv) => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { session } = await newSession(extraEnv)
+    session.props = SESSION
+    await expect(session.ensureSandbox()).resolves.toBe(SANDBOX_ID)
+    expect(boatMock.createBoatSandbox.mock.calls[0]![1]).toMatchObject({ labels: { worker_version: 'unknown', git_layout: 'scope-v2' } })
+  })
+
+  it('a create retried after a deploy sends the same body; a replacement VM gets the new version', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { BoatApiError } = await import('../cloudflare_workers/terminal/lib/boat.ts')
+    const { session, env, data } = await newSession({ CF_VERSION_METADATA: { id: 'version-a' } })
+    session.props = SESSION
+    boatMock.createBoatSandbox.mockRejectedValueOnce(new Error('boat_request_timeout'))
+    await expect(session.ensureSandbox()).rejects.toThrow('boat_request_timeout')
+
+    env.CF_VERSION_METADATA = { id: 'version-b' }
+    boatMock.waitForBoatSandboxReady.mockRejectedValueOnce(new BoatApiError('gone', 404))
+    await expect(session.ensureSandbox()).rejects.toThrow('gone')
+    // Boat answers 409 to a known idempotency key with a different body.
+    expect(boatMock.createBoatSandbox.mock.calls[1]![1]).toEqual(boatMock.createBoatSandbox.mock.calls[0]![1])
+    expect(data.get('terminal_boat_sandbox_origin')).toBeUndefined()
+
+    await session.ensureSandbox()
+    expect(boatMock.createBoatSandbox.mock.calls[2]![1]).toMatchObject({ labels: { worker_version: 'version-b' } })
+  })
+
+  it('recovers a VM that a worker without version labels created, with the same key', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { BoatApiError } = await import('../cloudflare_workers/terminal/lib/boat.ts')
+    const { session, data } = await newSession({ CF_VERSION_METADATA: { id: 'version-b' } })
+    session.props = SESSION
+    boatMock.createBoatSandbox.mockRejectedValueOnce(new BoatApiError('reused', 409, 'idempotency_key_reused'))
+
+    await expect(session.ensureSandbox()).resolves.toBe(SANDBOX_ID)
+    const [first, second] = boatMock.createBoatSandbox.mock.calls.map(call => call[1] as { labels: Record<string, string> })
+    expect(second).toEqual({ ...first, labels: { app: 'capgo-terminal', session: first!.labels.session } })
+    expect(data.get('terminal_boat_sandbox_origin')).toEqual({ workerVersionId: 'unknown', gitLayout: 'unknown' })
+    expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({ sandbox_id: SANDBOX_ID, worker_version_id: 'unknown' })
+  })
+
+  it('retries a refused create with the old labels once, and only for a reused key', async () => {
+    const { BoatApiError } = await import('../cloudflare_workers/terminal/lib/boat.ts')
+    const { session, data } = await newSession({ CF_VERSION_METADATA: { id: 'version-b' } })
+    session.props = SESSION
+    boatMock.createBoatSandbox.mockRejectedValueOnce(new BoatApiError('busy', 409, 'idempotency_in_progress'))
+    await expect(session.ensureSandbox()).rejects.toThrow('busy')
+    expect(boatMock.createBoatSandbox).toHaveBeenCalledTimes(1)
+
+    boatMock.createBoatSandbox.mockRejectedValue(new BoatApiError('reused', 409, 'idempotency_key_reused'))
+    await expect(session.ensureSandbox()).rejects.toThrow('reused')
+    expect(boatMock.createBoatSandbox).toHaveBeenCalledTimes(3)
+    expect(data.get('terminal_boat_sandbox_origin')).toMatchObject({ workerVersionId: 'version-b' })
+    expect(data.get('terminal_boat_sandbox_id')).toBeUndefined()
+  })
+
+  it('forgets a VM and moves to the next create key in one synchronous batch', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { BoatApiError } = await import('../cloudflare_workers/terminal/lib/boat.ts')
+    const { session, ctx, data } = await newSession()
+    session.props = SESSION
+    boatMock.waitForBoatSandboxReady.mockRejectedValueOnce(new BoatApiError('gone', 404))
+    let releaseDelete!: () => void
+    const del = ctx.storage.delete
+    ctx.storage.delete = ((key: string | string[]) => {
+      void del(key)
+      return new Promise<number>((resolve) => { releaseDelete = () => resolve(1) })
+    }) as typeof ctx.storage.delete
+
+    const setup = expect(session.ensureSandbox()).rejects.toThrow('gone')
+    // The new generation is written before the delete resolves: nothing awaits between the two.
+    await vi.waitFor(() => expect(data.get('terminal_boat_sandbox_generation')).toBe(1))
+    expect(data.get('terminal_boat_sandbox_id')).toBeUndefined()
+    releaseDelete()
+    await setup
   })
 
   it('ensureSandbox() repeats the bootstrap on the same VM after a failed setup', async () => {

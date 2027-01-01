@@ -29,6 +29,8 @@ export const modes = {
       // Sandboxes run on Boat (boat.dev) VMs; BOAT_API_KEY is a worker secret synced by CI.
       BOAT_TERMINAL_SANDBOX_TYPE: bindings.text('small'),
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),
+      // Labels each Boat VM with the version that created it (docs/terminal-git-sync-deploy-gates.md).
+      CF_VERSION_METADATA: bindings.versionMetadata(),
     },
   },
   // Bundled by tests/terminal-mcp-streamable-do.unit.test.ts, never deployed.
