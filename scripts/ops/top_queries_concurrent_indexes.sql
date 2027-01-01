@@ -148,7 +148,7 @@ FROM (
     -- Full (app_id, updated_at DESC) index for unfiltered device recency scans. The partial
     -- idx_devices_app_onboarding_signals_updated_at (ord 3) is kept: onboarding lookups need it.
     (15, 'idx_devices_app_id_updated_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);')
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);'),
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (13, 'idx_deleted_account_email',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);')
