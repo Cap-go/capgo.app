@@ -17,6 +17,7 @@ import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } 
 import { log as clackLog, confirm as confirmC, isCancel, select, spinner as spinnerC } from '@clack/prompts'
 import { canParse, format, lessThan, parse, parseRange, rangeIntersects } from '@std/semver'
 import { isCI } from 'ci-info'
+import open from 'open'
 // Native fetch is available in Node.js >= 18
 import * as tus from 'tus-js-client'
 import { runPackageRunner, waitForCommandResult } from './init/command-execution'
@@ -24,7 +25,9 @@ import { buildCliRequestHeaders, validateCliRequestHeaderValue } from './analyti
 import { getGlobalAnalyticsProps } from './analytics/global-props'
 import { createTimedFetch, isApiInstrumentationEnabled } from './analytics/api-perf'
 import { readCapgoCliApiErrorPayload } from './api/capgo-http-error-payload'
+import { fetchChannelCompatibilityContext } from './api/channels'
 import { CapgoApiHttpError } from './api/http-error'
+import { fetchBundleVersionRow } from './api/versions'
 import { invokeCapgoCliApiResultWithRetry } from './shared/retryable-capgo-api-error'
 import { zipFolderParallel } from './shared/parallel-zip'
 import { assertMinCliVersion } from './api/min-cli-version'
@@ -436,8 +439,7 @@ export async function openExternalUrl(url: string): Promise<void> {
   if (!canOpenExternalUrl())
     return
   try {
-    const module = await import('open')
-    await module.default(url)
+    await open(url)
   }
   catch (error: unknown) {
     const code = (error as { code?: string })?.code
@@ -2829,7 +2831,6 @@ export async function getRemoteDependencies(
   channel: string,
   httpOptions: CliHttpOptions = {},
 ): Promise<Map<string, NativePackage>> {
-  const { fetchChannelCompatibilityContext } = await import('./api/channels')
   const channelContext = await fetchChannelCompatibilityContext(
     { apikey, ...httpOptions },
     appId,
@@ -2869,7 +2870,6 @@ export async function getRemoteChecksums(
   if (data.checksum !== undefined)
     return data.checksum
 
-  const { fetchBundleVersionRow } = await import('./api/versions')
   // Missing bundle → null; other lookup failures propagate so checksum checks are not skipped.
   const version = await fetchBundleVersionRow(apikey, appId, data.bundle_name, httpOptions)
   return version?.checksum ?? null

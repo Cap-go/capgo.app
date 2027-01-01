@@ -34,6 +34,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import process, { cwd, exit } from 'node:process'
 import { isCancel as clackIsCancel, log as clackLog, select as clackSelect, confirm, select, spinner as spinnerC } from '@clack/prompts'
+import open from 'open'
 import { WebSocket as PartySocket } from 'partysocket'
 import * as tus from 'tus-js-client'
 import WS from 'ws' // TODO: remove when min version nodejs 22 is bump, should do it in july 2026 as it become deprecated
@@ -85,6 +86,8 @@ import { parseDebugSymbolsUrl, writeBuildOutputRecord } from './output-record'
 import { promptXcodeVersion } from './variants'
 import { getPlatformDirFromCapacitorConfig } from './platform-paths'
 import { handleCustomMsg } from './qr.js'
+import { executePrescan, runPrescanGate, validateFlags } from './prescan/command'
+import { enforcedCounts } from './prescan/enforcement'
 import { prepareBuildSupportLogBundle } from './support-log-bundle.js'
 import { trackBuilderUpload } from './telemetry.js'
 import { buildQueuePriorityUserLines } from './queue-priority'
@@ -281,8 +284,7 @@ export async function throwIfBuildPlanLimitError(
     logger.error(`Upgrade here: ${upgradeUrl}`)
 
   try {
-    const module = await import('open')
-    await module.default(upgradeUrl)
+    await open(upgradeUrl)
   }
   catch {
     // Ignore browser-open failures in CI / headless environments.
@@ -1076,7 +1078,6 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     // CLI rejects the combination on `build request` too, not just `build prescan`).
     // Validated before any network call so nothing is ever created server-side.
     if (options.prescan === true) {
-      const { validateFlags } = await import('./prescan/command')
       validateFlags({ ignoreFatal: options.prescanIgnoreFatal, failOnWarnings: options.failOnWarnings })
     }
 
@@ -1643,8 +1644,6 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     // created-but-never-uploaded build job server-side (stuck "pending" row in
     // the dashboard + skewed "Build requested" telemetry).
     if (options.prescan === true) {
-      const { executePrescan, runPrescanGate } = await import('./prescan/command')
-      const { enforcedCounts } = await import('./prescan/enforcement')
       const {
         decision: gateDecision,
         report: gateReport,
@@ -2439,7 +2438,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
                   return false
                 if (choice === 'view') {
                   clackLog.info(`Logs to be sent: ${logPath}`)
-                  try { (await import('open')).default(logPath) }
+                  try { await open(logPath) }
                   catch { /* best-effort: just the path above */ }
                   continue
                 }
@@ -2465,7 +2464,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
             },
             copyPath: p => copyToClipboard(p).ok,
             reveal: p => revealInFinder(p),
-            openUrl: async u => (await import('open')).default(u),
+            openUrl: async u => open(u),
             print: msg => clackLog.info(msg),
             upload: async (gzPath) => {
               const s = spinnerC()
