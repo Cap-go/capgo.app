@@ -25,7 +25,7 @@ import { findBillableFallbackOrg as findBillableFallbackOrgFromCandidates } from
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
-import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
+import { formatNumberValue, getDisplayNames, getFormatLocale } from '~/services/formatLocale'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { organizationBillingKey } from '~/services/organizationWatchKeys'
@@ -315,12 +315,13 @@ function formatPlanPrice(plan: Plan, value: number) {
 }
 
 function currencyLabel(code: string) {
+  const upper = code.toUpperCase()
   try {
-    const name = new Intl.DisplayNames([getFormatLocale()], { type: 'currency' }).of(code.toUpperCase())
-    return name ? `${code.toUpperCase()} - ${name}` : code.toUpperCase()
+    const name = getDisplayNames(getFormatLocale(), { type: 'currency' }).of(upper)
+    return name ? `${upper} - ${name}` : upper
   }
   catch {
-    return code.toUpperCase()
+    return upper
   }
 }
 
@@ -808,7 +809,7 @@ function regionalCountryName(code: string | null) {
   if (!code)
     return ''
   try {
-    return new Intl.DisplayNames([getFormatLocale()], { type: 'region' }).of(code) ?? code
+    return getDisplayNames(getFormatLocale(), { type: 'region' }).of(code) ?? code
   }
   catch {
     return code

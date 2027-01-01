@@ -7,9 +7,23 @@ const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
   storage: 'storage_exceeded',
 }
 
+/**
+ * Current UTC calendar date (`YYYY-MM-DD`).
+ *
+ * Passed as an explicit query parameter instead of PostgreSQL's built-in
+ * current-date function (a STABLE expression that Cloudflare Hyperdrive refuses
+ * to cache). Production, Supabase, and local Postgres sessions run in UTC, so
+ * this matches the database calendar date identically while remaining constant
+ * for 24 hours so Hyperdrive can cache plan-validity reads across requests.
+ */
+export function utcTodayDateString(now: Date | number = Date.now()): string {
+  return (now instanceof Date ? now : new Date(now)).toISOString().slice(0, 10)
+}
+
 export function buildPlanValidationExpression(
   actions: PlanAction[],
   ownerColumn: SQL,
+  todayDate: string = utcTodayDateString(),
 ) {
   const extraConditions = actions.map(action => ` AND ${PLAN_EXCEEDED_COLUMNS[action]} = false`).join('')
   const customerIdSubquery = sql<string | null>`(
@@ -40,7 +54,7 @@ export function buildPlanValidationExpression(
       ${customerIdSubquery}
     )
     AND (
-      (stripe_info.trial_at::date > CURRENT_DATE)
+      (stripe_info.trial_at::date > ${todayDate}::date)
       OR stripe_info.status = 'succeeded'
     )
     -- A trial is limited to its plan like a subscription: exceeded flags apply to both.

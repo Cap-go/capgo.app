@@ -1,9 +1,41 @@
 import { describe, expect, it } from 'vitest'
-import { ciCdDetectedAt, isAppShipping, isCiCdSetupDone, parseCiCdSetupState, resolveCiGuideContext, shouldShowCiCdNav, withCiCdMarkedDone } from '../src/utils/cicdSetupState'
+import {
+  CI_PLATFORMS as guideCiPlatforms,
+  CI_PRODUCTS as guideCiProducts,
+  isCiPlatform as guideIsCiPlatform,
+  isCiProduct as guideIsCiProduct,
+} from '../src/utils/cicdSetupGuide'
+import {
+  CI_PLATFORMS,
+  CI_PRODUCTS,
+  ciCdDetectedAt,
+  isAppShipping,
+  isCiCdSetupDone,
+  isCiPlatform,
+  isCiProduct,
+  parseCiCdSetupState,
+  resolveCiGuideContext,
+  shouldShowCiCdNav,
+  withCiCdMarkedDone,
+} from '../src/utils/cicdSetupState'
 
 const shipping = { features: { ota: { succeeded_at: '2026-10-01T00:00:00.000Z' } } }
 
 describe('CI/CD setup state', () => {
+  it.concurrent('defines CI product/platform constants and guards locally and re-exports them from cicdSetupGuide', () => {
+    expect(CI_PRODUCTS).toEqual(['ota', 'builder'])
+    expect(CI_PLATFORMS).toEqual(['ios', 'android'])
+    expect(isCiProduct('ota')).toBe(true)
+    expect(isCiProduct('builder')).toBe(true)
+    expect(isCiProduct('other')).toBe(false)
+    expect(isCiPlatform('ios')).toBe(true)
+    expect(isCiPlatform('android')).toBe(true)
+    expect(isCiPlatform('web')).toBe(false)
+    expect(guideCiProducts).toBe(CI_PRODUCTS)
+    expect(guideCiPlatforms).toBe(CI_PLATFORMS)
+    expect(guideIsCiProduct).toBe(isCiProduct)
+    expect(guideIsCiPlatform).toBe(isCiPlatform)
+  })
   it.concurrent.each([
     { product: 'ota', selectedPath: 'builder', expected: 'ota' },
     { product: 'builder', selectedPath: 'ota', expected: 'builder' },

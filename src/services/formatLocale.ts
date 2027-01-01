@@ -1,6 +1,7 @@
 import { getActivePinia } from 'pinia'
 import { i18n } from '~/modules/i18n'
 import { useMainStore } from '~/stores/main'
+import { BoundedFormatterCache } from '../../backend/functions/shared/bounded-formatter-cache.ts'
 
 export const DEFAULT_FORMAT_LOCALE = 'en-GB'
 
@@ -102,11 +103,76 @@ export function resolveFormatLocale(locale?: string | null) {
   return normalizeFormatLocale(locale) ?? getUiFormatLocale()
 }
 
+const NUMBER_FORMATTER_CACHE_LIMIT = 128
+const DATE_TIME_FORMATTER_CACHE_LIMIT = 128
+const DISPLAY_NAMES_CACHE_LIMIT = 64
+
+const numberFormatterCache = new BoundedFormatterCache<Intl.NumberFormat>(NUMBER_FORMATTER_CACHE_LIMIT)
+const dateTimeFormatterCache = new BoundedFormatterCache<Intl.DateTimeFormat>(DATE_TIME_FORMATTER_CACHE_LIMIT)
+const displayNamesCache = new BoundedFormatterCache<Intl.DisplayNames>(DISPLAY_NAMES_CACHE_LIMIT)
+
+function formatOptionEntry(key: string, value: unknown): string {
+  return `${key}=${typeof value}:${String(value)}`
+}
+
+function formatPairCacheKey(locale: string, record: Record<string, unknown>, k0: string, k1: string): string {
+  const v0 = record[k0]
+  const v1 = record[k1]
+  if (v0 === undefined && v1 === undefined)
+    return locale
+  if (v0 === undefined)
+    return `${locale}\0${formatOptionEntry(k1, v1)}`
+  if (v1 === undefined)
+    return `${locale}\0${formatOptionEntry(k0, v0)}`
+  return k0.localeCompare(k1, 'en') <= 0
+    ? `${locale}\0${formatOptionEntry(k0, v0)}\0${formatOptionEntry(k1, v1)}`
+    : `${locale}\0${formatOptionEntry(k1, v1)}\0${formatOptionEntry(k0, v0)}`
+}
+
+function buildIntlCacheKey(locale: string, options?: object): string {
+  if (!options)
+    return locale
+  const record = options as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length === 0)
+    return locale
+  if (keys.length === 1) {
+    const value = record[keys[0]]
+    return value === undefined ? locale : `${locale}\0${formatOptionEntry(keys[0], value)}`
+  }
+  if (keys.length === 2)
+    return formatPairCacheKey(locale, record, keys[0], keys[1])
+  keys.sort((left, right) => left.localeCompare(right, 'en'))
+  let serialized = ''
+  for (const key of keys) {
+    const value = record[key]
+    if (value !== undefined)
+      serialized += `\0${formatOptionEntry(key, value)}`
+  }
+  return serialized ? `${locale}${serialized}` : locale
+}
+
+export function getNumberFormatter(locale: string, options?: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const key = buildIntlCacheKey(locale, options)
+  return numberFormatterCache.getOrCreate(key, () => new Intl.NumberFormat(locale, options))
+}
+
+export function getDateTimeFormatter(locale: string, options?: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = buildIntlCacheKey(locale, options)
+  return dateTimeFormatterCache.getOrCreate(key, () => new Intl.DateTimeFormat(locale, options))
+}
+
+export function getDisplayNames(locale: string, options: Intl.DisplayNamesOptions): Intl.DisplayNames {
+  const key = buildIntlCacheKey(locale, options)
+  return displayNamesCache.getOrCreate(key, () => new Intl.DisplayNames([locale], options))
+}
+
 function getAccountFormatLocale() {
-  if (!getActivePinia())
+  const pinia = getActivePinia()
+  if (!pinia)
     return null
 
-  return useMainStore().user?.format_locale ?? null
+  return useMainStore(pinia).user?.format_locale ?? null
 }
 
 let lastAccountLocale: string | null = null
@@ -122,14 +188,13 @@ export function getFormatLocale() {
   return normalizedAccountLocale ?? getUiFormatLocale()
 }
 
-// One formatter per fixed preset. Callers with arbitrary options still use Intl directly.
 export function createNumberFormatter(options?: Intl.NumberFormatOptions) {
   let locale: string
   let formatter: Intl.NumberFormat
   return (value: number | bigint) => {
     const current = getFormatLocale()
     if (locale !== current) {
-      formatter = new Intl.NumberFormat(current, options)
+      formatter = getNumberFormatter(current, options)
       locale = current
     }
     return formatter.format(value)
@@ -139,7 +204,7 @@ export function createNumberFormatter(options?: Intl.NumberFormatOptions) {
 const formatDefaultNumber = createNumberFormatter()
 
 export function formatNumber(value: number | bigint, options?: Intl.NumberFormatOptions) {
-  return options ? new Intl.NumberFormat(getFormatLocale(), options).format(value) : formatDefaultNumber(value)
+  return options ? getNumberFormatter(getFormatLocale(), options).format(value) : formatDefaultNumber(value)
 }
 
 export function formatNumberValue(value: number | null | undefined, options?: Intl.NumberFormatOptions) {
@@ -149,13 +214,13 @@ export function formatNumberValue(value: number | null | undefined, options?: In
 export function getFormatLocaleOptions(displayLanguage?: string | null): FormatLocaleOption[] {
   const language = String(displayLanguage || i18n.global.locale.value || 'en')
   const regionNames = typeof Intl.DisplayNames === 'function'
-    ? new Intl.DisplayNames([language], { type: 'region' })
+    ? getDisplayNames(language, { type: 'region' })
     : null
 
   return FORMAT_LOCALE_REGIONS.map(({ countryCode, locale }) => {
     const countryName = regionNames?.of(countryCode) ?? countryCode
-    const dateSample = new Intl.DateTimeFormat(locale).format(FORMAT_SAMPLE_DATE)
-    const numberSample = new Intl.NumberFormat(locale).format(FORMAT_SAMPLE_NUMBER)
+    const dateSample = getDateTimeFormatter(locale).format(FORMAT_SAMPLE_DATE)
+    const numberSample = getNumberFormatter(locale).format(FORMAT_SAMPLE_NUMBER)
 
     return {
       label: `${countryName} - ${dateSample} - ${numberSample}`,

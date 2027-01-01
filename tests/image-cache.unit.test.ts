@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 
+import type { ComputedRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { computed, effectScope, nextTick, watchEffect } from 'vue'
 import { clearImageCache, getCachedImageSrc, invalidateImageCache, preloadImage, registerImageUrlRefresher } from '../src/services/imageCache'
 
 const CONSOLE_IMAGE_URL = 'https://api.example.com/private/console/images/read?path=org-1%2Flogo.png&t=test-token'
@@ -236,5 +238,218 @@ describe('imageCache', () => {
     })
     expect(fetchMock).toHaveBeenNthCalledWith(4, renewedUrl)
     expect(refresher).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not track ITERATE_KEY or unrelated keys when preloadImage runs inside a reactive effect', async () => {
+    const urlA = 'https://api.example.com/private/console/images/read?path=org-1%2Fa.png&t=test-token'
+    const urlB = 'https://api.example.com/private/console/images/read?path=org-1%2Fb.png&t=test-token'
+    let resolveA!: (value: unknown) => void
+    let resolveB!: (value: unknown) => void
+    fetchMock
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveA = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveB = resolve }))
+
+    let runsA = 0
+    let runsB = 0
+    const scope = effectScope()
+    let srcA!: ComputedRef<string>
+    let srcB!: ComputedRef<string>
+    scope.run(() => {
+      srcA = computed(() => {
+        runsA += 1
+        return getCachedImageSrc(urlA)
+      })
+      srcB = computed(() => {
+        runsB += 1
+        return getCachedImageSrc(urlB)
+      })
+      watchEffect(() => {
+        void srcA.value
+      })
+      watchEffect(() => {
+        void srcB.value
+      })
+    })
+
+    expect(runsA).toBe(1)
+    expect(runsB).toBe(1)
+
+    // Resolving only urlA must trigger srcA without re-running srcB.
+    resolveA({
+      ok: true,
+      blob: async () => new Blob(['a-bytes'], { type: 'image/png' }),
+    })
+
+    await vi.waitFor(() => {
+      expect(srcA.value).toBe('blob:cached-1')
+    })
+    await nextTick()
+
+    expect(runsA).toBe(2)
+    expect(runsB).toBe(1)
+    expect(srcB.value).toBe(urlB)
+
+    // Resolving urlB triggers only srcB.
+    resolveB({
+      ok: true,
+      blob: async () => new Blob(['b-bytes'], { type: 'image/png' }),
+    })
+    await vi.waitFor(() => {
+      expect(srcB.value).toBe('blob:cached-2')
+    })
+    await nextTick()
+
+    expect(runsA).toBe(2)
+    expect(runsB).toBe(2)
+    scope.stop()
+  })
+
+  it('counts pending additions but not replacements against the 250 image limit', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    const urls = Array.from({ length: 252 }, (_, i) => CONSOLE_IMAGE_URL.replace('logo', `logo-${i}`))
+    preloadImage(urls[0])
+    await vi.waitFor(() => expect(frames).toHaveLength(1))
+    frames[0](0)
+
+    preloadImage(urls[0], { revalidate: true })
+    await vi.waitFor(() => expect(createObjectURLMock).toHaveBeenCalledTimes(2))
+    for (const url of urls.slice(1))
+      preloadImage(url)
+    await vi.waitFor(() => expect(createObjectURLMock).toHaveBeenCalledTimes(251))
+    invalidateImageCache(urls[1])
+    preloadImage(urls[250])
+    preloadImage(urls[251])
+    await vi.waitFor(() => expect(createObjectURLMock).toHaveBeenCalledTimes(252))
+    frames[1](0)
+    expect(getCachedImageSrc(urls[250])).toMatch(/^blob:cached-/)
+    expect(getCachedImageSrc(urls[251])).toBe(urls[251])
+    expect(fetchMock).toHaveBeenCalledTimes(252)
+  })
+
+  it.each(['org-1/logo.png', CONSOLE_IMAGE_URL])('refreshes a mounted image invalidated before its first frame commit by %s', async (target) => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    let src = ''
+    const stop = watchEffect(() => {
+      src = getCachedImageSrc(CONSOLE_IMAGE_URL)
+    })
+    try {
+      await vi.waitFor(() => expect(frames).toHaveLength(1))
+      invalidateImageCache(target)
+      await vi.waitFor(() => expect(frames).toHaveLength(2))
+      frames[1](16)
+      await nextTick()
+      expect(src).toBe('blob:cached-2')
+      expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:cached-1')
+    }
+    finally {
+      stop()
+    }
+  })
+
+  it('coalesces multiple completed preloads into a single animation-frame commit', async () => {
+    const rafCallbacks: FrameRequestCallback[] = []
+    const rafMock = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    const cancelRafMock = vi.fn()
+    vi.stubGlobal('requestAnimationFrame', rafMock)
+    vi.stubGlobal('cancelAnimationFrame', cancelRafMock)
+
+    const urls = Array.from({ length: 5 }, (_, index) =>
+      `https://api.example.com/private/console/images/read?path=batch-${index}%2Ficon.png&t=test-token`)
+
+    let listRuns = 0
+    const scope = effectScope()
+    let listSrcs!: ComputedRef<string[]>
+    scope.run(() => {
+      listSrcs = computed(() => {
+        listRuns += 1
+        return urls.map(url => getCachedImageSrc(url))
+      })
+      watchEffect(() => {
+        void listSrcs.value
+      })
+    })
+
+    expect(listRuns).toBe(1)
+
+    // Wait for all 5 fetches + blob reads to finish queuing into pendingCommits.
+    await vi.waitFor(() => {
+      expect(createObjectURLMock).toHaveBeenCalledTimes(5)
+    })
+
+    // Only one animation frame is scheduled and the reactive list has not re-run yet.
+    expect(rafMock).toHaveBeenCalledTimes(1)
+    expect(listRuns).toBe(1)
+
+    // Flushing the single frame commits all 5 entries together -> one batched re-run.
+    rafCallbacks.shift()?.(16)
+    await nextTick()
+
+    expect(listRuns).toBe(2)
+    expect(listSrcs.value.every(src => src.startsWith('blob:cached-'))).toBe(true)
+    scope.stop()
+  })
+
+  it('falls back to setTimeout when requestAnimationFrame is unavailable', async () => {
+    vi.stubGlobal('requestAnimationFrame', undefined)
+    vi.stubGlobal('cancelAnimationFrame', undefined)
+
+    preloadImage(CONSOLE_IMAGE_URL)
+    await vi.waitFor(() => {
+      expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-1')
+    })
+  })
+
+  it('revokes pending uncommitted blobs and cancels scheduled flush on invalidate or clear', async () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    let nextRafId = 0
+    const rafMock = vi.fn((cb: FrameRequestCallback) => {
+      const id = ++nextRafId
+      rafCallbacks.set(id, cb)
+      return id
+    })
+    const cancelRafMock = vi.fn((id: number) => {
+      rafCallbacks.delete(id)
+    })
+    vi.stubGlobal('requestAnimationFrame', rafMock)
+    vi.stubGlobal('cancelAnimationFrame', cancelRafMock)
+
+    const urlA = 'https://api.example.com/private/console/images/read?path=org-1%2Fpending-a.png&t=test-token'
+    const urlB = 'https://api.example.com/private/console/images/read?path=org-1%2Fpending-b.png&t=test-token'
+
+    preloadImage(urlA)
+    preloadImage(urlB)
+    await vi.waitFor(() => {
+      expect(createObjectURLMock).toHaveBeenCalledTimes(2)
+    })
+
+    // Invalidate only urlA while both are still pending commit.
+    invalidateImageCache('org-1/pending-a.png')
+    expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:cached-1')
+
+    // Flush the frame: urlB commits, urlA does not.
+    for (const cb of Array.from(rafCallbacks.values()))
+      cb(16)
+    rafCallbacks.clear()
+    expect(getCachedImageSrc(urlB)).toBe('blob:cached-2')
+    expect(getCachedImageSrc(urlA)).toBe(urlA)
+
+    // Now test clearImageCache cancelling a pending flush completely.
+    const urlC = 'https://api.example.com/private/console/images/read?path=org-1%2Fpending-c.png&t=test-token'
+    preloadImage(urlC)
+    await vi.waitFor(() => {
+      expect(createObjectURLMock).toHaveBeenCalledTimes(4)
+    })
+    const scheduledBeforeClear = nextRafId
+    clearImageCache()
+
+    expect(cancelRafMock).toHaveBeenCalledWith(scheduledBeforeClear)
+    expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:cached-4')
+    expect(rafCallbacks.size).toBe(0)
   })
 })

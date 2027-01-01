@@ -46,6 +46,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.get_account_removal_date()', false),
   ('public.get_app_access_rbac(uuid)', false),
   ('public.get_app_cicd_encryption_policy(character varying)', false),
+  ('public.get_app_list_org_ids()', true),
   ('public.get_app_metrics(uuid)', false),
   ('public.get_app_metrics(uuid, character varying, date, date)', true),
   ('public.get_app_metrics(uuid, date, date)', true),

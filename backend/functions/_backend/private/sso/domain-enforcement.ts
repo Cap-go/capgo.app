@@ -43,7 +43,7 @@ export async function querySsoRpcWithRetry<T>(
 export async function querySsoEnforcementByDomain(
   c: Context,
   domain: string,
-): Promise<{ data: getSsoEnforcementByDomain.Row[] | null, error: Error | null }> {
+): Promise<{ data: getSsoEnforcementByDomain.Row | null, error: Error | null }> {
   return querySsoRpcWithRetry(
     c,
     { kind: 'anon' },
@@ -61,5 +61,5 @@ export async function isEmailDomainSsoEnforced(c: Context, email: string): Promi
   if (error)
     throw error
 
-  return data?.[0]?.enforce_sso === true
+  return data?.enforce_sso === true
 }

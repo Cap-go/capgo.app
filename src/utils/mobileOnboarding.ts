@@ -488,17 +488,7 @@ export function withMobileOnboardingState(
   return next as Json
 }
 
-/**
- * Keeps a phone user who is mid-way through the zero-computer flow on `/onboarding/app`
- * across tab reloads (for example when switching to GitHub to generate a token), until they
- * explicitly open their app or finish the mobile onboarding flow.
- */
-export function shouldKeepMobileVibeOnboardingOnAppPage(onboarding: unknown, path: string): boolean {
-  if (path !== '/onboarding/app')
-    return false
-  const state = readMobileOnboardingState(onboarding)
-  return state.path === 'vibe_coded' && !state.completedAt
-}
+export { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboardingGuard'
 
 /**
  * Decides whether `/onboarding/app` opens on the phone-specific chooser/resume screen.

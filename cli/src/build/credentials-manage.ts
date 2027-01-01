@@ -23,7 +23,7 @@ import {
   clearSavedCredentials,
   getGlobalCredentialsPath,
   getLocalCredentialsPath,
-  listAllApps,
+  loadAllCredentials,
   loadSavedCredentials,
   removeSavedCredentialKeys,
   updateSavedCredentials,
@@ -40,7 +40,7 @@ interface ManageCredentialsOptions {
   local?: boolean
 }
 
-interface AppEntry {
+export interface AppEntry {
   appId: string
   local: boolean
   platforms: Array<'ios' | 'android'>
@@ -605,14 +605,13 @@ async function detectAppIdFromCapacitor(entries: AppEntry[]): Promise<{ appId: s
   }
 }
 
-async function loadEntries(localOnly?: boolean): Promise<AppEntry[]> {
+export async function loadEntries(localOnly?: boolean): Promise<AppEntry[]> {
   const entries: AppEntry[] = []
   const scopes: Array<{ local: boolean }> = localOnly ? [{ local: true }] : [{ local: false }, { local: true }]
 
   for (const scope of scopes) {
-    const appIds = await listAllApps(scope.local)
-    for (const appId of appIds) {
-      const saved = await loadSavedCredentials(appId, scope.local)
+    const all = await loadAllCredentials(scope.local)
+    for (const [appId, saved] of Object.entries(all)) {
       if (!saved)
         continue
       const platforms: Array<'ios' | 'android'> = []

@@ -43,7 +43,7 @@ jobs:
             echo "::error::cli/dist/index.js not found; build output path changed or build failed"
             exit 1
           }
-          if grep -q "CAPGO_KEYCHAIN_HELPER_PATH" cli/dist/index.js; then
+          if grep -q "CAPGO_KEYCHAIN_HELPER_PATH" cli/dist/*.js; then
             echo "::error::CAPGO_KEYCHAIN_HELPER_PATH leaked into the release bundle — dead-code elimination failed"
             exit 1
           fi
