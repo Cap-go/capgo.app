@@ -2257,7 +2257,10 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
           uploadFail('Cannot upload delta files without manifest upload authorization')
         if (deltaStoppedForZip) {
           // Show what the stopped delta upload printed, but treat it as a delta failure only.
-          await backgroundDelta?.join().catch(() => {})
+          // A stopped upload that still ignores its cancel must not hang the command here either,
+          // and its held output (spinner included) is only released once it has settled.
+          if (backgroundDelta && await settledWithin(backgroundDelta.settled(), deltaWaitLimits.cancelMs))
+            await backgroundDelta.join().catch(() => {})
           throw new DeltaStoppedForZipError()
         }
         finalManifest = await (backgroundDelta ? backgroundDelta.join() : uploadDelta(manifestUploadAuthorization))
