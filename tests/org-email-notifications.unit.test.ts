@@ -493,6 +493,7 @@ describe('sendNotifToOrgMembersOnce', () => {
         failedChunks: 1,
         failedEvents: 2,
         retryable: true,
+        rejection: 'HTTP 429',
       })
       return false
     })
@@ -504,7 +505,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
       undefined,
       { requireCompleteRecipients: true, retryOnExplicitRejection: true },
-    )).rejects.toThrow('Bento batch delivery rejected before acceptance')
+    )).rejects.toThrow('Bento batch delivery rejected before acceptance for user:weekly_stats (HTTP 429)')
 
     trackBentoEventBatchMock.mockImplementationOnce(async (_c, _events, _signal, options) => {
       options?.onOutcome?.({

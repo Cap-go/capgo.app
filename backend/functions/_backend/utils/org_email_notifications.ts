@@ -688,7 +688,7 @@ export async function sendEmailBatchToOrgMembers(
         : {}),
     })
     if (options.retryOnExplicitRejection && outcome?.retryable)
-      throw new Error(`Bento batch delivery rejected before acceptance for ${eventName}`)
+      throw new Error(`Bento batch delivery rejected before acceptance for ${eventName} (${outcome.rejection ?? 'unspecified'})`)
     return outcome?.acceptedEvents ?? 0
   }
 

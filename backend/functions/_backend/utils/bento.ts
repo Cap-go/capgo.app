@@ -268,6 +268,7 @@ export interface BentoMultiEmailBatchEvent extends BentoBatchEvent {
 }
 
 export interface BentoBatchOutcome {
+  rejection?: 'HTTP 401' | 'HTTP 403' | 'HTTP 429' | 'all events rejected'
   acceptedChunks: number
   acceptedEvents: number
   failedChunks: number
@@ -456,7 +457,7 @@ async function sendBentoEventChunks(
   let failedChunks = 0
   let failedEvents = 0
   let sawAmbiguousFailure = false
-  let sawExplicitRejection = false
+  let rejection: BentoBatchOutcome['rejection']
   let abortedOrTimedOut = false
   let remainingRetryDelayMs = maxTotalRetryDelayMs
 
@@ -531,7 +532,7 @@ async function sendBentoEventChunks(
             failedChunks++
             failedEvents += chunk.length
             if (summary.results === 0 && summary.failed === payload.events.length)
-              sawExplicitRejection = true
+              rejection = 'all events rejected'
             else
               sawAmbiguousFailure = true
           }
@@ -569,7 +570,7 @@ async function sendBentoEventChunks(
             // Rate limit retries exhausted or Retry-After exceeds budget: stop
             // remaining chunks cleanly instead of hammering Bento.
             cloudlogErr({ requestId: c.get('requestId'), message: `${logLabel} error`, error: serializeError(error) })
-            sawExplicitRejection = true
+            rejection = 'HTTP 429'
             failedChunks += totalChunks - chunkIndex
             failedEvents += events.length - start
             stopRemainingChunks = true
@@ -587,7 +588,7 @@ async function sendBentoEventChunks(
           }
 
           if (error instanceof BentoApiError && (error.status === 401 || error.status === 403)) {
-            sawExplicitRejection = true
+            rejection = `HTTP ${error.status}`
             failedChunks += totalChunks - chunkIndex
             failedEvents += events.length - start
             stopRemainingChunks = true
@@ -612,12 +613,14 @@ async function sendBentoEventChunks(
   })
 
   const allAccepted = failedChunks === 0
+  const retryable = !allAccepted && acceptedChunks === 0 && rejection !== undefined && !sawAmbiguousFailure && !abortedOrTimedOut
   options?.onOutcome?.({
     acceptedChunks,
     acceptedEvents,
     failedChunks,
     failedEvents,
-    retryable: !allAccepted && acceptedChunks === 0 && sawExplicitRejection && !sawAmbiguousFailure && !abortedOrTimedOut,
+    retryable,
+    ...(retryable ? { rejection } : {}),
   })
 
   return allAccepted
