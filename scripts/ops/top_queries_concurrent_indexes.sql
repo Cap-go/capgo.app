@@ -4,6 +4,7 @@
 -- 20261231001000_delta_unfinished_upload_index.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
 -- 20270101090000_stats_audit_builds_devices_indexes.sql,
+-- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
@@ -77,6 +78,22 @@ WHERE n.nspname = 'public'
 ORDER BY c.relname
 \gexec
 
+SELECT pg_catalog.format('DROP INDEX CONCURRENTLY pgmq.%I;', c.relname)
+FROM pg_catalog.pg_index AS i
+JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_class AS t ON t.oid = i.indrelid
+JOIN pg_catalog.pg_namespace AS tn ON tn.oid = t.relnamespace
+WHERE n.nspname = 'pgmq'
+  AND tn.nspname = 'pgmq'
+  AND t.relkind = 'r'
+  AND t.relname LIKE 'q\_%' ESCAPE '\'
+  AND NOT i.indisvalid
+  AND c.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
+  AND pg_catalog.pg_has_role(CURRENT_USER, c.relowner, 'USAGE')
+ORDER BY c.relname
+\gexec
+
 -- Guarded creation: emit CREATE INDEX CONCURRENTLY only when the target index does not yet
 -- exist with indisvalid = true, avoiding table locks on steady-state deploys.
 -- Each row executes as its own standalone statement via \gexec.
@@ -141,6 +158,45 @@ WHERE NOT EXISTS (
     AND i.indisvalid
 )
 ORDER BY items.ord
+\gexec
+
+-- Partial stuck-message indexes for cleanup_queue_messages (20270101070000_pgmq_cleanup_and_bounded_waker.sql).
+-- Dynamic over existing pgmq.q_* tables so large/busy production queues build concurrently with zero write lock.
+SELECT pg_catalog.format(
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON pgmq.%I (msg_id) WHERE (read_ct > 5);',
+  ((t.relname || '_stuck_read_ct_idx')::pg_catalog.name)::text,
+  t.relname
+)
+FROM pg_catalog.pg_class AS t
+JOIN pg_catalog.pg_namespace AS ns ON ns.oid = t.relnamespace
+WHERE ns.nspname = 'pgmq'
+  AND t.relkind = 'r'
+  AND t.relname LIKE 'q\_%' ESCAPE '\'
+  AND pg_catalog.pg_has_role(CURRENT_USER, t.relowner, 'USAGE')
+  AND EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute AS a
+    WHERE a.attrelid = t.oid
+      AND a.attname = 'read_ct'
+      AND NOT a.attisdropped
+  )
+  AND EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute AS a
+    WHERE a.attrelid = t.oid
+      AND a.attname = 'msg_id'
+      AND NOT a.attisdropped
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_index AS i
+    JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace AS idx_ns ON idx_ns.oid = idx.relnamespace
+    WHERE idx_ns.nspname = 'pgmq'
+      AND idx.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
+      AND i.indisvalid
+  )
+ORDER BY t.relname
 \gexec
 
 -- Heavy builds (opt-in, see header). Each statement is independent and resumable: valid

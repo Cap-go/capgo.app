@@ -258,6 +258,123 @@ await test('cleanupCapturedJobFiles with keepAiPromptFile=true preserves .ai-pro
     throw new Error('.ai-prompt.txt should have been preserved')
 })
 
+await test('coalesces 10,000 burst lines into a single appendFile call with byte-for-byte parity', async () => {
+  const jobId = 'job-burst-10k'
+  let appendCalls = 0
+  const lifecycle = createLogCaptureLifecycle({
+    appendFile: async (path, data, options) => {
+      appendCalls++
+      await appendFile(path, data, options)
+    },
+  })
+
+  await lifecycle.startCaptureForJob(jobId)
+  const expected = []
+  for (let i = 0; i < 10_000; i++) {
+    const line = `line-${i}: build step output ${i % 17}`
+    expected.push(`${line}\n`)
+    lifecycle.appendCapturedLine(jobId, line)
+  }
+
+  await lifecycle.flushCapturedLogs(jobId)
+  const content = await lifecycle.readCapturedLog(jobId)
+  if (appendCalls !== 1)
+    throw new Error(`expected 1 coalesced appendFile call for synchronous burst, got ${appendCalls}`)
+  const expectedContent = expected.join('')
+  if (content !== expectedContent)
+    throw new Error(`byte mismatch: expected ${expectedContent.length} chars, got ${content.length}`)
+
+  await lifecycle.cleanupCapturedJobFiles(jobId, { keepAiPromptFile: false })
+})
+
+await test('coalesces lines buffered while an appendFile write is in flight', async () => {
+  const jobId = 'job-inflight-coalesce'
+  let appendCalls = 0
+  let releaseFirstWrite
+  const firstWriteGate = new Promise((resolve) => { releaseFirstWrite = resolve })
+  const lifecycle = createLogCaptureLifecycle({
+    appendFile: async (path, data, options) => {
+      appendCalls++
+      if (appendCalls === 1)
+        await firstWriteGate
+      await appendFile(path, data, options)
+    },
+  })
+
+  await lifecycle.startCaptureForJob(jobId)
+  lifecycle.appendCapturedLine(jobId, 'first-batch-a')
+  lifecycle.appendCapturedLine(jobId, 'first-batch-b')
+  // Allow the microtask drain to start the first appendFile call.
+  await new Promise(resolve => setImmediate(resolve))
+
+  const secondBatch = []
+  for (let i = 0; i < 500; i++) {
+    const line = `inflight-${i}`
+    secondBatch.push(line)
+    lifecycle.appendCapturedLine(jobId, line)
+  }
+
+  releaseFirstWrite()
+  await lifecycle.flushCapturedLogs(jobId)
+  const content = await lifecycle.readCapturedLog(jobId)
+  if (appendCalls !== 2)
+    throw new Error(`expected 2 appendFile calls (initial + coalesced in-flight batch), got ${appendCalls}`)
+  const expectedContent = `${['first-batch-a', 'first-batch-b', ...secondBatch].join('\n')}\n`
+  if (content !== expectedContent)
+    throw new Error('in-flight coalesced output did not match expected order/content')
+
+  await lifecycle.cleanupCapturedJobFiles(jobId, { keepAiPromptFile: false })
+})
+
+await test('latches the first write error across subsequent batches', async () => {
+  const jobId = 'job-error-latch'
+  let appendCalls = 0
+  let releaseFirstWrite
+  const firstWriteGate = new Promise((resolve) => { releaseFirstWrite = resolve })
+  const lifecycle = createLogCaptureLifecycle({
+    appendFile: async (path, data, options) => {
+      appendCalls++
+      if (appendCalls === 1) {
+        await firstWriteGate
+        throw new Error('first disk error')
+      }
+      if (appendCalls === 2)
+        throw new Error('second disk error')
+      await appendFile(path, data, options)
+    },
+  })
+
+  await lifecycle.startCaptureForJob(jobId)
+  lifecycle.appendCapturedLine(jobId, 'batch-1')
+  await new Promise(resolve => setImmediate(resolve))
+  lifecycle.appendCapturedLine(jobId, 'batch-2')
+  releaseFirstWrite()
+
+  let caught
+  try {
+    await lifecycle.flushCapturedLogs(jobId)
+  }
+  catch (err) {
+    caught = err
+  }
+  if (!caught || !caught.message.includes('first disk error'))
+    throw new Error(`expected first latched error, got: ${caught?.message ?? 'no error'}`)
+
+  // Subsequent successful writes must not clear the latched error.
+  lifecycle.appendCapturedLine(jobId, 'batch-3')
+  let caughtAgain
+  try {
+    await lifecycle.flushCapturedLogs(jobId)
+  }
+  catch (err) {
+    caughtAgain = err
+  }
+  if (!caughtAgain || !caughtAgain.message.includes('first disk error'))
+    throw new Error(`expected first latched error to persist, got: ${caughtAgain?.message ?? 'no error'}`)
+
+  await lifecycle.cleanupCapturedJobFiles(jobId, { keepAiPromptFile: false })
+})
+
 await rm(TEST_DIR, { recursive: true, force: true })
 
 console.log(`\n${passed} passed, ${failed} failed`)
