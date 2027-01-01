@@ -193,7 +193,12 @@ async function listWantedPrefixSizes(
   let cursor: string | undefined
   let pages = 0
   try {
-    while (pages < R2_SIZE_LIST_PAGE_BUDGET && foundCountFor(wanted, found) < wanted.size) {
+    while (true) {
+      const remaining = wanted.size - foundCountFor(wanted, found)
+      // A page must not cost more than the HEAD rounds it replaces, so historical-object-heavy
+      // prefixes fall back to bounded-concurrency HEAD after a few pages instead of 50.
+      if (remaining <= 0 || pages >= Math.min(R2_SIZE_LIST_PAGE_BUDGET, Math.ceil(remaining / R2_SIZE_LOOKUP_CONCURRENCY)))
+        break
       const listed = await bucket.list({
         prefix,
         limit: R2_SIZE_LIST_PAGE_SIZE,

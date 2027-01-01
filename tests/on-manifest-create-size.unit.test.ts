@@ -610,6 +610,28 @@ describe('on_manifest_create size lookup', () => {
     expect(rowsById.get(50)?.file_size).toBe(2050)
   })
 
+  it('stops listing a history-heavy prefix once pages would cost more than the HEADs they replace', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const count = onManifestCreateTestUtils.r2SizeListMinKeys
+    const { items, rowsById } = makeSizedBatch(count, prefix)
+    const objects = new Map<string, number>()
+    // 50,000 historical objects sort before every requested key.
+    for (let i = 0; i < 50_000; i++)
+      objects.set(`${prefix}a-old-${String(i).padStart(6, '0')}.js`, 10)
+    for (const row of rowsById.values())
+      objects.set(row.s3_path!, 4000 + row.id)
+    const { head, list } = makeListedBucket(objects)
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(list.mock.calls.length).toBeLessThanOrEqual(Math.ceil(count / 6))
+    expect(head).toHaveBeenCalledTimes(count)
+    expect(rowsById.get(1)?.file_size).toBe(4001)
+  })
+
   it('keeps HEAD for small batches even when ATTACHMENT_BUCKET.list is available', async () => {
     const prefix = `orgs/org-1/apps/com.example.app/delta/`
     const count = onManifestCreateTestUtils.r2SizeListMinKeys - 1
