@@ -8,7 +8,7 @@ import type { StandardSchema } from '../utils/schema_validation.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { parse } from '@std/semver'
 import { Hono } from 'hono/tiny'
-import { getAppStatus, setAppStatus } from '../utils/appStatus.ts'
+import { defaultAppStatusMiss, getAppStatus, setAppStatus } from '../utils/appStatus.ts'
 import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSelfIPRequest, recordChannelSelfRequest } from '../utils/channelSelfRateLimit.ts'
 import { deleteChannelSelfOverride, getChannelSelfOverride, isChannelSelfStoreEnabled, setChannelSelfOverride } from '../utils/channelSelfStore.ts'
 import { parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
@@ -738,10 +738,6 @@ async function parseChannelSelfPluginRequest(
   const bodyParsed = parsePluginBody<DeviceLink>(c, body, schema, requireDevice)
 
   await enforceServingPolicy(c, bodyParsed.app_id)
-  const ipLimit = await assertChannelSelfIPRateLimit(c, bodyParsed.app_id)
-  if (ipLimit) {
-    return { response: ipLimit }
-  }
 
   return { body, bodyParsed }
 }
@@ -849,45 +845,57 @@ async function runChannelSelfDeviceOperation(
   bodyParsed: DeviceLink,
   operation: ChannelSelfDeviceOperation,
   operationLabel: string,
-  run: (pgDb: ReturnType<typeof getPgExecutor>, edgeCache: boolean) => Promise<Response>,
+  run: (pgDb: ReturnType<typeof getPgExecutor>, appStatus: AppStatusResult, edgeCache: boolean) => Promise<Response>,
   channel?: string,
 ) {
-  const rateLimitStatus = await isChannelSelfRateLimited(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel)
+  // Old KV-backed requests and new local-storage requests can use the read replica.
+  const canUseReadReplica = isChannelSelfStoreEnabled(c) || isChannelSelfLocalChannelStorageVersion(c, bodyParsed, operationLabel)
+  const [ipRateLimitStatus, rateLimitStatus, pluginState] = await Promise.all([
+    checkChannelSelfIPRateLimit(c, bodyParsed.app_id, 'Channel self IP rate limited'),
+    isChannelSelfRateLimited(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel),
+    canUseReadReplica ? startPluginStateRequest(c, bodyParsed.app_id, bodyParsed.device_id) : Promise.resolve(null),
+  ])
+
+  if (ipRateLimitStatus.limited) {
+    c.header('X-Plugin-State', undefined)
+    return simpleRateLimit({ reason: 'ip_rate_limit_exceeded', app_id: bodyParsed.app_id, ...buildRateLimitInfo(ipRateLimitStatus.resetAt) })
+  }
   if (rateLimitStatus.limited) {
+    c.header('X-Plugin-State', undefined)
     cloudlog({ requestId: c.get('requestId'), message: `Channel self ${operation} rate limited`, app_id: bodyParsed.app_id, device_id: bodyParsed.device_id, channel })
     return simpleRateLimit({ app_id: bodyParsed.app_id, device_id: bodyParsed.device_id, ...buildRateLimitInfo(rateLimitStatus.resetAt) })
   }
 
-  // Old KV-backed requests and new local-storage requests can use the read replica.
-  const canUseReadReplica = isChannelSelfStoreEnabled(c) || isChannelSelfLocalChannelStorageVersion(c, bodyParsed, operationLabel)
+  const record = async () => {
+    await Promise.all([
+      recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel),
+      recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id),
+    ])
+  }
+
   if (!canUseReadReplica && shouldSkipChannelSelfPostgresFallback(c)) {
-    await recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel)
-    await recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id)
+    await record()
     logSkippedSupabaseWrite(c, 'channel_self channel_devices fallback')
     return simpleError200(c, 'channel_self_server_storage_unavailable', 'Server channel_self storage unavailable')
   }
 
-  const record = async () => {
-    await recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel)
-    await recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id)
-  }
-
   // The KV plugin state and the edge cache only serve read-replica requests; the primary fallback is unchanged.
-  const pluginState = canUseReadReplica ? await startPluginStateRequest(c, bodyParsed.app_id, bodyParsed.device_id) : null
   if (pluginState) {
-    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, pgDb => run(pgDb, false), record)
+    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, pgDb => run(pgDb, defaultAppStatusMiss(), false), record)
     if (stateResponse)
       return stateResponse
   }
+
+  const appStatus = await getAppStatus(c, bodyParsed.app_id)
   if (canUseReadReplica && shouldUseUpdatesEdgeCache(c, bodyParsed.app_id, bodyParsed.device_id))
-    return await runChannelSelfWithLazyPgClient(c, pgDb => run(pgDb, true), record)
+    return await runChannelSelfWithLazyPgClient(c, pgDb => run(pgDb, appStatus, true), record)
 
   const pgClient = await getPgClient(c, canUseReadReplica)
 
   return await runChannelSelfWithPgClient(
     c,
     pgClient,
-    pgDb => run(pgDb, false),
+    pgDb => run(pgDb, appStatus, false),
     record,
   )
 }
@@ -906,10 +914,12 @@ app.post('/', async (c) => {
   }
   const { bodyParsed } = parsed
   if (!bodyParsed.channel) {
+    const ipLimit = await assertChannelSelfIPRateLimit(c, bodyParsed.app_id)
+    if (ipLimit) {
+      return ipLimit
+    }
     return simpleError200(c, 'missing_channel', 'Cannot find channel in body')
   }
-
-  const appStatus = await getAppStatus(c, bodyParsed.app_id)
 
   // Rate limit: max 10 set per second per device+app, and same set max once per 1 second
   return await runChannelSelfDeviceOperation(
@@ -917,7 +927,7 @@ app.post('/', async (c) => {
     bodyParsed,
     'set',
     'POST',
-    (pgDb, edgeCache) => post(c, pgDb, bodyParsed, appStatus, edgeCache),
+    (pgDb, appStatus, edgeCache) => post(c, pgDb, bodyParsed, appStatus, edgeCache),
     bodyParsed.channel,
   )
 })
@@ -932,7 +942,6 @@ app.put('/', async (c) => {
     return parsed.response
   }
   const { bodyParsed } = parsed
-  const appStatus = await getAppStatus(c, bodyParsed.app_id)
 
   // Rate limit: max 10 get per second per device+app
   return await runChannelSelfDeviceOperation(
@@ -940,7 +949,7 @@ app.put('/', async (c) => {
     bodyParsed,
     'get',
     'PUT',
-    (pgDb, edgeCache) => put(c, pgDb, bodyParsed, appStatus, edgeCache),
+    (pgDb, appStatus, edgeCache) => put(c, pgDb, bodyParsed, appStatus, edgeCache),
   )
 })
 
@@ -951,7 +960,6 @@ app.delete('/', async (c) => {
     return parsed.response
   }
   const { bodyParsed } = parsed
-  const appStatus = await getAppStatus(c, bodyParsed.app_id)
 
   // Rate limit: max 10 delete per second per device+app
   return await runChannelSelfDeviceOperation(
@@ -959,7 +967,7 @@ app.delete('/', async (c) => {
     bodyParsed,
     'delete',
     'DELETE',
-    (pgDb, edgeCache) => deleteOverride(c, pgDb, bodyParsed, appStatus, edgeCache),
+    (pgDb, appStatus, edgeCache) => deleteOverride(c, pgDb, bodyParsed, appStatus, edgeCache),
   )
 })
 
@@ -970,31 +978,47 @@ app.get('/', async (c) => {
     return parsed.response
   }
   const { body: bodyRaw, bodyParsed } = parsed
-  const appStatus = await getAppStatus(c, bodyParsed.app_id)
+
+  const [ipRateLimitStatus, rateLimitStatus, pluginState] = await Promise.all([
+    checkChannelSelfIPRateLimit(c, bodyParsed.app_id, 'Channel self IP rate limited'),
+    bodyRaw.device_id
+      ? isChannelSelfRateLimited(c, bodyParsed.app_id, bodyRaw.device_id, 'list')
+      : Promise.resolve(null),
+    startPluginStateRequest(c, bodyParsed.app_id, bodyRaw.device_id ?? ''),
+  ])
+
+  if (ipRateLimitStatus.limited) {
+    c.header('X-Plugin-State', undefined)
+    return simpleRateLimit({ reason: 'ip_rate_limit_exceeded', app_id: bodyParsed.app_id, ...buildRateLimitInfo(ipRateLimitStatus.resetAt) })
+  }
 
   // Rate limit: max 10 list per second per device+app (if device_id is provided)
-  if (bodyRaw.device_id) {
-    const rateLimitStatus = await isChannelSelfRateLimited(c, bodyParsed.app_id, bodyRaw.device_id, 'list')
-    if (rateLimitStatus.limited) {
-      cloudlog({ requestId: c.get('requestId'), message: 'Channel self list rate limited', app_id: bodyParsed.app_id, device_id: bodyRaw.device_id })
-      return simpleRateLimit({ app_id: bodyParsed.app_id, device_id: bodyRaw.device_id, ...buildRateLimitInfo(rateLimitStatus.resetAt) })
-    }
+  if (rateLimitStatus?.limited) {
+    c.header('X-Plugin-State', undefined)
+    cloudlog({ requestId: c.get('requestId'), message: 'Channel self list rate limited', app_id: bodyParsed.app_id, device_id: bodyRaw.device_id })
+    return simpleRateLimit({ app_id: bodyParsed.app_id, device_id: bodyRaw.device_id, ...buildRateLimitInfo(rateLimitStatus.resetAt) })
   }
 
   const record = async () => {
     // Record the request for rate limiting (all requests to prevent abuse, if device_id is provided)
     if (bodyRaw.device_id) {
-      await recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyRaw.device_id, 'list')
+      await Promise.all([
+        recordChannelSelfRequestSafely(c, bodyParsed.app_id, bodyRaw.device_id, 'list'),
+        recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id),
+      ])
     }
-    await recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id)
+    else {
+      await recordChannelSelfIPRateLimitSafely(c, bodyParsed.app_id)
+    }
   }
 
-  const pluginState = await startPluginStateRequest(c, bodyParsed.app_id, bodyRaw.device_id ?? '')
   if (pluginState) {
-    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, pgDb => listCompatibleChannels(c, pgDb, bodyParsed, appStatus), record)
+    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, pgDb => listCompatibleChannels(c, pgDb, bodyParsed, defaultAppStatusMiss()), record)
     if (stateResponse)
       return stateResponse
   }
+
+  const appStatus = await getAppStatus(c, bodyParsed.app_id)
 
   // Without a device id there is no per-device bucket: keep the live path.
   if (bodyRaw.device_id && shouldUseUpdatesEdgeCache(c, bodyParsed.app_id, bodyRaw.device_id))
