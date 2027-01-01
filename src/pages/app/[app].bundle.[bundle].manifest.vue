@@ -20,7 +20,7 @@ import { formatBytes } from '~/services/conversion'
 import { useDisplayStore } from '~/stores/display'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
-type ManifestViewRow = Pick<Database['public']['Views']['version_manifest']['Row'], 'file_name' | 'file_hash' | 'file_size'>
+type ManifestViewRow = Pick<Database['public']['Views']['version_manifest']['Row'], 'app_version_id' | 'file_name' | 'file_hash' | 'file_size'>
 // View columns are typed nullable; every row the view returns is complete.
 type ManifestEntry = { [K in keyof ManifestViewRow]: K extends 'file_size' ? ManifestViewRow[K] : NonNullable<ManifestViewRow[K]> }
 
@@ -321,7 +321,7 @@ async function fetchManifestEntries(versionId: number, isCurrent: () => boolean,
   while (true) {
     const { data, error } = await capgo
       .from('version_manifest')
-      .select('file_name, file_hash, file_size')
+      .select('app_version_id, file_name, file_hash, file_size')
       .eq('app_version_id', versionId)
       .order('file_name', { ascending: true })
       .order('id', { ascending: true })
