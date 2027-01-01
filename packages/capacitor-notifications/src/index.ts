@@ -1782,6 +1782,24 @@ function currentManualBadgeVersion() {
   return state.manualBadgeVersion
 }
 
+// A sync that starts while a write is pending captures that write. If the write
+// later fails, the captured version no longer matches, but the server response
+// is still valid for the restored native count unless it echoes the rejection.
+function canApplyManualBadgeSync(captured: number, response: Record<string, unknown>, started?: PendingBadge) {
+  if (captured === currentManualBadgeVersion())
+    return true
+  const pending = state.pendingBadge
+  if (pending?.manualVersion && pending.recipientVersion === state.recipientVersion)
+    return false
+  // A committed manual write stays until a later sync reports a settled count.
+  if (started?.outcome !== 'failed' || started.manualVersion !== captured || state.manualBadgeVersion !== 0)
+    return false
+  const badge = typeof response.badge === 'number' ? Math.max(0, Math.trunc(response.badge)) : undefined
+  // The in-flight request already reported the rejected count. Ignore an echo
+  // of that value, but still apply a different newer server badge.
+  return badge !== started.applied.badge
+}
+
 function badgeBeforeWrite(staged: boolean) {
   const prior = state.pendingBadge
   const value = staged ? state.unregisteredBadge : { badge: state.badge, badgeRevision: state.badgeRevision }
@@ -1932,6 +1950,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   if (!isCurrent() || !registration)
     return pending()
   const manualBadgeVersion = currentManualBadgeVersion()
+  const startedBadge = state.pendingBadge
   const response = await postJson(serverUrl, '/notifications/sync', {
     appId,
     nativeInstallId,
@@ -1946,7 +1965,7 @@ async function syncBadgeWithServer(startup = false): Promise<CapgoNotificationSy
   if (!isCurrent())
     return pending()
   // Keep the replay probe even if we cannot compare badge revisions yet.
-  const canApply = !target.badgeReadFailed && manualBadgeVersion === currentManualBadgeVersion()
+  const canApply = !target.badgeReadFailed && canApplyManualBadgeSync(manualBadgeVersion, response, startedBadge)
   return applySyncResponse(target, canApply ? response : {}, { ...replay, probe: 'after' })
 }
 
