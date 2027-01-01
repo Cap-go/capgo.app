@@ -22,8 +22,9 @@ fi
 
 # Keep the default order check for every migration except the five that
 # landed after production had applied 20261117115240, drop_pg_net, which
-# landed after production had applied 20261126121720, and build_requests_trial,
-# which landed after production had applied 20261230002232.
+# landed after production had applied 20261126121720, build_requests_trial,
+# which landed after production had applied 20261230002232, and the ten
+# 20261230 migrations that landed after production had applied 20261230150000.
 push_migrations() {
   local db_url="$1"
   local plan
@@ -46,7 +47,17 @@ push_migrations() {
       supabase/migrations/20261117031521_billing_profile_currency.sql|\
       supabase/migrations/20261117032322_simulator_idle_stop.sql|\
       supabase/migrations/20261125134644_drop_pg_net.sql|\
-      supabase/migrations/20261229160000_build_requests_trial.sql)
+      supabase/migrations/20261229160000_build_requests_trial.sql|\
+      supabase/migrations/20261230021000_index_version_meta_storage_freshness.sql|\
+      supabase/migrations/20261230030000_optimize_version_files_rls.sql|\
+      supabase/migrations/20261230031000_optimize_get_accessible_apps_for_apikey_v2.sql|\
+      supabase/migrations/20261230062507_bound_pgmq_read_visibility.sql|\
+      supabase/migrations/20261230073000_index_version_and_bandwidth_usage.sql|\
+      supabase/migrations/20261230075100_wake_chart_refresh.sql|\
+      supabase/migrations/20261230075657_hash_last_upload_bundle_permissions.sql|\
+      supabase/migrations/20261230091000_optimize_rbac_check_permissions.sql|\
+      supabase/migrations/20261230105000_on_version_update_trigger_guard.sql|\
+      supabase/migrations/20261230105300_rls_set_based_and_stable_rbac.sql)
         found=true ;;
       *) return 1 ;;
     esac
