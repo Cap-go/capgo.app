@@ -1,3 +1,4 @@
+import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { getBundleUrl, getManifestUrl } from '../utils/downloadUrl.ts'
@@ -68,37 +69,34 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
     throw simpleError('cannot_get_owner_org', 'Cannot get owner org', { bundle })
   }
 
-  if (body.isManifest) {
-    let manifest: { file_name: string, file_hash: string, s3_path: string }[] = []
-    let getManifestError: unknown = null
-    try {
-      // Bound this read at the CLI upload limit (MAX_MANIFEST_ENTRIES).
-      const rows = await withRlsContext(c, authPrincipal(c), client => listDownloadManifest.run(client, {
-        appVersionId: bundle.id,
-      }))
-      manifest = rows.map(row => ({
-        file_name: row.file_name,
-        file_hash: row.file_hash ?? '',
-        s3_path: row.s3_path ?? '',
-      }))
-    }
-    catch (error) {
-      getManifestError = error
-    }
+  if (body.isManifest)
+    return manifestResponse(c, bundle, userId)
 
-    if (getManifestError) {
-      throw simpleError('cannot_get_manifest', 'Cannot get manifest', { getManifestError })
-    }
-    const manifestEntries = getManifestUrl(c, bundle.id, manifest, userId, !!bundle.manifest_checksum)
-    if (bundle.manifest_checksum && (!manifestEntries.length || manifestEntries.length !== bundle.manifest_count))
-      throw simpleError('cannot_get_manifest', 'Incomplete checksummed manifest')
-    return c.json({ manifest: manifestEntries, manifest_checksum: bundle.manifest_checksum ?? undefined })
-  }
-  else {
-    const url = await getBundleUrl(c, bundle.r2_path, userId, bundle.checksum ?? '')
-    if (!url)
-      throw simpleError('cannot_get_bundle_url', 'Cannot get bundle url')
+  const url = await getBundleUrl(c, bundle.r2_path, userId, bundle.checksum ?? '')
+  if (!url)
+    throw simpleError('cannot_get_bundle_url', 'Cannot get bundle url')
 
-    return c.json({ url })
-  }
+  return c.json({ url })
 })
+
+async function manifestResponse(
+  c: Context<MiddlewareKeyVariables>,
+  bundle: { id: number, manifest_checksum: string | null, manifest_count: number },
+  userId: string,
+) {
+  // Bound this read at the CLI upload limit (MAX_MANIFEST_ENTRIES).
+  const rows = await withRlsContext(c, authPrincipal(c), client => listDownloadManifest.run(client, {
+    appVersionId: bundle.id,
+  })).catch((getManifestError) => {
+    throw simpleError('cannot_get_manifest', 'Cannot get manifest', { getManifestError })
+  })
+  const manifest = rows.map(row => ({
+    file_name: row.file_name,
+    file_hash: row.file_hash ?? '',
+    s3_path: row.s3_path ?? '',
+  }))
+  const manifestEntries = getManifestUrl(c, bundle.id, manifest, userId, !!bundle.manifest_checksum)
+  if (bundle.manifest_checksum && (!manifestEntries.length || manifestEntries.length !== bundle.manifest_count))
+    throw simpleError('cannot_get_manifest', 'Incomplete checksummed manifest')
+  return c.json({ manifest: manifestEntries, manifest_checksum: bundle.manifest_checksum ?? undefined })
+}
