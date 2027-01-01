@@ -3,6 +3,7 @@
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
 -- 20261231001000_delta_unfinished_upload_index.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
+-- 20270101082000_index_deleted_account_email_and_stable_is_not_deleted.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
@@ -49,6 +50,7 @@ WHERE n.nspname = 'public'
     'idx_app_stats_refresh_state_pending',
     'idx_apps_lower_app_id',
     'idx_org_stats_refresh_state_pending',
+    'idx_deleted_account_email',
     'idx_version_usage_app_version_time',
     'idx_version_usage_app_time_version',
     'idx_version_usage_timestamp',
@@ -118,7 +120,10 @@ FROM (
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_timestamp ON public.version_usage USING btree ("timestamp");'),
     -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
     (12, 'idx_bandwidth_usage_app_time',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");')
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
+    -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
+    (13, 'idx_deleted_account_email',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
