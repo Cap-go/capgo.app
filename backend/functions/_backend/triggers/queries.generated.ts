@@ -551,6 +551,7 @@ export const countMonthlyAppVersions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT count(*)::int AS count\nFROM public.app_versions\nWHERE app_id = :appId AND created_at >= :startIso AND created_at < :endExclusiveIso\n",
   params: ["appId","startIso","endExclusiveIso"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT count(*)::int AS count\nFROM public.app_versions\nWHERE app_id = $1 AND created_at >= $2 AND created_at < $3",
   order: ["appId","startIso","endExclusiveIso"],
   marks: [[70,72],[91,93],[111,113]],
@@ -726,13 +727,13 @@ export declare namespace deleteProcessedStripeEvent {
 }
 
 export const deltaGcBeginDelete = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.delta_gc_begin_delete(:appId, :paths::text[], :leaseMs) AS paths\n",
-  params: ["appId","paths","leaseMs"],
+  sql: "SELECT private.delta_gc_bind_backup(public.delta_gc_begin_delete(:appId, :paths::text[], :leaseMs), :backupId::uuid) AS paths\n",
+  params: ["appId","paths","leaseMs","backupId"],
   cardinality: "one",
-  text: "SELECT public.delta_gc_begin_delete($1, $2::text[], $3) AS paths",
-  order: ["appId","paths","leaseMs"],
-  marks: [[36,38],[40,42],[52,54]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"paths":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"leaseMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  text: "SELECT private.delta_gc_bind_backup(public.delta_gc_begin_delete($1, $2::text[], $3), $4::uuid) AS paths",
+  order: ["appId","paths","leaseMs","backupId"],
+  marks: [[65,67],[69,71],[81,83],[86,88]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"paths":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"leaseMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"backupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["paths","text[]"]],
   row: (v) => ({ "paths": v[0] }),
   dimensions: reylo.arrayDimensions,
@@ -744,20 +745,20 @@ export const deltaGcBeginDelete = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": deltaGcBeginDelete.StandardQuery;
 };
 export declare namespace deltaGcBeginDelete {
-  type Params = { appId: string; paths: string[]; leaseMs: number };
+  type Params = { appId: string; paths: string[]; leaseMs: number; backupId: string };
   type Row = { paths: (string | null)[] | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "paths"; decode(value: string): (string | null)[] }] } }
 }
 
 export const deltaGcBeginOrphanDelete = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.delta_gc_begin_orphan_delete(:prefix, :paths::text[], :leaseMs) AS paths\n",
-  params: ["prefix","paths","leaseMs"],
+  sql: "SELECT private.delta_gc_bind_backup(public.delta_gc_begin_orphan_delete(:prefix, :paths::text[], :leaseMs), :backupId::uuid) AS paths\n",
+  params: ["prefix","paths","leaseMs","backupId"],
   cardinality: "one",
-  text: "SELECT public.delta_gc_begin_orphan_delete($1, $2::text[], $3) AS paths",
-  order: ["prefix","paths","leaseMs"],
-  marks: [[43,45],[47,49],[59,61]],
-  inputs: {"prefix":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"paths":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"leaseMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  text: "SELECT private.delta_gc_bind_backup(public.delta_gc_begin_orphan_delete($1, $2::text[], $3), $4::uuid) AS paths",
+  order: ["prefix","paths","leaseMs","backupId"],
+  marks: [[72,74],[76,78],[88,90],[93,95]],
+  inputs: {"prefix":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"paths":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"leaseMs":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"backupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["paths","text[]"]],
   row: (v) => ({ "paths": v[0] }),
   dimensions: reylo.arrayDimensions,
@@ -769,7 +770,7 @@ export const deltaGcBeginOrphanDelete = /*#__PURE__*/ reylo.definePostgresQuery(
   readonly "~standard": deltaGcBeginOrphanDelete.StandardQuery;
 };
 export declare namespace deltaGcBeginOrphanDelete {
-  type Params = { prefix: string; paths: string[]; leaseMs: number };
+  type Params = { prefix: string; paths: string[]; leaseMs: number; backupId: string };
   type Row = { paths: (string | null)[] | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "paths"; decode(value: string): (string | null)[] }] } }
@@ -824,16 +825,16 @@ export declare namespace deltaGcClaimOrphanPrefixes {
 }
 
 export const deltaGcClaimUnsettled = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT *\nFROM public.delta_gc_claim_unsettled(:limit)\n",
+  sql: "SELECT *\nFROM private.delta_gc_claim_unsettled(:limit, true)\n",
   params: ["limit"],
   cardinality: "many",
-  text: "SELECT *\nFROM public.delta_gc_claim_unsettled($1)",
+  text: "SELECT *\nFROM private.delta_gc_claim_unsettled($1, true)",
   order: ["limit"],
-  marks: [[46,48]],
+  marks: [[47,49]],
   inputs: {"limit":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
-  columns: [["path","text"],["referenced","bool"]],
+  columns: [["path","text"],["referenced","bool"],["backup_id","text"]],
   readers: { bool: reylo.readBool },
-  row: (v) => ({ "path": v[0], "referenced": v[1] }),
+  row: (v) => ({ "path": v[0], "referenced": v[1], "backup_id": v[2] }),
   outer: {},
   source: "backend/functions/_backend/triggers/queries/cron_delta_storage_gc/delta_gc_claim_unsettled.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -843,20 +844,20 @@ export const deltaGcClaimUnsettled = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace deltaGcClaimUnsettled {
   type Params = { limit: number };
-  type Row = { path: string | null; referenced: boolean | null };
+  type Row = { path: string | null; referenced: boolean | null; backup_id: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "path"; decode(value: string): string }, { readonly name: "referenced"; decode(value: string): boolean }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "path"; decode(value: string): string }, { readonly name: "referenced"; decode(value: string): boolean }, { readonly name: "backup_id"; decode(value: string): string }] } }
 }
 
 export const deltaGcConfirmDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.delta_gc_confirm_deleted(:paths::text[])\n",
-  params: ["paths"],
+  sql: "SELECT private.delta_gc_confirm_deleted(:paths::text[], :backupId::uuid)\n",
+  params: ["paths","backupId"],
   cardinality: "one",
   value: true,
-  text: "SELECT public.delta_gc_confirm_deleted($1::text[])",
-  order: ["paths"],
-  marks: [[39,41]],
-  inputs: {"paths":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
+  text: "SELECT private.delta_gc_confirm_deleted($1::text[], $2::uuid)",
+  order: ["paths","backupId"],
+  marks: [[40,42],[52,54]],
+  inputs: {"paths":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"backupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["delta_gc_confirm_deleted","text"]],
   row: (v) => ({ "delta_gc_confirm_deleted": v[0] }),
   outer: {},
@@ -867,10 +868,63 @@ export const deltaGcConfirmDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": deltaGcConfirmDeleted.StandardQuery;
 };
 export declare namespace deltaGcConfirmDeleted {
-  type Params = { paths: string[] };
+  type Params = { paths: string[]; backupId: string };
   type Row = string | null;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "delta_gc_confirm_deleted"; decode(value: string): string }] } }
+}
+
+export const deltaGcDeferApp = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.delta_gc_state\nSET next_run_at = now() + interval '1 day'\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "none",
+  text: "UPDATE public.delta_gc_state\nSET next_run_at = now() + interval '1 day'\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[87,89]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/triggers/queries/cron_delta_storage_gc/delta_gc_defer_app.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deltaGcDeferApp.Params, deltaGcDeferApp.Row, "none", "postgres", deltaGcDeferApp.QueryError> & QueryColumns<deltaGcDeferApp.Row> & {
+  readonly source: string;
+  readonly "~standard": deltaGcDeferApp.StandardQuery;
+};
+export declare namespace deltaGcDeferApp {
+  type Params = { appId: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "known_orgs" | "known_orgs_synced" | "next_run_at"; table: "delta_gc_state" };
+    "23503": { constraint: "delta_gc_state_app_id_fkey"; table: "apps" | "delta_gc_state" };
+    "23505": { constraint: "delta_gc_state_pkey"; table: "delta_gc_state" };
+    "23514": { table: "delta_gc_state" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deltaGcDeferOrphan = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.delta_gc_orphan_prefixes\nSET claimed_until = now() + interval '1 day'\nWHERE prefix = :prefix\n",
+  params: ["prefix"],
+  cardinality: "none",
+  text: "UPDATE public.delta_gc_orphan_prefixes\nSET claimed_until = now() + interval '1 day'\nWHERE prefix = $1",
+  order: ["prefix"],
+  marks: [[99,101]],
+  inputs: {"prefix":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/triggers/queries/cron_delta_storage_gc/delta_gc_defer_orphan.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deltaGcDeferOrphan.Params, deltaGcDeferOrphan.Row, "none", "postgres", deltaGcDeferOrphan.QueryError> & QueryColumns<deltaGcDeferOrphan.Row> & {
+  readonly source: string;
+  readonly "~standard": deltaGcDeferOrphan.StandardQuery;
+};
+export declare namespace deltaGcDeferOrphan {
+  type Params = { prefix: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "created_at" | "org" | "prefix"; table: "delta_gc_orphan_prefixes" };
+    "23505": { constraint: "delta_gc_orphan_prefixes_pkey"; table: "delta_gc_orphan_prefixes" };
+    "23514": { table: "delta_gc_orphan_prefixes" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
 export const deltaGcEndDelete = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -999,14 +1053,14 @@ export declare namespace deltaGcFinishOrphanPrefix {
 }
 
 export const deltaGcSettle = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.delta_gc_settle(:path, :referenced)\n",
-  params: ["path","referenced"],
+  sql: "SELECT private.delta_gc_settle(:path, :referenced, :backupId::nullable(uuid))\n",
+  params: ["path","referenced","backupId"],
   cardinality: "one",
   value: true,
-  text: "SELECT public.delta_gc_settle($1, $2)",
-  order: ["path","referenced"],
-  marks: [[30,32],[34,36]],
-  inputs: {"path":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"referenced":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
+  text: "SELECT private.delta_gc_settle($1, $2, $3::uuid)",
+  order: ["path","referenced","backupId"],
+  marks: [[31,33],[35,37],[39,41]],
+  inputs: {"path":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"referenced":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"backupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [["delta_gc_settle","text"]],
   row: (v) => ({ "delta_gc_settle": v[0] }),
   outer: {},
@@ -1017,7 +1071,7 @@ export const deltaGcSettle = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": deltaGcSettle.StandardQuery;
 };
 export declare namespace deltaGcSettle {
-  type Params = { path: string; referenced: boolean };
+  type Params = { path: string; referenced: boolean; backupId?: string | null };
   type Row = string | null;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "delta_gc_settle"; decode(value: string): string }] } }
@@ -1133,6 +1187,7 @@ export const findUserForOpenaiFirstPayment = /*#__PURE__*/ reylo.definePostgresQ
   sql: "SELECT u.id, u.email, u.first_name, u.last_name, u.country, a.raw_user_meta_data->'oppref' AS oppref\nFROM public.users u\nLEFT JOIN auth_cf.users a ON a.id = u.id\nWHERE u.id = :userId\nLIMIT 2\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT u.id, u.email, u.first_name, u.last_name, u.country, a.raw_user_meta_data->'oppref' AS oppref\nFROM public.users u\nLEFT JOIN auth_cf.users a ON a.id = u.id\nWHERE u.id = $1\nLIMIT 2",
   order: ["userId"],
   marks: [[175,177]],
@@ -1209,6 +1264,7 @@ export const getCompatibilityBundlesByIds = /*#__PURE__*/ reylo.definePostgresQu
   sql: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = ANY(:versionIds::bigint[])\n",
   params: ["versionIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = ANY($1::bigint[])",
   order: ["versionIds"],
   marks: [[73,75]],
@@ -1340,6 +1396,7 @@ export const getOrgOnboardingById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT name, website, onboarding\nFROM public.orgs\nWHERE id = :orgId\n",
   params: ["orgId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT name, website, onboarding\nFROM public.orgs\nWHERE id = $1",
   order: ["orgId"],
   marks: [[61,63]],
@@ -1370,6 +1427,7 @@ export const getPluginStateManifestVersion = /*#__PURE__*/ reylo.definePostgresQ
   sql: "SELECT av.id, av.app_id, av.deleted, vf.app_version_id IS NOT NULL AS has_version_files\nFROM public.app_versions av\nLEFT JOIN public.version_files vf ON vf.app_version_id = av.id\nWHERE av.id = :versionId::bigint\n",
   params: ["versionId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT av.id, av.app_id, av.deleted, vf.app_version_id IS NOT NULL AS has_version_files\nFROM public.app_versions av\nLEFT JOIN public.version_files vf ON vf.app_version_id = av.id\nWHERE av.id = $1::bigint",
   order: ["versionId"],
   marks: [[193,195]],
@@ -1478,6 +1536,7 @@ export const getUserEmailById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT email\nFROM public.users\nWHERE id = :userId\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT email\nFROM public.users\nWHERE id = $1",
   order: ["userId"],
   marks: [[42,44]],
@@ -1528,6 +1587,7 @@ export const hasAppVersionManifestById = /*#__PURE__*/ reylo.definePostgresQuery
   sql: "SELECT (manifest IS NOT NULL) AS has_manifest\nFROM public.app_versions\nWHERE id = :versionId\n",
   params: ["versionId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT (manifest IS NOT NULL) AS has_manifest\nFROM public.app_versions\nWHERE id = $1",
   order: ["versionId"],
   marks: [[82,84]],
@@ -1636,6 +1696,7 @@ export const listAutoPauseChannels = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT\n  ch.id,\n  ch.name,\n  ch.app_id,\n  ch.owner_org,\n  ch.rollout_version,\n  ch.auto_pause_enabled,\n  ch.auto_pause_window_minutes,\n  ch.auto_pause_failure_rate_bps,\n  ch.auto_pause_confidence,\n  ch.auto_pause_min_attempts,\n  ch.auto_pause_min_failures,\n  ch.auto_pause_action,\n  ch.auto_pause_cooldown_minutes,\n  ch.auto_pause_last_checked_at,\n  ch.auto_pause_last_triggered_at,\n  ch.rollout_paused_at,\n  (SELECT pg_catalog.current_setting('statement_timeout') = '0'\n       AND COALESCE(pg_catalog.current_setting('transaction_timeout', true), '0') = '0') AS can_batch_stats,\n  (SELECT json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = ch.rollout_version) AS rollout_version_info\nFROM public.channels ch\nLEFT JOIN public.channel_auto_pause_attempts attempt ON attempt.channel_id = ch.id\nWHERE ch.rollout_enabled = true\n  AND ch.auto_pause_enabled = true\n  AND ch.rollout_percentage_bps > 0\n  AND ch.rollout_version IS NOT NULL\n  AND ch.rollout_paused_at IS NULL\nORDER BY GREATEST(ch.auto_pause_last_checked_at, attempt.failed_at) ASC NULLS FIRST, ch.id ASC\nLIMIT :limit\n",
   params: ["limit"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT\n  ch.id,\n  ch.name,\n  ch.app_id,\n  ch.owner_org,\n  ch.rollout_version,\n  ch.auto_pause_enabled,\n  ch.auto_pause_window_minutes,\n  ch.auto_pause_failure_rate_bps,\n  ch.auto_pause_confidence,\n  ch.auto_pause_min_attempts,\n  ch.auto_pause_min_failures,\n  ch.auto_pause_action,\n  ch.auto_pause_cooldown_minutes,\n  ch.auto_pause_last_checked_at,\n  ch.auto_pause_last_triggered_at,\n  ch.rollout_paused_at,\n  (SELECT pg_catalog.current_setting('statement_timeout') = '0'\n       AND COALESCE(pg_catalog.current_setting('transaction_timeout', true), '0') = '0') AS can_batch_stats,\n  (SELECT json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = ch.rollout_version) AS rollout_version_info\nFROM public.channels ch\nLEFT JOIN public.channel_auto_pause_attempts attempt ON attempt.channel_id = ch.id\nWHERE ch.rollout_enabled = true\n  AND ch.auto_pause_enabled = true\n  AND ch.rollout_percentage_bps > 0\n  AND ch.rollout_version IS NOT NULL\n  AND ch.rollout_paused_at IS NULL\nORDER BY GREATEST(ch.auto_pause_last_checked_at, attempt.failed_at) ASC NULLS FIRST, ch.id ASC\nLIMIT $1",
   order: ["limit"],
   marks: [[1094,1096]],
@@ -1714,6 +1775,7 @@ export const listExistingOrgsLogoByIds = /*#__PURE__*/ reylo.definePostgresQuery
   sql: "SELECT id, logo\nFROM public.orgs\nWHERE id = ANY(:orgIds::uuid[])\n",
   params: ["orgIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id, logo\nFROM public.orgs\nWHERE id = ANY($1::uuid[])",
   order: ["orgIds"],
   marks: [[48,50]],
@@ -1739,6 +1801,7 @@ export const listExistingUsersImageUrlByIds = /*#__PURE__*/ reylo.definePostgres
   sql: "SELECT id, image_url\nFROM public.users\nWHERE id = ANY(:userIds::uuid[])\n",
   params: ["userIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id, image_url\nFROM public.users\nWHERE id = ANY($1::uuid[])",
   order: ["userIds"],
   marks: [[54,56]],
@@ -1814,6 +1877,7 @@ export const listMonthlyCreateStatsBatch = /*#__PURE__*/ reylo.definePostgresQue
   sql: "WITH input AS (\n  SELECT :startIso::timestamptz AS start_iso, :endExclusiveIso::timestamptz AS end_exclusive_iso\n)\nSELECT\n  a.app_id,\n  a.owner_org,\n  (SELECT count(*)::int FROM public.app_versions av\n    WHERE av.app_id = a.app_id AND av.created_at >= input.start_iso AND av.created_at < input.end_exclusive_iso) AS bundle_count,\n  (SELECT count(*)::int FROM public.deploy_history dh\n    WHERE dh.app_id = a.app_id AND dh.deployed_at >= input.start_iso AND dh.deployed_at < input.end_exclusive_iso) AS publish_count\nFROM input\nCROSS JOIN public.apps a\nWHERE a.app_id = ANY(:appIds::text[]) AND a.owner_org IS NOT NULL\n",
   params: ["startIso","endExclusiveIso","appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "WITH input AS (\n  SELECT $1::timestamptz AS start_iso, $2::timestamptz AS end_exclusive_iso\n)\nSELECT\n  a.app_id,\n  a.owner_org,\n  (SELECT count(*)::int FROM public.app_versions av\n    WHERE av.app_id = a.app_id AND av.created_at >= input.start_iso AND av.created_at < input.end_exclusive_iso) AS bundle_count,\n  (SELECT count(*)::int FROM public.deploy_history dh\n    WHERE dh.app_id = a.app_id AND dh.deployed_at >= input.start_iso AND dh.deployed_at < input.end_exclusive_iso) AS publish_count\nFROM input\nCROSS JOIN public.apps a\nWHERE a.app_id = ANY($3::text[]) AND a.owner_org IS NOT NULL",
   order: ["startIso","endExclusiveIso","appIds"],
   marks: [[25,27],[55,57],[553,555]],
@@ -1891,6 +1955,7 @@ export const listOrgsForUserDeleteCleanup = /*#__PURE__*/ reylo.definePostgresQu
   sql: "SELECT id, customer_id, management_email\nFROM public.orgs\nWHERE id = ANY(:orgIds::uuid[])\n",
   params: ["orgIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id, customer_id, management_email\nFROM public.orgs\nWHERE id = ANY($1::uuid[])",
   order: ["orgIds"],
   marks: [[73,75]],
@@ -2057,6 +2122,7 @@ export const listPluginStateKnownVersions = /*#__PURE__*/ reylo.definePostgresQu
   sql: "SELECT av.name\nFROM public.app_versions av\nWHERE av.app_id = :appId AND av.name = ANY (:names::text[])\n",
   params: ["appId","names"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT av.name\nFROM public.app_versions av\nWHERE av.app_id = $1 AND av.name = ANY ($2::text[])",
   order: ["appId","names"],
   marks: [[61,63],[83,85]],
@@ -2109,6 +2175,7 @@ export const listPluginStateMatchingVersions = /*#__PURE__*/ reylo.definePostgre
   sql: "SELECT av.id, av.owner_org, av.name, av.deleted\nFROM public.app_versions av\nWHERE av.app_id = :appId AND av.name = ANY (:names::text[])\n",
   params: ["appId","names"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT av.id, av.owner_org, av.name, av.deleted\nFROM public.app_versions av\nWHERE av.app_id = $1 AND av.name = ANY ($2::text[])",
   order: ["appId","names"],
   marks: [[94,96],[116,118]],
@@ -2135,6 +2202,7 @@ export const listPluginStateVersionPage = /*#__PURE__*/ reylo.definePostgresQuer
   sql: "WITH input AS (\n  SELECT :after::nullable(text) AS after_cursor\n)\nSELECT av.id, av.owner_org, av.name, av.deleted\nFROM input\nCROSS JOIN public.app_versions av\nWHERE av.app_id = :appId AND (input.after_cursor IS NULL OR av.name > input.after_cursor)\nORDER BY av.name\nLIMIT :limit\n",
   params: ["after","appId","limit"],
   cardinality: "many",
+  readOnly: true,
   text: "WITH input AS (\n  SELECT $1::text AS after_cursor\n)\nSELECT av.id, av.owner_org, av.name, av.deleted\nFROM input\nCROSS JOIN public.app_versions av\nWHERE av.app_id = $2 AND (input.after_cursor IS NULL OR av.name > input.after_cursor)\nORDER BY av.name\nLIMIT $3",
   order: ["after","appId","limit"],
   marks: [[25,27],[163,165],[254,256]],
@@ -2624,6 +2692,7 @@ export const readPluginStateOrgPlan = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT o.customer_id, COALESCE((pg_catalog.to_jsonb(o) ->> 'has_usage_credits')::boolean, false) AS has_credits\nFROM public.orgs o\nWHERE o.id = :ownerOrg::uuid\n",
   params: ["ownerOrg"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT o.customer_id, COALESCE((pg_catalog.to_jsonb(o) ->> 'has_usage_credits')::boolean, false) AS has_credits\nFROM public.orgs o\nWHERE o.id = $1::uuid",
   order: ["ownerOrg"],
   marks: [[144,146]],
@@ -2854,6 +2923,7 @@ export const selectDeployReportEligible = /*#__PURE__*/ reylo.definePostgresQuer
   sql: "SELECT\n  dh.id, dh.app_id, dh.owner_org, dh.version_id, dh.channel_id,\n  dh.deployed_at, v.name AS version_name, c.name AS channel_name,\n  a.name AS app_name,\n  CASE WHEN c.ios AND NOT c.android THEN 'ios' WHEN c.android AND NOT c.ios THEN 'android' ELSE 'all' END AS platform\nFROM public.deploy_history dh, public.apps a, public.channels c, public.app_versions v\nWHERE dh.id = :deployId AND dh.app_id = :appId\n  AND dh.install_stats_email_sent_at = :reportClaimedAt::timestamptz\n  AND dh.deployed_at <= now() - interval '24 hours'\n  AND dh.deployed_at > now() - interval '48 hours'\n  AND a.app_id = dh.app_id AND a.owner_org = dh.owner_org\n  AND c.id = dh.channel_id AND c.app_id = dh.app_id AND c.owner_org = dh.owner_org\n  AND c.public AND (c.ios OR c.android) AND c.paused_at IS NULL\n  AND c.version = dh.version_id\n  AND v.id = dh.version_id AND v.app_id = dh.app_id AND v.owner_org = dh.owner_org\n  AND NOT v.deleted AND v.deleted_at IS NULL\n  AND NOT EXISTS (\n    SELECT 1 FROM public.deploy_history newer\n    JOIN public.channels nc ON nc.id = newer.channel_id\n    WHERE newer.app_id = dh.app_id\n      AND (newer.deployed_at, newer.id) > (dh.deployed_at, dh.id)\n      AND nc.public AND (nc.ios OR nc.android)\n      AND CASE WHEN nc.ios AND NOT nc.android THEN 'ios' WHEN nc.android AND NOT nc.ios THEN 'android' ELSE 'all' END\n        = CASE WHEN c.ios AND NOT c.android THEN 'ios' WHEN c.android AND NOT c.ios THEN 'android' ELSE 'all' END\n  )\n",
   params: ["deployId","appId","reportClaimedAt"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT\n  dh.id, dh.app_id, dh.owner_org, dh.version_id, dh.channel_id,\n  dh.deployed_at, v.name AS version_name, c.name AS channel_name,\n  a.name AS app_name,\n  CASE WHEN c.ios AND NOT c.android THEN 'ios' WHEN c.android AND NOT c.ios THEN 'android' ELSE 'all' END AS platform\nFROM public.deploy_history dh, public.apps a, public.channels c, public.app_versions v\nWHERE dh.id = $1 AND dh.app_id = $2\n  AND dh.install_stats_email_sent_at = $3::timestamptz\n  AND dh.deployed_at <= now() - interval '24 hours'\n  AND dh.deployed_at > now() - interval '48 hours'\n  AND a.app_id = dh.app_id AND a.owner_org = dh.owner_org\n  AND c.id = dh.channel_id AND c.app_id = dh.app_id AND c.owner_org = dh.owner_org\n  AND c.public AND (c.ios OR c.android) AND c.paused_at IS NULL\n  AND c.version = dh.version_id\n  AND v.id = dh.version_id AND v.app_id = dh.app_id AND v.owner_org = dh.owner_org\n  AND NOT v.deleted AND v.deleted_at IS NULL\n  AND NOT EXISTS (\n    SELECT 1 FROM public.deploy_history newer\n    JOIN public.channels nc ON nc.id = newer.channel_id\n    WHERE newer.app_id = dh.app_id\n      AND (newer.deployed_at, newer.id) > (dh.deployed_at, dh.id)\n      AND nc.public AND (nc.ios OR nc.android)\n      AND CASE WHEN nc.ios AND NOT nc.android THEN 'ios' WHEN nc.android AND NOT nc.ios THEN 'android' ELSE 'all' END\n        = CASE WHEN c.ios AND NOT c.android THEN 'ios' WHEN c.android AND NOT c.ios THEN 'android' ELSE 'all' END\n  )",
   order: ["deployId","appId","reportClaimedAt"],
   marks: [[378,380],[397,399],[439,441]],

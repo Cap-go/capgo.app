@@ -18,6 +18,12 @@ vi.mock('../backend/functions/_backend/plugin_runtime/queries.generated.ts', asy
 
 const { requestManifestEntriesPostgres } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
 
+async function gzipJson(payload: unknown) {
+  const encoded = new TextEncoder().encode(JSON.stringify(payload))
+  const stream = new Blob([encoded]).stream().pipeThrough(new CompressionStream('gzip'))
+  return new Uint8Array(await new Response(stream).arrayBuffer())
+}
+
 afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
@@ -64,10 +70,14 @@ describe('manifest rows cache isolation', () => {
       },
     ])
 
-    const cached = entries.get('http://plugin.eu.capgo.app/.manifest-rows-v1?version_id=4242')
+    const cached = entries.get('http://plugin.eu.capgo.app/.manifest-rows-v2?version_id=4242')
     expect(cached).toBeDefined()
     expect(cached?.headers.get('Cache-Control')).toBe('public, s-maxage=86400')
     expect(cached?.headers.get('Cache-Tag')).toBeNull()
+    expect(cached?.headers.get('Content-Type')).toBe('application/gzip')
+    const cachedBytes = new Uint8Array(await cached!.clone().arrayBuffer())
+    expect(cachedBytes[0]).toBe(0x1F)
+    expect(cachedBytes[1]).toBe(0x8B)
 
     const warm = await app.request('http://plugin.eu.capgo.app/', undefined, {
       UPDATES_EDGE_CACHE: 'on',
@@ -86,12 +96,13 @@ describe('manifest rows cache isolation', () => {
 
   it('serves a hit whose body takes longer than the lookup bound without a second replica read', async () => {
     const rows = [{ file_name: 'index.html', file_hash: 'aaa', s3_path: 'orgs/org/apps/com.example.app/delta/index.html' }]
+    const gzipped = await gzipJson(rows)
     vi.stubGlobal('caches', {
       open: async () => ({
         match: async () => new Response(new ReadableStream({
           start(controller) {
             setTimeout(() => {
-              controller.enqueue(new TextEncoder().encode(JSON.stringify(rows)))
+              controller.enqueue(gzipped)
               controller.close()
             }, 40)
           },

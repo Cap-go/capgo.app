@@ -27,26 +27,58 @@ function resolveEndpointProtocol(c: Context): 'http' | 'https' {
   return getEnv(c, 'S3_SSL') === 'true' ? 'https' : 'http'
 }
 
+interface CachedEndpointInfo {
+  normalized: string
+  isLocalStorage: boolean
+}
+
+const ENDPOINT_INFO_CACHE_MAX_SIZE = 32
+const parsedEndpointInfoCache = new Map<string, CachedEndpointInfo>()
+
+function getCachedEndpointInfo(rawEndpoint: string): CachedEndpointInfo | null {
+  const cached = parsedEndpointInfoCache.get(rawEndpoint)
+  if (cached)
+    return cached
+  try {
+    const endpointUrl = new URL(rawEndpoint)
+    const info: CachedEndpointInfo = {
+      normalized: endpointUrl.toString(),
+      isLocalStorage: endpointUrl.pathname.startsWith('/storage/v1/s3')
+        && ['localhost', '127.0.0.1', 'kong'].includes(endpointUrl.hostname),
+    }
+    if (parsedEndpointInfoCache.size >= ENDPOINT_INFO_CACHE_MAX_SIZE) {
+      const oldestKey = parsedEndpointInfoCache.keys().next().value
+      if (oldestKey !== undefined)
+        parsedEndpointInfoCache.delete(oldestKey)
+    }
+    parsedEndpointInfoCache.set(rawEndpoint, info)
+    return info
+  }
+  catch {
+    return null
+  }
+}
+
 /**
  * `serverSide` is for requests this runtime sends itself rather than presigned
  * URLs handed to clients. It only changes the local Supabase Storage endpoint.
  */
 export function resolveStorageEndpoint(c: Context, options: { serverSide?: boolean } = {}): string {
   const storageEndpoint = getEnv(c, 'S3_ENDPOINT')
-  const protocol = resolveEndpointProtocol(c)
   const rawEndpoint = storageEndpoint.includes('://')
     ? storageEndpoint
-    : `${protocol}://${storageEndpoint}`
+    : `${resolveEndpointProtocol(c)}://${storageEndpoint}`
+
+  const cached = getCachedEndpointInfo(rawEndpoint)
+  if (!cached)
+    return rawEndpoint
+
+  if (!cached.isLocalStorage || getEnv(c, 'S3_REWRITE_LOCAL_ENDPOINT') === 'false')
+    return cached.normalized
 
   try {
+    const protocol = resolveEndpointProtocol(c)
     const endpointUrl = new URL(rawEndpoint)
-    const looksLikeLocalStorage = endpointUrl.pathname.startsWith('/storage/v1/s3')
-      && ['localhost', '127.0.0.1', 'kong'].includes(endpointUrl.hostname)
-    const rewriteLocalEndpoint = getEnv(c, 'S3_REWRITE_LOCAL_ENDPOINT') !== 'false'
-
-    if (!looksLikeLocalStorage || !rewriteLocalEndpoint)
-      return endpointUrl.toString()
-
     const forwardedPort = firstForwardedHeaderValue(c.req.header('X-Forwarded-Port'))
     if (options.serverSide) {
       // Local Kong tells Storage its published port, and Storage checks the
@@ -93,7 +125,9 @@ export function initS3(c: Context, options: { serverSide?: boolean } = {}) {
 
 const R2_TRASH_PREFIX = 'deleted-after-7-days/'
 
-function getTrashPath(fileId: string) {
+function getTrashPath(fileId: string, backupId: string | null) {
+  if (backupId !== null)
+    return `${R2_TRASH_PREFIX}delta-gc/${backupId}/${fileId}`
   return `${R2_TRASH_PREFIX}${fileId}`
 }
 
@@ -216,7 +250,7 @@ async function moveObjectToTrash(c: Context, fileId: string) {
   }
 
   const client = initS3(c)
-  const trashPath = getTrashPath(fileId)
+  const trashPath = getTrashPath(fileId, null)
   try {
     await client.copyObject({ sourceKey: fileId }, trashPath)
     await client.deleteObject(fileId)
@@ -796,19 +830,117 @@ async function listObjectMetadataPage(c: Context, prefix: string, continuationTo
   return { objects, nextToken: result.value ?? null }
 }
 
-/** Server-side copy into the lifecycle trash; the source stays in place. */
-async function copyObjectToTrash(c: Context, fileId: string) {
-  if (fileId.startsWith(R2_TRASH_PREFIX))
-    return true
+/**
+ * - copied: R2 confirmed the copy.
+ * - failed: R2 refused it, or its answer confirms nothing.
+ * - timeout: aborted, and its connection is closed.
+ * - stuck: aborted, but the request did not end; it may still hold a connection.
+ */
+export type TrashCopyOutcome = 'copied' | 'failed' | 'timeout' | 'stuck'
+
+// An aborted fetch rejects at once; this only covers a runtime that does not.
+export const COPY_ABORT_GRACE_MS = 250
+
+function isCopyResultValue(name: string, value: string): boolean {
+  if (name === 'LastModified')
+    return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value))
+  if (name === 'ETag')
+    return /^("|&quot;|&#34;|&#x22;)?[A-Za-z0-9._-]+\1$/.test(value)
+  return /^[A-Za-z0-9+/=_-]+$/.test(value)
+}
+
+// Workers have no DOMParser. Accept only the flat S3/R2 success envelope,
+// consuming every field in order so errors, junk and partial XML fail closed.
+function isCopyObjectResult(xml: string): boolean {
+  const body = xml.trim().replace(/^<\?xml version="1\.0"(?: encoding="(?:UTF-8|utf-8)")?(?: standalone="(?:yes|no)")?\?>[ \t\r\n]*/, '')
+  const root = /^<CopyObjectResult(?: xmlns="https?:\/\/s3\.amazonaws\.com\/doc\/2006-03-01\/")?>([\s\S]*)<\/CopyObjectResult>$/.exec(body)
+  if (!root)
+    return false
+
+  const content = root[1]!
+  const field = /[ \t\r\n]*<(ETag|LastModified|Checksum[A-Za-z0-9]+)>([^<>]+)<\/\1>[ \t\r\n]*/y
+  const seen = new Set<string>()
+  while (field.lastIndex < content.length) {
+    const match = field.exec(content)
+    if (!match)
+      return false
+    const name = match[1]!
+    const value = match[2]!
+    if (seen.has(name))
+      return false
+    if (!isCopyResultValue(name, value))
+      return false
+    seen.add(name)
+  }
+  return seen.has('ETag') && seen.has('LastModified')
+}
+
+/**
+ * Server-side copy into the lifecycle trash; the source stays in place. The
+ * request is aborted after `timeoutMs`, body read included. R2 may still apply
+ * an aborted copy later, so each attempt uses a new backup namespace.
+ */
+async function copyObjectToTrash(c: Context, fileId: string, timeoutMs: number, backupId: string): Promise<TrashCopyOutcome> {
+  if (!backupId || fileId.startsWith(R2_TRASH_PREFIX))
+    return 'failed'
+  const requestId = c.get('requestId')
+  const fail = (details: Record<string, unknown>): TrashCopyOutcome => {
+    cloudlogErr({ requestId, message: 'copy R2 object to trash failed', fileId, ...details })
+    return 'failed'
+  }
   try {
-    await initS3(c).copyObject({ sourceKey: fileId }, getTrashPath(fileId))
-    return true
+    // Signed here: the client's copyObject takes no AbortSignal.
+    const client = initS3(c, { serverSide: true })
+    const encodePath = (...segments: string[]) => segments.map(segment => encodeURIComponent(segment)).join('/')
+    const bucket = getEnv(c, 'S3_BUCKET')
+    const path = `${client.pathPrefix ?? ''}/${encodePath(bucket, ...getTrashPath(fileId, backupId).split('/'))}`
+    const url = new URL(`${client.protocol}//${client.host}${path}`)
+    // URL resolves '.' and '..' segments: the copy would land on another key,
+    // and be taken for the trash copy of this one.
+    if (url.pathname !== path)
+      return fail({ error: 'key cannot be sent in a URL' })
+    const headers = new Headers({ 'x-amz-copy-source': encodePath(bucket, ...fileId.split('/')) })
+    const body = new Uint8Array()
+    await signV4({
+      method: 'PUT',
+      url,
+      headers,
+      payloadHash: await sha256Hex(body),
+      accessKey: getEnv(c, 'S3_ACCESS_KEY_ID'),
+      secretKey: getEnv(c, 'S3_SECRET_ACCESS_KEY'),
+      region: client.region,
+      date: new Date(),
+    })
+    const controller = new AbortController()
+    const request = (async (): Promise<TrashCopyOutcome> => {
+      try {
+        const response = await fetch(url, { method: 'PUT', headers, body, signal: controller.signal })
+        const text = await response.text()
+        // S3 can answer 200 with an <Error> body when the copy itself failed.
+        if (response.status === 200 && isCopyObjectResult(text))
+          return 'copied'
+        return text.includes('<Code>NoSuchKey</Code>') ? 'failed' : fail({ status: response.status, body: text.slice(0, 500) })
+      }
+      catch (error) {
+        return controller.signal.aborted ? 'timeout' : fail({ error: serializeStorageError(error) })
+      }
+    })()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stuck = new Promise<TrashCopyOutcome>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        timer = setTimeout(resolve, COPY_ABORT_GRACE_MS, 'stuck')
+      }, timeoutMs)
+    })
+    try {
+      return await Promise.race([request, stuck])
+    }
+    finally {
+      clearTimeout(timer)
+    }
   }
   catch (error) {
-    if (isMissingObjectError(error))
-      return false
-    cloudlogErr({ requestId: c.get('requestId'), message: 'copy R2 object to trash failed', fileId, error: serializeStorageError(error) })
-    return false
+    return fail({ error: serializeStorageError(error) })
   }
 }
 
@@ -817,14 +949,14 @@ async function copyObjectToTrash(c: Context, fileId: string) {
  * Restores `fileId` from its lifecycle-trash copy when it is definitely
  * missing. 'unknown' means presence could not be established; retry later.
  */
-async function restoreFromTrashIfMissing(c: Context, fileId: string): Promise<'present' | 'restored' | 'unknown' | 'failed'> {
+async function restoreFromTrashIfMissing(c: Context, fileId: string, backupId: string | null): Promise<'present' | 'restored' | 'unknown' | 'failed'> {
   const presence = await getObjectPresence(c, fileId)
   if (presence === 'present')
     return 'present'
   if (presence === 'unknown')
     return 'unknown'
   try {
-    await initS3(c).copyObject({ sourceKey: getTrashPath(fileId) }, fileId)
+    await initS3(c).copyObject({ sourceKey: getTrashPath(fileId, backupId) }, fileId)
     cloudlog({ requestId: c.get('requestId'), message: 'restored R2 object from trash after unsettled delete', fileId })
     return 'restored'
   }

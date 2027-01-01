@@ -498,6 +498,18 @@ describe('bento response acceptance and configuration', () => {
       })
     })
 
+    it.each([401, 403, 200])('identifies explicit rejection on HTTP %i without exposing response data', async (status) => {
+      const body = { results: 0, failed: multiEmailEvents.length, details: 'private' }
+      fetchMock.mockResolvedValueOnce(Response.json(body, { status }))
+      const onOutcome = vi.fn()
+      await expect(trackBentoEventBatch(createContext(), multiEmailEvents, undefined, { onOutcome })).resolves.toBe(false)
+      expect(onOutcome).toHaveBeenCalledWith(expect.objectContaining({
+        retryable: true,
+        rejection: status === 200 ? 'all events rejected' : `HTTP ${status}`,
+      }))
+      expect(JSON.stringify(onOutcome.mock.calls)).not.toContain('private')
+    })
+
     it('stops immediately on HTTP 401/403 without sending remaining chunks', async () => {
       const batch = Array.from({ length: BENTO_BATCH_EVENTS_MAX_SIZE + 10 }, (_, index) => ({
         email: `admin${index % 5}@example.com`,
@@ -647,6 +659,7 @@ describe('bento response acceptance and configuration', () => {
           failedChunks: 3,
           failedEvents: BENTO_BATCH_EVENTS_MAX_SIZE * 3,
           retryable: true,
+          rejection: 'HTTP 429',
         })
       }
       finally {
@@ -681,6 +694,7 @@ describe('bento response acceptance and configuration', () => {
           failedChunks: 2,
           failedEvents: BENTO_BATCH_EVENTS_MAX_SIZE * 2,
           retryable: true,
+          rejection: 'HTTP 429',
         })
       }
       finally {

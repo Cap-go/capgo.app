@@ -10,6 +10,7 @@ import type { BentoBatchOutcome, BentoMultiEmailBatchEvent, TrackBentoEventBatch
 import { isBentoConfigured, trackBentoEventBatch } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { mapWithConcurrency } from './concurrency.ts'
+import { quickError } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { buildNotifDeliveryUniqId, claimNotifOrgOnceWithResult, hasNotifOrgClaim, sendNotifOrg, sendNotifOrgOnce } from './notifications.ts'
 import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
@@ -688,7 +689,7 @@ export async function sendEmailBatchToOrgMembers(
         : {}),
     })
     if (options.retryOnExplicitRejection && outcome?.retryable)
-      throw new Error(`Bento batch delivery rejected before acceptance for ${eventName}`)
+      quickError(500, 'bento_batch_rejected', `Bento batch delivery rejected before acceptance for ${eventName} (${outcome.rejection ?? 'unspecified'})`)
     return outcome?.acceptedEvents ?? 0
   }
 

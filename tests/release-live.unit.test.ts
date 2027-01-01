@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { releaseLiveTestUtils } from '../backend/functions/_backend/private/release_live.ts'
 import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import { NOT_LEGACY_DOWNLOAD_FAIL_CF } from '../backend/functions/_backend/utils/legacyDownloadFail.ts'
+import { Constants } from '../backend/functions/_backend/utils/supabase.types.ts'
 
 describe('release live helpers', () => {
   it.concurrent('picks the smallest bucket that keeps the series bounded', () => {
@@ -274,5 +276,21 @@ describe('release live helpers', () => {
       { bundle_id: 3, version_name: '1.2.0', channel_id: 20, channel_name: 'production', deployed_at: '2026-09-29T10:00:00.000Z' },
     ])
     expect(sorted.map(row => row.bundle_id)).toEqual([3, 1, 2])
+  })
+
+  it.concurrent('keeps get_release_live_failures.sql sargable and synced with every %fail% stats_action enum value', () => {
+    const sql = readFileSync(
+      new URL('../backend/functions/_backend/private/queries/stats/get_release_live_failures.sql', import.meta.url),
+      'utf8',
+    )
+    expect(sql).not.toMatch(/LIKE\s+'%fail%'/i)
+    const arrayMatch = sql.match(/s\.action\s*=\s*ANY\(\s*ARRAY\[([\s\S]*?)\]::public\.stats_action\[\]\s*\)/)
+    expect(arrayMatch, 'get_release_live_failures.sql must filter s.action with = ANY(ARRAY[...]::public.stats_action[])').not.toBeNull()
+    const sqlActions = [...arrayMatch![1].matchAll(/'([^']+)'/g)].map(match => match[1])
+    const expectedFailActions = Constants.public.Enums.stats_action
+      .filter(action => action.includes('fail'))
+      .sort()
+    expect([...sqlActions].sort()).toEqual(expectedFailActions)
+    expect(new Set(sqlActions).size).toBe(sqlActions.length)
   })
 })

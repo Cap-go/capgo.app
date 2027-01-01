@@ -2348,6 +2348,7 @@ export type Database = {
       delta_gc_unsettled_deletes: {
         Row: {
           app_id: string
+          backup_id: string | null
           checks: number
           path: string
           recorded_at: string
@@ -2355,12 +2356,14 @@ export type Database = {
         ComputedFields: never
         Insert: {
           app_id: string
+          backup_id?: string | null
           checks?: number
           path: string
           recorded_at?: string
         }
         Update: {
           app_id?: string
+          backup_id?: string | null
           checks?: number
           path?: string
           recorded_at?: string
@@ -6462,6 +6465,12 @@ export type Database = {
           owner_org: string
         }[]
       }
+      get_app_list_org_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          gid: string
+        }[]
+      }
       get_app_metrics:
         | {
             Args: { org_id: string }
@@ -8398,6 +8407,7 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
+      wake_org_stats_refresh: { Args: { p_app_id: string }; Returns: undefined }
       wake_plugin_state_sync: {
         Args: Record<PropertyKey, never>
         Returns: undefined

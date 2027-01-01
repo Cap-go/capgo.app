@@ -2,6 +2,7 @@
 import type { BillingCurrencyPreview, BillingCurrencyState } from '../../../backend/functions/shared/billing-profile'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getDateTimeFormatter, getDisplayNames } from '~/services/formatLocale'
 import { checkPermissions } from '~/services/permissions'
 import { billingCurrencyErrorMessage, changeBillingCurrency, formatStripeAmount, getBillingCurrencyState, previewBillingCurrency } from '~/services/stripe'
 import BillingModal from './BillingModal.vue'
@@ -24,11 +25,16 @@ onBeforeUnmount(() => {
   disposed = true
 })
 function date(value: string | null) {
-  return value ? new Date(value).toLocaleDateString(locale.value) : ''
+  if (!value)
+    return ''
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime()))
+    return parsed.toLocaleDateString(locale.value)
+  return getDateTimeFormatter(locale.value).format(parsed)
 }
 function label(currency: string) {
   const code = currency.toUpperCase()
-  return `${code} — ${new Intl.DisplayNames([locale.value], { type: 'currency' }).of(code)}`
+  return `${code} — ${getDisplayNames(locale.value, { type: 'currency' }).of(code)}`
 }
 async function load() {
   failed.value = false

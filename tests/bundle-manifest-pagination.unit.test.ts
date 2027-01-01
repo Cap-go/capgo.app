@@ -189,7 +189,7 @@ describe('bundle manifest viewer client-side pagination', () => {
       const [from, to] = range!
       offsets.push(from)
       expect(to - from).toBe(999)
-      expect(filters.select).toBe('file_name, file_hash, file_size')
+      expect(filters.select).toBe('app_version_id, file_name, file_hash, file_size')
       if (from === 1000)
         await tail.promise
       return { data: rows.slice(from, to + 1), error: null }

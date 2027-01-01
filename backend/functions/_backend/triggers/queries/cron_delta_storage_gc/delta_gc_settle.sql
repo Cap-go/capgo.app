@@ -1,1 +1,1 @@
-SELECT public.delta_gc_settle(:path, :referenced)
+SELECT private.delta_gc_settle(:path, :referenced, :backupId::nullable(uuid))

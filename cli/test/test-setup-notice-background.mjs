@@ -16,7 +16,7 @@ const progress = () => ({
   billing: { status: 'available', orgId: '00000000-0000-4000-8000-000000000001', trialEndsAt: '2030-01-01T00:00:00Z', isPaying: false, hasCredits: false },
 })
 
-async function run({ putStatus = 200, command = 'bundle list', mutation = false, debug = false } = {}) {
+async function run({ putStatus = 200, command = 'bundle list', mutation = false, debug = false, snapshot } = {}) {
   const fixture = mkdtempSync(join(tmpdir(), 'capgo-parallel-notice-'))
   let child
   let releaseProgress
@@ -43,10 +43,10 @@ async function run({ putStatus = 200, command = 'bundle list', mutation = false,
       releaseProgress()
       // A serial implementation cannot satisfy these two cross-dependent gates.
       await putsArrived
-      if (mutation && readNumber === 1)
+      if (mutation && readNumber === 1 && !snapshot)
         return // A slow initial snapshot must not delay the post-command refresh.
-      const data = progress()
-      if (mutation && readNumber > 1)
+      const data = snapshot ?? progress()
+      if (mutation && readNumber > 1 && !snapshot)
         data.onboarding.setup.steps.ota.run_device = { status: 'pending' }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
       return
@@ -89,6 +89,8 @@ async function run({ putStatus = 200, command = 'bundle list', mutation = false,
     await Promise.race([bothPuts, delay(5000)])
     assert.equal(await Promise.race([progressArrived.then(() => true), delay(3000).then(() => false)]), true, 'onboarding progress must start while both local PUT reports are blocked')
     if (mutation) {
+      if (snapshot)
+        await delay(500) // The command outlives the startup read.
       child.stdin.write('succeeded')
     }
     const result = await Promise.race([exited, delay(5000).then(() => ['timeout'])])
@@ -139,3 +141,53 @@ test('diagnostics relay both scanner threads and the request result without cred
   assert.doesNotMatch(diagnostics, /fake-key|fixture-org|com\.example/)
   assert.equal(notices.length, 1)
 }, 15000)
+
+function snapshot({ billing = {}, steps = {}, setup = {}, ...rest } = {}) {
+  const data = progress()
+  for (const id of ids)
+    data.onboarding.setup.steps.ota[id] = { status: steps[id] ?? 'done' }
+  Object.assign(data.onboarding.setup, setup)
+  Object.assign(data.billing, { isPaying: true }, billing)
+  return { ...data, ...rest }
+}
+const reads = requests => requests.filter(entry => entry.path.endsWith('/private/onboarding_progress')).length
+const allPending = Object.fromEntries(ids.map(id => [id, 'pending']))
+const builderSteps = Object.fromEntries(['ios', 'android'].map(platform => [platform, {}]))
+
+test('an upload does not read progress again when no notice is possible', async () => {
+  const cases = {
+    paying: snapshot(),
+    credits: snapshot({ billing: { isPaying: false, hasCredits: true } }),
+    dismissed: snapshot({ steps: { test_update: 'pending' }, setup: { outcome: 'skipped' } }),
+    legacy: snapshot({ setup: { todo_list_version: 2 } }),
+  }
+  await Promise.all(Object.entries(cases).map(async ([name, data]) => {
+    const { requests, notices } = await run({ command: 'bundle upload', mutation: true, snapshot: data })
+    assert.equal(reads(requests), 1, name)
+    assert.equal(notices.length, 0, name)
+  }))
+}, 30000)
+
+test('an upload reads progress again whenever a notice is still possible', async () => {
+  const cases = {
+    openStep: { snapshot: snapshot({ steps: { upload_bundle: 'pending' } }) },
+    skippedStep: { snapshot: snapshot({ steps: { test_update: 'skipped' } }) },
+    // Suppressed before the upload, but the upload itself starts the checklist.
+    bothUntouched: { snapshot: snapshot({ steps: allPending, setup: { paths: ['ota', 'builder'], builder_todo_list_version: '1', steps: { ota: Object.fromEntries(ids.map(id => [id, { status: 'pending' }])), builder: builderSteps } } }) },
+    trial: { snapshot: snapshot({ billing: { isPaying: false } }) },
+    billingHidden: { snapshot: snapshot({ billing: { status: 'unavailable' } }) },
+    checkError: { snapshot: snapshot({ checkErrors: ['add_channel'] }) },
+    channelMissing: { snapshot: snapshot({ hasChannel: false }) },
+    otherCommand: { command: 'channel delete', snapshot: snapshot() },
+  }
+  // A few at a time: each case starts a process with three workers.
+  const entries = Object.entries(cases)
+  for (let index = 0; index < entries.length; index += 4) {
+    await Promise.all(entries.slice(index, index + 4).map(async ([name, options]) => {
+      const { requests, diagnostics } = await run({ command: 'bundle upload', mutation: true, debug: true, ...options })
+      assert.equal(reads(requests), 2, name)
+      if (name === 'bothUntouched')
+        assert.match(diagnostics, /reason=both_checklists_not_started/)
+    }))
+  }
+}, 30000)

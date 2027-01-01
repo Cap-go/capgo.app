@@ -519,6 +519,159 @@ COMMENT ON FUNCTION "auth_cf"."uid"() IS 'Deprecated. Use auth.jwt() -> ''sub'' 
 
 
 
+CREATE OR REPLACE FUNCTION "private"."delta_gc_bind_backup"("p_paths" "text"[], "p_backup_id" "uuid") RETURNS "text"[]
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  bound integer;
+BEGIN
+  IF p_backup_id IS NULL THEN
+    RAISE EXCEPTION 'Missing delta GC backup id';
+  END IF;
+  IF pg_catalog.cardinality(p_paths) > 0 THEN
+    UPDATE public.delta_gc_unsettled_deletes
+    SET backup_id = p_backup_id
+    WHERE path = ANY(p_paths) AND backup_id IS NULL;
+    GET DIAGNOSTICS bound = ROW_COUNT;
+    IF bound <> pg_catalog.cardinality(p_paths) THEN
+      RAISE EXCEPTION 'Incomplete delta GC backup binding';
+    END IF;
+  END IF;
+  RETURN p_paths;
+END;
+$$;
+
+
+ALTER FUNCTION "private"."delta_gc_bind_backup"("p_paths" "text"[], "p_backup_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."delta_gc_claim_unsettled"("p_limit" integer, "p_include_versioned" boolean) RETURNS TABLE("path" "text", "referenced" boolean, "backup_id" "uuid")
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  RETURN QUERY
+  WITH due AS (
+    SELECT u.path
+    FROM public.delta_gc_unsettled_deletes AS u
+    WHERE (p_include_versioned OR u.backup_id IS NULL)
+      AND u.recorded_at < now() - CASE u.checks
+      WHEN 0 THEN interval '1 minute'
+      WHEN 1 THEN interval '1 hour'
+      ELSE interval '1 day'
+    END
+    ORDER BY u.recorded_at
+    LIMIT GREATEST(COALESCE(p_limit, 20), 1)
+    FOR UPDATE SKIP LOCKED
+  ),
+  claimed AS MATERIALIZED (
+    -- Re-checked by a later run if this one does not settle it.
+    UPDATE public.delta_gc_unsettled_deletes AS u
+    SET recorded_at = now()
+    FROM due
+    WHERE u.path = due.path
+    RETURNING u.path, u.app_id, u.backup_id
+  ),
+  unreferenced AS MATERIALIZED (
+    SELECT public.delta_gc_unreferenced_paths(
+      ARRAY(SELECT c.path FROM claimed AS c)
+    ) AS paths
+  )
+  -- An in-progress upload may already have skipped re-sending the object
+  -- while its version_files row does not exist yet: treat it as referenced.
+  -- A kept version's bundle zip at that key counts too.
+  SELECT
+    claimed.path,
+    public.delta_app_has_upload_in_progress(claimed.app_id)
+    OR NOT (claimed.path = ANY (unreferenced.paths))
+    OR EXISTS (
+      SELECT 1 FROM public.app_versions AS av
+      WHERE av.app_id = claimed.app_id
+        AND av.r2_path = claimed.path
+        AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
+    ),
+    claimed.backup_id
+  FROM claimed
+  CROSS JOIN unreferenced;
+END;
+$$;
+
+
+ALTER FUNCTION "private"."delta_gc_claim_unsettled"("p_limit" integer, "p_include_versioned" boolean) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."delta_gc_confirm_deleted"("p_paths" "text"[], "p_backup_id" "uuid") RETURNS "void"
+    LANGUAGE "sql"
+    SET "search_path" TO ''
+    AS $$
+  DELETE FROM public.delta_gc_unsettled_deletes
+  WHERE path = ANY(p_paths) AND backup_id IS NOT DISTINCT FROM p_backup_id
+$$;
+
+
+ALTER FUNCTION "private"."delta_gc_confirm_deleted"("p_paths" "text"[], "p_backup_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."delta_gc_settle"("p_path" "text", "p_referenced" boolean, "p_backup_id" "uuid") RETURNS "void"
+    LANGUAGE "sql"
+    SET "search_path" TO ''
+    AS $$
+  DELETE FROM public.delta_gc_unsettled_deletes
+  WHERE path = p_path AND backup_id IS NOT DISTINCT FROM p_backup_id
+    AND (NOT p_referenced OR checks >= 2);
+  UPDATE public.delta_gc_unsettled_deletes
+  SET checks = checks + 1, recorded_at = now()
+  WHERE path = p_path AND backup_id IS NOT DISTINCT FROM p_backup_id AND p_referenced;
+$$;
+
+
+ALTER FUNCTION "private"."delta_gc_settle"("p_path" "text", "p_referenced" boolean, "p_backup_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "private"."wake_manual_stat_app_refresh"() RETURNS "void"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_minute timestamp with time zone;
+  v_apps integer;
+BEGIN
+  -- One refresh at a time, so that each counts the jobs of the one before it.
+  -- Only refreshes take this row: no scheduled job waits for it.
+  PERFORM 1 FROM private.manual_stat_app_refresh_cursor WHERE id = true FOR UPDATE;
+
+  v_minute := pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp());
+  IF NOT EXISTS (SELECT 1 FROM public.cron_scheduler_state WHERE last_minute_run >= v_minute) THEN
+    RETURN;
+  END IF;
+
+  -- UNION counts once an app that is done but whose message is not deleted yet.
+  SELECT pg_catalog.count(*)::integer
+  INTO v_apps
+  FROM (
+    SELECT q.message->'payload'->>'appId'
+    FROM pgmq.q_cron_stat_app q
+    WHERE q.vt <= pg_catalog.clock_timestamp() OR q.read_ct > 0
+    UNION
+    SELECT s.app_id
+    FROM public.app_stats_refresh_state s
+    WHERE s.stats_updated_at >= pg_catalog.timezone('UTC', v_minute)
+  ) AS apps_this_minute;
+
+  IF v_apps <= 30 THEN
+    PERFORM public.process_function_queue('cron_stat_app', 3);
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  -- The minute tick still reads the job: never fail the refresh.
+  RAISE WARNING 'chart refresh wake failed: %', SQLERRM;
+END;
+$$;
+
+
+ALTER FUNCTION "private"."wake_manual_stat_app_refresh"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."accept_invitation_to_org"("org_id" "uuid") RETURNS character varying
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -1725,14 +1878,81 @@ ALTER FUNCTION "public"."app_storage_cleanup_message"("p_app_id" "text", "p_owne
 
 
 CREATE OR REPLACE FUNCTION "public"."app_version_manifest_jsonb_unmigrated"("p_version_id" bigint, "p_manifest" "public"."manifest_entry"[]) RETURNS boolean
-    LANGUAGE "sql" STABLE
+    LANGUAGE "plpgsql" STABLE
     SET "search_path" TO ''
     AS $$
-  SELECT EXISTS (
+DECLARE
+  probe public.manifest_entry;
+  entry_count integer := pg_catalog.cardinality(p_manifest);
+  file_count integer;
+  probe_count integer;
+  checked integer := 0;
+BEGIN
+  IF COALESCE(entry_count, 0) = 0 THEN
+    RETURN false;
+  END IF;
+
+  SELECT pg_catalog.cardinality(vf.file_ids) INTO file_count
+  FROM public.version_files AS vf
+  WHERE vf.app_version_id = p_version_id;
+  IF COALESCE(file_count, 0) = 0 THEN
+    RETURN true;
+  END IF;
+
+  -- Small subsets are cheaper to probe than to rebuild thousands of files.
+  -- Cap the scalar path even on huge versions. For larger inputs, catch early
+  -- gaps before paying for the hash join on each cleanup batch. FOREACH uses
+  -- unnest order regardless of the array's dimensions and lower bounds.
+  probe_count := CASE
+    WHEN entry_count <= LEAST(512, file_count / 8) THEN entry_count
+    WHEN file_count >= 512 THEN 16
+    ELSE 1
+  END;
+  FOREACH probe IN ARRAY p_manifest LOOP
+    IF NOT public.delta_version_has_entry(p_version_id, probe.s3_path, probe.file_hash) THEN
+      RETURN true;
+    END IF;
+    checked := checked + 1;
+    EXIT WHEN checked = probe_count;
+  END LOOP;
+  IF checked = entry_count THEN
+    RETURN false;
+  END IF;
+
+  -- Expand one version once. Without MATERIALIZED the planner can rescan
+  -- file_ids for each entry. Rebuild only compacted fields, as in the helpers.
+  RETURN EXISTS (
+    WITH files AS MATERIALIZED (
+      SELECT df.path_key,
+        CASE WHEN df.path_sha IS NULL THEN df.s3_path
+          ELSE public.delta_file_s3_path(df.s3_path, df.app_id, df.file_name, df.path_org,
+            COALESCE(df.path_session, ds.session), df.path_sha)
+        END AS s3_path,
+        CASE WHEN df.file_hash_bin IS NULL THEN df.file_hash
+          ELSE public.delta_file_hash(df.file_hash, df.file_hash_bin)
+        END AS file_hash
+      FROM pg_catalog.unnest((
+        SELECT vf.file_ids FROM public.version_files AS vf WHERE vf.app_version_id = p_version_id
+      )) AS f(id)
+      JOIN public.delta_files AS df ON df.id = f.id
+      LEFT JOIN public.delta_sessions AS ds ON ds.id = df.path_session_id
+    )
     SELECT 1
     FROM pg_catalog.unnest(p_manifest) AS entry(file_name, s3_path, file_hash)
-    WHERE NOT public.delta_version_has_entry(p_version_id, entry.s3_path, entry.file_hash)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM files
+      -- Same plain-path shortcut as delta GC. Encoded aliases may share a
+      -- path key, so still require the exact path and hash on the same row.
+      WHERE files.path_key = CASE
+          WHEN pg_catalog.strpos(entry.s3_path, '%') = 0
+            THEN pg_catalog.sha256(pg_catalog.convert_to(entry.s3_path, 'UTF8'))
+          ELSE public.delta_path_key(entry.s3_path)
+        END
+        AND files.s3_path = entry.s3_path
+        AND files.file_hash = entry.file_hash
+    )
   );
+END;
 $$;
 
 
@@ -1909,6 +2129,8 @@ DECLARE
   v_slice numeric;
   v_slice_cost numeric;
   v_unit_factor numeric;
+  v_cycle_start date := p_billing_cycle_start::date;
+  v_cycle_end date := p_billing_cycle_end::date;
   step_rec public.capgo_credits_steps%ROWTYPE;
   grant_rec public.usage_credit_grants%ROWTYPE;
 BEGIN
@@ -1927,7 +2149,9 @@ BEGIN
 
   -- Serialize concurrent calls for the same org + metric so the debited total
   -- read below always reflects committed debits from other callers.
-  PERFORM pg_advisory_xact_lock(hashtextextended('apply_usage_overage:' || p_org_id::text || ':' || p_metric::text, 0));
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('apply_usage_overage:' || p_org_id::text || ':' || p_metric::text, 0)
+  );
 
   -- Price the overage at the tiers of the total volume it sits in:
   -- [p_included_amount, p_included_amount + p_overage_amount).
@@ -1939,18 +2163,32 @@ BEGIN
   -- If no pricing step found, create a single record and exit
   IF v_calc.credit_step_id IS NULL THEN
     -- Check if we already have a record for this cycle with NULL step
-    SELECT uoe.id, uoe.overage_amount INTO v_latest_event_id, v_latest_overage_amount
-    FROM public.usage_overage_events uoe
-    WHERE uoe.org_id = p_org_id
-      AND uoe.metric = p_metric
-      AND uoe.credit_step_id IS NULL
-      AND (uoe.billing_cycle_start IS NOT DISTINCT FROM p_billing_cycle_start::date)
-      AND (uoe.billing_cycle_end IS NOT DISTINCT FROM p_billing_cycle_end::date)
-    ORDER BY uoe.created_at DESC
-    LIMIT 1;
+    IF v_cycle_start IS NOT NULL AND v_cycle_end IS NOT NULL THEN
+      SELECT uoe.id, uoe.overage_amount
+      INTO v_latest_event_id, v_latest_overage_amount
+      FROM public.usage_overage_events AS uoe
+      WHERE uoe.org_id = p_org_id
+        AND uoe.metric = p_metric
+        AND uoe.credit_step_id IS NULL
+        AND uoe.billing_cycle_start = v_cycle_start
+        AND uoe.billing_cycle_end = v_cycle_end
+      ORDER BY uoe.created_at DESC
+      LIMIT 1;
+    ELSE
+      SELECT uoe.id, uoe.overage_amount
+      INTO v_latest_event_id, v_latest_overage_amount
+      FROM public.usage_overage_events AS uoe
+      WHERE uoe.org_id = p_org_id
+        AND uoe.metric = p_metric
+        AND uoe.credit_step_id IS NULL
+        AND (uoe.billing_cycle_start IS NOT DISTINCT FROM v_cycle_start)
+        AND (uoe.billing_cycle_end IS NOT DISTINCT FROM v_cycle_end)
+      ORDER BY uoe.created_at DESC
+      LIMIT 1;
+    END IF;
 
     -- Only create new record if overage amount changed significantly (more than 1% or first record)
-    IF v_latest_event_id IS NULL OR ABS(v_latest_overage_amount - p_overage_amount) / NULLIF(v_latest_overage_amount, 0) > 0.01 THEN
+    IF v_latest_event_id IS NULL OR pg_catalog.abs(v_latest_overage_amount - p_overage_amount) / NULLIF(v_latest_overage_amount, 0) > 0.01 THEN
       INSERT INTO public.usage_overage_events (
         org_id,
         metric,
@@ -1986,26 +2224,52 @@ BEGIN
   v_per_unit := v_calc.credit_cost_per_unit;
   v_required := v_calc.credits_required;
 
-  -- Get the most recent event for this cycle
-  SELECT uoe.id, uoe.overage_amount
-  INTO v_latest_event_id, v_latest_overage_amount
-  FROM public.usage_overage_events uoe
-  WHERE uoe.org_id = p_org_id
-    AND uoe.metric = p_metric
-    AND (uoe.billing_cycle_start IS NOT DISTINCT FROM p_billing_cycle_start::date)
-    AND (uoe.billing_cycle_end IS NOT DISTINCT FROM p_billing_cycle_end::date)
-  ORDER BY uoe.created_at DESC
-  LIMIT 1;
+  -- Use plain equality on billing_cycle_start/end when non-null so Postgres can
+  -- perform a full B-tree lookup on idx_usage_overage_events_org_metric_cycle_created.
+  -- Preserve exact null-safe IS NOT DISTINCT FROM semantics when either bound is NULL.
+  IF v_cycle_start IS NOT NULL AND v_cycle_end IS NOT NULL THEN
+    -- Get the most recent event for this cycle
+    SELECT uoe.id, uoe.overage_amount
+    INTO v_latest_event_id, v_latest_overage_amount
+    FROM public.usage_overage_events AS uoe
+    WHERE uoe.org_id = p_org_id
+      AND uoe.metric = p_metric
+      AND uoe.billing_cycle_start = v_cycle_start
+      AND uoe.billing_cycle_end = v_cycle_end
+    ORDER BY uoe.created_at DESC
+    LIMIT 1;
 
-  -- Calculate how many credits we can still try to apply
-  -- Use credits_debited for this since it reflects actual consumption
-  SELECT COALESCE(SUM(credits_debited), 0)
-  INTO v_existing_credits_debited
-  FROM public.usage_overage_events
-  WHERE org_id = p_org_id
-    AND metric = p_metric
-    AND (billing_cycle_start IS NOT DISTINCT FROM p_billing_cycle_start::date)
-    AND (billing_cycle_end IS NOT DISTINCT FROM p_billing_cycle_end::date);
+    -- Calculate how many credits we can still try to apply
+    -- Use credits_debited for this since it reflects actual consumption
+    SELECT COALESCE(pg_catalog.sum(uoe.credits_debited), 0)
+    INTO v_existing_credits_debited
+    FROM public.usage_overage_events AS uoe
+    WHERE uoe.org_id = p_org_id
+      AND uoe.metric = p_metric
+      AND uoe.billing_cycle_start = v_cycle_start
+      AND uoe.billing_cycle_end = v_cycle_end;
+  ELSE
+    -- Get the most recent event for this cycle
+    SELECT uoe.id, uoe.overage_amount
+    INTO v_latest_event_id, v_latest_overage_amount
+    FROM public.usage_overage_events AS uoe
+    WHERE uoe.org_id = p_org_id
+      AND uoe.metric = p_metric
+      AND (uoe.billing_cycle_start IS NOT DISTINCT FROM v_cycle_start)
+      AND (uoe.billing_cycle_end IS NOT DISTINCT FROM v_cycle_end)
+    ORDER BY uoe.created_at DESC
+    LIMIT 1;
+
+    -- Calculate how many credits we can still try to apply
+    -- Use credits_debited for this since it reflects actual consumption
+    SELECT COALESCE(pg_catalog.sum(uoe.credits_debited), 0)
+    INTO v_existing_credits_debited
+    FROM public.usage_overage_events AS uoe
+    WHERE uoe.org_id = p_org_id
+      AND uoe.metric = p_metric
+      AND (uoe.billing_cycle_start IS NOT DISTINCT FROM v_cycle_start)
+      AND (uoe.billing_cycle_end IS NOT DISTINCT FROM v_cycle_end);
+  END IF;
 
   v_credits_to_apply := GREATEST(v_required - v_existing_credits_debited, 0);
   v_remaining := v_credits_to_apply;
@@ -2017,14 +2281,14 @@ BEGIN
   --    (same predicate as the apply loop: unexpired and not fully consumed)
   v_needs_new_record := v_latest_event_id IS NULL
     OR (v_latest_overage_amount IS NOT NULL
-        AND ABS(v_latest_overage_amount - p_overage_amount) / NULLIF(v_latest_overage_amount, 0) > 0.01)
+        AND pg_catalog.abs(v_latest_overage_amount - p_overage_amount) / NULLIF(v_latest_overage_amount, 0) > 0.01)
     OR (
       v_credits_to_apply > 0
       AND EXISTS (
         SELECT 1
         FROM public.usage_credit_grants
         WHERE org_id = p_org_id
-          AND expires_at >= now()
+          AND expires_at >= pg_catalog.now()
           AND credits_consumed < credits_total
       )
     );
@@ -2061,7 +2325,7 @@ BEGIN
         SELECT *
         FROM public.usage_credit_grants
         WHERE org_id = p_org_id
-          AND expires_at >= now()
+          AND expires_at >= pg_catalog.now()
           AND credits_consumed < credits_total
         ORDER BY expires_at ASC, granted_at ASC
         FOR UPDATE
@@ -2096,11 +2360,11 @@ BEGIN
           v_use
         );
 
-        SELECT COALESCE(SUM(GREATEST(credits_total - credits_consumed, 0)), 0)
+        SELECT COALESCE(pg_catalog.sum(GREATEST(credits_total - credits_consumed, 0)), 0)
         INTO v_balance
         FROM public.usage_credit_grants
         WHERE org_id = p_org_id
-          AND expires_at >= now();
+          AND expires_at >= pg_catalog.now();
 
         INSERT INTO public.usage_credit_transactions (
           org_id,
@@ -2118,9 +2382,9 @@ BEGIN
           'deduction',
           -v_use,
           v_balance,
-          now(),
-          format('Overage deduction for %s usage', p_metric::text),
-          jsonb_build_object('overage_event_id', v_event_id, 'metric', p_metric::text)
+          pg_catalog.now(),
+          pg_catalog.format('Overage deduction for %s usage', p_metric::text),
+          pg_catalog.jsonb_build_object('overage_event_id', v_event_id, 'metric', p_metric::text)
         );
       END LOOP;
 
@@ -2158,14 +2422,14 @@ BEGIN
       CONTINUE WHEN v_slice <= 0 OR step_rec.price_per_unit <= 0;
 
       v_unit_factor := GREATEST(NULLIF(step_rec.unit_factor, 0), 1)::numeric;
-      v_slice_cost := CEILING(v_slice / v_unit_factor) * step_rec.price_per_unit::numeric;
+      v_slice_cost := pg_catalog.ceil(v_slice / v_unit_factor) * step_rec.price_per_unit::numeric;
 
       IF v_budget >= v_slice_cost THEN
         v_overage_paid := v_overage_paid + v_slice;
         v_budget := v_budget - v_slice_cost;
       ELSE
         v_overage_paid := v_overage_paid
-          + FLOOR(v_budget / step_rec.price_per_unit::numeric) * v_unit_factor;
+          + pg_catalog.floor(v_budget / step_rec.price_per_unit::numeric) * v_unit_factor;
         v_budget := 0;
       END IF;
     END LOOP;
@@ -2924,11 +3188,14 @@ CREATE OR REPLACE FUNCTION "public"."audit_log_trigger"() RETURNS "trigger"
 DECLARE
   v_old_record jsonb;
   v_new_record jsonb;
+  v_old_app_version public.app_versions;
+  v_new_app_version public.app_versions;
   v_changed_fields text[];
+  v_manifest_changed boolean := false;
+  v_native_packages_changed boolean := false;
   v_org_id uuid;
   v_record_id text;
   v_user_id uuid;
-  v_key text;
   v_api_key_text text;
   v_api_key public.apikeys%ROWTYPE;
   v_actor_type text := 'system';
@@ -2936,34 +3203,75 @@ DECLARE
   v_actor_user_email text;
   v_actor_apikey_id bigint;
   v_actor_apikey_name text;
-  v_stats_refresh_fields constant text[] := ARRAY['stats_refresh_requested_at', 'stats_updated_at', 'updated_at'];
-  v_background_counter_fields constant text[] := ARRAY['channel_device_count', 'manifest_bundle_count', 'updated_at'];
-  v_onboarding_progress_fields constant text[] := ARRAY['onboarding', 'updated_at'];
+  v_stats_refresh_fields constant text[] := ARRAY[
+    'stats_refresh_requested_at',
+    'stats_updated_at',
+    'updated_at'
+  ];
+  v_background_counter_fields constant text[] := ARRAY[
+    'channel_device_count',
+    'manifest_bundle_count',
+    'updated_at'
+  ];
+  v_onboarding_progress_fields constant text[] := ARRAY[
+    'onboarding',
+    'updated_at'
+  ];
   v_fat_app_version_fields constant text[] := ARRAY['manifest', 'native_packages'];
 BEGIN
   -- Evaluate skip conditions before resolving actor identity so background
   -- updates never invoke find_apikey_by_value or query public.users.
   IF TG_OP = 'DELETE' THEN
-    v_old_record := pg_catalog.to_jsonb(OLD);
+    IF TG_TABLE_NAME = 'app_versions' THEN
+      -- Clear fat TOASTed fields on a typed copy before to_jsonb() so
+      -- PostgreSQL never detoasts manifest/native_packages only to strip them.
+      v_old_app_version := OLD;
+      v_old_app_version.manifest := NULL;
+      v_old_app_version.native_packages := NULL;
+      v_old_record := pg_catalog.to_jsonb(v_old_app_version) - v_fat_app_version_fields;
+    ELSE
+      v_old_record := pg_catalog.to_jsonb(OLD);
+    END IF;
     v_new_record := NULL;
   ELSIF TG_OP = 'INSERT' THEN
     v_old_record := NULL;
-    v_new_record := pg_catalog.to_jsonb(NEW);
-  ELSE
-    v_old_record := pg_catalog.to_jsonb(OLD);
-    v_new_record := pg_catalog.to_jsonb(NEW);
+    IF TG_TABLE_NAME = 'app_versions' THEN
+      v_new_app_version := NEW;
+      v_new_app_version.manifest := NULL;
+      v_new_app_version.native_packages := NULL;
+      v_new_record := pg_catalog.to_jsonb(v_new_app_version) - v_fat_app_version_fields;
+    ELSE
+      v_new_record := pg_catalog.to_jsonb(NEW);
+    END IF;
+  ELSIF TG_TABLE_NAME = 'app_versions' THEN
+    v_old_app_version := OLD;
+    v_old_app_version.manifest := NULL;
+    v_old_app_version.native_packages := NULL;
+    v_new_app_version := NEW;
+    v_new_app_version.manifest := NULL;
+    v_new_app_version.native_packages := NULL;
 
-    IF TG_TABLE_NAME = 'app_versions'
+    v_old_record := pg_catalog.to_jsonb(v_old_app_version) - v_fat_app_version_fields;
+    v_new_record := pg_catalog.to_jsonb(v_new_app_version) - v_fat_app_version_fields;
+
+    v_native_packages_changed :=
+      (OLD.native_packages IS NULL) <> (NEW.native_packages IS NULL)
+      OR (
+        OLD.native_packages IS NOT NULL
+        AND OLD.native_packages IS DISTINCT FROM NEW.native_packages
+        AND pg_catalog.to_jsonb(OLD.native_packages)
+          IS DISTINCT FROM pg_catalog.to_jsonb(NEW.native_packages)
+      );
+
+    IF NOT v_native_packages_changed
       AND (
         v_old_record
-          - 'manifest'
           - 'updated_at'
           - 'manifest_count'
           - 'storage_provider'
           - 'r2_path'
       ) IS NOT DISTINCT FROM (
         v_new_record
-          - 'manifest'
           - 'updated_at'
           - 'manifest_count'
           - 'storage_provider'
@@ -2972,49 +3280,59 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    FOR v_key IN SELECT pg_catalog.jsonb_object_keys(v_new_record)
-    LOOP
-      IF v_old_record->v_key IS DISTINCT FROM v_new_record->v_key THEN
-        v_changed_fields := pg_catalog.array_append(v_changed_fields, v_key);
-      END IF;
-    END LOOP;
+    -- BEFORE UPDATE trigger check_encrypted_bundle_on_insert() rejects any
+    -- non-NULL manifest mutation, so a valid UPDATE can only transition
+    -- manifest between non-NULL and NULL. Checking NULLness avoids detoasting
+    -- multi-MB TOASTed manifest arrays while preserving 'manifest' in
+    -- changed_fields when an audited update also clears manifest.
+    v_manifest_changed := (OLD.manifest IS NULL) <> (NEW.manifest IS NULL);
+
+    SELECT pg_catalog.array_agg(
+      diff.key ORDER BY pg_catalog.octet_length(diff.key), diff.key COLLATE "C"
+    )
+    INTO v_changed_fields
+    FROM (
+      SELECT n.key
+      FROM pg_catalog.jsonb_each(v_new_record) AS n(key, value)
+      WHERE v_old_record -> n.key IS DISTINCT FROM n.value
+      UNION ALL
+      SELECT 'manifest'::text AS key
+      WHERE v_manifest_changed
+      UNION ALL
+      SELECT 'native_packages'::text AS key
+      WHERE v_native_packages_changed
+    ) AS diff;
+  ELSE
+    v_old_record := pg_catalog.to_jsonb(OLD);
+    v_new_record := pg_catalog.to_jsonb(NEW);
+
+    SELECT pg_catalog.array_agg(
+      n.key ORDER BY pg_catalog.octet_length(n.key), n.key COLLATE "C"
+    )
+    INTO v_changed_fields
+    FROM pg_catalog.jsonb_each(v_new_record) AS n(key, value)
+    WHERE v_old_record -> n.key IS DISTINCT FROM n.value;
 
     IF v_changed_fields IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.unnest(v_changed_fields) AS changed_field(field_name)
-        WHERE changed_field.field_name IS DISTINCT FROM 'updated_at'
-      ) THEN
+      AND v_changed_fields <@ ARRAY['updated_at']::text[] THEN
       RETURN NEW;
     END IF;
 
     IF TG_TABLE_NAME = ANY(ARRAY['apps', 'orgs'])
       AND v_changed_fields && ARRAY['stats_refresh_requested_at', 'stats_updated_at']
-      AND NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.unnest(v_changed_fields) AS changed_field(field_name)
-        WHERE changed_field.field_name <> ALL(v_stats_refresh_fields)
-      ) THEN
+      AND v_changed_fields <@ v_stats_refresh_fields THEN
       RETURN NEW;
     END IF;
 
     IF TG_TABLE_NAME = 'apps'
       AND v_changed_fields && ARRAY['channel_device_count', 'manifest_bundle_count']
-      AND NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.unnest(v_changed_fields) AS changed_field(field_name)
-        WHERE changed_field.field_name <> ALL(v_background_counter_fields)
-      ) THEN
+      AND v_changed_fields <@ v_background_counter_fields THEN
       RETURN NEW;
     END IF;
 
     IF TG_TABLE_NAME = 'apps'
       AND v_changed_fields && ARRAY['onboarding']
-      AND NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.unnest(v_changed_fields) AS changed_field(field_name)
-        WHERE changed_field.field_name <> ALL(v_onboarding_progress_fields)
-      ) THEN
+      AND v_changed_fields <@ v_onboarding_progress_fields THEN
       RETURN NEW;
     END IF;
   END IF;
@@ -3040,8 +3358,8 @@ BEGIN
         AND EXISTS (
           WITH RECURSIVE role_closure AS (
             SELECT rb.role_id, rb.scope_type
-            FROM public.role_bindings rb
-            INNER JOIN public.roles r
+            FROM public.role_bindings AS rb
+            INNER JOIN public.roles AS r
               ON r.id = rb.role_id
               AND r.scope_type = rb.scope_type
             WHERE rb.principal_type = public.rbac_principal_apikey()
@@ -3049,18 +3367,18 @@ BEGIN
               AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
             UNION
             SELECT rh.child_role_id, rc.scope_type
-            FROM role_closure rc
-            INNER JOIN public.role_hierarchy rh
+            FROM role_closure AS rc
+            INNER JOIN public.role_hierarchy AS rh
               ON rh.parent_role_id = rc.role_id
-            INNER JOIN public.roles child_role
+            INNER JOIN public.roles AS child_role
               ON child_role.id = rh.child_role_id
               AND child_role.scope_type = rc.scope_type
           )
           SELECT 1
-          FROM role_closure rc
-          INNER JOIN public.role_permissions rp
+          FROM role_closure AS rc
+          INNER JOIN public.role_permissions AS rp
             ON rp.role_id = rc.role_id
-          INNER JOIN public.permissions p
+          INNER JOIN public.permissions AS p
             ON p.id = rp.permission_id
           WHERE p.key IN (
             public.rbac_perm_app_upload_bundle(),
@@ -3092,15 +3410,6 @@ BEGIN
   END IF;
 
   v_user_id := v_actor_user_id;
-
-  IF TG_TABLE_NAME = 'app_versions' THEN
-    IF v_old_record IS NOT NULL THEN
-      v_old_record := v_old_record - v_fat_app_version_fields;
-    END IF;
-    IF v_new_record IS NOT NULL THEN
-      v_new_record := v_new_record - v_fat_app_version_fields;
-    END IF;
-  END IF;
 
   IF TG_OP = 'DELETE' THEN
     CASE TG_TABLE_NAME
@@ -4279,14 +4588,16 @@ DECLARE
   v_api_key public.apikeys%ROWTYPE;
   v_principal_type text;
   v_principal_id uuid;
+  v_is_apikey boolean := false;
   v_perm_key text := public.rbac_perm_channel_manage_forced_devices();
   v_allowed_orgs uuid[] := '{}'::uuid[];
   v_allowed_apps character varying[] := '{}'::character varying[];
-  v_direct_channels bigint[] := '{}'::bigint[];
+  v_direct_scopes text[] := '{}'::text[];
   v_denied_channels bigint[] := '{}'::bigint[];
   v_scopes text[] := '{}'::text[];
 BEGIN
   SELECT auth.uid() INTO v_user_id;
+  -- Trim the API key header once across org, app, channel, and override paths.
   v_api_key_text := NULLIF(pg_catalog.btrim(public.get_apikey_header()), '');
 
   IF v_user_id IS NOT NULL THEN
@@ -4304,6 +4615,7 @@ BEGIN
 
     v_principal_type := public.rbac_principal_apikey();
     v_principal_id := v_api_key.rbac_id;
+    v_is_apikey := true;
   ELSE
     RETURN v_scopes;
   END IF;
@@ -4312,76 +4624,346 @@ BEGIN
     RETURN v_scopes;
   END IF;
 
-  -- Evaluate canonical RBAC hierarchically: O(#bound_orgs + #bound_apps + #direct_channels)
-  -- rather than once per channel in large organizations.
-  v_allowed_orgs := COALESCE(public.rbac_org_ids_for_permission(v_perm_key), '{}'::uuid[]);
-  v_direct_channels := COALESCE(public.rbac_direct_channel_ids_for_permission(v_perm_key), '{}'::bigint[]);
-  v_denied_channels := COALESCE(public.rbac_denied_channel_ids_for_permission(v_perm_key), '{}'::bigint[]);
+  WITH RECURSIVE direct_bindings AS (
+    SELECT
+      rb.role_id,
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      rb.channel_id
+    FROM public.role_bindings AS rb
+    INNER JOIN public.roles AS bound_role
+      ON bound_role.id = rb.role_id
+      AND bound_role.scope_type = rb.scope_type
+    WHERE rb.principal_type = v_principal_type
+      AND rb.principal_id = v_principal_id
+      AND rb.scope_type IN (
+        public.rbac_scope_org(),
+        public.rbac_scope_app(),
+        public.rbac_scope_channel()
+      )
+      AND rb.org_id IS NOT NULL
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+      AND (
+        bound_role.name <> 'channel_preview'
+        OR (
+          v_is_apikey
+          AND rb.is_direct IS FALSE
+          AND rb.parent_binding_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM public.role_bindings AS parent_binding
+            INNER JOIN public.roles AS parent_role
+              ON parent_role.id = parent_binding.role_id
+              AND parent_role.scope_type = parent_binding.scope_type
+            WHERE parent_binding.id = rb.parent_binding_id
+              AND parent_binding.principal_type = rb.principal_type
+              AND parent_binding.principal_id = rb.principal_id
+              AND parent_binding.scope_type = public.rbac_scope_app()
+              AND parent_binding.org_id = rb.org_id
+              AND parent_binding.app_id = rb.app_id
+              AND parent_role.name = 'app_preview'
+              AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.now())
+          )
+        )
+      )
 
-  WITH candidate_apps AS (
-    SELECT DISTINCT a.owner_org, a.app_id
-    FROM (
-      SELECT rb.org_id, rb.app_id
-      FROM public.role_bindings AS rb
-      WHERE rb.principal_type = v_principal_type
-        AND rb.principal_id = v_principal_id
-        AND rb.scope_type = public.rbac_scope_app()
-        AND rb.org_id IS NOT NULL
-        AND rb.app_id IS NOT NULL
-        AND rb.org_id <> ALL(v_allowed_orgs)
-        AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+    UNION
 
-      UNION
+    SELECT
+      rb.role_id,
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      rb.channel_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = g.org_id
+    INNER JOIN public.roles AS bound_role
+      ON bound_role.id = rb.role_id
+      AND bound_role.scope_type = rb.scope_type
+    WHERE NOT v_is_apikey
+      AND gm.user_id = v_principal_id
+      AND bound_role.name <> 'channel_preview'
+      AND rb.scope_type IN (
+        public.rbac_scope_org(),
+        public.rbac_scope_app(),
+        public.rbac_scope_channel()
+      )
+      AND rb.org_id IS NOT NULL
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+  ),
+  distinct_roles AS (
+    SELECT DISTINCT
+      db.role_id,
+      db.scope_type
+    FROM direct_bindings AS db
+  ),
+  role_closure AS (
+    SELECT
+      dr.role_id,
+      dr.role_id AS effective_role_id,
+      dr.scope_type
+    FROM distinct_roles AS dr
 
-      SELECT rb.org_id, rb.app_id
-      FROM public.group_members AS gm
-      INNER JOIN public.groups AS g
-        ON g.id = gm.group_id
-      INNER JOIN public.role_bindings AS rb
-        ON rb.principal_type = public.rbac_principal_group()
-        AND rb.principal_id = gm.group_id
-        AND rb.scope_type = public.rbac_scope_app()
-        AND rb.org_id = g.org_id
-      WHERE v_principal_type = public.rbac_principal_user()
-        AND gm.user_id = v_principal_id
-        AND rb.org_id IS NOT NULL
-        AND rb.app_id IS NOT NULL
-        AND rb.org_id <> ALL(v_allowed_orgs)
-        AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
-    ) AS app_bindings
+    UNION
+
+    SELECT
+      rc.role_id,
+      rh.child_role_id AS effective_role_id,
+      rc.scope_type
+    FROM role_closure AS rc
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.parent_role_id = rc.effective_role_id
+    INNER JOIN public.roles AS child_role
+      ON child_role.id = rh.child_role_id
+      AND child_role.scope_type = rc.scope_type
+  ),
+  granting_roles AS (
+    SELECT DISTINCT
+      rc.role_id,
+      rc.scope_type
+    FROM role_closure AS rc
+    INNER JOIN public.role_permissions AS rp
+      ON rp.role_id = rc.effective_role_id
+    INNER JOIN public.permissions AS p
+      ON p.id = rp.permission_id
+    WHERE p.key = v_perm_key
+  ),
+  granting_bindings AS (
+    SELECT
+      db.scope_type,
+      db.org_id,
+      db.app_id,
+      db.channel_id
+    FROM direct_bindings AS db
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = db.role_id
+      AND gr.scope_type = db.scope_type
+  ),
+  channel_overrides AS (
+    SELECT
+      o.channel_id,
+      o.is_allowed
+    FROM public.channel_permission_overrides AS o
+    WHERE o.principal_type = v_principal_type
+      AND o.principal_id = v_principal_id
+      AND o.permission_key = v_perm_key
+  ),
+  denied_channels AS (
+    SELECT co.channel_id
+    FROM channel_overrides AS co
+    WHERE co.is_allowed = false
+  ),
+  allowed_override_channels AS (
+    SELECT
+      c.id,
+      c.owner_org,
+      c.app_id
+    FROM channel_overrides AS co
+    INNER JOIN public.channels AS c
+      ON c.id = co.channel_id
     INNER JOIN public.apps AS a
-      ON a.id = app_bindings.app_id
-      AND a.owner_org = app_bindings.org_id
-  )
-  SELECT COALESCE(pg_catalog.array_agg(DISTINCT ca.app_id), '{}'::character varying[])
-  INTO v_allowed_apps
-  FROM candidate_apps AS ca
-  WHERE public.rbac_check_permission_request(v_perm_key, ca.owner_org, ca.app_id, NULL::bigint);
+      ON a.app_id = c.app_id
+      AND a.owner_org = c.owner_org
+    WHERE co.is_allowed = true
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM public.role_bindings AS rb
+          WHERE rb.principal_type = v_principal_type
+            AND rb.principal_id = v_principal_id
+            AND rb.org_id = c.owner_org
+            AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+        )
+        OR (
+          NOT v_is_apikey
+          AND EXISTS (
+            SELECT 1
+            FROM public.group_members AS gm
+            INNER JOIN public.role_bindings AS rb
+              ON rb.principal_type = public.rbac_principal_group()
+              AND rb.principal_id = gm.group_id
+            WHERE gm.user_id = v_principal_id
+              AND rb.org_id = c.owner_org
+              AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+          )
+        )
+      )
+  ),
+  candidate_orgs AS (
+    SELECT gb.org_id
+    FROM granting_bindings AS gb
 
-  SELECT COALESCE(
-    pg_catalog.array_agg(DISTINCT (ch.id::text || '|' || ch.owner_org::text || '|' || ch.app_id::text)),
-    '{}'::text[]
+    UNION
+
+    SELECT aoc.owner_org AS org_id
+    FROM allowed_override_channels AS aoc
+  ),
+  org_gate_rows AS (
+    SELECT
+      co.org_id,
+      COALESCE(o.enforcing_2fa, false) AS enforcing_2fa,
+      o.password_policy_config
+    FROM candidate_orgs AS co
+    LEFT JOIN public.orgs AS o
+      ON o.id = co.org_id
+  ),
+  actor_mfa AS (
+    SELECT
+      CASE
+        WHEN v_is_apikey THEN true
+        WHEN EXISTS (
+          SELECT 1
+          FROM org_gate_rows AS ogr
+          WHERE ogr.enforcing_2fa
+        ) THEN COALESCE(public.has_2fa_enabled(v_user_id), false)
+        ELSE true
+      END AS passes_2fa
+  ),
+  eligible_orgs AS (
+    SELECT ogr.org_id
+    FROM org_gate_rows AS ogr
+    CROSS JOIN actor_mfa
+    WHERE v_is_apikey
+      OR (
+        (NOT ogr.enforcing_2fa OR actor_mfa.passes_2fa)
+        AND (
+          ogr.password_policy_config IS NULL
+          OR COALESCE((ogr.password_policy_config ->> 'enabled')::boolean, false) = false
+          OR EXISTS (
+            SELECT 1
+            FROM public.user_password_compliance AS upc
+            WHERE upc.user_id = v_user_id
+              AND upc.org_id = ogr.org_id
+              AND upc.policy_hash = public.get_password_policy_hash(ogr.password_policy_config)
+          )
+        )
+      )
+  ),
+  allowed_orgs AS (
+    SELECT DISTINCT gb.org_id
+    FROM granting_bindings AS gb
+    INNER JOIN eligible_orgs AS eo
+      ON eo.org_id = gb.org_id
+    WHERE gb.scope_type = public.rbac_scope_org()
+  ),
+  allowed_apps AS (
+    SELECT DISTINCT a.app_id
+    FROM granting_bindings AS gb
+    INNER JOIN eligible_orgs AS eo
+      ON eo.org_id = gb.org_id
+    INNER JOIN public.apps AS a
+      ON a.id = gb.app_id
+      AND a.owner_org = gb.org_id
+    WHERE gb.scope_type = public.rbac_scope_app()
+      AND gb.app_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM allowed_orgs AS ao
+        WHERE ao.org_id = gb.org_id
+      )
+  ),
+  direct_channels AS (
+    SELECT
+      c.id,
+      c.owner_org,
+      c.app_id
+    FROM granting_bindings AS gb
+    INNER JOIN eligible_orgs AS eo
+      ON eo.org_id = gb.org_id
+    INNER JOIN public.apps AS a
+      ON a.id = gb.app_id
+      AND a.owner_org = gb.org_id
+    INNER JOIN public.channels AS c
+      ON c.rbac_id = gb.channel_id
+      AND c.app_id = a.app_id
+      AND c.owner_org = gb.org_id
+    WHERE gb.scope_type = public.rbac_scope_channel()
+      AND gb.app_id IS NOT NULL
+      AND gb.channel_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM denied_channels AS dc
+        WHERE dc.channel_id = c.id
+      )
+
+    UNION
+
+    SELECT
+      aoc.id,
+      aoc.owner_org,
+      aoc.app_id
+    FROM allowed_override_channels AS aoc
+    INNER JOIN eligible_orgs AS eo
+      ON eo.org_id = aoc.owner_org
   )
-  INTO v_scopes
-  FROM (
-    SELECT c.id, c.owner_org, c.app_id
+  SELECT
+    COALESCE((SELECT pg_catalog.array_agg(ao.org_id) FROM allowed_orgs AS ao), '{}'::uuid[]),
+    COALESCE((SELECT pg_catalog.array_agg(aa.app_id) FROM allowed_apps AS aa), '{}'::character varying[]),
+    COALESCE(
+      (
+        SELECT pg_catalog.array_agg(DISTINCT (dc.id::text || '|' || dc.owner_org::text || '|' || dc.app_id::text))
+        FROM direct_channels AS dc
+      ),
+      '{}'::text[]
+    ),
+    COALESCE((SELECT pg_catalog.array_agg(d.channel_id) FROM denied_channels AS d), '{}'::bigint[])
+  INTO
+    v_allowed_orgs,
+    v_allowed_apps,
+    v_direct_scopes,
+    v_denied_channels;
+
+  IF pg_catalog.cardinality(v_allowed_orgs) = 0
+    AND pg_catalog.cardinality(v_allowed_apps) = 0
+    AND pg_catalog.cardinality(v_direct_scopes) = 0 THEN
+    RETURN v_scopes;
+  END IF;
+
+  IF pg_catalog.cardinality(v_allowed_orgs) > 0 THEN
+    SELECT COALESCE(
+      pg_catalog.array_agg(c.id::text || '|' || c.owner_org::text || '|' || c.app_id::text),
+      '{}'::text[]
+    )
+    INTO v_scopes
     FROM public.channels AS c
     WHERE c.owner_org = ANY(v_allowed_orgs)
-      AND NOT (c.id = ANY(v_denied_channels))
+      AND NOT (c.id = ANY(v_denied_channels));
+  END IF;
 
-    UNION
-
-    SELECT c.id, c.owner_org, c.app_id
+  IF pg_catalog.cardinality(v_allowed_apps) > 0 THEN
+    SELECT v_scopes || COALESCE(
+      pg_catalog.array_agg(c.id::text || '|' || c.owner_org::text || '|' || c.app_id::text),
+      '{}'::text[]
+    )
+    INTO v_scopes
     FROM public.channels AS c
     WHERE c.app_id = ANY(v_allowed_apps)
-      AND NOT (c.id = ANY(v_denied_channels))
+      AND NOT (c.id = ANY(v_denied_channels));
+  END IF;
 
-    UNION
+  IF pg_catalog.cardinality(v_direct_scopes) > 0 THEN
+    v_scopes := v_scopes || v_direct_scopes;
+  END IF;
 
-    SELECT c.id, c.owner_org, c.app_id
-    FROM public.channels AS c
-    WHERE c.id = ANY(v_direct_channels)
-  ) AS ch;
+  IF pg_catalog.cardinality(v_scopes) <= 1 THEN
+    RETURN v_scopes;
+  END IF;
+
+  IF (
+    (CASE WHEN pg_catalog.cardinality(v_allowed_orgs) > 0 THEN 1 ELSE 0 END)
+    + (CASE WHEN pg_catalog.cardinality(v_allowed_apps) > 0 THEN 1 ELSE 0 END)
+    + (CASE WHEN pg_catalog.cardinality(v_direct_scopes) > 0 THEN 1 ELSE 0 END)
+  ) > 1 THEN
+    SELECT COALESCE(pg_catalog.array_agg(DISTINCT scope_val), '{}'::text[])
+    INTO v_scopes
+    FROM pg_catalog.unnest(v_scopes) AS u(scope_val);
+  END IF;
 
   RETURN v_scopes;
 END;
@@ -4391,7 +4973,7 @@ $$;
 ALTER FUNCTION "public"."channel_forced_devices_manageable_scopes"() OWNER TO "postgres";
 
 
-COMMENT ON FUNCTION "public"."channel_forced_devices_manageable_scopes"() IS 'Internal bounded candidate evaluator for channel_devices write RLS. Uses canonical org/channel helpers and one rbac_check_permission_request per non-org-allowed bound app.';
+COMMENT ON FUNCTION "public"."channel_forced_devices_manageable_scopes"() IS 'Set-based candidate evaluator for channel_devices write RLS.';
 
 
 
@@ -4411,108 +4993,116 @@ COMMENT ON FUNCTION "public"."channel_forced_devices_readable_channel_ids"() IS 
 
 
 CREATE OR REPLACE FUNCTION "public"."channel_permission_override_readable_channel_ids"() RETURNS bigint[]
-    LANGUAGE "sql" STABLE SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  WITH actor AS (
-    SELECT (SELECT "auth"."uid"()) AS user_id
+DECLARE
+  v_user_id uuid;
+  v_has_2fa boolean := false;
+  v_allowed bigint[] := '{}'::bigint[];
+BEGIN
+  SELECT auth.uid() INTO v_user_id;
+
+  IF v_user_id IS NULL THEN
+    RETURN v_allowed;
+  END IF;
+
+  v_has_2fa := public.has_2fa_enabled(v_user_id);
+
+  WITH RECURSIVE granting_roles AS (
+    SELECT r.id AS role_id, r.name AS role_name, r.scope_type
+    FROM public.permissions AS p
+    INNER JOIN public.role_permissions AS rp
+      ON rp.permission_id = p.id
+    INNER JOIN public.roles AS r
+      ON r.id = rp.role_id
+      AND r.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+    WHERE p.key = public.rbac_perm_app_update_user_roles()
+
+    UNION
+
+    SELECT parent_role.id AS role_id, parent_role.name AS role_name, gr.scope_type
+    FROM granting_roles AS gr
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.child_role_id = gr.role_id
+    INNER JOIN public.roles AS parent_role
+      ON parent_role.id = rh.parent_role_id
+      AND parent_role.scope_type = gr.scope_type
   ),
-  candidate_apps AS (
-    SELECT apps.app_id, apps.owner_org
-    FROM "public"."org_users"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."apps" ON apps.owner_org = org_users.org_id
-    WHERE org_users.user_id = actor.user_id
-      AND org_users.app_id IS NULL
-      AND org_users.channel_id IS NULL
+  granting_bindings AS (
+    SELECT rb.scope_type, rb.org_id, rb.app_id
+    FROM public.role_bindings AS rb
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
+      AND rb.org_id IS NOT NULL
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
 
     UNION
 
-    SELECT apps.app_id, apps.owner_org
-    FROM "public"."org_users"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."apps"
-      ON apps.app_id = org_users.app_id
-      AND apps.owner_org = org_users.org_id
-    WHERE org_users.user_id = actor.user_id
-      AND org_users.app_id IS NOT NULL
-      AND org_users.channel_id IS NULL
-
-    UNION
-
-    SELECT apps.app_id, apps.owner_org
-    FROM "public"."role_bindings"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."apps" ON apps.owner_org = role_bindings.org_id
-    WHERE role_bindings.principal_type = "public"."rbac_principal_user"()
-      AND role_bindings.principal_id = actor.user_id
-      AND role_bindings.scope_type = "public"."rbac_scope_org"()
-      AND role_bindings.org_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-
-    UNION
-
-    SELECT apps.app_id, apps.owner_org
-    FROM "public"."role_bindings"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."apps"
-      ON apps.id = role_bindings.app_id
-      AND apps.owner_org = role_bindings.org_id
-    WHERE role_bindings.principal_type = "public"."rbac_principal_user"()
-      AND role_bindings.principal_id = actor.user_id
-      AND role_bindings.scope_type = "public"."rbac_scope_app"()
-      AND role_bindings.app_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-
-    UNION
-
-    SELECT apps.app_id, apps.owner_org
-    FROM "public"."group_members"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."groups" ON groups.id = group_members.group_id
-    INNER JOIN "public"."role_bindings"
-      ON role_bindings.principal_type = "public"."rbac_principal_group"()
-      AND role_bindings.principal_id = group_members.group_id
-      AND role_bindings.org_id = groups.org_id
-    INNER JOIN "public"."apps" ON apps.owner_org = role_bindings.org_id
-    WHERE group_members.user_id = actor.user_id
-      AND role_bindings.scope_type = "public"."rbac_scope_org"()
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-
-    UNION
-
-    SELECT apps.app_id, apps.owner_org
-    FROM "public"."group_members"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."groups" ON groups.id = group_members.group_id
-    INNER JOIN "public"."role_bindings"
-      ON role_bindings.principal_type = "public"."rbac_principal_group"()
-      AND role_bindings.principal_id = group_members.group_id
-      AND role_bindings.scope_type = "public"."rbac_scope_app"()
-      AND role_bindings.org_id = groups.org_id
-    INNER JOIN "public"."apps"
-      ON apps.id = role_bindings.app_id
-      AND apps.owner_org = role_bindings.org_id
-    WHERE group_members.user_id = actor.user_id
-      AND role_bindings.app_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+    SELECT rb.scope_type, rb.org_id, rb.app_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = g.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE gm.user_id = v_user_id
+      AND rb.org_id IS NOT NULL
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+  ),
+  candidate_orgs AS (
+    SELECT DISTINCT gb.org_id
+    FROM granting_bindings AS gb
+  ),
+  policy_passed_orgs AS (
+    SELECT co.org_id
+    FROM candidate_orgs AS co
+    LEFT JOIN public.orgs AS o
+      ON o.id = co.org_id
+    WHERE (o.enforcing_2fa IS NOT TRUE OR v_has_2fa)
+      AND (
+        o.password_policy_config IS NULL
+        OR COALESCE((o.password_policy_config ->> 'enabled')::boolean, false) IS FALSE
+        OR public.user_meets_password_policy(v_user_id, co.org_id) IS DISTINCT FROM false
+      )
   ),
   manager_apps AS (
-    SELECT DISTINCT candidate_apps.app_id
-    FROM candidate_apps
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    WHERE "public"."rbac_check_permission_direct"(
-      "public"."rbac_perm_app_update_user_roles"(),
-      actor.user_id,
-      candidate_apps.owner_org,
-      candidate_apps.app_id,
-      NULL::bigint,
-      NULL::text
-    )
+    SELECT a.app_id
+    FROM granting_bindings AS gb
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = gb.org_id
+    INNER JOIN public.apps AS a
+      ON a.owner_org = gb.org_id
+    WHERE gb.scope_type = public.rbac_scope_org()
+
+    UNION
+
+    SELECT a.app_id
+    FROM granting_bindings AS gb
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = gb.org_id
+    INNER JOIN public.apps AS a
+      ON a.id = gb.app_id
+      AND a.owner_org = gb.org_id
+    WHERE gb.scope_type = public.rbac_scope_app()
+      AND gb.app_id IS NOT NULL
   )
-  SELECT COALESCE(array_agg(DISTINCT channels.id), '{}'::bigint[])
-  FROM "public"."channels"
-  WHERE channels.app_id IN (SELECT manager_apps.app_id FROM manager_apps)
+  SELECT COALESCE(pg_catalog.array_agg(DISTINCT ch.id), '{}'::bigint[])
+  INTO v_allowed
+  FROM public.channels AS ch
+  WHERE ch.app_id IN (SELECT ma.app_id FROM manager_apps AS ma);
+
+  RETURN v_allowed;
+END;
 $$;
 
 
@@ -6587,13 +7177,15 @@ CREATE OR REPLACE FUNCTION "public"."cleanup_frequent_job_details"() RETURNS "vo
     SET "search_path" TO ''
     AS $$
 BEGIN
-    DELETE FROM cron.job_run_details
-    WHERE job_pid IN (
-        SELECT jobid
-        FROM cron.job
-        WHERE schedule = '5 seconds' OR schedule = '1 seconds' OR schedule = '10 seconds'
-    )
-    AND end_time < NOW() - interval '1 hour';
+  DELETE FROM cron.job_run_details
+  WHERE jobid IN (
+    SELECT j.jobid
+    FROM cron.job AS j
+    WHERE j.schedule = '5 seconds'
+      OR j.schedule = '1 seconds'
+      OR j.schedule = '10 seconds'
+  )
+    AND end_time < pg_catalog.now() - INTERVAL '1 hour';
 END;
 $$;
 
@@ -6695,9 +7287,11 @@ BEGIN
     BEGIN
         -- Only device self-assigned overrides expire, 90 days after the device last
         -- (re)wrote them. Console/API overrides are kept until explicitly removed.
+        -- updated_at is NOT NULL, so comparing it directly keeps the same semantics
+        -- while letting the planner use the real updated_at column statistics.
         DELETE FROM public.channel_devices
         WHERE is_self_set
-          AND COALESCE(updated_at, created_at) < NOW() - INTERVAL '90 days';
+          AND updated_at < NOW() - INTERVAL '90 days';
 
         GET DIAGNOSTICS deleted_count = ROW_COUNT;
 
@@ -6775,15 +7369,17 @@ CREATE OR REPLACE FUNCTION "public"."cleanup_queue_messages"("max_batches_total"
     SET "search_path" TO ''
     AS $_$
 DECLARE
-  queue_name text;
+  v_archive_tables text[];
+  v_queue_tables text[];
+  v_archive_done boolean[];
+  v_stuck_done boolean[];
+  v_queue_count integer;
   cutoff timestamptz := pg_catalog.now() - INTERVAL '2 days';
   batches_used integer := 0;
   deleted_batch integer;
   deleted_archived_total bigint := 0;
   deleted_stuck_total bigint := 0;
-  did_work boolean;
-  archive_rel regclass;
-  queue_rel regclass;
+  has_more boolean;
   v_max_batches integer := GREATEST(1, COALESCE(max_batches_total, 1000000));
   v_batch_size integer := GREATEST(1, COALESCE(batch_size, 5000));
   v_max_runtime_ms integer := GREATEST(1000, COALESCE(max_runtime_ms, 60000));
@@ -6791,39 +7387,66 @@ DECLARE
 BEGIN
   PERFORM pg_catalog.set_config('statement_timeout', '0', true);
 
+  -- Snapshot the queue list and archive sizes once per run instead of re-querying
+  -- pgmq.list_queues() and pg_total_relation_size() on every outer loop pass.
+  SELECT
+    COALESCE(pg_catalog.array_agg(q.archive_table ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::text[]),
+    COALESCE(pg_catalog.array_agg(q.queue_table ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::text[]),
+    COALESCE(pg_catalog.array_agg(q.archive_rel IS NULL ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::boolean[]),
+    COALESCE(pg_catalog.array_agg(q.queue_rel IS NULL ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::boolean[])
+  INTO
+    v_archive_tables,
+    v_queue_tables,
+    v_archive_done,
+    v_stuck_done
+  FROM (
+    SELECT
+      lq.queue_name,
+      a_info.tbl AS archive_table,
+      q_info.tbl AS queue_table,
+      a_info.rel AS archive_rel,
+      q_info.rel AS queue_rel,
+      COALESCE(pg_catalog.pg_total_relation_size(a_info.rel), 0) AS archive_bytes
+    FROM pgmq.list_queues() AS lq
+    CROSS JOIN LATERAL (
+      SELECT
+        pg_catalog.lower('a_' || lq.queue_name) AS tbl,
+        pg_catalog.to_regclass(pg_catalog.format('pgmq.%I', pg_catalog.lower('a_' || lq.queue_name))) AS rel
+    ) AS a_info
+    CROSS JOIN LATERAL (
+      SELECT
+        pg_catalog.lower('q_' || lq.queue_name) AS tbl,
+        pg_catalog.to_regclass(pg_catalog.format('pgmq.%I', pg_catalog.lower('q_' || lq.queue_name))) AS rel
+    ) AS q_info
+  ) AS q;
+
+  v_queue_count := COALESCE(pg_catalog.cardinality(v_archive_tables), 0);
+
   LOOP
+    EXIT WHEN v_queue_count = 0;
     EXIT WHEN batches_used >= v_max_batches;
     EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
-    did_work := false;
+    has_more := false;
 
-    FOR queue_name IN (
-      SELECT q.queue_name
-      FROM pgmq.list_queues() q
-      ORDER BY COALESCE(
-        pg_catalog.pg_total_relation_size(
-          to_regclass(pg_catalog.format('pgmq.a_%I', q.queue_name))
-        ),
-        0
-      ) DESC,
-      q.queue_name
-    ) LOOP
+    FOR v_idx IN 1..v_queue_count LOOP
       EXIT WHEN batches_used >= v_max_batches;
       EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
 
-      archive_rel := to_regclass(pg_catalog.format('pgmq.a_%I', queue_name));
-      queue_rel := to_regclass(pg_catalog.format('pgmq.q_%I', queue_name));
+      IF v_archive_done[v_idx] AND v_stuck_done[v_idx] THEN
+        CONTINUE;
+      END IF;
 
-      IF archive_rel IS NOT NULL THEN
+      IF NOT v_archive_done[v_idx] THEN
         EXECUTE pg_catalog.format(
-          'DELETE FROM pgmq.a_%I
+          'DELETE FROM pgmq.%I
            WHERE ctid IN (
              SELECT ctid
-             FROM pgmq.a_%I
+             FROM pgmq.%I
              WHERE archived_at < $1
              LIMIT $2
            )',
-          queue_name,
-          queue_name
+          v_archive_tables[v_idx],
+          v_archive_tables[v_idx]
         )
         USING cutoff, v_batch_size;
 
@@ -6831,24 +7454,26 @@ BEGIN
         IF deleted_batch > 0 THEN
           batches_used := batches_used + 1;
           deleted_archived_total := deleted_archived_total + deleted_batch;
-          did_work := true;
+          has_more := true;
+        ELSE
+          v_archive_done[v_idx] := true;
         END IF;
       END IF;
 
       EXIT WHEN batches_used >= v_max_batches;
       EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
 
-      IF queue_rel IS NOT NULL THEN
+      IF NOT v_stuck_done[v_idx] THEN
         EXECUTE pg_catalog.format(
-          'DELETE FROM pgmq.q_%I
+          'DELETE FROM pgmq.%I
            WHERE ctid IN (
              SELECT ctid
-             FROM pgmq.q_%I
+             FROM pgmq.%I
              WHERE read_ct > 5
              LIMIT $1
            )',
-          queue_name,
-          queue_name
+          v_queue_tables[v_idx],
+          v_queue_tables[v_idx]
         )
         USING v_batch_size;
 
@@ -6856,12 +7481,14 @@ BEGIN
         IF deleted_batch > 0 THEN
           batches_used := batches_used + 1;
           deleted_stuck_total := deleted_stuck_total + deleted_batch;
-          did_work := true;
+          has_more := true;
+        ELSE
+          v_stuck_done[v_idx] := true;
         END IF;
       END IF;
     END LOOP;
 
-    EXIT WHEN NOT did_work;
+    EXIT WHEN NOT has_more;
   END LOOP;
 
   RAISE NOTICE
@@ -6939,7 +7566,7 @@ ALTER FUNCTION "public"."clear_onboarding_app_data"("p_app_uuid" "uuid", "p_pres
 
 
 CREATE OR REPLACE FUNCTION "public"."cli_check_permission"("apikey" "text" DEFAULT NULL::"text", "permission_key" "text" DEFAULT NULL::"text", "org_id" "uuid" DEFAULT NULL::"uuid", "app_id" "text" DEFAULT NULL::"text", "channel_id" bigint DEFAULT NULL::bigint) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -9016,52 +9643,10 @@ ALTER FUNCTION "public"."delta_gc_claim_orphan_prefixes"("p_limit" integer) OWNE
 
 
 CREATE OR REPLACE FUNCTION "public"."delta_gc_claim_unsettled"("p_limit" integer DEFAULT 20) RETURNS TABLE("path" "text", "referenced" boolean)
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "sql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-BEGIN
-  RETURN QUERY
-  WITH due AS (
-    SELECT u.path
-    FROM public.delta_gc_unsettled_deletes AS u
-    WHERE u.recorded_at < now() - CASE u.checks
-      WHEN 0 THEN interval '1 minute'
-      WHEN 1 THEN interval '1 hour'
-      ELSE interval '1 day'
-    END
-    ORDER BY u.recorded_at
-    LIMIT GREATEST(COALESCE(p_limit, 20), 1)
-    FOR UPDATE SKIP LOCKED
-  ),
-  claimed AS MATERIALIZED (
-    -- Re-checked by a later run if this one does not settle it.
-    UPDATE public.delta_gc_unsettled_deletes AS u
-    SET recorded_at = now()
-    FROM due
-    WHERE u.path = due.path
-    RETURNING u.path, u.app_id
-  ),
-  unreferenced AS MATERIALIZED (
-    SELECT public.delta_gc_unreferenced_paths(
-      ARRAY(SELECT c.path FROM claimed AS c)
-    ) AS paths
-  )
-  -- An in-progress upload may already have skipped re-sending the object
-  -- while its version_files row does not exist yet: treat it as referenced.
-  -- A kept version's bundle zip at that key counts too.
-  SELECT
-    claimed.path,
-    public.delta_app_has_upload_in_progress(claimed.app_id)
-    OR NOT (claimed.path = ANY (unreferenced.paths))
-    OR EXISTS (
-      SELECT 1 FROM public.app_versions AS av
-      WHERE av.app_id = claimed.app_id
-        AND av.r2_path = claimed.path
-        AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
-    )
-  FROM claimed
-  CROSS JOIN unreferenced;
-END;
+  SELECT c.path, c.referenced FROM private.delta_gc_claim_unsettled(p_limit, false) AS c
 $$;
 
 
@@ -9072,7 +9657,7 @@ CREATE OR REPLACE FUNCTION "public"."delta_gc_confirm_deleted"("p_paths" "text"[
     LANGUAGE "sql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  DELETE FROM public.delta_gc_unsettled_deletes WHERE path = ANY (p_paths)
+  SELECT private.delta_gc_confirm_deleted(p_paths, NULL)
 $$;
 
 
@@ -9337,11 +9922,7 @@ CREATE OR REPLACE FUNCTION "public"."delta_gc_settle"("p_path" "text", "p_refere
     LANGUAGE "sql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  DELETE FROM public.delta_gc_unsettled_deletes
-  WHERE path = p_path AND (NOT p_referenced OR checks >= 2);
-  UPDATE public.delta_gc_unsettled_deletes
-  SET checks = checks + 1, recorded_at = now()
-  WHERE path = p_path AND p_referenced;
+  SELECT private.delta_gc_settle(p_path, p_referenced, NULL)
 $$;
 
 
@@ -11358,6 +11939,23 @@ BEGIN
     pg_catalog.hashtextextended('public.enqueue_zone_bandwidth_jobs', 0)
   );
 
+  -- Hourly runs request today and sometimes yesterday. Check at most one
+  -- hour of queue capacity before expanding owners and usage. Any subset
+  -- proving all requested dates are covered is sufficient. On a miss the
+  -- original per-day check below still sees the entire queue.
+  IF v_skip_queued AND (
+    SELECT pg_catalog.count(DISTINCT queued.payload->>'date')
+    FROM (
+      SELECT q.message->'payload' AS payload
+      FROM pgmq.q_cron_bandwidth_zone q
+      LIMIT 60 * c_messages_per_minute
+    ) AS queued
+    WHERE queued.payload->>'date' IN (v_from::text, v_today::text)
+      AND COALESCE((queued.payload->>'backfill')::boolean, false) = false
+  ) = v_to - v_from THEN
+    RETURN 0;
+  END IF;
+
   FOR v_slot IN
     WITH owners AS (
       SELECT apps.app_id, apps.owner_org FROM public.apps
@@ -12316,7 +12914,11 @@ CREATE OR REPLACE FUNCTION "public"."get_accessible_apps_for_apikey_v2"("apikey"
     AS $$
 DECLARE
   v_request_apikey text;
+  v_trimmed_apikey text;
   v_api_key public.apikeys%ROWTYPE;
+  v_trimmed_api_key public.apikeys%ROWTYPE;
+  v_use_apikey boolean;
+  v_user_has_2fa boolean;
 BEGIN
   SELECT public.get_apikey_header() INTO v_request_apikey;
 
@@ -12336,18 +12938,185 @@ BEGIN
     RETURN;
   END IF;
 
+  v_use_apikey := public.rbac_should_use_apikey_principal(v_api_key.user_id, v_request_apikey);
+
+  IF v_use_apikey THEN
+    v_trimmed_apikey := NULLIF(pg_catalog.btrim(v_request_apikey), '');
+
+    IF v_trimmed_apikey IS DISTINCT FROM v_request_apikey THEN
+      SELECT * INTO v_trimmed_api_key
+      FROM public.find_apikey_by_value(v_trimmed_apikey)
+      LIMIT 1;
+
+      IF v_trimmed_api_key.id IS NULL
+        OR (v_api_key.user_id IS NOT NULL AND v_api_key.user_id IS DISTINCT FROM v_trimmed_api_key.user_id)
+        OR public.is_apikey_expired(v_trimmed_api_key.expires_at)
+      THEN
+        RETURN;
+      END IF;
+
+      v_api_key := v_trimmed_api_key;
+    END IF;
+
+    IF v_api_key.rbac_id IS NULL THEN
+      RETURN;
+    END IF;
+
+    RETURN QUERY
+    WITH RECURSIVE app_read_roles AS (
+      SELECT r.id AS role_id, r.scope_type
+      FROM public.permissions AS p
+      INNER JOIN public.role_permissions AS rp
+        ON rp.permission_id = p.id
+      INNER JOIN public.roles AS r
+        ON r.id = rp.role_id
+      WHERE p.key = public.rbac_perm_app_read()
+        AND r.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+        AND r.name <> 'channel_preview'
+
+      UNION
+
+      SELECT parent_role.id AS role_id, parent_role.scope_type
+      FROM app_read_roles AS child_role
+      INNER JOIN public.role_hierarchy AS rh
+        ON rh.child_role_id = child_role.role_id
+      INNER JOIN public.roles AS parent_role
+        ON parent_role.id = rh.parent_role_id
+        AND parent_role.scope_type = child_role.scope_type
+      WHERE parent_role.name <> 'channel_preview'
+    ),
+    readable_scopes AS (
+      SELECT DISTINCT rb.scope_type, rb.org_id, rb.app_id
+      FROM public.role_bindings AS rb
+      INNER JOIN app_read_roles AS arr
+        ON arr.role_id = rb.role_id
+        AND arr.scope_type = rb.scope_type
+      WHERE rb.principal_type = public.rbac_principal_apikey()
+        AND rb.principal_id = v_api_key.rbac_id
+        AND rb.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+        AND rb.org_id IS NOT NULL
+        AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+    ),
+    matched_app_ids AS (
+      SELECT a.app_id
+      FROM readable_scopes AS rs
+      INNER JOIN public.apps AS a
+        ON a.owner_org = rs.org_id
+      WHERE rs.scope_type = public.rbac_scope_org()
+
+      UNION
+
+      SELECT a.app_id
+      FROM readable_scopes AS rs
+      INNER JOIN public.apps AS a
+        ON a.id = rs.app_id
+        AND a.owner_org = rs.org_id
+      WHERE rs.scope_type = public.rbac_scope_app()
+        AND rs.app_id IS NOT NULL
+    )
+    SELECT a.*
+    FROM matched_app_ids AS matched
+    INNER JOIN public.apps AS a
+      ON a.app_id = matched.app_id
+    ORDER BY a.created_at DESC;
+
+    RETURN;
+  END IF;
+
+  IF v_api_key.user_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  v_user_has_2fa := public.has_2fa_enabled(v_api_key.user_id);
+
   RETURN QUERY
-  SELECT apps.*
-  FROM public.apps
-  WHERE public.rbac_check_permission_direct(
-    public.rbac_perm_app_read(),
-    v_api_key.user_id,
-    apps.owner_org,
-    apps.app_id,
-    NULL,
-    v_request_apikey
+  WITH RECURSIVE app_read_roles AS (
+    SELECT r.id AS role_id, r.scope_type
+    FROM public.permissions AS p
+    INNER JOIN public.role_permissions AS rp
+      ON rp.permission_id = p.id
+    INNER JOIN public.roles AS r
+      ON r.id = rp.role_id
+    WHERE p.key = public.rbac_perm_app_read()
+      AND r.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+      AND r.name <> 'channel_preview'
+
+    UNION
+
+    SELECT parent_role.id AS role_id, parent_role.scope_type
+    FROM app_read_roles AS child_role
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.child_role_id = child_role.role_id
+    INNER JOIN public.roles AS parent_role
+      ON parent_role.id = rh.parent_role_id
+      AND parent_role.scope_type = child_role.scope_type
+    WHERE parent_role.name <> 'channel_preview'
+  ),
+  readable_scopes AS (
+    SELECT rb.scope_type, rb.org_id, rb.app_id
+    FROM public.role_bindings AS rb
+    INNER JOIN app_read_roles AS arr
+      ON arr.role_id = rb.role_id
+      AND arr.scope_type = rb.scope_type
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_api_key.user_id
+      AND rb.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+      AND rb.org_id IS NOT NULL
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+
+    UNION
+
+    SELECT rb.scope_type, rb.org_id, rb.app_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = g.org_id
+    INNER JOIN app_read_roles AS arr
+      ON arr.role_id = rb.role_id
+      AND arr.scope_type = rb.scope_type
+    WHERE gm.user_id = v_api_key.user_id
+      AND rb.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+      AND rb.org_id IS NOT NULL
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+  ),
+  allowed_orgs AS (
+    SELECT cand.org_id
+    FROM (SELECT DISTINCT rs.org_id FROM readable_scopes AS rs) AS cand
+    LEFT JOIN public.orgs AS o
+      ON o.id = cand.org_id
+    WHERE public.rbac_caller_can_check_user_permission(v_api_key.user_id, cand.org_id)
+      AND (o.enforcing_2fa IS NOT TRUE OR v_user_has_2fa)
+      AND public.user_meets_password_policy(v_api_key.user_id, cand.org_id) IS DISTINCT FROM false
+  ),
+  matched_app_ids AS (
+    SELECT a.app_id
+    FROM readable_scopes AS rs
+    INNER JOIN allowed_orgs AS ao
+      ON ao.org_id = rs.org_id
+    INNER JOIN public.apps AS a
+      ON a.owner_org = rs.org_id
+    WHERE rs.scope_type = public.rbac_scope_org()
+
+    UNION
+
+    SELECT a.app_id
+    FROM readable_scopes AS rs
+    INNER JOIN allowed_orgs AS ao
+      ON ao.org_id = rs.org_id
+    INNER JOIN public.apps AS a
+      ON a.id = rs.app_id
+      AND a.owner_org = rs.org_id
+    WHERE rs.scope_type = public.rbac_scope_app()
+      AND rs.app_id IS NOT NULL
   )
-  ORDER BY apps.created_at DESC;
+  SELECT a.*
+  FROM matched_app_ids AS matched
+  INNER JOIN public.apps AS a
+    ON a.app_id = matched.app_id
+  ORDER BY a.created_at DESC;
 END;
 $$;
 
@@ -12402,7 +13171,7 @@ ALTER FUNCTION "public"."get_apikey"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_apikey_header"() RETURNS "text"
-    LANGUAGE "plpgsql"
+    LANGUAGE "plpgsql" STABLE
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -12428,7 +13197,7 @@ ALTER FUNCTION "public"."get_apikey_header"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_app_access_rbac"("p_app_id" "uuid") RETURNS TABLE("id" "uuid", "principal_type" "text", "principal_id" "uuid", "principal_name" "text", "role_id" "uuid", "role_name" "text", "role_description" "text", "granted_at" timestamp with time zone, "granted_by" "uuid", "expires_at" timestamp with time zone, "reason" "text", "is_direct" boolean)
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -12519,6 +13288,70 @@ ALTER FUNCTION "public"."get_app_cicd_encryption_policy"("p_app_id" character va
 
 COMMENT ON FUNCTION "public"."get_app_cicd_encryption_policy"("p_app_id" character varying) IS 'Returns only the app owner and required-encryption flag to app readers, including app-scoped uploaders without organization read access.';
 
+
+
+CREATE OR REPLACE FUNCTION "public"."get_app_list_org_ids"() RETURNS TABLE("gid" "uuid")
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_user_id uuid := public.request_actor_user_id();
+BEGIN
+  IF v_user_id IS NULL THEN
+    IF public.get_apikey_header() IS NOT NULL THEN
+      RAISE EXCEPTION 'Invalid API key provided';
+    END IF;
+    RAISE EXCEPTION 'No authentication provided - API key or valid session required';
+  END IF;
+
+  RETURN QUERY
+  -- Mirror get_orgs_v7(uuid)'s user_orgs without building its billing,
+  -- credit and app-count rows. Both direct and group bindings can point
+  -- at an app or channel whose current owner differs from rb.org_id.
+  WITH actor_bindings AS (
+    SELECT rb.org_id, rb.app_id, rb.channel_id, rb.role_id, rb.scope_type, rb.principal_type
+    FROM public.role_bindings rb
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
+      AND (rb.expires_at IS NULL OR rb.expires_at > now())
+    UNION ALL
+    SELECT rb.org_id, rb.app_id, rb.channel_id, rb.role_id, rb.scope_type, rb.principal_type
+    FROM public.group_members gm
+    JOIN public.role_bindings rb ON rb.principal_id = gm.group_id
+    WHERE rb.principal_type = public.rbac_principal_group()
+      AND gm.user_id = v_user_id
+      AND (rb.expires_at IS NULL OR rb.expires_at > now())
+  ),
+  actor_orgs AS (
+    -- Only assignable org roles qualify directly. v7 also includes the
+    -- recorded org of every live group binding, regardless of scope.
+    SELECT b.org_id
+    FROM actor_bindings b
+    JOIN public.roles r ON r.id = b.role_id AND r.scope_type = b.scope_type
+    WHERE b.scope_type = public.rbac_scope_org() AND r.is_assignable
+    UNION
+    SELECT b.org_id FROM actor_bindings b
+    WHERE b.principal_type = public.rbac_principal_group()
+    UNION
+    SELECT a.owner_org FROM actor_bindings b
+    JOIN public.apps a ON a.id = b.app_id
+    UNION
+    SELECT a.owner_org FROM actor_bindings b
+    JOIN public.channels ch ON ch.rbac_id = b.channel_id
+    JOIN public.apps a ON a.app_id = ch.app_id
+    UNION
+    SELECT ou.org_id FROM public.org_users ou
+    WHERE ou.user_id = v_user_id AND ou.is_invite IS TRUE
+  )
+  SELECT o.id
+  FROM public.orgs o
+  JOIN actor_orgs actor ON actor.org_id = o.id
+  JOIN public.get_user_org_ids() allowed ON allowed.org_id = o.id;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."get_app_list_org_ids"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_app_metrics"("org_id" "uuid") RETURNS TABLE("app_id" character varying, "date" "date", "mau" bigint, "storage" bigint, "bandwidth" bigint, "build_time_unit" bigint, "get" bigint, "fail" bigint, "install" bigint, "uninstall" bigint)
@@ -12797,6 +13630,45 @@ $$;
 
 
 ALTER FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_build_time_daily_seconds"("p_start" timestamp with time zone, "p_end" timestamp with time zone, "p_org_id" "uuid" DEFAULT NULL::"uuid", "p_app_id" character varying DEFAULT NULL::character varying) RETURNS TABLE("day_index" integer, "billable_seconds" numeric)
+    LANGUAGE "plpgsql" STABLE
+    SET "search_path" TO ''
+    AS $_$
+BEGIN
+  IF num_nonnulls(p_org_id, p_app_id) <> 1 OR p_app_id = '' OR p_app_id ~ '^[[:space:]]|[[:space:]]$' THEN
+    RAISE EXCEPTION 'invalid_scope' USING ERRCODE = '22023';
+  END IF;
+  IF p_start IS NULL OR p_end IS NULL OR NOT isfinite(p_start) OR NOT isfinite(p_end)
+    OR p_start <> date_trunc('day', p_start, 'UTC') OR p_end < p_start
+    OR (p_end AT TIME ZONE 'UTC')::date - (p_start AT TIME ZONE 'UTC')::date > 366 THEN
+    RAISE EXCEPTION 'invalid_window' USING ERRCODE = '22023';
+  END IF;
+
+  -- Keep separate plans for the (org_id, created_at) and (app_id, created_at) indexes.
+  IF p_org_id IS NOT NULL THEN
+    RETURN QUERY
+    SELECT (l.created_at AT TIME ZONE 'UTC')::date - (p_start AT TIME ZONE 'UTC')::date,
+           sum(l.billable_seconds)
+    FROM public.build_logs AS l
+    WHERE l.org_id = p_org_id
+      AND l.created_at BETWEEN p_start AND p_end
+    GROUP BY 1;
+  ELSE
+    RETURN QUERY
+    SELECT (l.created_at AT TIME ZONE 'UTC')::date - (p_start AT TIME ZONE 'UTC')::date,
+           sum(l.billable_seconds)
+    FROM public.build_logs AS l
+    WHERE l.app_id = p_app_id
+      AND l.created_at BETWEEN p_start AND p_end
+    GROUP BY 1;
+  END IF;
+END;
+$_$;
+
+
+ALTER FUNCTION "public"."get_build_time_daily_seconds"("p_start" timestamp with time zone, "p_end" timestamp with time zone, "p_org_id" "uuid", "p_app_id" character varying) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_bundle_channel_removals"("p_app_id" "text", "p_version_id" bigint, "p_limit" integer DEFAULT 20, "p_ascending" boolean DEFAULT false, "p_channel_ids" "text"[] DEFAULT NULL::"text"[]) RETURNS "jsonb"
@@ -13734,7 +14606,7 @@ ALTER FUNCTION "public"."get_org_native_build_queue_priority"("p_org_id" "uuid")
 
 
 CREATE OR REPLACE FUNCTION "public"."get_org_perm_for_apikey"("apikey" "text", "app_id" "text") RETURNS "text"
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -13819,7 +14691,7 @@ COMMENT ON FUNCTION "public"."get_org_perm_for_apikey"("apikey" "text", "app_id"
 
 
 CREATE OR REPLACE FUNCTION "public"."get_org_perm_for_apikey_v2"("apikey" "text", "app_id" "text") RETURNS "text"
-    LANGUAGE "sql" SECURITY DEFINER
+    LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
   SELECT public.get_org_perm_for_apikey(apikey, app_id);
@@ -13962,7 +14834,7 @@ COMMENT ON FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "p_
 
 
 CREATE OR REPLACE FUNCTION "public"."get_org_user_access_rbac"("p_user_id" "uuid", "p_org_id" "uuid") RETURNS TABLE("id" "uuid", "principal_type" "text", "principal_id" "uuid", "role_id" "uuid", "role_name" "text", "role_description" "text", "scope_type" "text", "org_id" "uuid", "app_id" "uuid", "channel_id" "uuid", "granted_at" timestamp with time zone, "granted_by" "uuid", "expires_at" timestamp with time zone, "reason" "text", "is_direct" boolean, "principal_name" "text", "user_email" "text", "group_name" "text")
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -14187,12 +15059,7 @@ CREATE OR REPLACE FUNCTION "public"."get_orgs_v7"("userid" "uuid") RETURNS TABLE
     AS $$
 BEGIN
   RETURN QUERY
-  WITH app_counts AS (
-    SELECT owner_org, COUNT(*) AS cnt
-    FROM public.apps
-    GROUP BY owner_org
-  ),
-  rbac_role_candidates AS (
+  WITH rbac_role_candidates AS (
     SELECT rb.org_id, r.name, r.priority_rank
     FROM public.role_bindings rb
     JOIN public.roles r ON rb.role_id = r.id
@@ -14278,7 +15145,7 @@ BEGIN
     WHERE ou.user_id = userid
       AND ou.is_invite IS TRUE
   ),
-  user_orgs AS (
+  user_orgs AS MATERIALIZED (
     SELECT rbac_org_ids.org_id
     FROM rbac_org_ids
     WHERE rbac_org_ids.org_id IS NOT NULL
@@ -14286,64 +15153,26 @@ BEGIN
     SELECT pending_invites.org_id
     FROM pending_invites
   ),
-  time_constants AS (
-    SELECT
-      NOW() AS current_time,
-      date_trunc('MONTH', NOW()) AS current_month_start,
-      '0 DAYS'::INTERVAL AS zero_day_interval
-  ),
-  paying_orgs_ordered AS (
+  caller_orgs AS MATERIALIZED (
     SELECT
       o.id,
-      ROW_NUMBER() OVER (ORDER BY o.id ASC) - 1 AS preceding_count
-    FROM public.orgs o
-    JOIN public.stripe_info si ON o.customer_id = si.customer_id
-    CROSS JOIN time_constants tc
-    WHERE (
-      (si.status = 'succeeded'
-        AND (si.canceled_at IS NULL OR si.canceled_at > tc.current_time)
-        AND si.subscription_anchor_end > tc.current_time)
-      OR si.trial_at > tc.current_time
-    )
-  ),
-  billing_cycles AS (
-    SELECT
-      o.id AS org_id,
-      cycle.cycle_start,
-      cycle.cycle_end
-    FROM public.orgs o
-    JOIN user_orgs uo ON uo.org_id = o.id
-    LEFT JOIN public.stripe_info si ON o.customer_id = si.customer_id
-    CROSS JOIN LATERAL public.billing_cycle_for_anchor(
-      si.subscription_anchor_start,
-      si.subscription_anchor_end,
-      NOW()
-    ) AS cycle
-  ),
-  two_fa_access AS (
-    SELECT
-      o.id AS org_id,
+      o.created_by,
+      o.created_at,
+      o.logo,
+      o.website,
+      o.name,
+      o.customer_id,
+      o.management_email,
+      o.stats_updated_at,
+      o.stats_refresh_requested_at,
       o.enforcing_2fa,
-      CASE
-        WHEN o.enforcing_2fa = false THEN true
-        ELSE public.has_2fa_enabled(userid)
-      END AS "2fa_has_access",
-      (o.enforcing_2fa = true AND NOT public.has_2fa_enabled(userid)) AS should_redact_2fa
-    FROM public.orgs o
-    JOIN user_orgs uo ON uo.org_id = o.id
-  ),
-  password_policy_access AS (
-    SELECT
-      o.id AS org_id,
+      o.enforce_hashed_api_keys,
       o.password_policy_config,
+      o.require_apikey_expiration,
+      o.max_apikey_expiration_days,
+      o.enforce_encrypted_bundles,
+      o.required_encryption_key,
       public.user_meets_password_policy(userid, o.id) AS password_has_access,
-      NOT public.user_meets_password_policy(userid, o.id) AS should_redact_password
-    FROM public.orgs o
-    JOIN user_orgs uo ON uo.org_id = o.id
-  ),
-  billing_access AS (
-    SELECT
-      o.id AS org_id,
       NOT public.rbac_check_permission_direct(
         public.rbac_perm_org_read_billing(),
         userid,
@@ -14352,14 +15181,98 @@ BEGIN
         NULL::bigint,
         public.get_apikey_header()
       ) AS should_redact_billing
-    FROM public.orgs o
-    JOIN user_orgs uo ON uo.org_id = o.id
+    FROM user_orgs uo
+    JOIN public.orgs o ON o.id = uo.org_id
+  ),
+  app_counts AS (
+    SELECT a.owner_org, COUNT(*) AS cnt
+    FROM user_orgs uo
+    JOIN public.apps a ON a.owner_org = uo.org_id
+    GROUP BY a.owner_org
+  ),
+  org_credit_balances AS (
+    SELECT
+      ucg.org_id,
+      SUM(GREATEST(ucg.credits_total, 0::numeric)) AS total_credits,
+      SUM(GREATEST(
+        CASE
+          WHEN ucg.expires_at >= now() THEN (ucg.credits_total - ucg.credits_consumed)
+          ELSE 0::numeric
+        END,
+        0::numeric
+      )) AS available_credits,
+      MIN(
+        CASE
+          WHEN (ucg.credits_total - ucg.credits_consumed) > 0::numeric THEN ucg.expires_at
+          ELSE NULL::timestamptz
+        END
+      ) AS next_expiration
+    FROM user_orgs uo
+    JOIN public.usage_credit_grants ucg ON ucg.org_id = uo.org_id
+    GROUP BY ucg.org_id
+  ),
+  -- Only compute global paying/trial org rank when the caller has at least one
+  -- non-redacted paying or active-trial org; non-paying callers skip this work
+  -- completely via One-Time Filter.
+  user_eligible_paying_orgs AS MATERIALIZED (
+    SELECT co.id
+    FROM caller_orgs co
+    JOIN public.stripe_info si ON si.customer_id = co.customer_id
+    WHERE NOT COALESCE(co.should_redact_billing, true)
+      AND (
+        (si.status = 'succeeded'
+          AND (si.canceled_at IS NULL OR si.canceled_at > now())
+          AND si.subscription_anchor_end > now())
+        OR si.trial_at > now()
+      )
+  ),
+  active_paying_customer_ids AS (
+    SELECT si.customer_id
+    FROM public.stripe_info si
+    WHERE EXISTS (SELECT 1 FROM user_eligible_paying_orgs)
+      AND si.status = 'succeeded'
+      AND (si.canceled_at IS NULL OR si.canceled_at > now())
+      AND si.subscription_anchor_end > now()
+    UNION
+    SELECT si.customer_id
+    FROM public.stripe_info si
+    WHERE EXISTS (SELECT 1 FROM user_eligible_paying_orgs)
+      AND si.trial_at > now()
+  ),
+  paying_orgs_ordered AS (
+    SELECT
+      o2.id,
+      ROW_NUMBER() OVER (ORDER BY o2.id ASC) - 1 AS preceding_count
+    FROM active_paying_customer_ids apc
+    JOIN public.orgs o2 ON o2.customer_id = apc.customer_id
+    WHERE EXISTS (SELECT 1 FROM user_eligible_paying_orgs)
+      AND o2.id <= (SELECT uep.id FROM user_eligible_paying_orgs uep ORDER BY uep.id DESC LIMIT 1)
+  ),
+  user_has_2fa AS (
+    SELECT
+      CASE
+        WHEN EXISTS (SELECT 1 FROM caller_orgs co WHERE co.enforcing_2fa = true)
+          THEN public.has_2fa_enabled(userid)
+        ELSE false
+      END AS enabled
+  ),
+  two_fa_access AS (
+    SELECT
+      co.id AS org_id,
+      co.enforcing_2fa,
+      CASE
+        WHEN co.enforcing_2fa = false THEN true
+        ELSE uh2.enabled
+      END AS "2fa_has_access",
+      (co.enforcing_2fa = true AND NOT uh2.enabled) AS should_redact_2fa
+    FROM caller_orgs co
+    CROSS JOIN user_has_2fa uh2
   )
   SELECT
     o.id AS gid,
     o.created_by,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password THEN NULL::timestamptz
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access THEN NULL::timestamptz
       ELSE o.created_at
     END AS created_at,
     o.logo,
@@ -14372,49 +15285,49 @@ BEGIN
     ) AS role,
     (pi.org_id IS NOT NULL) AS is_invite,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN false
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN false
       ELSE COALESCE(si.status = 'succeeded', false)
     END AS paying,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN 0
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN 0
       ELSE GREATEST(COALESCE(((si.trial_at AT TIME ZONE 'UTC')::date - (NOW() AT TIME ZONE 'UTC')::date), 0), 0)::integer
     END AS trial_left,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN false
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN false
       ELSE COALESCE(((si.status = 'succeeded' OR (si.trial_at AT TIME ZONE 'UTC')::date - (NOW() AT TIME ZONE 'UTC')::date > 0)
           AND si.is_good_plan = true)
         OR COALESCE(ucb.available_credits, 0) > 0, false)
     END AS can_use_more,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN false
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN false
       ELSE COALESCE(si.status = 'canceled', false)
     END AS is_canceled,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password THEN 0::bigint
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access THEN 0::bigint
       ELSE COALESCE(ac.cnt, 0)
     END AS app_count,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN NULL::timestamptz
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN NULL::timestamptz
       ELSE bc.cycle_start
     END AS subscription_start,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN NULL::timestamptz
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN NULL::timestamptz
       ELSE bc.cycle_end
     END AS subscription_end,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN NULL::text
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN NULL::text
       ELSE o.management_email
     END AS management_email,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN false
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN false
       ELSE COALESCE(si.price_id IN (p.price_y_id, p.price_y_id_us) OR si.price_id = ANY(p.alt_price_y_ids), false)
     END AS is_yearly,
     CASE
@@ -14429,49 +15342,52 @@ BEGIN
       )
     END AS stats_refresh_requested_at,
     CASE
-      WHEN COALESCE(billing_acc.should_redact_billing, true) THEN NULL::timestamptz
+      WHEN COALESCE(o.should_redact_billing, true) THEN NULL::timestamptz
       WHEN poo.id IS NOT NULL THEN
         public.get_next_cron_time('0 3 * * *', NOW())
           + make_interval(mins => poo.preceding_count::int * 4)
       ELSE NULL
     END AS next_stats_update_at,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN NULL::numeric
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN NULL::numeric
       ELSE COALESCE(ucb.available_credits, 0)
     END AS credit_available,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN NULL::numeric
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN NULL::numeric
       ELSE COALESCE(ucb.total_credits, 0)
     END AS credit_total,
     CASE
-      WHEN tfa.should_redact_2fa OR ppa.should_redact_password
-        OR COALESCE(billing_acc.should_redact_billing, true) THEN NULL::timestamptz
+      WHEN tfa.should_redact_2fa OR NOT o.password_has_access
+        OR COALESCE(o.should_redact_billing, true) THEN NULL::timestamptz
       ELSE ucb.next_expiration
     END AS credit_next_expiration,
     tfa.enforcing_2fa,
     tfa."2fa_has_access",
     o.enforce_hashed_api_keys,
-    ppa.password_policy_config,
-    ppa.password_has_access,
+    o.password_policy_config,
+    o.password_has_access,
     o.require_apikey_expiration,
     o.max_apikey_expiration_days,
     o.enforce_encrypted_bundles,
     o.required_encryption_key
-  FROM public.orgs o
-  JOIN user_orgs uo ON uo.org_id = o.id
+  FROM caller_orgs o
   LEFT JOIN pending_invites pi ON pi.org_id = o.id
   LEFT JOIN rbac_org_roles ror ON ror.org_id = o.id
   LEFT JOIN two_fa_access tfa ON tfa.org_id = o.id
-  LEFT JOIN password_policy_access ppa ON ppa.org_id = o.id
-  LEFT JOIN billing_access billing_acc ON billing_acc.org_id = o.id
   LEFT JOIN public.stripe_info si ON o.customer_id = si.customer_id
   LEFT JOIN public.plans p ON si.product_id IN (p.stripe_id, p.stripe_id_us)
   LEFT JOIN app_counts ac ON ac.owner_org = o.id
-  LEFT JOIN public.usage_credit_balances ucb ON ucb.org_id = o.id
+  LEFT JOIN org_credit_balances ucb ON ucb.org_id = o.id
   LEFT JOIN paying_orgs_ordered poo ON poo.id = o.id
-  LEFT JOIN billing_cycles bc ON bc.org_id = o.id
+  LEFT JOIN LATERAL public.billing_cycle_for_anchor(
+    si.subscription_anchor_start,
+    si.subscription_anchor_end,
+    NOW()
+  ) AS bc ON NOT (
+    tfa.should_redact_2fa OR NOT o.password_has_access OR COALESCE(o.should_redact_billing, true)
+  )
   LEFT JOIN public.org_stats_refresh_state refresh_state ON refresh_state.org_id = o.id;
 END;
 $$;
@@ -15384,7 +16300,7 @@ ALTER FUNCTION "public"."get_update_stats"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."get_user_id"("apikey" "text") RETURNS "uuid"
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -15414,7 +16330,7 @@ COMMENT ON FUNCTION "public"."get_user_id"("apikey" "text") IS 'Compatibility RP
 
 
 CREATE OR REPLACE FUNCTION "public"."get_user_id"("apikey" "text", "app_id" "text") RETURNS "uuid"
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE real_user_id uuid;
@@ -15434,7 +16350,7 @@ COMMENT ON FUNCTION "public"."get_user_id"("apikey" "text", "app_id" "text") IS 
 
 
 CREATE OR REPLACE FUNCTION "public"."get_user_main_org_id"("user_id" "uuid") RETURNS "uuid"
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -15466,7 +16382,7 @@ ALTER FUNCTION "public"."get_user_main_org_id"("user_id" "uuid") OWNER TO "postg
 
 
 CREATE OR REPLACE FUNCTION "public"."get_user_main_org_id_by_app_id"("app_id" "text") RETURNS "uuid"
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -15499,7 +16415,7 @@ ALTER FUNCTION "public"."get_user_main_org_id_by_app_id"("app_id" "text") OWNER 
 
 
 CREATE OR REPLACE FUNCTION "public"."get_user_org_ids"() RETURNS TABLE("org_id" "uuid")
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -16099,7 +17015,7 @@ ALTER FUNCTION "public"."guard_owner_org_reassignment"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."has_2fa_enabled"() RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -16118,7 +17034,7 @@ ALTER FUNCTION "public"."has_2fa_enabled"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."has_2fa_enabled"("user_id" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -16231,11 +17147,16 @@ CREATE OR REPLACE FUNCTION "public"."has_seeded_demo_data"("p_app_id" "text") RE
     AS $$
   SELECT EXISTS (
     SELECT 1
-    FROM public.app_versions
-    INNER JOIN public.manifest
-      ON public.manifest.app_version_id = public.app_versions.id
-    WHERE public.app_versions.app_id = p_app_id
-      AND public.manifest.s3_path LIKE ('demo/' || p_app_id || '/%')
+    FROM public.app_versions AS av
+    INNER JOIN public.version_files AS vf ON vf.app_version_id = av.id
+    -- ANY batches primary-key lookups in index order. A small initial batch
+    -- lets early demo hits short-circuit before sorting a large mixed manifest.
+    -- The complete array also handles unusual lower bounds and null entries.
+    CROSS JOIN LATERAL (VALUES (vf.file_ids[1:32]), (vf.file_ids)) AS probe(ids)
+    INNER JOIN public.delta_files AS df ON df.id = ANY(probe.ids)
+    WHERE av.app_id = p_app_id
+      AND df.path_sha IS NULL
+      AND df.s3_path LIKE ('demo/' || p_app_id || '/%')
   );
 $$;
 
@@ -16826,7 +17747,7 @@ flow.
 
 
 CREATE OR REPLACE FUNCTION "public"."is_account_disabled"("user_id" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -17111,7 +18032,7 @@ COMMENT ON FUNCTION "public"."is_allowed_capgkey"("apikey" "text", "keymode" "te
 
 
 CREATE OR REPLACE FUNCTION "public"."is_apikey_expired"("key_expires_at" timestamp with time zone) RETURNS boolean
-    LANGUAGE "plpgsql"
+    LANGUAGE "plpgsql" STABLE
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -17382,7 +18303,7 @@ ALTER FUNCTION "public"."is_mau_exceeded_by_org"("org_id" "uuid") OWNER TO "post
 
 
 CREATE OR REPLACE FUNCTION "public"."is_member_of_org"("user_id" "uuid", "org_id" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -17441,18 +18362,14 @@ ALTER FUNCTION "public"."is_nested_self_org_departure_cleanup"("p_org_id" "uuid"
 
 
 CREATE OR REPLACE FUNCTION "public"."is_not_deleted"("email_check" character varying) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "sql" STABLE SECURITY DEFINER PARALLEL SAFE
     SET "search_path" TO ''
     AS $$
-DECLARE  
- is_found integer;
-BEGIN
-  SELECT count(*)
-  INTO is_found
-  FROM public.deleted_account
-  WHERE email=email_check;
-  RETURN is_found = 0;
-END; 
+  SELECT NOT EXISTS (
+    SELECT 1
+    FROM "public"."deleted_account" AS da
+    WHERE da.email = email_check
+  );
 $$;
 
 
@@ -17706,7 +18623,7 @@ ALTER FUNCTION "public"."is_paying_org"("orgid" "uuid") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."is_platform_admin"() RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -17719,7 +18636,7 @@ ALTER FUNCTION "public"."is_platform_admin"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."is_platform_admin"("userid" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -19080,11 +19997,7 @@ BEGIN
       SELECT av.id
       FROM public.app_versions AS av
       WHERE av.manifest IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1
-          FROM pg_catalog.unnest(av.manifest) AS entry(file_name, s3_path, file_hash)
-          WHERE NOT public.delta_version_has_entry(av.id, entry.s3_path, entry.file_hash)
-        )
+        AND NOT public.app_version_manifest_jsonb_unmigrated(av.id, av.manifest)
       ORDER BY av.id
       LIMIT batch_size
     )
@@ -19455,7 +20368,7 @@ BEGIN
     WHERE attempts >= 5 AND (lease_token IS NULL OR leased_until <= pg_catalog.clock_timestamp())
     ORDER BY id LIMIT 200 FOR UPDATE SKIP LOCKED
   ), removed AS (
-    DELETE FROM public.plugin_state_sync_pending p USING exhausted e
+    DELETE FROM public.plugin_state_sync_pending AS p USING exhausted AS e
     WHERE p.id = e.id RETURNING p.app_id, p.kind, p.ref
   )
   INSERT INTO public.plugin_state_sync_failed (app_id, kind, ref, repair_at)
@@ -19463,19 +20376,36 @@ BEGIN
   FROM removed
   ON CONFLICT (app_id, kind, ref) DO NOTHING;
 
-  SELECT count(*) INTO v_pending
+  SELECT pg_catalog.count(*) INTO v_pending
   FROM (SELECT 1 FROM public.plugin_state_sync_pending LIMIT v_max_pending) AS limited;
 
   IF v_pending < v_max_pending THEN
     SELECT pg_catalog.array_agg(stale.app_id)
     INTO v_ids
     FROM (
-      SELECT s.app_id
-      FROM public.plugin_state_sync_apps s
-      WHERE (s.app_synced_at IS NULL OR s.app_synced_at < pg_catalog.now() - interval '1 day')
-        AND NOT EXISTS (SELECT 1 FROM public.plugin_state_sync_pending p WHERE p.app_id = s.app_id)
-        AND NOT EXISTS (SELECT 1 FROM public.plugin_state_sync_failed f WHERE f.app_id = s.app_id)
-      ORDER BY s.app_synced_at NULLS FIRST
+      SELECT candidates.app_id
+      FROM (
+        (
+          SELECT s.app_id, s.app_synced_at
+          FROM public.plugin_state_sync_apps AS s
+          WHERE s.app_synced_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM public.plugin_state_sync_pending AS p WHERE p.app_id = s.app_id)
+            AND NOT EXISTS (SELECT 1 FROM public.plugin_state_sync_failed AS f WHERE f.app_id = s.app_id)
+          ORDER BY s.app_synced_at NULLS FIRST
+          LIMIT v_batch
+        )
+        UNION ALL
+        (
+          SELECT s.app_id, s.app_synced_at
+          FROM public.plugin_state_sync_apps AS s
+          WHERE s.app_synced_at < pg_catalog.now() - interval '1 day'
+            AND NOT EXISTS (SELECT 1 FROM public.plugin_state_sync_pending AS p WHERE p.app_id = s.app_id)
+            AND NOT EXISTS (SELECT 1 FROM public.plugin_state_sync_failed AS f WHERE f.app_id = s.app_id)
+          ORDER BY s.app_synced_at NULLS FIRST
+          LIMIT v_batch
+        )
+      ) AS candidates
+      ORDER BY candidates.app_synced_at NULLS FIRST
       LIMIT v_batch
     ) AS stale;
     IF v_ids IS NOT NULL THEN
@@ -20781,68 +21711,149 @@ DECLARE
   v_org_updated_at timestamp without time zone;
   v_queued integer := 0;
   v_batch_size integer := LEAST(GREATEST(COALESCE(p_batch_size, 500), 1), 1000);
+  v_candidate_org_ids uuid[];
 BEGIN
-  FOR org_record IN
-    SELECT state.org_id, org.customer_id
-    FROM public.org_stats_refresh_state state
-    JOIN public.orgs org ON org.id = state.org_id
-    WHERE (p_org_id IS NULL OR state.org_id = p_org_id)
+  IF p_org_id IS NOT NULL THEN
+    SELECT ARRAY[state.org_id]
+    INTO v_candidate_org_ids
+    FROM public.org_stats_refresh_state AS state
+    WHERE state.org_id = p_org_id
       AND NOT EXISTS (
-        SELECT 1 FROM pgmq.q_cron_stat_org queued_job
+        SELECT 1
+        FROM pgmq.q_cron_stat_org AS queued_job
         WHERE queued_job.message->'payload'->>'orgId' = state.org_id::text
       )
       AND (
-        state.stats_refresh_requested_at IS NOT NULL
+        (
+          state.stats_refresh_requested_at IS NOT NULL
           AND (state.stats_updated_at IS NULL OR state.stats_refresh_requested_at > state.stats_updated_at)
+        )
         OR (
           (state.stats_refresh_requested_at IS NULL OR state.stats_refresh_requested_at <= state.stats_updated_at)
           AND EXISTS (
-            SELECT 1 FROM public.app_stats_refresh_state completed
+            SELECT 1
+            FROM public.app_stats_refresh_state AS completed
             WHERE completed.owner_org = state.org_id
               AND completed.stats_updated_at IS NOT NULL
               AND (state.stats_updated_at IS NULL OR completed.stats_updated_at > state.stats_updated_at)
           )
           AND NOT EXISTS (
-            SELECT 1 FROM public.app_stats_refresh_state pending
+            SELECT 1
+            FROM public.app_stats_refresh_state AS pending
             WHERE pending.owner_org = state.org_id
               AND pending.stats_refresh_requested_at IS NOT NULL
               AND (state.stats_updated_at IS NULL OR pending.stats_refresh_requested_at >= state.stats_updated_at)
               AND (pending.stats_updated_at IS NULL OR pending.stats_updated_at < pending.stats_refresh_requested_at)
           )
         )
-      )
+      );
+  ELSE
+    WITH queued_orgs AS MATERIALIZED (
+      SELECT DISTINCT (queued_job.message->'payload'->>'orgId') AS org_id_text
+      FROM pgmq.q_cron_stat_org AS queued_job
+      WHERE (queued_job.message->'payload'->>'orgId') IS NOT NULL
+    ),
+    candidate_org_ids AS (
+      -- Branch 1: explicitly requested/pending org refreshes (idx_org_stats_refresh_state_pending)
+      SELECT state.org_id
+      FROM public.org_stats_refresh_state AS state
+      WHERE state.stats_refresh_requested_at IS NOT NULL
+        AND (state.stats_updated_at IS NULL OR state.stats_refresh_requested_at > state.stats_updated_at)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM queued_orgs AS q
+          WHERE q.org_id_text = state.org_id::text
+        )
+
+      UNION
+
+      -- Branch 2: orgs whose apps have a newer completed refresh and no pending apps
+      -- (app_stats_refresh_state_owner_org_updated_idx + idx_app_stats_refresh_state_pending)
+      SELECT state.org_id
+      FROM (
+        SELECT
+          completed.owner_org,
+          pg_catalog.max(completed.stats_updated_at) AS max_updated_at
+        FROM public.app_stats_refresh_state AS completed
+        WHERE completed.stats_updated_at IS NOT NULL
+        GROUP BY completed.owner_org
+      ) AS app_completed
+      JOIN public.org_stats_refresh_state AS state
+        ON state.org_id = app_completed.owner_org
+      WHERE (state.stats_refresh_requested_at IS NULL OR state.stats_refresh_requested_at <= state.stats_updated_at)
+        AND (state.stats_updated_at IS NULL OR app_completed.max_updated_at > state.stats_updated_at)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM queued_orgs AS q
+          WHERE q.org_id_text = state.org_id::text
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM public.app_stats_refresh_state AS pending
+          WHERE pending.owner_org = state.org_id
+            AND pending.stats_refresh_requested_at IS NOT NULL
+            AND (state.stats_updated_at IS NULL OR pending.stats_refresh_requested_at >= state.stats_updated_at)
+            AND (pending.stats_updated_at IS NULL OR pending.stats_updated_at < pending.stats_refresh_requested_at)
+        )
+    )
+    SELECT pg_catalog.array_agg(limited.org_id ORDER BY limited.org_id)
+    INTO v_candidate_org_ids
+    FROM (
+      SELECT c.org_id
+      FROM candidate_org_ids AS c
+      ORDER BY c.org_id
+      LIMIT GREATEST(v_batch_size * 2, 500)
+    ) AS limited;
+  END IF;
+
+  IF COALESCE(pg_catalog.cardinality(v_candidate_org_ids), 0) = 0 THEN
+    RETURN 0;
+  END IF;
+
+  FOR org_record IN
+    SELECT state.org_id, org.customer_id
+    FROM public.org_stats_refresh_state AS state
+    JOIN public.orgs AS org ON org.id = state.org_id
+    WHERE state.org_id = ANY(v_candidate_org_ids)
     ORDER BY state.org_id
     LIMIT v_batch_size
     FOR UPDATE OF state SKIP LOCKED
   LOOP
     SELECT state.stats_refresh_requested_at, state.stats_updated_at
     INTO v_org_requested_at, v_org_updated_at
-    FROM public.org_stats_refresh_state state
+    FROM public.org_stats_refresh_state AS state
     WHERE state.org_id = org_record.org_id;
 
     IF v_org_requested_at IS NOT NULL
       AND (v_org_updated_at IS NULL OR v_org_requested_at > v_org_updated_at) THEN
-      PERFORM public.queue_cron_stat_org_for_org(org_record.org_id, org_record.customer_id);
-      v_queued := v_queued + 1;
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_stat_org AS queued_job
+        WHERE queued_job.message->'payload'->>'orgId' = org_record.org_id::text
+      ) THEN
+        PERFORM public.queue_cron_stat_org_for_org(org_record.org_id, org_record.customer_id);
+        v_queued := v_queued + 1;
+      END IF;
       CONTINUE;
     END IF;
 
     SELECT pg_catalog.max(app_state.stats_updated_at)
     INTO v_completed_at
-    FROM public.app_stats_refresh_state app_state
+    FROM public.app_stats_refresh_state AS app_state
     WHERE app_state.owner_org = org_record.org_id
       AND app_state.stats_updated_at IS NOT NULL
       AND (v_org_updated_at IS NULL OR app_state.stats_updated_at > v_org_updated_at);
 
     IF v_completed_at IS NULL OR EXISTS (
       SELECT 1
-      FROM public.app_stats_refresh_state pending
+      FROM public.app_stats_refresh_state AS pending
       WHERE pending.owner_org = org_record.org_id
         AND pending.stats_refresh_requested_at IS NOT NULL
         AND (v_org_updated_at IS NULL OR pending.stats_refresh_requested_at >= v_org_updated_at)
         AND (pending.stats_updated_at IS NULL OR pending.stats_updated_at < pending.stats_refresh_requested_at)
     ) OR EXISTS (
-      SELECT 1 FROM pgmq.q_cron_stat_org queued_job
+      SELECT 1
+      FROM pgmq.q_cron_stat_org AS queued_job
       WHERE queued_job.message->'payload'->>'orgId' = org_record.org_id::text
     ) THEN
       CONTINUE;
@@ -21413,6 +22424,8 @@ CREATE OR REPLACE FUNCTION "public"."process_function_queue"("queue_name" "text"
     AS $_$
 DECLARE
   calls_needed int;
+  effective_batch_size int := batch_size;
+  count_limit bigint;
   headers jsonb;
   queue_size bigint;
   request_timeout_ms int;
@@ -21420,19 +22433,27 @@ DECLARE
   onboarding_queue boolean := queue_name = 'cron_onboarding_refresh_apps';
   awaited_queue boolean := queue_name = 'cron_onboarding_refresh_apps';
 BEGIN
-  -- Bind the cutoff as a parameter: clock_timestamp() is volatile, so inline
+  IF onboarding_queue THEN
+    effective_batch_size := LEAST(effective_batch_size, 4);
+  END IF;
+
+  -- calls_needed is capped at 10 (or 1 when awaited), so scanning past
+  -- 10 * effective_batch_size ready rows can never change the result.
+  count_limit := CASE
+    WHEN awaited_queue THEN 1::bigint
+    ELSE GREATEST(COALESCE(effective_batch_size, 1), 1)::bigint * 10
+  END;
+
+  -- Bind the cutoff and limit as parameters: clock_timestamp() is volatile, so inline
   -- it would be re-evaluated per row and could not bound the vt index scan.
   EXECUTE pg_catalog.format(
-    'SELECT count(*) FROM pgmq.%I WHERE vt <= $1',
+    'SELECT pg_catalog.count(*) FROM (SELECT 1 FROM pgmq.%I WHERE vt <= $1 LIMIT $2) AS ready_rows',
     'q_' || queue_name
   )
   INTO queue_size
-  USING pg_catalog.clock_timestamp();
+  USING pg_catalog.clock_timestamp(), count_limit;
 
   IF queue_size > 0 THEN
-    IF onboarding_queue THEN
-      batch_size := LEAST(batch_size, 4);
-    END IF;
     headers := pg_catalog.jsonb_build_object(
       'Content-Type', 'application/json',
       'apisecret', public.get_apikey()
@@ -21445,7 +22466,7 @@ BEGIN
     url := public.get_db_url() || '/functions/v1/triggers/queue_consumer/sync';
 
     calls_needed := LEAST(
-      pg_catalog.ceil(queue_size / batch_size::double precision)::int,
+      pg_catalog.ceil(queue_size / effective_batch_size::double precision)::int,
       10
     );
 
@@ -21459,7 +22480,7 @@ BEGIN
       p_headers := headers,
       p_body := pg_catalog.jsonb_build_object(
         'queue_name', queue_name,
-        'batch_size', batch_size,
+        'batch_size', effective_batch_size,
         'wait_for_completion', awaited_queue
       ),
       p_timeout_ms := request_timeout_ms,
@@ -22554,89 +23575,18 @@ COMMENT ON FUNCTION "public"."rbac_check_permission_request"("p_permission_key" 
 
 
 CREATE OR REPLACE FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") RETURNS TABLE("idx" integer, "key" "text", "allowed" boolean)
-    LANGUAGE "plpgsql"
+    LANGUAGE "sql" STABLE
     SET "search_path" TO ''
-    AS $_$
-#variable_conflict use_column
-DECLARE
-  v_max_checks constant integer := 500;
-BEGIN
-  IF p_checks IS NULL OR jsonb_typeof(p_checks) <> 'array' THEN
-    RAISE EXCEPTION 'p_checks must be a JSON array'
-      USING ERRCODE = '22023';
-  END IF;
-
-  IF jsonb_array_length(p_checks) > v_max_checks THEN
-    RAISE EXCEPTION 'p_checks accepts at most % entries', v_max_checks
-      USING ERRCODE = '22023';
-  END IF;
-
-  RETURN QUERY
-  WITH input AS (
-    SELECT
-      (e.ord - 1)::integer AS check_idx,
-      CASE WHEN jsonb_typeof(e.value) = 'object' THEN e.value ELSE '{}'::jsonb END AS item
-    FROM jsonb_array_elements(p_checks) WITH ORDINALITY AS e(value, ord)
-  ),
-  raw AS (
-    SELECT
-      i.check_idx,
-      i.item ->> 'key' AS check_key,
-      i.item ->> 'permission_key' AS permission_key,
-      NULLIF(i.item ->> 'org_id', '') AS org_text,
-      NULLIF(i.item ->> 'app_id', '') AS app_id,
-      NULLIF(i.item ->> 'channel_id', '') AS channel_text,
-      NULLIF(i.item ->> 'user_id', '') AS user_text,
-      i.item ->> 'apikey' AS apikey,
-      (i.item ? 'user_id' OR i.item ? 'apikey') AS use_direct
-    FROM input i
-  ),
-  parsed AS (
-    SELECT
-      r.check_idx,
-      r.check_key,
-      r.permission_key,
-      r.app_id,
-      r.apikey,
-      r.use_direct,
-      (r.org_text IS NULL OR r.org_text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-        AND (r.user_text IS NULL OR r.user_text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-        AND (r.channel_text IS NULL OR r.channel_text ~ '^-?[0-9]{1,18}$') AS is_valid,
-      r.org_text,
-      r.user_text,
-      r.channel_text
-    FROM raw r
-  )
-  SELECT
-    p.check_idx,
-    p.check_key,
-    CASE
-      WHEN NOT p.is_valid THEN false
-      WHEN p.use_direct THEN COALESCE(public.rbac_check_permission_direct(
-        p.permission_key,
-        p.user_text::uuid,
-        p.org_text::uuid,
-        p.app_id::character varying,
-        p.channel_text::bigint,
-        p.apikey
-      ), false)
-      ELSE COALESCE(public.rbac_check_permission(
-        p.permission_key,
-        p.org_text::uuid,
-        p.app_id::character varying,
-        p.channel_text::bigint
-      ), false)
-    END
-  FROM parsed p
-  ORDER BY p.check_idx;
-END;
-$_$;
+    AS $$
+  SELECT b.idx, b.key, b.allowed
+  FROM rbac_internal.check_permissions_batch(p_checks) AS b;
+$$;
 
 
 ALTER FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") OWNER TO "postgres";
 
 
-COMMENT ON FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") IS 'Batch RBAC check. p_checks is a JSON array (max 500) of {key?, permission_key, org_id?, app_id?, channel_id?, user_id?, apikey?}. Entries without user_id/apikey run rbac_check_permission (auth.uid()); entries with either run rbac_check_permission_direct. SECURITY INVOKER: callers need EXECUTE on the delegate. Returns (idx 0-based, key, allowed) in input order.';
+COMMENT ON FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") IS 'Batch RBAC check. p_checks is a JSON array (max 500) of {key?, permission_key, org_id?, app_id?, channel_id?, user_id?, apikey?}. Entries without user_id/apikey match rbac_check_permission (auth.uid()); entries with either match rbac_check_permission_direct. SECURITY INVOKER: callers need EXECUTE on rbac_internal.check_permissions_batch. Returns (idx 0-based, key, allowed) in input order.';
 
 
 
@@ -22715,6 +23665,7 @@ DECLARE
   v_api_key public.apikeys%ROWTYPE;
   v_principal_type text;
   v_principal_id uuid;
+  v_has_2fa boolean := false;
   v_allowed bigint[] := '{}'::bigint[];
 BEGIN
   IF p_permission_key IS NULL OR p_permission_key = '' THEN
@@ -22722,19 +23673,22 @@ BEGIN
   END IF;
 
   SELECT auth.uid() INTO v_user_id;
-  SELECT public.get_apikey_header() INTO v_api_key_text;
+  v_api_key_text := NULLIF(pg_catalog.btrim(public.get_apikey_header()), '');
 
   IF v_user_id IS NOT NULL THEN
-    v_api_key_text := NULL;
     v_principal_type := public.rbac_principal_user();
     v_principal_id := v_user_id;
+    v_has_2fa := public.has_2fa_enabled(v_user_id);
   ELSIF v_api_key_text IS NOT NULL THEN
     SELECT *
     INTO v_api_key
     FROM public.find_apikey_by_value(v_api_key_text)
     LIMIT 1;
 
-    IF v_api_key.id IS NULL OR public.is_apikey_expired(v_api_key.expires_at) THEN
+    IF v_api_key.id IS NULL
+      OR v_api_key.rbac_id IS NULL
+      OR public.is_apikey_expired(v_api_key.expires_at)
+    THEN
       RETURN v_allowed;
     END IF;
 
@@ -22745,25 +23699,46 @@ BEGIN
     RETURN v_allowed;
   END IF;
 
-  IF v_principal_id IS NULL THEN
-    RETURN v_allowed;
-  END IF;
+  WITH RECURSIVE granting_roles AS (
+    SELECT r.id AS role_id, r.name AS role_name, r.scope_type
+    FROM public.permissions AS p
+    INNER JOIN public.role_permissions AS rp
+      ON rp.permission_id = p.id
+    INNER JOIN public.roles AS r
+      ON r.id = rp.role_id
+      AND r.scope_type IN (
+        public.rbac_scope_org(),
+        public.rbac_scope_app(),
+        public.rbac_scope_channel()
+      )
+    WHERE p.key = p_permission_key
 
-  WITH direct_bindings AS (
+    UNION
+
+    SELECT parent_role.id AS role_id, parent_role.name AS role_name, gr.scope_type
+    FROM granting_roles AS gr
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.child_role_id = gr.role_id
+    INNER JOIN public.roles AS parent_role
+      ON parent_role.id = rh.parent_role_id
+      AND parent_role.scope_type = gr.scope_type
+  ),
+  direct_channel_bindings AS (
     SELECT rb.channel_id AS channel_rbac_id
-    FROM public.role_bindings rb
+    FROM public.role_bindings AS rb
     WHERE rb.principal_type = v_principal_type
       AND rb.principal_id = v_principal_id
       AND rb.scope_type = public.rbac_scope_channel()
       AND rb.channel_id IS NOT NULL
-      AND (rb.expires_at IS NULL OR rb.expires_at > now())
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
 
     UNION
 
     SELECT rb.channel_id AS channel_rbac_id
-    FROM public.group_members gm
-    INNER JOIN public.groups g ON g.id = gm.group_id
-    INNER JOIN public.role_bindings rb
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN public.role_bindings AS rb
       ON rb.principal_type = public.rbac_principal_group()
       AND rb.principal_id = gm.group_id
       AND rb.scope_type = public.rbac_scope_channel()
@@ -22771,35 +23746,171 @@ BEGIN
     WHERE v_principal_type = public.rbac_principal_user()
       AND gm.user_id = v_principal_id
       AND rb.channel_id IS NOT NULL
-      AND (rb.expires_at IS NULL OR rb.expires_at > now())
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
   ),
   candidate_channels AS (
-    SELECT DISTINCT channels.id, channels.owner_org, channels.app_id
-    FROM direct_bindings
-    INNER JOIN public.channels
-      ON channels.rbac_id = direct_bindings.channel_rbac_id
+    SELECT ch.id, ch.rbac_id, ch.owner_org, ch.app_id
+    FROM direct_channel_bindings AS dcb
+    INNER JOIN public.channels AS ch
+      ON ch.rbac_id = dcb.channel_rbac_id
 
     UNION
 
-    SELECT channels.id, channels.owner_org, channels.app_id
-    FROM public.channel_permission_overrides overrides
-    INNER JOIN public.channels
-      ON channels.id = overrides.channel_id
-    WHERE overrides.principal_type = v_principal_type
-      AND overrides.principal_id = v_principal_id
-      AND overrides.permission_key = p_permission_key
-      AND overrides.is_allowed
+    SELECT ch.id, ch.rbac_id, ch.owner_org, ch.app_id
+    FROM public.channel_permission_overrides AS ov
+    INNER JOIN public.channels AS ch
+      ON ch.id = ov.channel_id
+    WHERE ov.principal_type = v_principal_type
+      AND ov.principal_id = v_principal_id
+      AND ov.permission_key = p_permission_key
+      AND ov.is_allowed
+  ),
+  scoped_candidates AS MATERIALIZED (
+    -- Matches rbac_resolve_permission_scope(ch.owner_org, ch.app_id, ch.id).
+    SELECT
+      cc.id,
+      cc.rbac_id,
+      cc.owner_org,
+      a.id AS app_uuid
+    FROM candidate_channels AS cc
+    INNER JOIN public.apps AS a
+      ON a.app_id = cc.app_id
+      AND a.owner_org = cc.owner_org
+    WHERE cc.owner_org IS NOT NULL
+  ),
+  candidate_orgs AS (
+    SELECT DISTINCT sc.owner_org AS org_id
+    FROM scoped_candidates AS sc
+  ),
+  policy_passed_orgs AS MATERIALIZED (
+    SELECT co.org_id
+    FROM candidate_orgs AS co
+    LEFT JOIN public.orgs AS o
+      ON o.id = co.org_id
+    WHERE v_principal_type = public.rbac_principal_apikey()
+      OR (
+        (o.enforcing_2fa IS NOT TRUE OR v_has_2fa)
+        AND (
+          o.password_policy_config IS NULL
+          OR COALESCE((o.password_policy_config ->> 'enabled')::boolean, false) IS FALSE
+          OR public.user_meets_password_policy(v_user_id, co.org_id) IS DISTINCT FROM false
+        )
+      )
+  ),
+  org_bound_orgs AS MATERIALIZED (
+    SELECT rb.org_id
+    FROM public.role_bindings AS rb
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = rb.org_id
+    WHERE rb.principal_type = v_principal_type
+      AND rb.principal_id = v_principal_id
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+
+    UNION
+
+    SELECT rb.org_id
+    FROM public.group_members AS gm
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = rb.org_id
+    WHERE v_principal_type = public.rbac_principal_user()
+      AND gm.user_id = v_principal_id
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+  ),
+  granting_bindings AS MATERIALIZED (
+    SELECT
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      rb.channel_id
+    FROM public.role_bindings AS rb
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = rb.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE rb.principal_type = v_principal_type
+      AND rb.principal_id = v_principal_id
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+      AND (
+        gr.role_name <> 'channel_preview'
+        OR (
+          rb.principal_type = public.rbac_principal_apikey()
+          AND rb.is_direct IS FALSE
+          AND rb.parent_binding_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM public.role_bindings AS parent_binding
+            INNER JOIN public.roles AS parent_role
+              ON parent_role.id = parent_binding.role_id
+              AND parent_role.scope_type = parent_binding.scope_type
+            WHERE parent_binding.id = rb.parent_binding_id
+              AND parent_binding.principal_type = rb.principal_type
+              AND parent_binding.principal_id = rb.principal_id
+              AND parent_binding.scope_type = public.rbac_scope_app()
+              AND parent_binding.org_id = rb.org_id
+              AND parent_binding.app_id = rb.app_id
+              AND parent_role.name = 'app_preview'
+              AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.now())
+          )
+        )
+      )
+
+    UNION
+
+    SELECT
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      rb.channel_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = g.org_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = g.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE v_principal_type = public.rbac_principal_user()
+      AND gm.user_id = v_principal_id
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
   )
-  SELECT COALESCE(array_agg(DISTINCT candidate_channels.id), '{}'::bigint[])
+  SELECT COALESCE(pg_catalog.array_agg(DISTINCT sc.id), '{}'::bigint[])
   INTO v_allowed
-  FROM candidate_channels
-  WHERE public.rbac_check_permission_direct(
-    p_permission_key,
-    v_user_id,
-    candidate_channels.owner_org,
-    candidate_channels.app_id,
-    candidate_channels.id,
-    v_api_key_text
+  FROM scoped_candidates AS sc
+  INNER JOIN policy_passed_orgs AS ppo
+    ON ppo.org_id = sc.owner_org
+  LEFT JOIN org_bound_orgs AS obo
+    ON obo.org_id = sc.owner_org
+  LEFT JOIN public.channel_permission_overrides AS ov
+    ON obo.org_id IS NOT NULL
+    AND ov.principal_type = v_principal_type
+    AND ov.principal_id = v_principal_id
+    AND ov.channel_id = sc.id
+    AND ov.permission_key = p_permission_key
+  WHERE COALESCE(
+    ov.is_allowed,
+    EXISTS (
+      SELECT 1
+      FROM granting_bindings AS gb
+      WHERE gb.org_id = sc.owner_org
+        AND (
+          gb.scope_type = public.rbac_scope_org()
+          OR (gb.scope_type = public.rbac_scope_app() AND gb.app_id = sc.app_uuid)
+          OR (
+            gb.scope_type = public.rbac_scope_channel()
+            AND gb.app_id = sc.app_uuid
+            AND gb.channel_id = sc.rbac_id
+          )
+        )
+    )
   );
 
   RETURN v_allowed;
@@ -22991,83 +24102,106 @@ DECLARE
   v_auth_user_id uuid;
   v_api_key_text text;
   v_api_key public.apikeys%ROWTYPE;
+  v_principal_type text;
+  v_principal_id uuid;
+  v_has_2fa boolean := false;
   v_allowed uuid[] := '{}'::uuid[];
 BEGIN
-  SELECT auth.uid() INTO v_auth_user_id;
-  SELECT public.get_apikey_header() INTO v_api_key_text;
+  IF p_permission_key IS NULL OR p_permission_key = '' THEN
+    RETURN v_allowed;
+  END IF;
 
-  IF v_auth_user_id IS NULL AND v_api_key_text IS NOT NULL THEN
+  SELECT auth.uid() INTO v_auth_user_id;
+  v_api_key_text := NULLIF(pg_catalog.btrim(public.get_apikey_header()), '');
+
+  IF v_auth_user_id IS NOT NULL THEN
+    v_principal_type := public.rbac_principal_user();
+    v_principal_id := v_auth_user_id;
+    v_has_2fa := public.has_2fa_enabled(v_auth_user_id);
+  ELSIF v_api_key_text IS NOT NULL THEN
     SELECT *
     INTO v_api_key
     FROM public.find_apikey_by_value(v_api_key_text)
     LIMIT 1;
 
-    IF v_api_key.id IS NULL OR public.is_apikey_expired(v_api_key.expires_at) THEN
+    IF v_api_key.id IS NULL
+      OR v_api_key.rbac_id IS NULL
+      OR public.is_apikey_expired(v_api_key.expires_at)
+    THEN
       RETURN v_allowed;
     END IF;
 
-    SELECT COALESCE(array_agg(DISTINCT candidate_orgs.org_id), '{}'::uuid[])
-    INTO v_allowed
-    FROM (
-      SELECT role_bindings.org_id
-      FROM public.role_bindings
-      WHERE role_bindings.principal_type = public.rbac_principal_apikey()
-        AND role_bindings.principal_id = v_api_key.rbac_id
-        AND role_bindings.scope_type = public.rbac_scope_org()
-        AND role_bindings.org_id IS NOT NULL
-        AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-    ) candidate_orgs
-    WHERE public.rbac_check_permission_direct(
-      p_permission_key,
-      v_api_key.user_id,
-      candidate_orgs.org_id,
-      NULL::character varying,
-      NULL::bigint,
-      v_api_key_text
-    );
-
+    v_principal_type := public.rbac_principal_apikey();
+    v_principal_id := v_api_key.rbac_id;
+  ELSE
     RETURN v_allowed;
   END IF;
 
-  IF v_auth_user_id IS NULL THEN
-    RETURN v_allowed;
-  END IF;
-
-  WITH candidate_orgs AS (
-    SELECT role_bindings.org_id
-    FROM public.role_bindings
-    WHERE role_bindings.principal_type = public.rbac_principal_user()
-      AND role_bindings.principal_id = v_auth_user_id
-      AND role_bindings.scope_type = public.rbac_scope_org()
-      AND role_bindings.org_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+  WITH RECURSIVE granting_roles AS (
+    SELECT r.id AS role_id, r.name AS role_name
+    FROM public.permissions AS p
+    INNER JOIN public.role_permissions AS rp
+      ON rp.permission_id = p.id
+    INNER JOIN public.roles AS r
+      ON r.id = rp.role_id
+      AND r.scope_type = public.rbac_scope_org()
+    WHERE p.key = p_permission_key
 
     UNION
 
-    SELECT role_bindings.org_id
-    FROM public.group_members
-    INNER JOIN public.groups
-      ON groups.id = group_members.group_id
-    INNER JOIN public.role_bindings
-      ON role_bindings.principal_type = public.rbac_principal_group()
-      AND role_bindings.principal_id = group_members.group_id
-      AND role_bindings.scope_type = public.rbac_scope_org()
-      AND role_bindings.org_id = groups.org_id
-    WHERE group_members.user_id = v_auth_user_id
-      AND role_bindings.org_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+    SELECT parent_role.id AS role_id, parent_role.name AS role_name
+    FROM granting_roles AS gr
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.child_role_id = gr.role_id
+    INNER JOIN public.roles AS parent_role
+      ON parent_role.id = rh.parent_role_id
+      AND parent_role.scope_type = public.rbac_scope_org()
+  ),
+  matching_orgs AS (
+    SELECT rb.org_id
+    FROM public.role_bindings AS rb
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+    WHERE rb.principal_type = v_principal_type
+      AND rb.principal_id = v_principal_id
+      AND rb.scope_type = public.rbac_scope_org()
+      AND rb.org_id IS NOT NULL
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+
+    UNION
+
+    SELECT rb.org_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.scope_type = public.rbac_scope_org()
+      AND rb.org_id = g.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+    WHERE v_principal_type = public.rbac_principal_user()
+      AND gm.user_id = v_principal_id
+      AND rb.org_id IS NOT NULL
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
   )
-  SELECT COALESCE(array_agg(DISTINCT candidate_orgs.org_id), '{}'::uuid[])
+  SELECT COALESCE(pg_catalog.array_agg(DISTINCT mo.org_id), '{}'::uuid[])
   INTO v_allowed
-  FROM candidate_orgs
-  WHERE public.rbac_check_permission_direct(
-    p_permission_key,
-    v_auth_user_id,
-    candidate_orgs.org_id,
-    NULL::character varying,
-    NULL::bigint,
-    NULL::text
-  );
+  FROM matching_orgs AS mo
+  LEFT JOIN public.orgs AS o
+    ON o.id = mo.org_id
+  WHERE v_principal_type = public.rbac_principal_apikey()
+    OR (
+      (o.enforcing_2fa IS NOT TRUE OR v_has_2fa)
+      AND (
+        o.password_policy_config IS NULL
+        OR COALESCE((o.password_policy_config ->> 'enabled')::boolean, false) IS FALSE
+        OR public.user_meets_password_policy(v_auth_user_id, mo.org_id) IS DISTINCT FROM false
+      )
+    );
 
   RETURN v_allowed;
 END;
@@ -23880,7 +25014,7 @@ ALTER FUNCTION "public"."rbac_scope_platform"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."rbac_should_use_apikey_principal"("p_user_id" "uuid", "p_apikey" "text") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -24170,7 +25304,7 @@ COMMENT ON FUNCTION "public"."readable_app_version_ids"() IS 'Returns app-versio
 
 
 CREATE OR REPLACE FUNCTION "public"."readable_group_ids"() RETURNS "uuid"[]
-    LANGUAGE "sql" SECURITY DEFINER
+    LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
   WITH direct_group_ids AS (
@@ -25229,7 +26363,7 @@ ALTER FUNCTION "public"."reject_access_due_to_2fa"("org_id" "uuid", "user_id" "u
 
 
 CREATE OR REPLACE FUNCTION "public"."reject_access_due_to_2fa_for_app"("app_id" character varying) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -25315,7 +26449,7 @@ ALTER FUNCTION "public"."reject_access_due_to_2fa_for_app"("app_id" character va
 
 
 CREATE OR REPLACE FUNCTION "public"."reject_access_due_to_2fa_for_org"("org_id" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -25541,7 +26675,7 @@ ALTER FUNCTION "public"."replace_app_storage_hourly"("p_app_id" character varyin
 
 
 CREATE OR REPLACE FUNCTION "public"."request_actor_email_adress"() RETURNS "text"
-    LANGUAGE "sql" SECURITY DEFINER
+    LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
   SELECT u.email::text
@@ -25559,7 +26693,7 @@ COMMENT ON FUNCTION "public"."request_actor_email_adress"() IS 'Returns only the
 
 
 CREATE OR REPLACE FUNCTION "public"."request_actor_user_id"() RETURNS "uuid"
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -25637,6 +26771,11 @@ BEGIN
   v_queued := v_after_requested_at IS NOT NULL
     AND v_after_requested_at >= v_request_started_at
     AND (v_before_requested_at IS NULL OR v_after_requested_at IS DISTINCT FROM v_before_requested_at);
+
+  IF v_queued THEN
+    PERFORM private.wake_manual_stat_app_refresh();
+  END IF;
+
   RETURN QUERY SELECT
     v_after_requested_at,
     CASE WHEN v_queued THEN ARRAY[request_app_chart_refresh.app_id]::character varying[] ELSE ARRAY[]::character varying[] END,
@@ -25650,7 +26789,7 @@ ALTER FUNCTION "public"."request_app_chart_refresh"("app_id" character varying) 
 
 
 CREATE OR REPLACE FUNCTION "public"."request_has_app_read_access"("orgid" "uuid", "appid" character varying) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -25668,7 +26807,7 @@ ALTER FUNCTION "public"."request_has_app_read_access"("orgid" "uuid", "appid" ch
 
 
 CREATE OR REPLACE FUNCTION "public"."request_has_org_or_app_read_access"("orgid" "uuid", "appid" character varying) RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -25693,7 +26832,7 @@ COMMENT ON FUNCTION "public"."request_has_org_or_app_read_access"("orgid" "uuid"
 
 
 CREATE OR REPLACE FUNCTION "public"."request_has_org_read_access"("orgid" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 BEGIN
@@ -26242,6 +27381,8 @@ BEGIN
     SELECT COALESCE(pg_catalog.array_agg(q.app_id ORDER BY q.app_id), ARRAY[]::character varying[])
     INTO queued_app_ids
     FROM pg_catalog.unnest(v_queued_app_ids) AS q(app_id);
+
+    PERFORM private.wake_manual_stat_app_refresh();
   ELSE
     requested_at := v_org_requested_at_before;
     IF v_org_manual_requested_at IS NOT NULL
@@ -26858,178 +27999,354 @@ ALTER FUNCTION "public"."rls_auto_enable"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."role_bindings_readable_ids"() RETURNS "uuid"[]
-    LANGUAGE "sql" STABLE SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  WITH actor AS (
-    SELECT (SELECT "auth"."uid"()) AS user_id
-  ),
-  candidate_orgs AS (
-    SELECT org_users.org_id
-    FROM "public"."org_users"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    WHERE org_users.user_id = actor.user_id
-      AND org_users.org_id IS NOT NULL
+DECLARE
+  v_user_id uuid;
+  v_admin_orgs uuid[] := '{}'::uuid[];
+  v_admin_manager_orgs uuid[] := '{}'::uuid[];
+  v_non_admin_manager_app_ids uuid[] := '{}'::uuid[];
+  v_non_admin_manager_app_keys character varying[] := '{}'::character varying[];
+  v_member_app_ids uuid[] := '{}'::uuid[];
+  v_result uuid[] := '{}'::uuid[];
+BEGIN
+  SELECT auth.uid() INTO v_user_id;
+
+  IF v_user_id IS NULL THEN
+    RETURN v_result;
+  END IF;
+
+  WITH RECURSIVE actor_bindings AS (
+    SELECT
+      rb.role_id,
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      (bound_role.id IS NOT NULL) AS role_scope_valid
+    FROM public.role_bindings AS rb
+    LEFT JOIN public.roles AS bound_role
+      ON bound_role.id = rb.role_id
+      AND bound_role.scope_type = rb.scope_type
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
+      AND rb.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+      AND rb.org_id IS NOT NULL
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
 
     UNION
 
-    SELECT role_bindings.org_id
-    FROM "public"."role_bindings"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    WHERE role_bindings.principal_type = "public"."rbac_principal_user"()
-      AND role_bindings.principal_id = actor.user_id
-      AND role_bindings.scope_type = "public"."rbac_scope_org"()
-      AND role_bindings.org_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+    SELECT
+      rb.role_id,
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      (bound_role.id IS NOT NULL) AS role_scope_valid
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = g.org_id
+    LEFT JOIN public.roles AS bound_role
+      ON bound_role.id = rb.role_id
+      AND bound_role.scope_type = rb.scope_type
+    WHERE gm.user_id = v_user_id
+      AND rb.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+      AND rb.org_id IS NOT NULL
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+  ),
+  distinct_valid_roles AS (
+    SELECT DISTINCT
+      ab.role_id,
+      ab.scope_type
+    FROM actor_bindings AS ab
+    WHERE ab.role_scope_valid
+  ),
+  role_closure AS (
+    SELECT
+      dvr.role_id,
+      dvr.role_id AS effective_role_id,
+      dvr.scope_type
+    FROM distinct_valid_roles AS dvr
 
     UNION
 
-    SELECT role_bindings.org_id
-    FROM "public"."group_members"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."groups" ON groups.id = group_members.group_id
-    INNER JOIN "public"."role_bindings"
-      ON role_bindings.principal_type = "public"."rbac_principal_group"()
-      AND role_bindings.principal_id = group_members.group_id
-      AND role_bindings.scope_type = "public"."rbac_scope_org"()
-      AND role_bindings.org_id = groups.org_id
-    WHERE group_members.user_id = actor.user_id
-      AND role_bindings.org_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+    SELECT
+      rc.role_id,
+      rh.child_role_id AS effective_role_id,
+      rc.scope_type
+    FROM role_closure AS rc
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.parent_role_id = rc.effective_role_id
+    INNER JOIN public.roles AS child_role
+      ON child_role.id = rh.child_role_id
+      AND child_role.scope_type = rc.scope_type
   ),
-  admin_orgs AS (
-    SELECT DISTINCT candidate_orgs.org_id
-    FROM candidate_orgs
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    WHERE "public"."rbac_check_permission_direct"(
-      "public"."rbac_perm_org_update_user_roles"(),
-      actor.user_id,
-      candidate_orgs.org_id,
-      NULL::character varying,
-      NULL::bigint,
-      NULL::text
+  role_granted_perms AS (
+    SELECT DISTINCT
+      rc.role_id,
+      rc.scope_type,
+      p.key AS perm_key
+    FROM role_closure AS rc
+    INNER JOIN public.role_permissions AS rp
+      ON rp.role_id = rc.effective_role_id
+    INNER JOIN public.permissions AS p
+      ON p.id = rp.permission_id
+    WHERE p.key IN (
+      public.rbac_perm_org_update_user_roles(),
+      public.rbac_perm_app_update_user_roles()
     )
   ),
-  candidate_apps AS (
-    SELECT apps.id, apps.app_id, apps.owner_org
-    FROM "public"."apps"
-    WHERE apps.owner_org IN (SELECT admin_orgs.org_id FROM admin_orgs)
-
-    UNION
-
-    SELECT apps.id, apps.app_id, apps.owner_org
-    FROM "public"."role_bindings"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."apps"
-      ON apps.id = role_bindings.app_id
-      AND apps.owner_org = role_bindings.org_id
-    WHERE role_bindings.principal_type = "public"."rbac_principal_user"()
-      AND role_bindings.principal_id = actor.user_id
-      AND role_bindings.scope_type = "public"."rbac_scope_app"()
-      AND role_bindings.app_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-
-    UNION
-
-    SELECT apps.id, apps.app_id, apps.owner_org
-    FROM "public"."group_members"
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    INNER JOIN "public"."groups" ON groups.id = group_members.group_id
-    INNER JOIN "public"."role_bindings"
-      ON role_bindings.principal_type = "public"."rbac_principal_group"()
-      AND role_bindings.principal_id = group_members.group_id
-      AND role_bindings.scope_type = "public"."rbac_scope_app"()
-      AND role_bindings.org_id = groups.org_id
-    INNER JOIN "public"."apps"
-      ON apps.id = role_bindings.app_id
-      AND apps.owner_org = role_bindings.org_id
-    WHERE group_members.user_id = actor.user_id
-      AND role_bindings.app_id IS NOT NULL
-      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+  candidate_perm_orgs AS (
+    SELECT DISTINCT ab.org_id
+    FROM actor_bindings AS ab
+    INNER JOIN role_granted_perms AS rgp
+      ON rgp.role_id = ab.role_id
+      AND rgp.scope_type = ab.scope_type
+    WHERE ab.role_scope_valid
   ),
-  manager_apps AS (
-    SELECT DISTINCT candidate_apps.id, candidate_apps.app_id, candidate_apps.owner_org
-    FROM candidate_apps
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    WHERE "public"."rbac_check_permission_direct"(
-      "public"."rbac_perm_app_update_user_roles"(),
-      actor.user_id,
-      candidate_apps.owner_org,
-      candidate_apps.app_id,
-      NULL::bigint,
-      NULL::text
-    )
+  org_gate_rows AS (
+    SELECT
+      cpo.org_id,
+      COALESCE(o.enforcing_2fa, false) AS enforcing_2fa,
+      o.password_policy_config
+    FROM candidate_perm_orgs AS cpo
+    LEFT JOIN public.orgs AS o
+      ON o.id = cpo.org_id
   ),
-  member_apps AS (
-    SELECT DISTINCT candidate_apps.id
-    FROM candidate_apps
-    INNER JOIN actor ON actor.user_id IS NOT NULL
-    WHERE EXISTS (
-      SELECT 1
-      FROM "public"."role_bindings"
-      WHERE role_bindings.principal_type = "public"."rbac_principal_user"()
-        AND role_bindings.principal_id = actor.user_id
-        AND role_bindings.scope_type = "public"."rbac_scope_app"()
-        AND role_bindings.app_id = candidate_apps.id
-        AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-    )
-      OR EXISTS (
-        SELECT 1
-        FROM "public"."group_members"
-        INNER JOIN "public"."groups" ON groups.id = group_members.group_id
-        INNER JOIN "public"."role_bindings"
-          ON role_bindings.principal_type = "public"."rbac_principal_group"()
-          AND role_bindings.principal_id = group_members.group_id
-          AND role_bindings.scope_type = "public"."rbac_scope_app"()
-          AND role_bindings.org_id = groups.org_id
-        WHERE group_members.user_id = actor.user_id
-          AND role_bindings.app_id = candidate_apps.id
-          AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+  actor_mfa AS (
+    SELECT
+      CASE
+        WHEN EXISTS (
+          SELECT 1
+          FROM org_gate_rows AS ogr
+          WHERE ogr.enforcing_2fa
+        ) THEN COALESCE(public.has_2fa_enabled(v_user_id), false)
+        ELSE true
+      END AS passes_2fa
+  ),
+  eligible_orgs AS (
+    SELECT ogr.org_id
+    FROM org_gate_rows AS ogr
+    CROSS JOIN actor_mfa
+    WHERE (NOT ogr.enforcing_2fa OR actor_mfa.passes_2fa)
+      AND (
+        ogr.password_policy_config IS NULL
+        OR COALESCE((ogr.password_policy_config ->> 'enabled')::boolean, false) = false
+        OR EXISTS (
+          SELECT 1
+          FROM public.user_password_compliance AS upc
+          WHERE upc.user_id = v_user_id
+            AND upc.org_id = ogr.org_id
+            AND upc.policy_hash = public.get_password_policy_hash(ogr.password_policy_config)
+        )
       )
   ),
-  manager_channels AS (
-    SELECT DISTINCT channels.rbac_id AS channel_id
-    FROM "public"."channels"
-    INNER JOIN manager_apps ON manager_apps.app_id = channels.app_id
-    WHERE channels.rbac_id IS NOT NULL
+  admin_orgs AS (
+    SELECT DISTINCT ab.org_id
+    FROM actor_bindings AS ab
+    INNER JOIN eligible_orgs AS eo
+      ON eo.org_id = ab.org_id
+    INNER JOIN role_granted_perms AS rgp
+      ON rgp.role_id = ab.role_id
+      AND rgp.scope_type = ab.scope_type
+      AND rgp.perm_key = public.rbac_perm_org_update_user_roles()
+    WHERE ab.role_scope_valid
+      AND ab.scope_type = public.rbac_scope_org()
   ),
-  -- One branch per visibility rule, so each can use its own index. A binding can
-  -- match several rules: the DISTINCT below removes the duplicates.
-  visible_bindings AS (
-    SELECT role_bindings.id
-    FROM "public"."role_bindings"
-    WHERE role_bindings.org_id IN (SELECT admin_orgs.org_id FROM admin_orgs)
-
-    UNION ALL
-
-    SELECT role_bindings.id
-    FROM "public"."role_bindings"
-    WHERE role_bindings.scope_type = "public"."rbac_scope_app"()
-      AND role_bindings.app_id IN (SELECT manager_apps.id FROM manager_apps)
-
-    UNION ALL
-
-    SELECT role_bindings.id
-    FROM "public"."role_bindings"
-    WHERE role_bindings.scope_type = "public"."rbac_scope_app"()
-      AND role_bindings.app_id IN (SELECT member_apps.id FROM member_apps)
-
-    UNION ALL
-
-    SELECT role_bindings.id
-    FROM "public"."role_bindings"
-    WHERE role_bindings.scope_type = "public"."rbac_scope_channel"()
-      AND role_bindings.channel_id IN (SELECT manager_channels.channel_id FROM manager_channels)
+  org_app_manager_orgs AS (
+    SELECT DISTINCT ab.org_id
+    FROM actor_bindings AS ab
+    INNER JOIN eligible_orgs AS eo
+      ON eo.org_id = ab.org_id
+    INNER JOIN role_granted_perms AS rgp
+      ON rgp.role_id = ab.role_id
+      AND rgp.scope_type = ab.scope_type
+      AND rgp.perm_key = public.rbac_perm_app_update_user_roles()
+    WHERE ab.role_scope_valid
+      AND ab.scope_type = public.rbac_scope_org()
+  ),
+  admin_manager_orgs AS (
+    SELECT ao.org_id
+    FROM admin_orgs AS ao
+    INNER JOIN org_app_manager_orgs AS oamo
+      ON oamo.org_id = ao.org_id
+  ),
+  non_admin_manager_apps AS (
+    SELECT DISTINCT
+      a.id,
+      a.app_id
+    FROM actor_bindings AS ab
+    INNER JOIN public.apps AS a
+      ON a.id = ab.app_id
+      AND a.owner_org = ab.org_id
+    INNER JOIN eligible_orgs AS eo
+      ON eo.org_id = a.owner_org
+    WHERE ab.scope_type = public.rbac_scope_app()
+      AND ab.app_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM admin_manager_orgs AS amo
+        WHERE amo.org_id = a.owner_org
+      )
+      AND (
+        (
+          ab.role_scope_valid
+          AND EXISTS (
+            SELECT 1
+            FROM role_granted_perms AS rgp
+            WHERE rgp.role_id = ab.role_id
+              AND rgp.scope_type = ab.scope_type
+              AND rgp.perm_key = public.rbac_perm_app_update_user_roles()
+          )
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM org_app_manager_orgs AS oamo
+          WHERE oamo.org_id = a.owner_org
+        )
+      )
+  ),
+  member_apps AS (
+    SELECT DISTINCT a.id
+    FROM actor_bindings AS ab
+    INNER JOIN public.apps AS a
+      ON a.id = ab.app_id
+      AND (
+        a.owner_org = ab.org_id
+        OR EXISTS (
+          SELECT 1
+          FROM admin_orgs AS ao
+          WHERE ao.org_id = a.owner_org
+        )
+      )
+    WHERE ab.scope_type = public.rbac_scope_app()
+      AND ab.app_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM admin_manager_orgs AS amo
+        WHERE amo.org_id = a.owner_org
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM non_admin_manager_apps AS nama
+        WHERE nama.id = a.id
+      )
   )
-  SELECT COALESCE(array_agg(DISTINCT visible_bindings.id), '{}'::uuid[])
-  FROM visible_bindings
+  SELECT
+    COALESCE((SELECT pg_catalog.array_agg(ao.org_id) FROM admin_orgs AS ao), '{}'::uuid[]),
+    COALESCE((SELECT pg_catalog.array_agg(amo.org_id) FROM admin_manager_orgs AS amo), '{}'::uuid[]),
+    COALESCE((SELECT pg_catalog.array_agg(nama.id) FROM non_admin_manager_apps AS nama), '{}'::uuid[]),
+    COALESCE((SELECT pg_catalog.array_agg(nama.app_id) FROM non_admin_manager_apps AS nama), '{}'::character varying[]),
+    COALESCE((SELECT pg_catalog.array_agg(ma.id) FROM member_apps AS ma), '{}'::uuid[])
+  INTO
+    v_admin_orgs,
+    v_admin_manager_orgs,
+    v_non_admin_manager_app_ids,
+    v_non_admin_manager_app_keys,
+    v_member_app_ids;
+
+  IF pg_catalog.cardinality(v_admin_orgs) = 0
+    AND pg_catalog.cardinality(v_non_admin_manager_app_ids) = 0
+    AND pg_catalog.cardinality(v_member_app_ids) = 0 THEN
+    RETURN v_result;
+  END IF;
+
+  -- Run only the branches that have matching scopes so empty branches do not
+  -- touch role_bindings or channels at all.
+  IF pg_catalog.cardinality(v_admin_orgs) > 0 THEN
+    SELECT COALESCE(pg_catalog.array_agg(rb.id), '{}'::uuid[])
+    INTO v_result
+    FROM public.role_bindings AS rb
+    WHERE rb.org_id = ANY(v_admin_orgs);
+
+    -- Preserve visibility of stale cross-org app/channel bindings left on moved
+    -- apps now owned by admin_manager_orgs without re-scanning in-org rows.
+    -- Match stale channel bindings via channels.rbac_id directly (independent
+    -- of rb.app_id) to preserve exact parity with the base manager_channels rule.
+    IF pg_catalog.cardinality(v_admin_manager_orgs) > 0 THEN
+      SELECT v_result || COALESCE(pg_catalog.array_agg(vb.id), '{}'::uuid[])
+      INTO v_result
+      FROM (
+        SELECT rb.id
+        FROM public.apps AS a
+        INNER JOIN public.role_bindings AS rb
+          ON rb.scope_type = public.rbac_scope_app()
+          AND rb.app_id = a.id
+          AND rb.org_id <> ALL(v_admin_orgs)
+        WHERE a.owner_org = ANY(v_admin_manager_orgs)
+
+        UNION ALL
+
+        SELECT rb.id
+        FROM public.apps AS a
+        INNER JOIN public.channels AS c
+          ON c.app_id = a.app_id
+          AND c.rbac_id IS NOT NULL
+        INNER JOIN public.role_bindings AS rb
+          ON rb.scope_type = public.rbac_scope_channel()
+          AND rb.channel_id = c.rbac_id
+          AND rb.org_id <> ALL(v_admin_orgs)
+        WHERE a.owner_org = ANY(v_admin_manager_orgs)
+      ) AS vb;
+    END IF;
+  END IF;
+
+  IF pg_catalog.cardinality(v_non_admin_manager_app_ids) > 0 THEN
+    SELECT v_result || COALESCE(pg_catalog.array_agg(vb.id), '{}'::uuid[])
+    INTO v_result
+    FROM (
+      SELECT rb.id
+      FROM public.role_bindings AS rb
+      WHERE rb.scope_type = public.rbac_scope_app()
+        AND rb.app_id = ANY(v_non_admin_manager_app_ids)
+
+      UNION ALL
+
+      SELECT rb.id
+      FROM public.channels AS c
+      INNER JOIN public.role_bindings AS rb
+        ON rb.scope_type = public.rbac_scope_channel()
+        AND rb.channel_id = c.rbac_id
+      WHERE c.app_id = ANY(v_non_admin_manager_app_keys)
+        AND c.rbac_id IS NOT NULL
+    ) AS vb;
+  END IF;
+
+  IF pg_catalog.cardinality(v_member_app_ids) > 0 THEN
+    SELECT v_result || COALESCE(pg_catalog.array_agg(rb.id), '{}'::uuid[])
+    INTO v_result
+    FROM public.role_bindings AS rb
+    WHERE rb.scope_type = public.rbac_scope_app()
+      AND rb.app_id = ANY(v_member_app_ids);
+  END IF;
+
+  IF pg_catalog.cardinality(v_result) <= 1 THEN
+    RETURN v_result;
+  END IF;
+
+  -- Deduplicate only when multiple branches contributed IDs.
+  IF (
+    (CASE WHEN pg_catalog.cardinality(v_admin_orgs) > 0 THEN 1 ELSE 0 END)
+    + (CASE WHEN pg_catalog.cardinality(v_non_admin_manager_app_ids) > 0 THEN 1 ELSE 0 END)
+    + (CASE WHEN pg_catalog.cardinality(v_member_app_ids) > 0 THEN 1 ELSE 0 END)
+  ) > 1 THEN
+    SELECT COALESCE(pg_catalog.array_agg(DISTINCT id), '{}'::uuid[])
+    INTO v_result
+    FROM pg_catalog.unnest(v_result) AS u(id);
+  END IF;
+
+  RETURN v_result;
+END;
 $$;
 
 
 ALTER FUNCTION "public"."role_bindings_readable_ids"() OWNER TO "postgres";
 
 
-COMMENT ON FUNCTION "public"."role_bindings_readable_ids"() IS 'Returns role-binding IDs visible through bounded RBAC org, app, and channel scope calculations.';
+COMMENT ON FUNCTION "public"."role_bindings_readable_ids"() IS 'Returns role-binding IDs visible through set-based RBAC scope checks.';
 
 
 
@@ -27468,6 +28785,27 @@ $$;
 
 
 ALTER FUNCTION "public"."settle_simulator_sessions_before_app_delete"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."skip_trial_simulator_build_log"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $_$
+BEGIN
+  IF NEW.build_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    IF EXISTS (
+      SELECT 1 FROM public.simulator_sessions
+      WHERE id = NEW.build_id::uuid AND trial_build_request_id IS NOT NULL
+    ) THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$_$;
+
+
+ALTER FUNCTION "public"."skip_trial_simulator_build_log"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."soft_delete_versions_for_long_canceled_orgs"("p_batch_size" integer DEFAULT 5000) RETURNS bigint
@@ -29720,7 +31058,7 @@ COMMENT ON FUNCTION "public"."usage_credit_readable_org_ids"() IS 'Returns org I
 
 
 CREATE OR REPLACE FUNCTION "public"."user_has_app_update_user_roles"("p_user_id" "uuid", "p_app_id" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -29893,7 +31231,7 @@ ALTER FUNCTION "public"."user_holds_org_role_permissions"("p_org_id" "uuid", "p_
 
 
 CREATE OR REPLACE FUNCTION "public"."user_meets_password_policy"("user_id" "uuid", "org_id" "uuid") RETURNS boolean
-    LANGUAGE "plpgsql" SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
@@ -30212,28 +31550,34 @@ COMMENT ON FUNCTION "public"."verify_mfa"() IS 'Returns true when the current se
 CREATE OR REPLACE FUNCTION "public"."wake_cron_bandwidth_zone_queue"() RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
-    AS $_$
+    AS $$
 DECLARE
+  now_ts timestamptz := pg_catalog.clock_timestamp();
   queue_size bigint;
   cron_batch_size integer;
 BEGIN
-  SELECT batch_size
-  INTO cron_batch_size
-  FROM public.cron_tasks
-  WHERE name = 'zone_bandwidth_queue';
-
-  IF cron_batch_size IS NULL THEN
-    cron_batch_size := 2;
-  END IF;
-
-  EXECUTE pg_catalog.format(
-    'SELECT count(*) FROM pgmq.%I WHERE vt <= $1',
-    'q_cron_bandwidth_zone'
-  )
-  INTO queue_size
-  USING pg_catalog.clock_timestamp();
+  -- Bind clock_timestamp() via a local variable so Postgres bounds the scan on
+  -- q_cron_bandwidth_zone_vt_idx and stops after the first visible message.
+  SELECT CASE
+    WHEN EXISTS (
+      SELECT 1
+      FROM pgmq.q_cron_bandwidth_zone
+      WHERE vt <= now_ts
+    ) THEN 1
+    ELSE 0
+  END
+  INTO queue_size;
 
   IF queue_size > 0 THEN
+    SELECT batch_size
+    INTO cron_batch_size
+    FROM public.cron_tasks
+    WHERE name = 'zone_bandwidth_queue';
+
+    IF cron_batch_size IS NULL THEN
+      cron_batch_size := 2;
+    END IF;
+
     PERFORM public.http_dispatch_post(
       p_target := 'cron_bandwidth_zone',
       p_url := public.get_db_url() || '/functions/v1/triggers/queue_consumer/sync',
@@ -30251,7 +31595,7 @@ BEGIN
     );
   END IF;
 END;
-$_$;
+$$;
 
 
 ALTER FUNCTION "public"."wake_cron_bandwidth_zone_queue"() OWNER TO "postgres";
@@ -30259,6 +31603,40 @@ ALTER FUNCTION "public"."wake_cron_bandwidth_zone_queue"() OWNER TO "postgres";
 
 COMMENT ON FUNCTION "public"."wake_cron_bandwidth_zone_queue"() IS 'Cron drain for cron_bandwidth_zone: one consumer wakeup per tick when the queue holds visible messages.';
 
+
+
+CREATE OR REPLACE FUNCTION "public"."wake_org_stats_refresh"("p_app_id" character varying) RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_org_id uuid;
+BEGIN
+  -- Only when somebody is looking: an unfinished org refresh, or an app asked
+  -- for less than a minute ago. Scheduled refreshes are neither.
+  SELECT a.owner_org
+  INTO v_org_id
+  FROM public.apps a
+  LEFT JOIN public.app_stats_refresh_state app_state ON app_state.app_id = a.app_id
+  LEFT JOIN public.org_stats_refresh_state org_state ON org_state.org_id = a.owner_org
+  WHERE a.app_id = p_app_id
+    AND (
+      app_state.stats_refresh_requested_at > pg_catalog.timezone('UTC', pg_catalog.clock_timestamp()) - INTERVAL '1 minute'
+      OR (
+        org_state.manual_refresh_requested_at IS NOT NULL
+        AND (org_state.stats_updated_at IS NULL OR org_state.stats_updated_at < org_state.manual_refresh_requested_at)
+      )
+    );
+
+  -- Queues nothing while another app of the org is still running.
+  IF v_org_id IS NOT NULL AND public.process_cron_stat_org_jobs(1, v_org_id) > 0 THEN
+    PERFORM public.process_function_queue('cron_stat_org', 100);
+  END IF;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."wake_org_stats_refresh"("p_app_id" character varying) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."wake_plugin_state_sync"() RETURNS "void"
@@ -30604,44 +31982,861 @@ COMMENT ON FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_channel
 
 
 
+CREATE OR REPLACE FUNCTION "rbac_internal"."check_permissions_batch"("p_checks" "jsonb") RETURNS TABLE("idx" integer, "key" "text", "allowed" boolean)
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $_$
+#variable_conflict use_column
+DECLARE
+  v_max_checks constant integer := 500;
+  v_auth_uid uuid;
+  v_headers_text text;
+  v_header_apikey text;
+  v_is_internal_role boolean;
+  v_now timestamp with time zone;
+  v_principal_user text := public.rbac_principal_user();
+  v_principal_apikey text := public.rbac_principal_apikey();
+  v_principal_group text := public.rbac_principal_group();
+  v_scope_org text := public.rbac_scope_org();
+  v_scope_app text := public.rbac_scope_app();
+  v_scope_channel text := public.rbac_scope_channel();
+  v_perm_org_read text := public.rbac_perm_org_read();
+BEGIN
+  IF p_checks IS NULL OR pg_catalog.jsonb_typeof(p_checks) <> 'array' THEN
+    RAISE EXCEPTION 'p_checks must be a JSON array'
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF pg_catalog.jsonb_array_length(p_checks) > v_max_checks THEN
+    RAISE EXCEPTION 'p_checks accepts at most % entries', v_max_checks
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF pg_catalog.jsonb_array_length(p_checks) = 0 THEN
+    RETURN;
+  END IF;
+
+  v_auth_uid := auth.uid();
+  v_headers_text := pg_catalog.current_setting('request.headers', true);
+  IF v_headers_text IS NOT NULL AND v_headers_text <> '' THEN
+    BEGIN
+      v_header_apikey := NULLIF(pg_catalog.btrim(v_headers_text::json ->> 'capgkey'), '');
+    EXCEPTION
+      WHEN OTHERS THEN
+        v_header_apikey := NULL;
+    END;
+  END IF;
+  v_is_internal_role := public.is_internal_request_role(public.current_request_role());
+  v_now := pg_catalog.now();
+
+  RETURN QUERY
+  WITH RECURSIVE parsed AS MATERIALIZED (
+    SELECT
+      r.check_idx,
+      r.check_key,
+      r.permission_key,
+      CASE WHEN r.is_valid THEN r.org_text::uuid END AS in_org_id,
+      CASE WHEN r.is_valid THEN r.app_id END AS in_app_id,
+      CASE WHEN r.is_valid THEN r.channel_text::bigint END AS in_channel_id,
+      CASE
+        WHEN r.is_valid AND r.use_direct THEN r.user_text::uuid
+        WHEN r.is_valid AND NOT r.use_direct THEN v_auth_uid
+      END AS in_user_id,
+      CASE
+        WHEN r.is_valid AND r.use_direct THEN r.request_apikey
+      END AS request_apikey,
+      r.is_valid
+      AND r.permission_key IS NOT NULL
+      AND (r.use_direct OR v_auth_uid IS NOT NULL) AS is_evaluable
+    FROM (
+      SELECT
+        t.check_idx,
+        t.check_key,
+        t.permission_key,
+        t.org_text,
+        t.app_id,
+        t.channel_text,
+        t.user_text,
+        t.request_apikey,
+        t.use_direct,
+        (
+          t.org_text IS NULL
+          OR (
+            pg_catalog.length(t.org_text) = 36
+            AND pg_catalog.substr(t.org_text, 9, 1) = '-'
+            AND pg_catalog.substr(t.org_text, 14, 1) = '-'
+            AND pg_catalog.substr(t.org_text, 19, 1) = '-'
+            AND pg_catalog.substr(t.org_text, 24, 1) = '-'
+            AND pg_catalog.pg_input_is_valid(t.org_text, 'uuid')
+          )
+        )
+        AND (
+          t.user_text IS NULL
+          OR (
+            pg_catalog.length(t.user_text) = 36
+            AND pg_catalog.substr(t.user_text, 9, 1) = '-'
+            AND pg_catalog.substr(t.user_text, 14, 1) = '-'
+            AND pg_catalog.substr(t.user_text, 19, 1) = '-'
+            AND pg_catalog.substr(t.user_text, 24, 1) = '-'
+            AND pg_catalog.pg_input_is_valid(t.user_text, 'uuid')
+          )
+        )
+        AND (
+          t.channel_text IS NULL
+          OR t.channel_text ~ '^-?[0-9]{1,18}$'
+        ) AS is_valid
+      FROM (
+        SELECT
+          (e.ord - 1)::integer AS check_idx,
+          obj.item ->> 'key' AS check_key,
+          NULLIF(obj.item ->> 'permission_key', '') AS permission_key,
+          NULLIF(obj.item ->> 'org_id', '') AS org_text,
+          NULLIF(obj.item ->> 'app_id', '')::character varying AS app_id,
+          NULLIF(obj.item ->> 'channel_id', '') AS channel_text,
+          NULLIF(obj.item ->> 'user_id', '') AS user_text,
+          NULLIF(pg_catalog.btrim(obj.item ->> 'apikey'), '') AS request_apikey,
+          (obj.item ? 'user_id' OR obj.item ? 'apikey') AS use_direct
+        FROM pg_catalog.jsonb_array_elements(p_checks) WITH ORDINALITY AS e (value, ord)
+        CROSS JOIN LATERAL (
+          SELECT CASE
+            WHEN pg_catalog.jsonb_typeof(e.value) = 'object' THEN e.value
+            ELSE '{}'::jsonb
+          END AS item
+        ) AS obj
+        OFFSET 0
+      ) AS t
+      OFFSET 0
+    ) AS r
+  ),
+  resolved_channels AS MATERIALIZED (
+    SELECT
+      c.id AS channel_id,
+      c.rbac_id AS channel_uuid,
+      c.app_id,
+      c.owner_org
+    FROM (
+      SELECT DISTINCT p.in_channel_id AS channel_id
+      FROM parsed AS p
+      WHERE p.is_evaluable
+        AND p.in_channel_id IS NOT NULL
+    ) AS dc
+    INNER JOIN public.channels AS c
+      ON c.id = dc.channel_id
+  ),
+  resolved_apps AS MATERIALIZED (
+    SELECT
+      a.app_id,
+      a.id AS app_uuid,
+      a.owner_org
+    FROM (
+      SELECT DISTINCT p.in_app_id AS app_id
+      FROM parsed AS p
+      WHERE p.is_evaluable
+        AND p.in_app_id IS NOT NULL
+      UNION
+      SELECT DISTINCT rc.app_id
+      FROM resolved_channels AS rc
+      WHERE rc.app_id IS NOT NULL
+    ) AS da
+    INNER JOIN public.apps AS a
+      ON a.app_id = da.app_id
+  ),
+  scoped_checks AS MATERIALIZED (
+    SELECT
+      p.check_idx,
+      p.permission_key,
+      p.in_channel_id,
+      p.in_user_id,
+      p.request_apikey,
+      (
+        p.request_apikey IS NOT NULL
+        AND NOT (
+          v_auth_uid IS NOT NULL
+          AND p.in_user_id IS NOT DISTINCT FROM v_auth_uid
+          AND p.request_apikey IS NOT DISTINCT FROM v_header_apikey
+        )
+      ) AS use_apikey,
+      CASE
+        WHEN p.in_channel_id IS NOT NULL THEN rc.owner_org
+        WHEN p.in_app_id IS NOT NULL THEN in_app.owner_org
+        ELSE p.in_org_id
+      END AS effective_org_id,
+      CASE
+        WHEN p.in_channel_id IS NOT NULL THEN ch_app.app_uuid
+        WHEN p.in_app_id IS NOT NULL THEN in_app.app_uuid
+      END AS effective_app_uuid,
+      rc.channel_uuid AS effective_channel_uuid
+    FROM parsed AS p
+    LEFT JOIN resolved_apps AS in_app
+      ON p.in_app_id IS NOT NULL
+      AND in_app.app_id = p.in_app_id
+    LEFT JOIN resolved_channels AS rc
+      ON p.in_channel_id IS NOT NULL
+      AND rc.channel_id = p.in_channel_id
+    LEFT JOIN resolved_apps AS ch_app
+      ON p.in_channel_id IS NOT NULL
+      AND ch_app.app_id = rc.app_id
+    WHERE p.is_evaluable
+      AND (
+        p.in_app_id IS NULL
+        OR (
+          in_app.owner_org IS NOT NULL
+          AND (p.in_org_id IS NULL OR p.in_org_id = in_app.owner_org)
+        )
+      )
+      AND (
+        p.in_channel_id IS NULL
+        OR (
+          rc.owner_org IS NOT NULL
+          AND (
+            CASE
+              WHEN p.in_app_id IS NOT NULL THEN in_app.owner_org
+              ELSE p.in_org_id
+            END IS NULL
+            OR CASE
+              WHEN p.in_app_id IS NOT NULL THEN in_app.owner_org
+              ELSE p.in_org_id
+            END = rc.owner_org
+          )
+          AND (p.in_app_id IS NULL OR p.in_app_id = rc.app_id)
+        )
+      )
+      AND (
+        CASE
+          WHEN p.in_channel_id IS NOT NULL THEN rc.owner_org
+          WHEN p.in_app_id IS NOT NULL THEN in_app.owner_org
+          ELSE p.in_org_id
+        END IS NOT NULL
+      )
+  ),
+  resolved_apikeys AS MATERIALIZED (
+    SELECT
+      da.request_apikey,
+      ak.id AS apikey_id,
+      ak.user_id AS apikey_user_id,
+      ak.rbac_id AS apikey_rbac_id,
+      (ak.expires_at IS NOT NULL AND v_now > ak.expires_at) AS is_expired
+    FROM (
+      SELECT DISTINCT sc.request_apikey
+      FROM scoped_checks AS sc
+      WHERE sc.use_apikey
+    ) AS da
+    INNER JOIN LATERAL (
+      SELECT
+        k.id,
+        k.user_id,
+        k.rbac_id,
+        k.expires_at
+      FROM public.find_apikey_by_value(da.request_apikey) AS k
+      LIMIT 1
+    ) AS ak
+      ON true
+  ),
+  distinct_user_orgs AS MATERIALIZED (
+    SELECT DISTINCT
+      sc.in_user_id AS user_id,
+      sc.effective_org_id AS org_id
+    FROM scoped_checks AS sc
+    WHERE NOT sc.use_apikey
+      AND sc.in_user_id IS NOT NULL
+    UNION
+    SELECT DISTINCT
+      v_auth_uid AS user_id,
+      sc.effective_org_id AS org_id
+    FROM scoped_checks AS sc
+    WHERE NOT sc.use_apikey
+      AND sc.in_user_id IS NOT NULL
+      AND NOT v_is_internal_role
+      AND v_auth_uid IS NOT NULL
+      AND sc.in_user_id IS DISTINCT FROM v_auth_uid
+  ),
+  org_policies AS MATERIALIZED (
+    SELECT
+      o.id AS org_id,
+      COALESCE(o.enforcing_2fa, false) AS enforcing_2fa,
+      COALESCE((o.password_policy_config ->> 'enabled')::boolean, false) AS password_policy_enabled,
+      CASE
+        WHEN o.password_policy_config IS NOT NULL
+          AND COALESCE((o.password_policy_config ->> 'enabled')::boolean, false)
+          THEN public.get_password_policy_hash(o.password_policy_config)
+      END AS password_policy_hash
+    FROM (
+      SELECT DISTINCT duo.org_id
+      FROM distinct_user_orgs AS duo
+    ) AS doi
+    INNER JOIN public.orgs AS o
+      ON o.id = doi.org_id
+  ),
+  user_org_gates AS MATERIALIZED (
+    SELECT
+      duo.user_id,
+      duo.org_id,
+      (
+        NOT COALESCE(op.enforcing_2fa, false)
+        OR u2.user_id IS NOT NULL
+      )
+      AND (
+        NOT COALESCE(op.password_policy_enabled, false)
+        OR pw.user_id IS NOT NULL
+      ) AS gates_ok
+    FROM distinct_user_orgs AS duo
+    LEFT JOIN org_policies AS op
+      ON op.org_id = duo.org_id
+    LEFT JOIN (
+      SELECT DISTINCT mfa.user_id
+      FROM (
+        SELECT DISTINCT d2.user_id
+        FROM distinct_user_orgs AS d2
+        INNER JOIN org_policies AS op2
+          ON op2.org_id = d2.org_id
+          AND op2.enforcing_2fa
+      ) AS u2fa
+      INNER JOIN auth_cf.mfa_factors AS mfa
+        ON mfa.user_id = u2fa.user_id
+        AND mfa.status = 'verified'
+    ) AS u2
+      ON u2.user_id = duo.user_id
+    LEFT JOIN (
+      SELECT
+        dpw.user_id,
+        dpw.org_id
+      FROM (
+        SELECT
+          d3.user_id,
+          d3.org_id,
+          op3.password_policy_hash
+        FROM distinct_user_orgs AS d3
+        INNER JOIN org_policies AS op3
+          ON op3.org_id = d3.org_id
+          AND op3.password_policy_enabled
+      ) AS dpw
+      INNER JOIN public.user_password_compliance AS upc
+        ON upc.user_id = dpw.user_id
+        AND upc.org_id = dpw.org_id
+        AND upc.policy_hash IS NOT NULL
+        AND upc.policy_hash = dpw.password_policy_hash
+    ) AS pw
+      ON pw.user_id = duo.user_id
+      AND pw.org_id = duo.org_id
+  ),
+  gated_checks AS MATERIALIZED (
+    SELECT
+      sc.check_idx,
+      sc.permission_key,
+      sc.in_channel_id,
+      sc.effective_org_id,
+      sc.effective_app_uuid,
+      sc.effective_channel_uuid,
+      CASE
+        WHEN sc.use_apikey THEN v_principal_apikey
+        ELSE v_principal_user
+      END AS principal_type,
+      CASE
+        WHEN sc.use_apikey THEN ra.apikey_rbac_id
+        ELSE sc.in_user_id
+      END AS principal_id,
+      (
+        NOT sc.use_apikey
+        AND NOT v_is_internal_role
+        AND v_auth_uid IS NOT NULL
+        AND sc.in_user_id IS DISTINCT FROM v_auth_uid
+      ) AS needs_caller_org_read
+    FROM scoped_checks AS sc
+    LEFT JOIN resolved_apikeys AS ra
+      ON sc.use_apikey
+      AND ra.request_apikey = sc.request_apikey
+    LEFT JOIN user_org_gates AS target_gate
+      ON NOT sc.use_apikey
+      AND target_gate.user_id = sc.in_user_id
+      AND target_gate.org_id = sc.effective_org_id
+    WHERE (
+      sc.use_apikey
+      AND ra.apikey_id IS NOT NULL
+      AND NOT ra.is_expired
+      AND (sc.in_user_id IS NULL OR sc.in_user_id = ra.apikey_user_id)
+      AND ra.apikey_rbac_id IS NOT NULL
+    )
+      OR (
+        NOT sc.use_apikey
+        AND sc.in_user_id IS NOT NULL
+        AND COALESCE(target_gate.gates_ok, false)
+        AND (
+          v_is_internal_role
+          OR v_auth_uid IS NULL
+          OR sc.in_user_id = v_auth_uid
+          OR EXISTS (
+            SELECT 1
+            FROM user_org_gates AS caller_gate
+            WHERE caller_gate.user_id = v_auth_uid
+              AND caller_gate.org_id = sc.effective_org_id
+              AND caller_gate.gates_ok
+          )
+        )
+      )
+  ),
+  distinct_principal_orgs AS MATERIALIZED (
+    SELECT DISTINCT
+      gc.principal_type,
+      gc.principal_id,
+      gc.effective_org_id AS org_id
+    FROM gated_checks AS gc
+    UNION
+    SELECT DISTINCT
+      v_principal_user AS principal_type,
+      v_auth_uid AS principal_id,
+      gc.effective_org_id AS org_id
+    FROM gated_checks AS gc
+    WHERE gc.needs_caller_org_read
+  ),
+  batch_app_uuids AS MATERIALIZED (
+    SELECT DISTINCT gc.effective_app_uuid AS app_uuid
+    FROM gated_checks AS gc
+    WHERE gc.effective_app_uuid IS NOT NULL
+  ),
+  batch_channel_uuids AS MATERIALIZED (
+    SELECT DISTINCT gc.effective_channel_uuid AS channel_uuid
+    FROM gated_checks AS gc
+    WHERE gc.effective_channel_uuid IS NOT NULL
+  ),
+  active_bindings AS MATERIALIZED (
+    SELECT
+      po.principal_type,
+      po.principal_id,
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      rb.channel_id,
+      rb.role_id
+    FROM distinct_principal_orgs AS po
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = po.principal_type
+      AND rb.principal_id = po.principal_id
+      AND rb.org_id = po.org_id
+      AND (rb.expires_at IS NULL OR rb.expires_at > v_now)
+    INNER JOIN public.roles AS r
+      ON r.id = rb.role_id
+      AND r.scope_type = rb.scope_type
+    WHERE (
+      rb.scope_type = v_scope_org
+      OR (
+        rb.scope_type = v_scope_app
+        AND rb.app_id IN (SELECT bau.app_uuid FROM batch_app_uuids AS bau)
+      )
+      OR (
+        rb.scope_type = v_scope_channel
+        AND rb.app_id IN (SELECT bau.app_uuid FROM batch_app_uuids AS bau)
+        AND rb.channel_id IN (SELECT bcu.channel_uuid FROM batch_channel_uuids AS bcu)
+      )
+    )
+      AND (
+        r.name <> 'channel_preview'
+        OR (
+          rb.principal_type = v_principal_apikey
+          AND rb.scope_type IN (v_scope_app, v_scope_channel)
+          AND rb.is_direct IS FALSE
+          AND rb.parent_binding_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM public.role_bindings AS pb
+            INNER JOIN public.roles AS pr
+              ON pr.id = pb.role_id
+              AND pr.scope_type = pb.scope_type
+            WHERE pb.id = rb.parent_binding_id
+              AND pb.principal_type = rb.principal_type
+              AND pb.principal_id = rb.principal_id
+              AND pb.scope_type = v_scope_app
+              AND pb.org_id = rb.org_id
+              AND pb.app_id = rb.app_id
+              AND pr.name = 'app_preview'
+              AND (pb.expires_at IS NULL OR pb.expires_at > v_now)
+          )
+        )
+      )
+
+    UNION ALL
+
+    SELECT
+      po.principal_type,
+      po.principal_id,
+      rb.scope_type,
+      rb.org_id,
+      rb.app_id,
+      rb.channel_id,
+      rb.role_id
+    FROM distinct_principal_orgs AS po
+    INNER JOIN public.group_members AS gm
+      ON po.principal_type = v_principal_user
+      AND gm.user_id = po.principal_id
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+      AND g.org_id = po.org_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = v_principal_group
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = po.org_id
+      AND (rb.expires_at IS NULL OR rb.expires_at > v_now)
+    INNER JOIN public.roles AS r
+      ON r.id = rb.role_id
+      AND r.scope_type = rb.scope_type
+    WHERE r.name <> 'channel_preview'
+      AND (
+        rb.scope_type = v_scope_org
+        OR (
+          rb.scope_type = v_scope_app
+          AND rb.app_id IN (SELECT bau.app_uuid FROM batch_app_uuids AS bau)
+        )
+        OR (
+          rb.scope_type = v_scope_channel
+          AND rb.app_id IN (SELECT bau.app_uuid FROM batch_app_uuids AS bau)
+          AND rb.channel_id IN (SELECT bcu.channel_uuid FROM batch_channel_uuids AS bcu)
+        )
+      )
+  ),
+  distinct_permissions AS MATERIALIZED (
+    SELECT DISTINCT gc.permission_key
+    FROM gated_checks AS gc
+    UNION
+    SELECT v_perm_org_read
+    WHERE EXISTS (SELECT 1 FROM gated_checks AS gc WHERE gc.needs_caller_org_read)
+  ),
+  role_closure (root_role_id, role_id, scope_type) AS (
+    SELECT DISTINCT
+      ab.role_id,
+      ab.role_id,
+      ab.scope_type
+    FROM active_bindings AS ab
+    UNION
+    SELECT
+      rc.root_role_id,
+      rh.child_role_id,
+      rc.scope_type
+    FROM public.role_hierarchy AS rh
+    INNER JOIN role_closure AS rc
+      ON rc.role_id = rh.parent_role_id
+    INNER JOIN public.roles AS cr
+      ON cr.id = rh.child_role_id
+      AND cr.scope_type = rc.scope_type
+  ),
+  needed_permissions AS MATERIALIZED (
+    SELECT
+      perm.id,
+      perm.key AS permission_key
+    FROM public.permissions AS perm
+    WHERE perm.key = ANY (ARRAY(SELECT dp.permission_key FROM distinct_permissions AS dp))
+  ),
+  role_perm_keys AS MATERIALIZED (
+    SELECT DISTINCT
+      rc.root_role_id AS role_id,
+      np.permission_key
+    FROM role_closure AS rc
+    INNER JOIN public.role_permissions AS rp
+      ON rp.role_id = rc.role_id
+    INNER JOIN needed_permissions AS np
+      ON np.id = rp.permission_id
+  ),
+  granted_org_perms AS MATERIALIZED (
+    SELECT
+      ab.principal_type,
+      ab.principal_id,
+      ab.org_id,
+      pg_catalog.array_agg(DISTINCT rpk.permission_key) AS perm_keys
+    FROM active_bindings AS ab
+    INNER JOIN role_perm_keys AS rpk
+      ON rpk.role_id = ab.role_id
+    WHERE ab.scope_type = v_scope_org
+    GROUP BY ab.principal_type, ab.principal_id, ab.org_id
+  ),
+  granted_app_perms AS MATERIALIZED (
+    SELECT
+      ab.principal_type,
+      ab.principal_id,
+      ab.org_id,
+      ab.app_id,
+      pg_catalog.array_agg(DISTINCT rpk.permission_key) AS perm_keys
+    FROM active_bindings AS ab
+    INNER JOIN role_perm_keys AS rpk
+      ON rpk.role_id = ab.role_id
+    WHERE ab.scope_type = v_scope_app
+    GROUP BY ab.principal_type, ab.principal_id, ab.org_id, ab.app_id
+  ),
+  granted_channel_perms AS MATERIALIZED (
+    SELECT
+      ab.principal_type,
+      ab.principal_id,
+      ab.org_id,
+      ab.app_id,
+      ab.channel_id,
+      pg_catalog.array_agg(DISTINCT rpk.permission_key) AS perm_keys
+    FROM active_bindings AS ab
+    INNER JOIN role_perm_keys AS rpk
+      ON rpk.role_id = ab.role_id
+    WHERE ab.scope_type = v_scope_channel
+    GROUP BY ab.principal_type, ab.principal_id, ab.org_id, ab.app_id, ab.channel_id
+  ),
+  caller_allowed_orgs AS MATERIALIZED (
+    SELECT gop.org_id
+    FROM granted_org_perms AS gop
+    WHERE EXISTS (SELECT 1 FROM gated_checks AS gc WHERE gc.needs_caller_org_read)
+      AND gop.principal_type = v_principal_user
+      AND gop.principal_id = v_auth_uid
+      AND v_perm_org_read = ANY (gop.perm_keys)
+  ),
+  principals_with_org_binding AS MATERIALIZED (
+    SELECT
+      cpo_org.principal_type,
+      cpo_org.principal_id,
+      cpo_org.org_id
+    FROM (
+      SELECT DISTINCT
+        gc2.principal_type,
+        gc2.principal_id,
+        gc2.effective_org_id AS org_id
+      FROM gated_checks AS gc2
+      WHERE gc2.in_channel_id IS NOT NULL
+    ) AS cpo_org
+    WHERE EXISTS (
+      SELECT 1
+      FROM public.role_bindings AS rb
+      WHERE rb.principal_type = cpo_org.principal_type
+        AND rb.principal_id = cpo_org.principal_id
+        AND rb.org_id = cpo_org.org_id
+        AND (rb.expires_at IS NULL OR rb.expires_at > v_now)
+    )
+      OR (
+        cpo_org.principal_type = v_principal_user
+        AND EXISTS (
+          SELECT 1
+          FROM public.group_members AS gm
+          INNER JOIN public.role_bindings AS gb
+            ON gb.principal_type = v_principal_group
+            AND gb.principal_id = gm.group_id
+          WHERE gm.user_id = cpo_org.principal_id
+            AND gb.org_id = cpo_org.org_id
+            AND (gb.expires_at IS NULL OR gb.expires_at > v_now)
+        )
+      )
+  ),
+  resolved_channel_overrides AS MATERIALIZED (
+    SELECT
+      cpo.principal_type,
+      cpo.principal_id,
+      cpo.channel_id,
+      cpo.permission_key,
+      cpo.is_allowed
+    FROM (
+      SELECT DISTINCT
+        gc.principal_type,
+        gc.principal_id,
+        gc.in_channel_id AS channel_id
+      FROM gated_checks AS gc
+      INNER JOIN principals_with_org_binding AS pob
+        ON pob.principal_type = gc.principal_type
+        AND pob.principal_id = gc.principal_id
+        AND pob.org_id = gc.effective_org_id
+      WHERE gc.in_channel_id IS NOT NULL
+    ) AS cot
+    INNER JOIN public.channel_permission_overrides AS cpo
+      ON cpo.principal_type = cot.principal_type
+      AND cpo.principal_id = cot.principal_id
+      AND cpo.channel_id = cot.channel_id
+    INNER JOIN distinct_permissions AS dp
+      ON dp.permission_key = cpo.permission_key
+  ),
+  evaluated AS (
+    SELECT
+      gc.check_idx,
+      CASE
+        WHEN gc.needs_caller_org_read AND caller_org.org_id IS NULL THEN false
+        WHEN rco.is_allowed IS NOT NULL THEN rco.is_allowed
+        ELSE (
+          COALESCE(gc.permission_key = ANY (gop.perm_keys), false)
+          OR COALESCE(gc.permission_key = ANY (gap.perm_keys), false)
+          OR COALESCE(gc.permission_key = ANY (gcp.perm_keys), false)
+        )
+      END AS is_allowed
+    FROM gated_checks AS gc
+    LEFT JOIN caller_allowed_orgs AS caller_org
+      ON gc.needs_caller_org_read
+      AND caller_org.org_id = gc.effective_org_id
+    LEFT JOIN granted_org_perms AS gop
+      ON gop.principal_type = gc.principal_type
+      AND gop.principal_id = gc.principal_id
+      AND gop.org_id = gc.effective_org_id
+    LEFT JOIN granted_app_perms AS gap
+      ON gc.effective_app_uuid IS NOT NULL
+      AND gap.principal_type = gc.principal_type
+      AND gap.principal_id = gc.principal_id
+      AND gap.org_id = gc.effective_org_id
+      AND gap.app_id = gc.effective_app_uuid
+    LEFT JOIN granted_channel_perms AS gcp
+      ON gc.effective_channel_uuid IS NOT NULL
+      AND gc.effective_app_uuid IS NOT NULL
+      AND gcp.principal_type = gc.principal_type
+      AND gcp.principal_id = gc.principal_id
+      AND gcp.org_id = gc.effective_org_id
+      AND gcp.app_id = gc.effective_app_uuid
+      AND gcp.channel_id = gc.effective_channel_uuid
+    LEFT JOIN resolved_channel_overrides AS rco
+      ON gc.in_channel_id IS NOT NULL
+      AND rco.principal_type = gc.principal_type
+      AND rco.principal_id = gc.principal_id
+      AND rco.channel_id = gc.in_channel_id
+      AND rco.permission_key = gc.permission_key
+  )
+  SELECT
+    p.check_idx AS idx,
+    p.check_key AS key,
+    COALESCE(ev.is_allowed, false) AS allowed
+  FROM parsed AS p
+  LEFT JOIN evaluated AS ev
+    ON ev.check_idx = p.check_idx
+  ORDER BY p.check_idx;
+END;
+$_$;
+
+
+ALTER FUNCTION "rbac_internal"."check_permissions_batch"("p_checks" "jsonb") OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "rbac_internal"."check_permissions_batch"("p_checks" "jsonb") IS 'Internal set-based batch RBAC evaluator backing public.rbac_check_permissions(jsonb). Enforces the exact same limits, scope resolution, caller org.read gate, 2FA/password policy gates, API-key validation, role hierarchy closure, and channel overrides as rbac_check_permission / rbac_check_permission_direct while evaluating distinct lookups once per batch.';
+
+
+
 CREATE OR REPLACE FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() RETURNS character varying[]
-    LANGUAGE "sql" STABLE SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  WITH caller AS (
-    SELECT (SELECT auth.uid()) AS user_id
+DECLARE
+  v_user_id uuid;
+  v_member_orgs uuid[];
+  v_has_2fa boolean := false;
+  v_allowed character varying[] := '{}'::character varying[];
+BEGIN
+  SELECT auth.uid() INTO v_user_id;
+
+  IF v_user_id IS NULL THEN
+    RETURN v_allowed;
+  END IF;
+
+  v_member_orgs := COALESCE(public.current_user_member_org_ids(), '{}'::uuid[]);
+
+  IF pg_catalog.cardinality(v_member_orgs) = 0 THEN
+    RETURN v_allowed;
+  END IF;
+
+  v_has_2fa := public.has_2fa_enabled(v_user_id);
+
+  WITH RECURSIVE granting_roles AS (
+    SELECT r.id AS role_id, r.name AS role_name, r.scope_type
+    FROM public.permissions AS p
+    INNER JOIN public.role_permissions AS rp
+      ON rp.permission_id = p.id
+    INNER JOIN public.roles AS r
+      ON r.id = rp.role_id
+      AND r.scope_type IN (public.rbac_scope_org(), public.rbac_scope_app())
+    WHERE p.key = public.rbac_perm_channel_read_history()
+
+    UNION
+
+    SELECT parent_role.id AS role_id, parent_role.name AS role_name, gr.scope_type
+    FROM granting_roles AS gr
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.child_role_id = gr.role_id
+    INNER JOIN public.roles AS parent_role
+      ON parent_role.id = rh.parent_role_id
+      AND parent_role.scope_type = gr.scope_type
   ),
   bound_apps AS (
     SELECT rb.app_id
-    FROM caller
-    INNER JOIN public.role_bindings AS rb
-      ON rb.principal_type = public.rbac_principal_user()
-      AND rb.principal_id = caller.user_id
+    FROM public.role_bindings AS rb
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
       AND rb.scope_type = public.rbac_scope_app()
+      AND rb.app_id IS NOT NULL
 
     UNION
 
     SELECT rb.app_id
-    FROM caller
-    INNER JOIN public.group_members AS gm ON gm.user_id = caller.user_id
+    FROM public.group_members AS gm
     INNER JOIN public.role_bindings AS rb
       ON rb.principal_type = public.rbac_principal_group()
       AND rb.principal_id = gm.group_id
       AND rb.scope_type = public.rbac_scope_app()
+    WHERE gm.user_id = v_user_id
+      AND rb.app_id IS NOT NULL
+  ),
+  candidate_apps AS MATERIALIZED (
+    SELECT a.id, a.app_id, a.owner_org
+    FROM bound_apps AS bapp
+    INNER JOIN public.apps AS a
+      ON a.id = bapp.app_id
+    WHERE a.owner_org = ANY(v_member_orgs)
+  ),
+  candidate_orgs AS (
+    SELECT DISTINCT ca.owner_org AS org_id
+    FROM candidate_apps AS ca
+  ),
+  policy_passed_orgs AS MATERIALIZED (
+    SELECT co.org_id
+    FROM candidate_orgs AS co
+    LEFT JOIN public.orgs AS o
+      ON o.id = co.org_id
+    WHERE (o.enforcing_2fa IS NOT TRUE OR v_has_2fa)
+      AND (
+        o.password_policy_config IS NULL
+        OR COALESCE((o.password_policy_config ->> 'enabled')::boolean, false) IS FALSE
+        OR public.user_meets_password_policy(v_user_id, co.org_id) IS DISTINCT FROM false
+      )
+  ),
+  granting_bindings AS MATERIALIZED (
+    SELECT rb.scope_type, rb.org_id, rb.app_id
+    FROM public.role_bindings AS rb
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = rb.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+
+    UNION
+
+    SELECT rb.scope_type, rb.org_id, rb.app_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = g.org_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = g.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE gm.user_id = v_user_id
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
   )
-  SELECT COALESCE(array_agg(a.app_id), '{}'::character varying[])
-  FROM bound_apps
-  INNER JOIN public.apps AS a ON a.id = bound_apps.app_id
-  CROSS JOIN caller
-  WHERE a.owner_org = ANY(public.current_user_member_org_ids())
-    AND public.rbac_check_permission_direct(
-      public.rbac_perm_channel_read_history(),
-      caller.user_id,
-      a.owner_org,
-      a.app_id,
-      NULL::bigint,
-      NULL::text
-    )
+  SELECT COALESCE(pg_catalog.array_agg(DISTINCT ca.app_id), '{}'::character varying[])
+  INTO v_allowed
+  FROM candidate_apps AS ca
+  INNER JOIN policy_passed_orgs AS ppo
+    ON ppo.org_id = ca.owner_org
+  WHERE EXISTS (
+    SELECT 1
+    FROM granting_bindings AS gb
+    WHERE gb.org_id = ca.owner_org
+      AND (
+        gb.scope_type = public.rbac_scope_org()
+        OR (gb.scope_type = public.rbac_scope_app() AND gb.app_id = ca.id)
+      )
+  );
+
+  RETURN v_allowed;
+END;
 $$;
 
 
@@ -30670,19 +32865,93 @@ COMMENT ON FUNCTION "rbac_internal"."deploy_history_allowed_channel_ids"() IS 'R
 
 
 CREATE OR REPLACE FUNCTION "rbac_internal"."deploy_history_allowed_org_ids"() RETURNS "uuid"[]
-    LANGUAGE "sql" STABLE SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  SELECT COALESCE(array_agg(member.org_id), '{}'::uuid[])
-  FROM unnest(public.current_user_member_org_ids()) AS member(org_id)
-  WHERE public.rbac_check_permission_direct(
-    public.rbac_perm_channel_read_history(),
-    (SELECT auth.uid()),
-    member.org_id,
-    NULL::character varying,
-    NULL::bigint,
-    NULL::text
+DECLARE
+  v_user_id uuid;
+  v_member_orgs uuid[];
+  v_has_2fa boolean := false;
+  v_allowed uuid[] := '{}'::uuid[];
+BEGIN
+  SELECT auth.uid() INTO v_user_id;
+
+  IF v_user_id IS NULL THEN
+    RETURN v_allowed;
+  END IF;
+
+  v_member_orgs := COALESCE(public.current_user_member_org_ids(), '{}'::uuid[]);
+
+  IF pg_catalog.cardinality(v_member_orgs) = 0 THEN
+    RETURN v_allowed;
+  END IF;
+
+  v_has_2fa := public.has_2fa_enabled(v_user_id);
+
+  WITH RECURSIVE granting_roles AS (
+    SELECT r.id AS role_id, r.name AS role_name
+    FROM public.permissions AS p
+    INNER JOIN public.role_permissions AS rp
+      ON rp.permission_id = p.id
+    INNER JOIN public.roles AS r
+      ON r.id = rp.role_id
+      AND r.scope_type = public.rbac_scope_org()
+    WHERE p.key = public.rbac_perm_channel_read_history()
+
+    UNION
+
+    SELECT parent_role.id AS role_id, parent_role.name AS role_name
+    FROM granting_roles AS gr
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.child_role_id = gr.role_id
+    INNER JOIN public.roles AS parent_role
+      ON parent_role.id = rh.parent_role_id
+      AND parent_role.scope_type = public.rbac_scope_org()
+  ),
+  matching_orgs AS (
+    SELECT rb.org_id
+    FROM public.role_bindings AS rb
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
+      AND rb.scope_type = public.rbac_scope_org()
+      AND rb.org_id = ANY(v_member_orgs)
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+
+    UNION
+
+    SELECT rb.org_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.scope_type = public.rbac_scope_org()
+      AND rb.org_id = g.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+    WHERE gm.user_id = v_user_id
+      AND rb.org_id = ANY(v_member_orgs)
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
   )
+  SELECT COALESCE(pg_catalog.array_agg(DISTINCT mo.org_id), '{}'::uuid[])
+  INTO v_allowed
+  FROM matching_orgs AS mo
+  LEFT JOIN public.orgs AS o
+    ON o.id = mo.org_id
+  WHERE (o.enforcing_2fa IS NOT TRUE OR v_has_2fa)
+    AND (
+      o.password_policy_config IS NULL
+      OR COALESCE((o.password_policy_config ->> 'enabled')::boolean, false) IS FALSE
+      OR public.user_meets_password_policy(v_user_id, mo.org_id) IS DISTINCT FROM false
+    );
+
+  RETURN v_allowed;
+END;
 $$;
 
 
@@ -30694,55 +32963,170 @@ COMMENT ON FUNCTION "rbac_internal"."deploy_history_allowed_org_ids"() IS 'RLS h
 
 
 CREATE OR REPLACE FUNCTION "rbac_internal"."deploy_history_channel_candidates"() RETURNS TABLE("channel_id" bigint, "allowed" boolean)
-    LANGUAGE "sql" STABLE SECURITY DEFINER
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
-  WITH caller AS (
-    SELECT (SELECT auth.uid()) AS user_id
+#variable_conflict use_column
+DECLARE
+  v_user_id uuid;
+  v_member_orgs uuid[];
+  v_has_2fa boolean := false;
+BEGIN
+  SELECT auth.uid() INTO v_user_id;
+
+  IF v_user_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  v_member_orgs := COALESCE(public.current_user_member_org_ids(), '{}'::uuid[]);
+
+  IF pg_catalog.cardinality(v_member_orgs) = 0 THEN
+    RETURN;
+  END IF;
+
+  v_has_2fa := public.has_2fa_enabled(v_user_id);
+
+  RETURN QUERY
+  WITH RECURSIVE granting_roles AS (
+    SELECT r.id AS role_id, r.name AS role_name, r.scope_type
+    FROM public.permissions AS p
+    INNER JOIN public.role_permissions AS rp
+      ON rp.permission_id = p.id
+    INNER JOIN public.roles AS r
+      ON r.id = rp.role_id
+      AND r.scope_type IN (
+        public.rbac_scope_org(),
+        public.rbac_scope_app(),
+        public.rbac_scope_channel()
+      )
+    WHERE p.key = public.rbac_perm_channel_read_history()
+
+    UNION
+
+    SELECT parent_role.id AS role_id, parent_role.name AS role_name, gr.scope_type
+    FROM granting_roles AS gr
+    INNER JOIN public.role_hierarchy AS rh
+      ON rh.child_role_id = gr.role_id
+    INNER JOIN public.roles AS parent_role
+      ON parent_role.id = rh.parent_role_id
+      AND parent_role.scope_type = gr.scope_type
   ),
   candidates AS (
     SELECT ch.id
-    FROM caller
-    INNER JOIN public.role_bindings AS rb
-      ON rb.principal_type = public.rbac_principal_user()
-      AND rb.principal_id = caller.user_id
+    FROM public.role_bindings AS rb
+    INNER JOIN public.channels AS ch
+      ON ch.rbac_id = rb.channel_id
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
       AND rb.scope_type = public.rbac_scope_channel()
-    INNER JOIN public.channels AS ch ON ch.rbac_id = rb.channel_id
 
     UNION
 
     SELECT ch.id
-    FROM caller
-    INNER JOIN public.group_members AS gm ON gm.user_id = caller.user_id
+    FROM public.group_members AS gm
     INNER JOIN public.role_bindings AS rb
       ON rb.principal_type = public.rbac_principal_group()
       AND rb.principal_id = gm.group_id
       AND rb.scope_type = public.rbac_scope_channel()
-    INNER JOIN public.channels AS ch ON ch.rbac_id = rb.channel_id
+    INNER JOIN public.channels AS ch
+      ON ch.rbac_id = rb.channel_id
+    WHERE gm.user_id = v_user_id
 
     UNION
 
-    SELECT o.channel_id
-    FROM caller
-    INNER JOIN public.channel_permission_overrides AS o
-      ON o.principal_type = public.rbac_principal_user()
-      AND o.principal_id = caller.user_id
+    SELECT o.channel_id AS id
+    FROM public.channel_permission_overrides AS o
+    WHERE o.principal_type = public.rbac_principal_user()
+      AND o.principal_id = v_user_id
       AND o.permission_key = public.rbac_perm_channel_read_history()
+  ),
+  candidate_channels AS MATERIALIZED (
+    SELECT ch.id, ch.rbac_id, ch.owner_org, ch.app_id
+    FROM candidates AS c
+    INNER JOIN public.channels AS ch
+      ON ch.id = c.id
+    WHERE ch.owner_org = ANY(v_member_orgs)
+  ),
+  candidate_orgs AS (
+    SELECT DISTINCT cc.owner_org AS org_id
+    FROM candidate_channels AS cc
+  ),
+  policy_passed_orgs AS MATERIALIZED (
+    SELECT co.org_id
+    FROM candidate_orgs AS co
+    LEFT JOIN public.orgs AS o
+      ON o.id = co.org_id
+    WHERE (o.enforcing_2fa IS NOT TRUE OR v_has_2fa)
+      AND (
+        o.password_policy_config IS NULL
+        OR COALESCE((o.password_policy_config ->> 'enabled')::boolean, false) IS FALSE
+        OR public.user_meets_password_policy(v_user_id, co.org_id) IS DISTINCT FROM false
+      )
+  ),
+  granting_bindings AS MATERIALIZED (
+    SELECT rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
+    FROM public.role_bindings AS rb
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = rb.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = v_user_id
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+
+    UNION
+
+    SELECT rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
+    FROM public.group_members AS gm
+    INNER JOIN public.groups AS g
+      ON g.id = gm.group_id
+    INNER JOIN policy_passed_orgs AS ppo
+      ON ppo.org_id = g.org_id
+    INNER JOIN public.role_bindings AS rb
+      ON rb.principal_type = public.rbac_principal_group()
+      AND rb.principal_id = gm.group_id
+      AND rb.org_id = g.org_id
+    INNER JOIN granting_roles AS gr
+      ON gr.role_id = rb.role_id
+      AND gr.scope_type = rb.scope_type
+    WHERE gm.user_id = v_user_id
+      AND gr.role_name <> 'channel_preview'
+      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
   )
   SELECT
-    ch.id AS channel_id,
-    public.rbac_check_permission_direct(
-      public.rbac_perm_channel_read_history(),
-      caller.user_id,
-      ch.owner_org,
-      ch.app_id,
-      ch.id,
-      NULL::text
-    ) AS allowed
-  FROM candidates
-  INNER JOIN public.channels AS ch ON ch.id = candidates.id
-  CROSS JOIN caller
-  WHERE ch.owner_org = ANY(public.current_user_member_org_ids())
+    cc.id AS channel_id,
+    CASE
+      WHEN a.id IS NULL OR ppo.org_id IS NULL THEN false
+      WHEN ov.is_allowed IS NOT NULL THEN ov.is_allowed
+      ELSE EXISTS (
+        SELECT 1
+        FROM granting_bindings AS gb
+        WHERE gb.org_id = cc.owner_org
+          AND (
+            gb.scope_type = public.rbac_scope_org()
+            OR (gb.scope_type = public.rbac_scope_app() AND gb.app_id = a.id)
+            OR (
+              gb.scope_type = public.rbac_scope_channel()
+              AND gb.app_id = a.id
+              AND gb.channel_id = cc.rbac_id
+            )
+          )
+      )
+    END AS allowed
+  FROM candidate_channels AS cc
+  LEFT JOIN public.apps AS a
+    ON a.app_id = cc.app_id
+    AND a.owner_org = cc.owner_org
+  LEFT JOIN policy_passed_orgs AS ppo
+    ON ppo.org_id = cc.owner_org
+  LEFT JOIN public.channel_permission_overrides AS ov
+    ON ov.principal_type = public.rbac_principal_user()
+    AND ov.principal_id = v_user_id
+    AND ov.channel_id = cc.id
+    AND ov.permission_key = public.rbac_perm_channel_read_history();
+END;
 $$;
 
 
@@ -30767,6 +33151,29 @@ ALTER FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() OWNER TO "p
 
 
 COMMENT ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() IS 'RLS helper: candidate channels where the caller lacks channel.read_history (for example an explicit deny override). Used by the deploy_history SELECT policy.';
+
+
+
+CREATE OR REPLACE FUNCTION "rbac_internal"."is_app_version_in_readable_apps"("p_app_version_id" bigint, "p_readable_app_ids" character varying[]) RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  SELECT CASE
+    WHEN p_readable_app_ids IS NULL OR pg_catalog.cardinality(p_readable_app_ids) = 0 THEN false
+    ELSE EXISTS (
+      SELECT 1
+      FROM public.app_versions AS av
+      WHERE av.id = p_app_version_id
+        AND av.app_id = ANY (p_readable_app_ids)
+    )
+  END
+$$;
+
+
+ALTER FUNCTION "rbac_internal"."is_app_version_in_readable_apps"("p_app_version_id" bigint, "p_readable_app_ids" character varying[]) OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "rbac_internal"."is_app_version_in_readable_apps"("p_app_version_id" bigint, "p_readable_app_ids" character varying[]) IS 'RLS helper: checks whether a single app_version_id belongs to a precomputed statement-level readable app_id array via an O(1) primary-key lookup. Lives in rbac_internal (not PostgREST-exposed).';
 
 
 
@@ -32974,7 +35381,8 @@ CREATE TABLE IF NOT EXISTS "public"."delta_gc_unsettled_deletes" (
     "path" "text" NOT NULL,
     "app_id" character varying NOT NULL,
     "checks" integer DEFAULT 0 NOT NULL,
-    "recorded_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "recorded_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "backup_id" "uuid"
 );
 
 
@@ -34190,6 +36598,7 @@ CREATE TABLE IF NOT EXISTS "public"."simulator_sessions" (
     "started_at" timestamp with time zone,
     "device_stopped_at" timestamp with time zone,
     "finished_at" timestamp with time zone,
+    "trial_build_request_id" "uuid",
     CONSTRAINT "simulator_sessions_max_duration_minutes_check" CHECK ((("max_duration_minutes" >= 1) AND ("max_duration_minutes" <= 115))),
     CONSTRAINT "simulator_sessions_platform_check" CHECK (("platform" = ANY (ARRAY['ios'::"text", 'android'::"text"]))),
     CONSTRAINT "simulator_sessions_status_check" CHECK (("status" = ANY (ARRAY['new'::"text", 'queued'::"text", 'starting'::"text", 'in-progress'::"text", 'stopped'::"text", 'errored'::"text"])))
@@ -34200,6 +36609,10 @@ ALTER TABLE "public"."simulator_sessions" OWNER TO "postgres";
 
 
 COMMENT ON TABLE "public"."simulator_sessions" IS 'Cloud simulator sessions. A row in new, queued, starting, or in-progress uses one native builder slot and build minutes when it stops.';
+
+
+
+COMMENT ON COLUMN "public"."simulator_sessions"."trial_build_request_id" IS 'Set when the session is the free one of a trial build: it is not billed. Set by the backend only.';
 
 
 
@@ -34732,8 +37145,8 @@ CREATE OR REPLACE VIEW "public"."usage_credit_ledger" WITH ("security_invoker"='
             COALESCE("sum"("c"."credits_used"), (0)::numeric) AS "credits_applied",
             "jsonb_agg"("jsonb_build_object"('grant_id', "c"."grant_id", 'credits_used', "c"."credits_used", 'grant_source', "g"."source", 'grant_expires_at', "g"."expires_at", 'grant_notes', "g"."notes") ORDER BY "g"."expires_at", "g"."granted_at") FILTER (WHERE ("c"."grant_id" IS NOT NULL)) AS "grant_allocations"
            FROM (("public"."usage_overage_events" "e"
-             LEFT JOIN "public"."usage_credit_consumptions" "c" ON (("e"."id" = "c"."overage_event_id")))
-             LEFT JOIN "public"."usage_credit_grants" "g" ON (("c"."grant_id" = "g"."id")))
+             LEFT JOIN "public"."usage_credit_consumptions" "c" ON ((("e"."id" = "c"."overage_event_id") AND ("e"."org_id" = "c"."org_id"))))
+             LEFT JOIN "public"."usage_credit_grants" "g" ON ((("c"."grant_id" = "g"."id") AND ("c"."org_id" = "g"."org_id"))))
           GROUP BY "e"."id", "e"."org_id", "e"."metric", "e"."overage_amount", "e"."credits_estimated", "e"."credits_debited", "e"."billing_cycle_start", "e"."billing_cycle_end", "e"."created_at", "e"."details"
         ), "aggregated_deductions" AS (
          SELECT "a"."org_id",
@@ -34753,7 +37166,7 @@ CREATE OR REPLACE VIEW "public"."usage_credit_ledger" WITH ("security_invoker"='
             COALESCE(NULLIF(("a"."details" ->> 'note'::"text"), ''::"text"), NULLIF(("a"."details" ->> 'description'::"text"), ''::"text"), "min"("t"."description"), "format"('Overage %s'::"text", ("a"."metric")::"text")) AS "description",
             "jsonb_build_object"('overage_event_id', "a"."overage_event_id", 'metric', ("a"."metric")::"text", 'overage_amount', "a"."overage_amount", 'grant_allocations', "a"."grant_allocations") AS "source_ref"
            FROM ("public"."usage_credit_transactions" "t"
-             JOIN "overage_allocations" "a" ON (((("t"."source_ref" ->> 'overage_event_id'::"text"))::"uuid" = "a"."overage_event_id")))
+             JOIN "overage_allocations" "a" ON ((((("t"."source_ref" ->> 'overage_event_id'::"text"))::"uuid" = "a"."overage_event_id") AND ("t"."org_id" = "a"."org_id"))))
           WHERE (("t"."transaction_type" = 'deduction'::"public"."credit_transaction_type") AND ("t"."source_ref" ? 'overage_event_id'::"text"))
           GROUP BY "a"."overage_event_id", "a"."metric", "a"."overage_amount", "a"."billing_cycle_start", "a"."billing_cycle_end", "a"."grant_allocations", "a"."details", "a"."org_id"
         ), "other_transactions" AS (
@@ -36675,14 +39088,6 @@ CREATE INDEX "delta_version_prune_queue_due_idx" ON "public"."delta_version_prun
 
 
 
-CREATE INDEX "deploy_history_app_id_idx" ON "public"."deploy_history" USING "btree" ("app_id");
-
-
-
-CREATE INDEX "deploy_history_channel_app_idx" ON "public"."deploy_history" USING "btree" ("channel_id", "app_id");
-
-
-
 CREATE INDEX "deploy_history_deployed_at_idx" ON "public"."deploy_history" USING "btree" ("deployed_at");
 
 
@@ -36767,6 +39172,10 @@ CREATE INDEX "idx_app_id_version_name_devices" ON "public"."devices" USING "btre
 
 
 
+CREATE INDEX "idx_app_stats_refresh_state_pending" ON "public"."app_stats_refresh_state" USING "btree" ("owner_org", "stats_refresh_requested_at") WHERE (("stats_refresh_requested_at" IS NOT NULL) AND (("stats_updated_at" IS NULL) OR ("stats_updated_at" < "stats_refresh_requested_at")));
+
+
+
 CREATE INDEX "idx_app_versions_app_deleted_created_at" ON "public"."app_versions" USING "btree" ("app_id", "deleted", "created_at" DESC);
 
 
@@ -36815,6 +39224,10 @@ CREATE INDEX "idx_apps_default_upload_channel" ON "public"."apps" USING "btree" 
 
 
 
+CREATE INDEX "idx_apps_lower_app_id" ON "public"."apps" USING "btree" ("lower"(("app_id")::"text"));
+
+
+
 CREATE INDEX "idx_apps_onboarding_login_creator" ON "public"."apps" USING "btree" ((("onboarding" ->> 'created_by_user_id'::"text"))) WHERE (("onboarding" #>> '{setup,todo_list_version}'::"text"[]) = ANY (ARRAY['2'::"text", '3'::"text", '4'::"text"]));
 
 
@@ -36855,6 +39268,10 @@ CREATE INDEX "idx_audit_logs_user_id" ON "public"."audit_logs" USING "btree" ("u
 
 
 
+CREATE INDEX "idx_bandwidth_usage_app_time" ON "public"."bandwidth_usage" USING "btree" ("app_id", "timestamp");
+
+
+
 CREATE INDEX "idx_build_logs_app_id_created_at" ON "public"."build_logs" USING "btree" ("app_id", "created_at");
 
 
@@ -36887,7 +39304,7 @@ CREATE INDEX "idx_build_requests_nonterminal_updated_at" ON "public"."build_requ
 
 
 
-CREATE INDEX "idx_build_requests_org" ON "public"."build_requests" USING "btree" ("owner_org");
+CREATE INDEX "idx_build_requests_owner_org_created_at" ON "public"."build_requests" USING "btree" ("owner_org", "created_at" DESC);
 
 
 
@@ -36976,6 +39393,26 @@ CREATE INDEX "idx_daily_version_app_id_date_installed" ON "public"."daily_versio
 
 
 
+CREATE INDEX "idx_deleted_account_email" ON "public"."deleted_account" USING "btree" ("email");
+
+
+
+CREATE INDEX "idx_deleted_apps_owner_org_app_id" ON "public"."deleted_apps" USING "btree" ("owner_org", "app_id");
+
+
+
+CREATE INDEX "idx_deploy_history_app_deployed_at_id" ON "public"."deploy_history" USING "btree" ("app_id", "deployed_at" DESC, "id" DESC);
+
+
+
+CREATE INDEX "idx_deploy_history_channel_app_created_at_id" ON "public"."deploy_history" USING "btree" ("channel_id", "app_id", "created_at" DESC, "id" DESC);
+
+
+
+CREATE INDEX "idx_deploy_history_channel_deployed_at_id" ON "public"."deploy_history" USING "btree" ("channel_id", "deployed_at" DESC, "id" DESC);
+
+
+
 CREATE INDEX "idx_deploy_history_created_by" ON "public"."deploy_history" USING "btree" ("created_by");
 
 
@@ -37001,6 +39438,10 @@ CREATE INDEX "idx_devices_app_id_install_source" ON "public"."devices" USING "bt
 
 
 CREATE INDEX "idx_devices_app_id_plugin_version_production" ON "public"."devices" USING "btree" ("app_id", "plugin_version") WHERE (("is_prod" IS TRUE) AND ("is_emulator" IS NOT TRUE));
+
+
+
+CREATE INDEX "idx_devices_app_id_updated_at" ON "public"."devices" USING "btree" ("app_id", "updated_at" DESC);
 
 
 
@@ -37052,11 +39493,19 @@ CREATE INDEX "idx_onboarding_demo_data_owner_org" ON "public"."onboarding_demo_d
 
 
 
+CREATE INDEX "idx_org_stats_refresh_state_pending" ON "public"."org_stats_refresh_state" USING "btree" ("org_id") WHERE (("stats_refresh_requested_at" IS NOT NULL) AND (("stats_updated_at" IS NULL) OR ("stats_refresh_requested_at" > "stats_updated_at")));
+
+
+
 CREATE INDEX "idx_orgs_customer_id" ON "public"."orgs" USING "btree" ("customer_id");
 
 
 
 CREATE INDEX "idx_orgs_email_preferences" ON "public"."orgs" USING "gin" ("email_preferences");
+
+
+
+CREATE INDEX "idx_orgs_id_cover_customer_id" ON "public"."orgs" USING "btree" ("id") INCLUDE ("customer_id") WHERE ("customer_id" IS NOT NULL);
 
 
 
@@ -37092,6 +39541,10 @@ CREATE INDEX "idx_role_permissions_permission_id" ON "public"."role_permissions"
 
 
 
+CREATE INDEX "idx_simulator_sessions_owner_org_active_slot" ON "public"."simulator_sessions" USING "btree" ("owner_org", "id") INCLUDE ("started_at", "created_at", "max_duration_minutes") WHERE ("status" = ANY (ARRAY['new'::"text", 'queued'::"text", 'starting'::"text", 'in-progress'::"text"]));
+
+
+
 CREATE INDEX "idx_simulator_sessions_requested_by" ON "public"."simulator_sessions" USING "btree" ("requested_by");
 
 
@@ -37120,6 +39573,10 @@ CREATE INDEX "idx_stats_app_id_version_name" ON "public"."stats" USING "btree" (
 
 
 
+CREATE INDEX "idx_stripe_info_active_paying_anchor_end" ON "public"."stripe_info" USING "btree" ("subscription_anchor_end") INCLUDE ("customer_id", "canceled_at") WHERE ("status" = 'succeeded'::"public"."stripe_status");
+
+
+
 CREATE INDEX "idx_stripe_info_customer_covering" ON "public"."stripe_info" USING "btree" ("customer_id") INCLUDE ("product_id", "subscription_anchor_start", "subscription_anchor_end");
 
 
@@ -37129,6 +39586,10 @@ CREATE INDEX "idx_stripe_info_past_due_at" ON "public"."stripe_info" USING "btre
 
 
 CREATE INDEX "idx_stripe_info_trial" ON "public"."stripe_info" USING "btree" ("trial_at") WHERE ("trial_at" IS NOT NULL);
+
+
+
+CREATE INDEX "idx_tmp_users_last_activity" ON "public"."tmp_users" USING "btree" (GREATEST("updated_at", "created_at"));
 
 
 
@@ -37216,11 +39677,35 @@ CREATE INDEX "idx_version_meta_app_id_timestamp" ON "public"."version_meta" USIN
 
 
 
+CREATE INDEX "idx_version_meta_late_recorded" ON "public"."version_meta" USING "btree" ("app_id", "recorded_at") WHERE ("timestamp" < ("recorded_at" - '01:00:00'::interval));
+
+
+
 CREATE INDEX "idx_version_usage_app_channel_time" ON "public"."version_usage" USING "btree" ("app_id", "channel_id", "timestamp") WHERE ("channel_id" IS NOT NULL);
 
 
 
+CREATE INDEX "idx_version_usage_app_time_version" ON "public"."version_usage" USING "btree" ("app_id", "timestamp", "version_name");
+
+
+
+CREATE INDEX "idx_version_usage_app_version_time" ON "public"."version_usage" USING "btree" ("app_id", "version_name", "timestamp");
+
+
+
+CREATE INDEX "idx_version_usage_timestamp" ON "public"."version_usage" USING "btree" ("timestamp");
+
+
+
 CREATE INDEX "idx_version_usage_version_name" ON "public"."version_usage" USING "btree" ("version_name");
+
+
+
+CREATE INDEX "idx_webhook_deliveries_webhook_created_at" ON "public"."webhook_deliveries" USING "btree" ("webhook_id", "created_at" DESC);
+
+
+
+CREATE INDEX "idx_webhook_deliveries_webhook_status_created_at" ON "public"."webhook_deliveries" USING "btree" ("webhook_id", "status", "created_at" DESC);
 
 
 
@@ -37400,6 +39885,10 @@ CREATE INDEX "simulator_sessions_app_active_idx" ON "public"."simulator_sessions
 
 
 
+CREATE UNIQUE INDEX "simulator_sessions_one_per_trial_build" ON "public"."simulator_sessions" USING "btree" ("trial_build_request_id") WHERE (("trial_build_request_id" IS NOT NULL) AND ("status" <> 'errored'::"text"));
+
+
+
 CREATE INDEX "simulator_sessions_org_app_recent_idx" ON "public"."simulator_sessions" USING "btree" ("owner_org", "app_id", "created_at" DESC);
 
 
@@ -37520,10 +40009,6 @@ CREATE INDEX "webhook_deliveries_pending_retry_idx" ON "public"."webhook_deliver
 
 
 
-CREATE INDEX "webhook_deliveries_webhook_id_idx" ON "public"."webhook_deliveries" USING "btree" ("webhook_id");
-
-
-
 CREATE INDEX "webhooks_enabled_idx" ON "public"."webhooks" USING "btree" ("org_id", "enabled") WHERE ("enabled" = true);
 
 
@@ -37544,7 +40029,11 @@ CREATE OR REPLACE TRIGGER "trg_enforce_email_otp_for_mfa" BEFORE INSERT OR UPDAT
 
 
 
-CREATE OR REPLACE TRIGGER "aggregate_build_log_to_daily_trigger" AFTER INSERT OR DELETE OR UPDATE ON "public"."build_logs" FOR EACH ROW EXECUTE FUNCTION "public"."aggregate_build_log_to_daily"();
+CREATE OR REPLACE TRIGGER "aggregate_build_log_to_daily_on_update_trigger" AFTER UPDATE ON "public"."build_logs" FOR EACH ROW WHEN (((("old"."app_id")::"text" IS DISTINCT FROM ("new"."app_id")::"text") OR ("old"."billable_seconds" IS DISTINCT FROM "new"."billable_seconds") OR ((("old"."created_at" AT TIME ZONE 'UTC'::"text"))::"date" IS DISTINCT FROM (("new"."created_at" AT TIME ZONE 'UTC'::"text"))::"date"))) EXECUTE FUNCTION "public"."aggregate_build_log_to_daily"();
+
+
+
+CREATE OR REPLACE TRIGGER "aggregate_build_log_to_daily_trigger" AFTER INSERT OR DELETE ON "public"."build_logs" FOR EACH ROW EXECUTE FUNCTION "public"."aggregate_build_log_to_daily"();
 
 
 
@@ -37560,23 +40049,43 @@ CREATE CONSTRAINT TRIGGER "apikeys_strip_plain_key_for_hashed" AFTER INSERT OR U
 
 
 
-CREATE OR REPLACE TRIGGER "audit_app_versions_trigger" AFTER INSERT OR DELETE OR UPDATE ON "public"."app_versions" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+CREATE OR REPLACE TRIGGER "audit_app_versions_trigger" AFTER INSERT OR DELETE ON "public"."app_versions" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
 
 
 
-CREATE OR REPLACE TRIGGER "audit_apps_trigger" AFTER INSERT OR DELETE OR UPDATE ON "public"."apps" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+CREATE OR REPLACE TRIGGER "audit_app_versions_update_trigger" AFTER UPDATE ON "public"."app_versions" FOR EACH ROW WHEN ((("old"."id" IS DISTINCT FROM "new"."id") OR ("old"."created_at" IS DISTINCT FROM "new"."created_at") OR (("old"."app_id")::"text" IS DISTINCT FROM ("new"."app_id")::"text") OR (("old"."name")::"text" IS DISTINCT FROM ("new"."name")::"text") OR ("old"."deleted" IS DISTINCT FROM "new"."deleted") OR (("old"."external_url")::"text" IS DISTINCT FROM ("new"."external_url")::"text") OR (("old"."checksum")::"text" IS DISTINCT FROM ("new"."checksum")::"text") OR (("old"."session_key")::"text" IS DISTINCT FROM ("new"."session_key")::"text") OR (("old"."min_update_version")::"text" IS DISTINCT FROM ("new"."min_update_version")::"text") OR ("old"."native_packages" IS DISTINCT FROM "new"."native_packages") OR ("old"."owner_org" IS DISTINCT FROM "new"."owner_org") OR ("old"."user_id" IS DISTINCT FROM "new"."user_id") OR ("old"."link" IS DISTINCT FROM "new"."link") OR ("old"."comment" IS DISTINCT FROM "new"."comment") OR (("old"."key_id")::"text" IS DISTINCT FROM ("new"."key_id")::"text") OR (("old"."cli_version")::"text" IS DISTINCT FROM ("new"."cli_version")::"text") OR ("old"."deleted_at" IS DISTINCT FROM "new"."deleted_at") OR ("old"."created_by_apikey_rbac_id" IS DISTINCT FROM "new"."created_by_apikey_rbac_id"))) EXECUTE FUNCTION "public"."audit_log_trigger"();
 
 
 
-CREATE OR REPLACE TRIGGER "audit_channels_trigger" AFTER INSERT OR DELETE OR UPDATE ON "public"."channels" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+CREATE OR REPLACE TRIGGER "audit_apps_trigger" AFTER INSERT OR DELETE ON "public"."apps" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
 
 
 
-CREATE OR REPLACE TRIGGER "audit_org_users_trigger" AFTER INSERT OR DELETE OR UPDATE ON "public"."org_users" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+CREATE OR REPLACE TRIGGER "audit_apps_update_trigger" AFTER UPDATE ON "public"."apps" FOR EACH ROW WHEN ((("old"."created_at" IS DISTINCT FROM "new"."created_at") OR (("old"."app_id")::"text" IS DISTINCT FROM ("new"."app_id")::"text") OR (("old"."icon_url")::"text" IS DISTINCT FROM ("new"."icon_url")::"text") OR ("old"."user_id" IS DISTINCT FROM "new"."user_id") OR (("old"."name")::"text" IS DISTINCT FROM ("new"."name")::"text") OR (("old"."last_version")::"text" IS DISTINCT FROM ("new"."last_version")::"text") OR ("old"."id" IS DISTINCT FROM "new"."id") OR ("old"."retention" IS DISTINCT FROM "new"."retention") OR ("old"."owner_org" IS DISTINCT FROM "new"."owner_org") OR (("old"."default_upload_channel")::"text" IS DISTINCT FROM ("new"."default_upload_channel")::"text") OR ("old"."transfer_history" IS DISTINCT FROM "new"."transfer_history") OR ("old"."expose_metadata" IS DISTINCT FROM "new"."expose_metadata") OR ("old"."allow_preview" IS DISTINCT FROM "new"."allow_preview") OR ("old"."allow_device_custom_id" IS DISTINCT FROM "new"."allow_device_custom_id") OR ("old"."need_onboarding" IS DISTINCT FROM "new"."need_onboarding") OR ("old"."existing_app" IS DISTINCT FROM "new"."existing_app") OR ("old"."ios_store_url" IS DISTINCT FROM "new"."ios_store_url") OR ("old"."android_store_url" IS DISTINCT FROM "new"."android_store_url") OR ("old"."build_timeout_seconds" IS DISTINCT FROM "new"."build_timeout_seconds") OR ("old"."build_timeout_updated_at" IS DISTINCT FROM "new"."build_timeout_updated_at") OR ("old"."block_provider_infra_requests" IS DISTINCT FROM "new"."block_provider_infra_requests") OR ("old"."rollout_channel_count" IS DISTINCT FROM "new"."rollout_channel_count") OR ("old"."rollout_paused_version_names" IS DISTINCT FROM "new"."rollout_paused_version_names") OR ("old"."created_from_onboarding" IS DISTINCT FROM "new"."created_from_onboarding") OR ("old"."onboarding_completed_at" IS DISTINCT FROM "new"."onboarding_completed_at") OR ("old"."device_data_collection" IS DISTINCT FROM "new"."device_data_collection") OR ("old"."bundle_incompatible_alert" IS DISTINCT FROM "new"."bundle_incompatible_alert") OR ("old"."serving_regions" IS DISTINCT FROM "new"."serving_regions") OR ("old"."serving_region_mode" IS DISTINCT FROM "new"."serving_region_mode") OR ((("old"."channel_device_count" IS DISTINCT FROM "new"."channel_device_count") OR ("old"."manifest_bundle_count" IS DISTINCT FROM "new"."manifest_bundle_count")) AND ("old"."onboarding" IS DISTINCT FROM "new"."onboarding")) OR ((NOT ("old"."channel_device_count" IS DISTINCT FROM "new"."channel_device_count")) AND (NOT ("old"."manifest_bundle_count" IS DISTINCT FROM "new"."manifest_bundle_count")) AND (NOT ("old"."onboarding" IS DISTINCT FROM "new"."onboarding")) AND (NOT ("old"."updated_at" IS DISTINCT FROM "new"."updated_at"))))) EXECUTE FUNCTION "public"."audit_log_trigger"();
 
 
 
-CREATE OR REPLACE TRIGGER "audit_orgs_trigger" AFTER INSERT OR DELETE OR UPDATE ON "public"."orgs" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+CREATE OR REPLACE TRIGGER "audit_channels_trigger" AFTER INSERT OR DELETE ON "public"."channels" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+
+
+
+CREATE OR REPLACE TRIGGER "audit_channels_update_trigger" AFTER UPDATE ON "public"."channels" FOR EACH ROW WHEN ((("old"."id" IS DISTINCT FROM "new"."id") OR ("old"."created_at" IS DISTINCT FROM "new"."created_at") OR (("old"."name")::"text" IS DISTINCT FROM ("new"."name")::"text") OR (("old"."app_id")::"text" IS DISTINCT FROM ("new"."app_id")::"text") OR ("old"."version" IS DISTINCT FROM "new"."version") OR ("old"."public" IS DISTINCT FROM "new"."public") OR ("old"."disable_auto_update_under_native" IS DISTINCT FROM "new"."disable_auto_update_under_native") OR ("old"."ios" IS DISTINCT FROM "new"."ios") OR ("old"."android" IS DISTINCT FROM "new"."android") OR ("old"."allow_device_self_set" IS DISTINCT FROM "new"."allow_device_self_set") OR ("old"."allow_emulator" IS DISTINCT FROM "new"."allow_emulator") OR ("old"."allow_dev" IS DISTINCT FROM "new"."allow_dev") OR ("old"."disable_auto_update" IS DISTINCT FROM "new"."disable_auto_update") OR ("old"."owner_org" IS DISTINCT FROM "new"."owner_org") OR ("old"."created_by" IS DISTINCT FROM "new"."created_by") OR ("old"."allow_device" IS DISTINCT FROM "new"."allow_device") OR ("old"."allow_prod" IS DISTINCT FROM "new"."allow_prod") OR ("old"."electron" IS DISTINCT FROM "new"."electron") OR ("old"."rbac_id" IS DISTINCT FROM "new"."rbac_id") OR ("old"."rollout_version" IS DISTINCT FROM "new"."rollout_version") OR ("old"."rollout_percentage_bps" IS DISTINCT FROM "new"."rollout_percentage_bps") OR ("old"."rollout_enabled" IS DISTINCT FROM "new"."rollout_enabled") OR ("old"."rollout_id" IS DISTINCT FROM "new"."rollout_id") OR ("old"."rollout_paused_at" IS DISTINCT FROM "new"."rollout_paused_at") OR ("old"."rollout_pause_reason" IS DISTINCT FROM "new"."rollout_pause_reason") OR ("old"."rollout_cache_ttl_seconds" IS DISTINCT FROM "new"."rollout_cache_ttl_seconds") OR ("old"."auto_pause_enabled" IS DISTINCT FROM "new"."auto_pause_enabled") OR ("old"."auto_pause_window_minutes" IS DISTINCT FROM "new"."auto_pause_window_minutes") OR ("old"."auto_pause_failure_rate_bps" IS DISTINCT FROM "new"."auto_pause_failure_rate_bps") OR ("old"."auto_pause_confidence" IS DISTINCT FROM "new"."auto_pause_confidence") OR ("old"."auto_pause_min_attempts" IS DISTINCT FROM "new"."auto_pause_min_attempts") OR ("old"."auto_pause_min_failures" IS DISTINCT FROM "new"."auto_pause_min_failures") OR ("old"."auto_pause_action" IS DISTINCT FROM "new"."auto_pause_action") OR ("old"."auto_pause_cooldown_minutes" IS DISTINCT FROM "new"."auto_pause_cooldown_minutes") OR ("old"."auto_pause_last_triggered_at" IS DISTINCT FROM "new"."auto_pause_last_triggered_at") OR ("old"."auto_pause_last_checked_at" IS DISTINCT FROM "new"."auto_pause_last_checked_at") OR ("old"."update_package" IS DISTINCT FROM "new"."update_package") OR ("old"."paused_at" IS DISTINCT FROM "new"."paused_at") OR ("old"."bundle_alert_enabled" IS DISTINCT FROM "new"."bundle_alert_enabled") OR (NOT ("old"."updated_at" IS DISTINCT FROM "new"."updated_at")))) EXECUTE FUNCTION "public"."audit_log_trigger"();
+
+
+
+CREATE OR REPLACE TRIGGER "audit_org_users_trigger" AFTER INSERT OR DELETE ON "public"."org_users" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+
+
+
+CREATE OR REPLACE TRIGGER "audit_org_users_update_trigger" AFTER UPDATE ON "public"."org_users" FOR EACH ROW WHEN ((("old"."id" IS DISTINCT FROM "new"."id") OR ("old"."created_at" IS DISTINCT FROM "new"."created_at") OR ("old"."user_id" IS DISTINCT FROM "new"."user_id") OR ("old"."org_id" IS DISTINCT FROM "new"."org_id") OR (("old"."app_id")::"text" IS DISTINCT FROM ("new"."app_id")::"text") OR ("old"."channel_id" IS DISTINCT FROM "new"."channel_id") OR ("old"."rbac_role_name" IS DISTINCT FROM "new"."rbac_role_name") OR ("old"."is_invite" IS DISTINCT FROM "new"."is_invite") OR (NOT ("old"."updated_at" IS DISTINCT FROM "new"."updated_at")))) EXECUTE FUNCTION "public"."audit_log_trigger"();
+
+
+
+CREATE OR REPLACE TRIGGER "audit_orgs_trigger" AFTER INSERT OR DELETE ON "public"."orgs" FOR EACH ROW EXECUTE FUNCTION "public"."audit_log_trigger"();
+
+
+
+CREATE OR REPLACE TRIGGER "audit_orgs_update_trigger" AFTER UPDATE ON "public"."orgs" FOR EACH ROW WHEN ((("old"."id" IS DISTINCT FROM "new"."id") OR ("old"."created_by" IS DISTINCT FROM "new"."created_by") OR ("old"."created_at" IS DISTINCT FROM "new"."created_at") OR ("old"."logo" IS DISTINCT FROM "new"."logo") OR ("old"."name" IS DISTINCT FROM "new"."name") OR ("old"."management_email" IS DISTINCT FROM "new"."management_email") OR (("old"."customer_id")::"text" IS DISTINCT FROM ("new"."customer_id")::"text") OR ("old"."last_stats_updated_at" IS DISTINCT FROM "new"."last_stats_updated_at") OR ("old"."enforcing_2fa" IS DISTINCT FROM "new"."enforcing_2fa") OR ("old"."email_preferences" IS DISTINCT FROM "new"."email_preferences") OR ("old"."password_policy_config" IS DISTINCT FROM "new"."password_policy_config") OR ("old"."enforce_hashed_api_keys" IS DISTINCT FROM "new"."enforce_hashed_api_keys") OR ("old"."require_apikey_expiration" IS DISTINCT FROM "new"."require_apikey_expiration") OR ("old"."max_apikey_expiration_days" IS DISTINCT FROM "new"."max_apikey_expiration_days") OR ("old"."enforce_encrypted_bundles" IS DISTINCT FROM "new"."enforce_encrypted_bundles") OR (("old"."required_encryption_key")::"text" IS DISTINCT FROM ("new"."required_encryption_key")::"text") OR ("old"."has_usage_credits" IS DISTINCT FROM "new"."has_usage_credits") OR ("old"."website" IS DISTINCT FROM "new"."website") OR ("old"."onboarding" IS DISTINCT FROM "new"."onboarding") OR ("old"."auto_top_up_enabled" IS DISTINCT FROM "new"."auto_top_up_enabled") OR ("old"."auto_top_up_threshold" IS DISTINCT FROM "new"."auto_top_up_threshold") OR ("old"."auto_top_up_last_attempt_at" IS DISTINCT FROM "new"."auto_top_up_last_attempt_at") OR ("old"."support_channel_type" IS DISTINCT FROM "new"."support_channel_type") OR ("old"."support_channel_url" IS DISTINCT FROM "new"."support_channel_url") OR ("old"."support_channel_set_at" IS DISTINCT FROM "new"."support_channel_set_at") OR ("old"."auto_top_up_monthly_limit" IS DISTINCT FROM "new"."auto_top_up_monthly_limit") OR ("old"."signup_plugin" IS DISTINCT FROM "new"."signup_plugin") OR ("old"."default_channels_enabled" IS DISTINCT FROM "new"."default_channels_enabled") OR ((NOT ("old"."updated_at" IS DISTINCT FROM "new"."updated_at")) AND (NOT ("old"."stats_updated_at" IS DISTINCT FROM "new"."stats_updated_at")) AND (NOT ("old"."stats_refresh_requested_at" IS DISTINCT FROM "new"."stats_refresh_requested_at"))))) EXECUTE FUNCTION "public"."audit_log_trigger"();
 
 
 
@@ -38016,7 +40525,7 @@ CREATE OR REPLACE TRIGGER "on_version_delete" AFTER DELETE ON "public"."app_vers
 
 
 
-CREATE OR REPLACE TRIGGER "on_version_update" AFTER UPDATE ON "public"."app_versions" FOR EACH ROW EXECUTE FUNCTION "public"."trigger_http_queue_post_to_function"('on_version_update');
+CREATE OR REPLACE TRIGGER "on_version_update" AFTER UPDATE ON "public"."app_versions" FOR EACH ROW WHEN ((("new"."deleted" IS DISTINCT FROM "old"."deleted") OR ("new"."deleted_at" IS DISTINCT FROM "old"."deleted_at") OR (("new"."r2_path")::"text" IS DISTINCT FROM ("old"."r2_path")::"text") OR ("new"."storage_provider" IS DISTINCT FROM "old"."storage_provider") OR (("new"."checksum")::"text" IS DISTINCT FROM ("old"."checksum")::"text") OR (("new"."external_url")::"text" IS DISTINCT FROM ("old"."external_url")::"text") OR (("new"."session_key")::"text" IS DISTINCT FROM ("old"."session_key")::"text") OR (("new"."manifest" IS NOT NULL) AND ("new"."manifest" IS DISTINCT FROM "old"."manifest")) OR (("old"."deleted" IS TRUE) AND ("new"."deleted" IS TRUE) AND ("new"."updated_at" IS DISTINCT FROM "old"."updated_at") AND (("new"."manifest_count" > 0) OR ("new"."manifest" IS NOT NULL)) AND ("new"."manifest_count" >= "old"."manifest_count") AND (NOT ("new"."owner_org" IS DISTINCT FROM "old"."owner_org")) AND (NOT (("old"."manifest" IS NOT NULL) AND ("new"."manifest" IS NULL)))))) EXECUTE FUNCTION "public"."trigger_http_queue_post_to_function"('on_version_update');
 
 
 
@@ -38217,6 +40726,10 @@ CREATE OR REPLACE TRIGGER "set_webhook_created_by" BEFORE INSERT ON "public"."we
 
 
 CREATE OR REPLACE TRIGGER "settle_simulator_sessions_before_app_delete" BEFORE DELETE ON "public"."apps" FOR EACH ROW EXECUTE FUNCTION "public"."settle_simulator_sessions_before_app_delete"();
+
+
+
+CREATE OR REPLACE TRIGGER "skip_trial_simulator_build_log" BEFORE INSERT ON "public"."build_logs" FOR EACH ROW EXECUTE FUNCTION "public"."skip_trial_simulator_build_log"();
 
 
 
@@ -39375,7 +41888,7 @@ CREATE POLICY "Allow select for auth, api keys (read+)" ON "public"."orgs" FOR S
 
 
 
-CREATE POLICY "Allow select for auth, api keys (read+)" ON "public"."version_files" FOR SELECT TO "anon", "authenticated" USING (("app_version_id" = ANY (COALESCE(( SELECT "public"."readable_app_version_ids"() AS "readable_app_version_ids"), '{}'::bigint[]))));
+CREATE POLICY "Allow select for auth, api keys (read+)" ON "public"."version_files" FOR SELECT TO "anon", "authenticated" USING ((( SELECT ("cardinality"(COALESCE("public"."app_versions_readable_app_ids"(), '{}'::character varying[])) > 0)) AND "rbac_internal"."is_app_version_in_readable_apps"("app_version_id", COALESCE(( SELECT "public"."app_versions_readable_app_ids"() AS "app_versions_readable_app_ids"), '{}'::character varying[]))));
 
 
 
@@ -39868,6 +42381,10 @@ CREATE POLICY "Prevent non 2FA access" ON "public"."org_users" AS RESTRICTIVE TO
 
 
 CREATE POLICY "Prevent non 2FA access" ON "public"."orgs" AS RESTRICTIVE TO "authenticated" USING (( SELECT "public"."verify_mfa"() AS "verify_mfa"));
+
+
+
+CREATE POLICY "Prevent non 2FA access" ON "public"."version_files" AS RESTRICTIVE TO "authenticated" USING (( SELECT "public"."verify_mfa"() AS "verify_mfa"));
 
 
 
@@ -40554,12 +43071,33 @@ GRANT USAGE ON SCHEMA "public" TO "agent_ro";
 
 GRANT USAGE ON SCHEMA "rbac_internal" TO "authenticated";
 GRANT USAGE ON SCHEMA "rbac_internal" TO "service_role";
+GRANT USAGE ON SCHEMA "rbac_internal" TO "anon";
 
 
 
 
 
 
+
+
+
+REVOKE ALL ON FUNCTION "private"."delta_gc_bind_backup"("p_paths" "text"[], "p_backup_id" "uuid") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."delta_gc_claim_unsettled"("p_limit" integer, "p_include_versioned" boolean) FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."delta_gc_confirm_deleted"("p_paths" "text"[], "p_backup_id" "uuid") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."delta_gc_settle"("p_path" "text", "p_referenced" boolean, "p_backup_id" "uuid") FROM PUBLIC;
+
+
+
+REVOKE ALL ON FUNCTION "private"."wake_manual_stat_app_refresh"() FROM PUBLIC;
 
 
 
@@ -41745,6 +44283,13 @@ GRANT ALL ON FUNCTION "public"."get_app_cicd_encryption_policy"("p_app_id" chara
 
 
 
+REVOKE ALL ON FUNCTION "public"."get_app_list_org_ids"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_app_list_org_ids"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_app_list_org_ids"() TO "anon";
+GRANT ALL ON FUNCTION "public"."get_app_list_org_ids"() TO "authenticated";
+
+
+
 REVOKE ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid") TO "authenticated";
@@ -41775,6 +44320,11 @@ REVOKE ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "n
 GRANT ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_build_time_daily_seconds"("p_start" timestamp with time zone, "p_end" timestamp with time zone, "p_org_id" "uuid", "p_app_id" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_build_time_daily_seconds"("p_start" timestamp with time zone, "p_end" timestamp with time zone, "p_org_id" "uuid", "p_app_id" character varying) TO "authenticated";
 
 
 
@@ -43893,6 +46443,11 @@ GRANT ALL ON FUNCTION "public"."settle_simulator_sessions_before_app_delete"() T
 
 
 
+REVOKE ALL ON FUNCTION "public"."skip_trial_simulator_build_log"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."skip_trial_simulator_build_log"() TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."soft_delete_versions_for_long_canceled_orgs"("p_batch_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."soft_delete_versions_for_long_canceled_orgs"("p_batch_size" integer) TO "service_role";
 
@@ -44147,6 +46702,11 @@ GRANT ALL ON FUNCTION "public"."wake_cron_bandwidth_zone_queue"() TO "service_ro
 
 
 
+REVOKE ALL ON FUNCTION "public"."wake_org_stats_refresh"("p_app_id" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."wake_org_stats_refresh"("p_app_id" character varying) TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."wake_plugin_state_sync"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."wake_plugin_state_sync"() TO "service_role";
 
@@ -44209,6 +46769,12 @@ GRANT ALL ON FUNCTION "rbac_internal"."channel_owner_unchanged_for_org"("p_chann
 
 
 
+REVOKE ALL ON FUNCTION "rbac_internal"."check_permissions_batch"("p_checks" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "rbac_internal"."check_permissions_batch"("p_checks" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "rbac_internal"."check_permissions_batch"("p_checks" "jsonb") TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() TO "service_role";
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() TO "authenticated";
@@ -44236,6 +46802,13 @@ GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_channel_candidates"() TO "
 REVOKE ALL ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() TO "service_role";
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "rbac_internal"."is_app_version_in_readable_apps"("p_app_version_id" bigint, "p_readable_app_ids" character varying[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION "rbac_internal"."is_app_version_in_readable_apps"("p_app_version_id" bigint, "p_readable_app_ids" character varying[]) TO "anon";
+GRANT ALL ON FUNCTION "rbac_internal"."is_app_version_in_readable_apps"("p_app_version_id" bigint, "p_readable_app_ids" character varying[]) TO "authenticated";
+GRANT ALL ON FUNCTION "rbac_internal"."is_app_version_in_readable_apps"("p_app_version_id" bigint, "p_readable_app_ids" character varying[]) TO "service_role";
 
 
 

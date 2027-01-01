@@ -183,6 +183,7 @@ export const checkEmailNotDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.is_not_deleted(email_check => :emailHash::varchar) AS not_deleted\n",
   params: ["emailHash"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.is_not_deleted(email_check => $1::varchar) AS not_deleted",
   order: ["emailHash"],
   marks: [[44,46]],
@@ -199,7 +200,7 @@ export const checkEmailNotDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace checkEmailNotDeleted {
   type Params = { emailHash: string };
-  type Row = { not_deleted: boolean | null };
+  type Row = { not_deleted: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "not_deleted"; decode(value: string): boolean }] } }
 }
@@ -857,6 +858,7 @@ export const getInvoiceEmailPreferences = /*#__PURE__*/ reylo.definePostgresQuer
   sql: "SELECT COALESCE(p.enabled, true) AS enabled, COALESCE(p.recipients, '{}') AS recipients, o.management_email\nFROM public.orgs o\nLEFT JOIN public.invoice_email_preferences p ON p.org_id = o.id\nWHERE o.id = :orgId::uuid\n",
   params: ["orgId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT COALESCE(p.enabled, true) AS enabled, COALESCE(p.recipients, '{}') AS recipients, o.management_email\nFROM public.orgs o\nLEFT JOIN public.invoice_email_preferences p ON p.org_id = o.id\nWHERE o.id = $1::uuid",
   order: ["orgId"],
   marks: [[204,206]],
@@ -883,6 +885,7 @@ export const getLatestUploadReportedPackages = /*#__PURE__*/ reylo.definePostgre
   sql: "SELECT av.native_packages, av.cli_version\nFROM public.app_versions av\nWHERE av.app_id = :appId\n  AND COALESCE(av.deleted, false) = false\nORDER BY av.id DESC\nLIMIT 1\n",
   params: ["appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT av.native_packages, av.cli_version\nFROM public.app_versions av\nWHERE av.app_id = $1\n  AND COALESCE(av.deleted, false) = false\nORDER BY av.id DESC\nLIMIT 1",
   order: ["appId"],
   marks: [[88,90]],
@@ -1015,6 +1018,7 @@ export const getOrgWithCreatorCountry = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT o.*, u.country AS creator_country\nFROM public.orgs o\nLEFT JOIN public.users u ON u.id = o.created_by\nWHERE o.id = :orgId::uuid\n",
   params: ["orgId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT o.*, u.country AS creator_country\nFROM public.orgs o\nLEFT JOIN public.users u ON u.id = o.created_by\nWHERE o.id = $1::uuid",
   order: ["orgId"],
   marks: [[121,123]],
@@ -1165,6 +1169,7 @@ export const getProductionChannelReportedPackages = /*#__PURE__*/ reylo.definePo
   sql: "SELECT av.native_packages, av.cli_version\nFROM public.channels ch\nINNER JOIN public.app_versions av ON av.id = ch.version\nWHERE ch.app_id = :appId\n  AND ch.name = 'production'\n  AND ch.version IS NOT NULL\n  AND COALESCE(av.deleted, false) = false\nLIMIT 1\n",
   params: ["appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT av.native_packages, av.cli_version\nFROM public.channels ch\nINNER JOIN public.app_versions av ON av.id = ch.version\nWHERE ch.app_id = $1\n  AND ch.name = 'production'\n  AND ch.version IS NOT NULL\n  AND COALESCE(av.deleted, false) = false\nLIMIT 1",
   order: ["appId"],
   marks: [[140,142]],
@@ -1271,6 +1276,7 @@ export const getUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT email, onboarding\nFROM public.users\nWHERE id = :userId::uuid\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT email, onboarding\nFROM public.users\nWHERE id = $1::uuid",
   order: ["userId"],
   marks: [[54,56]],
@@ -1326,6 +1332,7 @@ export const hasProvisionedCardTrial = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT 1 AS found\nFROM public.orgs o\nJOIN public.trial_activation_receipts r ON r.customer_id = o.customer_id AND r.committed\nWHERE o.created_by = :userId::uuid\nLIMIT 1\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT 1 AS found\nFROM public.orgs o\nJOIN public.trial_activation_receipts r ON r.customer_id = o.customer_id AND r.committed\nWHERE o.created_by = $1::uuid\nLIMIT 1",
   order: ["userId"],
   marks: [[147,149]],
@@ -1561,6 +1568,7 @@ export const listAllAppsReportedPackages = /*#__PURE__*/ reylo.definePostgresQue
   sql: "WITH production AS (\n  SELECT DISTINCT ON (ch.app_id)\n    ch.app_id,\n    av.native_packages AS production_native_packages,\n    av.cli_version AS production_cli_version\n  FROM public.channels ch\n  INNER JOIN public.app_versions av ON av.id = ch.version\n  WHERE ch.name = 'production'\n    AND ch.version IS NOT NULL\n    AND COALESCE(av.deleted, false) = false\n  ORDER BY ch.app_id, ch.id\n),\nlatest AS (\n  SELECT DISTINCT ON (av.app_id)\n    av.app_id,\n    av.native_packages AS latest_native_packages,\n    av.cli_version AS latest_cli_version\n  FROM public.app_versions av\n  WHERE COALESCE(av.deleted, false) = false\n  ORDER BY av.app_id, av.id DESC\n)\nSELECT\n  a.app_id,\n  (p.app_id IS NOT NULL) AS has_production_channel,\n  p.production_native_packages,\n  p.production_cli_version,\n  (l.app_id IS NOT NULL) AS has_latest_upload,\n  l.latest_native_packages,\n  l.latest_cli_version\nFROM public.apps a\nLEFT JOIN production p ON p.app_id = a.app_id\nLEFT JOIN latest l ON l.app_id = a.app_id\n",
   params: [],
   cardinality: "many",
+  readOnly: true,
   text: "WITH production AS (\n  SELECT DISTINCT ON (ch.app_id)\n    ch.app_id,\n    av.native_packages AS production_native_packages,\n    av.cli_version AS production_cli_version\n  FROM public.channels ch\n  INNER JOIN public.app_versions av ON av.id = ch.version\n  WHERE ch.name = 'production'\n    AND ch.version IS NOT NULL\n    AND COALESCE(av.deleted, false) = false\n  ORDER BY ch.app_id, ch.id\n),\nlatest AS (\n  SELECT DISTINCT ON (av.app_id)\n    av.app_id,\n    av.native_packages AS latest_native_packages,\n    av.cli_version AS latest_cli_version\n  FROM public.app_versions av\n  WHERE COALESCE(av.deleted, false) = false\n  ORDER BY av.app_id, av.id DESC\n)\nSELECT\n  a.app_id,\n  (p.app_id IS NOT NULL) AS has_production_channel,\n  p.production_native_packages,\n  p.production_cli_version,\n  (l.app_id IS NOT NULL) AS has_latest_upload,\n  l.latest_native_packages,\n  l.latest_cli_version\nFROM public.apps a\nLEFT JOIN production p ON p.app_id = a.app_id\nLEFT JOIN latest l ON l.app_id = a.app_id",
   order: [],
   marks: [],
@@ -1642,6 +1650,7 @@ export const listAppOrgNamesByAppIds = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT app.app_id, app.owner_org, app.name AS app_name, org.name AS org_name\nFROM public.apps AS app\nJOIN public.orgs AS org ON org.id = app.owner_org\nWHERE app.app_id = ANY(:appIds::varchar[])\n",
   params: ["appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT app.app_id, app.owner_org, app.name AS app_name, org.name AS org_name\nFROM public.apps AS app\nJOIN public.orgs AS org ON org.id = app.owner_org\nWHERE app.app_id = ANY($1::varchar[])",
   order: ["appIds"],
   marks: [[174,176]],
@@ -1694,6 +1703,7 @@ export const listBundleTodoEvidence = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT pending.app_id\nFROM pg_catalog.unnest(:appIds::varchar[]) AS pending(app_id)\nWHERE EXISTS (\n  SELECT 1 FROM public.app_versions v\n  WHERE v.app_id = pending.app_id\n    AND v.deleted IS FALSE\n    AND v.name NOT IN ('builtin', 'unknown')\n    AND v.storage_provider <> 'revert_to_builtin'\n    AND (\n      v.manifest_count > 0 OR COALESCE(v.external_url, '') <> '' OR EXISTS (\n        SELECT 1 FROM public.app_versions_meta vm WHERE vm.id = v.id AND vm.size > 0\n      )\n    )\n)\n",
   params: ["appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT pending.app_id\nFROM pg_catalog.unnest($1::varchar[]) AS pending(app_id)\nWHERE EXISTS (\n  SELECT 1 FROM public.app_versions v\n  WHERE v.app_id = pending.app_id\n    AND v.deleted IS FALSE\n    AND v.name NOT IN ('builtin', 'unknown')\n    AND v.storage_provider <> 'revert_to_builtin'\n    AND (\n      v.manifest_count > 0 OR COALESCE(v.external_url, '') <> '' OR EXISTS (\n        SELECT 1 FROM public.app_versions_meta vm WHERE vm.id = v.id AND vm.size > 0\n      )\n    )\n)",
   order: ["appIds"],
   marks: [[45,47]],
@@ -1718,6 +1728,7 @@ export const listChannelTodoEvidence = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT DISTINCT ch.app_id\nFROM public.channels ch\nLEFT JOIN public.orgs o ON o.id = ch.owner_org\nWHERE ch.app_id = ANY(:appIds::varchar[])\n  AND (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL\n    OR NOT EXISTS (SELECT 1 FROM public.channels d WHERE d.app_id = ch.app_id AND d.name = 'production'))\n",
   params: ["appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT DISTINCT ch.app_id\nFROM public.channels ch\nLEFT JOIN public.orgs o ON o.id = ch.owner_org\nWHERE ch.app_id = ANY($1::varchar[])\n  AND (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL\n    OR NOT EXISTS (SELECT 1 FROM public.channels d WHERE d.app_id = ch.app_id AND d.name = 'production'))",
   order: ["appIds"],
   marks: [[119,121]],
@@ -2301,6 +2312,7 @@ export const readAppOnboardingSignals = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT batch.app_id,\n  d.last_device_at, d.has_app_store, d.has_testflight,\n  d.has_play_unknown, d.has_native, d.has_install_source,\n  v.first_bundle_at, v.last_bundle_at,\n  dv.first_install_at, dv.last_install_at,\n  br.first_build_at, br.first_success_at, br.last_build_at\nFROM pg_catalog.unnest(:dueIds::varchar[]) AS batch(app_id)\nLEFT JOIN LATERAL (\n  SELECT\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'app_store'\n    ) AS has_app_store,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'testflight'\n    ) AS has_testflight,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id\n        AND install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')\n    ) AS has_play_unknown,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND is_prod IS TRUE AND is_emulator IS NOT TRUE\n    ) AS has_native,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source IS NOT NULL\n    ) AS has_install_source,\n    (\n      SELECT updated_at FROM public.devices\n      WHERE app_id = batch.app_id\n        AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))\n      ORDER BY updated_at DESC\n      LIMIT 1\n    ) AS last_device_at\n) d ON true\nLEFT JOIN LATERAL (\n  SELECT\n    LEAST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      )\n    ) AS first_bundle_at,\n    GREATEST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      )\n    ) AS last_bundle_at\n) v ON true\nLEFT JOIN LATERAL (\n  SELECT\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY daily_version.date ASC\n      LIMIT 1\n    ) AS first_install_at,\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY daily_version.date DESC\n      LIMIT 1\n    ) AS last_install_at\n) dv ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_build_at,\n    min(completed_at) FILTER (WHERE status IN ('succeeded', 'released')) AS first_success_at,\n    max(COALESCE(completed_at, created_at)) AS last_build_at\n  FROM public.build_requests WHERE app_id = batch.app_id\n) br ON true\nORDER BY batch.app_id\n",
   params: ["dueIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT batch.app_id,\n  d.last_device_at, d.has_app_store, d.has_testflight,\n  d.has_play_unknown, d.has_native, d.has_install_source,\n  v.first_bundle_at, v.last_bundle_at,\n  dv.first_install_at, dv.last_install_at,\n  br.first_build_at, br.first_success_at, br.last_build_at\nFROM pg_catalog.unnest($1::varchar[]) AS batch(app_id)\nLEFT JOIN LATERAL (\n  SELECT\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'app_store'\n    ) AS has_app_store,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source = 'testflight'\n    ) AS has_testflight,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id\n        AND install_source IN ('google_play', 'amazon_appstore', 'samsung_galaxy_store', 'huawei_appgallery')\n    ) AS has_play_unknown,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND is_prod IS TRUE AND is_emulator IS NOT TRUE\n    ) AS has_native,\n    EXISTS (\n      SELECT 1 FROM public.devices\n      WHERE app_id = batch.app_id AND install_source IS NOT NULL\n    ) AS has_install_source,\n    (\n      SELECT updated_at FROM public.devices\n      WHERE app_id = batch.app_id\n        AND (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE))\n      ORDER BY updated_at DESC\n      LIMIT 1\n    ) AS last_device_at\n) d ON true\nLEFT JOIN LATERAL (\n  SELECT\n    LEAST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at ASC\n        LIMIT 1\n      )\n    ) AS first_bundle_at,\n    GREATEST(\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted = false\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      ),\n      (\n        SELECT created_at FROM public.app_versions\n        WHERE app_id = batch.app_id AND deleted IS NULL\n          AND created_at IS NOT NULL\n          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'\n        ORDER BY created_at DESC\n        LIMIT 1\n      )\n    ) AS last_bundle_at\n) v ON true\nLEFT JOIN LATERAL (\n  SELECT\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY daily_version.date ASC\n      LIMIT 1\n    ) AS first_install_at,\n    (\n      SELECT date::timestamptz FROM public.daily_version\n      WHERE app_id = batch.app_id AND install > 0\n      ORDER BY daily_version.date DESC\n      LIMIT 1\n    ) AS last_install_at\n) dv ON true\nLEFT JOIN LATERAL (\n  SELECT min(created_at) AS first_build_at,\n    min(completed_at) FILTER (WHERE status IN ('succeeded', 'released')) AS first_success_at,\n    max(COALESCE(completed_at, created_at)) AS last_build_at\n  FROM public.build_requests WHERE app_id = batch.app_id\n) br ON true\nORDER BY batch.app_id",
   order: ["dueIds"],
   marks: [[298,300]],

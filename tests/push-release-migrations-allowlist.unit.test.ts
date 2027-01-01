@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const PROD_LATEST_VERSION = '20261230002232'
+const PROD_LATEST_VERSION = '20261230150000'
 
 /**
  * Pending in prod when it landed (22.63.0 for the 20261117 group, 22.75.0 for
- * drop_pg_net, 32.6.0 for build_requests_trial); each timestamp sorts before
+ * drop_pg_net, 32.6.0 for build_requests_trial, 32.9.0 for the 20261230 group);
+ * each timestamp sorts before
  * PROD_LATEST_VERSION.
  */
 const PENDING_OUT_OF_ORDER = [
@@ -16,6 +17,16 @@ const PENDING_OUT_OF_ORDER = [
   'supabase/migrations/20261117032322_simulator_idle_stop.sql',
   'supabase/migrations/20261125134644_drop_pg_net.sql',
   'supabase/migrations/20261229160000_build_requests_trial.sql',
+  'supabase/migrations/20261230021000_index_version_meta_storage_freshness.sql',
+  'supabase/migrations/20261230030000_optimize_version_files_rls.sql',
+  'supabase/migrations/20261230031000_optimize_get_accessible_apps_for_apikey_v2.sql',
+  'supabase/migrations/20261230062507_bound_pgmq_read_visibility.sql',
+  'supabase/migrations/20261230073000_index_version_and_bandwidth_usage.sql',
+  'supabase/migrations/20261230075100_wake_chart_refresh.sql',
+  'supabase/migrations/20261230075657_hash_last_upload_bundle_permissions.sql',
+  'supabase/migrations/20261230091000_optimize_rbac_check_permissions.sql',
+  'supabase/migrations/20261230105000_on_version_update_trigger_guard.sql',
+  'supabase/migrations/20261230105300_rls_set_based_and_stable_rbac.sql',
 ]
 
 function extractPushReleaseAllowlist(script: string): string[] {

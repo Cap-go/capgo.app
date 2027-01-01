@@ -7,5 +7,6 @@ FROM (
   FROM public.webhook_deliveries
   WHERE webhook_id = :webhookId
     AND created_at >= :since::timestamptz
+  ORDER BY created_at DESC
   LIMIT 1000
 ) recent

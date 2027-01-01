@@ -1,6 +1,6 @@
 /* eslint-disable no-template-curly-in-string -- Tests assert literal GitHub Actions expressions. */
 import { spawnSync } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import process from 'node:process'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
@@ -445,6 +445,49 @@ describe('native-aware Capgo release workflow', () => {
     expect(executable).toContain('Follow coordinated recovery')
     expect(block.slice(create)).toContain('RESET max_parallel_maintenance_workers')
     expect(block.slice(create)).toContain('RESET client_connection_check_interval')
+  })
+
+  it.concurrent('keeps heavy stats/audit_logs index builds out of the 30-minute deploy job', async () => {
+    const sql = await readFile(new URL('../scripts/ops/top_queries_concurrent_indexes.sql', import.meta.url), 'utf8')
+    const heavyNames = [
+      'idx_audit_logs_table_record_created_at',
+      'idx_audit_logs_org_table_operation_created_at',
+      'idx_stats_app_id_action_created_at',
+      'idx_stats_app_id_version_name_created_at',
+    ]
+    const executable = sql.replace(/^--.*$/gm, '')
+    const heavyStart = executable.indexOf('\\if :include_heavy_indexes')
+    const heavyEnd = executable.indexOf('\\endif', heavyStart)
+    expect(executable.indexOf('\\if :{?include_heavy_indexes}')).toBeGreaterThan(-1)
+    expect(heavyStart).toBeGreaterThan(executable.indexOf('pg_try_advisory_lock'))
+    const outside = executable.slice(0, heavyStart) + executable.slice(heavyEnd)
+    const heavy = executable.slice(heavyStart, heavyEnd)
+    for (const name of heavyNames) {
+      // Built and repaired only in the opt-in section; outside it they only gate cleanup.
+      expect(heavy).toContain(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${name} `)
+      expect(outside).not.toContain(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${name} `)
+    }
+    // stats is the largest table, so its builds run last.
+    expect(heavy.indexOf('ON public.stats')).toBeGreaterThan(heavy.lastIndexOf('ON public.audit_logs'))
+    // The partial devices index still serves filtered onboarding seeks, so it is kept (never dropped).
+    expect(executable).toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_onboarding_signals_updated_at')
+    const cleanupStart = executable.indexOf("pg_catalog.format('DROP INDEX CONCURRENTLY public.%I;', pairs.old_idx)")
+    const cleanupEnd = executable.indexOf(') AS pairs(old_idx, cover_idx)', cleanupStart)
+    expect(cleanupStart).toBeGreaterThan(-1)
+    expect(cleanupEnd).toBeGreaterThan(cleanupStart)
+    expect(executable.slice(cleanupStart, cleanupEnd)).not.toContain('idx_devices_app_onboarding_signals_updated_at')
+
+    const deploy = parseWorkflow(await readWorkflow(workflowPaths.deploy))
+    const deployRun = deploy.jobs?.apply_concurrent_indexes?.steps?.find(step => step.id === 'indexes')?.run ?? ''
+    expect(deployRun).not.toContain('include_heavy_indexes')
+
+    // Heavy builds are a manual operator step only: no workflow may run them automatically.
+    const workflowDir = new URL('../.github/workflows/', import.meta.url)
+    for (const file of await readdir(workflowDir)) {
+      if (!/\.ya?ml$/.test(file))
+        continue
+      expect(await readFile(new URL(file, workflowDir), 'utf8'), file).not.toContain('include_heavy_indexes')
+    }
   })
 
   it.concurrent('refreshes schema after successful index DDL or a successful maintenance retry', async () => {

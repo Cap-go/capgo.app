@@ -1,7 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process'
+import { defaultStarRepo } from './shared/github-constants'
+
+export { defaultStarRepo }
 
 const defaultStarOwner = 'Cap-go'
-export const defaultStarRepo = 'capacitor-updater'
 const defaultStarTarget = `${defaultStarOwner}/${defaultStarRepo}`
 const defaultStarPrefix = 'capacitor-'
 const additionalDefaultStarRepositories = [`${defaultStarOwner}/capgo`, `${defaultStarOwner}/capgo-skills`] as const

@@ -74,6 +74,49 @@ export function useBreadcrumbs() {
     return organizationStore.getAppsByOrgId(orgId)
   })
 
+  const appOptions = computed<BreadcrumbOption[]>(() => {
+    if (!appSectionNav.isInApp.value)
+      return []
+    const settingsLabel = t('settings')
+    return currentOrgApps.value.map((app) => {
+      const displayName = app.name?.trim() || app.app_id
+      const settingsPath = `/app/${encodeURIComponent(app.app_id)}/settings`
+      return {
+        id: app.app_id,
+        label: displayName,
+        subtitle: app.name?.trim() && app.name.trim() !== app.app_id ? app.app_id : undefined,
+        // Read icon, active, and switch target lazily so loading icons or navigating
+        // between app sub-tabs does not re-map all N org apps on every update.
+        get iconUrl() {
+          return app.icon_url ?? null
+        },
+        get iconLoading() {
+          return Boolean(app.icon_url_loading)
+        },
+        iconFallback: appAcronym(displayName),
+        get active() {
+          return app.app_id === appSectionNav.appId.value
+        },
+        get to() {
+          return appSectionNav.getSwitchAppLocation(app.app_id)
+        },
+        onSelect: () => {
+          if (app.app_id !== appSectionNav.appId.value)
+            appSectionNav.switchToApp(app.app_id)
+        },
+        action: {
+          label: `${displayName} ${settingsLabel}`,
+          title: settingsLabel,
+          icon: IconSettings,
+          to: settingsPath,
+          onClick: () => {
+            void router.push(settingsPath)
+          },
+        },
+      }
+    })
+  })
+
   const segments = computed<BreadcrumbSegment[]>(() => {
     const path = route.path
 
@@ -82,35 +125,10 @@ export function useBreadcrumbs() {
       const crumbs: BreadcrumbSegment[] = []
 
       const orgApps = currentOrgApps.value
-      const currentApp = orgApps.find(app => app.app_id === appSectionNav.appId.value)
-        ?? organizationStore.getAppByAppId(appSectionNav.appId.value)
+      const currentApp = organizationStore.getAppByAppId(appSectionNav.appId.value)
+        ?? orgApps.find(app => app.app_id === appSectionNav.appId.value)
       const currentAppDisplayName = appSectionNav.appName.value || appSectionNav.appId.value
-      const appOptions: BreadcrumbOption[] = orgApps.map((app) => {
-        const displayName = app.name?.trim() || app.app_id
-        return {
-          id: app.app_id,
-          label: displayName,
-          subtitle: app.name?.trim() && app.name.trim() !== app.app_id ? app.app_id : undefined,
-          iconUrl: app.icon_url ?? null,
-          iconLoading: Boolean(app.icon_url_loading),
-          iconFallback: appAcronym(displayName),
-          active: app.app_id === appSectionNav.appId.value,
-          to: appSectionNav.getSwitchAppLocation(app.app_id),
-          onSelect: () => {
-            if (app.app_id !== appSectionNav.appId.value)
-              appSectionNav.switchToApp(app.app_id)
-          },
-          action: {
-            label: `${displayName} ${t('settings')}`,
-            title: t('settings'),
-            icon: IconSettings,
-            to: `/app/${encodeURIComponent(app.app_id)}/settings`,
-            onClick: () => {
-              void router.push(`/app/${encodeURIComponent(app.app_id)}/settings`)
-            },
-          },
-        }
-      })
+      const options = appOptions.value
 
       const appFooterActions: BreadcrumbFooterAction[] = [
         {
@@ -141,12 +159,16 @@ export function useBreadcrumbs() {
       crumbs.push({
         id: `app:${appSectionNav.appId.value}`,
         label: currentAppDisplayName,
-        iconUrl: currentApp?.icon_url ?? null,
-        iconLoading: Boolean(currentApp?.icon_url_loading),
+        get iconUrl() {
+          return currentApp?.icon_url ?? null
+        },
+        get iconLoading() {
+          return Boolean(currentApp?.icon_url_loading)
+        },
         iconFallback: appAcronym(currentAppDisplayName),
         to: `/app/${appSectionNav.appRouteSegment.value}`,
-        options: appOptions,
-        searchable: appOptions.length > 1,
+        options,
+        searchable: orgApps.length > 1,
         footerActions: appFooterActions,
         testId: 'breadcrumb-app',
       })
