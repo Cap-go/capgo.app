@@ -38936,10 +38936,6 @@ CREATE UNIQUE INDEX "app_metrics_cache_org_id_key" ON "public"."app_metrics_cach
 
 
 
-CREATE INDEX "app_onboarding_refresh_schedule_idx" ON "public"."app_onboarding" USING "btree" ("queued_refresh_at" NULLS FIRST, "refreshed_at" NULLS FIRST, "app_id");
-
-
-
 CREATE INDEX "app_ota_key_vault_created_by_idx" ON "public"."app_ota_key_vault" USING "btree" ("created_by") WHERE ("created_by" IS NOT NULL);
 
 
@@ -39509,6 +39505,10 @@ CREATE INDEX "idx_orgs_id_cover_customer_id" ON "public"."orgs" USING "btree" ("
 
 
 
+CREATE INDEX "idx_orgs_lower_management_email" ON "public"."orgs" USING "btree" ("lower"("management_email"));
+
+
+
 CREATE INDEX "idx_permissions_bundle_id" ON "public"."permissions" USING "btree" ("bundle_id");
 
 
@@ -39666,6 +39666,10 @@ CREATE INDEX "idx_users_email" ON "public"."users" USING "btree" ("email");
 
 
 CREATE INDEX "idx_users_email_preferences" ON "public"."users" USING "gin" ("email_preferences");
+
+
+
+CREATE INDEX "idx_users_lower_email" ON "public"."users" USING "btree" ("lower"(("email")::"text"));
 
 
 
