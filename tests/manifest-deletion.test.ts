@@ -74,7 +74,7 @@ async function seedLegacyVersion(id: number, count: number, deleted = true, trac
 }
 
 async function state(id: number) {
-  const result = await pool.query(`SELECT av.manifest_count, av.manifest, a.manifest_bundle_count,
+  const result = await pool.query(`SELECT av.manifest_count, av.manifest_checksum, av.manifest, a.manifest_bundle_count,
     (SELECT count(*)::int FROM public.manifest WHERE app_version_id = av.id) AS rows,
     (SELECT cardinality(file_ids) FROM public.version_files WHERE app_version_id = av.id) AS kept
     FROM public.app_versions av JOIN public.apps a USING (app_id) WHERE av.id = $1`, [id])
@@ -86,7 +86,7 @@ beforeAll(async () => {
   await runSqlScript(pool, `CREATE TABLE public.apps (app_id text PRIMARY KEY, manifest_bundle_count bigint NOT NULL DEFAULT 0, updated_at timestamptz);
     CREATE TYPE public.manifest_entry AS (file_name character varying, s3_path character varying, file_hash character varying);
     CREATE TABLE public.app_versions (id bigint PRIMARY KEY, app_id text REFERENCES public.apps, deleted boolean DEFAULT false, storage_provider text NOT NULL DEFAULT 'r2-direct', created_at timestamptz DEFAULT now(),
-      deleted_at timestamptz, manifest_count bigint NOT NULL DEFAULT 0, manifest public.manifest_entry[], updated_at timestamptz);
+      deleted_at timestamptz, manifest_count bigint NOT NULL DEFAULT 0, manifest_checksum text, manifest public.manifest_entry[], updated_at timestamptz);
     CREATE TABLE public.manifest (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, app_version_id bigint REFERENCES public.app_versions ON DELETE CASCADE,
       file_name text, file_hash text, s3_path text, file_size bigint);
     CREATE INDEX idx_manifest_app_version_id_file_hash ON public.manifest (app_version_id, file_hash) INCLUDE (file_size);
@@ -372,6 +372,17 @@ describe('manifest deletion Postgres effects', () => {
     expect(await state(1)).toMatchObject({ kept: 1, manifest_count: '1', manifest_bundle_count: '1' })
   })
 
+  it('keeps the original checksum when a manifest write is retried', async () => {
+    await seedVersion(1, 0, false)
+    const entries = [{ file_name: 'file.js', file_hash: 'hash', s3_path: 'delta/file.js', file_size: 5 }]
+    const checksum = 'a'.repeat(64)
+    await persistVersionManifestEntries(c, record(1), entries, { trustFileSizes: true, manifestChecksum: checksum })
+    expect(await state(1)).toMatchObject({ manifest_count: '1', manifest_checksum: checksum })
+    await expect(persistVersionManifestEntries(c, record(1), entries, { trustFileSizes: true }))
+      .resolves.toEqual({ inserted: 0, alreadyPresent: true })
+    expect(await state(1)).toMatchObject({ manifest_count: '1', manifest_checksum: checksum })
+  })
+
   it('cleans a successful finalization that commits before the deletion transition', async () => {
     await seedVersion(1, 0, false)
     await persistVersionManifestEntries(c, record(1), [{ file_name: 'file.js', file_hash: 'hash', s3_path: 'delta/file.js', file_size: 5 }], { trustFileSizes: true })
@@ -416,7 +427,7 @@ describe('manifest deletion Postgres effects', () => {
       await expect(persistVersionManifestEntries(c, record(1), [
         { file_name: 'file.js', file_hash: 'hash', s3_path: 'delta/file.js', file_size: 5 },
       ], { trustFileSizes: true })).resolves.toEqual({ inserted: 1, alreadyPresent: false })
-      expect(await state(1)).toMatchObject({ kept: 1, manifest_count: '1', manifest_bundle_count: '1' })
+      expect(await state(1)).toMatchObject({ kept: 1, manifest_count: '1', manifest_checksum: null, manifest_bundle_count: '1' })
       expect((await client.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
     }
     finally {
