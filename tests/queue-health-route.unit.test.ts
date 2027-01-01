@@ -165,6 +165,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
       query: vi.fn()
         .mockResolvedValueOnce({
           rows: [{
+            queue_name: 'cron_stat_app',
             queue_count: '4',
             never_read_count: '3',
             never_read_stale_count: '2',
@@ -175,6 +176,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
         })
         .mockResolvedValueOnce({
           rows: [{
+            queue_name: 'cron_stat_app',
             archive_count: '0',
             archive_stale_count: '0',
             archive_recent_count: '0',
@@ -183,7 +185,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
         }),
     }
     getPgClientMock.mockResolvedValue(fakeClient)
-    listPgmqQueuesMock.mockResolvedValue([{ queue_name: 'cron_stat_app' }])
+    listPgmqQueuesMock.mockResolvedValue([{ queue_name: 'cron_stat_app', queue_table_exists: true, archive_table_exists: true }])
 
     const response = await queueHealthApp.request('/')
     expect(response.status).toBe(503)
@@ -209,6 +211,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
       query: vi.fn()
         .mockResolvedValueOnce({
           rows: [{
+            queue_name: 'cron_stat_app',
             queue_count: '0',
             never_read_count: '0',
             never_read_stale_count: '0',
@@ -219,6 +222,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
         })
         .mockResolvedValueOnce({
           rows: [{
+            queue_name: 'cron_stat_app',
             archive_count: '0',
             archive_stale_count: '0',
             archive_recent_count: '0',
@@ -227,7 +231,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
         }),
     }
     getPgClientMock.mockResolvedValue(fakeClient)
-    listPgmqQueuesMock.mockResolvedValue([{ queue_name: 'cron_stat_app' }])
+    listPgmqQueuesMock.mockResolvedValue([{ queue_name: 'cron_stat_app', queue_table_exists: true, archive_table_exists: true }])
 
     const response = await queueHealthApp.request('/')
     expect(response.status).toBe(200)
@@ -245,6 +249,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
       query: vi.fn()
         .mockResolvedValueOnce({
           rows: [{
+            queue_name: 'cron_stat_app',
             queue_count: '4',
             never_read_count: '3',
             never_read_stale_count: '2',
@@ -255,6 +260,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
         })
         .mockResolvedValueOnce({
           rows: [{
+            queue_name: 'cron_stat_app',
             archive_count: '0',
             archive_stale_count: '0',
             archive_recent_count: '0',
@@ -269,7 +275,7 @@ describe('GET /queue_health alert webhook dispatch', () => {
     }), { status: 202 }))
     vi.stubGlobal('fetch', fetchMock)
     getPgClientMock.mockResolvedValue(makeClient())
-    listPgmqQueuesMock.mockResolvedValue([{ queue_name: 'cron_stat_app' }])
+    listPgmqQueuesMock.mockResolvedValue([{ queue_name: 'cron_stat_app', queue_table_exists: true, archive_table_exists: true }])
 
     const hubOnlyRes = await queueHealthApp.request('/')
     expect(hubOnlyRes.status).toBe(503)

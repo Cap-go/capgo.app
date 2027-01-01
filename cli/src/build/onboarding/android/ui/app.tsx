@@ -14,7 +14,6 @@ import type {
 } from '../types.js'
 import type { OnboardingResult } from '../../types.js'
 import type { OnboardingBeforeExit } from '../../ui/exit.js'
-import { handleCustomMsg } from '../../../qr.js'
 import { exitAfterOnboardingBeforeExit } from '../../ui/exit.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { copyFile, readFile } from 'node:fs/promises'
@@ -49,7 +48,7 @@ import type { BuilderOnboardingAction } from '../../telemetry.js'
 import { trackBuilderOnboardingAction, trackBuilderOnboardingStep } from '../../telemetry.js'
 import { CompletedStepsLog } from '../../ui/completed-steps-log.js'
 import { ANDROID_MIN_ROWS, terminalFitsOnboarding } from '../../min-terminal-size.js'
-import { sanitizeBuildLogLines } from '../../build-log.js'
+import { useBuildOutput } from '../../ui/build-output.js'
 import { TerminalTooSmallPrompt } from '../../ui/min-size-gate.js'
 import { BOX_HEADER_ROWS, DiffSummary, Divider, FilteredTextInput, FullscreenAiViewer, FullscreenBuildOutput, FullscreenDiffViewer, Header, isBuildCompleteDismissKey, SecretsTable, SpinnerLine, SuccessLine } from '../../ui/components.js'
 import type { AiResultKind } from '../../ui/components.js'
@@ -632,7 +631,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
 
   // Phase 6 — build output
   const [buildUrl, setBuildUrl] = useState('')
-  const [buildOutput, setBuildOutput] = useState<string[]>([])
+  const { buildOutput, createBuildLogger, resetBuildOutput } = useBuildOutput()
   // ── Contact-support confirmation gate. `supportConfirmMessage` holds the
   // platform-aware copy passed up by contactSupport(); the Select resolves
   // `supportConfirmResolveRef` with the user's yes/no choice. `support-confirm`
@@ -1793,7 +1792,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
     }
 
     if (step === 'build-complete') {
-      setBuildOutput([])
+      resetBuildOutput()
       // Report a successful outcome + durable summary to the shell/caller so it
       // can reprint the build URL + generated file paths to the PRIMARY buffer
       // (the alt-screen final frame is wiped on exit). ONLY place that fires
@@ -2223,6 +2222,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
         keystorePasswordGenerated: randomPasswordGenerated,
       }
 
+      const logger = createBuildLogger(() => cancelled)
       const deps: AndroidEffectDeps = {
         onInternalLog: line => appendInternalLog(line),
         // Keystore / provisioning deps — unused by the tail, present to satisfy
@@ -2273,44 +2273,8 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
           requestBuildInternal(id, { useStoredCredentials: false, ...options, apiHost, builderJourneyId: journeyId }, silent, logger),
 
         // ── streaming / telemetry / preload sinks (forwarded into the shared tail) ──
-        // The rich streaming BuildLogger requesting-build forwards into
-        // requestBuildInternal (4th arg) — every build line streams into the
-        // FullscreenBuildOutput pane via setBuildOutput, byte-for-byte the bespoke
-        // logger (info/error/warn/success/buildLog sanitize/uploadProgress dedup/
-        // customMsg → handleCustomMsg). Only requesting-build consumes it.
-        logger: {
-          info: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, msg]) },
-          error: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `✖ ${msg}`]) },
-          warn: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `⚠ ${msg}`]) },
-          success: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `✔ ${msg}`]) },
-          buildLog: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, ...sanitizeBuildLogLines(msg)]) },
-          uploadProgress: (percent: number) => {
-            if (cancelled)
-              return
-            setBuildOutput((prev) => {
-              const idx = prev.findIndex(l => l.startsWith('Uploading:'))
-              const line = `Uploading: ${percent.toFixed(0)}%`
-              if (idx >= 0) {
-                const next = [...prev]
-                next[idx] = line
-                return next
-              }
-              return [...prev, line]
-            })
-          },
-          customMsg: async (kind: string, data: Record<string, unknown>) => {
-            await handleCustomMsg(
-              kind,
-              data,
-              (line: string) => { if (!cancelled) setBuildOutput(prev => [...prev, line]) },
-              (line: string) => { if (!cancelled) setBuildOutput(prev => [...prev, line]) },
-            )
-          },
-        },
-        onBuildOutput: (line) => {
-          if (!cancelled)
-            setBuildOutput(prev => [...prev, line])
-        },
+        logger,
+        onBuildOutput: logger.info,
         resolveApikey: resolveCapgoKey,
         onCiSecretUploadProgress: (current, total, keyName) => {
           if (!cancelled)
@@ -2349,12 +2313,9 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
         signal: abort.signal,
       }
 
-      // requesting-build resets the build VIEWER to empty BEFORE the engine streams
-      // in, so the engine's appended header (onBuildOutput) reproduces the bespoke
-      // `setBuildOutput([header])` REPLACE — wiping a prior build's output on the AI
-      // retry re-entry instead of appending under it.
+      // Reset before the engine appends its header, including on an AI retry.
       if (step === 'requesting-build')
-        setBuildOutput([])
+        resetBuildOutput()
 
       try {
         const result = await runAndroidEffect(step, tailProgress, deps)
@@ -2448,8 +2409,8 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
         else if (step === 'requesting-build') {
           // The engine catches build-request throws internally (→ build-complete),
           // so this is defensive parity with the bespoke catch (app.tsx ~L1430).
-          setBuildOutput(prev => [...prev, `⚠ ${message}`])
-          setBuildOutput(prev => [...prev, `Your credentials are saved. Run \`capgo build request --platform android\` to try again.`])
+          logger.warn(message)
+          logger.info(`Your credentials are saved. Run \`capgo build request --platform android\` to try again.`)
           setStep('build-complete')
         }
         else if (step === 'exporting-env' || step === 'overwrite-and-export-env') {

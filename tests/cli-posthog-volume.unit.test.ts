@@ -24,6 +24,15 @@ describe('cli posthog volume guardrails', () => {
     })
   })
 
+  it.concurrent('marks overlapping zip and delta times, and gives the real total', () => {
+    expect(appUploadedTelemetryTags({ encryption: 'none', uploadMethod: 'tus', uploadSeconds: 4, deltaFiles: 12, deltaUploadSeconds: 6, uploadParallel: true, uploadTotalSeconds: 6.1 })).toMatchObject({
+      upload_seconds: 4,
+      delta_upload_seconds: 6,
+      upload_parallel: true,
+      upload_total_seconds: 6.1,
+    })
+  })
+
   it.concurrent('classifies external bundle encryption from the supplied IV session key', () => {
     expect(uploadedEncryption({}, 'v2')).toBe('v2')
     expect(uploadedEncryption({ external: 'https://cdn.example.com/b.zip' }, 'none')).toBe('none')

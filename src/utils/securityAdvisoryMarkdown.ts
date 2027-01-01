@@ -1,4 +1,4 @@
-import { sanitizeHttpUrl } from '~/utils/sanitize'
+import { sanitizeHttpUrl } from '~/utils/urlSafety'
 
 export type AdvisoryInlinePart = { kind: 'text' | 'bold' | 'code', text: string } | { kind: 'link', href: string, parts: AdvisoryInlinePart[] }
 

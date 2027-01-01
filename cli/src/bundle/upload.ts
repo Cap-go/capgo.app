@@ -1,9 +1,11 @@
 import type { Buffer } from 'node:buffer'
+import type { CurrentBundleResponse } from '../api/channels'
 import type { CapacitorConfig } from '../config'
 import type { UploadBundleResult } from '../schemas/bundle'
 import type { AppVersionInsert, ChannelRow } from '../types/api'
 import type { Compatibility, manifestType } from '../utils'
 import type { AutoBumpLevel } from '../versionHelpers'
+import type { BackgroundUpload } from './background-upload'
 import type { ResolvedManifestUpload } from './manifest-upload'
 import type { UploadReporter, UploadSpinner } from './reporter'
 import type { OptionsUpload } from './upload_interface'
@@ -30,12 +32,14 @@ import { parsePackageJsonOptionPaths, resolveAppIdWithRecovery } from '../recove
 import { ensureNotifyAppReadyInBuildFolder } from '../recovery/notify-app-ready'
 import { showReplicationProgress } from '../replicationProgress'
 import { CliUserError } from '../shared/cli-user-error'
+import { isTransientNetworkError } from '../shared/network-error'
 import { runWorkerPool } from '../shared/worker-pool'
 import { formatTable } from '../terminal-table'
 import { usesAlwaysDirectUpdate } from '../updaterConfig'
 import { baseKeyV2, canPromptInteractively, channelUpdatePackageCliError, checkCompatibilityCloud, createCapgoClient, deletedFailedVersion, deltaManifestTooLargeMessage, findSavedKey, formatError, formatVerboseError, getBundleVersion, getCompatibilityDetails, getLocalConfig, getLocalDependencies, getOrganizationId, getPMAndCommand, getRemoteChecksums, getRemoteFileConfig, hasCliPermission, invokeCapgoCliApi, isCompatible, MAX_MANIFEST_ENTRIES, regexSemver, resolveUserIdFromApiKey, sendEvent, setVersionManifest, updateConfigUpdater, UPLOAD_TIMEOUT, UPLOAD_TIMEOUT_ERROR_NAME, uploadTimeoutMessage, uploadTUS, uploadUrl } from '../utils'
 import { autoBumpVersionBy, getVersionSuggestions, interactiveVersionBump, normalizeAutoBumpInput } from '../versionHelpers'
 import { resolveAutoBumpLevelFromAi } from './auto-bump-ai'
+import { startBackgroundUpload } from './background-upload'
 import { maybePromptBuilderCta, shouldBlockIncompatibleUpload } from './builder-cta'
 import { checkIndexPosition, searchInDirectory } from './check'
 import { summarizeUploadCompatibility } from './compatibility'
@@ -67,6 +71,47 @@ const log = {
   warn: (message: string) => getUploadReporter().warn(message),
   error: (message: string) => getUploadReporter().error(message),
   success: (message: string) => getUploadReporter().success(message),
+}
+
+/**
+ * How long recording the zip waits for delta files that fill the uplink, and how long
+ * a cancelled delta upload may take to stop. A stalled delta request must never hang
+ * the CLI or keep the failed version in the database. Mutable for tests only.
+ */
+export const deltaWaitLimits = { settleMs: 120_000, cancelMs: 10_000 }
+
+/** True when `promise` settled (either way) within `ms`. Leaves no timer behind. */
+async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<false>((resolve) => {
+    timer = setTimeout(resolve, ms, false)
+  })
+  try {
+    return await Promise.race([promise.then(() => true, () => true), timedOut])
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Waits for the delta files to free the uplink; stops them if they take too long.
+ * Returns true when it stopped them.
+ */
+async function waitForDeltaOrCancel(deltaUpload: BackgroundUpload<unknown>): Promise<boolean> {
+  if (await settledWithin(deltaUpload.settled(), deltaWaitLimits.settleMs))
+    return false
+  log.warn('Delta files are taking too long: stopping them to record the bundle')
+  await settledWithin(deltaUpload.cancel(), deltaWaitLimits.cancelMs)
+  return true
+}
+
+/** Delta files stopped so the zip could be recorded: not a reason to delete the bundle. */
+class DeltaStoppedForZipError extends Error {
+  constructor() {
+    super('delta files were stopped because they took too long')
+    this.name = 'DeltaStoppedForZipError'
+  }
 }
 
 // The upload path's single failure chokepoint. Every abort here is a deliberate,
@@ -243,6 +288,7 @@ async function verifyCompatibility(
   orgId: string,
   loadLocalDependencies: () => Promise<Awaited<ReturnType<typeof getLocalDependencies>>> = () => getLocalDependencies(options.packageJson, options.nodeModules),
   useSpinner = true,
+  currentBundle?: CurrentBundleResponse,
 ) {
   // Check compatibility here
   const ignoreMetadataCheck = options.ignoreMetadataCheck
@@ -256,6 +302,7 @@ async function verifyCompatibility(
       { apikey, ...cliHost },
       appid,
       channel,
+      currentBundle,
     )
   }
   catch (error) {
@@ -480,6 +527,7 @@ export async function verifyCompatibilityForChannels(
   bundle: string,
   orgId: string,
   fetchLocalDependencies: () => Promise<Awaited<ReturnType<typeof getLocalDependencies>>> = () => getLocalDependencies(options.packageJson, options.nodeModules),
+  currentBundles?: Map<string, CurrentBundleResponse>,
 ): Promise<Array<Awaited<ReturnType<typeof verifyCompatibility>> & { channel: string }>> {
   let localDependenciesPromise: Promise<Awaited<ReturnType<typeof getLocalDependencies>>> | undefined
   const loadLocalDependenciesOnce = () => {
@@ -500,6 +548,7 @@ export async function verifyCompatibilityForChannels(
       orgId,
       loadLocalDependenciesOnce,
       useSpinner,
+      currentBundles?.get(targetChannel),
     )
     return { channel: targetChannel, ...compatibilityResult }
   })
@@ -512,6 +561,7 @@ export async function getChannelsToAssignAfterChecksumCheck(
   currentChecksum: string,
   httpOptions?: { apiHost?: string },
   contentKey: (checksum: string) => string = checksum => checksum,
+  currentBundles?: Map<string, CurrentBundleResponse>,
 ): Promise<string[]> {
   const remoteChecksums = new Map<string, string | null>()
   const currentContent = contentKey(currentChecksum)
@@ -526,7 +576,7 @@ export async function getChannelsToAssignAfterChecksumCheck(
       const s = singleChannel ? getUploadReporter().spinner() : null
       s?.start(`Checking bundle checksum compatibility with channel ${targetChannel}`)
       try {
-        const remoteChecksum = await getRemoteChecksums(apikey, appid, targetChannel, httpOptions)
+        const remoteChecksum = await getRemoteChecksums(apikey, appid, targetChannel, httpOptions, currentBundles)
         if (s) {
           if (!remoteChecksum)
             s.stop(`No checksum found for channel ${targetChannel}, the bundle will be uploaded`)
@@ -675,11 +725,12 @@ async function prepareBundleFile(path: string, options: OptionsUpload, apikey: s
   return { zipped, ivSessionKey, sessionKey, checksum, encryptionMethod, finalKeyData, keyId }
 }
 
-async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType, appid: string, bundle: string, orgId: string, zipped: Buffer, options: OptionsUpload, tusChunkSize: number) {
+async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType, appid: string, bundle: string, orgId: string, zipped: Buffer, options: OptionsUpload, tusChunkSize: number, deltaUpload?: BackgroundUpload<unknown>) {
   const spinner = getUploadReporter().spinner()
   spinner.start(`Uploading Bundle`)
   const startTime = performance.now()
   let isTus = false
+  let deltaStopped = false
 
   if (options.verbose) {
     log.info(`[Verbose] uploadBundleToCapgoCloud called:`)
@@ -693,7 +744,7 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
     spinner.stop(`Dry run, bundle not uploaded\nBundle uploaded 💪 in 0 seconds`)
     if (options.verbose)
       log.info(`[Verbose] Dry upload mode - skipping actual upload`)
-    return { method: 'dry-run', seconds: 0 } as const
+    return { method: 'dry-run', seconds: 0, deltaStopped: false } as const
   }
 
   try {
@@ -722,12 +773,23 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
         log.info(`[Verbose] TUS upload completed, updating database with R2 path...`)
 
       const filePath = `orgs/${orgId}/apps/${appid}/${bundle}.zip`
+      const recordPath = () => upsertAppVersion(apikey, {
+        app_id: appid,
+        name: bundle,
+        r2_path: filePath,
+      }, { apikey, apiHost: options.apiHost })
       try {
-        await upsertAppVersion(apikey, {
-          app_id: appid,
-          name: bundle,
-          r2_path: filePath,
-        }, { apikey, apiHost: options.apiHost })
+        try {
+          await recordPath()
+        }
+        catch (error) {
+          // Delta files sent at the same time can fill a slow uplink until this
+          // request times out: send it once more when the uplink is free.
+          if (!deltaUpload || !isTransientNetworkError(error))
+            throw error
+          deltaStopped = await waitForDeltaOrCancel(deltaUpload)
+          await recordPath()
+        }
       }
       catch (changeError) {
         log.error(`Cannot finish TUS upload ${formatError(changeError)}`)
@@ -836,6 +898,9 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
     if (options.verbose)
       log.info(`[Verbose] Cleaning up failed version from database...`)
 
+    // No delta file may be sent for a version that is being deleted.
+    if (deltaUpload)
+      await settledWithin(deltaUpload.cancel(), deltaWaitLimits.cancelMs)
     try {
       await deletedFailedVersion(apikey, appid, bundle, options)
       if (options.verbose)
@@ -859,7 +924,13 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
     log.info(`  - Bundle size: ${Math.floor(zipped.byteLength / 1024)} KB`)
   }
 
-  return { method: isTus ? 'tus' : 'http', seconds: Number(uploadTime) } as const
+  return { method: isTus ? 'tus' : 'http', seconds: Number(uploadTime), deltaStopped } as const
+}
+
+/** Escape hatch: send the zip first and the delta files after it, as before parallel uploads. */
+export function sequentialUploadRequested(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.CAPGO_SEQUENTIAL_UPLOAD?.trim().toLowerCase()
+  return value === '1' || value === 'true' || value === 'yes'
 }
 
 /** Upload details reported once on `App Uploaded` instead of one event per upload step. */
@@ -870,6 +941,10 @@ export interface UploadTelemetry {
   deltaFiles?: number
   deltaBrotliFiles?: number
   deltaUploadSeconds?: number
+  /** Zip and delta files were sent at the same time: both durations overlap, so never add them up. */
+  uploadParallel?: boolean
+  /** From the first upload starting to the last one ending. */
+  uploadTotalSeconds?: number
 }
 
 /**
@@ -894,6 +969,8 @@ export function appUploadedTelemetryTags(telemetry: UploadTelemetry): Record<str
     delta,
     ...(delta ? { delta_files: telemetry.deltaFiles ?? 0, delta_brotli_files: telemetry.deltaBrotliFiles ?? 0 } : {}),
     ...(telemetry.deltaUploadSeconds !== undefined ? { delta_upload_seconds: telemetry.deltaUploadSeconds } : {}),
+    ...(telemetry.uploadParallel !== undefined ? { upload_parallel: telemetry.uploadParallel } : {}),
+    ...(telemetry.uploadTotalSeconds !== undefined ? { upload_total_seconds: telemetry.uploadTotalSeconds } : {}),
   }
 }
 
@@ -1095,18 +1172,49 @@ async function deleteLinkedBundleOnUpload(
   log.info(`Linked bundle ${version.name} deleted`)
 }
 
+type ChannelRows = Awaited<ReturnType<typeof fetchCliChannels>>
+
+/** Channels read ahead per upload; a longer `--channel` list reads the rest one by one. */
+const MAX_TARGETS_AHEAD = 5
+
+/**
+ * Reads a target channel and its promote permission while the checksum and compatibility checks run.
+ * Only a found channel with the permission granted is returned: for anything else the normal step
+ * asks again and reports the refusal itself. Never rejects, and stops with the upload (`signal`).
+ */
+async function readTargetAhead(client: CapgoClientType, appid: string, channel: string, signal: AbortSignal): Promise<ChannelRows | undefined> {
+  // Not instrumented: a read dropped with the upload is not a failed API call.
+  const target = { apikey: client.apikey, apiHost: client.apiHost, instrument: false, signal }
+  try {
+    const query = new URLSearchParams({ app_id: appid, name: channel })
+    const { data: rows } = await invokeCapgoCliApi<ChannelRows>(`private/cli/channels?${query}`, { ...target, method: 'GET', body: undefined })
+    const channelId = Array.isArray(rows) ? rows.find(row => row.name === channel)?.id : undefined
+    if (!rows || !channelId)
+      return undefined
+    const { data } = await invokeCapgoCliApi<{ permissions?: Record<string, boolean> }>('private/cli/permissions', {
+      ...target,
+      body: { permissions: ['channel.promote_bundle'], app_id: appid, channel_id: channelId },
+    })
+    return data?.permissions?.['channel.promote_bundle'] === true ? rows : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
 async function findUploadTargetChannel(
   apikey: string,
   appid: string,
   channel: string,
   failOnError = true,
   httpOptions?: { apiHost?: string },
+  knownRows?: ChannelRows,
 ): Promise<UploadTargetChannel | null> {
   // Caller-key read: upload keys with channel.promote_bundle / app.create_channel
   // do not necessarily have app.read_channels (required by GET /channel).
-  let rows: Awaited<ReturnType<typeof fetchCliChannels>>
+  let rows: ChannelRows
   try {
-    rows = await fetchCliChannels({ apikey, apiHost: httpOptions?.apiHost }, appid, channel)
+    rows = knownRows ?? await fetchCliChannels({ apikey, apiHost: httpOptions?.apiHost }, appid, channel)
   }
   catch (error) {
     if (failOnError)
@@ -1156,16 +1264,18 @@ export async function preflightRequiredChannelAssignments(
   rolloutPercentageBps?: number,
   rolloutAdvance = false,
   httpOptions?: { apiHost?: string },
+  targetsAhead?: Map<string, Promise<ChannelRows | undefined>>,
 ): Promise<Map<string, UploadTargetChannel | null>> {
   const uniqueChannels = Array.from(new Set(channels))
   const assignsRollout = rolloutPercentageBps != null || rolloutAdvance
 
   const entries = await runWorkerPool(uniqueChannels.length, UPLOAD_CHANNEL_CONCURRENCY, async (index) => {
     const channel = uniqueChannels[index]
-    const targetChannel = await findUploadTargetChannel(apikey, appid, channel, true, httpOptions)
+    const promotableRows = await targetsAhead?.get(channel)
+    const targetChannel = await findUploadTargetChannel(apikey, appid, channel, true, httpOptions, promotableRows)
 
     if (targetChannel) {
-      const canPromoteTargetChannel = await hasCliPermission(client, apikey, 'channel.promote_bundle', { appId: appid, channelId: targetChannel.id })
+      const canPromoteTargetChannel = !!promotableRows || await hasCliPermission(client, apikey, 'channel.promote_bundle', { appId: appid, channelId: targetChannel.id })
       if (!canPromoteTargetChannel)
         uploadFail('Cannot set channel because this API key lacks channel.promote_bundle for the target channel')
 
@@ -1481,10 +1591,12 @@ export async function uploadBundleInternal(preAppid: string, options: OptionsUpl
     if (!silent)
       getUploadReporter().intro(`Uploading with CLI version ${pack.version}`)
     const updateCheck = startUpdateCheck(getUploadReporter())
+    const ended = new AbortController()
     try {
-      return await uploadBundleInternalWithReporter(preAppid, options, silent, payloadCaches, updateCheck.report)
+      return await uploadBundleInternalWithReporter(preAppid, options, silent, payloadCaches, updateCheck.report, ended.signal)
     }
     finally {
+      ended.abort()
       updateCheck.report()
       updateCheck.stop()
       await Promise.all([...payloadCaches].map(cache => cache.dispose()))
@@ -1492,7 +1604,7 @@ export async function uploadBundleInternal(preAppid: string, options: OptionsUpl
   })
 }
 
-async function uploadBundleInternalWithReporter(preAppid: string, options: OptionsUpload, silent: boolean, payloadCaches: Set<ManifestPayloadCache>, reportUpdate: () => void): Promise<UploadBundleResult> {
+async function uploadBundleInternalWithReporter(preAppid: string, options: OptionsUpload, silent: boolean, payloadCaches: Set<ManifestPayloadCache>, reportUpdate: () => void, ended: AbortSignal): Promise<UploadBundleResult> {
   let sessionKey: Buffer | undefined
   const pm = getPMAndCommand()
   const s3UploadConfig = resolveS3UploadConfig(options)
@@ -1722,6 +1834,9 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     uploadFail(`External link should should start with "https://" current is "${options.external}"`)
   }
 
+  const currentBundles = new Map<string, CurrentBundleResponse>()
+  const targetsAhead = new Map<string, Promise<ChannelRows | undefined>>()
+
   let zipped: Buffer | null = null
   let finalKeyData = ''
   let preparedBundle: Awaited<ReturnType<typeof prepareBundleFile>> | undefined
@@ -1744,6 +1859,11 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       log.info(`  - IV Session Key: ${preparedBundle.ivSessionKey ? 'present' : 'none'}`)
       log.info(`  - Key ID: ${preparedBundle.keyId || 'none'}`)
     }
+    // A rollout is decided from the channel's current values, so it keeps reading them last.
+    if (rolloutPercentageBps == null && !options.rolloutAdvance) {
+      for (const channel of channels.slice(0, MAX_TARGETS_AHEAD))
+        targetsAhead.set(channel, readTargetAhead(client, appid, channel, ended))
+    }
     const shouldCheckChecksum = !options.ignoreChecksumCheck && rolloutPercentageBps == null && !options.rolloutAdvance
     if (shouldCheckChecksum) {
       if (options.verbose)
@@ -1753,7 +1873,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       const contentKey = signingKey
         ? (checksum: string) => signedChecksumContentKey(checksum, signingKey)
         : undefined
-      channelsToAssign = await getChannelsToAssignAfterChecksumCheck(apikey, appid, channels, preparedBundle.checksum, options, contentKey)
+      channelsToAssign = await getChannelsToAssignAfterChecksumCheck(apikey, appid, channels, preparedBundle.checksum, options, contentKey, currentBundles)
       if (options.verbose)
         log.info(`[Verbose] Checksum is unique or already satisfied across target channels`)
     }
@@ -1763,7 +1883,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   if (options.verbose)
     log.info(`[Verbose] Checking compatibility with channel${channelsToAssign.length > 1 ? 's' : ''} ${assignmentChannelLabel}...`)
 
-  const compatibilityResults = await verifyCompatibilityForChannels(apikey, pm, options, channelsToAssign, appid, bundle, orgId)
+  const compatibilityResults = await verifyCompatibilityForChannels(apikey, pm, options, channelsToAssign, appid, bundle, orgId, undefined, currentBundles)
 
   const nativePackages = compatibilityResults.find(result => result.nativePackages)?.nativePackages
   const minUpdateVersion = pickHighestMinUpdateVersion(compatibilityResults)
@@ -1848,8 +1968,9 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     log.warn('Please make sure you want to do this, if you are not sure, please do not use this option.')
   }
   const channelAssignmentRequired = channelsToAssign.length > 0
+  // An incompatible bundle can wait on a prompt for minutes: read the channels again after it.
   const uploadTargetChannels = channelAssignmentRequired
-    ? await preflightRequiredChannelAssignments(client, apikey, appid, channelsToAssign, !!options.selfAssign, rolloutPercentageBps, !!options.rolloutAdvance, options)
+    ? await preflightRequiredChannelAssignments(client, apikey, appid, channelsToAssign, !!options.selfAssign, rolloutPercentageBps, !!options.rolloutAdvance, options, incompatible ? undefined : targetsAhead)
     : new Map<string, UploadTargetChannel | null>()
   const versionData = {
     name: bundle,
@@ -2080,10 +2201,43 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       log.info(`[Verbose] S3 upload complete, external URL: ${versionData.external_url}`)
   }
   else if (zipped) {
+    const uploadStartedAt = performance.now()
+    const uploadDelta = (authorization: ResolvedManifestUpload) => {
+      if (options.verbose) {
+        log.info(`[Verbose] Starting delta file upload...`)
+        log.info(`  - Manifest entries: ${manifest.length}`)
+        log.info(`  - Encryption: ${encryptionData ? 'enabled' : 'disabled'}`)
+      }
+      return uploadPartial(
+        apikey,
+        manifest,
+        path,
+        appid,
+        orgId,
+        encryptionData,
+        options,
+        authorization,
+        manifestPayloadCache,
+        uploadTelemetry,
+      )
+    }
+
+    // The zip and the delta files do not need each other: send them together. The zip
+    // stays in front (output, failures), exactly as if the delta files came after it.
+    let deltaStoppedForZip = false
+    let backgroundDelta: BackgroundUpload<Awaited<ReturnType<typeof uploadPartial>>> | undefined
     if (shouldUploadFullZip(options)) {
       if (options.verbose)
         log.info(`[Verbose] Starting full bundle upload to Capgo Cloud...`)
-      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize)
+      // The plain HTTP PUT has one timeout for the whole zip, so it keeps the uplink for itself.
+      // CAPGO_SEQUENTIAL_UPLOAD=1 restores the old order (zip, then delta files) if a network needs it.
+      if (options.delta && manifestUploadAuthorization && (options.tus || options.multipart) && !sequentialUploadRequested()) {
+        const authorization = manifestUploadAuthorization
+        backgroundDelta = startBackgroundUpload(() => uploadDelta(authorization))
+      }
+      uploadTelemetry.uploadParallel = !!backgroundDelta
+      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize, backgroundDelta)
+      deltaStoppedForZip = zipUpload.deltaStopped
       uploadTelemetry.uploadMethod = zipUpload.method
       uploadTelemetry.uploadSeconds = zipUpload.seconds
     }
@@ -2098,27 +2252,15 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
         if (options.verbose)
           log.info(`[Verbose] Dry upload mode: skipping delta upload`)
       }
-      if (options.verbose && options.delta) {
-        log.info(`[Verbose] Starting delta file upload...`)
-        log.info(`  - Manifest entries: ${manifest.length}`)
-        log.info(`  - Encryption: ${encryptionData ? 'enabled' : 'disabled'}`)
-      }
-
       if (options.delta) {
         if (!manifestUploadAuthorization)
           uploadFail('Cannot upload delta files without manifest upload authorization')
-        finalManifest = await uploadPartial(
-          apikey,
-          manifest,
-          path,
-          appid,
-          orgId,
-          encryptionData,
-          options,
-          manifestUploadAuthorization,
-          manifestPayloadCache,
-          uploadTelemetry,
-        )
+        if (deltaStoppedForZip) {
+          // Show what the stopped delta upload printed, but treat it as a delta failure only.
+          await backgroundDelta?.join().catch(() => {})
+          throw new DeltaStoppedForZipError()
+        }
+        finalManifest = await (backgroundDelta ? backgroundDelta.join() : uploadDelta(manifestUploadAuthorization))
       }
 
       if (options.verbose && finalManifest)
@@ -2161,6 +2303,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     finally {
       await manifestPayloadCache?.dispose()
     }
+    uploadTelemetry.uploadTotalSeconds = Number(((performance.now() - uploadStartedAt) / 1000).toFixed(2))
 
     if (finalManifest?.length) {
       if (options.verbose)
@@ -2269,7 +2412,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   if (options.verbose)
     log.info(`[Verbose] Sending upload event...`)
 
-  await sendEvent(apikey, {
+  const uploadedEvent = sendEvent(apikey, {
     channel: 'app',
     event: 'App Uploaded',
     org_id: orgId,
@@ -2285,7 +2428,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     }),
   }, options.verbose)
 
-  await sendEvent(apikey, {
+  const consoleEvent = sendEvent(apikey, {
     channel: 'app',
     event: 'Bundle Uploaded',
     org_id: orgId,
@@ -2296,6 +2439,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     },
     notifyConsole: true,
   }).catch(() => {})
+  await Promise.all([uploadedEvent, consoleEvent])
 
   // Record every incompatible upload in PostHog (`Bundle Incompatible`). The
   // channel_overwritten flag lets the backend gate the org-member email to
