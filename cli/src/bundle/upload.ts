@@ -44,6 +44,7 @@ import { maybePromptBuilderCta, shouldBlockIncompatibleUpload } from './builder-
 import { checkIndexPosition, searchInDirectory } from './check'
 import { summarizeUploadCompatibility } from './compatibility'
 import { isManifestUploadAutoEnabled, MANIFEST_UPLOAD_PROTOCOL_VERSION, manifestUploadFileHashFormat, requestManifestUpload } from './manifest-upload'
+import { manifestChecksum } from './manifest-checksum'
 import { ManifestPayloadCache } from './manifest-payload-cache'
 import { generateDeltaManifest, PartialUploadValidationError, prepareManifestUploadEntries, uploadPartial } from './partial'
 import { clackUploadReporter, getUploadReporter, runWithUploadReporter } from './reporter'
@@ -2313,7 +2314,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
         log.info(`[Verbose] Writing ${finalManifest.length} manifest rows via set_manifest...`)
 
       try {
-        await setVersionManifest(apikey, appid, bundle, finalManifest, options)
+        await setVersionManifest(apikey, appid, bundle, finalManifest, options, manifestChecksum(bundle, finalManifest, finalKeyData))
       }
       catch (error) {
         try {

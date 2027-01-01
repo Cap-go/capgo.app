@@ -78,6 +78,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
   - `--tus`
   - `--tus-chunk-size <tusChunkSize>`
   - `--delta` (refuses over 10,000 files — delta tracks each file; use `--no-delta` for a full zip, or reduce build files)
+  - Delta uploads include a checksum over the version, file paths and file hashes. The CLI signs it when a signing key is available.
   - `--delta-only`
   - `--no-delta`
   - `--encrypted-checksum <encryptedChecksum>`

@@ -21,6 +21,7 @@ interface DataSetManifest {
   app_id: string
   name: string
   manifest?: ManifestPersistEntry[]
+  manifest_checksum?: string
 }
 
 // Same shape as the PostgREST `.single()` error.
@@ -103,6 +104,10 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
     })
   }
 
+  if (body.manifest_checksum !== undefined && (typeof body.manifest_checksum !== 'string'
+    || body.manifest_checksum.length > 2048 || !/^(?:[a-f0-9]{64}|[A-Za-z0-9+/]{128,}={0,2})$/.test(body.manifest_checksum)))
+    return quickError(400, 'error_manifest_checksum_invalid', 'Invalid manifest checksum')
+
   const receiptMode = body.manifest.some(entry => entry.file_size_receipt != null)
   let trustFileSizes = false
   if (receiptMode) {
@@ -148,7 +153,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
       c,
       { id: version.id, app_id: version.app_id },
       body.manifest,
-      { s3PathPrefix, trustFileSizes },
+      { s3PathPrefix, trustFileSizes, manifestChecksum: body.manifest_checksum },
     )
 
     cloudlog({

@@ -16569,7 +16569,8 @@ CREATE TABLE IF NOT EXISTS "public"."app_versions" (
     "key_id" character varying(20),
     "cli_version" character varying,
     "deleted_at" timestamp with time zone,
-    "created_by_apikey_rbac_id" "uuid"
+    "created_by_apikey_rbac_id" "uuid",
+    "manifest_checksum" "text"
 )
 WITH ("autovacuum_vacuum_scale_factor"='0.05', "autovacuum_analyze_scale_factor"='0.02');
 

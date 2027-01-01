@@ -636,6 +636,7 @@ export type Database = {
           manifest:
             | Database["public"]["CompositeTypes"]["manifest_entry"][]
             | null
+          manifest_checksum: string | null
           manifest_count: number
           min_update_version: string | null
           name: string
@@ -664,6 +665,7 @@ export type Database = {
           manifest?:
             | Database["public"]["CompositeTypes"]["manifest_entry"][]
             | null
+          manifest_checksum?: string | null
           manifest_count?: number
           min_update_version?: string | null
           name: string
@@ -691,6 +693,7 @@ export type Database = {
           manifest?:
             | Database["public"]["CompositeTypes"]["manifest_entry"][]
             | null
+          manifest_checksum?: string | null
           manifest_count?: number
           min_update_version?: string | null
           name?: string
@@ -7099,6 +7102,7 @@ export type Database = {
           manifest:
             | Database["public"]["CompositeTypes"]["manifest_entry"][]
             | null
+          manifest_checksum: string | null
           manifest_count: number
           min_update_version: string | null
           name: string

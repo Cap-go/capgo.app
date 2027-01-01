@@ -76,6 +76,7 @@ describe('[POST] /private/set_manifest', () => {
     const body = {
       app_id: APP_ID,
       name: BUNDLE_NAME,
+      manifest_checksum: 'a'.repeat(64),
       manifest: manifestEntries(version.owner_org),
     }
 
@@ -125,12 +126,13 @@ describe('[POST] /private/set_manifest', () => {
 
     const { data: appVersion } = await getSupabaseClient()
       .from('app_versions')
-      .select('manifest, manifest_count')
+      .select('manifest, manifest_count, manifest_checksum')
       .eq('id', version.id)
       .single()
 
     expect(appVersion?.manifest).toBeNull()
     expect(appVersion?.manifest_count).toBe(2)
+    expect(appVersion?.manifest_checksum).toBe('a'.repeat(64))
 
     // Idempotent retry
     const retry = await fetchTestRequest(getEndpointUrl('/private/set_manifest'), {

@@ -36,6 +36,7 @@ function versionFields(rollout: boolean, metadata: boolean) {
     'session_key', ${v}.session_key, 'key_id', ${v}.key_id,
     'storage_provider', COALESCE(${v}.storage_provider, 'r2'), 'external_url', ${v}.external_url,
     'min_update_version', ${v}.min_update_version, 'manifest_count', ${v}.manifest_count,
+    'manifest_checksum', ${v}.manifest_checksum,
     'r2_path', ${v}.r2_path, 'deleted', COALESCE(${v}.deleted, false),
     'deleted_at', ${v}.deleted_at::text${extra})`
 }

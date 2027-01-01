@@ -10,10 +10,10 @@ export {
 type AppVersionRow = Database['public']['Tables']['app_versions']['Row']
 
 /** List/picker row: every column except the heavy JSON arrays. */
-export type BundleSummaryRow = Omit<AppVersionRow, 'manifest' | 'native_packages'>
+export type BundleSummaryRow = Omit<AppVersionRow, 'manifest' | 'manifest_checksum' | 'native_packages'>
 
 /** Detail row when native_packages are needed but the legacy manifest blob is not. */
-export type BundleSummaryWithNativePackages = Omit<AppVersionRow, 'manifest'>
+export type BundleSummaryWithNativePackages = Omit<AppVersionRow, 'manifest' | 'manifest_checksum'>
 
 /** Channel/link dialog picker row. */
 export type BundlePickerRow = Pick<AppVersionRow, 'id' | 'name' | 'created_at' | 'deleted' | 'app_id'>

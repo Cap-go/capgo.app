@@ -3530,13 +3530,13 @@ export declare namespace softDeleteLockedBundles {
 }
 
 export const updateAppVersionManifestCount = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.app_versions\nSET manifest_count = :manifestCount, updated_at = now()\nWHERE id = :versionId\n",
-  params: ["manifestCount","versionId"],
+  sql: "UPDATE public.app_versions\nSET manifest_count = :manifestCount, manifest_checksum = NULLIF(:manifestChecksum::text, ''), updated_at = now()\nWHERE id = :versionId\n",
+  params: ["manifestCount","manifestChecksum","versionId"],
   cardinality: "none",
-  text: "UPDATE public.app_versions\nSET manifest_count = $1, updated_at = now()\nWHERE id = $2",
-  order: ["manifestCount","versionId"],
-  marks: [[48,50],[82,84]],
-  inputs: {"manifestCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  text: "UPDATE public.app_versions\nSET manifest_count = $1, manifest_checksum = NULLIF($2::text, ''), updated_at = now()\nWHERE id = $3",
+  order: ["manifestCount","manifestChecksum","versionId"],
+  marks: [[48,50],[79,81],[124,126]],
+  inputs: {"manifestCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"manifestChecksum":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
   columns: [],
   source: "backend/functions/_backend/utils/queries/manifest_persist/update_app_version_manifest_count.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -3545,7 +3545,7 @@ export const updateAppVersionManifestCount = /*#__PURE__*/ reylo.definePostgresQ
   readonly "~standard": updateAppVersionManifestCount.StandardQuery;
 };
 export declare namespace updateAppVersionManifestCount {
-  type Params = { manifestCount: number; versionId: number | bigint | string };
+  type Params = { manifestCount: number; manifestChecksum: string; versionId: number | bigint | string };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }

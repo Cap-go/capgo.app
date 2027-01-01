@@ -131,7 +131,7 @@ export async function getBundleUrl(
 }
 
 /** `grant`: servingDownloadGrant(c), resolved by the caller (enforcing builds). */
-export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string, grant: string | null = null): ManifestEntry[] {
+export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string, grant: string | null = null, preserveFileNames = false): ManifestEntry[] {
   if (!manifest) {
     return []
   }
@@ -175,7 +175,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
         : `${basePrefix}${s3Path}${querySuffix}`
 
       entries.push({
-        file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, s3Path),
+        file_name: preserveFileNames ? entry.file_name ?? null : normalizeLegacyEncodedManifestFileName(entry.file_name, s3Path),
         file_hash: entry.file_hash as string | null,
         download_url: downloadUrl,
       })

@@ -2070,11 +2070,13 @@ export async function setVersionManifest(
   name: string,
   manifest: VersionManifestEntry[],
   options?: { apiHost?: string },
+  manifestChecksum?: string,
 ): Promise<void> {
   const data = {
     app_id: appId,
     name,
     manifest,
+    manifest_checksum: manifestChecksum,
   }
   const res = await invokeCapgoCliApiResultWithRetry(() => invokeCapgoCliApi('private/set_manifest', {
     apikey,
