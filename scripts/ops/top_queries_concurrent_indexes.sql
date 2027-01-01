@@ -147,7 +147,11 @@ FROM (
   VALUES
     ('delta_files_entry_key_idx', 'delta_files_entry_key_cover_idx'),
     ('delta_files_path_key_idx', 'delta_files_path_key_cover_idx'),
-    ('idx_channel_devices_app_normalized_device_id', 'idx_channel_devices_normalized_device_id_app')
+    ('idx_channel_devices_app_normalized_device_id', 'idx_channel_devices_normalized_device_id_app'),
+    -- 20270101030200_index_webhook_deliveries_and_deploy_history.sql: leading-prefix duplicates.
+    ('webhook_deliveries_webhook_id_idx', 'idx_webhook_deliveries_webhook_created_at'),
+    ('deploy_history_app_id_idx', 'idx_deploy_history_app_deployed_at_id'),
+    ('deploy_history_channel_app_idx', 'idx_deploy_history_channel_app_created_at_id')
 ) AS pairs(old_idx, cover_idx)
 WHERE EXISTS (
   SELECT 1

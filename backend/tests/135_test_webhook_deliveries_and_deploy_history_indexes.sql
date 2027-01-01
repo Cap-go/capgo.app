@@ -1,9 +1,9 @@
 -- Verify composite pagination/scope indexes on public.webhook_deliveries and
--- public.deploy_history exist, are valid, keep existing indexes intact, and are
+-- public.deploy_history exist, are valid, replace superseded prefix indexes, and are
 -- chosen by the query planner for their target queries.
 BEGIN;
 
-SELECT plan(17);
+SELECT plan(18);
 
 -- 1. All five new composite indexes exist, are valid, and match expected definitions.
 SELECT ok(
@@ -81,33 +81,22 @@ SELECT ok(
   'idx_deploy_history_channel_app_created_at_id exists and is valid on (channel_id, app_id, created_at DESC, id DESC)'
 );
 
--- 2. Existing indexes are preserved (purely additive migration).
+-- 2. Superseded leading-prefix indexes are dropped; unrelated ones are kept.
+SELECT ok(
+  pg_catalog.to_regclass('public.webhook_deliveries_webhook_id_idx') IS NULL
+  AND pg_catalog.to_regclass('public.deploy_history_app_id_idx') IS NULL
+  AND pg_catalog.to_regclass('public.deploy_history_channel_app_idx') IS NULL,
+  'superseded webhook_deliveries/deploy_history prefix indexes are dropped'
+);
+
 SELECT ok(
   EXISTS (
     SELECT 1 FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND c.relname = 'webhook_deliveries_webhook_id_idx' AND i.indisvalid
-  )
-  AND EXISTS (
-    SELECT 1 FROM pg_catalog.pg_index i
-    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND c.relname = 'deploy_history_app_id_idx' AND i.indisvalid
-  )
-  AND EXISTS (
-    SELECT 1 FROM pg_catalog.pg_index i
-    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND c.relname = 'deploy_history_channel_app_idx' AND i.indisvalid
-  )
-  AND EXISTS (
-    SELECT 1 FROM pg_catalog.pg_index i
-    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relname = 'deploy_history_deployed_at_idx' AND i.indisvalid
   ),
-  'existing webhook_deliveries and deploy_history indexes remain valid'
+  'deploy_history_deployed_at_idx remains valid'
 );
 
 -- 3. Seed realistic multi-tenant volume so the planner exercises index selection.
