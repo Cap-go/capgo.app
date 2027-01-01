@@ -45,6 +45,7 @@ import { runTerminalTool, startTerminal, stopTerminal, TERMINAL_REQUEST_MAX_BYTE
 import { getBuildStatus } from './status.ts'
 import { uploadSupportLogs } from './support_logs.ts'
 import { tusProxy } from './upload.ts'
+import { abortBuildUploadParts, createBuildUploadParts } from './upload_parts.ts'
 import { getBuildUploadUrl } from './upload_url.ts'
 import { getBuildVariants } from './variants.ts'
 
@@ -289,6 +290,24 @@ app.post('/upload_url/:jobId', middlewareKey(['all', 'write']), appGate, async (
   }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return getBuildUploadUrl(c, jobId, body.app_id, apikey)
+})
+
+// POST /build/upload_parts/:jobId - Upload the project archive as parallel parts (CLI); TUS stays the fallback
+app.post('/upload_parts/:jobId', middlewareKey(['all', 'write']), appGate, async (c) => {
+  const body = await getBodyOrQuery<{ app_id: string, size: number }>(c)
+  if (!body.app_id)
+    throw simpleError('missing_parameter', 'app_id is required in request body')
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return createBuildUploadParts(c, c.req.param('jobId'), body.app_id, body.size, apikey)
+})
+
+// POST /build/upload_parts/:jobId/abort - Give the archive back before falling back to TUS
+app.post('/upload_parts/:jobId/abort', middlewareKey(['all', 'write']), appGate, async (c) => {
+  const body = await getBodyOrQuery<{ app_id: string }>(c)
+  if (!body.app_id)
+    throw simpleError('missing_parameter', 'app_id is required in request body')
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return abortBuildUploadParts(c, c.req.param('jobId'), body.app_id, apikey)
 })
 
 // Stored native build credentials (encrypted per app/platform). See credentials.ts.
