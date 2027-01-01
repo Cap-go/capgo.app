@@ -1587,6 +1587,7 @@ export const hasAppVersionManifestById = /*#__PURE__*/ reylo.definePostgresQuery
   sql: "SELECT (manifest IS NOT NULL) AS has_manifest\nFROM public.app_versions\nWHERE id = :versionId\n",
   params: ["versionId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT (manifest IS NOT NULL) AS has_manifest\nFROM public.app_versions\nWHERE id = $1",
   order: ["versionId"],
   marks: [[82,84]],

@@ -221,6 +221,7 @@ export const listBundleVersionsByUploadPath = /*#__PURE__*/ reylo.definePostgres
   sql: "SELECT id\nFROM public.app_versions\nWHERE owner_org = :ownerOrg\n  AND app_id = :appId\n  AND (name = :bundleName OR r2_path = :r2Path)\n  AND COALESCE(deleted, false) = false\n",
   params: ["ownerOrg","appId","bundleName","r2Path"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id\nFROM public.app_versions\nWHERE owner_org = $1\n  AND app_id = $2\n  AND (name = $3 OR r2_path = $4)\n  AND COALESCE(deleted, false) = false",
   order: ["ownerOrg","appId","bundleName","r2Path"],
   marks: [[53,55],[71,73],[88,90],[104,106]],
